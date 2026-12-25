@@ -568,4 +568,4 @@ Release and maintenance scripts in `scripts/`:
 | `bun scripts/extract-changelog-section.ts <version>` | Print one version's changelog section; the release plan uses it for release notes |
 | `bun scripts/check-install-guide.ts` | Check that the install guide, README, and landing page carry the expected install prompt |
 | `bun scripts/sync-root-docs.ts` | Regenerate the docs-site copies of `CONTRIBUTING.md` and `ROADMAP.md` |
-| `bun scripts/doc-drift.ts --markdown` | Compare daemon routes with the HTTP API pages and check the latest migration named on the Pipeline storage page; exits `1` on drift. A route counts as documented only as a `### METHOD /path` heading or a table row starting with the method and the backticked path. Run it after adding or changing a route |
+| `bun scripts/doc-drift.ts --markdown` | Compare daemon routes with the HTTP API pages and check the latest migration named on the Pipeline storage page; exits `1` on drift. Document each route as a `### METHOD /path` heading or a table row starting with the method and the backticked path. Run it after adding or changing a route |

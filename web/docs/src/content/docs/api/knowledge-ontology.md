@@ -30,10 +30,9 @@ A credential scoped to one agent that names another gets `403`. In an
 organization, selectors that name different agents return `400` with
 `reason: "agent_conflict"` instead of applying this order.
 
-**Ontology, pin, and reflection write routes** use the `agent_id` query
-parameter (`agentId` on reflection routes), then the credential's scoped
-agent. Name the agent on these requests unless the credential is scoped to
-one.
+**Ontology, pin, and reflection write routes**: name the agent with the
+`agent_id` query parameter (`agentId` on reflection routes) unless the
+credential is scoped to one.
 
 **Dreaming routes** (`/api/dream/*`) read the agent from `agentId` or
 `agent_id` in the JSON body or query, or `x-signet-agent-id`, then the
@@ -43,9 +42,9 @@ In a claimed organization, a request without an agent uses the credential's
 bound or default agent. A request that conflicts with the credential's agent
 binding returns `400` or `403`.
 
-To read every agent's graph at once, use `agent_id=all` on
-[`GET /api/knowledge/constellation`](#get-apiknowledgeconstellation). On other
-routes, name one agent.
+Outside organization mode, an admin can read every agent's graph at once with
+`agent_id=all` on
+[`GET /api/knowledge/constellation`](#get-apiknowledgeconstellation).
 
 ## Knowledge graph navigation
 
@@ -189,10 +188,10 @@ Return the bounded graph used by the dashboard Ontology constellation.
 | `dependency_limit` | `500` | 1–2000 |
 | `assertion_limit` | `250` | 1–1000 |
 
-`agent_id=all` requires `admin` permission and returns every agent's
-entities; the entity `limit` then applies across all agents, and
-`metadata.dreaming` describes the daemon's configured agent. Every entity
-carries its `agentId`.
+Outside organization mode, `agent_id=all` requires `admin` permission and
+returns every agent's entities; the entity `limit` then applies across all
+agents, and `metadata.dreaming` describes the daemon's configured agent. Every
+entity carries its `agentId`.
 
 Response fields:
 
@@ -361,8 +360,7 @@ Find session summaries that mention an entity, newest first. Requires
 | `timeRange` | string | | `last_week`, `last_month`, or a timestamp lower bound |
 | `maxResults` | number | `10` | 1–50 |
 
-Name the agent when the credential is scoped to one. Selectors that name
-different agents return `400`.
+Selectors that name different agents return `400`.
 
 Response: `{ "entityName", "summaries": [...], "total": n }`. Each summary has
 `id`, `sessionKey`, `harness`, `earliestAt`, `latestAt`, and `content`. An

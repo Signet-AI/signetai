@@ -193,8 +193,8 @@ Usage analytics for recorded skill invocations. Requires `analytics`.
 ### GET /api/skills/:name
 
 Return one skill's metadata and full `SKILL.md`, from the workspace, the
-bundled Signet skills, or GitHub. To read a skill that is neither installed nor bundled, name
-its repository in the `source` query (`owner/repo@skill`).
+bundled Signet skills, or GitHub. For a skill on GitHub, the optional `source`
+query (`owner/repo@skill`) names its repository.
 
 **Response:** `name`, frontmatter fields, and `content`. Installed skills add
 `path`; bundled skills add `official: true`.

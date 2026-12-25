@@ -73,7 +73,7 @@ See [Administer an organization](/organization/administration/) for what each of
 Home follows the agent switcher. **Recently saved** has a search box and a source filter. In an organization it also has **Author**, **Team**, and **Classification** filters. On narrow screens, open **Filters** to use them in a side sheet.
 
 - The **Author** filter searches names and emails when your account has [lookup access](/organization/administration/#look-up-people-for-compliance).
-- Author, team, and classification filters cover everything you can read. The search box narrows only the loaded page.
+- Author, team, and classification filters cover everything you can read. With these filters on, the search box narrows only the loaded page.
 
 **Dreams** shows the passes you can read. **Recent passes** can be filtered by classification.
 

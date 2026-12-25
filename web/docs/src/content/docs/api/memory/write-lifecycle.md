@@ -163,7 +163,7 @@ A match stores nothing new and returns `200` with the existing memory:
 
 - Hints, `structured`, `transcript`, and `supersedes` are not applied, and their response fields are omitted.
 - On a `sourceId` or content match, temporal fields in the request (`occurredAt`, `observedAt`, `sourceCreatedAt`, `validFrom`/`validUntil`) are added to the existing memory.
-- On an `idempotencyKey` match (a replay), nothing is changed. If the stored `type`, `tags`, `pinned`, `importance`, or `content` differ from the request, the response adds `replayMismatch: true`; choose a new key if you meant a new memory.
+- On an `idempotencyKey` match, nothing is changed. If the stored `type`, `tags`, `pinned`, `importance`, or `content` differ from the request, the response can include `replayMismatch: true`; choose a new key if you meant a new memory.
 
 #### Supersession
 

@@ -45,7 +45,7 @@ It then sets these keys in every OpenClaw config file it finds, such as `~/.open
 | `plugins.entries.signet-memory-openclaw.hooks.allowConversationAccess` | `true` |
 | `plugins.entries.signet-memory-openclaw.config.daemonUrl` | The daemon URL (default `http://127.0.0.1:3850`) |
 | `plugins.allow` | Adds `signet-memory-openclaw` |
-| `plugins.load.paths` | Adds the directory that holds the global package (`signet setup` only) |
+| `plugins.load.paths` | Adds the directory that holds the global package |
 | `agents.defaults.memorySearch.enabled` | `false`, so OpenClaw's own memory search does not run beside Signet |
 | `hooks.internal.entries.signet-memory.enabled` | `false`, unless you use the [legacy hook path](#legacy-hook-path) |
 | `agents.defaults.workspace` | The Signet workspace. `signet connect` always sets it; `signet setup` sets it only when asked |
@@ -61,7 +61,7 @@ Signet also writes hook files to `<workspace>/hooks/agent-memory/`. Only the leg
 | `before_prompt_build` or `before_agent_start`, first in each turn | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Adds session context to the prompt |
 | `before_prompt_build`, `before_agent_start` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Sends the latest user message and adds recall for the turn |
 | `message_received`, `before_tool_call` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Fetches agent messages for the next prompt |
-| `before_prompt_build`, `before_agent_start`, during long turns | [`POST /api/hooks/session-checkpoint-extract`](/api/sessions-hooks/#post-apihookssession-checkpoint-extract) | Records a checkpoint |
+| `before_prompt_build`, `before_agent_start`, periodically | [`POST /api/hooks/session-checkpoint-extract`](/api/sessions-hooks/#post-apihookssession-checkpoint-extract) | Records a checkpoint |
 | `before_compaction` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Adds Signet's summary guidance to the compaction |
 | `after_compaction` | [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) | Sends the summary |
 | `agent_end` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Records the turn |

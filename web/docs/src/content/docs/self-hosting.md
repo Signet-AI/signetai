@@ -37,7 +37,7 @@ docker compose up -d
 
 A later `docker compose pull` replaces a locally built image with the published one.
 
-On a fresh volume, the container creates an `agent.yaml` with `auth.mode: team`. It does not change an existing `agent.yaml`. A volume from an older image is upgraded in place when the daemon starts.
+On a fresh volume, the container creates an `agent.yaml` with `auth.mode: team`. It does not replace an existing `agent.yaml`. A volume from an older image is upgraded in place when the daemon starts.
 
 ## Check health
 
@@ -49,8 +49,8 @@ curl -fsSk https://localhost/health/ready
 
 With the default `SIGNET_DOMAIN=localhost`, Caddy serves HTTPS with its own local certificate authority. Use `-k` for `localhost`, or trust Caddy's root certificate. A real public domain gets a publicly trusted certificate.
 
-- `/health` always answers HTTP 200. Read its `status` field: `healthy`, `degraded`, or `shutting_down`.
-- `/health/ready` answers HTTP 503 with a `reasons` list until the daemon is ready.
+- `/health` answers HTTP 200 even when degraded. Read its `status` field: `healthy`, `degraded`, or `shutting_down`.
+- `/health/ready` answers HTTP 503 until the daemon is ready.
 - A healthy container means the daemon answers; it does not mean it is ready.
 
 To investigate a daemon that is up but not ready, see [Diagnostics](/diagnostics/).
@@ -190,7 +190,7 @@ signet daemon status --json
 
 - **macOS**: launchd restarts the daemon if it exits and starts it at login. After `signet daemon stop`, it starts again at the next login.
 - **Linux**: the daemon runs as a systemd user unit. It is not restarted if it exits, and it is not started at boot.
-- **Other platforms**: the daemon runs as a detached process.
+- **Otherwise**: the daemon runs as a detached process.
 
 For a supervised daemon that starts at boot on Linux, use the Docker stack. Do not make `signet daemon start` the supervised command: it hands the daemon off, so the supervisor cannot track the process. See [Daemon](/daemon/) and [Environment variables](/configuration/environment/).
 

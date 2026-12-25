@@ -28,9 +28,9 @@ See [Pipeline configuration](/configuration/pipeline/) for the other pipeline co
 
 ## Session transcripts
 
-Session capture stores the conversation as JSONL under `transcripts/<harness>/` in the workspace and indexes it for the agent. When the session ends, the transcript is marked complete and becomes Dreaming's input for that session. Dreaming reads a sanitized view: tool calls become markers, tool outputs are omitted, and credentials are redacted. The stored transcript is not rewritten.
+Session capture stores the conversation as JSONL and indexes it for the agent. When the session ends, the transcript is marked complete and becomes Dreaming's input for that session. Dreaming reads a sanitized view: tool calls become markers, tool outputs are omitted, and credentials are redacted. The stored transcript is not rewritten.
 
-To send a transcript along with a memory, use the `transcript` and `sourceId` fields of [`POST /api/memory/remember`](/api/memory/write-lifecycle/#post-apimemoryremember). It replaces the transcript already stored for that session, so send the complete transcript each time.
+To send a transcript along with a memory, use the `transcript` and `sourceId` fields of [`POST /api/memory/remember`](/api/memory/write-lifecycle/#post-apimemoryremember). Send the complete transcript.
 
 Recall can return short transcript excerpts as separate results. To read a whole conversation, use [`GET /api/sessions/:key/transcript`](/api/sessions-hooks/#get-apisessionskeytranscript).
 

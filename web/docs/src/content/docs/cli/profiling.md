@@ -27,11 +27,10 @@ cd ../..
 bun run build:daemon-js-assets
 ```
 
-Then add its path to the profiling command above:
+Then append its path to the profiling command above:
 
 ```bash
-signet daemon restart --no-sync --runtime bun-js \
-  --daemon-js-path ./dist/signetai/runtime/daemon-js/daemon.js
+--daemon-js-path ./dist/signetai/runtime/daemon-js/daemon.js
 ```
 
 The path is not saved, so pass it on every launch. `SIGNET_DAEMON_JS_PATH` sets the same value.
@@ -49,14 +48,14 @@ To attach a debugger, use the `webSocketDebuggerUrl` from the second response. T
 
 ## Capture a CPU profile
 
-Run the workload, then stop the daemon so that it writes the profile. The daemon's profile is the largest file:
+Run the workload and note the PID in `runtime/pid`. Then stop the daemon so that it writes the profile, which has that PID in its name:
 
 ```bash
 signet daemon stop
-ls -S "$profile_dir"/*.cpuprofile | head -1
+ls "$profile_dir"
 ```
 
-If the CLI cannot stop the daemon, send `SIGTERM` to the PID in `runtime/pid`. `SIGKILL` loses the profile.
+If the CLI cannot stop the daemon, send `SIGTERM` to that PID. `SIGKILL` loses the profile.
 
 Open the file in the Performance panel of a Chromium-based browser's DevTools.
 

@@ -7,7 +7,7 @@ These commands browse and maintain the knowledge graph, run Dreaming, and compil
 
 Most commands accept `--agent <name>` for the agent scope (default `default`) and `--json` for JSON output.
 
-When the daemon is down, `knowledge` and `ontology` commands exit `5`, and `dream` and `context compile` exit `1`. See [Exit codes](/cli/environment/#daemon-not-running).
+When the daemon is down, `knowledge` and `ontology` commands that need it exit `5`, and `dream` and `context compile` exit `1`. See [Exit codes](/cli/environment/#daemon-not-running).
 
 ## `signet knowledge`
 

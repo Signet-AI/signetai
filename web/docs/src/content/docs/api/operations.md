@@ -458,9 +458,9 @@ rebuild-indexes, and the `GET` routes return their own shapes, without
 other agent-scoped routes, except backfill-hints and rebuild-indexes, which
 cover every agent. Pruning, deduplicate, and dead-memories/forget never remove
 pinned rows. deduplicate, prune-chunk-groups, and prune-singleton-entities
-also accept `"scope": "all"`, without `agentId`, to run once per agent. The
-result then sums `affected`, joins the messages, and sets `details.agents` to
-the number of agents.
+also accept `"scope": "all"`, without `agentId`, to run once per agent. With
+several agents, the result sums `affected`, joins the messages, and sets
+`details.agents` to their number.
 
 **Resumable cursors.** relink-entities, backfill-hints, re-embed-migration, and
 prune-generic-entities return an opaque `cursor` string. Send it back unchanged
@@ -503,8 +503,8 @@ After a `500` or `503`, send the request again to continue.
 
 Check the memory full-text index against the stored memories.
 
-**Request body** (optional): `{ "repair": true }` rebuilds the index when it is
-inconsistent.
+**Request body** (optional): `{ "repair": true }` requests a rebuild of an
+inconsistent index.
 
 Returns `RepairResult`. `success: true` means the check ran, not that the
 index is consistent; read `message`.

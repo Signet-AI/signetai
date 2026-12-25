@@ -26,8 +26,6 @@ Commands that only make sense on the host, such as `signet daemon start`, stop w
 
 After `signet login` on another device, these organization commands work: `org users list|invite|role|reactivate|deactivate`, `org teams ...`, `org access <user>`, `org jobs`, `org agents list`, `org remote-features list`, `audit`, `classification ...`, `classify`, `agent ...`, `auth sso set`, `auth devices`, and `auth sessions`.
 
-Run the other commands on this page on the instance host.
-
 ## Private host socket
 
 On Linux and macOS, commands run on the host reach the daemon through a private Unix socket. You need no login or API key there: you act as the host operator. A remote target never uses the socket, and Windows has none.
@@ -89,7 +87,7 @@ The command saves a snapshot and prints its path, stores your login and one conn
 
 Harness names for `--harness`: `claude-code` (or `claude`), `codex`, `opencode`, `pi`, `oh-my-pi`, `hermes` (or `hermes-agent`), `openclaw`, `kimi`, `muse-code`, `forge`, `gemini`.
 
-Bind each harness to one agent. When one harness is bound to several, it uses the `default` agent's key.
+Bind each harness to one agent.
 
 ## `signet org password reset`
 

@@ -21,14 +21,14 @@ signet daemon logs
 
 - `start` launches the daemon and waits until it is ready. If startup fails, it prints the last lines of the startup log. If a daemon is already running for the workspace, `start` keeps it unless you request a different [runtime](#daemon-runtime-selection).
 - `stop` stops the workspace's daemon. On macOS it also unloads the launchd job.
-- `pause` and `resume` turn the background pipeline off and on. The setting is saved, and the daemon keeps serving requests while paused.
+- `pause` and `resume` pause and resume the background pipeline. The setting is saved, and the daemon keeps serving requests while paused.
 
 ## Health and readiness
 
 | Endpoint | Status codes | Meaning |
 | --- | --- | --- |
 | `GET /health/live` | `200` | The process is up and answering. |
-| `GET /health/ready` | `200` or `503` | `status` is `ready` (`200`) or `not_ready` (`503`). `reasons` lists what is not ready. |
+| `GET /health/ready` | `200` or `503` | `200` means ready; `503` means not ready. |
 | `GET /health` | `200` | Full health report. `status` is `healthy`, `degraded`, `migrating`, or `shutting_down`; a degraded daemon still returns `200`. |
 
 While the database is starting, `/health` and `/health/ready` return `503`, and only the health and status endpoints answer.
@@ -45,7 +45,7 @@ Response fields are in [Health and status API](/api/health-status/).
 
 The daemon listens on port `3850` by default. `SIGNET_BIND` sets the listen address, `SIGNET_HOST` is the host the daemon and CLI use for local calls, and `SIGNET_PATH` selects the workspace. See [Network and client connection](/configuration/environment/#network-and-client-connection).
 
-`network.mode` in `agent.yaml` is `localhost` (the default) or `tailscale`. `localhost` listens on `127.0.0.1` only.
+`network.mode` in `agent.yaml` is `localhost` (the default) or `tailscale`. `localhost` listens on `127.0.0.1`.
 
 A non-loopback bind, from `network.mode: tailscale` or from `SIGNET_BIND`, takes effect only with `auth.mode: team`. In `local` and `hybrid` modes the daemon refuses it, listens on `127.0.0.1`, and logs a warning.
 
@@ -118,6 +118,6 @@ If the daemon will not start, keep the exact error and preserve the workspace be
 
 ## Persistent deployment
 
-`signet daemon start` uses a `systemd --user` unit on Linux and a launchd job on macOS, and a detached process elsewhere. [Run the daemon without Docker](/self-hosting/#run-the-daemon-without-docker) describes what each one does at login, boot, and stop. For containers, see [Self-Hosting](/self-hosting/). Do not point two daemons at one workspace.
+`signet daemon start` uses a `systemd --user` unit on Linux or a launchd job on macOS when it can, and a detached process otherwise. [Run the daemon without Docker](/self-hosting/#run-the-daemon-without-docker) describes what each one does at login, boot, and stop. For containers, see [Self-Hosting](/self-hosting/). Do not point two daemons at one workspace.
 
 Related: [Diagnostics](/diagnostics/), [Telemetry](/analytics/), [Authentication](/auth/), [Upgrading](/upgrading/).

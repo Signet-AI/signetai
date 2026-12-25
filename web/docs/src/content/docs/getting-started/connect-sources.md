@@ -78,16 +78,15 @@ and indexes a text version of it.
 - 100 MiB per import.
 
 Import `.jsonl` exports through [**Agent transcripts**](#import-agent-transcripts)
-instead. An empty, unsupported, oversized, or unreadable file fails on its own and
-the others continue.
+instead. An empty, unsupported, or unreadable file fails on its own and the
+others continue.
 
 ### Duplicate handling
 
 Signet compares the converted text, not the file name, with the target agent's
 earlier imports:
 
-- **Skip duplicate** (the default) keeps the existing source and reports the file
-  as a duplicate.
+- **Skip duplicate** (the default) keeps the existing source.
 - **Replace and re-index** indexes the file as a new source, then removes the old
   one from your sources.
 - **Import as a new source** keeps both.
@@ -102,7 +101,7 @@ Use this for Signet transcript exports in JSONL format. To create one, see
 
 1. Select **Agent transcripts** in **Add a source**.
 2. Choose **Choose JSONL transcript files** and pick up to 25 files.
-3. Select the **Target agent** that will own the conversations.
+3. Select the **Target agent**. In `local` mode, choose the daemon's own agent.
 4. Choose **Import & index**. Keep the dialog open until the "Importing" message
    is gone, and check that no error replaced it.
 

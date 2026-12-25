@@ -125,8 +125,8 @@ mode.
 
 ### DELETE /api/documents/:id
 
-Soft-delete a document and the memories derived from it. A memory that another
-document still links to is kept.
+Soft-delete a document and the memories derived from it. A memory linked
+to another non-deleted document is kept.
 
 **Query parameters**
 
@@ -291,10 +291,10 @@ The first matching row applies:
 
 | `health.status` | When |
 |-----------------|------|
-| `unknown` | The source could not be inspected. `error` explains why. |
 | `unhealthy` | `permission.status` is `denied`. |
 | `degraded` | Source failures, partial or stale Discord checkpoints, tombstones (`purge.deletedArtifacts`), or orphan chunks. |
 | `healthy` | The source has artifacts, chunks, or imported conversations. |
+| `unknown` | The source could not be inspected. `error` explains why. |
 | `empty` | The source has no artifacts, chunks, or imported conversations. |
 
 With `unknown`, some values can be missing or placeholders. `stats.error` is

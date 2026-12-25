@@ -42,11 +42,11 @@ hooks:
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
-| `recallLimit` | `50` | at least 1 | Most memories considered for injection. The number injected is usually smaller |
+| `recallLimit` | `50` | at least 1 | Ranked memories considered for injection. The number injected is usually smaller |
 | `candidatePoolLimit` | `100` | at least `recallLimit` | How many scored candidates are kept for ranking |
 | `includeIdentity` | `true` | | Read identity files and `AGENTS.md` into the startup context |
 | `includeRecentContext` | `true` | | Include `MEMORY.md` working memory |
-| `maxInjectTokens` | `12000` | at least 1 | Token budget for the assembled startup context |
+| `maxInjectTokens` | `12000` | at least 1 | Token budget for startup context |
 | `sessionContinuityMaxEntries` | `15` | integer, at least 0 | Records rendered in the Session Continuity section |
 | `sessionContinuityMaxTokens` | `3000` | at least 1 | Budget for the whole Session Continuity section |
 | `sessionContinuityEntryMaxTokens` | `250` | at least 1 | Budget for each continuity record preview |

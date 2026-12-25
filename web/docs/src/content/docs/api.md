@@ -123,7 +123,7 @@ Retry it if it must be delivered.
 | `reason: "organization_requires_team_mode"` | The workspace is an organization but the daemon is not in `team` mode. Health routes still answer. |
 | `{ "error", "code", "retryable" }` with `Retry-After: 1` | The database owner is unavailable, for example busy, starting, or over its queue limit. `code` names the condition. Retry when `retryable` is `true`. |
 
-When a hook session-start, stop, or session-end request cannot be written, it
+When write pressure blocks a hook session-start, stop, or session-end, it
 returns `503` with `retryable: true` and `Retry-After: 1`. A write that was
 already sent before a `503` may or may not have completed.
 

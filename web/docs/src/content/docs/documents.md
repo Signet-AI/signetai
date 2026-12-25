@@ -17,7 +17,7 @@ Send `POST /api/documents` with `source_type: "text"` and `content`, or with `so
 }
 ```
 
-If the URL was already submitted for the same agent and project, the response is `200` with the existing document's ID and status, and `deduplicated: true`.
+If Signet already has a matching document for that URL, the response is `200` with its ID and status, and `deduplicated: true`.
 
 ## Follow its progress
 
@@ -33,7 +33,7 @@ Each chunk is a memory with `type: "document_chunk"`. `GET /api/documents/:id/ch
 
 ## Delete a document
 
-`DELETE /api/documents/:id?reason=<reason>` deletes the document and its chunks, and returns:
+`DELETE /api/documents/:id?reason=<reason>` removes the document and its chunks from recall, and returns:
 
 ```json
 { "deleted": true, "memoriesRemoved": 3 }

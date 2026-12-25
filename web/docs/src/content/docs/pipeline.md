@@ -7,13 +7,13 @@ The memory pipeline is the daemon's background work. It saves and indexes eviden
 
 ## Evidence first
 
-Every memory, transcript, document, and imported source is stored as evidence for one agent before anything else happens. Later stages read that evidence. They do not rewrite it.
+Every memory, transcript, document, and imported source is stored as evidence for one agent. Later stages read that evidence. They do not rewrite it.
 
 Dreaming is the only automatic writer of semantic knowledge. It selects evidence, reasons over it with a model, and submits audited changes to the [knowledge graph](/knowledge-architecture/). See [Dreaming and semantic writes](/pipeline/extraction-decisions/).
 
 ## Background workers
 
-Other workers maintain indexes and stored data. None of them writes knowledge:
+Other workers maintain indexes and stored data:
 
 - Document ingest splits documents into indexed chunks.
 - The embedding tracker keeps memory vectors current.

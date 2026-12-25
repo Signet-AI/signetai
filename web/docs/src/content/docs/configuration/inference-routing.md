@@ -94,15 +94,15 @@ For each request the router:
 3. Picks the task class: the request's task class, then the workload's `taskClass`, then the first
    task class whose `keywords` match the prompt, then a built-in class that fits the request.
 4. Builds the candidate list in this order: explicit request targets, the agent's pin, the agent's
-   `preferredTargets`, then either the workload's `target` or the task class `preferredTargets`,
-   policy `taskTargets`, policy `defaultTargets`, and the rest of the roster. The policy's
-   `fallbackTargets` come last.
+   `preferredTargets`, then the workload's `target`. Without a workload `target`, the task class
+   `preferredTargets`, policy `taskTargets`, policy `defaultTargets`, and the rest of the roster
+   follow instead. The policy's `fallbackTargets` come last.
 5. Blocks candidates that cannot serve the request: privacy, tool use, streaming, multimodal input,
    context window, cost ceiling, latency, an unavailable executor, or a missing, expired, or
    rate-limited account.
 6. Selects a candidate. `strict` takes the first one in order. `automatic` takes the highest score,
    which favors earlier preference order, a reasoning depth that fits the task, local executors,
-   healthy targets, and low latency and cost.
+   healthy targets, and fitting the latency and cost limits.
 
 If the selected route fails when it runs, the router tries the remaining candidates in order. A
 streaming request that has already opened its stream returns the error instead.
@@ -128,7 +128,7 @@ and `fallbackTargets`. `signet route list` shows it like any other policy, and `
 warns that routing relies on it.
 
 A `defaultPolicy` that names a missing policy, or an invalid `openrouter` block, makes every routed
-call return `invalid-config` until it is fixed. Other names that do not exist are logged as warnings.
+call fail until it is fixed. Other names that do not exist are logged as warnings.
 After you edit targets or workloads, run `signet route list` to check that each one appears as you
 expect.
 
@@ -338,9 +338,9 @@ codex-cli:
 | `hooks` | `inherit` | `inherit`, `enabled`, or `disabled`. `disabled` turns off Signet hooks in the harness and defaults `allowedTools` to an empty list. |
 | `terminal` | `inherit` | `inherit`, `true`, or `false`. `false` turns off terminal access. |
 | `allowedTools` | | List of tools the agent may use, passed to ACPX as given. |
-| `format` | `quiet`, or `json` for sterile OpenCode targets | `quiet` or `json`. |
+| `format` | depends on the target | `quiet` or `json`. |
 | `emptyResponseRetries` | `1` | Retries in a fresh session after an empty reply, up to 3. Applies only to [sterile targets](#sterile-acpx-target). |
-| `modelSelection` | `agent` for OpenCode, `acp` otherwise | `acp` passes the route's model to the harness. `agent` leaves model choice to the harness's own config. |
+| `modelSelection` | `agent` for OpenCode, `acp` otherwise | `acp` passes the route's model to ACPX. `agent` does not. |
 | `timeoutMs` | `60000` | Deadline per call when the caller sets none. A caller deadline, such as the Dreaming pass timeout, takes precedence. |
 | `extraArgs` | | Extra ACPX arguments, placed after Signet's flags and before the agent name. |
 

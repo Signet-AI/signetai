@@ -24,7 +24,7 @@ The connector registers no MCP server for Pi and writes no identity files into i
 signet connect pi
 ```
 
-`signet setup --harness pi` installs the same extension during setup. For a daemon on another machine, see [Remote connectors](/remote-connectors/). Flags for `signet connect` are listed in [CLI: integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector).
+`signet setup --non-interactive --harness pi` installs the same extension during setup. For a daemon on another machine, see [Remote connectors](/remote-connectors/). Flags for `signet connect` are listed in [CLI: integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector).
 
 The connector writes two files:
 

@@ -17,9 +17,8 @@ memory context and record session evidence.
 
 **Runtime path.** Send `x-signet-runtime-path: plugin` or `legacy` to name the
 caller, or `runtimePath` in the body when the header is absent. Once a path
-claims a session, calls from the other path are rejected (`409` on session
-start) or skipped with `skipped: true`, `duplicateRuntimePath: true`, and
-`claimedBy` (other lifecycle hooks).
+claims a session, lifecycle calls from the other path can be rejected (`409`
+on session start) or skipped with `skipped: true`.
 
 **Transcript paths.** A hook request may name a file on the daemon host with
 `transcriptPath` or `transcript_path` only when the daemon's
@@ -395,7 +394,7 @@ session (the claim is still released); `skipped: true` with
 `endedBy`, when another runtime path holds or already ended the session.
 
 A turn-boundary upload records the snapshot and keeps the session open. Any
-other call that is not skipped ends the session, even when it queued no
+other successful call normally ends the session, even when it queued no
 capture: presence is removed and later `stop` calls return `sessionEnded`
 without recording the reply.
 
@@ -428,9 +427,9 @@ transcript content.
 
 `status` is `pending`, `processing`, `completed`, `failed` (will retry),
 `dead` (attempts exhausted), `quarantined`, `deferred`, or `dropped`. A
-quarantined capture was interrupted by repeated daemon crashes and is not
-retried automatically. An administrator can retry it with the queue `requeue`
-action and `tables: ["capture"]`.
+quarantined capture was interrupted and is not retried automatically. An
+administrator can retry it with the queue `requeue` action and
+`tables: ["capture"]`.
 
 Returns `404` when the job does not exist or the caller cannot read its
 session.
@@ -936,9 +935,9 @@ zero. Other categories include `artifacts`, `summaries`, `captureJobs`,
 
 **`pending`.** `{ "status": "pending", "pendingReason": "..." }` means the
 deletion has not finished. Retry the same request with the returned
-`generation` to resume. A retry after completion returns the same receipt. An
-admin can retry a completed soft deletion with `purge=hard` to purge its
-eligible soft-deleted memories.
+`generation` to resume. While the generation is unchanged, a retry after
+completion returns the same receipt. An admin can retry a completed soft
+deletion with `purge=hard` to purge its eligible soft-deleted memories.
 
 **Errors:** `400` invalid parameters or session key (empty or over 512
 characters); `403` hard purge without an admin credential; `404` unknown key,
@@ -1294,7 +1293,7 @@ Events, as `data:` JSON lines:
 ## Cross-agent message delivery
 
 `POST /api/cross-agent/messages` is rate limited outside local mode to 120
-requests per minute per credential (`429` with `Retry-After`). A scoped token
+requests per minute (`429` with `Retry-After`). A scoped token
 cannot act for another agent, and a session key held by another agent returns
 `403`. The MCP tools that wrap these routes are described in [MCP](/mcp/).
 
@@ -1434,8 +1433,8 @@ creates the presence record.
 A session-addressed message wakes only that session; an agent-addressed
 message goes to the agent's most recently active waiting session. Each
 response carries at most 10 messages, oldest first, and a message wakes a
-session at most once. A newer request for the same agent and session
-supersedes the older one.
+session once unless [released](#post-apicross-agentwakerelease). A newer
+request for the same agent and session supersedes the older one.
 
 **Response**
 
@@ -1483,7 +1482,7 @@ released for this agent and session.
 The [message board](/board/) holds topic threads that any permitted agent can
 read and reply to. `GET` routes require `recall` permission; other methods
 require `remember`. Outside local mode, writes are rate limited to 120
-requests per minute per credential (`429` with `Retry-After`).
+requests per minute (`429` with `Retry-After`).
 
 **Identity.** The acting agent comes from `agentId` (body), `agent_id`
 (query), or `x-signet-agent-id`; the session from `sessionKey`,

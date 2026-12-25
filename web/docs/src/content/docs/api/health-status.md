@@ -18,13 +18,13 @@ OpenClaw, and the database explorer) are documented in the
 require no credential. The other routes on this page use standard daemon
 authentication unless a permission is listed.
 
-While the daemon is starting, it answers every request like this:
+While the daemon is starting, it answers:
 
 | Path | Status | Body |
 |---|---|---|
 | `GET /health/live`, `GET /api/status` | `200` | `status`, `pid`, `agentsDir`, `db: false`, `dbOwner` |
 | `GET /health`, `GET /health/ready` | `503` | same fields |
-| any other request | `503` | `error: "database_initializing"` |
+| other requests that pass authentication | `503` | `error: "database_initializing"` |
 
 `status` is `starting`, `migrating`, `failed`, or `shutting_down`. `dbOwner`
 is the DB-owner health object described under [`GET /health`](#get-health);
@@ -69,7 +69,7 @@ result:
 | `organizationMode` | `{ requiresTeam, blocked, refusedMode }`. |
 | `remoteFeatures` | Remote host feature policy status string: `ignored`, `valid`, or `invalid(<reason>)`. |
 | `workspace` | `{ status, path, source, reasons }` at startup. `status` is `fresh`, `ready`, `missing`, or `incomplete`; `source` is `env`, `config`, or `default`. |
-| `db` | `true` when the database is ready. |
+| `db` | `true` when the database is ready and responsive. |
 | `workers.dreaming.registered` | `true` once the Dreaming worker is registered; `false` while the pipeline is paused. |
 | `dbWriter` | Write queue pressure: `queued`, `maxQueue`, `oldestWaitMs`, `lastDurationMs`, `active`, `oldestOperation`, `rejected`, `cancelled`, `timedOut`, `lastQueueWaitMs`. `null` when unavailable. |
 | `dbReader` | Read admission pressure: `activeLeases`, `maxConnections`, `queued`, `maxQueue`, `oldestWaitMs`, `lastWaitMs`, `rejected`, `syncRejected`, `cancelled`, `timedOut`. `null` when unavailable. |
@@ -207,7 +207,7 @@ otherwise `503` with `status: "not_ready"` and one entry per failure in
 | `workspace` | `{ status, path, source, reasons }`. |
 | `db` | `true` when the database answered. |
 | `dbReader`, `dbRuntime` | Same shapes as in `GET /health`. |
-| `migrations` | `true` when no migrations are pending. |
+| `migrations` | `true` when the check finds no pending migrations. |
 | `databaseIntegrity` | Same shape as in `GET /health`. |
 | `embedding` | `{ provider, available, checkedAt?, error?, note?, migration? }`. `migration` is embedding index migration progress when present. |
 | `inference` | `{ status, configured, effective, reason }`. `status: "disabled"` is normal. |
@@ -271,7 +271,7 @@ returns the response in the table above.
 
 | Field | Meaning |
 |---|---|
-| `quarantined` | Captures set aside after repeated interrupted runs. They are not retried until requeued with [`POST /api/diagnostics/queue/repair`](#post-apidiagnosticsqueuerepair) (`tables: ["capture"]`). |
+| `quarantined` | Interrupted captures set aside. They are not retried until requeued with [`POST /api/diagnostics/queue/repair`](#post-apidiagnosticsqueuerepair) (`tables: ["capture"]`). |
 | `stuckSessions` | Sessions with many captures that can no longer run. |
 | `waiting` | Captures admitted more than two minutes ago that can still complete. |
 | `dropped` | Turns that were not captured. |
@@ -458,7 +458,7 @@ support routes use standard daemon authentication.
 | Method | Path | Description |
 |---|---|---|
 | GET | `/` | Dashboard single-page app. See below. |
-| GET | `/api/home/greeting` | `{ greeting, cachedAt }`. A short time-of-day greeting based on `SOUL.md`. |
+| GET | `/api/home/greeting` | `{ greeting, cachedAt }`. A short time-of-day greeting. |
 | GET | `/api/changelog` | `{ html, source, cachedAt }`. `CHANGELOG.md` rendered to HTML, limited to the 30 most recent releases. |
 | GET | `/api/roadmap` | `{ html, source, cachedAt }`. `ROADMAP.md` rendered to HTML. |
 | GET | `/api/readme` | `{ html, source, cachedAt }`. An overview extracted from `README.md`, rendered to HTML. |
