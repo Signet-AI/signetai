@@ -368,7 +368,12 @@ describe("DB owner parent binding", () => {
 	async function orphanScenario(
 		jobId: string,
 		request: unknown,
-		options: { readonly warm?: unknown; readonly holdWriteLock: boolean; readonly pausedBacklog?: number },
+		options: {
+			readonly warm?: unknown;
+			readonly holdWriteLock: boolean;
+			readonly pausedBacklog?: number;
+			readonly commitProbeTable?: string;
+		},
 	): Promise<{
 		readonly result: Record<string, unknown> | undefined;
 		readonly workerExited: boolean;
@@ -385,7 +390,17 @@ describe("DB owner parent binding", () => {
 			dbPath,
 			releaseFile,
 		];
-		const parent = spawn(process.execPath, parentArgs, { stdio: ["pipe", "pipe", "inherit"], detached: true });
+		const commitMarker = join(directory, "commit-started");
+		const parent = spawn(process.execPath, parentArgs, {
+			stdio: ["pipe", "pipe", "inherit"],
+			detached: true,
+			env: {
+				...process.env,
+				...(options.commitProbeTable === undefined
+					? {}
+					: { SIGNET_DB_OWNER_TEST_COMMIT_STARTED: commitMarker, SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS: "5000" }),
+			},
+		});
 		const reader =
 			options.pausedBacklog === undefined
 				? undefined
@@ -470,8 +485,14 @@ describe("DB owner parent binding", () => {
 					});
 			}
 			submit(jobId, "write", request);
-			await Bun.sleep(300);
-			writeFileSync(releaseFile, "");
+			if (options.commitProbeTable === undefined) {
+				await Bun.sleep(300);
+				writeFileSync(releaseFile, "");
+			} else {
+				expect(await waitFor(() => existsSync(commitMarker), 30_000)).toBe(true);
+				expect(readFileSync(commitMarker, "utf8").trim()).toBe("waiting");
+				expect(parent.kill("SIGKILL")).toBe(true);
+			}
 			if (backlog.length > 0) {
 				await Bun.sleep(2_500);
 				rmSync(pauseFile);
@@ -483,6 +504,15 @@ describe("DB owner parent binding", () => {
 			}
 			await waitFor(() => resultFor(jobId) !== undefined, 30_000);
 			const workerExited = await waitFor(() => !alive(workerPid), 10_000);
+			if (options.commitProbeTable !== undefined) {
+				expect(workerExited).toBe(true);
+				const after = new Database(dbPath, { readonly: true });
+				try {
+					expect(after.query("SELECT name FROM sqlite_schema WHERE name = ?").get(options.commitProbeTable)).toBeNull();
+				} finally {
+					after.close();
+				}
+			}
 			return {
 				result: resultFor(jobId),
 				workerExited,
@@ -503,7 +533,7 @@ describe("DB owner parent binding", () => {
 	}
 
 	test.skipIf(process.platform === "win32")(
-		"an owner whose parent dies mid-job reports OWNER_ORPHANED for that job and exits",
+		"an owner whose parent dies before commit rolls back and exits with OWNER_ORPHANED",
 		async () => {
 			const outcome = await orphanScenario(
 				"orphaned-write",
@@ -512,14 +542,11 @@ describe("DB owner parent binding", () => {
 					transaction: {
 						statements: [
 							{ sql: "CREATE TABLE orphan_fixture(x INTEGER)", result: "run" },
-							{
-								sql: "INSERT INTO orphan_fixture WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4000000) SELECT i FROM n",
-								result: "run",
-							},
+							{ sql: "INSERT INTO orphan_fixture VALUES (1)", result: "run" },
 						],
 					},
 				},
-				{ holdWriteLock: false },
+				{ holdWriteLock: false, commitProbeTable: "orphan_fixture" },
 			);
 			expect(outcome.result).toMatchObject({
 				outcome: "failed",
