@@ -401,7 +401,11 @@ describe("compiled native embedding runtime", () => {
 			child.stdout.on("data", (chunk: string) => {
 				output += chunk;
 			});
-			child.stderr.resume();
+			let errors = "";
+			child.stderr.setEncoding("utf8");
+			child.stderr.on("data", (chunk: string) => {
+				errors += chunk;
+			});
 
 			await waitForJsonEvent(outputText, (event) => event.type === "ready");
 			const initializedAt = Date.now();
@@ -454,7 +458,8 @@ describe("compiled native embedding runtime", () => {
 
 			const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
 			child.stdin.write('{"type":"shutdown"}\n');
-			expect(await closed).toBe(0);
+			const code = await closed;
+			expect(code, errors).toBe(0);
 
 			function outputText(): string {
 				return output;
@@ -489,12 +494,17 @@ describe("compiled native embedding runtime", () => {
 			child.stdout.on("data", (chunk: string) => {
 				output += chunk;
 			});
-			child.stderr.resume();
+			let errors = "";
+			child.stderr.setEncoding("utf8");
+			child.stderr.on("data", (chunk: string) => {
+				errors += chunk;
+			});
 
 			const result = await waitForJsonEvent(outputText, (event) => event.type === "client-result");
 			expect(result).toMatchObject({ type: "client-result", result: [{ value: 1 }] });
 			const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
-			expect(await closed).toBe(0);
+			const code = await closed;
+			expect(code, errors).toBe(0);
 
 			function outputText(): string {
 				return output;
