@@ -110,6 +110,32 @@ test("the job deadline includes startup and closing rejects startup waiters", as
 	expect(owner.health()).toMatchObject({ state: "closed", pid: null, generation: 1 });
 });
 
+test("a rejected close does not poison later closes or starts", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "db-owner-close-"));
+	const dbPath = join(directory, "signet.db");
+	const owner = createDbOwnerClient({ dbPath });
+	const failure = new Error("close failed once");
+	const close = spyOn(owner, "close").mockImplementationOnce(async () => {
+		throw failure;
+	});
+	try {
+		await registerDbOwnerClient(dbPath, owner);
+		const closing = closeDbOwner(dbPath);
+		expect(await reason(closing)).toBe(failure);
+		await closeDbOwner(dbPath);
+		await registerDbOwnerClient(dbPath, owner);
+		await closeDbOwner();
+		expect(close).toHaveBeenCalledTimes(2);
+		const reopened = await startDbOwnerWithRole(dbPath, "generic");
+		expect(reopened.health().state).toBe("ready");
+	} finally {
+		close.mockRestore();
+		await owner.close();
+		await Promise.allSettled([closeDbOwner(dbPath)]);
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
 test("path close fences an explicit replacement after an owner failure", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "db-owner-close-"));
 	const dbPath = join(directory, "signet.db");

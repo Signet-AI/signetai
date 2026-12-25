@@ -1215,7 +1215,7 @@ export function ownerStatement(
 }
 
 function retireClient(dbPath: string, owner: DbOwnerClient): Promise<void> {
-	const closing = owner.close().then(() => {
+	const closing = owner.close().finally(() => {
 		if (retiredClientClosures.get(dbPath) === closing) retiredClientClosures.delete(dbPath);
 	});
 	retiredClientClosures.set(dbPath, closing);
