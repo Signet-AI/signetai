@@ -398,8 +398,10 @@ test("background repair commits a deadline-shortened turn and resumes on the nex
 		const restarted = connect(path);
 		try {
 			expect(admitted(restarted)).toBe(partial.updated);
-			expect(turn(restarted).updated).toBeGreaterThan(0);
-			drainAdmission(restarted);
+			let resumed = turn(restarted);
+			expect(resumed.updated).toBeGreaterThan(0);
+			for (let turns = 0; turns < 25 && resumed.phase !== "ready"; turns++) resumed = turn(restarted);
+			expect(resumed.phase).toBe("ready");
 			expect(hasPendingFtsAdmissionRepair(restarted, "memories_fts")).toBe(false);
 			expect(admitted(restarted)).toBe(100);
 			expect(keywordSearch(restarted, "filler", 100)).toHaveLength(100);

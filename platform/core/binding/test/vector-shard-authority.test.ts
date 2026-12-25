@@ -923,7 +923,8 @@ test("a classification turn bounds vector preparation and preserves old admissio
 		const phases: string[] = [];
 		let progress = executeTurn(db, jobId);
 		let turns = 1;
-		let drained: number | null = null;
+		let queued = false;
+		let drained = 0;
 		while (progress.phase === "preparing-shards" && turns < 60) {
 			const phase = state()?.phase ?? "";
 			if (phases.at(-1) !== phase) phases.push(phase);
@@ -932,23 +933,28 @@ test("a classification turn bounds vector preparation and preserves old admissio
 				"turn-",
 			);
 			expect(recall(db)).toEqual(before);
-			if (phase === "verify" && drained === null) {
+			if (phase === "verify" && !queued) {
 				db.exec(
 					"INSERT OR IGNORE INTO vector_shard_dirty SELECT 'vec_embeddings',r.building_generation,e.id FROM vector_shard_repairs r CROSS JOIN embeddings e WHERE r.projection='vec_embeddings'",
 				);
-				const queued = dirty();
-				expect(queued).toBe(260);
-				progress = executeTurn(db, jobId);
-				drained = queued - dirty();
-				expect(recall(db)).toEqual(before);
-			} else {
-				progress = executeTurn(db, jobId);
+				expect(dirty()).toBe(260);
+				queued = true;
+			}
+			const pending = dirty();
+			progress = executeTurn(db, jobId);
+			if (queued) {
+				if (pending === 260) expect(recall(db)).toEqual(before);
+				const updated = pending - dirty();
+				expect(updated).toBeGreaterThanOrEqual(0);
+				expect(updated).toBeLessThanOrEqual(100);
+				drained += updated;
 			}
 			turns++;
 		}
 		expect(phases).toEqual(["pending", "copying", "verify", "prepared"]);
 		expect(turns).toBeGreaterThanOrEqual(6);
-		expect(drained).toBe(100);
+		expect(drained).toBe(260);
+		expect(dirty()).toBe(0);
 		expect(jobKind(db, jobId)).toBe("classify");
 		expect(deniedCode(() => recall(db))).toBe("not_found");
 	} finally {
