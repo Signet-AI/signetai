@@ -375,6 +375,43 @@ pub(crate) fn plans(
     Ok((plans, unverified))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ComparisonAffinity {
+    Numeric,
+    Text,
+    Blob,
+}
+
+impl ComparisonAffinity {
+    fn declared(upper: &str) -> Self {
+        let has = |parts: &[&str]| parts.iter().any(|part| upper.contains(part));
+        if has(&["INT"]) {
+            Self::Numeric
+        } else if has(&["CHAR", "CLOB", "TEXT"]) {
+            Self::Text
+        } else if upper.is_empty() || has(&["BLOB"]) {
+            Self::Blob
+        } else {
+            Self::Numeric
+        }
+    }
+
+    fn apply(self, tx: &mut Tx<'_>, domain: Vec<Value>) -> Result<Vec<Value>> {
+        if domain.is_empty() || self == Self::Blob {
+            return Ok(domain);
+        }
+        let columns = (1..=domain.len())
+            .map(|i| match self {
+                Self::Text => format!("CAST(?{i} AS TEXT)"),
+                _ => format!("iif(CAST(?{i} AS NUMERIC) = ?{i}, CAST(?{i} AS NUMERIC), ?{i})"),
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let rows = tx.query(&format!("SELECT {columns}"), Params::Positional(&domain))?;
+        Ok(rows.rows.into_iter().flatten().collect())
+    }
+}
+
 fn plan(
     tx: &mut Tx<'_>,
     table: &str,
@@ -384,7 +421,7 @@ fn plan(
     unique: bool,
 ) -> Result<Option<IndexPlan>> {
     let columns = tx.query(
-        "SELECT x.seqno AS seqno, x.cid AS cid, x.name AS name, x.desc AS desc, x.coll AS coll, upper(coalesce(c.type, '')) AS type FROM pragma_index_xinfo(?1) AS x LEFT JOIN pragma_table_xinfo(?2) AS c ON c.cid = x.cid WHERE x.key=1 ORDER BY x.seqno",
+        "SELECT x.seqno AS seqno, x.cid AS cid, x.name AS name, x.desc AS desc, x.coll AS coll, CASE WHEN upper(c.type)='ANY' AND (SELECT strict FROM pragma_table_list(?2) WHERE schema='main') THEN '' ELSE upper(coalesce(c.type, '')) END AS type FROM pragma_index_xinfo(?1) AS x LEFT JOIN pragma_table_xinfo(?2) AS c ON c.cid = x.cid WHERE x.key=1 ORDER BY x.seqno",
         Params::Positional(&[name.into(), table.into()]),
     )?;
     let sql = tx
@@ -426,41 +463,21 @@ fn plan(
             return Ok(None);
         };
         let declared = text(&columns, row, "type").unwrap_or_default();
-        let text_affinity = cid >= 0
-            && !declared.contains("INT")
-            && (declared.contains("CHAR")
-                || declared.contains("CLOB")
-                || declared.contains("TEXT"));
+        let affinity = ComparisonAffinity::declared(&declared);
         let column = text(&columns, row, "name");
         let domain = partial
             .as_ref()
             .zip(column.as_ref())
             .map(|(predicate, column)| finite_domain(predicate, column))
             .unwrap_or_default();
-        let domain = if text_affinity
-            || declared.is_empty()
-            || declared.contains("BLOB")
-            || domain
-                .iter()
-                .all(|value| matches!(value, Value::Integer(_)))
-        {
-            domain
-                .into_iter()
-                .map(|value| match value {
-                    Value::Integer(value) if text_affinity => Value::Text(value.to_string()),
-                    value => value,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let domain = affinity.apply(tx, domain)?;
         terms.push(Term {
             expr,
             column,
             domain,
             desc: integer(&columns, row, "desc").unwrap_or(0) != 0,
             collate: text(&columns, row, "coll").unwrap_or_else(|| "BINARY".into()),
-            floor: if text_affinity {
+            floor: if affinity == ComparisonAffinity::Text {
                 Value::Text(String::new())
             } else {
                 Value::Real(f64::NEG_INFINITY)
@@ -648,7 +665,7 @@ impl IndexPlan {
         )
     }
 
-    fn shapes(&self) -> Vec<(usize, Option<After>, bool)> {
+    fn shapes(&self) -> Vec<PageShape> {
         let n = self.terms.len();
         let mut shapes = vec![(0, None, false), (n, None, true)];
         if self.partial.is_some() {
@@ -1021,6 +1038,47 @@ fn later_segments(tx: &mut Tx<'_>, term: &Term, value: &Value, text: bool) -> Re
     Ok(rows.rows.into_iter().flatten().collect())
 }
 
+fn advances(
+    tx: &mut Tx<'_>,
+    plan: &IndexPlan,
+    prior: &[Value],
+    prior_encoded: &[serde_json::Value],
+    next: &[serde_json::Value],
+) -> Result<bool> {
+    let len = prior.len().min(next.len());
+    let mut params = prior[..len].to_vec();
+    let Some(next_values) = next[..len]
+        .iter()
+        .map(from_json)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(false);
+    };
+    params.extend(next_values);
+    let mut comparisons = Vec::with_capacity(len + 1);
+    for i in 0..len {
+        let collation = plan
+            .terms
+            .get(i)
+            .map_or("BINARY", |term| term.collate.as_str());
+        let p = parameter(i + 1, prior_encoded[i].get("x").is_some());
+        let q = parameter(len + i + 1, next[i].get("x").is_some());
+        let q = format!("{q} COLLATE {}", quote(collation));
+        let greater = if plan.terms.get(i).is_some_and(|term| term.desc) {
+            format!("{p} IS NOT NULL AND ({q} IS NULL OR {q} < {p})")
+        } else {
+            format!("{q} IS NOT NULL AND ({p} IS NULL OR {q} > {p})")
+        };
+        comparisons.push(format!(
+            "CASE WHEN {q} IS {p} THEN NULL WHEN {greater} THEN 1 ELSE 0 END"
+        ));
+    }
+    comparisons.push(usize::from(next.len() > prior.len()).to_string());
+    let sql = format!("SELECT coalesce({}) AS advances", comparisons.join(", "));
+    let result = query_bounded(tx, &sql, Params::Positional(&params), 512 + 64 * len as u64)?;
+    Ok(result.is_some_and(|rows| integer(&rows, 0, "advances") == Some(1)))
+}
+
 pub(crate) enum PageOutcome {
     More,
     Complete,
@@ -1139,6 +1197,21 @@ pub(crate) fn page_index(
         }
         collected.extend(rows);
     }
+    let next_key = collected.last().map(|row| encode_key(row, n, n + 1));
+    let outcome = if state.pending_key.is_none() && collected.len() < page as usize {
+        PageOutcome::Complete
+    } else {
+        let next = state.pending_key.as_deref().or(next_key.as_deref());
+        let advanced = match (next, bound.zip(encoded)) {
+            (Some(next), Some((prior, encoded))) => advances(tx, plan, prior, encoded, next)?,
+            (next, _) => next.is_some(),
+        };
+        if advanced {
+            PageOutcome::More
+        } else {
+            PageOutcome::Unverified
+        }
+    };
     let mut prior_rowid = cursor.as_ref().and_then(|key| key[n].as_i64());
     let mut unique_pairs = Vec::new();
     let mut duplicates = 0;
@@ -1194,15 +1267,10 @@ pub(crate) fn page_index(
         }
         state.duplicates += duplicates;
     }
-    if state.pending_key.is_none() && collected.len() < page as usize {
-        state.key = None;
-        Ok(PageOutcome::Complete)
-    } else {
-        if let Some(row) = collected.last() {
-            state.key = Some(encode_key(row, n, n + 1));
-        }
-        Ok(PageOutcome::More)
+    if next_key.is_some() {
+        state.key = next_key;
     }
+    Ok(outcome)
 }
 
 pub(crate) fn finish_findings(plans: &[IndexPlan], state: &ChunkState) -> Vec<String> {

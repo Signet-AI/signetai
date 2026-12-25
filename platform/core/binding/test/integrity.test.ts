@@ -631,6 +631,53 @@ describe("Rust integrity operation owner", () => {
 		return { last, failures, messages };
 	}
 
+	function sweepIndex(
+		handle: CoreHandle,
+		key: string,
+		table: string,
+		chunk: number,
+		resume: Readonly<Record<string, unknown>> = {},
+	): {
+		readonly last: IntegrityStepResponse | undefined;
+		readonly failures: readonly string[];
+		readonly pages: readonly string[];
+	} {
+		const cursor = `${table}:table`;
+		const pages: string[] = [];
+		const { last, failures } = sweepFrom(
+			handle,
+			key,
+			`${table}:`,
+			{ largeTableRows: 1, scanChunkRows: chunk },
+			(step) => pages.push(step.checkpoint.objectCursor),
+			cursor,
+			`${cursor}\u001f${JSON.stringify({ index: 0, coverage: [`${table}_i`], ...resume })}`,
+		);
+		return { last, failures, pages };
+	}
+
+	function expectVerified(handle: CoreHandle, key: string, table: string, order: string, chunk: number): void {
+		const { last, failures, pages } = sweepIndex(handle, key, table, chunk);
+		expect(failures.slice(0, 1), key).toEqual([]);
+		expect(last, key).toMatchObject({ cursor: `${table}:table`, failedTables: 0, unverifiedIndexes: [] });
+		const visited: number[] = [];
+		for (const page of pages) {
+			const match = /"key":\[.*?\{"i":"(-?\d+)"\}\]/.exec(page);
+			if (match && visited.at(-1) !== Number(match[1])) visited.push(Number(match[1]));
+		}
+		const want = handle
+			.connection()
+			.prepare(order)
+			.all()
+			.map((row) => Number(row.rowid));
+		const ends = [-1, ...visited.map((rowid) => want.indexOf(rowid)), want.length];
+		const gaps = ends.slice(1).map((end, i) => end - Number(ends[i]));
+		expect(
+			gaps.filter((gap) => gap < 1 || gap > chunk),
+			`${key}: visited ${visited.join()} of ${want.join()}`,
+		).toEqual([]);
+	}
+
 	it("detects telemetry index corruption that a 100,001-row table hides from the full check", () => {
 		const handle = fixture();
 		handle
@@ -954,7 +1001,7 @@ describe("Rust integrity operation owner", () => {
 			keys.splice(trial % 3, 0, "active");
 			const order = keys.join(", ");
 			db.exec(`CREATE TABLE zzzz_fuzz(a ${pick(types)}, active INTEGER, b ${pick(types)});
-			CREATE INDEX zzzz_fuzz_keys ON zzzz_fuzz(${order}) WHERE active=1;
+			CREATE INDEX zzzz_fuzz_i ON zzzz_fuzz(${order}) WHERE active=1;
 			PRAGMA reverse_unordered_selects=${trial % 2 ? "ON" : "OFF"}`);
 			const pool = Array.from({ length: 5 }, () => pick(values));
 			const tie = `(${pick(pool)},1,${pick(pool)})`;
@@ -962,28 +1009,13 @@ describe("Rust integrity operation owner", () => {
 				i % 3 ? tie : `(${pick(pool)},${random(5) ? 1 : 0},${pick(pool)})`,
 			);
 			db.exec(`INSERT INTO zzzz_fuzz VALUES ${rows.join(",")}`);
-			const want = db
-				.prepare(`SELECT rowid FROM zzzz_fuzz NOT INDEXED WHERE active=1 ORDER BY ${order}, rowid`)
-				.all()
-				.map((r) => Number(r.rowid));
-			const got: number[] = [];
-			const cursor = "zzzz_fuzz:table";
-			const { last, failures } = sweepFrom(
+			expectVerified(
 				handle,
 				`partial.fuzz-${trial}`,
-				"zzzz_fuzz:",
-				{ largeTableRows: 1, scanChunkRows: 1 },
-				(step) => {
-					if (step.checkpoint.objectCursor.includes('"pending_key":')) return;
-					const match = /"key":\[.*?\{"i":"(-?\d+)"\}\]/.exec(step.checkpoint.objectCursor);
-					if (match) got.push(Number(match[1]));
-				},
-				cursor,
-				`${cursor}\u001f${JSON.stringify({ index: 0, coverage: ["zzzz_fuzz_keys"] })}`,
+				"zzzz_fuzz",
+				`SELECT rowid FROM zzzz_fuzz NOT INDEXED WHERE active=1 ORDER BY ${order}, rowid`,
+				1 + (Math.floor(trial / 6) % 4),
 			);
-			expect(failures.slice(0, 1), `trial ${trial}`).toEqual([]);
-			expect(last, `trial ${trial}`).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
-			expect(got, `trial ${trial}, ${order}`).toEqual(want);
 			db.exec("DROP TABLE zzzz_fuzz");
 		}
 	}, 120_000);
@@ -1238,9 +1270,77 @@ describe("Rust integrity operation owner", () => {
 		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
 	}, 120_000);
 
+	it("verifies a partial key group that fills whole pages", () => {
+		const handle = fixture();
+		handle.connection().exec(`CREATE TABLE zzzz_tie(k TEXT); CREATE INDEX zzzz_tie_i ON zzzz_tie(k) WHERE k IS NOT NULL;
+		INSERT INTO zzzz_tie(rowid,k) VALUES(-8,'same'),(0,'same'),(2,'same'),(3,'same'),(4,'same'),(5,'same'),(6,'tail');
+		PRAGMA reverse_unordered_selects=ON`);
+		for (const chunk of [1, 2, 3, 6]) {
+			expectVerified(
+				handle,
+				`tie.${chunk}`,
+				"zzzz_tie",
+				"SELECT rowid FROM zzzz_tie NOT INDEXED ORDER BY k, rowid",
+				chunk,
+			);
+		}
+	});
+
+	it("visits every entry of finite domains under each column affinity", () => {
+		const handle = fixture();
+		for (const [slot, [columns, key, domain, extra]] of [
+			["(k BLOBINT)", "k", "'01','02'", ""],
+			["(k blobint)", "k DESC", "'01','02'", ""],
+			["(k NUMERIC)", "k DESC", "'1.0',' 2','1e2','01x','0x10',''", ""],
+			["(k DECIMAL)", "k", "'1.0','10','9','x'", ""],
+			["(k double)", "k", "'1.0',' 2','10','x'", ""],
+			["(k FLOATCHAR)", "k", "2,10,'01'", ""],
+			["(k CHARBLOB)", "k DESC", "2,10,'01'", ""],
+			["(k REALBLOB)", "k", "'01',1,'1',2", ""],
+			["(k)", "k DESC", "'01',1,'1',2", ""],
+			["(k ANY) STRICT", "k", "'01',1,'1',2", ""],
+			["(k TEXT COLLATE NOCASE)", "k", "'b','C'", ""],
+			["(k TEXT COLLATE NOCASE)", "k COLLATE BINARY", "'b','C'", ",'B','c'"],
+		].entries()) {
+			const values = `${domain}${extra}`.split(",").map((value) => `(${value})`);
+			const equalities = domain.split(",").map((value) => `k = ${value}`);
+			for (const [form, predicate] of [`k IN (${domain})`, equalities.join(" OR ")].entries()) {
+				const table = `zzzz_domain_${slot}_${form}`;
+				handle.connection().exec(`CREATE TABLE ${table}${columns};
+				INSERT INTO ${table} VALUES ${[...values, ...values, ...values].join(",")};
+				CREATE INDEX ${table}_i ON ${table}(${key}) WHERE ${predicate}`);
+				for (const chunk of [1, 2, 4]) {
+					expectVerified(
+						handle,
+						`${table}.${chunk}`,
+						table,
+						`SELECT rowid FROM ${table} NOT INDEXED ORDER BY ${key}, rowid`,
+						chunk,
+					);
+				}
+			}
+		}
+	}, 120_000);
+
+	it("reports an index unverified when a page cannot pass the saved position", () => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(`CREATE TABLE zzzz_stuck(k INTEGER); CREATE INDEX zzzz_stuck_i ON zzzz_stuck(k) WHERE k IN (1,2);
+		INSERT INTO zzzz_stuck VALUES (1),(1),(1),(2),(2),(2)`);
+		const { last, failures } = sweepIndex(handle, "stuck", "zzzz_stuck", 1, { pending_key: [{ x: "3031" }] });
+		expect(failures.slice(0, 1)).toEqual([]);
+		expect(last).toMatchObject({
+			cursor: "zzzz_stuck:table",
+			failedTables: 0,
+			unverifiedIndexes: ["zzzz_stuck.zzzz_stuck_i"],
+		});
+	});
+
 	it("accepts bounded page plans for the shipped rowid indexes", () => {
 		const handle = fixture();
 		const db = handle.connection();
+		db.exec("PRAGMA synchronous=OFF");
 		const groups = db
 			.prepare(`SELECT i.tbl_name AS name, count(*) AS indexes, p.wr AS withoutRowid
 		FROM sqlite_schema i JOIN pragma_table_list p ON p.name=i.tbl_name AND p.schema='main'
@@ -1291,7 +1391,7 @@ describe("Rust integrity operation owner", () => {
 					checkpointKey: key,
 					scope,
 					limits: budget,
-					scanChunkRows: 16,
+					scanChunkRows: 1,
 				});
 				const state = step.checkpoint.objectCursor;
 				const page = /"index":(\d+),"key":(\[[^\]]*\])/.exec(state);

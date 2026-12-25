@@ -2,7 +2,7 @@
 
 ## Unbounded checks are reported, not run
 
-The background sweep checks large tables with bounded index lookups. Before it uses a lookup, it reads the query plan. An index whose plan needs a temporary sort, or whose seek is not driven by the saved cursor, is recorded as unverified and leaves integrity `degraded`. Each page also runs under a work allowance sized to its rows and key width; a page that exceeds it marks that index unverified. Do not relax either check or report such a sweep as healthy.
+The background sweep checks large tables with bounded index lookups. Before it uses a lookup, it reads the query plan. An index whose plan needs a temporary sort, or whose seek is not driven by the saved cursor, is recorded as unverified and leaves integrity `degraded`. Each page also runs under a work allowance sized to its rows and key width; a page that exceeds it, or that does not move past the saved position, marks that index unverified. Do not relax either check or report such a sweep as healthy.
 
 Why: an unbounded query holds the DB owner past its slice, and a sweep that skips an index silently would claim coverage it does not have.
 
