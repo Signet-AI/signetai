@@ -233,6 +233,31 @@ describe("DbAccessor", () => {
 		});
 		expect(await accessor.withReadDbAsync(count)).toEqual({ n: 1 });
 	});
+	test("does not pool a failed scoped read or replace its original error", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		initDbAccessor(path);
+		const accessor = getDbAccessor();
+		const original = new Error("original read failure");
+		await expect(
+			withScopedReadSession(async () => {
+				await accessor.withReadDbAsync((db) => {
+					if (!("exec" in db) || typeof db.exec !== "function") throw new Error("Expected a SQLite connection");
+					const exec = db.exec;
+					Object.assign(db, {
+						exec(sql: string) {
+							if (sql === "COMMIT" || sql === "ROLLBACK") throw new Error("injected read cleanup failure");
+							Reflect.apply(exec, db, [sql]);
+						},
+					});
+				});
+				throw original;
+			}),
+		).rejects.toMatchObject({ message: original.message, original });
+		expect(
+			await withScopedReadSession(() => accessor.withReadDbAsync((db) => db.prepare("SELECT 1 AS n").get())),
+		).toEqual({ n: 1 });
+	});
 	test("rolled-back writes release statements and leave the writer reusable", () => {
 		const path = tmpDbPath();
 		cleanupDirs.push(join(path, ".."));
@@ -888,7 +913,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:883" },
+				{ siteToken: "db/owner/accessor.test.ts:908" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -921,7 +946,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db/owner/accessor.test.ts:918");
+			}, "db/owner/accessor.test.ts:943");
 		} finally {
 			Date.now = realNow;
 		}
@@ -955,7 +980,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:950" },
+				{ siteToken: "db/owner/accessor.test.ts:975" },
 			);
 		} finally {
 			Date.now = realNow;
