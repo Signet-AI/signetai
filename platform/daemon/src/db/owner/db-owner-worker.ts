@@ -1311,9 +1311,10 @@ export function runDbOwnerWorker(): void {
 		value: unknown,
 		redaction: import("../../recall/scope/pointers").PointerRedaction,
 	): Promise<unknown> {
-		const { pointerRedactionCommand, redactedResponse } = await import("../../recall/scope/pointers");
-		const { input, command } = pointerRedactionCommand(JSON.parse(JSON.stringify(value) ?? "null"), redaction);
-		return redactedResponse(input, isolationCommand(coreHandle, command));
+		const { redactPointerValue } = await import("../../recall/scope/pointers");
+		return redactPointerValue(JSON.parse(JSON.stringify(value) ?? "null"), redaction, (command) =>
+			isolationCommand(coreHandle, command),
+		);
 	}
 
 	async function executeInitialization(agentsDir: string | undefined, context?: JobExecutionContext): Promise<unknown> {
@@ -1563,6 +1564,12 @@ export function runDbOwnerWorker(): void {
 				: executeStatement(job.request.statement, context);
 			if (job.request.redactPointers === undefined || value === undefined) return value;
 			return await redactPointers(value, job.request.redactPointers);
+		}
+		if (job.request.kind === "content_read" && "body" in job.request) {
+			const { redactResponseJson } = await import("../../recall/scope/pointers");
+			return redactResponseJson(job.request.body, job.request.redaction, (command) =>
+				isolationCommand(coreHandle, command),
+			);
 		}
 		if ("command" in job.request) {
 			const mutating = coreOperationMutates(job.request.command.op);

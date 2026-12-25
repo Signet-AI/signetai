@@ -162,6 +162,12 @@ async function executeInlineOwnerRequest(
 			throw new Error(`Unsupported inline owner request: ${request.kind}`);
 		return inlineIsolationCommand(request.command);
 	}
+	if (request.kind === "content_read" && "body" in request) {
+		const isolate = inlineIsolationCommand;
+		if (isolate === null) throw new Error("Unsupported inline owner request: pointer redaction");
+		const { redactResponseJson } = await import("../../recall/scope/pointers");
+		return redactResponseJson(request.body, request.redaction, isolate);
+	}
 	if (request.kind === "query") {
 		const redaction = request.redactPointers;
 		const isolate = inlineIsolationCommand;
@@ -176,9 +182,8 @@ async function executeInlineOwnerRequest(
 					: await invokeAccessorAsync(accessor, "withReadDbAsync", (db) => inlineStatement(db, request.statement));
 		if (redaction === undefined || value === undefined) return value;
 		if (isolate === null) throw new Error("Unsupported inline owner request: pointer redaction");
-		const { pointerRedactionCommand, redactedResponse } = await import("../../recall/scope/pointers");
-		const { input, command } = pointerRedactionCommand(JSON.parse(JSON.stringify(value) ?? "null"), redaction);
-		return redactedResponse(input, isolate(command));
+		const { redactPointerValue } = await import("../../recall/scope/pointers");
+		return redactPointerValue(JSON.parse(JSON.stringify(value) ?? "null"), redaction, isolate);
 	}
 	if (request.kind === "transaction") {
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {

@@ -187,6 +187,8 @@ fn reference(
 struct Collected {
     order: Vec<String>,
     refs: BTreeMap<String, PointerReference>,
+    organization_mode: bool,
+    needs_projection: bool,
 }
 
 impl Collected {
@@ -215,6 +217,14 @@ fn collect(node: &JsonValue, depth: u32, metadata: bool, found: &mut Collected) 
         }
         JsonValue::Object(record) => {
             for (key, item) in record {
+                if !found.needs_projection {
+                    found.needs_projection = (found.organization_mode
+                        && ORGANIZATION_FIELDS.contains(&key.as_str()))
+                        || (matches!(item, JsonValue::Null)
+                            && derived_fields(key)
+                                .iter()
+                                .any(|field| record.contains_key(*field)));
+                }
                 if let Some(reference) = reference(key, item, record) {
                     found.add(reference);
                 }
@@ -289,10 +299,12 @@ fn apply(
     }
 }
 
-fn collected(value: &JsonValue) -> Result<Collected> {
+fn collected(value: &JsonValue, organization_mode: bool) -> Result<Collected> {
     let mut found = Collected {
         order: Vec::new(),
         refs: BTreeMap::new(),
+        organization_mode,
+        needs_projection: false,
     };
     collect(value, 0, false, &mut found)?;
     Ok(found)
@@ -309,8 +321,15 @@ pub fn redact_unreferenced(
     value: &JsonValue,
     organization_mode: bool,
 ) -> Result<Option<RedactedValue>> {
-    if !collected(value)?.order.is_empty() {
+    let found = collected(value, organization_mode)?;
+    if !found.order.is_empty() {
         return Ok(None);
+    }
+    if !found.needs_projection {
+        return Ok(Some(RedactedValue {
+            value: None,
+            complete: true,
+        }));
     }
     Ok(Some(redacted(
         value,
@@ -358,7 +377,13 @@ pub fn redact(
 ) -> Result<RedactedValue> {
     let value = &request.value;
     let organization_mode = request.organization_mode;
-    let found = collected(value)?;
+    let found = collected(value, organization_mode)?;
+    if found.order.is_empty() && !found.needs_projection {
+        return Ok(RedactedValue {
+            value: None,
+            complete: true,
+        });
+    }
     if found.order.len() > MAX_POINTER_REFERENCES {
         return Err(Error::LimitExceeded(
             "Pointer admission limit exceeded".into(),

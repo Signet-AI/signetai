@@ -1,7 +1,9 @@
-import { type JsonValue, type ReaderInput, type RedactedValue, redactUnreferencedPointers } from "@signet/core-binding";
+import { type JsonValue, type ReaderInput, redactUnreferencedJson } from "@signet/core-binding";
 import type { Context, MiddlewareHandler } from "hono";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+
+const MAX_INLINE_POINTER_BYTES = 16 * 1024;
 declare module "hono" {
 	interface ContextVariableMap {
 		readResponseReader: ReaderInput;
@@ -23,6 +25,7 @@ function json(value: unknown): JsonValue {
 }
 
 export function inOriginalOrder(original: JsonValue, projected: JsonValue): JsonValue {
+	if (typeof original === "number" && typeof projected === "number") return original;
 	if (Array.isArray(original) && Array.isArray(projected))
 		return projected.map((item, index) => inOriginalOrder(original[index] ?? null, item));
 	if (
@@ -41,14 +44,10 @@ export function inOriginalOrder(original: JsonValue, projected: JsonValue): Json
 	return ordered;
 }
 
-export function pointerRedactionCommand(value: unknown, redaction: PointerRedaction) {
-	const input = json(value);
+export function pointerRedactionCommand(value: JsonValue, redaction: PointerRedaction) {
 	return {
-		input,
-		command: {
-			op: "content.redactPointers" as const,
-			payload: { reader: redaction.reader, value: input, organizationMode: redaction.organizationMode },
-		},
+		op: "content.redactPointers" as const,
+		payload: { reader: redaction.reader, value, organizationMode: redaction.organizationMode },
 	};
 }
 
@@ -64,20 +63,38 @@ export function responsePointerRedaction(c: Context): PointerRedaction | undefin
 }
 
 export async function redactReadPointers(
-	input: JsonValue,
+	body: string,
 	reader: ReaderInput,
 	organizationMode = true,
-): Promise<JsonValue> {
-	let projected = redactUnreferencedPointers(input, organizationMode);
-	if (projected === null) {
-		const owner = await getDbOwnerForAccessor(getDbAccessor());
-		const { command } = pointerRedactionCommand(input, { reader, organizationMode });
-		projected = await owner.submit<RedactedValue>(
-			{ kind: "content_read", command },
-			{ operation: "content.redactPointers", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 500 },
-		).result;
+): Promise<string | null> {
+	if (body.length <= MAX_INLINE_POINTER_BYTES && Buffer.byteLength(body) <= MAX_INLINE_POINTER_BYTES) {
+		const projected = redactUnreferencedJson(body, organizationMode);
+		if (projected !== null)
+			return projected.value === undefined ? null : JSON.stringify(inOriginalOrder(JSON.parse(body), projected.value));
 	}
-	return projected.value === undefined ? input : inOriginalOrder(input, projected.value);
+	const owner = await getDbOwnerForAccessor(getDbAccessor());
+	return await owner.submit<string | null>(
+		{ kind: "content_read", body, redaction: { reader, organizationMode } },
+		{ operation: "content.redactPointers", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 500 },
+	).result;
+}
+
+export function redactPointerValue(
+	input: JsonValue,
+	redaction: PointerRedaction,
+	isolate: (command: ReturnType<typeof pointerRedactionCommand>) => unknown,
+): JsonValue {
+	return redactedResponse(input, isolate(pointerRedactionCommand(input, redaction)));
+}
+
+export function redactResponseJson(
+	body: string,
+	redaction: PointerRedaction,
+	isolate: (command: ReturnType<typeof pointerRedactionCommand>) => unknown,
+): string | null {
+	const input: JsonValue = JSON.parse(body);
+	const result = redactPointerValue(input, redaction, isolate);
+	return result === input ? null : JSON.stringify(result);
 }
 
 export const readPointerMiddleware: MiddlewareHandler = async (c, next) => {
@@ -91,11 +108,10 @@ export const readPointerMiddleware: MiddlewareHandler = async (c, next) => {
 		!c.res.headers.get("content-type")?.includes("application/json")
 	)
 		return;
-	const input = json(await c.res.clone().json());
-	const result = await redactReadPointers(input, reader, Boolean(c.get("organization")));
+	const replacement = await redactReadPointers(await c.res.clone().text(), reader, Boolean(c.get("organization")));
 	c.set("readPointersRedacted", true);
-	if (result === input) return;
+	if (replacement === null) return;
 	const headers = new Headers(c.res.headers);
 	headers.delete("content-length");
-	c.res = new Response(JSON.stringify(result), { status: c.res.status, headers });
+	c.res = new Response(replacement, { status: c.res.status, headers });
 };

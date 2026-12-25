@@ -442,7 +442,7 @@ export interface DbOwnerIsolationKinds {
 		| "classification.mutate"
 		| "classification.import"
 		| "classification.reconcileSupersede";
-	readonly content_read: "content.read" | "content.publicResponse" | "content.redactPointers";
+	readonly content_read: "content.read" | "content.publicResponse";
 	readonly fts_partition: "fts.partition";
 	readonly embedding_projection: "index.project";
 	readonly vector_search: "search.vector";
@@ -476,6 +476,11 @@ export type DbOwnerWiredIsolationOperation =
 
 export type DbOwnerRequest =
 	| DbOwnerMaintenanceRequest
+	| {
+			readonly kind: "content_read";
+			readonly body: string;
+			readonly redaction: import("../../recall/scope/pointers").PointerRedaction;
+	  }
 	| Extract<DbOwnerIsolationRequest, { readonly command: { readonly op: DbOwnerWiredIsolationOperation } }>
 	| {
 			readonly kind: "session_start_candidates";

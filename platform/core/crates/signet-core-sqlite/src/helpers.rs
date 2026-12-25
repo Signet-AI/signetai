@@ -302,6 +302,15 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                 boolean(p, "organizationMode", false)?,
             )?)
         }
+        "content.redactUnreferencedJson" => {
+            let Ok(json) = serde_json::from_str(text(p, "body")?) else {
+                return value(Option::<signet_core::isolation_contract::RedactedValue>::None);
+            };
+            value(signet_core::isolation_content::content_redact_unreferenced(
+                &json,
+                boolean(p, "organizationMode", false)?,
+            )?)
+        }
         "schema.constants" => value(signet_core::migrations::schema_constants()),
         "compartments.compartment_for" => {
             let ids = field(p, "ids")

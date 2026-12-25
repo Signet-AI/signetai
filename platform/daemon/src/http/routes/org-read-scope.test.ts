@@ -890,7 +890,11 @@ test("B2 own identities and foreign session links survive without transcripts in
 			expect(await response.text()).toContain(`"session_key":"${identity}"`);
 		}
 	}
-	const { redactReadPointers } = await import("../../recall/scope/pointers");
+	const { redactReadPointers: redactJson } = await import("../../recall/scope/pointers");
+	const redactReadPointers = async (value: unknown, reader: ReaderInput) => {
+		const body = JSON.stringify(value);
+		return JSON.parse((await redactJson(body, reader)) ?? body);
+	};
 	const { resolveReadScope, scopeReader } = await import("../../recall/scope/read-scope");
 	const scope = scopeReader(
 		await resolveReadScope({ reach: { kind: "all" }, projects: null }, sessionPrincipal("bob")),
@@ -1169,12 +1173,17 @@ test("scoped JSON without references does not submit a pointer redaction job", a
 	const { readPointerMiddleware } = await import("../../recall/scope/pointers");
 	const scoped = new Hono();
 	const body = '{ "content": "session:example", "sessionId": null }';
+	const overwritten = '{"sessionId":"missing-session","session\\u0049d":null}';
+	const large = JSON.stringify({ content: "scope output ".repeat(100_000) });
+	const bodies: Readonly<Record<string, string>> = {
+		large,
+		overwritten,
+		pointer: '{"sessionId":null,"session\\u0049d":"missing-session"}',
+	};
 	scoped.use("*", readPointerMiddleware);
 	scoped.get("/", (c) => {
 		c.set("readResponseReader", localReader);
-		return c.body(c.req.query("pointer") === "1" ? '{"sessionId":"missing-session"}' : body, 200, {
-			"content-type": "application/json",
-		});
+		return c.body(bodies[c.req.query("case") ?? ""] ?? body, 200, { "content-type": "application/json" });
 	});
 	const owner = await getDbOwnerForAccessor(getDbAccessor());
 	const submit = spyOn(owner, "submit");
@@ -1185,10 +1194,20 @@ test("scoped JSON without references does not submit a pointer redaction job", a
 		const text = await response.text();
 		expect(operations()).not.toContain("content.redactPointers");
 		expect(text).toBe(body);
-		const referenced = await scoped.request("/?pointer=1");
+		const duplicate = await scoped.request("/?case=overwritten");
+		expect(duplicate.status).toBe(200);
+		const duplicateText = await duplicate.text();
+		expect(duplicateText).toBe(overwritten);
+		expect(JSON.parse(duplicateText)).toEqual({ sessionId: null });
+		expect(operations()).not.toContain("content.redactPointers");
+		const referenced = await scoped.request("/?case=pointer");
 		expect(referenced.status).toBe(200);
 		expect(await referenced.json()).toEqual({ sessionId: null });
 		expect(operations().filter((operation) => operation === "content.redactPointers")).toHaveLength(1);
+		const oversized = await scoped.request("/?case=large");
+		expect(oversized.status).toBe(200);
+		expect(await oversized.text()).toBe(large);
+		expect(operations().filter((operation) => operation === "content.redactPointers")).toHaveLength(2);
 	} finally {
 		submit.mockRestore();
 	}
@@ -1230,7 +1249,7 @@ test("memory reads and searches redact session pointers inside their own owner r
 		const alice = scopeReader(
 			await resolveReadScope({ reach: { kind: "all" }, projects: null }, sessionPrincipal("alice")),
 		);
-		expect(await redactReadPointers(JSON.parse(body), alice)).toEqual(JSON.parse(body));
+		expect(JSON.parse((await redactReadPointers(body, alice)) ?? body)).toEqual(JSON.parse(body));
 	} finally {
 		owner.submit = submit;
 	}

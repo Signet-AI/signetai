@@ -58,6 +58,10 @@ export function redactUnreferencedPointers(
 	return pure("content.redactUnreferenced", { value, organizationMode });
 }
 
+export function redactUnreferencedJson(body: string, organizationMode: boolean): Wire.RedactedValue | null {
+	return pure("content.redactUnreferencedJson", { body, organizationMode });
+}
+
 export interface PolicyResults {
 	readonly checkPermission: Wire.PolicyDecisionResult;
 	readonly checkScope: Wire.PolicyDecisionResult;
