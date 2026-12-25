@@ -697,6 +697,33 @@ test("a slow publication commits with its label in the same turn", () => {
 	}
 });
 
+test("a keyword fence does not publish a job queued behind a running one", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha status','alice','global','2026-12-09','2026-12-09')",
+		).run();
+		const first = stageClassification(raw, "cls_shared", { kind: "agent", id: "alice", agentId: "alice" });
+		const second = stageClassification(raw, "cls_hidden", { kind: "memory", id: "V1", agentId: "alice" });
+		raw.prepare("UPDATE org_jobs SET kind='classify',status='running' WHERE id=?").run(first);
+		const published = () =>
+			raw.query("SELECT active_generation FROM fts_shard_repairs WHERE base='memories_fts'").get();
+		const before = published();
+		for (let turn = 0; turn < 30; turn++) {
+			executeTurn(raw, second, "alice");
+			expect(published()).toEqual(before);
+		}
+		expect(executeTurn(raw, second, "alice").status).toBe("pending");
+		raw.prepare("UPDATE org_jobs SET status='complete' WHERE id=?").run(first);
+		runJob(raw, second, "alice");
+		expect(published()).not.toEqual(before);
+		drainAdmission(raw);
+		expect(keywordSearch(raw, "alpha", 10)).toEqual([]);
+	} finally {
+		raw.close();
+	}
+});
+
 test("keyword BM25 and candidate order are independent of unreadable agents, projects, and compartments", () => {
 	const { raw, db } = fixture();
 	try {

@@ -451,6 +451,16 @@ impl Store<'_, '_> {
             .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
         if text(&job, "kind") == Some("classify-preparing") {
             self.admit_job(&request)?;
+            if text(&job, "status") == Some("pending")
+                && self.queued_behind_running(job_id, &request)?
+            {
+                return Ok(progress(
+                    job_id,
+                    ClassificationJobStatus::Pending,
+                    None,
+                    None,
+                ));
+            }
             let fence = JobFence::open(self.tx, job_id)?;
             match prepare_fence_in_tx(self.tx, &fence, &mut turn)? {
                 FencePhase::WaitingVectorProjection => {
