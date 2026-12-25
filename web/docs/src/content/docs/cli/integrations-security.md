@@ -303,7 +303,7 @@ Running `add` again for the same source updates it. For GitHub and Discord, pass
 | `--label <label>` | | Only these labels. Repeatable. |
 | `--doc-path <path>` | | Markdown paths or globs. Repeatable. |
 | `--no-include-comments` | | Skip comments. |
-| `--max-items <count>` | | Most items per repository and resource type. |
+| `--max-items <count>` | | Most items per repository. |
 | `--name <name>` | | Display name. |
 
 `add notion` options: `--token-ref <secret>` (required), `--max-pages <count>` (most recently edited first), and `--name <name>`.

@@ -53,7 +53,7 @@ Document ingest is the main queue consumer. A document moves through `queued`, `
 
 The graph adds structure to recall. Plain episodic recall still works when traversal is off or no entity matches.
 
-Only explicit ontology operations, Dreaming's apply step, and reviewed repair paths write semantic graph state. Retention removes orphaned mention and graph rows when it purges a tombstoned memory.
+Only explicit ontology operations, Dreaming's apply step, and reviewed repair paths write semantic graph state. When retention purges a tombstoned memory, it removes that memory's entity mentions; the entities and their ontology content stay.
 
 With traversal on (the default), recall finds entities named in the query, walks their aspects, attributes, and dependencies, and merges what it finds with keyword and vector hits. With traversal off or without a match, recall uses keyword and vector results, plus an optional graph boost when `graph.boostWeight` is above 0.
 

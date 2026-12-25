@@ -78,7 +78,7 @@ These commands apply a change right away. Each accepts the shared options below.
 | `signet ontology aspect create <entity> <name>` | Create an aspect. |
 | `signet ontology aspect rename <entity> <selector> <new-name>` | Rename an aspect. |
 | `signet ontology aspect archive <entity> <selector>` | Archive an aspect. |
-| `signet ontology aspect merge <entity> <target> <source...> [--new-name <name>]` | Move source aspects' values into the target and archive the sources. To rename the target, run `aspect rename` afterward. |
+| `signet ontology aspect merge <entity> <target> <source...>` | Move source aspects' values into the target and archive the sources. To rename the target, run `aspect rename` afterward. |
 | `signet ontology claim set <entity> <aspect> <group> <claim> --value <text> [--kind <k>]` | Set a claim's current value. |
 | `signet ontology claim archive --attribute-id <id>` | Archive a claim value. |
 | `signet ontology claim restore --attribute-id <id>` | Restore a claim version. |
@@ -120,7 +120,7 @@ Proposals are changes waiting for review.
 | `signet ontology propose --operation <op> --payload-file <path>` | Create a proposal from a JSON object. Also accepts `--confidence`, `--rationale`, `--risk`, and the evidence options below. |
 | `signet ontology import-proposals --file <path>` | Import proposals from a JSON array, `{ "proposals": [...] }`, or `extract` output. The `--source-*` options set default evidence. |
 | `signet ontology entity merge-plan <target> <source...>` | Preview a merge. `--propose` saves it as a proposal; `--force` allows pinned or mixed-type sources. Also accepts `--rationale` and `--evidence-file`. |
-| `signet ontology repair --duplicates` | Find entities with the same canonical name. `--limit` caps the results. `--write-proposals` saves merge proposals and cannot be combined with `--dry-run`. `--orphans` is reserved. |
+| `signet ontology repair --duplicates` | Find entities with the same canonical name. `--limit` caps the results. `--write-proposals` saves merge proposals and cannot be combined with `--dry-run`. |
 
 Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--source-kind`, `--source-id`, `--source-path`, and `--source-root`.
 
@@ -133,7 +133,7 @@ Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--so
 | `signet ontology extract --from <source>` | Find candidate changes in `transcript:<id>`, `artifact:<path>`, or `source:<path>`. |
 | `signet ontology consolidate` | Combine pending proposals into fewer, higher-confidence ones. `--proposals` picks the status to read (default `pending`). |
 
-Both only preview (`--dry-run`) unless you pass `--write-proposals`, which saves the results as pending proposals. Extraction creates proposals only, so `extract --write-assertions` is refused. `--use-provider` uses the configured extraction model, limited by `--provider-timeout-ms` and `--provider-max-tokens`. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
+Both only preview (`--dry-run`) unless you pass `--write-proposals`, which saves the results as pending proposals. Extraction creates proposals only. `--use-provider` uses the configured extraction model, limited by `--provider-timeout-ms` and `--provider-max-tokens`. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
 
 ### Assertions
 
