@@ -1,9 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import * as core from "@signet/core";
+import { ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { closeDbAccessor, initDbAccessor } from "./accessor";
+import { registerDbAccessorCloseParticipant } from "./accessor-lifecycle";
 import { createDbOwnerClient } from "./client";
 import {
 	closeDbOwner,
@@ -39,6 +42,116 @@ async function within(promise: Promise<unknown>): Promise<unknown> {
 	}
 }
 
+class OwnerTransport extends ChildProcess {
+	override stdin = new PassThrough();
+	override stdout = new PassThrough();
+
+	event(event: object): void {
+		this.stdout.write(`${JSON.stringify(event)}\n`);
+	}
+
+	reap(): void {
+		this.emit("close", 0, null);
+	}
+
+	override kill(): boolean {
+		return true;
+	}
+}
+
+async function withOwnerTransport(
+	run: (owner: ReturnType<typeof createDbOwnerClient>, child: OwnerTransport) => Promise<void>,
+) {
+	const directory = await mkdtemp(join(tmpdir(), "db-owner-transport-"));
+	const child = new OwnerTransport();
+	const spawn = spyOn(core, "spawnHidden").mockReturnValue(child);
+	const owner = createDbOwnerClient({ dbPath: join(directory, "signet.db") });
+	try {
+		const started = owner.start();
+		child.event({ type: "ready", pid: 42 });
+		await started;
+		await run(owner, child);
+		expect(spawn).toHaveBeenCalledTimes(1);
+	} finally {
+		spawn.mockRestore();
+		const closing = owner.close();
+		child.reap();
+		await closing;
+		await rm(directory, { recursive: true, force: true });
+	}
+}
+
+test("close rejects queued jobs and distinguishes in-flight reads from writes", async () => {
+	await withOwnerTransport(async (owner, child) => {
+		const request = { kind: "query", statement: query } as const;
+		const deadlineMs = 10_000;
+		const received: string[] = [];
+		const dispatched = Promise.withResolvers<void>();
+		child.stdin.on("data", (chunk: Buffer) => {
+			const line = chunk.toString();
+			if (!line.includes('"type":"submit"')) return;
+			received.push(line);
+			if (received.length === 2) dispatched.resolve();
+		});
+		const inflightRead = owner.submit(request, { ...read, deadlineMs });
+		const inflightWrite = owner.submit(request, { ...write, deadlineMs });
+		const readResult = reason(inflightRead.result);
+		const writeResult = reason(inflightWrite.result);
+		await within(dispatched.promise);
+		expect(received[0]).toContain(inflightRead.job.id);
+		expect(received[1]).toContain(inflightWrite.job.id);
+		const queuedRead = reason(owner.submit(request, { ...read, deadlineMs }).result);
+		const queuedWrite = reason(owner.submit(request, { ...write, deadlineMs }).result);
+		const closing = owner.close();
+		try {
+			expect(await within(queuedRead)).toMatchObject({ code: "DB_OWNER_CLOSED" });
+			expect(await within(queuedWrite)).toMatchObject({ code: "DB_OWNER_CLOSED" });
+			expect(await within(readResult)).toMatchObject({ code: "DB_OWNER_CLOSED" });
+			expect(await within(writeResult)).toMatchObject({
+				code: "DB_OWNER_DIED",
+				message: expect.stringContaining("outcome may be unknown"),
+			});
+			expect(received).toHaveLength(2);
+			const afterClose = reason(Promise.resolve().then(() => owner.submit(request, read)));
+			expect(await within(afterClose)).toMatchObject({ code: "DB_OWNER_CLOSED" });
+		} finally {
+			child.reap();
+			await closing;
+		}
+	});
+});
+
+test("close does not accept a late ready event", async () => {
+	await withOwnerTransport(async (owner, child) => {
+		const closing = owner.close();
+		try {
+			child.event({ type: "ready", pid: 99 });
+			expect(owner.health().pid).toBe(42);
+			expect(owner.health().state).not.toBe("ready");
+		} finally {
+			child.reap();
+			await closing;
+		}
+	});
+});
+
+test("close releases a restart waiting for retired transport reaping", async () => {
+	await withOwnerTransport(async (owner, child) => {
+		child.event({ type: "fatal", error: { code: "TEST_FATAL", message: "owner failed" } });
+		expect(owner.health().state).toBe("failed");
+		const restarting = reason(owner.start());
+		const closing = owner.close();
+		try {
+			await expect(Promise.race([restarting, Bun.sleep(100).then(() => "pending")])).resolves.toMatchObject({
+				code: "DB_OWNER_CLOSED",
+			});
+		} finally {
+			child.reap();
+			await closing;
+		}
+	});
+});
+
 for (const variant of ["same turn", "next microtask", "accessor only"]) {
 	test(`rejects a read at close without spawning another owner (${variant})`, async () => {
 		const directory = await mkdtemp(join(tmpdir(), "db-owner-close-"));
@@ -65,6 +178,44 @@ for (const variant of ["same turn", "next microtask", "accessor only"]) {
 		}
 	});
 }
+
+test("a path close does not revive the owner through a still-open accessor", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "db-owner-close-"));
+	const dbPath = join(directory, "signet.db");
+	initDbAccessor(dbPath, { agentsDir: directory });
+	const owner = createDbOwnerClient({ dbPath });
+	try {
+		await registerDbOwnerClient(dbPath, owner);
+		await closeDbOwner(dbPath);
+		expect(await within(reason(dbOwnerQuery(query, read)))).toMatchObject({ code: "DB_OWNER_CLOSED" });
+	} finally {
+		await closeDbAccessor();
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+let holdAccessorClose: Promise<void> | undefined;
+registerDbAccessorCloseParticipant({ name: "test-hold-before-owner-close", order: 99, close: () => holdAccessorClose });
+
+test("an admitted lookup fails while earlier accessor close participants are draining", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "db-owner-close-"));
+	const dbPath = join(directory, "signet.db");
+	initDbAccessor(dbPath, { agentsDir: directory });
+	const owner = createDbOwnerClient({ dbPath });
+	await registerDbOwnerClient(dbPath, owner);
+	const hold = Promise.withResolvers<void>();
+	holdAccessorClose = hold.promise;
+	const result = reason(dbOwnerQuery(query, read));
+	const closing = closeDbAccessor();
+	try {
+		expect(await within(result)).toMatchObject({ code: "DB_OWNER_CLOSED" });
+	} finally {
+		holdAccessorClose = undefined;
+		hold.resolve();
+		await closing;
+		await rm(directory, { recursive: true, force: true });
+	}
+});
 
 test("queries, transactions and batches fail closed after accessor shutdown", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "db-owner-close-"));
