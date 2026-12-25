@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { reloadRuntimeConfig } from "../../config/runtime-config-store";
 import { configuredHarnesses as readConfiguredHarnesses } from "../../config/workspace-settings";
 import { enumerateHarnessConnectors, inspectHarnessConnector } from "../../harness/health/health.js";
 import { inspectGeneratedMemory } from "../../harness/identity/generated-memory.js";
@@ -41,6 +42,7 @@ export function registerConnectorRoutes(app: Hono): void {
 	});
 
 	app.post("/api/harnesses/regenerate", async (c) => {
+		reloadRuntimeConfig(AGENTS_DIR);
 		const report = await projectHarnessIdentities(AGENTS_DIR, inspectGeneratedMemory);
 		if (report.source === "missing")
 			return c.json({ success: false, error: `No AGENTS.md in ${AGENTS_DIR} to regenerate from` }, 404);
