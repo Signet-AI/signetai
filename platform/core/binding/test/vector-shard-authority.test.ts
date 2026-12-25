@@ -990,6 +990,10 @@ test("vector preparation pages use an ordered range instead of a cohort sort", (
 	}
 });
 
+const publicationFault = `CREATE TRIGGER IF NOT EXISTS fail_publish BEFORE UPDATE OF active_generation ON fts_shard_repairs
+	WHEN old.job_id IS NOT NULL AND old.active_generation IS NOT new.active_generation
+	BEGIN SELECT RAISE(ABORT,'publish_failed'); END`;
+
 test("classification preparation preserves old admission until verified atomic publication", () => {
 	const db = fixture();
 	try {
@@ -1001,9 +1005,7 @@ test("classification preparation preserves old admission until verified atomic p
 		const before = recall(db);
 		expect(before.response.results.map((r) => r.id)).toEqual(["visible-a", "visible-b"]);
 		const jobId = stageClassification(db, { kind: "memory", id: "visible-a", agentId: "default" });
-		db.exec(
-			"CREATE TRIGGER fail_apply BEFORE INSERT ON classification_assignments BEGIN SELECT RAISE(ABORT,'apply_failed'); END",
-		);
+		db.exec(publicationFault);
 		let turns = 0;
 		let failure = "";
 		for (; turns < 60 && failure === ""; turns++) {
@@ -1016,8 +1018,8 @@ test("classification preparation preserves old admission until verified atomic p
 			expect(jobKind(db, jobId)).toBe("classify-preparing");
 		}
 		expect(turns).toBeGreaterThan(1);
-		expect(failure).toContain("apply_failed");
-		db.exec("DROP TRIGGER fail_apply");
+		expect(failure).toContain("publish_failed");
+		db.exec("DROP TRIGGER fail_publish");
 		executeTurn(db, jobId);
 		expect(recall(db).response.results.map((r) => r.id)).toEqual(["visible-b", "bulk-0"]);
 		expect(jobKind(db, jobId)).toBe("classify");
@@ -1088,24 +1090,24 @@ test("restarted connections preserve admission across preparation and publicatio
 		expect(inspect(["a", "b"])).toEqual({ phase: "pending", kind: "classify-preparing" });
 		expect(crash("db.prepare(\"UPDATE memories SET project='beta' WHERE id='b'\").run()")).toBe("ok");
 		expect(inspect(["a", "c"])).toEqual({ phase: "pending", kind: "classify-preparing" });
-		const failing =
-			"db.exec(\"CREATE TRIGGER IF NOT EXISTS fail_apply BEFORE INSERT ON classification_assignments BEGIN SELECT RAISE(ABORT,'apply_failed'); END\");";
+		const phase = "db.query(\"SELECT phase FROM vector_shard_repairs WHERE projection='vec_embeddings'\").get()?.phase";
+		const checkpoint = `db.exec(${JSON.stringify(publicationFault)});const phase=()=>${phase};const initial=phase();for(let i=0;i<60;i++){${turn};if(phase()!==initial)break;if(i===59)throw new Error('fence checkpoint stalled');}`;
 		let outcome = "ok";
 		const phases: string[] = [];
-		for (let i = 0; i < 60 && outcome === "ok"; i++) {
-			outcome = crash(`${failing}${turn}`);
+		const order = ["pending", "copying", "verify", "prepared"];
+		for (let i = 0; i < order.length + 1 && outcome === "ok"; i++) {
+			outcome = crash(checkpoint);
 			const state = inspect(["a", "c"]);
 			expect(state?.kind).toBe("classify-preparing");
 			phases.push(state?.phase ?? "missing");
 		}
-		expect(outcome).toContain("apply_failed");
-		const order = ["pending", "copying", "verify", "prepared"];
+		expect(outcome).toContain("publish_failed");
 		expect(phases.map((phase) => order.indexOf(phase))).toEqual(
 			phases.map((phase) => order.indexOf(phase)).toSorted((left, right) => left - right),
 		);
 		expect(phases.filter((phase) => phase === "prepared").length).toBeGreaterThan(1);
 		expect(phases.at(-1)).toBe("prepared");
-		expect(crash(`db.exec("DROP TRIGGER fail_apply");${turn}`)).toBe("ok");
+		expect(crash(`db.exec("DROP TRIGGER fail_publish");${turn}`)).toBe("ok");
 		expect(inspect(["c"])).toEqual({ phase: "ready", kind: "classify" });
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
