@@ -43,7 +43,7 @@ Response fields are in [Health and status API](/api/health-status/).
 
 ## Network binding
 
-The daemon listens on port `3850` by default. `SIGNET_BIND` sets the listen address, `SIGNET_HOST` is the host the daemon and CLI use for local calls, and `SIGNET_PATH` selects the workspace. See [Network and client connection](/configuration/environment/#network-and-client-connection).
+The daemon listens on port `3850` by default. `SIGNET_PORT` changes the port, `SIGNET_BIND` sets the listen address, `SIGNET_HOST` is the host the daemon and CLI use for local calls, and `SIGNET_PATH` selects the workspace. See [Network and client connection](/configuration/environment/#network-and-client-connection).
 
 `network.mode` in `agent.yaml` is `localhost` (the default) or `tailscale`.
 
@@ -80,7 +80,7 @@ Profiling with a custom bundle is in [Profile the daemon](/cli/profiling/).
 
 ## Configuration changes
 
-The daemon watches `agent.yaml`. Valid changes to `auth`, inference configuration, and the telemetry switch apply without a restart. An invalid file is rejected with an error in the log, and `/health/ready` reports `not_ready` until you fix it.
+The daemon watches `agent.yaml`. Valid changes to `auth`, inference configuration, and the telemetry switch apply without a restart. If you save an invalid file, the daemon keeps the last valid configuration and logs the error, and `/health` reports `degraded` until you fix it.
 
 Restart after changing anything else, such as `network.mode` or pipeline worker settings.
 

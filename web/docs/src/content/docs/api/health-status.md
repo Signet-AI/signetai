@@ -51,7 +51,7 @@ result:
 |---|---|
 | `shutting_down` | Shutdown has begun. |
 | `migrating` | The DB owner is running migrations. |
-| `degraded` | DB owner maintenance is closing or unavailable, `db` is `false`, the workspace is `missing` or `incomplete`, `databaseIntegrity.state` is `corrupt`, `unavailable`, or `degraded`, or `organizationMode.blocked` is `true`. |
+| `degraded` | DB owner maintenance is closing or unavailable, `db` is `false`, the workspace is `missing` or `incomplete`, `config.valid` is `false`, `databaseIntegrity.state` is `corrupt`, `unavailable`, or `degraded`, or `organizationMode.blocked` is `true`. |
 | `healthy` | None of the above. |
 
 **Response fields**
@@ -66,6 +66,7 @@ result:
 | `organizationMode` | `{ requiresTeam, blocked, refusedMode }`. |
 | `remoteFeatures` | Remote host feature policy status string: `ignored`, `valid`, or `invalid(<reason>)`. |
 | `workspace` | `{ status, path, source, reasons }` at startup. `status` is `fresh`, `ready`, `missing`, or `incomplete`; `source` is `env`, `config`, or `default`. |
+| `config` | `{ valid, error }`. `valid` is `false` when the current `agent.yaml` was rejected; the daemon keeps the last valid configuration. |
 | `db` | `true` when the database is ready and responsive. |
 | `workers.dreaming.registered` | `true` once the Dreaming worker is registered; `false` while the pipeline is paused. |
 | `dbWriter` | Write queue pressure: `queued`, `maxQueue`, `oldestWaitMs`, `lastDurationMs`, `active`, `oldestOperation`, `rejected`, `cancelled`, `timedOut`, `lastQueueWaitMs`. `null` when unavailable. |
@@ -376,7 +377,8 @@ Per-queue job counts, oldest dead jobs, and thresholds. Requires the
 - Each count stops at 1,000. `completeness` is `truncated` when there are more,
   `unknown` when the queue cannot be counted, and `exact` otherwise.
 - `thresholds` lists the levels at which a queue is reported as a warning or
-  failure.
+  failure. Override a default with the same key under
+  `memory.pipelineV2.health.queue` in `agent.yaml`.
 - The `summary` queue is retired and reports no work.
 - Returns `503 { "error": "..." }` when the snapshot cannot be read.
 

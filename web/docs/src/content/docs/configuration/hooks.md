@@ -63,7 +63,7 @@ Identity files and their default budgets are described in [Workspace and identit
 |---|---|---|---|
 | `enabled` | `true` | | `false` turns off prompt-time recall. The turn is still recorded in the live transcript |
 | `recallLimit` | `10` | | Maximum recall results requested |
-| `maxInjectChars` | `500` without a `hooks` block | | Character budget for the injected block. Set it whenever you add a `hooks` block |
+| `maxInjectChars` | `500` | | Character budget for the injected block |
 | `minScore` | `0.8` | 0–1 | Minimum recall score for a result to be injected |
 
 Recall runs only when the prompt contains the name or an alias of an entity the agent knows. `embedding.promptSubmitTimeoutMs` limits how long recall can take.
@@ -147,9 +147,3 @@ The command needs a running daemon. It uses the `memoryExtraction` workload from
 | `--json` | | Print result metadata as JSON |
 
 Source and output paths follow the same rules as identity file paths.
-
-## Troubleshooting
-
-### Prompts get more injected context than expected
-
-When `agent.yaml` has a `hooks` block without `userPromptSubmit.maxInjectChars`, the budget is 4,000 characters instead of 500. Set `maxInjectChars` explicitly ([#2368](https://github.com/Signet-AI/signetai/issues/2368)).

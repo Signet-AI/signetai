@@ -104,7 +104,6 @@ The tracker keeps memory embeddings current. It does not run when `embedding.pro
 | `guardrails.maxContentChars` | `800` | 50–100000 | `remember` content longer than this is split into several memories, unless the request has `structured` data. Oversized content cannot be combined with `supersedes`. |
 | `guardrails.chunkTargetChars` | `600` | 50–50000 | Target size for that split, which breaks on sentences |
 | `guardrails.recallTruncateChars` | `500` | 50–100000 | Recall shortens result content to this many characters and appends `[truncated]` |
-| `guardrails.contextBudgetChars` | `4000` | 200–100000 | Fallback budget for prompt-submit injection. Set [`hooks.userPromptSubmit.maxInjectChars`](/configuration/hooks/#userpromptsubmit) instead. |
 
 ## Sub-agent context
 
@@ -132,6 +131,7 @@ The hints worker asks a model for questions a future query might use to find eac
 | `hints.enabled` | `true` | | Run the worker and search hints in recall |
 | `hints.max` | `5` | 1–10 | Hints requested per memory |
 | `hints.timeout` | `60000` | 5000–120000 | Model call deadline in ms |
+| `hints.maxTokens` | `1024` | 64–8192 | Output token limit for each request |
 | `hints.poll` | `5000` | 1000–60000 | Delay between worker cycles in ms |
 
 ## Reflections
@@ -154,7 +154,7 @@ Dreaming settings live under `memory.dreaming`, not `memory.pipelineV2`. [Dreami
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
-| `enabled` | `false` | | Run scheduled passes. `signet setup --non-interactive --enable-dreaming` sets it on an existing workspace. |
+| `enabled` | `true` | | Run scheduled passes |
 | `tokenThreshold` | `100000` | 10000–1000000 | Unprocessed evidence, in tokens, that starts a pass |
 | `maxInterval` | `21600000` (6 h) | 300000–604800000 | Start a pass when evidence is waiting and this many ms have passed since the last one |
 | `backfillOnFirstRun` | `true` | | Run a first pass when evidence exists and no pass has run |

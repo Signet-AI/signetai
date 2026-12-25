@@ -8,7 +8,7 @@ Signet reads most settings from `agent.yaml`. The environment variables below ov
 ## Where variables take effect
 
 - **Daemon.** The daemon reads its environment when it starts. Restart it after changing a daemon variable.
-- **Daemon started by `signet daemon start`.** With systemd or launchd, the CLI passes these variables from your shell to the daemon: `SIGNET_PATH`, `SIGNET_HOST`, `SIGNET_BIND`, `SIGNET_DAEMON_RUNTIME`, the `SIGNET_TELEMETRY_*` variables, `HOME`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `HERMES_HOME`, `KIMI_SHARE_DIR`, and `KIMI_CODE_HOME`. For other variables, see [Troubleshooting](#troubleshooting).
+- **Daemon started by `signet daemon start`.** With systemd or launchd, the CLI passes the `SIGNET_*` daemon settings on this page, except passwords and API keys, from your shell to the daemon. It also passes `HOME`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `HERMES_HOME`, `KIMI_SHARE_DIR`, and `KIMI_CODE_HOME`. For other variables, see [Troubleshooting](#troubleshooting).
 - **CLI.** Each `signet` command reads the environment of the shell that runs it.
 - **Generated harness config.** `signet sync`, `signet setup`, and `signet connector install` write some variables, such as the daemon URL, agent ID, and hook timeouts, into the harness's own config files. Rerun `signet sync` after changing them. See [Remote harness connectors](/remote-connectors/).
 - **Runtime plugins.** The OpenCode, pi, Oh My Pi, OpenClaw, and Hermes Agent integrations read variables from the harness process.
@@ -22,13 +22,13 @@ Signet reads most settings from `agent.yaml`. The environment variables below ov
 | `XDG_CONFIG_HOME` | `~/.config` | Parent of `signet/workspace.json`, the saved workspace selection | CLI, daemon, connectors |
 | `SIGNET_AGENT_WORKSPACE` | `$SIGNET_PATH/agents/<agent>` | Named-agent workspace for the Hermes Agent plugin | Hermes Agent |
 
-The precedence among these is defined in [Workspace selection](/configuration/workspace-identity/#workspace-selection). Standalone connector installers (`npx @signetai/connector-<harness> install`) use only `--path`, `SIGNET_PATH`, and `~/.agents`, so pass `--path` to target any other workspace.
+The precedence among these is defined in [Workspace selection](/configuration/workspace-identity/#workspace-selection). Standalone connector installers (`npx @signetai/connector-<harness> install`) use the same order after `--path`.
 
 ## Network and client connection
 
 | Variable | Default | Effect | Read by |
 |---|---|---|---|
-| `SIGNET_PORT` | `3850` | Port that clients use for the local daemon URL, and the listen port of a daemon you run directly | daemon, CLI, connectors, plugins |
+| `SIGNET_PORT` | `3850` | Port that clients use for the local daemon URL, and the daemon's listen port | daemon, CLI, connectors, plugins |
 | `SIGNET_HOST` | `127.0.0.1` | Host that clients use for the local daemon URL. A hostname or IP address, not a URL | daemon, CLI, connectors, plugins |
 | `SIGNET_BIND` | from `network.mode` | Daemon listen address. `signet daemon start` uses `SIGNET_HOST` when this is unset. An address other than loopback needs `team` mode. See [Network binding](/daemon/#network-binding) | daemon, `signet daemon start` |
 | `SIGNET_DAEMON_URL` | unset | Daemon origin for clients, such as `https://signet.example.com`, without a path or credentials | CLI, connectors, plugins |
@@ -147,4 +147,4 @@ What is collected and how to turn it off are described in [Telemetry](/analytics
 
 ### The daemon does not see a variable you exported
 
-With systemd or launchd, `signet daemon start` does not pass most shell variables, such as provider API keys, to the daemon ([#2371](https://github.com/Signet-AI/signetai/issues/2371)). Store API keys as [Signet secrets](/secrets/), and on Linux set other variables in your systemd user environment before you start the daemon.
+With systemd or launchd, `signet daemon start` never passes passwords or API keys to the daemon, because other programs can read a service's settings. Store provider API keys as [Signet secrets](/secrets/), and the admin password hash as [`auth.login.password.passwordHash`](/auth/#password-login-configuration). On Linux, set other variables that are not passed, such as `OLLAMA_HOST`, in your systemd user environment before you start the daemon.

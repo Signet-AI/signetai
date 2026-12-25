@@ -3,11 +3,11 @@ title: "Configuration"
 description: "How Signet loads agent.yaml, which changes apply live, and which page owns each top-level key."
 ---
 
-Signet reads operator configuration from `agent.yaml` in the workspace root. `signet setup` writes the first version. You can edit it by hand or in the dashboard, and some commands, such as `signet accelerate`, edit it for you. [Workspace selection](/configuration/workspace-identity/#workspace-selection) decides which workspace root is used.
+Signet reads operator configuration from `agent.yaml` in the workspace root. `signet setup` writes the first version. You can edit it by hand or in the dashboard, and some commands, such as `signet accelerate`, edit it for you. [Workspace selection](/configuration/workspace-identity/#workspace-selection) decides which workspace root is used. The file must be named `agent.yaml`. If the workspace has only an `AGENT.yaml` or `config.yaml`, the daemon refuses to start and asks you to rename it.
 
 ## Startup migrations
 
-When the daemon starts, it upgrades an older `agent.yaml` in place: it renames old keys, moves legacy provider and model settings into `inference`, and removes some retired keys. `configVersion` records the result. The current version is `9`. If you write a new file by hand, put `configVersion: 9` at the top.
+When the daemon starts, it upgrades an older `agent.yaml` in place: it renames old keys, moves legacy provider and model settings into `inference`, and removes some retired keys. It keeps the original as `agent.yaml.v<old version>.bak`. `configVersion` records the result. The current version is `10`. `signet setup` writes it; if you write a new file by hand, put `configVersion: 10` at the top.
 
 ## Validation
 
@@ -17,9 +17,11 @@ The daemon validates the file at startup and on every change:
 - Wrong values in `embedding`, `search`, `network`, and `auth` reject the file. So do invalid `device`, `onnxRuntimePath`, and `cudaLibraryPaths` values under `memory.pipelineV2.reranker`. The error names the file and the bad field.
 - [Retired keys](#retired-keys) reject the file.
 - Out-of-range numbers under `memory.pipelineV2` and `memory.dreaming` are clamped. Most values of the wrong type use the default.
-- Unknown keys are ignored.
+- Unknown keys are ignored. A key that Signet no longer reads, such as `memory.pipelineV2.claudeCode`, logs one warning.
 
-An invalid file stops the daemon at startup. A rejected live change is logged as `Rejected runtime config change`. Fix the file right away, or restore a backup.
+An invalid file stops the daemon at startup. An invalid `inference` section alone does not: the daemon starts, but model calls fail.
+
+If you save an invalid change or delete the file while the daemon runs, it keeps using the last valid configuration. It logs `Rejected runtime config change`, and [`GET /health`](/api/health-status/#get-health) reports `degraded` with the error in `config` until the file is valid again.
 
 ## When changes apply
 
@@ -81,4 +83,4 @@ Also remove `search.alpha`, which is retired. Dreaming instructions belong in `m
 
 ### A setting you disabled is on again after the first start
 
-If `agent.yaml` has no `configVersion`, the first daemon start can change `enabled: false` settings to `true`. Set them back to `false` and restart the daemon ([#2168](https://github.com/Signet-AI/signetai/issues/2168)).
+If `agent.yaml` has no `configVersion`, or one below 2, the first daemon start changes `graph.enabled`, `reranker.enabled`, and `autonomous.enabled` under `memory.pipelineV2`, and `search.rehearsal_enabled`, from `false` to `true`. Set them back to `false` and restart the daemon.

@@ -88,7 +88,9 @@ signet daemon start --runtime bun-js
 | `--runtime <runtime>` | `compiled` (default) or `bun-js`. A different runtime than the running one stops the daemon first. `SIGNET_DAEMON_RUNTIME` sets the same value. |
 | `--daemon-js-path <path>` | Built `daemon.js` to run. Requires `bun-js`. See [Profile the daemon](/cli/profiling/). |
 
-Start fails when the workspace is missing or incomplete. Run `signet setup` first.
+The daemon listens on `SIGNET_PORT`, or on 3850 when it is not set. Start fails if another workspace's daemon already answers on that port.
+
+Start also fails when the workspace is missing or incomplete. Run `signet setup` first.
 
 ### `signet daemon restart`
 
