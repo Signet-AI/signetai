@@ -70,7 +70,7 @@ inference:
       endpoint: https://open.bigmodel.cn/api/coding/paas/v4
 `;
 
-const zai = { model: "glm-5.3-flash", providerFamily: "zai-coding-cn" };
+const zai = [{ model: "glm-5.3-flash", provider: "zai-coding-cn" }];
 
 describe("MemoryBench launcher", () => {
 	test("treats loopback inference endpoints as local so they need no API key", () => {
@@ -567,7 +567,7 @@ describe("MemoryBench launcher", () => {
 				),
 			).toEqual(["a/b", "c/d"]);
 			expect(openRouterSnapshotModels({}, zai)).toEqual([]);
-			expect(openRouterSnapshotModels({}, { model: "e/f", providerFamily: "openrouter" })).toEqual(["e/f"]);
+			expect(openRouterSnapshotModels({}, [{ model: "e/f", provider: "openrouter" }])).toEqual(["e/f"]);
 
 			const snapshot = await captureOpenRouterSnapshot(baseUrl, "or-test-key", ["a/b"]);
 			const startPath = writeOpenRouterSnapshot(root, "start", snapshot);

@@ -222,7 +222,8 @@ describe("benchmark launchers", () => {
 			expect(benchData()).toEqual(before);
 
 			expect(plan).toMatchObject({ questions: { mode, count } });
-			expect(result.output).toContain(`MemoryBench command: bun src/index.ts ${(plan?.command as string[]).join(" ")}`);
+			const line = result.output.split("\n").find((text) => text.startsWith("MemoryBench command: bun src/index.ts "));
+			expect(line?.split(" ").slice(4)).toEqual(plan?.command);
 		},
 		60_000,
 	);
@@ -388,11 +389,11 @@ inference:
 		expect(ingest).toMatchObject({
 			profile: "rules",
 			questions: { mode: "ids", count: 12 },
-			dreaming: local,
+			dreaming: [local],
 			extraction: local,
 			embeddings: { provider: "native" },
 		});
-		expect(evaluate).toMatchObject({ profile: "rules", dreaming: local, answering: local, judge: local });
+		expect(evaluate).toMatchObject({ profile: "rules", dreaming: [local], answering: local, judge: local });
 		expect(result.output).not.toContain("SIGNET_BENCH_EMBEDDING");
 		expect(existsSync(join(root, "canary"))).toBe(false);
 	}, 60_000);
@@ -418,11 +419,7 @@ inference:
 		const result = canary();
 
 		expect(result.status).not.toBe(0);
-		expect(result.output).toContain("needs an API key");
-		expect(
-			wrapper(["ingest", "--local-only", "--dry-run", "--workspace", join(root, "canary")], { ZAI_API_KEY: "test" })
-				.output,
-		).toContain("--local-only refuses a remote model: dreaming glm-5.3-flash");
+		expect(result.output).toContain("--local-only refuses a remote model: dreaming background/default glm-5.3-flash");
 	}, 60_000);
 
 	function localWorkspace(embedding: string, extraTarget = ""): string {
@@ -442,38 +439,6 @@ ${extraTarget}`,
 		return join(root, "local");
 	}
 
-	const POLICY = "  policies:\n    auto:\n      mode: strict\n      defaultTargets: [background/default]\n";
-
-	test.each([
-		["its workload", `${POLICY}  workloads:\n    memoryExtraction:\n      target: agent/default\n`],
-		["its default policy", POLICY.replace("[background/default]", "[agent/default]")],
-		["the policy for this task", `${POLICY}      taskTargets:\n        memory_extraction: [agent/default]\n`],
-		[
-			"the benchmark agent",
-			`${POLICY}  agents:\n    memorybench:\n      pinnedTargets:\n        memory_extraction: agent/default\n`,
-		],
-	])(
-		"a reused workspace plans the model named by %s",
-		(_, routing) => {
-			const agent = "    agent:\n      executor: acpx\n      acpx:\n        agent: codex\n        bin: /usr/bin/acpx\n";
-			const models = "      models:\n        default:\n          model: agent-model\n";
-			const workspace = localWorkspace("", `${agent}${models}${routing}`);
-
-			const result = wrapper(["ingest", "--dry-run", "--workspace", workspace], {
-				OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
-			});
-
-			expect(result.status, result.output).toBe(0);
-			expect(plans(result.output)[0]).toMatchObject({
-				dreaming: { model: "agent-model", provider: "acpx", endpoint: null },
-			});
-			const local = localOnly(workspace);
-			expect(local.status).not.toBe(0);
-			expect(local.output).toContain("a remote model: dreaming agent-model");
-		},
-		60_000,
-	);
-
 	const localOnly = (
 		workspace: string,
 		args: string[] = [],
@@ -484,6 +449,115 @@ ${extraTarget}`,
 			OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
 			...env,
 		});
+
+	const target = (name: string, fields: string): string =>
+		`    ${name}:\n${fields}      models:\n        default:\n          model: ${name}-model\n`;
+
+	test("a reused workspace plans every model it may use", () => {
+		const acpx = "      executor: acpx\n      acpx:\n        agent: codex\n        bin: /usr/bin/acpx\n";
+		const ollama = "      executor: ollama\n      endpoint: http://127.0.0.1:11434/v1\n";
+		const pin = "  agents:\n    memorybench:\n      pinnedTargets:\n        memory_extraction: agent/default\n";
+		const proxied = "      executor: anthropic\n      endpoint: https://proxy.example.com/team?key=sentinel\n";
+		const others = `${target("agent", acpx)}${target("small", ollama)}${target("proxied", proxied)}`;
+		const workspace = localWorkspace("", `${others}${pin}`);
+
+		const result = wrapper(["ingest", "--dry-run", "--workspace", workspace], {
+			OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
+		});
+
+		expect(result.status, result.output).toBe(0);
+		expect(plans(result.output)[0]?.dreaming).toEqual([
+			{
+				target: "background/default",
+				model: "local-model",
+				provider: "openai-compatible",
+				endpoint: "http://127.0.0.1:8000/v1",
+			},
+			{ target: "agent/default", model: "agent-model", provider: "acpx", endpoint: null },
+			{ target: "small/default", model: "small-model", provider: "ollama", endpoint: "http://127.0.0.1:11434/v1" },
+			{
+				target: "proxied/default",
+				model: "proxied-model",
+				provider: "anthropic",
+				endpoint: "https://proxy.example.com/team",
+			},
+		]);
+		expect(result.output).not.toContain("Workspace setup:");
+		expect(localOnly(workspace).output).toContain(
+			"--local-only refuses a remote model: dreaming agent/default agent-model (acpx default endpoint)",
+		);
+	}, 60_000);
+
+	test("a new Ollama workspace plans the default endpoint setup leaves it with", () => {
+		const env = {
+			SIGNET_BENCH_DREAMING_PROVIDER_FAMILY: "ollama",
+			SIGNET_BENCH_DREAMING_ENDPOINT: "http://127.0.0.1:9999/v1",
+			OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
+		};
+
+		const result = wrapper(["ingest", "--dry-run"], env);
+
+		expect(result.status, result.output).toBe(0);
+		expect(plans(result.output)[0]).toMatchObject({ dreaming: [{ provider: "ollama", endpoint: null }] });
+		expect(wrapper(["ingest", "--dry-run", "--local-only"], env).output).toContain("--local-only refuses");
+	}, 60_000);
+
+	test("a reused Ollama workspace on its default endpoint needs no key", () => {
+		const account =
+			"  accounts:\n    memorybench:\n      kind: api\n      providerFamily: ollama\n      credentialRef: SIGNET_BENCH_DREAMING_API_KEY\n";
+		const ollama = target("small", "      executor: ollama\n      account: memorybench\n");
+
+		const result = wrapper(["ingest", "--dry-run", "--workspace", localWorkspace("", `${ollama}${account}`)], {
+			OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
+		});
+
+		expect(result.status, result.output).toBe(0);
+	}, 60_000);
+
+	test.each([
+		["anthropic", "http://127.0.0.1:8000", false],
+		["ollama", "http://127.0.0.1:11434", true],
+		["llama-cpp", "http://localhost:8080/v1", true],
+		["ollama", "https://models.example.com", false],
+		["acpx", "http://127.0.0.1:8000/v1", false],
+	])(
+		"--local-only with a second %s target at %s: accepted %p",
+		(executor, endpoint, accepted) => {
+			const acpx = executor === "acpx" ? "      acpx:\n        agent: codex\n        bin: /usr/bin/acpx\n" : "";
+			const fields = `      executor: ${executor}\n      endpoint: ${endpoint}\n${acpx}`;
+
+			const result = localOnly(localWorkspace("", target("second", fields)));
+
+			expect(result.status === 0, result.output).toBe(accepted);
+		},
+		60_000,
+	);
+
+	test.each([
+		["SIGNET_BENCH_DREAMING_API_KEY", "", false],
+		["SIGNET_BENCH_DREAMING_API_KEY", "test", true],
+		["TEAM_OPENROUTER_KEY", "", true],
+	])(
+		"a reused workspace that reads its key from %s with OPENROUTER_API_KEY=%j: accepted %p",
+		(credentialRef, OPENROUTER_API_KEY, accepted) => {
+			const account = `  accounts:\n    memorybench:\n      kind: api\n      providerFamily: openrouter\n      credentialRef: ${credentialRef}\n`;
+			const local = "      executor: ollama\n      endpoint: http://127.0.0.1:11434\n      account: other\n";
+			const other = `    other:\n      kind: api\n      providerFamily: zai-coding-cn\n      credentialRef: ${credentialRef}\n`;
+			const routed = `${target("first", local)}${target("routed", "      executor: openrouter\n      account: memorybench\n")}`;
+
+			const result = wrapper(
+				["ingest", "--dry-run", "--workspace", localWorkspace("", `${routed}${account}${other}`)],
+				{
+					OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
+					OPENROUTER_API_KEY,
+				},
+			);
+
+			expect(result.status === 0, result.output).toBe(accepted);
+			if (!accepted) expect(result.output).toContain("needs an API key for openrouter");
+		},
+		60_000,
+	);
 
 	test.each([
 		["https://embed.example.com", false],
@@ -510,7 +584,7 @@ ${extraTarget}`,
 			const result = localOnly(workspace);
 
 			expect(result.status, result.output).toBe(0);
-			expect(plans(result.output)[0]).toMatchObject({ dreaming: { endpoint: "http://127.0.0.1:8000/v1" } });
+			expect(plans(result.output)[0]).toMatchObject({ dreaming: [{ endpoint: "http://127.0.0.1:8000/v1" }] });
 		},
 		60_000,
 	);
@@ -523,7 +597,7 @@ ${extraTarget}`,
 			"",
 			"    extra:\n      executor: anthropic\n      models:\n        default:\n          model: remote\n",
 			[],
-			"inference target extra",
+			"dreaming extra/default remote",
 		],
 		["", "", ["-p", "rag"], "MemoryBench provider rag"],
 	])(
@@ -601,7 +675,7 @@ ${extraTarget}`,
 			});
 
 			expect(plans(result.output)[0]).toMatchObject({
-				dreaming: { endpoint: "http://127.0.0.1:8000/dreaming" },
+				dreaming: [{ endpoint: "http://127.0.0.1:8000/dreaming" }],
 				judge: { endpoint: "http://127.0.0.1:8000/local" },
 				extraction: { endpoint: "http://127.0.0.1:8000/openai" },
 			});

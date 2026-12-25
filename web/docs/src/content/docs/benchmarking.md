@@ -60,9 +60,10 @@ This command:
 5. Stops the daemon and deletes the temporary root.
 
 Before it runs, the wrapper prints the run id, the workspace path, the daemon
-URL, a `Run plan:` JSON line, the setup command, and the exact MemoryBench
-command. The plan holds the profile, the model and endpoint of each role,
-embeddings, Dreaming policies, and the question selection. The question count is
+URL, a `Run plan:` JSON line, the setup command of a new workspace, and the
+exact MemoryBench command. The plan holds the profile, the model and endpoint of
+each role, embeddings, Dreaming policies, and the question selection. For a
+reused workspace, it lists every model Dreaming may use. The question count is
 `null` when the dataset has not been downloaded yet; it is only resolved from
 LongMemEval or `dreaming-scenarios` data already on disk. The daemon serves
 its dashboard at that URL while the run is active.
@@ -118,7 +119,7 @@ MemoryBench.
 | Flag | Effect |
 |------|--------|
 | `--dry-run` | Print the run plan and the setup and MemoryBench commands, then exit. Skips the build, daemon, and OpenRouter snapshots, and creates no workspace. |
-| `--local-only` | For `run` and `ingest`: refuse a run that is configured to call anything off this machine. It checks the configured destinations, not what a local server then does with a request, such as redirecting it. Every model and every inference target in a reused workspace must be on a loopback endpoint (Dreaming through the `openai-compatible` family), the embedding provider must be `native`, `none`, or on a loopback endpoint, and unless it is `none`, a configured `base_url` or `OLLAMA_HOST` must be loopback too, because `native` falls back to them (an `OLLAMA_HOST` that is not a URL is ignored, as the daemon does), the MemoryBench provider must be one of Signet's own (any profile), and no OpenRouter price snapshot may be needed. Daemon telemetry is turned off. Dataset and embedding model downloads are not blocked. The check reads `agent.yaml`: a reused workspace whose vector index was built with a remote provider still uses that provider until the index is rebuilt. |
+| `--local-only` | For `run` and `ingest`: refuse a run that is configured to call anything off this machine. It checks the configured destinations, not what a local server then does with a request, such as redirecting it. Every model, including every inference target of a reused workspace, must have a loopback endpoint (for Dreaming, through `openai-compatible`, `ollama`, or `llama-cpp`), the embedding provider must be `native`, `none`, or on a loopback endpoint, and unless it is `none`, a configured `base_url` or `OLLAMA_HOST` must be loopback too, because `native` falls back to them (an `OLLAMA_HOST` that is not a URL is ignored, as the daemon does), the MemoryBench provider must be one of Signet's own (any profile), and no OpenRouter price snapshot may be needed. Daemon telemetry is turned off. Dataset and embedding model downloads are not blocked. The check reads `agent.yaml`: a reused workspace whose vector index was built with a remote provider still uses that provider until the index is rebuilt. |
 | `--full` | Run every question instead of the default sample. |
 | `--profile <name>` | `dreaming` (default), `rules`, or `supermemory-parity`. See [Profiles](#profiles). |
 | `--no-build` | Skip `bun run build`. The dashboard is still built if `surfaces/dashboard/build/index.html` is missing. |
