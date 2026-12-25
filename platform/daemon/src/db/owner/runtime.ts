@@ -484,7 +484,6 @@ const retiredClientClosures = new Map<string, Promise<void>>();
 const closingOwners = new Map<string | undefined, Promise<void>>();
 const lifetimes = new Map<string, AbortController>();
 const closedAccessors = new WeakSet<DbAccessor>();
-let lastClosedAccessorPath: string | undefined;
 
 function assertOwnerAdmissionOpen(dbPath?: string): void {
 	if (isDbAccessorClosing() || closingOwners.has(undefined) || closingOwners.has(dbPath)) {
@@ -671,8 +670,6 @@ export async function getDbOwner(dbPath?: string): Promise<DbOwnerClient> {
 		return await resolveDbOwnerClient(dbPath, dbOwnerLifetime(dbPath));
 	}
 	if (isolatedTestAccessor !== null) return inlineOwner(isolatedTestAccessor);
-	if (lastClosedAccessorPath !== undefined && (dbPath === undefined || dbPath === lastClosedAccessorPath))
-		throw new DbOwnerClosedError();
 	throw new DbOwnerError("DB_OWNER_NOT_INITIALIZED", "DB owner is not initialized");
 }
 export async function getDbRecallOwner(dbPath?: string): Promise<DbOwnerClient> {
@@ -1250,10 +1247,7 @@ export function closeDbOwner(dbPath?: string): Promise<void> {
 registerDbAccessorCloseParticipant({
 	name: "db-owner",
 	order: 100,
-	close: (dbPath) => {
-		if (dbPath !== undefined) lastClosedAccessorPath = dbPath;
-		return closeDbOwner(dbPath);
-	},
+	close: closeDbOwner,
 });
 
 export async function dbOwnerSourceEvidenceEligibility(
