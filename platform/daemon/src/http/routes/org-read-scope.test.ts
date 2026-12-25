@@ -1091,6 +1091,27 @@ test("B7 byte streaming preserves multibyte characters at every chunk boundary",
 		db.prepare("DELETE FROM session_transcripts WHERE session_key='b7-unicode'").run(),
 	);
 }, 60000);
+test("large scoped documents survive owner pointer projection", async () => {
+	const content = "large document ".repeat(1_200_000);
+	getDbAccessor().withWriteTx((db) =>
+		db
+			.prepare(
+				"INSERT INTO documents(id,source_type,status,raw_content,created_at,updated_at,agent_id,author_user_id,compartment_id) VALUES ('ptr2-large-doc','text','completed',?,?,?,'beta','bob',?)",
+			)
+			.run(content, at, at, compartment),
+	);
+	try {
+		const path = "/api/documents/ptr2-large-doc?agentId=beta";
+		const response = await request(path, "carol");
+		expect(response.status).toBe(200);
+		expect(Buffer.byteLength(response.body)).toBeGreaterThan(16 * 1024 * 1024);
+		expect(JSON.parse(response.body)).toMatchObject({ id: "ptr2-large-doc", raw_content: content });
+		expect((await request(path, "alice")).status).toBe(404);
+	} finally {
+		getDbAccessor().withWriteTx((db) => db.prepare("DELETE FROM documents WHERE id='ptr2-large-doc'").run());
+	}
+}, 60000);
+
 test("large scoped transcript reads preserve their checked row", async () => {
 	const content = "T".repeat(17 * 1024 * 1024);
 	getDbAccessor().withWriteTx((db) =>

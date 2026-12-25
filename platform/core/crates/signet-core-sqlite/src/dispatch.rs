@@ -331,12 +331,30 @@ enum CallOutput {
     ExportPage(signet_core::maintenance_contract::OfflineExportPageResponse),
 }
 
+#[derive(Deserialize)]
+struct EnvelopeOperation {
+    op: String,
+}
+
+const MAX_POINTER_ENVELOPE_BYTES: usize = 64 * 1024 * 1024;
+
+fn admit_call_size(request: &[u8]) -> Result<()> {
+    if request.len() <= signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
+        return Ok(());
+    }
+    if request.len() <= MAX_POINTER_ENVELOPE_BYTES
+        && rmp_serde::from_slice::<EnvelopeOperation>(request)
+            .is_ok_and(|header| header.op == "content.redactPointers")
+    {
+        return Ok(());
+    }
+    Err(Error::Invalid("Core request exceeds byte limit".into()))
+}
+
 pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
     let mut abort_on_error = true;
     let result = (|| -> Result<CallOutput> {
-        if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
-            return Err(Error::Invalid("Core request exceeds byte limit".into()));
-        }
+        admit_call_size(request)?;
         let envelope: Envelope =
             rmp_serde::from_slice(request).map_err(|e| Error::Invalid(e.to_string()))?;
         if let Err(error) = instance.admit_import_call(&envelope.op) {
