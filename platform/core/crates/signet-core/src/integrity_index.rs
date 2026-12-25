@@ -10,12 +10,14 @@ pub(crate) struct IntegrityFinding {
     pub(crate) table: String,
     #[serde(default)]
     pub(crate) rootpage: i64,
+    #[serde(default)]
+    pub(crate) schema_version: i64,
     pub(crate) messages: Vec<String>,
 }
 
 impl IntegrityFinding {
-    pub(crate) fn covers(&self, table: &str, rootpage: i64) -> bool {
-        self.table == table && self.rootpage == rootpage
+    pub(crate) fn clearable_by(&self, table: &str, rootpage: i64, schema_version: i64) -> bool {
+        self.table == table && self.rootpage == rootpage && self.schema_version == schema_version
     }
 }
 

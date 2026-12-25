@@ -424,7 +424,7 @@ describe("Rust integrity operation owner", () => {
 		corrupt(handle);
 		const db = handle.connection();
 		db.exec(
-			"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,schema_version,updated_at) VALUES('repair.step',char(65534),(SELECT schema_version FROM pragma_schema_version),'before'); CREATE TRIGGER deny_sweep_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'sweep audit unavailable'); END; UPDATE db_integrity_checkpoints SET schema_version=(SELECT schema_version FROM pragma_schema_version) WHERE checkpoint_key='repair.step'",
+			"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,schema_version,updated_at) VALUES('repair.step',char(65534),(SELECT schema_version FROM pragma_schema_version),'before'); CREATE TEMP TRIGGER deny_sweep_audit BEFORE INSERT ON main.audit_events BEGIN SELECT RAISE(ABORT,'sweep audit unavailable'); END",
 		);
 		const payload = { checkpointKey: "repair.step", scope, limits: budget };
 		const detected = mutation<IntegrityStepResponse>(handle, "integrity.step", "sweep-detect", payload);
@@ -437,9 +437,7 @@ describe("Rust integrity operation owner", () => {
 			n: 0,
 		});
 		expect(check(handle, "table", "telemetry_events").ok).toBe(false);
-		db.exec(
-			"DROP TRIGGER deny_sweep_audit; UPDATE db_integrity_checkpoints SET schema_version=(SELECT schema_version FROM pragma_schema_version) WHERE checkpoint_key='repair.step'",
-		);
+		db.exec("DROP TRIGGER deny_sweep_audit");
 		let result = mutation<IntegrityStepResponse>(handle, "integrity.step", "sweep-repair", payload);
 		expect(mutation(handle, "integrity.step", "sweep-repair", payload)).toEqual(result);
 		expect(db.query("SELECT count(*) n FROM audit_events WHERE id='integrity:sweep-repair'").get()).toEqual({ n: 1 });
@@ -2218,6 +2216,79 @@ describe("Rust integrity operation owner", () => {
 		},
 		120_000,
 	);
+
+	function carriedFindings(handle: CoreHandle, key: string): readonly { readonly table: string }[] {
+		const stored = handle
+			.connection()
+			.query("SELECT object_cursor c FROM db_integrity_checkpoints WHERE checkpoint_key=?")
+			.get<{ c: string }>(key)?.c;
+		return stored?.startsWith("\u0001") ? JSON.parse(stored.slice(1))[2] : [];
+	}
+
+	it("keeps a finding when a new table reuses the damaged table's name and root page", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec("CREATE TABLE zzza_filler(value)");
+		violateCheck(handle, "zzzz_bounded");
+		const rootpage = (table: string) =>
+			db.query("SELECT rootpage p FROM sqlite_schema WHERE name=?").get<{ p: number }>(table)?.p;
+		const damaged = rootpage("zzzz_bounded");
+		const key = "table.reused";
+		const payload = { largeTableRows: 10 };
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject({ failedTables: 1 });
+		db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO zzzz_bounded SELECT 1 FROM n;
+		ALTER TABLE zzzz_bounded RENAME TO zzzz_renamed`);
+		db.exec("DROP TABLE zzza_filler");
+		db.exec("CREATE TABLE zzzz_bounded(value INTEGER)");
+		expect(rootpage("zzzz_bounded")).toBe(damaged);
+		for (let i = 0; i < 2; i++) expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(lostTable);
+		expect(operatorCheck(handle)).toMatchObject({ check: { ok: false }, clearedFindings: [] });
+		db.exec("DELETE FROM zzzz_renamed WHERE value=9");
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(lostTable);
+		expect(operatorCheck(handle).clearedFindings).toEqual(["zzzz_bounded"]);
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(healthySweep);
+	}, 120_000);
+
+	it.each([
+		{ change: "nothing", sql: "", clears: true },
+		{ change: "an unrelated table", sql: "CREATE TABLE zzzz_unrelated(value)", clears: false },
+		{ change: "a vacuum", sql: "VACUUM", clears: false },
+	])(
+		"lets the sweep clear a fixed table only while the schema is unchanged: $change",
+		({ sql, clears }) => {
+			const handle = fixture();
+			const db = handle.connection();
+			violateCheck(handle, "zzzz_bounded");
+			const key = "table.cookie";
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
+			if (sql !== "") db.exec(sql);
+			for (let i = 0; i < 2; i++) expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
+			expect(carriedFindings(handle, key)).toHaveLength(1);
+			db.exec("DELETE FROM zzzz_bounded WHERE value=9");
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(clears ? healthySweep : lostTable);
+			expect(operatorCheck(handle).clearedFindings).toEqual(clears ? [] : ["zzzz_bounded"]);
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
+		},
+		120_000,
+	);
+
+	it("bounds carried findings without forgetting that more tables failed", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		const tables = Array.from({ length: 70 }, (_, i) => `zzzz_many_${String(i).padStart(2, "0")}`);
+		for (const table of tables) violateCheck(handle, table);
+		const key = "table.many";
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 70 });
+		expect(carriedFindings(handle, key).map(({ table }) => table)).toEqual([...tables.slice(0, 63), "(other tables)"]);
+		for (const table of tables) db.exec(`DELETE FROM ${table} WHERE value=9`);
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({
+			status: "degraded:integrity-unverified",
+			failedTables: 0,
+			checkpoint: { unverifiedIndexes: ["(other tables)"] },
+		});
+		expect(operatorCheck(handle).clearedFindings).toEqual(["(other tables)"]);
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
+	}, 120_000);
 
 	it("restarts the sweep when an operator check clears a table it already counted as failed", () => {
 		const handle = fixture();
