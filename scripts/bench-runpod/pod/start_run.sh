@@ -97,8 +97,8 @@ plan=$(sed -n 's/^Run plan: //p' <<< "$planned")
 questions=$(python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin)['questions']['count']))" <<< "$plan")
 policy_sha=$(python3 -c "import json,sys; p=json.load(sys.stdin)['policies']; print(p if p == 'default' else p['sha256'][:12])" <<< "$plan")
 echo "Run plan: $plan"
-mv /workspace/runs/$run.cmd.sh.new /workspace/runs/$run.cmd.sh
 rm -f /workspace/runs/$run.exit /workspace/runs/$run.collected /workspace/runs/$run.pulled
+mv /workspace/runs/$run.cmd.sh.new /workspace/runs/$run.cmd.sh
 eval "cat $redir /workspace/runs/$run.meta" <<EOF
 {"run":"$run","system":"signet-dreaming","start":$(date +%s),"resume":$resume,"dream_conc":$conc,"policies":"$policy_sha","selection":"${sel[*]}","questions":$questions,"plan":$plan,"commit":"$(git -C $SIGNET_DIR rev-parse --short HEAD)","ref":"$SIGNET_REF","gpu":"$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)","cost_per_hr":$COST_PER_HR,"pod":"${RUNPOD_POD_ID:-}"}
 EOF

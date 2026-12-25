@@ -367,6 +367,24 @@ inference:
 		expect(readdirSync(join(pod, "runs")).sort()).toEqual(["kept-ws", "kept.cmd.sh"]);
 	}, 60_000);
 
+	test("an interrupted resume does not pair its command with the earlier exit", () => {
+		mkdirSync(join(pod, "runs/cut-ws"), { recursive: true });
+		write(join(pod, "runs/cut.cmd.sh"), "echo earlier\n");
+		write(join(pod, "runs/cut.exit"), "0\n");
+		checkpoint("cut", ["q1"]);
+		write(
+			join(root, "bin/mv"),
+			'#!/usr/bin/env bash\nPATH=/usr/bin:/bin mv "$@"\n[[ $1 == *.cmd.sh.new ]] && kill -KILL $PPID\n',
+		);
+		chmodSync(join(root, "bin/mv"), 0o755);
+
+		const result = exec("bash", [join(pod, "kit/pod/start_run.sh"), "cut", "--resume"]);
+
+		expect(result.status, result.output).toBeNull();
+		expect(readFileSync(join(pod, "runs/cut.cmd.sh"), "utf8")).toContain("bench-memory.ts");
+		expect(existsSync(join(pod, "runs/cut.exit"))).toBe(false);
+	}, 60_000);
+
 	test("a pod checkout older than the kit is refused with how to update it", () => {
 		rmSync(join(repo, "memorybench/src/cli/commands/plan.ts"));
 
@@ -524,6 +542,26 @@ ${extraTarget}`,
 		expect(result.status, result.output).toBe(0);
 		expect(plans(result.output)[0]?.dreaming).toEqual([]);
 	}, 60_000);
+
+	test.each([
+		["  enabled: false\n  targets: {}\n", true],
+		["  enabled: true\n  targets: {}\n", false],
+		["  targets: {}\n", false],
+	])(
+		"a reused workspace without targets and %j: accepted %p",
+		(inference, accepted) => {
+			const workspace = join(root, "empty");
+			write(join(workspace, "agents/data/signet.db"), "");
+			write(join(workspace, "agents/agent.yaml"), `inference:\n${inference}`);
+
+			const result = wrapper(["ingest", "--dry-run", "--workspace", workspace]);
+
+			expect(result.status === 0, result.output).toBe(accepted);
+			if (accepted) expect(plans(result.output)[0]?.dreaming).toEqual([]);
+			else expect(result.output).toContain("The workspace has no inference target with a model");
+		},
+		60_000,
+	);
 
 	test("a reused Ollama workspace on its default endpoint needs no key", () => {
 		const account =

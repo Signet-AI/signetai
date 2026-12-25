@@ -835,6 +835,7 @@ function resolveMemoryBenchPlan(args: string[], env: NodeJS.ProcessEnv): MemoryB
 const SIGNET_PROVIDERS: ReadonlySet<string> = new Set(["signet", "signet-dreaming", "signet-supermemory-parity"]);
 
 const workspaceAgentSchema = z.object({
+	inference: z.object({ enabled: z.unknown() }).partial().optional(),
 	embedding: z
 		.object({ provider: z.string().optional(), base_url: z.string().optional(), endpoint: z.string().optional() })
 		.optional(),
@@ -870,6 +871,7 @@ function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSc
 	const config: unknown = parseYaml(readFileSync(join(agentsDir, "agent.yaml"), "utf8"));
 	const routing = parseRoutingConfig(config);
 	if (!routing.ok) throw new Error(routing.error.message);
+	const workspace = workspaceAgentSchema.parse(config);
 	const { accounts, enabled, targets } = routing.value;
 	const models = Object.entries(targets).flatMap(([targetId, target]) =>
 		Object.entries(target.models).map(([modelId, { model }]) => ({
@@ -879,7 +881,8 @@ function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSc
 			endpoint: target.endpoint && target.executor !== "acpx" ? printableUrl(target.endpoint) : null,
 		})),
 	);
-	if (models.length === 0) throw new Error("The workspace has no inference target with a model");
+	const turnedOff = !enabled && workspace.inference?.enabled !== undefined;
+	if (models.length === 0 && !turnedOff) throw new Error("The workspace has no inference target with a model");
 	const keyed = Object.values(targets).filter(
 		({ account = "" }) => enabled && accounts[account]?.credentialRef === BENCH_CREDENTIAL_ENV,
 	);
@@ -887,7 +890,7 @@ function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSc
 		({ endpoint, executor }) => !(endpoint ? isLocalEndpoint(endpoint) : LOCAL_EXECUTORS.has(executor)),
 	);
 	return {
-		...workspaceAgentSchema.parse(config),
+		...workspace,
 		dreaming: enabled ? models : [],
 		keyFor: remote ? (remote.endpoint ? printableUrl(remote.endpoint) : remote.executor) : null,
 		providerFamily: accounts[(remote ?? keyed[0])?.account ?? ""]?.providerFamily ?? "",
