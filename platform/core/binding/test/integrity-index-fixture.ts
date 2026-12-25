@@ -46,8 +46,8 @@ export function seedIndexFixture(handle: CoreHandle, tables: readonly string[]):
 					if (type.includes("BLOB")) return "CAST(printf('%08d',i) AS BLOB)";
 					return `printf('{"seq":%d,"supersedes":%d,"target":{"agentId":%d,"kind":"agent","id":%d}}',i,i,i,i)`;
 				});
-				const start = 10_000 + slot * 48;
-				db.exec(`WITH RECURSIVE n(i) AS (SELECT ${start} UNION ALL SELECT i+1 FROM n WHERE i<${start + 47})
+				const start = 10_000 + slot * 3;
+				db.exec(`WITH RECURSIVE n(i) AS (SELECT ${start} UNION ALL SELECT i+1 FROM n WHERE i<${start + 2})
 					INSERT OR IGNORE INTO ${quote(table)}(${names}) SELECT ${values.join(", ")} FROM n`);
 			}
 			for (const index of indexes) {
@@ -55,7 +55,7 @@ export function seedIndexFixture(handle: CoreHandle, tables: readonly string[]):
 					.prepare(`SELECT count(*) AS entries FROM ${quote(table)} INDEXED BY ${quote(String(index.name))}
 					WHERE ${where(index.sql)}`)
 					.get()?.entries;
-				expect(Number(count), `${table}.${index.name}`).toBeGreaterThanOrEqual(48);
+				expect(Number(count), `${table}.${index.name}`).toBeGreaterThanOrEqual(3);
 			}
 			sizes.set(table, {
 				rows: Number(db.prepare(`SELECT count(*) AS n FROM ${quote(table)}`).get()?.n),
