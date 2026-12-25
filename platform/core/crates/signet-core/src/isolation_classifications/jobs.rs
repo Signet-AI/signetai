@@ -497,6 +497,7 @@ impl Store<'_, '_> {
         let mut done = false;
         let mut inspected = 0;
         while inspected < TURN_INSPECTED
+            && (inspected == 0 || !turn.expired())
             && usize::try_from(cursor.updated - initial).unwrap_or(usize::MAX) < TURN_ROWS
         {
             let (rows, next, finished) = if request.target.kind == ClassificationTargetKind::Memory

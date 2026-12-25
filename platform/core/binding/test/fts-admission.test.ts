@@ -1642,3 +1642,51 @@ setTimeout(() => db.exec("COMMIT"), 300);`,
 		rmSync(directory, { recursive: true, force: true });
 	}
 });
+
+const slowLabelRow =
+	"CREATE TEMP TRIGGER slow_label AFTER UPDATE OF compartment_id ON memories BEGIN SELECT (WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000000) SELECT max(i) FROM n); END";
+
+function labeled(raw: Database): number {
+	return (
+		raw.query<{ n: number }, []>("SELECT count(*) n FROM memories WHERE compartment_id IS NOT NULL").get()?.n ?? -1
+	);
+}
+
+function stageRemoval(db: Database, target: ClassificationTarget): string {
+	const queued = isolationCall(coreHandle(db), "classification.mutate", {
+		op: "enqueue",
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		principal: officer,
+		id: "cls_hidden",
+		target,
+		remove: true,
+	});
+	if (queued.op !== "enqueue") throw new Error(`classification.mutate answered ${queued.op}`);
+	return queued.result.jobId;
+}
+
+test("an expired label turn commits exactly one row and resumes after it", () => {
+	const { raw } = fixture();
+	try {
+		bulk(raw, "D", "alice", 6);
+		drainAdmission(raw);
+		const target: ClassificationTarget = { kind: "agent", id: "alice", agentId: "alice" };
+		const apply = stageClassification(raw, "cls_hidden", target);
+		raw.exec(slowLabelRow);
+		const steps = (jobId: string) => {
+			const counts = [labeled(raw)];
+			for (let turn = 0; turn < 100; turn++) {
+				const progress = executeTurn(raw, jobId, "alice");
+				const count = labeled(raw);
+				if (count !== counts.at(-1)) counts.push(count);
+				if (progress.status === "complete") return counts;
+			}
+			throw new Error("classification job did not finish");
+		};
+		expect(steps(apply)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+		expect(steps(stageRemoval(raw, target))).toEqual([6, 5, 4, 3, 2, 1, 0]);
+	} finally {
+		raw.close();
+	}
+});
