@@ -21,6 +21,8 @@ signet sources list
 
 Signet indexes the Markdown files below the vault root. It skips hidden files and folders, including `.obsidian/` and `.trash/`. Repeat `--exclude` for anything else that should stay out of recall; the dashboard form has no exclude field. Attachments and other non-Markdown files are not indexed.
 
+If one vault contains another, each note belongs to the innermost vault around it, even if that vault excludes the note. After you add or remove the inner vault, its notes can be missing from recall for a few scans.
+
 The vault's folders and files also become entities in the knowledge graph, and wiki links become links between them.
 
 ## GitHub
@@ -110,10 +112,13 @@ A snapshot exports a source's indexed artifacts so you can back up or move a sou
 ## Updates
 
 - **Obsidian vaults and harness memory files** are scanned continuously while the daemon runs.
-- **GitHub, Notion, web, and Discord `rest` and `desktop-cache` sources** sync when you add them, change their settings, or re-index them. Re-index to pick up new content.
-- **Discord `gateway-tail`** receives events as they happen.
+- **Notion sources** sync about every five minutes, and less often, down to once an hour, while syncs keep failing.
+- **GitHub, web, and Discord `rest` and `desktop-cache` sources** sync when you add them, change their settings, or re-index them. Re-index to pick up new content.
+- **Discord `gateway-tail`** receives events as they happen and reconnects when the daemon starts.
 
 Re-index a source from its row on the dashboard or with [`POST /api/sources/:sourceId/reindex`](/api/documents-sources/#post-apisourcessourceidreindex). To change its settings, use [`PATCH /api/sources/:sourceId`](/api/documents-sources/#patch-apisourcessourceid).
+
+A note you delete, rename, empty, or exclude leaves the index after the next full scan of the vault. A renamed note is indexed under its new path.
 
 When a file changes, claims that cite it stay. A claim written by Dreaming is flagged for review if the file no longer contains the text it quotes.
 
@@ -129,7 +134,7 @@ The source row on the dashboard shows the source's health. [`GET /api/sources/:s
 
 ## Removing a source
 
-Start the daemon first. If it isn't running, `remove` deletes only the settings and the indexed content stays in the database ([#2553](https://github.com/Signet-AI/signetai/issues/2553)).
+Start the daemon first. If it isn't running, `remove` exits with an error and changes nothing.
 
 ```bash
 signet sources remove obsidian:...
@@ -160,8 +165,10 @@ Every `/api/connectors` route returns `410 Gone` with `code: "CONNECTORS_RETIRED
 
 ### Recall still returns notes you deleted from a vault
 
-Notes deleted or renamed in an Obsidian vault can stay in Signet under their old path ([#2552](https://github.com/Signet-AI/signetai/issues/2552)). Remove the source with the daemon running, then add it again.
+Signet keeps missing notes when it can't read the whole vault, or when the vault folder has no notes, as with an unmounted drive. The source's job then shows as paused with the reason; fix that and the next full scan removes them.
+
+A vault with more than 50,000 notes is never read in one scan, so its deleted notes stay. Remove the source, then add it again.
 
 ### A `gateway-tail` Discord source stops receiving messages
 
-It does not reconnect after a daemon restart ([#2551](https://github.com/Signet-AI/signetai/issues/2551)). Re-index the source to start it again.
+The job ends with an error when Discord refuses the connection, for example because of a bad token. Fix the cause, then re-index the source.

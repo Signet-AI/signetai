@@ -192,9 +192,10 @@ or update a source and queue an index job. They return `202`:
 ```
 
 `created` is `false` when an existing source with the same ID was updated.
-When an index job for the source is already queued or running, `job` is that
-job. Posting the same root, guild set, repo set, `tokenRef`, or URL again
-updates the existing source; omitted fields keep their stored values.
+When an index job with the same settings is already queued or running, `job` is
+that job; new settings cancel it and `job` is its replacement. Posting the same
+root, guild set, repo set, `tokenRef`, or URL again updates the existing source;
+omitted fields keep their stored values.
 Validation failures return `400` with an `error` message and do not change the
 source. Indexing runs after the response, so fetch and sync failures do not
 appear in it.
@@ -248,9 +249,10 @@ Sources being deleted are omitted. In organization mode, `indexJob` is always
 |-------|-------|
 | `status` | `queued`, `running`, `complete`, `paused`, or `error`. |
 | `queuedAt`, `startedAt`, `finishedAt` | ISO timestamps. |
+| `lastRunAt` | When the last run ended. A scheduled run that finds nothing new updates only this field. |
 | `scanned`, `total`, `indexed`, `currentPath` | Progress. |
 | `statusMessage` | For example `embeddings pending - provider down` while embeddings wait for the provider. |
-| `partial`, `pauseReason`, `resumeFrontier` | Set on a `paused` job, which stopped because the embedding provider is unavailable. `resumeFrontier` is the file path the next scan resumes from, or `null`. |
+| `partial`, `pauseReason`, `resumeFrontier` | Set on a `paused` job, a vault scan that was incomplete. `pauseReason` is `provider_unavailable` when the embedding provider is unavailable, otherwise a sentence. `resumeFrontier` is the file path the next scan resumes from, or `null`. |
 | `error` | Set on an `error` job. |
 
 ### GET /api/sources/:sourceId/health
@@ -271,7 +273,7 @@ Return one source, its stats, and its health diagnostics.
     "chunkCoverage": 0.6,
     "failures": { "total": 1, "recoverable": 1 },
     "checkpoints": { "total": 20, "partial": 1, "stale": 0 },
-    "purge": { "deletedArtifacts": 0, "orphanChunks": 0 },
+    "purge": { "deletedArtifacts": 0, "retainedArtifacts": 0, "orphanChunks": 0 },
     "semantic": {
       "entities": 12,
       "aspects": 3,
@@ -291,7 +293,7 @@ The first matching row applies:
 | `health.status` | When |
 |-----------------|------|
 | `unhealthy` | `permission.status` is `denied`. |
-| `degraded` | Source failures, partial or stale Discord checkpoints, tombstones (`purge.deletedArtifacts`), or orphan chunks. |
+| `degraded` | Source failures, partial or stale Discord checkpoints, removed items whose text is still stored (`purge.retainedArtifacts`), or orphan chunks. |
 | `healthy` | The source has artifacts, chunks, or imported conversations. |
 | `unknown` | The source could not be inspected. `error` explains why. |
 | `empty` | The source has no artifacts, chunks, or imported conversations. |
@@ -392,7 +394,8 @@ What each mode indexes:
 - `rest`: guilds, channels, forums, threads, members, and messages, with the
   optional content selected above.
 - `gateway-tail`: message, channel, thread, and member changes as they happen.
-  The index job stays open until the source is deleted.
+  The index job stays open and starts again with the daemon. It ends with status
+  `error` if Discord closes the connection with an error that can't be retried.
 - `desktop-cache`: messages and DMs found in the local cache. After a complete
   scan, messages no longer in the cache are removed.
 
@@ -477,7 +480,8 @@ Every success response carries `removal`: `removed`, `pending`, or
 
 `202` with `pending: true` and `removal: "pending"` when a cleanup step
 failed. The source is hidden from `GET /api/sources`. Retry the same `DELETE`,
-or restart the daemon to retry it.
+or restart the daemon to retry it. Until the deletion succeeds, other changes to
+the source return `409`.
 
 `200` with `cleanupPending: true` and `removal: "cleanup_pending"` when the
 source is deleted but cleanup is still finishing in the background. Until
