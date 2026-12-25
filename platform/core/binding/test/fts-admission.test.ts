@@ -3,6 +3,7 @@ import {
 	maintenanceCall,
 	migrate,
 	open,
+	openConnection,
 	initializeFtsPartitionRepairs as partitionRepair,
 	type ClassificationJobProgress,
 	type ClassificationTarget,
