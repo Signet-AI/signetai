@@ -634,27 +634,38 @@ test("classification publishes keyword membership without a shared-statistics wi
 			);
 		const before = read();
 		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "V1", agentId: "alice" });
+		const observed: ReturnType<typeof read>[] = [];
+		const turnUntilFailure = () => {
+			for (let turn = 1; turn <= 100; turn++) {
+				try {
+					executeTurn(raw, jobId, "alice");
+				} catch (error) {
+					return { turn, failure: error instanceof Error ? error.message : String(error) };
+				} finally {
+					observed.push(read());
+					if (Bun.deepEquals(observed.at(-1), before)) expect(preparing(raw, jobId)).toBe(true);
+				}
+			}
+			throw new Error("fault was not reached");
+		};
+		raw.exec(
+			"CREATE TRIGGER fail_publish BEFORE UPDATE OF active_generation ON fts_shard_repairs WHEN old.job_id IS NOT NULL AND old.active_generation IS NOT new.active_generation BEGIN SELECT RAISE(ABORT,'publish_failed'); END",
+		);
+		const unpublished = turnUntilFailure();
+		expect(unpublished.failure).toContain("publish_failed");
+		expect(unpublished.turn).toBeGreaterThan(1);
+		expect(observed).toEqual(observed.map(() => before));
+		raw.exec("DROP TRIGGER fail_publish");
 		raw.exec(
 			"CREATE TRIGGER fail_apply BEFORE INSERT ON classification_assignments BEGIN SELECT RAISE(ABORT,'apply_failed'); END",
 		);
-		let turns = 0;
-		let failure = "";
-		for (; turns < 100 && failure === ""; turns++) {
-			try {
-				expect(executeTurn(raw, jobId, "alice").phase).toBe("preparing-shards");
-			} catch (error) {
-				failure = error instanceof Error ? error.message : String(error);
-			}
-			expect(read()).toEqual(before);
-			expect(preparing(raw, jobId)).toBe(true);
-		}
-		expect(turns).toBeGreaterThan(1);
-		expect(failure).toContain("apply_failed");
+		expect(turnUntilFailure().failure).toContain("apply_failed");
 		raw.exec("DROP TRIGGER fail_apply");
 		runJob(raw, jobId, "alice");
 		drainAdmission(raw);
 		const after = read();
 		expect(after.map((row) => row.id)).toEqual(["V2"]);
+		for (const rows of observed) expect([before, after]).toContainEqual(rows);
 		db.prepare("UPDATE memories SET content='alpha alpha alpha secret beta' WHERE id='V1'").run();
 		expect(read()).toEqual(after);
 		const rowid = raw.prepare<{ rowid: number }, []>("SELECT rowid FROM memories WHERE id='V1'").get()?.rowid;
@@ -866,6 +877,83 @@ test("a keyword fence drains a deferred bulk-write backlog before it publishes",
 		raw.close();
 	}
 });
+test("an expired fence turn leaves a prepared keyword base unpublished while rows are dirty", () => {
+	const { raw, db } = fixture();
+	try {
+		raw.exec(
+			"DELETE FROM embedding_index_state; DROP TABLE IF EXISTS vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+		);
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha status','alice','global','2026-12-09','2026-12-09')",
+		).run();
+		db.prepare(
+			"INSERT INTO embeddings(id,content_hash,source_id,source_type,agent_id,vector,dimensions,chunk_text,created_at) VALUES('E1','E1','V1','memory','alice',?,3,'','2026-12-09')",
+		).run(Buffer.from(new Float32Array([1, 0, 0]).buffer));
+		drainAdmission(raw);
+		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "V1", agentId: "alice" });
+		const repairState = () =>
+			raw
+				.query(
+					"SELECT phase,job_id,(SELECT count(*) FROM fts_shard_dirty WHERE base='memories_fts') dirty FROM fts_shard_repairs WHERE base='memories_fts'",
+				)
+				.get();
+		const prepared = { phase: "prepared", job_id: null, dirty: 0 };
+		const vectorState = () =>
+			raw.query("SELECT phase FROM vector_shard_repairs WHERE projection='vec_embeddings'").get();
+		raw.exec("UPDATE fts_shard_repairs SET phase='prepared',job_id='held' WHERE base='memories_fts'");
+		for (let turn = 0; turn < 20 && vectorState()?.phase !== "prepared"; turn++)
+			expect(executeTurn(raw, jobId, "alice").phase).toBe("preparing-shards");
+		raw.exec("UPDATE fts_shard_repairs SET phase='pending',job_id=NULL WHERE base='memories_fts'");
+		for (let turn = 0; turn < 10 && !Bun.deepEquals(repairState(), prepared); turn++)
+			repairFtsAdmissionStepInTx(raw, "memories_fts");
+		expect(repairState()).toEqual(prepared);
+		raw.exec("UPDATE memories SET content='fresh words' WHERE id='V1'");
+		raw.exec(
+			"CREATE TEMP VIEW fts_shard_pending_rows AS SELECT * FROM main.fts_shard_pending_rows WHERE (WITH RECURSIVE n(i) AS (VALUES(length(base)) UNION ALL SELECT i+1 FROM n WHERE i<1000000) SELECT max(i) FROM n)>0",
+		);
+		for (let turn = 0; turn === 0 || (turn < 20 && vectorState()?.phase !== "prepared"); turn++) {
+			raw.exec("UPDATE vector_shard_repairs SET phase='verify',cursor='' WHERE projection='vec_embeddings'");
+			expect(executeTurn(raw, jobId, "alice").phase).toBe("preparing-shards");
+			expect(repairState()).toEqual({ ...prepared, dirty: 1 });
+		}
+		expect(vectorState()?.phase).toBe("prepared");
+		raw.exec("DROP VIEW temp.fts_shard_pending_rows");
+		runJob(raw, jobId, "alice");
+		expect(
+			raw
+				.query(
+					"SELECT count(*) n FROM fts_shard_dirty d JOIN memories m ON m.rowid=d.rowid WHERE d.base='memories_fts' AND m.id<>'V1'",
+				)
+				.get(),
+		).toEqual({ n: 0 });
+	} finally {
+		raw.close();
+	}
+});
+
+test("a keyword fence drains rows dirtied in a base it already owns before it publishes", () => {
+	const { raw } = fixture();
+	try {
+		bulk(raw, "O", "alice", 250);
+		drainAdmission(raw);
+		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "O1", agentId: "alice" });
+		for (let turn = 0; turn < 20 && fence(raw, jobId) === undefined; turn++) executeTurn(raw, jobId, "alice");
+		expect(fence(raw, jobId)).toBeDefined();
+		expect(preparing(raw, jobId)).toBe(true);
+		raw.exec("UPDATE memories SET content='fresh words' WHERE id='O2'");
+		runJob(raw, jobId, "alice");
+		expect(
+			raw
+				.query(
+					"SELECT count(*) n FROM fts_shard_dirty d JOIN memories m ON m.rowid=d.rowid WHERE d.base='memories_fts' AND m.id<>'O1'",
+				)
+				.get(),
+		).toEqual({ n: 0 });
+	} finally {
+		raw.close();
+	}
+});
+
 test("hidden classification does not reject a visible bulk write", () => {
 	const { raw, db } = fixture();
 	try {
