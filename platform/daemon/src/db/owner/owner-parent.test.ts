@@ -197,6 +197,7 @@ describe("DB owner parent binding", () => {
 					expect(resultFor("after")).toMatchObject(staleHead);
 					return;
 				}
+				let recallRequest: DbOwnerRequest | undefined;
 				if (kind === "recall") {
 					submit("seed", "write", {
 						kind: "transaction",
@@ -212,7 +213,7 @@ describe("DB owner parent binding", () => {
 					await waitFor(() => resultFor("seed") !== undefined);
 					expect(resultFor("seed")).toMatchObject({ outcome: "completed" });
 					const raw = loadMemoryConfig(directory);
-					submit("pending", "read", {
+					recallRequest = {
 						kind: "recall",
 						payload: {
 							agentId: "agent-a",
@@ -238,7 +239,8 @@ describe("DB owner parent binding", () => {
 								},
 							},
 						},
-					});
+					};
+					submit("pending", "read", recallRequest);
 				} else if (kind === "autocommit") {
 					submit("seed", "write", {
 						kind: "transaction",
@@ -318,6 +320,13 @@ describe("DB owner parent binding", () => {
 					await waitFor(() => child.exitCode !== null);
 					expect(child.exitCode).toBe(0);
 				}
+				if (command === "retire_writes" && recallRequest !== undefined) {
+					submit("after-retirement", "read", recallRequest);
+					await waitFor(() => resultFor("after-retirement") !== undefined);
+					const recalled = { outcome: "completed", result: { results: [expect.objectContaining({ id: "fixture" })] } };
+					expect(resultFor("after-retirement")).toMatchObject(recalled);
+					expect(resultFor("pending")).toMatchObject(recalled);
+				}
 				const db = openConnection(dbPath, { readonly: true, networkFilesystem: false, now });
 				try {
 					if (kind === "recall")
@@ -343,10 +352,12 @@ describe("DB owner parent binding", () => {
 					db.close();
 				}
 				expect(existsSync(released)).toBe(command === "retire_writes");
-				expect(resultFor("pending")).toMatchObject({
-					outcome: "failed",
-					error: { code: command === "retire_writes" ? "STALE_EPOCH" : "DB_OWNER_RETIRING" },
-				});
+				if (kind !== "recall" || command !== "retire_writes") {
+					expect(resultFor("pending")).toMatchObject({
+						outcome: "failed",
+						error: { code: command === "retire_writes" ? "STALE_EPOCH" : "DB_OWNER_RETIRING" },
+					});
+				}
 			} finally {
 				if (worker !== undefined && worker.exitCode === null && worker.signalCode === null) {
 					const exited = new Promise<void>((resolve) => worker?.once("exit", () => resolve()));

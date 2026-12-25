@@ -1385,11 +1385,16 @@ export function runDbOwnerWorker(): void {
 							}),
 						);
 		queryEmbedding.catch(() => undefined);
+		const params = payload.params as Parameters<typeof hybridRecall>[0];
 		const recall = await withScopedReadSession(() =>
-			hybridRecall(payload.params as Parameters<typeof hybridRecall>[0], { ...config, embedding }, async () => {
-				const vector = await queryEmbedding;
-				return vector === null ? null : [...vector];
-			}),
+			hybridRecall(
+				ownerWritesRetired() ? { ...params, trackRecallAccess: false } : params,
+				{ ...config, embedding },
+				async () => {
+					const vector = await queryEmbedding;
+					return vector === null ? null : [...vector];
+				},
+			),
 		);
 		if (payload.redactPointers === undefined) return recall;
 		const { publicRecallResponse } = await import("../../recall/search/public-response");
@@ -1566,8 +1571,7 @@ export function runDbOwnerWorker(): void {
 	}
 
 	async function execute(job: DbOwnerJob, context: JobExecutionContext): Promise<unknown> {
-		if (staleEpoch && (job.request.kind === "recall" || (job.lane !== "read" && job.lane !== "verify")))
-			throw new DbOwnerEpochRetiredError();
+		if (staleEpoch && job.lane !== "read" && job.lane !== "verify") throw new DbOwnerEpochRetiredError();
 		if (job.request.kind !== "initialize" && job.lane !== "verify" && coreConnection.epoch === 0) {
 			throw Object.assign(new Error("DB owner must initialize before serving jobs"), {
 				code: "DB_OWNER_NOT_INITIALIZED",
