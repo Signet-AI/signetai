@@ -1827,7 +1827,7 @@
     },
     {
       "path": "http/routes/repair-routes.ts",
-      "line": 441,
+      "line": 442,
       "api": "withReadDb",
       "source": "accessor.withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -1835,7 +1835,7 @@
     },
     {
       "path": "http/routes/repair-routes.ts",
-      "line": 486,
+      "line": 487,
       "api": "withWriteTx",
       "source": "const result = getDbAccessor().withWriteTx(",
       "category": "hot-path",
@@ -1843,7 +1843,7 @@
     },
     {
       "path": "http/routes/repair-routes.ts",
-      "line": 572,
+      "line": 589,
       "api": "withReadDb",
       "source": "const dead: ReturnType<typeof findDeadMemories> = accessor().withReadDb(",
       "category": "hot-path",
@@ -2238,7 +2238,7 @@
     },
     {
       "path": "inference/router/provider.ts",
-      "line": 851,
+      "line": 850,
       "api": "mkdirSync",
       "source": "mkdirSync(isolatedCwd, { recursive: true });",
       "category": "hot-path"
@@ -3443,7 +3443,7 @@
     },
     {
       "path": "sessions/checkpoints.ts",
-      "line": 130,
+      "line": 109,
       "api": "withReadDb",
       "source": "return db.withReadDb((rdb: ReadDb) => {",
       "category": "hot-path",
@@ -3451,7 +3451,7 @@
     },
     {
       "path": "sessions/checkpoints.ts",
-      "line": 150,
+      "line": 129,
       "api": "withReadDb",
       "source": "return db.withReadDb((rdb: ReadDb) => {",
       "category": "hot-path",
@@ -3459,7 +3459,7 @@
     },
     {
       "path": "sessions/checkpoints.ts",
-      "line": 164,
+      "line": 143,
       "api": "withReadDb",
       "source": "return db.withReadDb((rdb: ReadDb) => {",
       "category": "hot-path",
@@ -3467,7 +3467,7 @@
     },
     {
       "path": "sessions/checkpoints.ts",
-      "line": 178,
+      "line": 157,
       "api": "withReadDbAsync",
       "source": "return await db.withReadDbAsync(",
       "category": "hot-path",
@@ -3475,7 +3475,7 @@
     },
     {
       "path": "sessions/checkpoints.ts",
-      "line": 196,
+      "line": 175,
       "api": "withReadDb",
       "source": "return db.withReadDb((rdb: ReadDb) => {",
       "category": "hot-path",
@@ -3483,7 +3483,7 @@
     },
     {
       "path": "sessions/checkpoints.ts",
-      "line": 211,
+      "line": 190,
       "api": "withWriteTx",
       "source": "return db.withWriteTx((wdb: WriteDb) => {",
       "category": "hot-path",
@@ -3491,7 +3491,7 @@
     },
     {
       "path": "sessions/checkpoints.ts",
-      "line": 226,
+      "line": 205,
       "api": "withWriteTxAsync",
       "source": "return await db.withWriteTxAsync(",
       "category": "hot-path",
@@ -4092,7 +4092,7 @@
     },
     {
       "path": "transcripts/recovery/transcript-recovery-worker.ts",
-      "line": 285,
+      "line": 284,
       "api": "withReadDbAsync",
       "source": "return dbAccessor.withReadDbAsync(",
       "category": "hot-path",
@@ -4100,7 +4100,7 @@
     },
     {
       "path": "transcripts/recovery/transcript-recovery-worker.ts",
-      "line": 307,
+      "line": 306,
       "api": "withReadDbAsync",
       "source": "return dbAccessor.withReadDbAsync(",
       "category": "hot-path",
@@ -4108,7 +4108,7 @@
     },
     {
       "path": "transcripts/recovery/transcript-recovery-worker.ts",
-      "line": 337,
+      "line": 336,
       "api": "withWriteTxAsync",
       "source": "await dbAccessor.withWriteTxAsync(",
       "category": "hot-path",
@@ -4116,7 +4116,7 @@
     },
     {
       "path": "transcripts/recovery/transcript-recovery-worker.ts",
-      "line": 357,
+      "line": 356,
       "api": "withWriteTxAsync",
       "source": "await dbAccessor.withWriteTxAsync(",
       "category": "hot-path",
@@ -4124,7 +4124,7 @@
     },
     {
       "path": "transcripts/recovery/transcript-recovery-worker.ts",
-      "line": 403,
+      "line": 402,
       "api": "withWriteTxAsync",
       "source": "await dbAccessor.withWriteTxAsync(",
       "category": "hot-path",
@@ -4132,7 +4132,7 @@
     },
     {
       "path": "transcripts/recovery/transcript-recovery-worker.ts",
-      "line": 413,
+      "line": 412,
       "api": "withWriteTxAsync",
       "source": "await dbAccessor.withWriteTxAsync(",
       "category": "hot-path",
@@ -4140,7 +4140,7 @@
     },
     {
       "path": "transcripts/recovery/transcript-recovery-worker.ts",
-      "line": 423,
+      "line": 422,
       "api": "withReadDbAsync",
       "source": "dbAccessor.withReadDbAsync(",
       "category": "hot-path",
@@ -4435,7 +4435,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1803,
+      "line": 1837,
       "api": "withWriteTx",
       "source": "return (accessor ?? getDbAccessor()).withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -4443,7 +4443,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1835,
+      "line": 1869,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4451,7 +4451,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1934,
+      "line": 1968,
       "api": "withReadDbAsync",
       "source": "return await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -4459,7 +4459,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 2047,
+      "line": 2081,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -4467,7 +4467,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 2080,
+      "line": 2114,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
