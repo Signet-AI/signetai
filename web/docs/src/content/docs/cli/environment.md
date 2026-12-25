@@ -3,7 +3,7 @@ title: "Exit codes and automation"
 description: "CLI exit codes and notes for running signet in scripts and CI."
 ---
 
-How `signet` reports success and failure to scripts. For variables, see [Environment variables](/configuration/environment/).
+For variables, see [Environment variables](/configuration/environment/).
 
 ## Exit codes
 
@@ -49,7 +49,7 @@ Against a signed-in organization, `signet api-key` and `signet embed` exit `1` w
 
 ## Automation notes
 
-- Use `--json` where a command supports it, and check both the exit code and the JSON. A zero exit does not prove that a remote daemon accepted an authenticated request.
+- Use `--json` where a command supports it, and check both the exit code and the JSON.
 - Set `SIGNET_DAEMON_URL` and `SIGNET_API_KEY` to point the CLI at a remote daemon. See [Remote harness connectors](/remote-connectors/).
 - Set `SIGNET_PATH` to give a script its own workspace without touching your persisted selection. Commands that go through a running daemon, such as `signet remember`, still use the workspace that daemon serves.
 - Set `SIGNET_TELEMETRY_OPTOUT=1` in CI. See [Telemetry](/analytics/).

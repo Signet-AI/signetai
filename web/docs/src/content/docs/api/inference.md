@@ -130,8 +130,7 @@ Provider and model registry. Requires `diagnostics`.
 
 ## OAuth
 
-OAuth routes sign in to providers that use OAuth instead of API keys. The
-daemon runs the login and stores the resulting credential encrypted.
+OAuth routes sign in to providers that use OAuth instead of API keys.
 
 ### GET /api/inference/oauth/providers
 
@@ -242,8 +241,7 @@ Each event also has `candidateCount`, `blockedCount`, `allowedCount`,
 
 ### POST /api/inference/explain
 
-Choose a route without running it. Requires `admin`. This is the backend for
-`signet route explain`. Body limit 128 KiB.
+Choose a route without running it. Requires `admin`. Body limit 128 KiB.
 
 **Request:** [route request fields](#route-request-fields).
 
@@ -340,7 +338,7 @@ has that id.
 ## OpenAI-compatible gateway
 
 The gateway lets a client that speaks the OpenAI Chat Completions API use
-Signet routing. It returns OpenAI-style error bodies.
+Signet routing.
 
 ### GET /v1/models
 

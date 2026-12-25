@@ -3,7 +3,7 @@ title: "Knowledge Graph"
 description: "Reference for Signet's ontology objects, operations, traversal settings, and audit records."
 ---
 
-The knowledge graph stores entities, aspects, claim values, links, proposals, and assertions for each agent. This page is the reference for those objects and the operations on them. For the model behind it, see [Knowledge Architecture](/knowledge-architecture/). For routes, parameters, and permissions, see the [knowledge and ontology API](/api/knowledge-ontology/).
+The knowledge graph stores entities, aspects, claim values, links, proposals, and assertions for each agent. For the model behind it, see [Knowledge Architecture](/knowledge-architecture/). For routes, parameters, and permissions, see the [knowledge and ontology API](/api/knowledge-ontology/).
 
 ## Objects
 
@@ -35,7 +35,7 @@ A missing `group_key` is treated as `general`. Versioning and replacement apply 
 
 ### Links
 
-A link is a directed, typed edge between two entities, with a `strength`, a `confidence`, and an optional `reason`. A `related_to` link must have a reason. Signet keeps a history of link changes.
+A link is a directed, typed edge between two entities, with a `strength`, a `confidence`, and an optional `reason`. A `related_to` link must have a reason.
 
 Types: `uses`, `requires`, `owned_by`, `owns`, `blocks`, `informs`, `maintains`, `implements`, `built`, `depends_on`, `related_to`, `learned_from`, `teaches`, `knows`, `assumes`, `supports_claim`, `authored_by`, `links_to`, `contains`, `contains_note`, `contradicts`, `supersedes`, `part_of`, `produced_artifact`, `precedes`, `follows`, `triggers`, `may_execute`, `requires_approval_from`, `impacts`, `produces`, and `consumes`.
 

@@ -37,9 +37,7 @@ signet daemon restart
 
 If the check reports an error, fix that before you install. Always restart after installing. Until you do, the old version can keep running.
 
-`signet update install` installs the new version the same way Signet was installed: with npm, pnpm, Bun, or Yarn, or as a native download that it verifies first. It then refreshes built-in skills and the hooks of some harnesses. If you have a source checkout at `<workspace>/signetai`, it tries to update that too. If it stashes local changes there, it prints how to restore them.
-
-If a native install and a package-manager copy are both present, it updates the native one and prints how to remove the copy.
+`signet update install` installs the new version the same way Signet was installed: with npm, pnpm, Bun, or Yarn, or as a native download that it verifies first. It then refreshes built-in skills and the hooks of some harnesses.
 
 ## Verify the running daemon
 
@@ -66,7 +64,7 @@ signet update channel nightly
 signet update channel stable
 ```
 
-After you change the channel, run `signet update install`. If automatic installation is on, the daemon can install a newer build from the new channel itself.
+After you change the channel, run `signet update install`.
 
 Updates only move to a newer version. After you switch from nightly to stable, you stay on the nightly build until a newer stable version is released. To go back sooner, [roll back](#roll-back).
 

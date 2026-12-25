@@ -69,8 +69,6 @@ Indexing is on by default. These settings are under `memory.pipelineV2` in `agen
 | `procedural.enabled` | `true` | | Index installed skills |
 | `procedural.reconcileIntervalMs` | `60000` | 10000–600000 | Time between checks for changed skills |
 
-Signet also counts how often each skill is used, from session transcripts and [`POST /api/hooks/skill-invocation`](/api/sessions-hooks/). It does not choose skills for you: you or your harness invoke them. Deleting a session transcript also removes the usage recorded from it.
-
 ## Memory skills
 
 Some installations include `remember` and `recall` skills. Where a harness exposes them, `/remember` and `/recall` do the same as `signet remember` and `signet recall`. Run `signet skill list` to see which skills your workspace has.

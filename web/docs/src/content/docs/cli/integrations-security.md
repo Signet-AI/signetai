@@ -26,12 +26,11 @@ All three accept `--url` and `--json`.
 `signet login`:
 
 - Prints an approval URL and a code, and opens the URL in your browser. `--device-code` prints them without opening a browser.
-- Gives you 10 minutes to approve.
 - Remembers the URL as your default target.
 - Offers to connect the harnesses it finds on this machine.
 - Refuses `--non-interactive`. In scripts, provide a credential through the environment instead. See [Environment variables](/configuration/environment/).
 
-`signet logout` always clears the local sign-in, and tells you if the server did not confirm the sign-out.
+`signet logout` always clears the local sign-in.
 
 A personal workspace needs no login. To manage devices, sessions, and your password, see [`signet auth`](/cli/organization/#signet-auth).
 
@@ -68,17 +67,9 @@ What `enable` does:
 2. With Tailscale, it shares the daemon through `tailscale serve` on port 443.
 3. It checks the HTTPS URL before it reports success. If the check fails, it undoes its remote-access changes but keeps the conversion from step 1; undo that with `signet org convert --revert`. If it fails with `remote_enable_rollback_failed`, run `signet remote disable`, then check `signet remote status`.
 
-It refuses while Tailscale Funnel forwards to Signet, and it never replaces another app's serve handler.
+It refuses while Tailscale Funnel forwards to Signet.
 
-| Exit code | Meaning |
-|---:|---|
-| `0` | Done. |
-| `1` | Other failure, including a `SIGNET_DAEMON_URL` that is not this machine. |
-| `2` | Convert the workspace first, or finish `signet setup --host`; or a password is required. |
-| `3` | Not signed in (HTTP 401). |
-| `4` | The daemon refused a caller that is not on the host (`host_operation_local_only`). |
-
-See [Remote connectors](/remote-connectors/) for connecting the other devices.
+See [Exit codes](/cli/environment/#exit-codes) for scripts, and [Remote connectors](/remote-connectors/) for connecting the other devices.
 
 ## `signet connect`, `signet disconnect`, and `signet connector`
 
@@ -137,7 +128,7 @@ Harness integrations call these commands. You rarely run them yourself.
 | `signet hook synthesis` | Print the rendered `MEMORY.md` without writing it. To run Dreaming, use [`signet dream trigger`](/cli/knowledge/#signet-dream). |
 | `signet hook remember`, `signet hook recall` | Save or recall memories from a JSON payload on stdin, for older integrations. |
 
-Most subcommands require `-H, --harness <harness>`, for example `claude-code`, `opencode`, or `openclaw`. The CLI uses that harness's stored target and key; hooks never take a key on the command line.
+Most subcommands require `-H, --harness <harness>`, for example `claude-code`, `opencode`, or `openclaw`.
 
 Other options:
 
@@ -153,7 +144,7 @@ Other options:
 | `-s, --summary <summary>`, `--session-key <key>` | `compaction-complete` | Summary text and session key. |
 | `--json` | most | Print JSON. On `signet hook` itself, print failures as JSON. |
 
-Hooks read the harness payload from stdin. When the daemon is down or slow, most hooks exit `0` so the harness keeps working. Session-end evidence stays on this machine until it can be delivered. See [Exit codes](/cli/environment/#exit-codes).
+Hooks read the harness payload from stdin. See [Exit codes](/cli/environment/#exit-codes).
 
 ## `signet sync`
 

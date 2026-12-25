@@ -5,8 +5,6 @@ description: "Install the Signet plugin or hooks into Codex and the ChatGPT desk
 
 The Codex connector works with Codex and with the Codex runtime bundled in the ChatGPT desktop app. It adds Signet context at session start, recall on each prompt, messages from other agents, and Signet's MCP tools.
 
-The hooks capture transcripts and send hook events. They do not write memories. [Dreaming](/pipeline/) does that later from completed transcripts.
-
 ## Requirements
 
 - Codex CLI, or the ChatGPT desktop app with its bundled Codex runtime.
@@ -19,8 +17,6 @@ signet connect codex
 ```
 
 Selecting Codex during `signet setup` installs the same files. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
-
-`npx -y @signetai/codex-plugin install` runs the same connector. It still needs the Signet CLI.
 
 Restart Codex after connecting. Codex asks you to review new plugin hooks at startup. Trust the Signet hooks, or they do not run.
 
@@ -62,7 +58,7 @@ Signet rewrites its own entries on every `signet connect codex`, and on `signet 
 
 When Codex sessions close is in [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 
-The daemon also indexes Codex's own memory files under `~/.codex` as [sources](/sources/). It never changes them. The `signet_save_note` MCP tool saves a note for Codex's memory; see [MCP](/mcp/).
+The `signet_save_note` MCP tool saves a note for Codex's memory; see [MCP](/mcp/).
 
 ## Configuration
 

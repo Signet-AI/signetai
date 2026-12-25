@@ -51,14 +51,6 @@ hooks:
 | `sessionContinuityMaxTokens` | `3000` | at least 1 | Budget for the whole Session Continuity section |
 | `sessionContinuityEntryMaxTokens` | `250` | at least 1 | Budget for each continuity record preview |
 
-### How startup memories are selected
-
-1. Signet scores the agent's recent and pinned memories, and adds graph traversal results when traversal is on.
-2. Memories from the session's project come first. Within each group, higher scores come first.
-3. Signet takes the first `recallLimit` memories and keeps those that fit in `maxInjectTokens`.
-4. When the request includes a project, Signet adds a few more memories that match recurring terms in that project's recent transcripts.
-5. Memories already delivered in the current context are removed, and the `sessionContinuity*` limits are applied.
-
 Session continuity, active constraints, inherited sub-agent context, and recovery checkpoints get room first. Instructions, identity files, `MEMORY.md`, peer sessions, and status are truncated to fit the space left. See [Stable and dynamic context](/hooks/#stable-and-dynamic-context).
 
 Identity files and their default budgets are described in [Workspace and identity](/configuration/workspace-identity/#identity-files).
@@ -74,7 +66,7 @@ Identity files and their default budgets are described in [Workspace and identit
 | `maxInjectChars` | `500` without a `hooks` block | | Character budget for the injected block. Set it whenever you add a `hooks` block |
 | `minScore` | `0.8` | 0–1 | Minimum recall score for a result to be injected |
 
-Recall runs only when the prompt contains the name or an alias of an entity the agent knows. Results are added in rank order while they fit in `maxInjectChars`. `embedding.promptSubmitTimeoutMs` limits how long recall can take.
+Recall runs only when the prompt contains the name or an alias of an entity the agent knows. `embedding.promptSubmitTimeoutMs` limits how long recall can take.
 
 ## preCompaction
 

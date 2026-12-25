@@ -4,9 +4,7 @@ description: "Create, read, revise, recover, and forget memories through the HTT
 ---
 
 Routes that create, read, change, and delete individual memories. For search
-and recall, see [Recall and search](/api/memory/recall-search/). For a typed
-client, see the [SDK](/sdk/). For what memories are and how Signet uses them,
-see [Memory](/memory/).
+and recall, see [Recall and search](/api/memory/recall-search/).
 
 [Back to HTTP API overview](/api/).
 
@@ -117,10 +115,6 @@ When too many requests run at once, the route returns `503` with
 | `structured` | `true` when the request had a `structured` object. |
 | `entities_linked`, `structured_applied` | Always `0` and `false`: remember does not write the knowledge graph. |
 | `superseded` | Present when `supersedes` was set: `superseded`, or `already_superseded` if the target already pointed at this memory. |
-
-Every save is stored as episodic evidence. Dreaming, not this route, derives
-entities and claims from it; see
-[Remember does not write the graph](/architecture/pipeline-storage/#remember-does-not-write-the-graph).
 
 #### Content prefixes
 
@@ -481,8 +475,6 @@ Status of one pipeline job. An unknown job returns `404`.
 }
 ```
 
-`attempt_count` repeats `attempts`, and `last_error` repeats `error`.
-
 ## Change and delete
 
 ### Mutation scope
@@ -499,7 +491,7 @@ the candidates (`forget`) or report it as `not_found` (`modify`).
 
 Change routes record the actor: the credential or user in organization mode,
 otherwise the `x-signet-actor` header, then `changed_by` in the body, then
-`daemon`. With a legacy token it is the token subject.
+`daemon`.
 
 ### POST /api/memory/:id/recover
 

@@ -23,16 +23,6 @@ Signet indexes the Markdown files below the vault root. It skips hidden files an
 
 The vault's folders and files also become entities in the knowledge graph, and wiki links become links between them.
 
-A recall hit from a vault looks like this:
-
-```json
-{
-  "source": "source_obsidian",
-  "type": "source_chunk",
-  "source_path": "/path/to/vault/permanent/Idea.md"
-}
-```
-
 ## GitHub
 
 ```bash
@@ -59,7 +49,7 @@ signet secret put NOTION_TOKEN
 signet sources add notion --token-ref NOTION_TOKEN --name "Team Notion"
 ```
 
-Signet indexes the pages the integration can read, most recently edited first, up to `--max-pages` per sync (default 500, maximum 10,000). Database entries are indexed with their properties above the page body. Comments, file attachments, and data-source schemas are not indexed.
+Signet indexes the pages the integration can read, most recently edited first, up to `--max-pages` per sync (default 500, maximum 10,000). Comments, file attachments, and data-source schemas are not indexed.
 
 A page you delete or stop sharing is removed from Signet once Notion confirms it is gone. A page that can't be fetched keeps its last indexed version, and the job reports a failure until a later sync succeeds.
 
@@ -86,7 +76,7 @@ Add a public `http(s)` page from the dashboard (**Import → Web page**) or with
 
 ## Imported files
 
-Files you import from the dashboard become `import` sources, one per file. Signet keeps the original in the workspace, normally under `data/imports/`, and indexes a text version of it. Imported files can't be re-indexed. Removing one also deletes the retained original.
+Files you import from the dashboard become `import` sources, one per file. Signet keeps the original in the workspace and indexes a text version of it. Imported files can't be re-indexed. Removing one also deletes the retained original.
 
 Accepted formats, size limits, and the duplicate options are in [Connect sources and import documents](/getting-started/connect-sources/#import-local-documents).
 
@@ -104,7 +94,7 @@ signet sources imports retry <job-id> --agent my-agent
 signet sources imports cancel <job-id> --agent my-agent
 ```
 
-The `--agent` you choose owns the import; an `agent_id` inside the file does not change that. Each conversation ends up `imported`, `duplicate` (already imported with the same content), or `rejected`. An import continues after a daemon restart without duplicating conversations, and Dreaming reads the conversations in later passes.
+The `--agent` you choose owns the import; an `agent_id` inside the file does not change that. Each conversation ends up `imported`, `duplicate` (already imported with the same content), or `rejected`.
 
 Job states and limits are in [Import exported transcripts](/cli/data-portability/#import-exported-transcripts).
 

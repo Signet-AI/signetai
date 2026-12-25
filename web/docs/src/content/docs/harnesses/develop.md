@@ -9,7 +9,7 @@ Read `integrations/AGENTS.md` before you start. Check every event, payload, and 
 
 ## Choose how the harness reaches Signet
 
-Pick the paths your harness supports. Most connectors combine two or three.
+Pick the paths your harness supports.
 
 - **Hook commands.** If the harness runs shell commands on session events, the connector writes entries that run `signet hook <event> -H <id>`. The events are `session-start`, `user-prompt-submit`, `stop`, `session-end`, `pre-compaction`, `compaction-complete`, `notifications`, and `wake`. The CLI reads the harness's JSON payload on stdin and sends `x-signet-runtime-path: legacy`. Claude Code, Codex, Kimi, and Muse Code work this way.
 - **In-process plugin.** If the harness loads plugins or extensions, the plugin calls the hook routes directly and sends `x-signet-runtime-path: plugin`. OpenCode, OpenClaw, Pi, Oh My Pi, and Hermes Agent work this way. Request and response shapes are in [Sessions and hooks API](/api/sessions-hooks/).

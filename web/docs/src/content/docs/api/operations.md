@@ -3,9 +3,6 @@ title: "Operations API"
 description: "Git sync, updates, diagnostics, repair, and pipeline operation endpoints."
 ---
 
-Git sync, updates, diagnostics, repair, local core maintenance, and pipeline
-operation endpoints.
-
 [Back to HTTP API overview](/api/).
 
 Health probes, `GET /api/status`, and queue diagnostics are documented in the
@@ -899,8 +896,7 @@ agent.
 ### POST /api/repair/migration-verify
 
 Verify the database again when automatic verification after a migration has
-stopped and the rollback backup is still kept. Used by
-`signet repair migration-verify`.
+stopped and the rollback backup is still kept.
 
 **Request body** (optional): `{ "reason": "..." }`, an audit reason of at most
 2000 bytes. The `x-signet-reason` header also works.
@@ -1122,24 +1118,11 @@ must not be bound to an agent or limited to projects.
 | `503` | `pipeline_unavailable`, `config_read_deadline` | The pipeline runtime is not initialized, or the config read timed out. |
 | `500` | `pipeline_transition_failed` | The transition failed. The daemon tries to restore the previous file and runtime; the rollback can also fail. |
 
-Pause and resume are the only API routes that change
-`memory.pipelineV2.paused`; `POST /api/config` rejects a save that changes it.
-
 ### POST /api/pipeline/resume
 
 Set `memory.pipelineV2.paused: false` and restart the pipeline runtime.
 Permission, response shape, and errors are the same as
 [`POST /api/pipeline/pause`](#post-apipipelinepause).
-
-```json
-{
-  "success": true,
-  "changed": true,
-  "paused": false,
-  "file": "/home/user/.agents/agent.yaml",
-  "mode": "controlled-write"
-}
-```
 
 ### Pipeline model catalog
 

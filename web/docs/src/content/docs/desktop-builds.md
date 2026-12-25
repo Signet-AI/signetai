@@ -32,8 +32,6 @@ The command ends with the error. If the Rust core addon is the cause, look highe
 | `build-core-binding:` with a `tsc` command that `exited with status ...` | Read the TypeScript output above it. If TypeScript or a dependency is missing, run `bun install` at the repository root. |
 | `Could not update Signet source checkout before desktop build: ...` | Fix the Git problem it names, or build your own clone with `--repo`. |
 
-If your changes were stashed before the failure, the message also gives the command that restores them.
-
 ## Source checkout
 
 By default, `build` and `install` use a managed checkout at `<workspace>/signetai`. If it does not exist, they clone it. If it exists, they fetch and update it before building.
@@ -41,7 +39,7 @@ By default, `build` and `install` use a managed checkout at `<workspace>/signeta
 - Your own uncommitted changes are saved in a named Git stash before the update. They stay stashed after the build, and the command prints the stash name and the command to restore it.
 - The command stops without changing the checkout when it is on a branch other than the default branch, has a detached HEAD, has unresolved merge conflicts, or points `origin` at a different remote.
 
-`signet sync` and `signet update install` refresh this checkout when it exists. On Linux, `signet update install` then also tries to rebuild an app that `signet desktop install` set up. If the rebuild fails, it prints the build error; fix it, then run `signet desktop install`.
+`signet sync` and `signet update install` refresh this checkout when it exists. On Linux, `signet update install` then also tries to rebuild an app that `signet desktop install` set up.
 
 To build your own clone instead, pass `--repo <path>` or set `SIGNET_SOURCE_DIR`. Signet then builds that checkout as it is, with no sync.
 
@@ -56,5 +54,3 @@ To build your own clone instead, pass `--repo <path>` or set `SIGNET_SOURCE_DIR`
 | Linux | `~/.local/share/signet/desktop/Signet.AppImage`, launched by `~/.local/bin/signet-desktop` |
 
 On Linux, the install also adds a `signet.desktop` entry and an icon under `~/.local/share`.
-
-These locations are separate from the `signet` CLI installation.

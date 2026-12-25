@@ -39,7 +39,7 @@ If the native, CUDA, or Metal runtime can't start, recall falls back to the defa
 
 ## What changes when you switch
 
-Native embeddings differ slightly from WebAssembly ones, so switching the embedding runtime re-embeds your stored memories in the background. Recall keeps using the current vectors until the new index is ready.
+Switching the embedding runtime re-embeds your stored memories in the background. Recall keeps using the current vectors until the new index is ready.
 
 The command edits `agent.yaml` for you, keeps your comments and other keys, and saves the previous version as `agent.yaml.bak`. Downloaded runtimes live in `runtime/accelerators` inside your workspace.
 

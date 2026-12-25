@@ -124,8 +124,7 @@ streaming request that has already opened its stream returns the error instead.
 
 When `targets` has entries and neither `policies` nor `defaultPolicy` is set, the router
 synthesizes a `default` policy with `mode: automatic` and every route ref in both `defaultTargets`
-and `fallbackTargets`. `signet route list` shows it like any other policy, and `signet route doctor`
-warns that routing relies on it.
+and `fallbackTargets`.
 
 A `defaultPolicy` that names a missing policy, or an invalid `openrouter` block, makes every routed
 call fail until it is fixed. Other names that do not exist are logged as warnings.
@@ -181,11 +180,7 @@ A `local_only` task only runs on a target whose `kind` is `local`. Set `kind: lo
 | any other pi-ai provider id | That pi-ai provider. `GET /api/inference/catalog` lists the ids under `providers` and their models under `models`. |
 
 For a pi-ai provider id outside the first five, the `model` must exist in the pi-ai catalog for that
-provider; otherwise the target fails with `Unknown pi-ai model`. The provider family is the
-account's `providerFamily` when the target has an account, otherwise the executor.
-
-The `claude-code`, `codex`, `opencode`, `kimi`, and `command` executors are retired. See
-[Retired executors](#retired-executors).
+provider; otherwise the target fails with `Unknown pi-ai model`.
 
 #### Model entries
 
@@ -230,11 +225,11 @@ With `thinking` set, the model's `reasoning` picks the thinking level (`low`, `m
 
 ### inference.policies
 
-All fields are optional. An empty policy is valid.
+All fields are optional.
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `mode` | `automatic` | `strict`, `automatic`, or `hybrid` (same as `automatic`). See [How a route is chosen](#how-a-route-is-chosen). |
+| `mode` | `automatic` | `strict` or `automatic`. See [How a route is chosen](#how-a-route-is-chosen). |
 | `allow` | all | Route refs listed as allowed. |
 | `deny` | none | Route refs listed as denied. |
 | `defaultTargets` | none | Preferred route refs, in order. |
@@ -410,12 +405,11 @@ has no direct replacement. See [Upgrading](/upgrading/).
 
 ## Inspect routes
 
-`signet route` (alias `signet inference`) talks to the running daemon.
+`signet route` talks to the running daemon.
 
 | Command | Does |
 |---------|------|
 | `signet route list` | Shows policies, task classes, workload bindings, targets, and runtime health. `--json` for raw output. |
-| `signet route status` | Same output as `list`. |
 | `signet route doctor` | Lists unavailable route refs with the reason, ACPX targets with agent-managed model selection, and a warning when routing relies on the synthesized `default` policy. With or without `--json`, exits 1 when a route ref is unavailable or the daemon cannot be reached. Warnings alone exit 0. |
 | `signet route explain <prompt>` | Dry-runs a decision and shows each candidate's reasons and blocks. Options: `--agent`, `--task-class`, `--operation` (default `interactive`), `--privacy`, `--policy`, `--target`, `--refresh`, `--debug`, `--json`. |
 | `signet route test <prompt>` | Runs a real routed prompt. Same options as `explain`, plus `--max-tokens` and `--timeout <ms>` (up to 600000). |

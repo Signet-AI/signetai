@@ -3,7 +3,7 @@ title: "Runtime operations"
 description: "Check status, run doctor, open the dashboard, manage the daemon, route inference, repair the queue, update, and bypass hooks."
 ---
 
-These commands inspect and control a running Signet. For what they return when the daemon is down, see [Exit codes and automation](/cli/environment/).
+For what these commands return when the daemon is down, see [Exit codes and automation](/cli/environment/).
 
 Against a signed-in organization, `doctor`, `logs`, `restart`, `pause`, `resume`, and `repair queue` act on the organization instead. Organization commands are in [Organization commands](/cli/organization/).
 
@@ -24,8 +24,8 @@ Shows the daemon state, the memory job queue, whether the workspace files and da
 
 - Counts that cannot be read show as unavailable, or `null` in JSON, not as zero.
 - If the database cannot be inspected, status exits `1` and `db.inspectionError` says why.
-- In JSON, `protectionStatus` is `available`, `unavailable` with a reason, or `not-applicable`. `protection` is present only when it is `available`.
-- In JSON, `daemon.running` tells you whether the daemon is up. `daemon.probe` and `daemon.error` report problems reading its details.
+- In JSON, `protectionStatus` is `available`, `unavailable` with a reason, or `not-applicable`.
+- In JSON, `daemon.running` tells you whether the daemon is up.
 
 ## `signet doctor`
 
@@ -47,7 +47,7 @@ Doctor checks the workspace, daemon, and installation, and suggests fixes. The `
 |---:|---|
 | `0` | Healthy. |
 | `2` | Degraded: the daemon runs but is not ready for all automatic work. |
-| `1` | Unavailable: daemon not running or unhealthy, or workspace files or database missing. Also an unknown target. |
+| `1` | Unavailable: daemon not running or unhealthy, or workspace files or database missing. |
 
 Against a signed-in organization, doctor checks your identity, clock skew, and each connector key on this device. It prints JSON and exits `2` when it finds problems.
 
@@ -177,8 +177,6 @@ Inspects and controls inference routing. `signet inference` is an alias. `pin` a
 | `--task-class <taskClass>` | `default` | Task class key. |
 | `--rewrite-agent-yaml` | off | Required when `agent.yaml` exists. The rewrite can change comments and formatting. |
 
-`route doctor` exits `1` when a target is unavailable or it cannot reach the daemon. Warnings alone exit `0`.
-
 ```bash
 signet route explain "fix this bun test" --agent rose --task-class hard_coding
 signet route pin opus/opus46 --agent rose --task-class hard_coding --rewrite-agent-yaml
@@ -211,7 +209,7 @@ signet repair queue requeue --older-than 1d --apply
 signet repair queue requeue --tables capture --apply
 ```
 
-The command exits `1` when the repair fails. Against an organization, exit `0` without `--wait` means only that the job was submitted. See [Exit codes](/cli/environment/#exit-codes).
+Against an organization, exit `0` without `--wait` means only that the job was submitted. See [Exit codes](/cli/environment/#exit-codes).
 
 See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use each.
 
@@ -228,7 +226,7 @@ After an upgrade migrates the database, the daemon keeps a rollback backup until
 - If it finds corruption, writes are blocked and the backup is kept. Restore from a verified backup.
 - If it cannot finish, run the command again later.
 
-Other database work waits while the check runs, up to 15 minutes on a large database. Run the command on the instance host, with `--local` if the CLI there targets a remote instance. It exits `0` when verification passes, `1` when it fails, cannot finish, or is refused, and `5` when it cannot reach the daemon.
+Other database work waits while the check runs, up to 15 minutes on a large database. Run the command on the instance host, with `--local` if the CLI there targets a remote instance.
 
 ```bash
 signet repair migration-verify
@@ -270,7 +268,7 @@ Without `--repo` or `SIGNET_SOURCE_DIR`, `build` and `install` clone or update t
 
 ## `signet bypass`
 
-Turns Signet hooks off for one session. Hooks for that session return empty responses. MCP tools keep working.
+Turns Signet hooks off for one session. MCP tools keep working.
 
 ```bash
 signet bypass                     # list active sessions and their bypass state

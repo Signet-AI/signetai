@@ -5,8 +5,6 @@ description: "Connect Signet to Muse Code with hooks and an MCP server in Muse's
 
 The Muse Code connector adds Signet hooks and an MCP server to Muse's `settings.json`. Each Muse session gets Signet identity and memory context at session start and recall on each prompt. The MCP tools let the agent search and save memory when it decides to.
 
-The hooks capture transcripts and send hook events. They do not write memories. [Dreaming](/pipeline/) reads captured transcripts later and decides what becomes memory.
-
 ## Requirements
 
 - Muse Code on macOS or Linux. Windows is not supported.

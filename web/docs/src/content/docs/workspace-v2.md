@@ -40,7 +40,6 @@ after you use the feature that writes them:
 
 For who writes each file, see
 [Workspace files](/configuration/workspace-identity/#workspace-files).
-Connected sources, such as an Obsidian vault, stay where they are.
 
 ### Layout file
 
@@ -82,8 +81,7 @@ For other ways to import, see
 ## Upgrade a v1 workspace
 
 You do not run a command for this. Follow [Upgrading](/upgrading/) to back up
-and update, then restart the daemon. It upgrades the workspace before it opens
-the database.
+and update, then restart the daemon.
 
 Afterward, run `signet status`. If the upgrade was blocked, it prints
 `Workspace layout upgrade blocked; still on layout v1` with the reason.
@@ -110,11 +108,6 @@ The upgrade renames files; it does not copy them or make a backup.
 ### Path overrides
 
 Overrides are kept. A database with its own `database` override does not move.
-Two overrides still involve renames inside the directory you chose:
-
-- `transcripts`: `<harness>/transcripts/transcript.jsonl` becomes
-  `<harness>/transcript.jsonl`.
-- `data`: `memories.db` becomes `signet.db`, unless `database` is also set.
 
 ### Blocking and interruption
 

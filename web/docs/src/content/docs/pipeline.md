@@ -31,7 +31,7 @@ Background model calls share one concurrency limit, `memory.pipelineV2.worker.ma
 
 ## Transcript imports
 
-You can import transcripts exported from Signet. They become evidence for the agent you select, whatever agent IDs the export contains, and keep their roles, projects, and original timestamps. An interrupted import resumes where it stopped. Importing the same export again reports duplicates instead of creating new evidence. After a file finishes, Dreaming reviews it like any other evidence.
+You can import transcripts exported from Signet. They become evidence for the agent you select, whatever agent IDs the export contains, and keep their roles, projects, and original timestamps. An interrupted import resumes where it stopped. Importing the same export again reports duplicates instead of creating new evidence.
 
 Removing an imported source removes its transcripts, except conversations that another imported source also contains. Dreaming then reviews the knowledge derived from it.
 
@@ -40,10 +40,6 @@ See the [import API](/api/documents-sources/#durable-transcript-imports) for the
 ## Retrieval
 
 Recall reads both the evidence and the knowledge Dreaming derived from it. It combines full-text search, embeddings when available, hints, and the knowledge graph.
-
-- Every candidate is checked against the caller's agent, visibility, project, and scope before its content is loaded.
-- The graph adds candidates. It does not replace evidence or ordinary search.
-- Hints help find memories whose words differ from the query. They never create facts.
 
 See [Memory and recall](/memory/) for user-facing behavior and [How recall ranks candidates](/architecture/pipeline-storage/#how-recall-ranks-candidates) for ranking details.
 

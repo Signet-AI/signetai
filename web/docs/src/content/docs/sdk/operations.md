@@ -55,7 +55,7 @@ const queue = await client.diagnostics("queue");
 
 The `/api/analytics/*` routes require the `analytics` permission. Error `stage` values are `extraction`, `decision`, `embedding`, `mutation`, `connector`, and `predictor`.
 
-`diagnostics()` without a domain returns the full report. Domains are `composite`, `queue`, `storage`, `index`, `provider`, `mutation`, `duplicate`, `connector`, `update`, `graph`, `openclaw`, `transcripts`, and `workloads`. On an organization daemon, the full report and most domains return `{ status: "unavailable", reason: "scoped_totals_omitted" }`. The method is typed as returning `unknown`.
+`diagnostics()` without a domain returns the full report. Domains are `composite`, `queue`, `storage`, `index`, `provider`, `mutation`, `duplicate`, `connector`, `update`, `graph`, `openclaw`, `transcripts`, and `workloads`. On an organization daemon, the full report and most domains return `{ status: "unavailable", reason: "scoped_totals_omitted" }`.
 
 ## Telemetry
 
@@ -98,8 +98,6 @@ const preview = await client.deduplicateMemories({ dryRun: true });
 The `/api/repair/*` routes require the `admin` permission. On an organization daemon they return HTTP 409 with reason `tracked_job_required`. Most repair methods resolve to `{ action, success, affected, message? }`. `requeueDeadJobs`, `releaseStaleLeases`, and `checkFts` are rate limited and reject with HTTP 429 when called too often.
 
 `reembedMissing` takes `agentId`, `batchSize` (default 20), `dryRun`, `fullSweep`, and `operationId`. `pruneSingletonEntities` takes `agentId`, `scope: "all"`, `batchSize`, `dryRun`, and `maxMentions`.
-
-Repair calls change daemon state. Run them deliberately and check the result.
 
 ## Configuration and identity
 

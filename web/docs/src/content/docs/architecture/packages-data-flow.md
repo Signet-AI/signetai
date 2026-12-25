@@ -77,14 +77,6 @@ Transcripts, source files, and memories the user wrote are evidence. Signet stor
 
 `MEMORY.md` is a projection of the memory head stored in the database. If the file and the database disagree, the database wins. A user-authored `MEMORY.md` blocks the projection instead of being overwritten.
 
-### Content normalization
-
-Signet stores a memory nearly as written. Deduplication compares a separate normalized form, so two inputs can match without either stored copy being rewritten. See [Content normalization and deduplication](/pipeline/extraction-decisions/#content-normalization-and-deduplication).
-
-### Retention
-
-Retention removes expired tombstones and the rows derived from them. It does not rewrite evidence that is still live. The windows are in [Retention](/pipeline/workers-maintenance/#retention).
-
 ### Workspace
 
 A workspace holds identity files, skills, configuration, transcripts, source artifacts, and the SQLite database. The daemon is the supported writer; editing the database by hand is not supported. See [Workspace and identity](/configuration/workspace-identity/) and [Workspace v2](/workspace-v2/) for the layout.
@@ -94,9 +86,7 @@ A workspace holds identity files, skills, configuration, transcripts, source art
 These services surround the evidence path. Each one has an owning page.
 
 - **Authentication.** The daemon enforces auth mode, roles, scopes, and rate limits in its HTTP middleware. See [Modes](/auth/#modes), [Roles and scopes](/auth/#roles-and-scopes), and [Rate limits](/auth/#rate-limits).
-- **Usage analytics.** In-memory counters, recent errors, and latency histograms reset when the daemon restarts. Durable history lives in `memory_history` and the logs. Routes are in [Telemetry and logs](/api/telemetry-logs/).
 - **Sources.** Source providers (Obsidian, GitHub, Notion, Discord, web pages, and harness memory files) live under `sources/providers/`, and file imports under `sources/imports/`. Providers index external content in place. `sources/lifecycle/` owns what every kind shares. See [Sources](/sources/).
-- **Diagnostics.** Health signals from each part of the daemon combine into one score and a status of `healthy`, `degraded`, or `unhealthy`. Routes are in [Operations API](/api/operations/).
 - **Repair and maintenance.** Repair actions pass a gate that checks the `autonomous` settings. The maintenance worker reads diagnostics on a timer and runs or logs the recommended repairs. See [Maintenance](/pipeline/workers-maintenance/#maintenance) and [Repair gate and audit](/diagnostics/#repair-gate-and-audit).
 
 For routes and request schemas, see the [HTTP API reference](/api/).

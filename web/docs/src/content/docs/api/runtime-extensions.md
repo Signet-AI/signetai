@@ -342,7 +342,6 @@ List every supported harness.
 
 - `harnesses`: one entry per id with `name` (the display name), `id`, `icon`,
   `path` (config path or `""`), `exists` (same as `detected`), and `lastSeen`.
-  `exists` does not mean Signet is connected.
 - `connectors`: the full connector status for each id.
 - `configuredHarnesses`: ids recorded as connected in `agent.yaml` by a
   successful connect or `signet setup`. Use this field, not `exists`, to decide
@@ -452,7 +451,7 @@ Disable the GraphIQ plugin. The binary and indexes stay on disk.
 ### POST /api/graphiq/index
 
 Index a project directory and make it the active project. Installs GraphIQ
-first if needed. The index is written to `<path>/.graphiq/graphiq.db`.
+first if needed.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
@@ -550,8 +549,7 @@ registered.
 ## Secrets
 
 Secrets belong to the bundled `signet.secrets` plugin. Local secrets are stored
-encrypted under `$SIGNET_WORKSPACE/.secrets/`. `GET /api/secrets` lists secret
-names and the active provider; exec-job responses include command output. See
+encrypted under `$SIGNET_WORKSPACE/.secrets/`. See
 [Secrets](/secrets/) for the CLI and storage.
 
 All secrets routes require `admin`. All are host routes except
@@ -562,8 +560,7 @@ Each route also needs the matching `signet.secrets` capability (for example
 `secrets:list`, `secrets:write`, `secrets:delete`, `secrets:exec`,
 `secrets:providers:list`, `secrets:providers:configure`). If the plugin is
 missing, disabled, or lacks the capability, the route returns `404`, `403`, or
-`503` with `{ "error", "pluginId", "status", "missingCapabilities" }`. Stored
-data is not changed.
+`503` with `{ "error", "pluginId", "status", "missingCapabilities" }`.
 
 Secret names use letters, digits, and underscores, and must not start with a
 digit.
@@ -674,9 +671,6 @@ Validate and store a Bitwarden CLI session token (from `bw unlock --raw`).
 | `session` | string | yes | |
 | `activate` | boolean | no | `true` makes Bitwarden the active provider for new secret writes. Default `false`. |
 | `folderId` | string | no | Bitwarden folder for Signet-managed items. Omitting it clears a stored folder. |
-
-From the CLI, pipe the token:
-`bw unlock --raw | signet secret bitwarden connect --session-stdin`.
 
 **Response:** `{ "success": true, ...status, "activeProvider": boolean }`.
 

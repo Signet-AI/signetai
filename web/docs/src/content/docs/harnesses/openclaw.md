@@ -5,8 +5,6 @@ description: "Install the Signet memory plugin in OpenClaw, see which OpenClaw e
 
 In OpenClaw, Signet runs as a memory plugin, `signet-memory-openclaw`. The plugin adds Signet context and recall to prompts, records each turn, sends compaction summaries, and registers memory tools. OpenClaw gets no Signet MCP server; the plugin's tools take that role.
 
-The plugin captures transcripts and sends hook events. It does not write memories from them. [Dreaming](/pipeline/) does that later. The `memory_store` tool saves a memory when the agent calls it.
-
 ## Requirements
 
 - A running Signet daemon. See [Install](/getting-started/install/).
@@ -51,8 +49,6 @@ It then sets these keys in every OpenClaw config file it finds, such as `~/.open
 | `agents.defaults.workspace` | The Signet workspace. `signet connect` always sets it; `signet setup` sets it only when asked |
 
 Signet saves the previous configuration as `<config>.signet-backup`. Keep it as private as the config itself.
-
-Signet also writes hook files to `<workspace>/hooks/agent-memory/`. Only the legacy hook path uses them.
 
 ## What happens during a session
 

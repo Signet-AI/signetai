@@ -7,8 +7,6 @@ These commands browse and maintain the knowledge graph, run Dreaming, and compil
 
 Most commands accept `--agent <name>` for the agent scope (default `default`) and `--json` for JSON output.
 
-When the daemon is down, `knowledge` and `ontology` commands that need it exit `5`, and `dream` and `context compile` exit `1`. See [Exit codes](/cli/environment/#daemon-not-running).
-
 ## `signet knowledge`
 
 Read-only views of the graph. The path is entity, aspect, group, claim, attribute.
@@ -178,7 +176,7 @@ Runs and inspects Dreaming, the background pass that turns sessions and memories
 
 | Command | What it does |
 |---|---|
-| `signet dream status [--json]` | Worker state and recent passes. Exits `1` if the daemon is unreachable. |
+| `signet dream status [--json]` | Worker state and recent passes. |
 | `signet dream trigger` | Start a pass and wait for its result. |
 | `signet dream attach [--pass-id <id>]` | Watch a running pass live. Needs an interactive terminal. Ctrl+V inspects event data; Ctrl+C detaches. |
 | `signet dream capabilities [--json]` | List the tools a Dreaming pass can call. |

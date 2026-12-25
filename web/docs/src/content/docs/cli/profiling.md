@@ -44,7 +44,7 @@ curl -fsS http://127.0.0.1:3850/health/live
 curl -fsS http://127.0.0.1:9229/json
 ```
 
-To attach a debugger, use the `webSocketDebuggerUrl` from the second response. The inspector cannot record CPU profiles itself; the launch options above do that.
+To attach a debugger, use the `webSocketDebuggerUrl` from the second response.
 
 ## Capture a CPU profile
 

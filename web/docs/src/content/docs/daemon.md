@@ -19,8 +19,8 @@ signet daemon logs
 
 `signet start`, `stop`, `restart`, `pause`, `resume`, and `logs` are top-level aliases that take the same options. Options for each command are in [Daemon commands](/cli/operations/#daemon-commands).
 
-- `start` launches the daemon and waits until it is ready. If startup fails, it prints the last lines of the startup log. If a daemon is already running for the workspace, `start` keeps it unless you request a different [runtime](#daemon-runtime-selection).
-- `stop` stops the workspace's daemon. On macOS it also unloads the launchd job.
+- `start` launches the daemon and waits until it is ready. If a daemon is already running for the workspace, `start` keeps it unless you request a different [runtime](#daemon-runtime-selection).
+- `stop` stops the workspace's daemon.
 - `pause` and `resume` pause and resume the background pipeline. The setting is saved, and the daemon keeps serving requests while paused.
 
 ## Health and readiness
@@ -45,7 +45,7 @@ Response fields are in [Health and status API](/api/health-status/).
 
 The daemon listens on port `3850` by default. `SIGNET_BIND` sets the listen address, `SIGNET_HOST` is the host the daemon and CLI use for local calls, and `SIGNET_PATH` selects the workspace. See [Network and client connection](/configuration/environment/#network-and-client-connection).
 
-`network.mode` in `agent.yaml` is `localhost` (the default) or `tailscale`. `localhost` listens on `127.0.0.1`.
+`network.mode` in `agent.yaml` is `localhost` (the default) or `tailscale`.
 
 A non-loopback bind, from `network.mode: tailscale` or from `SIGNET_BIND`, takes effect only with `auth.mode: team`. In `local` and `hybrid` modes the daemon refuses it, listens on `127.0.0.1`, and logs a warning.
 
@@ -86,20 +86,7 @@ Restart after changing anything else, such as `network.mode` or pipeline worker 
 
 ## Workspace state
 
-The daemon does not treat a configured workspace that has disappeared as a first run. If the workspace directory, its configuration file, or its database is missing, the daemon prints the reason and exits. Run `signet workspace status` to see which workspace is selected and why, then restore the path or run setup explicitly.
-
-## Operator endpoints
-
-Automate against these endpoints, not the dashboard.
-
-| Endpoint | Purpose | Reference |
-| --- | --- | --- |
-| `/health`, `/health/live`, `/health/ready` | Liveness and readiness probes. | [Health and status](/api/health-status/) |
-| `/api/status` | Daemon, workspace, binding, runtime, and update state. | [Health and status](/api/health-status/) |
-| `/api/pipeline/status` | Pipeline queues and configuration summary. | [Pipeline](/api/operations/#pipeline) |
-| `/api/diagnostics` | Health report. Requires the `diagnostics` permission. | [Diagnostics](/api/operations/#diagnostics) |
-| `/api/repair/*` | Explicit repair actions. Require the `admin` permission. | [Repair](/api/operations/#repair) |
-| `/api/analytics/*`, `/api/telemetry/*`, `/api/logs` | Metrics, telemetry, and logs. | [Telemetry and logs API](/api/telemetry-logs/) |
+If the workspace directory, its configuration file, or its database is missing, the daemon prints the reason and exits. Run `signet workspace status` to see which workspace is selected and why, then restore the path or run setup explicitly.
 
 ## Logs and local state
 
@@ -108,9 +95,9 @@ signet daemon logs
 signet daemon logs -n 200 --level error
 ```
 
-The command also works when the daemon is stopped; it then reads today's log file.
+The command also works when the daemon is stopped.
 
-Logs are JSON lines in `logs/signet-YYYY-MM-DD.log` under the workspace runtime directory: `runtime/` in the workspace, or `.daemon/` in a workspace that still uses the v1 layout. Older files are rotated out automatically.
+Logs are JSON lines in `logs/signet-YYYY-MM-DD.log` under the workspace runtime directory: `runtime/` in the workspace, or `.daemon/` in a workspace that still uses the v1 layout.
 
 If the daemon exits before it can log, check the startup output: `logs/startup.log` in the same directory, or `~/Library/Logs/Signet/<label>.startup.log` on macOS.
 
@@ -120,4 +107,4 @@ If the daemon will not start, keep the exact error and preserve the workspace be
 
 `signet daemon start` uses a `systemd --user` unit on Linux or a launchd job on macOS when it can, and a detached process otherwise. [Run the daemon without Docker](/self-hosting/#run-the-daemon-without-docker) describes what each one does at login, boot, and stop. For containers, see [Self-Hosting](/self-hosting/). Do not point two daemons at one workspace.
 
-Related: [Diagnostics](/diagnostics/), [Telemetry](/analytics/), [Authentication](/auth/), [Upgrading](/upgrading/).
+Related: [HTTP API](/api/), [Diagnostics](/diagnostics/), [Telemetry](/analytics/), [Authentication](/auth/), [Upgrading](/upgrading/).

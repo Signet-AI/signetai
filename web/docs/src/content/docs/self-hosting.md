@@ -137,9 +137,9 @@ Published image tags:
 
 Pin `SIGNET_IMAGE_TAG` to a `vX.Y.Z` tag when you want upgrades to happen only when you change it. Images are built for `linux/amd64` and `linux/arm64`.
 
-### Codex executor overlay
+### Codex overlay
 
-To route inference targets to `executor: codex`, point `SIGNET_CODEX_HOME` at a logged-in Codex config directory and add the overlay:
+Point `SIGNET_CODEX_HOME` at a logged-in Codex config directory and add the overlay:
 
 ```bash
 docker compose -f compose.yml -f compose.codex.yml up -d
@@ -200,17 +200,10 @@ For a supervised daemon that starts at boot on Linux, use the Docker stack. Do n
 - Keep `auth.mode: team` for shared, proxied, or public deployments. `hybrid` trusts uncredentialed loopback requests and is not a boundary for a reverse proxy.
 - Do not publish port 3850 from the Compose stack. Caddy is the entry point.
 - Claim the daemon as an organization so each person and device has its own revocable credential. Revoke credentials when a person or client leaves.
-- Keep the workspace volume private and backed up. It contains the database and `runtime/auth-secret`.
+- Keep the workspace volume private and backed up.
 - Keep tokens, passwords, and provider keys out of source control, issue trackers, and screenshots.
 
 ## Troubleshooting
 
 **Claiming or signing in from the browser fails with `403 org_policy`.**
 The daemon does not trust the bundled Caddy proxy until you add its network to `auth.trustedProxies` ([#2402](https://github.com/Signet-AI/signetai/issues/2402)). Follow step 1 of [Claim the organization](#claim-the-organization).
-
-## Related
-
-- [Daemon](/daemon/)
-- [Authentication](/auth/)
-- [Diagnostics](/diagnostics/)
-- [Upgrading](/upgrading/)

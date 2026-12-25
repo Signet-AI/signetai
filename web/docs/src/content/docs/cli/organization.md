@@ -3,7 +3,7 @@ title: "Organization commands"
 description: "Reference for signet org, audit, classification, classify, agent, and auth commands."
 ---
 
-These commands manage a Signet organization: people, teams, agents, classifications, email, settings, keys, and the audit log. This page lists commands and flags. For step-by-step tasks, see [Set up an organization](/organization/setup/), [People and access](/organization/people/), and [Administration](/organization/administration/).
+These commands manage a Signet organization: people, teams, agents, classifications, email, settings, keys, and the audit log. For step-by-step tasks, see [Set up an organization](/organization/setup/), [People and access](/organization/people/), and [Administration](/organization/administration/).
 
 ## Choose a target
 
@@ -41,8 +41,6 @@ signet --local --no-socket daemon status --json
 `org password reset` and changing remote features need the socket. Over TCP they fail with `host_operation_local_only`.
 
 ## Output and exit codes
-
-Most organization commands print the daemon's JSON response, indented. With `--json` the JSON is on one line.
 
 | Exit code | Meaning |
 |---:|---|
@@ -401,21 +399,6 @@ printf '%s' "$SECRET" | signet auth sso set --issuer https://id.example.com --cl
 | `--client-secret-stdin` | Read the client secret from stdin instead. Cannot be combined with `--client-secret-ref`. |
 
 After this command, set the allowed email domains in **Settings → Security** in the dashboard. See [People and access](/organization/people/) for the full SSO setup.
-
-## Organization behavior of other commands
-
-These commands behave differently against a remote organization.
-
-| Command | Organization behavior | Page |
-|---|---|---|
-| `signet doctor` | Runs organization checks. Exits `2` when it finds problems. | [Runtime operations](/cli/operations/#signet-doctor) |
-| `signet logs`, `signet daemon logs` | Reads organization logs. `--json` prints JSON. | [Runtime operations](/cli/operations/#signet-daemon-logs) |
-| `signet restart`, `signet daemon restart` | Asks a supervised daemon to restart. `--wait` waits for it. | [Runtime operations](/cli/operations/#signet-daemon-restart) |
-| `signet pause`, `signet resume` | Pauses or resumes the instance's extraction workers. | [Runtime operations](/cli/operations/#signet-daemon-pause-and-resume) |
-| `signet repair queue ...` | Runs as a tracked job. `--wait` waits for it. | [Runtime operations](/cli/operations/#signet-repair-queue) |
-| `signet embed audit`, `signet embed backfill` | Run as tracked jobs. `--wait` waits for them. | [Data and portability](/cli/data-portability/#audit-embedding-coverage) |
-| `signet export bundle` | Exports organization evidence. | [Data and portability](/cli/data-portability/#export-and-import-a-portable-bundle) |
-| `signet import` | Imports source evidence. Requires `--agent`. | [Data and portability](/cli/data-portability/#export-and-import-a-portable-bundle) |
 
 ## Troubleshooting
 

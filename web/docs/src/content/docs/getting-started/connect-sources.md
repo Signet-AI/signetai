@@ -41,7 +41,7 @@ signet secret put GITHUB_TOKEN
    - **Notion**: the **Token secret** for an internal integration. Share the
      pages you want indexed with that integration.
    - **Discord**: a 17–20 digit **Guild ID** and the **Token secret** for a bot.
-3. Choose **Connect & index**. The dialog closes and Signet queues an index job.
+3. Choose **Connect & index**.
 4. Expand the source's row on Home to [follow the job](#check-a-source).
 
 The forms have no filters, sync modes, or item limits. Set those with
@@ -51,7 +51,7 @@ The forms have no filters, sync modes, or item limits. Set those with
 ## Add a web page
 
 Select **Web page**, enter a public HTTP or HTTPS address under **Public URL**, and
-choose **Add & index**. Signet queues an index job for that page.
+choose **Add & index**.
 
 ## Import local documents
 
@@ -91,9 +91,6 @@ earlier imports:
   one from your sources.
 - **Import as a new source** keeps both.
 
-In an organization, the same file imported under a different classification is not
-a duplicate.
-
 ## Import agent transcripts
 
 Use this for Signet transcript exports in JSONL format. To create one, see
@@ -107,9 +104,6 @@ Use this for Signet transcript exports in JSONL format. To create one, see
 
 Follow the job under **Settings → Data & files → File imports**. To pause, resume,
 retry, or cancel it, use [`signet sources imports`](/sources/#transcript-imports).
-
-`signet import` is a different command. It restores a
-[portable bundle](/cli/data-portability/#export-and-import-a-portable-bundle).
 
 ## Import into an organization
 

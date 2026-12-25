@@ -3,7 +3,7 @@ title: "Environment variables"
 description: "Every user-facing environment variable read by the Signet daemon, CLI, connectors, and hooks, with defaults and effects."
 ---
 
-Signet reads most settings from `agent.yaml`. The environment variables below override a setting for one process, carry credentials, or tune behavior that has no config key. Use the exact values shown, with no surrounding whitespace.
+Signet reads most settings from `agent.yaml`. The environment variables below override a setting for one process, carry credentials, or tune behavior that has no config key.
 
 ## Where variables take effect
 
@@ -49,7 +49,6 @@ The OpenCode, pi, Oh My Pi, and Hermes Agent integrations first use the URL that
 | Variable | Default | Effect | Read by |
 |---|---|---|---|
 | `SIGNET_API_KEY` | unset | Bearer token sent to the daemon | CLI, connectors, plugins, MCP server |
-| `SIGNET_TOKEN` | unset | Legacy name for `SIGNET_API_KEY`, used only when `SIGNET_API_KEY` is unset | CLI, connectors, plugins, MCP server |
 | `SIGNET_API_KEY_FILE` | unset | Path to a file holding the bearer token | SDK clients, CLI, Hermes Agent |
 | `SIGNET_ADMIN_USERNAME` | `auth.login.password.username` (`admin`) | Dashboard password-login username | daemon |
 | `SIGNET_ADMIN_PASSWORD` | unset | Plaintext dashboard password. Turns on password login | daemon |
@@ -64,7 +63,6 @@ These variables set how long a harness waits for the daemon before it gives up a
 | Variable | Default | Range | Effect |
 |---|---|---|---|
 | `SIGNET_SESSION_START_TIMEOUT` | `15000` ms | 1000–120000 | Session-start wait |
-| `SIGNET_FETCH_TIMEOUT` | `15000` ms | 1000–120000 | Legacy session-start wait, used when `SIGNET_SESSION_START_TIMEOUT` is unset |
 | `SIGNET_PROMPT_SUBMIT_TIMEOUT` | `5000` ms | 1000–120000 | Prompt-submit wait |
 
 pi uses only the prompt-submit wait, and OpenClaw uses only the session-start wait.

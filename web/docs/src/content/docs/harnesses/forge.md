@@ -35,16 +35,11 @@ The connector writes into Forge's config directory: `FORGE_CONFIG` when set, oth
 | `<forge dir>/AGENTS.md` | Your identity files, combined. See [Identity file sync](/harnesses/#identity-file-sync). |
 | `<forge dir>/skills/<name>` | A link to each directory in `<workspace>/skills`. Your own skills are kept. |
 
-`npx -y @signetai/connector-forge install` installs the same integration without `signet connect`. It still needs the Signet CLI.
-
 Start a new Forge session after connecting so it loads the MCP server.
 
 ## What happens during a session
 
-Forge sends no events to Signet, so there are no hook routes to list.
-
 - Forge reads `AGENTS.md` as global instructions.
-- The agent can call Signet's MCP tools. Memories it stores with `memory_store` are saved.
 - The agent reads messages from other agents with `agent_message_inbox`. A message does not wake Forge.
 
 ## Configuration

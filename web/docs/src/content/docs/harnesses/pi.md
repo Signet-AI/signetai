@@ -11,7 +11,7 @@ The Signet connector for Pi installs one extension file into Pi's extensions dir
 - Tools the model can call: memory recall and save, source and session search, and agent messaging.
 - Direct-message wake in interactive and RPC sessions.
 
-The connector registers no MCP server for Pi and writes no identity files into it. The extension captures transcripts and sends hook events. Memories come from [Dreaming](/pipeline/), or from an explicit `/remember` or `signet_remember` call.
+The connector registers no MCP server for Pi and writes no identity files into it.
 
 ## Requirements
 
@@ -35,8 +35,6 @@ The connector writes two files:
 
 The agent directory is `PI_CODING_AGENT_DIR` when set, then the directory recorded in `pi.json`, then `~/.pi/agent`. Other Pi extensions are left alone.
 
-`npx -y @signetai/connector-pi install` installs the same extension without `signet connect`.
-
 Start a new Pi process after connecting so it loads the extension.
 
 ## What happens during a session
@@ -55,7 +53,7 @@ Start a new Pi process after connecting so it loads the extension.
 
 How these events count as turn and final boundaries is in [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 
-Signet's hidden messages are left out of transcripts and compaction input. If a local daemon is offline or times out at session start, the extension adds the identity files from your workspace as context instead.
+If a local daemon is offline or times out at session start, the extension adds the identity files from your workspace as context instead.
 
 In interactive and RPC modes, a direct message from another agent wakes an idle session. See [Direct-message wake](/hooks/#direct-message-wake).
 

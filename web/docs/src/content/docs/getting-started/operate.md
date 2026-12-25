@@ -26,8 +26,7 @@ signet daemon stop
 signet daemon restart
 ```
 
-`start` waits for startup to finish, including any database migration. If startup
-fails, it prints the reason.
+`start` waits for startup to finish, including any database migration.
 
 Restart after an update, or after changing a setting that is read only at startup;
 see [Configuration changes](/daemon/#configuration-changes). In a terminal,
@@ -59,8 +58,6 @@ signet daemon logs -n 100
 signet daemon logs --follow
 signet daemon logs --level warn
 ```
-
-`--follow` needs a running daemon.
 
 Log files are in `runtime/logs/` in the workspace, or `.daemon/logs/` in a workspace
 that still uses the v1 layout. See
