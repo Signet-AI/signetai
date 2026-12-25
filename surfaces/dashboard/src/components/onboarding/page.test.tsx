@@ -211,6 +211,14 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 					input.dispatchEvent(new Event("change", { bubbles: true }));
 				});
 			},
+			async until(ready: () => boolean) {
+				const deadline = performance.now() + 2_000;
+				do
+					await act(async () => {
+						await new Promise((resolve) => setTimeout(resolve, 10));
+					});
+				while (!ready() && performance.now() < deadline);
+			},
 			async close() {
 				await act(async () => root.unmount());
 				element.remove();
@@ -644,8 +652,10 @@ if (!process.env.SIGNET_MODAL_TEST_CHILD) {
 					if (!(option instanceof HTMLElement)) throw new Error("Missing agent option");
 					option.click();
 				});
+				const start = "POST /api/sources/imports/import-job/start?agentId=alice";
 				await view.click("Import & index");
-				expect(calls).toContain("POST /api/sources/imports/import-job/start?agentId=alice");
+				await view.until(() => calls.includes(start));
+				expect(calls).toContain(start);
 				await view.click("Continue");
 				await view.click("Keep current settings");
 				await view.click("How I like answers");
