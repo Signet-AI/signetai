@@ -683,7 +683,29 @@ pub struct IntegrityStepRequest {
     pub expected_schema_version: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
-    pub nominal_deadline_ms: Option<u32>,
+    pub queue_wait_ms: Option<u32>,
+}
+
+impl IntegrityStepRequest {
+    pub fn slice_limits(&self) -> crate::Result<MaintenanceBudget> {
+        self.limits.validate()?;
+        let deadline_ms = self
+            .limits
+            .deadline_ms
+            .checked_sub(u64::from(self.queue_wait_ms.unwrap_or(0)))
+            .filter(|deadline| *deadline > 0)
+            .ok_or_else(|| {
+                crate::Error::Invalid("Queue wait consumes the integrity slice deadline".into())
+            })?;
+        Ok(MaintenanceBudget {
+            deadline_ms,
+            ..self.limits.clone()
+        })
+    }
+
+    pub fn full_slice(&self) -> bool {
+        u64::from(self.queue_wait_ms.unwrap_or(0)) * 10 <= self.limits.deadline_ms
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

@@ -154,8 +154,11 @@ export function shouldRecordDbOwnerCancellation(
 	return foregroundJobs.some((job) => job.id === jobId) || maintenanceJobs.some((job) => job.id === jobId);
 }
 
-function withinOwnerDeadline(command: MaintenanceCommand, deadlineAt: number): MaintenanceCommand {
-	const remainingMs = Math.max(1, Math.floor(deadlineAt - Date.now()));
+function withinOwnerDeadline(
+	command: MaintenanceCommand,
+	job: Pick<DbOwnerJob, "deadlineAt" | "enqueuedAt">,
+): MaintenanceCommand {
+	const remainingMs = Math.max(1, Math.floor(job.deadlineAt - Date.now()));
 	if (command.op === "integrity.check") {
 		const { budget } = command.payload;
 		const deadlineMs = Math.min(budget.deadlineMs, remainingMs);
@@ -163,12 +166,13 @@ function withinOwnerDeadline(command: MaintenanceCommand, deadlineAt: number): M
 	}
 	if (command.op === "integrity.step") {
 		const { limits } = command.payload;
-		if (remainingMs * 2 < limits.deadlineMs)
+		const deadlineMs = Math.min(limits.deadlineMs, Math.max(1, Math.floor(job.deadlineAt - job.enqueuedAt)));
+		if (remainingMs * 2 < deadlineMs)
 			throw Object.assign(new Error("Integrity slice deadline was consumed by the owner queue"), {
 				code: "DB_OWNER_DEADLINE",
 			});
-		const deadlineMs = Math.min(limits.deadlineMs, remainingMs);
-		return { ...command, payload: { ...command.payload, limits: { ...limits, deadlineMs } } };
+		const queueWaitMs = Math.max(0, deadlineMs - remainingMs);
+		return { ...command, payload: { ...command.payload, limits: { ...limits, deadlineMs }, queueWaitMs } };
 	}
 	return command;
 }
@@ -1614,11 +1618,7 @@ export function runDbOwnerWorker(): void {
 					(job.lane === "verify" && (job.request.kind !== "integrity" || coreConnection.epoch <= 0)))
 			)
 				throw new Error("Mutating core operation requires a writable owner lane");
-			const result = maintenanceCall(
-				coreHandle,
-				op,
-				withinOwnerDeadline(job.request.command, context.deadlineAt).payload,
-			);
+			const result = maintenanceCall(coreHandle, op, withinOwnerDeadline(job.request.command, job).payload);
 			if ("requestId" in payload) context.committed = true;
 			return result;
 		}

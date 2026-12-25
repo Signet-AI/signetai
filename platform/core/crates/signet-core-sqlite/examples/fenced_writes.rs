@@ -54,9 +54,6 @@ fn main() -> Result<()> {
     );
     conn.end_maintenance_budget()?;
 
-    if !conn.is_autocommit() {
-        conn.execute_batch("ROLLBACK")?;
-    }
     conn.execute_batch("BEGIN IMMEDIATE")?;
     conn.begin_maintenance_budget(&budget)?;
     report(

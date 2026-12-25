@@ -1371,13 +1371,16 @@ describe("Rust integrity operation owner", () => {
 			...payload,
 			limits: { ...budget, maxWorkUnits: 550 },
 		});
-		expect(paused).toMatchObject({ phase: "timed_out", unverifiedIndexes: [], checkpoint: { objectCursor } });
+		expect(paused).toMatchObject({ phase: "timed_out", unverifiedIndexes: [] });
+		const frontier = JSON.parse(paused.checkpoint.objectCursor.split("\u001f")[1] ?? "");
+		expect(frontier).toMatchObject({ index: 0, coverage: ["zzzz_parent_i"] });
+		expect(frontier.key).toBeUndefined();
 		const resumed = mutation<IntegrityStepResponse>(handle, "integrity.step", "parent.resume", {
 			...payload,
 			limits: { ...budget, maxWorkUnits: 800 },
 		});
 		expect(resumed).toMatchObject({ phase: "running", unverifiedIndexes: [] });
-		expect(resumed.checkpoint.objectCursor).toContain('"index":0,"key":');
+		expect(resumed.checkpoint.objectCursor).toMatch(/"index":0,.*"key":/);
 	});
 
 	it.each([
@@ -1859,12 +1862,14 @@ describe("Rust integrity operation owner", () => {
 		const { handle, table, unboundedMs } = overflowFixture(1, 128 * 1024 * 1024);
 		const key = "overflow.starved";
 		seedCheckpoint(handle, key, table, {}, null);
-		const payload = { checkpointKey: key, scope, nominalDeadlineMs: budget.deadlineMs };
+		const payload = { checkpointKey: key, scope };
 		const deadlineMs = Math.max(1, Math.floor(unboundedMs / 6));
+		const queueWaitMs = budget.deadlineMs - deadlineMs;
 		for (let i = 0; i < 40; i++) {
 			const starved = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-starved-${i}`, {
 				...payload,
-				limits: { ...budget, deadlineMs },
+				limits: budget,
+				queueWaitMs,
 			});
 			expect(starved).toMatchObject({ phase: "timed_out", scannedRows: 0 });
 			expect(starved.checkpoint.objectRowid ?? null).toBeNull();
@@ -1916,7 +1921,7 @@ describe("Rust integrity operation owner", () => {
 			const handle = open(path, { networkFilesystem: false, now, lock: "external", joinEpoch: root.epoch });
 			try {
 				const key = `wide.${deadlineMs}`;
-				seedCheckpoint(handle, key, "zzzz_wide", { stalls: 15, coverage: [] }, 1);
+				seedCheckpoint(handle, key, "zzzz_wide", { stall: { size: 1, count: 15 }, coverage: [] }, 1);
 				const step = mutation<IntegrityStepResponse>(handle, "integrity.step", key, {
 					checkpointKey: key,
 					scope,
@@ -1940,11 +1945,11 @@ describe("Rust integrity operation owner", () => {
 		db.exec(
 			"PRAGMA synchronous=OFF; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<90000) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'bulk-'||i,'event-'||(i%17),printf('2026-12-%02dT%05d',1+i%28,i),'{}','fixed' FROM n",
 		);
+		const probe = performance.now();
+		expect(check(handle, "table", "telemetry_events").ok).toBe(true);
+		const deadlineMs = Math.ceil((performance.now() - probe) * 3);
 		corrupt(handle);
 		expect(check(handle, "table", "telemetry_events").ok).toBe(false);
-		const started = performance.now();
-		expect(check(handle, "table", "telemetry_events").ok).toBe(false);
-		const deadlineMs = Math.ceil((performance.now() - started) * 3);
 		const slices: number[] = [];
 		let mark = performance.now();
 		const { last, failures } = sweepFrom(
@@ -1985,8 +1990,8 @@ describe("Rust integrity operation owner", () => {
 		for (let i = 0; i < 20; i++)
 			mutation(handle, "integrity.step", `${key}-queued-${i}`, {
 				...payload,
-				limits: starved,
-				nominalDeadlineMs: budget.deadlineMs,
+				limits: budget,
+				queueWaitMs: budget.deadlineMs - starved.deadlineMs,
 			});
 		const pending = '"next":"fixture_telemetry_mismatch"';
 		expect(
@@ -2017,40 +2022,236 @@ describe("Rust integrity operation owner", () => {
 		).toEqual({ n: 0 });
 	}, 120_000);
 
-	it("refuses writes, write transactions and journal changes inside a fenced read", () => {
-		const root = mkdtempSync(join(tmpdir(), "integrity-fence-"));
-		try {
-			const run = Bun.spawnSync(
-				[
-					"cargo",
-					"run",
-					"--locked",
-					"--quiet",
-					"--release",
-					"-p",
-					"signet-core-sqlite",
-					"--example",
-					"fenced_writes",
-					"--",
-					join(root, "fence.db"),
-				],
-				{ cwd: join(import.meta.dir, "../.."), stdout: "pipe", stderr: "pipe" },
+	const telemetryCursor = "\uffff:telemetry_integrity";
+	const recheck = "SELECT object_cursor c FROM db_integrity_checkpoints WHERE checkpoint_key=?";
+
+	function violateTelemetryCheck(handle: CoreHandle): void {
+		handle.connection().exec(`ALTER TABLE telemetry_events ADD COLUMN bounded INTEGER CHECK(bounded<5);
+		PRAGMA ignore_check_constraints=ON;
+		INSERT INTO telemetry_events(id,event,timestamp,properties,created_at,bounded) VALUES('bad','event','timestamp','{}','fixed',9);
+		PRAGMA ignore_check_constraints=OFF`);
+		expect(check(handle, "table", "telemetry_events").messages.join(" ")).toContain("CHECK constraint failed");
+	}
+
+	it("keeps a telemetry finding REINDEX cannot fix when the table grows between slices", () => {
+		const handle = fixture();
+		violateTelemetryCheck(handle);
+		const key = "telemetry.growth";
+		const { last, failures } = sweepFrom(handle, key, "\ufffe", { largeTableRows: 1 }, () => {
+			handle
+				.connection()
+				.exec(
+					"INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'row-'||count(*),'event','timestamp','{}','fixed' FROM telemetry_events",
+				);
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ hasMore: false, failedTables: 1 });
+		expect(last?.messages.join(" ")).toContain("CHECK constraint failed");
+	}, 60_000);
+
+	it("reports a repaired table unverified when the check that found the damage cannot rerun", () => {
+		const handle = fixture();
+		violateTelemetryCheck(handle);
+		const key = "telemetry.chunked";
+		const finding = "CHECK constraint failed in telemetry_events";
+		const { last, failures } = sweepFrom(
+			handle,
+			key,
+			"\ufffe",
+			{},
+			undefined,
+			undefined,
+			`${telemetryCursor}\u001f${JSON.stringify({ repair: { messages: [finding], chunked: true } })}`,
+		);
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({
+			hasMore: false,
+			status: "degraded:integrity-unverified",
+			unverifiedIndexes: ["telemetry_events"],
+			messages: [finding],
+		});
+	}, 60_000);
+
+	it("retries the check after a repair before falling back to index probes", () => {
+		const handle = fixture();
+		violateTelemetryCheck(handle);
+		handle
+			.connection()
+			.exec(
+				"PRAGMA synchronous=OFF; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'bulk-'||i,'event',i,'{}','fixed' FROM n",
 			);
-			expect(run.exitCode, run.stderr.toString()).toBe(0);
-			const refused = "Write statement refused inside a fenced maintenance read";
-			expect(run.stdout.toString().trim().split("\n")).toEqual([
-				`execute: ${refused}`,
-				`query: ${refused}`,
-				`batch: ${refused}`,
-				`retained: ${refused}`,
-				"read: ok",
-				`begin immediate: ${refused}`,
-				`journal mode: ${refused}`,
-				"write transaction: ok",
-				"stored: [[Integer(5)]]",
-			]);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
+		const key = "telemetry.recheck";
+		const state = { repair: { messages: ["damaged"], reindexed: ["idx_telemetry_events_event"] } };
+		handle
+			.connection()
+			.prepare(
+				"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,object_cursor,schema_version,updated_at) VALUES(?,?,?,(SELECT schema_version FROM pragma_schema_version),'before')",
+			)
+			.run(key, "\ufffe", `${telemetryCursor}\u001f${JSON.stringify(state)}`);
+		const payload = { checkpointKey: key, scope };
+		const paused = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-short`, {
+			...payload,
+			limits: { ...budget, maxWorkUnits: 3_000 },
+		});
+		expect(paused.phase).toBe("timed_out");
+		expect(handle.connection().query(recheck).get<{ c: string }>(key)?.c).not.toContain('"chunked":true');
+		const last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-full`, {
+			...payload,
+			limits: budget,
+		});
+		expect(last).toMatchObject({ hasMore: false, failedTables: 1 });
+		expect(last.messages.join(" ")).toContain("CHECK constraint failed");
+	}, 60_000);
+
+	function wideIndexFixture(): {
+		readonly attempt: (
+			key: string,
+			maxWorkUnits: number,
+			state?: Readonly<Record<string, unknown>>,
+		) => IntegrityStepResponse;
+	} {
+		const handle = fixture();
+		const names = Array.from({ length: 8 }, (_, i) => `zzzz_work_${i}`);
+		handle
+			.connection()
+			.exec(`CREATE TABLE zzzz_work(a,b,c,d); ${names.map((name) => `CREATE UNIQUE INDEX ${name} ON zzzz_work(a,b,c,d);`).join("")}
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000)
+		INSERT INTO zzzz_work SELECT i,i,i,i FROM n`);
+		let sequence = 0;
+		return {
+			attempt(key, maxWorkUnits, state) {
+				if (state !== undefined) seedCheckpoint(handle, key, "zzzz_work", { coverage: names, ...state }, null);
+				return mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${sequence++}`, {
+					checkpointKey: key,
+					scope,
+					scanChunkRows: 50_000,
+					limits: { ...budget, maxWorkUnits },
+				});
+			},
+		};
+	}
+
+	function workBudgetThatPauses(
+		attempt: ReturnType<typeof wideIndexFixture>["attempt"],
+		state: Readonly<Record<string, unknown>>,
+		candidates: readonly number[],
+	): number {
+		for (const candidate of candidates) {
+			try {
+				if (attempt("work.calibrate", candidate, state).phase === "timed_out") return candidate;
+			} catch (error) {
+				if (!String(error).includes("work budget")) throw error;
+			}
 		}
-	}, 600_000);
+		throw new Error("No work budget pauses the index page");
+	}
+
+	const workBudgets = Array.from({ length: 80 }, (_, i) => 500 + i * 25);
+
+	it("shrinks an index page that exhausts its work budget until the index finishes", () => {
+		const { attempt } = wideIndexFixture();
+		const units = workBudgetThatPauses(attempt, { index: 0 }, workBudgets.toReversed());
+		const phases = new Set<string>();
+		let last = attempt("work.shrink", units, { index: 0 });
+		for (let i = 0; i < 1_000 && last.cursor !== "zzzz_work:table"; i++) {
+			phases.add(last.phase);
+			last = attempt("work.shrink", units);
+		}
+		expect(phases).toContain("timed_out");
+		expect(last).toMatchObject({ cursor: "zzzz_work:table", failedTables: 0, unverifiedIndexes: [] });
+	}, 120_000);
+
+	it("records an index whose smallest page never fits the work budget", () => {
+		const { attempt } = wideIndexFixture();
+		const state = { index: 7, chunk: 64 };
+		const units = workBudgetThatPauses(attempt, state, workBudgets);
+		let last = attempt("work.stalled", units, state);
+		let attempts = 1;
+		for (; attempts < 40 && last.cursor !== "zzzz_work:table"; attempts++) last = attempt("work.stalled", units);
+		expect(attempts).toBe(16);
+		expect(last).toMatchObject({ cursor: "zzzz_work:table", unverifiedIndexes: ["zzzz_work.zzzz_work_7"] });
+	}, 60_000);
+
+	it("ignores stalls a legacy checkpoint counted at a larger page", () => {
+		const handle = fixture();
+		handle.connection().exec(`CREATE TABLE zzzz_legacy(a TEXT); CREATE INDEX zzzz_legacy_i ON zzzz_legacy(a);
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<128)
+		INSERT INTO zzzz_legacy SELECT printf('%08d',i)||hex(zeroblob(131072)) FROM n`);
+		const key = "legacy.stalls";
+		const payload = { checkpointKey: key, scope, scanChunkRows: 128 };
+		const state = { index: 0, coverage: ["zzzz_legacy_i"] };
+		seedCheckpoint(handle, key, "zzzz_legacy", { ...state, chunk: 64 }, null);
+		const started = performance.now();
+		mutation(handle, "integrity.step", `${key}-measure`, { ...payload, limits: budget });
+		const deadlineMs = Math.max(8, Math.floor((performance.now() - started) / 3));
+		for (const chunk of [undefined, 64]) {
+			seedCheckpoint(handle, key, "zzzz_legacy", { ...state, chunk, stalls: 15 }, null);
+			for (let i = 0; i < 6; i++)
+				expect(
+					mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${chunk}-${i}`, {
+						...payload,
+						limits: { ...budget, deadlineMs },
+					}),
+				).toMatchObject({ phase: "timed_out", unverifiedIndexes: [], cursor: "zzzz_legacy:" });
+		}
+	}, 60_000);
+
+	it("rejects a caller's nominal deadline and a queue wait that leaves no slice", () => {
+		const handle = fixture();
+		const step = (requestId: string, extra: object) =>
+			mutation<IntegrityStepResponse>(handle, "integrity.step", requestId, {
+				checkpointKey: "bounds",
+				scope,
+				limits: { ...budget, deadlineMs: 5_000 },
+				...extra,
+			});
+		for (const nominalDeadlineMs of [0, 5_000, 30_001, 4_294_967_295])
+			expect(() => step(`nominal-${nominalDeadlineMs}`, { nominalDeadlineMs })).toThrow("nominalDeadlineMs");
+		for (const queueWaitMs of [5_000, 30_001, 4_294_967_295])
+			expect(() => step(`wait-${queueWaitMs}`, { queueWaitMs })).toThrow("Queue wait");
+		for (const queueWaitMs of [-1, 0.5, 4_294_967_296])
+			expect(() => step(`malformed-${queueWaitMs}`, { queueWaitMs })).toThrow();
+		expect(step("wait-ok", { queueWaitMs: 2_500 }).phase).toBe("running");
+	});
+
+	it.skipIf(process.env.SIGNET_CORE_ASAN === "1")(
+		"refuses writes, write transactions and journal changes inside a fenced read",
+		() => {
+			const root = mkdtempSync(join(tmpdir(), "integrity-fence-"));
+			try {
+				const run = Bun.spawnSync(
+					[
+						"cargo",
+						"run",
+						"--locked",
+						"--quiet",
+						"--release",
+						"-p",
+						"signet-core-sqlite",
+						"--example",
+						"fenced_writes",
+						"--",
+						join(root, "fence.db"),
+					],
+					{ cwd: join(import.meta.dir, "../.."), stdout: "pipe", stderr: "pipe" },
+				);
+				expect(run.exitCode, run.stderr.toString()).toBe(0);
+				const refused = "Write statement refused inside a fenced maintenance read";
+				expect(run.stdout.toString().trim().split("\n")).toEqual([
+					`execute: ${refused}`,
+					`query: ${refused}`,
+					`batch: ${refused}`,
+					`retained: ${refused}`,
+					"read: ok",
+					`begin immediate: ${refused}`,
+					`journal mode: ${refused}`,
+					"write transaction: ok",
+					"stored: [[Integer(5)]]",
+				]);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+		600_000,
+	);
 });

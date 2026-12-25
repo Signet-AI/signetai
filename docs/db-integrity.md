@@ -14,9 +14,11 @@ Owner: `platform/core/crates/signet-core/src/integrity_index.rs`, `platform/core
 
 Maintenance reads run behind a fence on the database and WAL file handles. Once the slice deadline passes, the next page read fails with `SQLITE_INTERRUPT`, and the step checkpoints. Scan and commit share one deadline with an eighth reserved for the commit, and the owner worker lowers it by the time the job spent queued. A step that lost more than half of its deadline to the queue is refused without touching the checkpoint.
 
-A row chunk keeps the rows it read before the deadline. Row chunks and index pages that time out are halved, then doubled after each slice that used less than half its budget. A single row, or the smallest index page, that cannot finish in 16 attempts is recorded as unverified, so the sweep still reaches the end. An attempt counts only if the slice ran with at least 90% of `nominalDeadlineMs`; load on the owner must not degrade a healthy table.
+A row chunk keeps the rows it read before the deadline. Row chunks and index pages that run out of time or work are halved, then doubled after a slice that used less than half of its whole budget. A single row, or the smallest index page, that cannot finish in 16 attempts is recorded as unverified, so the sweep still reaches the end. The checkpoint stores the size each stall was counted at, so a stall at a larger size never counts against the smallest one.
 
-The sweep repairs telemetry indexes one per slice: the slice that finds the damage only records it, each later slice runs one `REINDEX` with its audit event, and a last slice checks the table again. A `REINDEX` that does not fit rolls back and is retried under the same 16-attempt limit, then skipped, and the last check reports the table as failed.
+An attempt counts only if queue wait took at most 10% of the granted deadline; load on the owner must not degrade a healthy table. The owner worker measures that wait and writes `queueWaitMs` over any caller value. Callers send only the deadline they grant.
+
+The sweep repairs telemetry indexes one per slice: the slice that finds the damage only records it, each later slice runs one `REINDEX` with its audit event, and a last slice checks the table again. A `REINDEX` that does not fit rolls back and is retried under the same 16-attempt limit, then skipped, and the last check reports the table as failed. Only `PRAGMA integrity_check` clears the recorded damage, whatever the table's size by then. If that check does not fit a slice in 16 attempts, index probes run instead; they cannot see `CHECK` or `NOT NULL` damage, so the table is reported as unverified at best.
 
 Why: a slice that outlives the owner's hard deadline retires the owner, and every queued foreground job fails with it.
 

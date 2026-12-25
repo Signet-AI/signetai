@@ -522,19 +522,16 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		const first = await runIncrementalDatabaseIntegrityCheck({ ...sweep, ...patient });
 		expect(first.checkedObjects + first.skippedObjects).toBe(1);
 		const steps: IntegrityStepResponse[] = [];
-		const nominal: unknown[] = [];
 		let blocked: Promise<unknown> | undefined;
 		const owner = new Proxy(recordingOwner(database.owner, steps), {
 			get(target, property) {
 				if (property === "submit")
 					return (request: Parameters<DbOwnerClient["submit"]>[0], options: Parameters<DbOwnerClient["submit"]>[1]) => {
-						if (request.kind === "integrity" && request.command.op === "integrity.step") {
-							nominal.push(request.command.payload.nominalDeadlineMs);
+						if (request.kind === "integrity" && request.command.op === "integrity.step")
 							blocked = target.submit(
 								{ kind: "sleep", durationMs: 1_200 },
 								{ operation: "test.queue-blocker", lane: "maintenance", deadlineMs: 5_000 },
 							).result;
-						}
 						return target.submit(request, options);
 					};
 				const value = Reflect.get(target, property, target);
@@ -550,11 +547,57 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		await blocked;
 		expect(queued.phase).toBe("timed_out");
 		expect(steps).toEqual([]);
-		expect(nominal).toEqual([2_000]);
 		expect(queued.lastObject).toBe(first.lastObject);
 		const resumed = await runIncrementalDatabaseIntegrityCheck({ ...sweep, ...patient });
 		expect(resumed.checkedObjects + resumed.skippedObjects).toBe(2);
 		expect(database.owner.health().generation).toBe(1);
+	}, 20_000);
+
+	it("counts a stall against the slice the run budget granted", async () => {
+		const database = makeDatabase();
+		const db = testDatabase(database.path);
+		db.exec("CREATE TABLE zzzz_huge(value TEXT); INSERT INTO zzzz_huge VALUES(hex(zeroblob(134217728)))");
+		db.close();
+		await database.owner.initialize(database.directory);
+		const key = "test.integrity.run-budget-grant";
+		const sweep = { owner: database.owner, checkpointKey: key, tablesPerRun: 1, maxWorkUnits: 1 };
+		await runIncrementalDatabaseIntegrityCheck({ ...sweep, ...patient });
+		const seeded = testDatabase(database.path);
+		seeded
+			.prepare("UPDATE db_integrity_checkpoints SET cursor='zzzz_huge:',object_cursor=? WHERE checkpoint_key=?")
+			.run(`zzzz_huge:table\u001f${JSON.stringify({ stall: { size: 1, count: 15 }, stalls: 15, coverage: [] })}`, key);
+		seeded.close();
+		const steps: IntegrityStepResponse[] = [];
+		const owner = recordingOwner(database.owner, steps);
+		for (let i = 0; i < 10 && !steps.some((step) => step.checkpoint.objectRowid); i++)
+			await runIncrementalDatabaseIntegrityCheck({ ...sweep, owner, runBudgetMs: 80, ownerDeadlineMs: 1_000 });
+		expect(steps.at(-1)?.checkpoint.objectRowid).toBe("1");
+		expect(steps.at(-1)?.checkpoint.objectCursor).toContain('"over_budget":["zzzz_huge row 1"]');
+	}, 60_000);
+
+	it("measures queue wait itself instead of trusting the caller", async () => {
+		const database = makeDatabase();
+		await database.owner.initialize(database.directory);
+		const principal = { kind: "workspaceMaintenance", operatorId: "test", local: true } as const;
+		const step = database.owner.submit<IntegrityStepResponse>(
+			{
+				kind: "integrity",
+				command: {
+					op: "integrity.step",
+					payload: {
+						requestId: "caller-wait",
+						now: new Date().toISOString(),
+						principal,
+						checkpointKey: "test.integrity.caller-wait",
+						scope: { kind: "workspaceBackup", principal },
+						limits: { maxRows: 100_000, maxBytes: 1024 ** 3, maxWorkUnits: 100_000, deadlineMs: 4_000 },
+						queueWaitMs: 4_000,
+					},
+				},
+			},
+			{ operation: "test.caller-wait", lane: "maintenance", deadlineMs: 5_000 },
+		);
+		expect((await step.result).phase).toBe("running");
 	}, 20_000);
 
 	it("enumerates indexes, views, triggers, and runs the targeted telemetry integrity phase", async () => {
