@@ -159,11 +159,16 @@ function withinOwnerDeadline(
 	job: Pick<DbOwnerJob, "deadlineAt" | "enqueuedAt">,
 ): MaintenanceCommand {
 	const remainingMs = Math.max(1, Math.floor(job.deadlineAt - Date.now()));
-	if (command.op === "integrity.check") {
-		const { budget } = command.payload;
-		const deadlineMs = Math.min(budget.deadlineMs, remainingMs);
-		return { ...command, payload: { ...command.payload, budget: { ...budget, deadlineMs } } };
-	}
+	const bounded = <Budget extends { readonly deadlineMs: number }>(budget: Budget): Budget => ({
+		...budget,
+		deadlineMs: Math.min(budget.deadlineMs, remainingMs),
+	});
+	if (command.op === "integrity.check")
+		return { ...command, payload: { ...command.payload, budget: bounded(command.payload.budget) } };
+	if (command.op === "integrity.fullCheck")
+		return { ...command, payload: { ...command.payload, budget: bounded(command.payload.budget) } };
+	if (command.op === "integrity.checkpointResolveParked")
+		return { ...command, payload: { ...command.payload, budget: bounded(command.payload.budget) } };
 	if (command.op === "integrity.step") {
 		const { limits } = command.payload;
 		const deadlineMs = Math.min(limits.deadlineMs, Math.max(1, Math.floor(job.deadlineAt - job.enqueuedAt)));

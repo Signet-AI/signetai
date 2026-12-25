@@ -2952,7 +2952,7 @@ async function main() {
 			});
 		}
 		let retainedCorruptMaintenanceLogged = false;
-		const registerManualMigrationVerify = (onStart?: () => void, onSettle?: () => void): void => {
+		const registerManualMigrationVerify = (onStart?: () => void, onSettle?: () => void, resweep?: () => void): void => {
 			const owner = dbOwnerClient;
 			if (owner === null) return;
 			registerParkedMigrationReverify({
@@ -2967,6 +2967,7 @@ async function main() {
 				log: (message, details) => logger.info("startup-recovery", message, details),
 				onStart,
 				onSettle,
+				resweep,
 			});
 		};
 		deferredRuntimeScheduler.scheduleIntegrity(async (): Promise<void> => {
@@ -3042,6 +3043,7 @@ async function main() {
 					globalVerifyInFlight = false;
 					if (integritySlicePending) scheduleIntegritySlice(0);
 				},
+				() => scheduleIntegritySlice(0),
 			);
 			const publishMigrationVerifyStatus = (
 				state: "healthy" | "corrupt" | "degraded",

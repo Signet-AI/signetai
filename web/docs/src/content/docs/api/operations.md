@@ -970,20 +970,33 @@ outcome, success }`. Refusals give `error`, `reason`, `outcome`, and `success: f
 
 ### GET /api/repair/integrity-check
 
-Run SQLite `quick_check` and `integrity_check`.
+Run SQLite `integrity_check` on the whole database. If it finds a problem, also
+run `quick_check`.
 
-**Response**: `{ ok, messages, quickCheck, fullCheck }`. `quickCheck` and
-`fullCheck` are each `{ ok, messages }`; the top-level `ok` and `messages`
-repeat `fullCheck`.
+**Response**: `{ ok, messages, quickCheck, fullCheck, clearedFindings }`.
+`quickCheck` and `fullCheck` are each `{ ok, messages }`; the top-level `ok` and
+`messages` repeat `fullCheck`. A result with problems is still `200`.
 
-Both checks scan the whole database. For routine checks, read
-`databaseIntegrity` in [`GET /health`](/api/health-status/#get-health).
+`clearedFindings` lists the tables that failed an earlier background check and
+passed this one. When it is not empty, the daemon starts a new background check
+to update `databaseIntegrity`. A table that still has a problem keeps its
+finding.
+
+| Status | Meaning |
+|---|---|
+| `503` | `reason: "unavailable"`. The check did not finish or could not start; try again. |
+| `409` | `reason: "in_progress"`. Another manual integrity check or migration verification is running. |
+
+While the check runs, other database work waits, up to 15 minutes on a large
+database. For routine checks, read `databaseIntegrity` in
+[`GET /health`](/api/health-status/#get-health).
 
 ### POST /api/repair/rebuild-indexes
 
-Run the integrity check, a full-text index check with repair, and a re-embed
+Run the integrity check above, a full-text index check with repair, and a re-embed
 pass of up to 200 memories missing embeddings, across all agents. Takes no
-body.
+body. If the integrity check cannot run, the request fails with the same `503`
+or `409` and changes nothing.
 
 **Response** (`200`, also when a step finds a problem)
 

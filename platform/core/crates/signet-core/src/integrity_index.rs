@@ -1,6 +1,6 @@
 use crate::{Error, Params, Result, Rows, Value, executor::Tx};
 
-const STATE_SEPARATOR: char = '\u{1f}';
+pub(crate) const STATE_SEPARATOR: char = '\u{1f}';
 const MAX_FINDINGS: usize = 16;
 const MAX_STALLS: u32 = 16;
 pub(crate) const MIN_INDEX_PAGE: u32 = 64;

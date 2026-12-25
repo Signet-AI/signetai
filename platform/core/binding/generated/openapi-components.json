@@ -7134,6 +7134,12 @@
         "checkpoint": {
           "$ref": "#/components/schemas/IntegrityCheckpoint"
         },
+        "clearedFindings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "messages": {
           "items": {
             "type": "string"
@@ -7144,7 +7150,8 @@
       "required": [
         "checkpoint",
         "messages",
-        "checked"
+        "checked",
+        "clearedFindings"
       ],
       "title": "IntegrityCheckpointResolveParkedResponse",
       "type": "object"
@@ -7204,6 +7211,59 @@
         "checkpoint"
       ],
       "title": "IntegrityCheckpointTerminalResponse",
+      "type": "object"
+    },
+    "IntegrityFullCheckRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "budget": {
+          "$ref": "#/components/schemas/MaintenanceBudget"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "actor",
+        "reason",
+        "budget"
+      ],
+      "title": "IntegrityFullCheckRequest",
+      "type": "object"
+    },
+    "IntegrityFullCheckResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "check": {
+          "$ref": "#/components/schemas/IntegrityCheckResponse"
+        },
+        "clearedFindings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "check",
+        "clearedFindings"
+      ],
+      "title": "IntegrityFullCheckResponse",
       "type": "object"
     },
     "IntegrityPhase": {

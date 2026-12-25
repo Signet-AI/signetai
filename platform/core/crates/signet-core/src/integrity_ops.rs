@@ -209,6 +209,19 @@ pub fn checkpoint_terminal(
     Ok(IntegrityCheckpointTerminalResponse { checkpoint: cp })
 }
 
+pub fn attributed(actor: &str, reason: &str) -> Result<()> {
+    if actor.trim().is_empty()
+        || actor.len() > 200
+        || reason.trim().is_empty()
+        || reason.len() > 2000
+    {
+        return Err(Error::Invalid(
+            "Integrity verification requires a bounded actor and reason".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub const MIGRATION_VERIFY_CHECKPOINT_PREFIX: &str = "database.migration-verify:";
 
 pub fn checkpoint_resolve_parked(
@@ -225,15 +238,7 @@ pub fn checkpoint_resolve_parked(
             "Only migration verification checkpoints can leave the parked state".into(),
         ));
     }
-    if request.actor.trim().is_empty()
-        || request.actor.len() > 200
-        || request.reason.trim().is_empty()
-        || request.reason.len() > 2000
-    {
-        return Err(Error::Invalid(
-            "Parked resolution requires a bounded actor and reason".into(),
-        ));
-    }
+    attributed(&request.actor, &request.reason)?;
     let mut cp = read(tx, &request.checkpoint_key)?
         .ok_or_else(|| Error::Conflict("Migration verification checkpoint is missing".into()))?;
     let from = status_text(&cp.status)?;
@@ -257,6 +262,7 @@ pub fn checkpoint_resolve_parked(
                     audit_id: None,
                     messages: result.messages,
                     checked: result.checked,
+                    cleared_findings: Vec::new(),
                 });
             }
             Err(error @ (Error::Deadline | Error::LimitExceeded(_))) => {
@@ -265,6 +271,7 @@ pub fn checkpoint_resolve_parked(
                     audit_id: None,
                     messages: vec![error.to_string()],
                     checked: 0,
+                    cleared_findings: Vec::new(),
                 });
             }
             Err(Error::Sqlite { code, message }) if matches!(code & 0xff, 11 | 26) => {
@@ -279,17 +286,145 @@ pub fn checkpoint_resolve_parked(
             IntegrityCheckpointStatus::FailedIntegrityUnverified
         };
         persist(tx, &mut cp, &request.now)?;
+        let cleared_findings = if ok {
+            let tables = carried_findings(tx)?;
+            clear_findings(tx, &request.now, &tables)?;
+            tables
+        } else {
+            Vec::new()
+        };
         let to = status_text(&cp.status)?;
         let audit_id = format!("integrity:{}", request.request_id);
-        let detail = serde_json::json!({ "from": from, "to": to, "reason": request.reason, "schemaVersion": schema_version, "checked": checked, "findings": if ok { 0 } else { messages.len() } });
+        let detail = serde_json::json!({ "from": from, "to": to, "reason": request.reason, "schemaVersion": schema_version, "checked": checked, "findings": if ok { 0 } else { messages.len() }, "clearedFindings": cleared_findings });
         tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,?,'database.migration_verify.resolve_parked','database',?,'ok',?)", Params::Positional(&[audit_id.as_str().into(),request.now.as_str().into(),request.actor.as_str().into(),request.checkpoint_key.as_str().into(),detail.to_string().into()]))?;
         Ok(IntegrityCheckpointResolveParkedResponse {
             checkpoint: cp.clone(),
             audit_id: Some(audit_id),
             messages: messages.clone(),
             checked,
+            cleared_findings,
         })
     })
+}
+
+fn checkpoints_with_findings(tx: &mut Tx<'_>) -> Result<Vec<IntegrityCheckpoint>> {
+    if !table_exists(tx, TABLE)? {
+        return Ok(Vec::new());
+    }
+    let rows = tx.query(
+        "SELECT checkpoint_key FROM db_integrity_checkpoints WHERE substr(object_cursor,1,1)=? ORDER BY checkpoint_key",
+        Params::Positional(&[FINDINGS_PREFIX.to_string().as_str().into()]),
+    )?;
+    let mut checkpoints = Vec::new();
+    for i in 0..rows.len() {
+        let key = rows
+            .value(i, "checkpoint_key")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Invalid("Invalid checkpoint key".into()))?;
+        checkpoints.extend(read(tx, key)?);
+    }
+    Ok(checkpoints)
+}
+
+fn carried_findings(tx: &mut Tx<'_>) -> Result<Vec<String>> {
+    let mut tables: Vec<String> = checkpoints_with_findings(tx)?
+        .into_iter()
+        .flat_map(|cp| cp.needs_integrity_check)
+        .map(|finding| finding.table)
+        .collect();
+    tables.sort();
+    tables.dedup();
+    Ok(tables)
+}
+
+fn clear_findings(tx: &mut Tx<'_>, now: &str, tables: &[String]) -> Result<()> {
+    for mut cp in checkpoints_with_findings(tx)? {
+        cp.needs_integrity_check
+            .retain(|finding| !tables.contains(&finding.table));
+        cp.unverified_indexes
+            .retain(|entry| !tables.contains(entry));
+        let active = match cp
+            .object_cursor
+            .split(integrity_index::STATE_SEPARATOR)
+            .next()
+        {
+            Some(TELEMETRY_CURSOR) => Some("telemetry_events"),
+            cursor => cursor.and_then(|cursor| cursor.strip_suffix(":table")),
+        };
+        if active.is_some_and(|active| tables.iter().any(|table| table == active)) {
+            cp.object_cursor.clear();
+            cp.object_rowid = None;
+        }
+        if cp.unverified_indexes.is_empty()
+            && matches!(
+                cp.status,
+                IntegrityCheckpointStatus::DegradedIntegrityUnverified
+            )
+        {
+            cp.status = if remaining_objects(tx, &cp.cursor)? == 0 {
+                IntegrityCheckpointStatus::Complete
+            } else {
+                IntegrityCheckpointStatus::Running
+            };
+        }
+        persist(tx, &mut cp, now)?;
+    }
+    Ok(())
+}
+
+pub fn full_check_scan(
+    tx: &mut Tx<'_>,
+    request: &IntegrityFullCheckRequest,
+) -> Result<IntegrityFullCheckResponse> {
+    let schema_version = u32::try_from(tx.schema_version()?)
+        .map_err(|_| Error::Invalid("Invalid schema version".into()))?;
+    let carried = carried_findings(tx)?;
+    let check = match tx.integrity_check(&IntegrityCheckMode::Full, None, &request.budget) {
+        Err(Error::Sqlite { code, message }) if matches!(code & 0xff, 11 | 26) => {
+            IntegrityCheckResponse {
+                ok: false,
+                messages: vec![message],
+                phase: IntegrityPhase::Complete,
+                checked: 1,
+                schema_version,
+            }
+        }
+        check => check?,
+    };
+    if check.ok && matches!(check.phase, IntegrityPhase::Complete) {
+        return Ok(IntegrityFullCheckResponse {
+            check,
+            cleared_findings: carried,
+        });
+    }
+    let mut cleared_findings = Vec::new();
+    for table in carried {
+        let cleared = !table_exists(tx, &table)?
+            || tx
+                .integrity_check(&IntegrityCheckMode::Table, Some(&table), &check_budget())
+                .is_ok_and(|check| check.ok && matches!(check.phase, IntegrityPhase::Complete));
+        if cleared {
+            cleared_findings.push(table);
+        }
+    }
+    Ok(IntegrityFullCheckResponse {
+        check,
+        cleared_findings,
+    })
+}
+
+pub fn full_check_commit(
+    tx: &mut Tx<'_>,
+    request: &IntegrityFullCheckRequest,
+    response: &IntegrityFullCheckResponse,
+) -> Result<IntegrityFullCheckResponse> {
+    if !response.cleared_findings.is_empty() {
+        clear_findings(tx, &request.now, &response.cleared_findings)?;
+        let audit_id = format!("integrity:{}", request.request_id);
+        let detail = serde_json::json!({ "tables": response.cleared_findings, "reason": request.reason, "schemaVersion": response.check.schema_version, "databaseOk": response.check.ok });
+        tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,?,'database.integrity_findings.clear','database','integrity_findings','ok',?)", Params::Positional(&[audit_id.as_str().into(), request.now.as_str().into(), request.actor.as_str().into(), detail.to_string().into()]))?;
+    }
+    Ok(response.clone())
 }
 
 fn remaining_objects(tx: &mut Tx<'_>, cursor: &str) -> Result<u64> {

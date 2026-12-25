@@ -580,6 +580,49 @@ impl Instance {
                 )?)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
+            "integrity.fullCheck" => {
+                let request: IntegrityFullCheckRequest = serde_json::from_value(payload)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty()
+                    || envelope_id != Some(request.request_id.as_str())
+                {
+                    return Err(signet_core::Error::Invalid(
+                        "Request id disagrees with payload".into(),
+                    ));
+                }
+                request.principal.require_workspace()?;
+                request.budget.validate_check(&IntegrityCheckMode::Full)?;
+                signet_core::integrity_ops::attributed(&request.actor, &request.reason)?;
+                time::OffsetDateTime::parse(
+                    &request.now,
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                let scan = signet_core::executor::run_read(&mut self.conn, |tx| {
+                    tx.with_maintenance_budget(&request.budget, |tx| {
+                        signet_core::integrity_ops::full_check_scan(tx, &request)
+                    })
+                })?;
+                let response = if scan.check.ok || !scan.cleared_findings.is_empty() {
+                    signet_core::executor::run_write(
+                        &mut self.conn,
+                        self.epoch,
+                        Some(&request.request_id),
+                        op,
+                        fingerprint,
+                        &request.now,
+                        |tx| {
+                            tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                                signet_core::integrity_ops::full_check_commit(tx, &request, &scan)
+                            })
+                        },
+                    )?
+                } else {
+                    scan
+                };
+                serde_json::to_value(response)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
             "integrity.telemetryRepair" => {
                 let request: IntegrityTelemetryRepairRequest = serde_json::from_value(payload)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;

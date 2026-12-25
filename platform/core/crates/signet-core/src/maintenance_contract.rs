@@ -810,6 +810,27 @@ pub struct IntegrityCheckpointResolveParkedResponse {
     pub audit_id: Option<String>,
     pub messages: Vec<String>,
     pub checked: u64,
+    pub cleared_findings: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityFullCheckRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub actor: String,
+    pub reason: String,
+    pub budget: MaintenanceBudget,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityFullCheckResponse {
+    pub check: IntegrityCheckResponse,
+    pub cleared_findings: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

@@ -311,6 +311,11 @@ export interface ParkedMigrationResolution {
 	readonly deadlineMs: number;
 }
 
+export const committedFullIntegrityBudget = (deadlineMs: number) => ({
+	...fullIntegrityBudget(Math.max(1_000, deadlineMs - PARKED_RESOLUTION_COMMIT_MS)),
+	maxRows: MAINTENANCE_CAPS.maxBudgetRows,
+});
+
 export function parkedResolutionPayload(
 	key: string,
 	resolution: ParkedMigrationResolution,
@@ -322,10 +327,7 @@ export function parkedResolutionPayload(
 		checkpointKey: checkpointKey(key),
 		actor: resolution.actor,
 		reason: resolution.reason,
-		budget: {
-			...fullIntegrityBudget(Math.max(1_000, resolution.deadlineMs - PARKED_RESOLUTION_COMMIT_MS)),
-			maxRows: MAINTENANCE_CAPS.maxBudgetRows,
-		},
+		budget: committedFullIntegrityBudget(resolution.deadlineMs),
 	};
 }
 

@@ -245,7 +245,7 @@ If an update needs a migration while such a backup is waiting, the daemon refuse
 | `--reason <text>` | `manual migration verification` | Reason recorded in the audit log. |
 | `--json` | off | Print the result as JSON. |
 
-- If the check passes, the daemon deletes the backup and clears this degraded state.
+- If the check passes, the daemon deletes the backup and clears this degraded state. It also clears any table that failed an earlier background check.
 - If it finds corruption, writes are blocked and the backup is kept. Restore from a verified backup.
 - If it cannot finish, run the command again later.
 
