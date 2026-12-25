@@ -115,9 +115,14 @@ async function purgeRemovedSource(input: SourceRemovalInput, progress: { purged:
 export function leaseSourceMutation(sourceId: string, agentsDir: string): (() => void) | { readonly error: string } {
 	const release = beginSourceMutation(sourceId);
 	if (release === undefined) return { error: SOURCE_OPERATION_IN_PROGRESS_ERROR };
-	const configured = loadSourcesConfig(agentsDir).sources.find((entry) => entry.id === sourceId);
-	if (!configured || !isSourceGenerationTombstoned(configured, loadTombstonedSourceGenerations(agentsDir)))
-		return release;
+	try {
+		const configured = loadSourcesConfig(agentsDir).sources.find((entry) => entry.id === sourceId);
+		if (!configured || !isSourceGenerationTombstoned(configured, loadTombstonedSourceGenerations(agentsDir)))
+			return release;
+	} catch (error) {
+		release();
+		throw error;
+	}
 	release();
 	return { error: SOURCE_REMOVAL_PENDING_ERROR };
 }

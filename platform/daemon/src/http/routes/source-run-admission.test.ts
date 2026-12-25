@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	addDiscordSource,
 	addGitHubSource,
 	addNotionSource,
+	getSourcesConfigPath,
 	loadSourcesConfig,
 	markSourceIndexed,
 	type SignetSourceEntry,
@@ -16,6 +17,7 @@ import { LOCAL_AUTHOR } from "../../auth/audit-owner";
 import { localPrincipal } from "../../auth/principal";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { putSecret, setSecretKeyringAdapterForTests } from "../../secrets/secrets";
+import { leaseSourceMutation } from "../../sources/lifecycle/source-removal";
 import { type SourceIndexJob, SourceRuns } from "../../sources/lifecycle/source-runs";
 import { admitDueSources } from "../../sources/lifecycle/source-schedule";
 import { setDiscordGatewaySocketFactoryForTest } from "../../sources/providers/discord/provider";
@@ -290,4 +292,39 @@ test("a connected Notion source resyncs on a schedule, backs off while it fails,
 	} finally {
 		fetched.mockRestore();
 	}
+});
+
+test("a source without an identity fails before anything stored is changed", async () => {
+	const added = addNotionSource({ tokenRef: "DISCORD_BOT_TOKEN" }, dir);
+	if (!added.ok) throw new Error(added.error);
+	const id = added.source.id;
+	getDbAccessor().withWriteTx((db) =>
+		db
+			.prepare(
+				`INSERT INTO memory_artifacts
+				 (agent_id, source_path, source_sha256, source_kind, source_id, session_id, session_token, harness,
+				  captured_at, content, updated_at, is_deleted)
+				 VALUES ('default', 'notion://page', 'hash', 'source_notion_page', ?, 'session', 'token', 'notion',
+				  '2026-01-01T00:00:00.000Z', 'kept text', '2026-01-01T00:00:00.000Z', 1)`,
+			)
+			.run(id),
+	);
+	admitDue();
+	await waitFor(() => runs.history("default", id) !== undefined);
+	expect(runs.job("default", id)).toMatchObject({ status: "error", error: "source_identity_required" });
+	expect(getDbAccessor().withReadDb((db) => db.prepare("SELECT content FROM memory_artifacts").get())).toEqual({
+		content: "kept text",
+	});
+});
+
+test("an unreadable source configuration does not leave the source locked", () => {
+	const { id } = gatewaySource();
+	const path = getSourcesConfigPath(dir);
+	const saved = readFileSync(path, "utf8");
+	writeFileSync(path, "{");
+	expect(() => leaseSourceMutation(id, dir)).toThrow();
+	writeFileSync(path, saved);
+	const release = leaseSourceMutation(id, dir);
+	if (typeof release !== "function") throw new Error(release.error);
+	release();
 });

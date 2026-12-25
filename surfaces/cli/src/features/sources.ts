@@ -433,8 +433,8 @@ export async function removeConfiguredSource(sourceId: string, deps: SourcesDeps
 			console.error(chalk.red(`✗ ${result.error ?? `Daemon removal failed (${result.status ?? result.reason})`}`));
 			return;
 		}
-		console.error(chalk.red("✗ The Signet daemon is not reachable, so the source was not removed."));
-		console.error(chalk.dim("  Its settings and indexed data are unchanged."));
+		console.error(chalk.red("✗ The Signet daemon is not reachable, so the removal is not confirmed."));
+		console.error(chalk.dim("  This command did not edit the source settings itself."));
 		console.error(chalk.dim("  Start the daemon with `signet daemon start`, then run this command again."));
 		return;
 	}

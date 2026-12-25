@@ -63,7 +63,8 @@ describe("sources CLI features", () => {
 		});
 
 		expect(loadSourcesConfig(dir)).toEqual(before);
-		expect(errors.join("\n")).toContain("the source was not removed");
+		expect(errors.join("\n")).toContain("the removal is not confirmed");
+		expect(errors.join("\n")).not.toContain("unchanged");
 		expect(errors.join("\n")).toContain("signet daemon start");
 		expect(logs).toHaveLength(0);
 		expect(process.exitCode).toBe(1);

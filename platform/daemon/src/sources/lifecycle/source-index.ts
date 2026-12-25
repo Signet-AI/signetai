@@ -94,6 +94,7 @@ async function executeSourceIndexJob(input: SourceIndexInput, run: SourceRun): P
 	try {
 		const provider = getSourceProvider(input.source.kind);
 		if (!provider) throw new Error(`Unsupported source provider: ${input.source.kind}`);
+		if (provider.sync && !input.source.writeIdentity) throw new Error("source_identity_required");
 		const history = (input.deps.runs ?? sourceRuns).history(input.agentId, input.source.id);
 		if (!history || history.failures > 0)
 			await purgeSelectedSourceItems(
@@ -126,7 +127,6 @@ async function syncProviderSource(
 	{ source, agentId, deps }: SourceIndexInput,
 	run: SourceRun,
 ): Promise<SourceIndexed> {
-	if (!source.writeIdentity) throw new Error("source_identity_required");
 	const tail = isGatewayTail(source);
 	let freshAt = 0;
 	const synced = await sync({
@@ -154,7 +154,11 @@ async function syncProviderSource(
 		};
 	const accepted = Math.max(0, synced.indexed - failures);
 	return {
-		result: { status: "error", error: `${source.kind} source sync completed with ${failures} failure(s)` },
+		result: {
+			status: "error",
+			error: `${source.kind} source sync completed with ${failures} failure(s)`,
+			indexed: accepted,
+		},
 		telemetry: {
 			discovered,
 			accepted,
