@@ -150,8 +150,6 @@ While the daemon runs, `signet migrate-schema` only checks the schema, and exits
 | `--dry-run` | Inspect vector storage without changing it. |
 | `--yes` | Run without the confirmation prompt. |
 | `--remove-zvec` | Delete the old `vectors.zvec` file after the rebuild is verified. |
-| `--keep-blobs` | Accepted for compatibility. Vector data is always kept. |
-| `--rollback` | Fails: rollback is not supported. Restore a backup instead. |
 
 Stop the daemon first. If the command stops partway, run it again to continue. It does not run against a remote target.
 

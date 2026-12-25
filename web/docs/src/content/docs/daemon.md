@@ -20,7 +20,7 @@ signet daemon logs
 `signet start`, `stop`, `restart`, `pause`, `resume`, and `logs` are top-level aliases that take the same options. Options for each command are in [Daemon commands](/cli/operations/#daemon-commands).
 
 - `start` launches the daemon and waits until it is ready. If startup fails, it prints the last lines of the startup log. If a daemon is already running for the workspace, `start` keeps it unless you request a different [runtime](#daemon-runtime-selection).
-- `stop` stops the workspace's daemon. On macOS it also unloads the launchd job so that launchd does not start the daemon again.
+- `stop` stops the workspace's daemon. On macOS it also unloads the launchd job.
 - `pause` and `resume` turn the background pipeline off and on. The setting is saved, and the daemon keeps serving requests while paused.
 
 ## Health and readiness

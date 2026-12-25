@@ -115,7 +115,7 @@ See [Codex](/harnesses/codex/).
 | `SIGNET_FILE_PICKER`, `SIGNET_DIRECTORY_PICKER` | platform picker | Command the daemon runs to open a file or folder picker |
 | `SIGNET_DOWNLOAD_BASE` | GitHub release URL | Base URL for native update downloads |
 | `SIGNET_SOURCE_DIR` | unset | Source checkout used by `signet desktop` commands when `--repo` is not given |
-| `SIGNET_HOOK_HEAD_IDLE_TTL_MS` | `43200000` (12 hours) | How long an unfinished transcript upload from a hook is kept, in ms. An integer from 1 through 604800000 (7 days) |
+| `SIGNET_HOOK_HEAD_IDLE_TTL_MS` | `43200000` (12 hours) | How long an open turn-boundary session waits for a new transcript snapshot before it closes, in ms. An integer from 1 through 604800000 (7 days) |
 | `SIGNET_DB_PROFILE` | unset | `1` adds response headers that count database operations per request |
 
 ## Inference and providers

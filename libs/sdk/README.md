@@ -4,11 +4,6 @@ The SDK is the typed TypeScript HTTP client for the Signet daemon. Its public
 name is `@signetai/sdk`; inside this repository the workspace package is
 `@signet/sdk`.
 
-> [!CAUTION]
-> `@signetai/sdk` is not published to npm yet
-> ([#2460](https://github.com/Signet-AI/signetai/issues/2460)). Use it from a
-> checkout of this repository for now.
-
 | Entry | Contents |
 |---|---|
 | `@signetai/sdk` | `SignetClient`, errors, and public types. Browser-safe: no Node imports. |
