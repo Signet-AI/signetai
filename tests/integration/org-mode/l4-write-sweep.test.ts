@@ -13,7 +13,7 @@ test("A16 actual HTTP writes reject classified destinations without persisted si
 	const deadline = Date.now() + 180_000;
 	const sweep = await WriteSweep.create();
 	try {
-		await sweep.seed(deadline);
+		await sweep.seed();
 		const snapshot = () =>
 			sweep.read((db) =>
 				Object.fromEntries(
