@@ -4,23 +4,23 @@ This report is generated from the deterministic migration ledger in `scripts/eve
 
 ## Current inventory
 
-- Exact ledger inventory: 687 sites
+- Exact ledger inventory: 685 sites
 - Synchronous `withWriteTx()` sites: 41
 - Synchronous `withReadDb()` sites: 45
-- Async-named DB sites: 112
-- Async-named ON-PARENT DB sites: 111
+- Async-named DB sites: 110
+- Async-named ON-PARENT DB sites: 109
 - Async-named OFF-PARENT DB sites: 1
 - Synchronous filesystem/process sites: 489
 - Compile-visible legacy DB sites remaining: 86
   - `withWriteTx`: 41
   - `withReadDb`: 45
 
-The 687-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 41 synchronous writes, 45 synchronous reads, and 112 async-named DB sites are the complete database-call inventory; 86 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 111 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
+The 685-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 41 synchronous writes, 45 synchronous reads, and 110 async-named DB sites are the complete database-call inventory; 86 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 109 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
 
 ## Execution-home inventory
 
-- Database accessor sites classified: 198
-- ON-PARENT callback execution: 197
+- Database accessor sites classified: 196
+- ON-PARENT callback execution: 195
 - OFF-PARENT callback execution: 1
 - Ratchet: new ON-PARENT async-named sites fail the audit; the campaign target is ON-PARENT → 0
 
@@ -37,7 +37,7 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:auth.key.create` (withWriteTx)
 - `db:auth.key.list` (withReadDb)
 - `db:auth.key.revoke` (withWriteTx)
-- `db/maintenance/repair-actions.ts:241` (withWriteTxAsync)
+- `db/maintenance/repair-actions.ts:265` (withWriteTxAsync)
 - `db:repair.fts-consistency.read` (withReadDbAsync)
 - `db:repair.embedding-gap.read` (withReadDbAsync)
 - `db:repair.embedding-migration.read` (withReadDbAsync)
@@ -47,8 +47,6 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:repair.embedding-migration-selection.read` (withReadDbAsync)
 - `db:repair.dedup-stats.read` (withReadDbAsync)
 - `db:repair.exact-duplicate-candidates.read` (withReadDbAsync)
-- `db:repair.semantic-duplicates.candidates.read` (withReadDbAsync)
-- `db:repair.semantic-duplicates.neighbors.read` (withReadDbAsync)
 - `db:repair.chunk-group-count.read` (withReadDbAsync)
 - `db:repair.singleton-entity-candidates.read` (withReadDbAsync)
 - `db:repair.generic-entity-candidates.read` (withReadDbAsync)
@@ -61,7 +59,7 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db/maintenance/yielding-writes.ts:62` (withWriteTxAsync)
 - `db/maintenance/yielding-writes.ts:69` (withWriteTx)
 - `db/maintenance/yielding-writes.ts:92` (withReadDb)
-- `db/owner/accessor.ts:2712` (withWriteTxAsync)
+- `db/owner/accessor.ts:2700` (withWriteTxAsync)
 - `db:dreaming.operations.cite-evidence.read` (withReadDb)
 - `db:dreaming.operations.duplicate-group.read` (withReadDb)
 - `db:dreaming.operations.entity-name.read` (withReadDb)
