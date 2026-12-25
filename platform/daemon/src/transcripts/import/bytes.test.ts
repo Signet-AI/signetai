@@ -258,8 +258,12 @@ test("HTTP chunk upload, finalize and raw export work on the host platform", asy
 			body: content,
 		});
 		expect(uploaded.status).toBe(200);
+		process.env.SIGNET_PATH = join(root, "selected-later");
 		const finalized = await app.request(`${url}/finalize`, { method: "POST" });
+		process.env.SIGNET_PATH = root;
 		expect(finalized.status).toBe(201);
+		expect(loadSourcesConfig(root).sources).toHaveLength(1);
+		expect(loadSourcesConfig(join(root, "selected-later")).sources).toHaveLength(0);
 		const exported = await app.request(`${url}/content`);
 		expect(exported.status).toBe(200);
 		expect(Buffer.from(await exported.arrayBuffer())).toEqual(content);

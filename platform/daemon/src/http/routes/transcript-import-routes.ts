@@ -207,6 +207,7 @@ function permission(name: "modify" | "recall" | "admin") {
 }
 
 export function registerTranscriptImportRoutes(parent: Hono): void {
+	const agentsDir = resolveWorkspacePath().path;
 	const app = new Hono();
 	app.use("*", readPointerMiddleware);
 	app.onError((error, c) => {
@@ -448,7 +449,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 			);
 			if (!file) return c.json({ error: "import is no longer staging" }, 409);
 			const importKey = `${upload.jobId}:${upload.fileId}:${upload.generation}`;
-			const sources = loadSourcesConfig(resolveWorkspacePath().path).sources;
+			const sources = loadSourcesConfig(agentsDir).sources;
 			const replay = sources.find(
 				(source) =>
 					source.kind === "import" &&
@@ -462,11 +463,11 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 				principal: importPrincipal(c.get("principal")),
 				contentHash: file.content_hash,
 				newGeneration: file.state !== "ready" && file.duplicate_mode === "reimport",
-				workspaceRoot: resolveWorkspacePath().path,
+				workspaceRoot: agentsDir,
 			});
 			const duplicate = identity.duplicate;
 			const sourceId = file.state === "ready" ? file.source_id : (replay?.id ?? identity.sourceId);
-			const releaseSourceMutation = leaseSourceMutation(sourceId, resolveWorkspacePath().path);
+			const releaseSourceMutation = leaseSourceMutation(sourceId, agentsDir);
 			if (typeof releaseSourceMutation !== "function") return c.json(releaseSourceMutation, 409);
 			try {
 				await bindTranscriptSource(upload, sourceId, duplicate?.id);
@@ -490,7 +491,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 						importKey,
 						sourceId,
 					},
-					resolveWorkspacePath().path,
+					agentsDir,
 				);
 				if (!added.ok) return c.json({ error: added.error }, 400);
 				if (added.source.id !== sourceId) throw new Error("Imported Source identity changed during finalization");
