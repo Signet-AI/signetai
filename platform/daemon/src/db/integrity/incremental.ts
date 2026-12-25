@@ -218,7 +218,7 @@ export async function runIncrementalDatabaseIntegrityCheck(
 				const indexes = cp.unverifiedIndexes;
 				reason =
 					indexes.length > 0
-						? `${result.status}: indexes not verifiable with bounded probes: ${indexes.join(", ")}`
+						? `${result.status}: not verifiable with bounded probes: ${indexes.join(", ")}`
 						: result.status;
 			}
 			await emit();
