@@ -296,6 +296,12 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
         "isolation.policy" => {
             policy(rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?)
         }
+        "content.redactUnreferenced" => {
+            value(signet_core::isolation_content::content_redact_unreferenced(
+                &decode(p, "value")?,
+                boolean(p, "organizationMode", false)?,
+            )?)
+        }
         "schema.constants" => value(signet_core::migrations::schema_constants()),
         "compartments.compartment_for" => {
             let ids = field(p, "ids")

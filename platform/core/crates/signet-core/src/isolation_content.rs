@@ -216,9 +216,10 @@ pub fn content_public_response(
 }
 
 pub fn content_redact_unreferenced(
-    request: &ContentRedactPointersRequest,
+    value: &crate::isolation_contract::JsonValue,
+    organization_mode: bool,
 ) -> Result<Option<RedactedValue>> {
-    pointers::redact_unreferenced(&request.value, request.organization_mode)
+    pointers::redact_unreferenced(value, organization_mode)
 }
 
 pub fn content_redact_pointers(

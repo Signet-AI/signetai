@@ -11,7 +11,7 @@ const localReader: ReaderInput = {
 	now: new Date().toISOString(),
 };
 import { createHash } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1087,6 +1087,35 @@ test("B7 byte streaming preserves multibyte characters at every chunk boundary",
 		db.prepare("DELETE FROM session_transcripts WHERE session_key='b7-unicode'").run(),
 	);
 }, 60000);
+test("scoped JSON without references does not submit a pointer redaction job", async () => {
+	const { readPointerMiddleware } = await import("../../recall/scope/pointers");
+	const scoped = new Hono();
+	const body = '{ "content": "session:example", "sessionId": null }';
+	scoped.use("*", readPointerMiddleware);
+	scoped.get("/", (c) => {
+		c.set("readResponseReader", localReader);
+		return c.body(c.req.query("pointer") === "1" ? '{"sessionId":"missing-session"}' : body, 200, {
+			"content-type": "application/json",
+		});
+	});
+	const owner = await getDbOwnerForAccessor(getDbAccessor());
+	const submit = spyOn(owner, "submit");
+	const operations = () => submit.mock.calls.map(([, options]) => options.operation);
+	try {
+		const response = await scoped.request("/");
+		expect(response.status).toBe(200);
+		const text = await response.text();
+		expect(operations()).not.toContain("content.redactPointers");
+		expect(text).toBe(body);
+		const referenced = await scoped.request("/?pointer=1");
+		expect(referenced.status).toBe(200);
+		expect(await referenced.json()).toEqual({ sessionId: null });
+		expect(operations().filter((operation) => operation === "content.redactPointers")).toHaveLength(1);
+	} finally {
+		submit.mockRestore();
+	}
+});
+
 test("memory reads and searches redact session pointers inside their own owner request", async () => {
 	getDbAccessor().withWriteTx((db) => {
 		db.prepare(

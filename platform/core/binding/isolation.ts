@@ -51,6 +51,13 @@ export function isolationCommand(handle: CoreHandle, command: IsolationCommand):
 	return handle.call<unknown>(command.op, command.payload, requestId);
 }
 
+export function redactUnreferencedPointers(
+	value: Wire.JsonValue,
+	organizationMode: boolean,
+): Wire.RedactedValue | null {
+	return pure("content.redactUnreferenced", { value, organizationMode });
+}
+
 export interface PolicyResults {
 	readonly checkPermission: Wire.PolicyDecisionResult;
 	readonly checkScope: Wire.PolicyDecisionResult;

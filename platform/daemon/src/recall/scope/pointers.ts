@@ -1,4 +1,4 @@
-import type { JsonValue, ReaderInput, RedactedValue } from "@signet/core-binding";
+import { type JsonValue, type ReaderInput, type RedactedValue, redactUnreferencedPointers } from "@signet/core-binding";
 import type { Context, MiddlewareHandler } from "hono";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
@@ -64,16 +64,19 @@ export function responsePointerRedaction(c: Context): PointerRedaction | undefin
 }
 
 export async function redactReadPointers(
-	value: unknown,
+	input: JsonValue,
 	reader: ReaderInput,
 	organizationMode = true,
 ): Promise<JsonValue> {
-	const owner = await getDbOwnerForAccessor(getDbAccessor());
-	const { input, command } = pointerRedactionCommand(value, { reader, organizationMode });
-	const projected = await owner.submit<RedactedValue>(
-		{ kind: "content_read", command },
-		{ operation: "content.redactPointers", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 500 },
-	).result;
+	let projected = redactUnreferencedPointers(input, organizationMode);
+	if (projected === null) {
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const { command } = pointerRedactionCommand(input, { reader, organizationMode });
+		projected = await owner.submit<RedactedValue>(
+			{ kind: "content_read", command },
+			{ operation: "content.redactPointers", lane: "read", deadlineMs: 5000, estimatedWorkUnits: 500 },
+		).result;
+	}
 	return projected.value === undefined ? input : inOriginalOrder(input, projected.value);
 }
 
@@ -88,10 +91,11 @@ export const readPointerMiddleware: MiddlewareHandler = async (c, next) => {
 		!c.res.headers.get("content-type")?.includes("application/json")
 	)
 		return;
-	const value: unknown = await c.res.json();
-	const result = await redactReadPointers(value, reader, Boolean(c.get("organization")));
+	const input = json(await c.res.clone().json());
+	const result = await redactReadPointers(input, reader, Boolean(c.get("organization")));
+	c.set("readPointersRedacted", true);
+	if (result === input) return;
 	const headers = new Headers(c.res.headers);
 	headers.delete("content-length");
 	c.res = new Response(JSON.stringify(result), { status: c.res.status, headers });
-	c.set("readPointersRedacted", true);
 };

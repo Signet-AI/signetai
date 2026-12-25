@@ -191,8 +191,10 @@ impl Instance {
         };
         if let signet_core::isolation_contract::IsolationRequest::ContentRedactPointers(redaction) =
             request
-            && let Some(projected) =
-                signet_core::isolation_content::content_redact_unreferenced(redaction)?
+            && let Some(projected) = signet_core::isolation_content::content_redact_unreferenced(
+                &redaction.value,
+                redaction.organization_mode,
+            )?
         {
             return serde_json::to_value(projected)
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()));
