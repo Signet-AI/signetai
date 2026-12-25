@@ -457,7 +457,7 @@ describe("daemon lifecycle recovery", () => {
 		const deps = makeDeps({
 			isDaemonRunning: async () => false,
 			hasDaemonProcess: async () => false,
-			isLaunchdDaemonLoaded: async () => true,
+			hasLaunchdDaemonJob: async () => true,
 			stopDaemon: async () => {
 				stopped = true;
 				return true;
@@ -476,7 +476,7 @@ describe("daemon lifecycle recovery", () => {
 			extractPathOption: () => "/tmp/workspace-b",
 			isDaemonRunning: async () => false,
 			hasDaemonProcess: async () => false,
-			isLaunchdDaemonLoaded: async (agentsDir) => {
+			hasLaunchdDaemonJob: async (agentsDir) => {
 				loadedPath = agentsDir;
 				return true;
 			},
@@ -497,7 +497,7 @@ describe("daemon lifecycle recovery", () => {
 		const deps = makeDeps({
 			isDaemonRunning: async () => false,
 			hasDaemonProcess: async () => false,
-			isLaunchdDaemonLoaded: async () => false,
+			hasLaunchdDaemonJob: async () => false,
 			stopDaemon: async () => {
 				stopped = true;
 				return true;

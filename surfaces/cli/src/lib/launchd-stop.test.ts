@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { launchdDaemonLabel, launchdDaemonPlistPath } from "@signet/core";
-import { stopLaunchdDaemon } from "./runtime";
+import { hasLaunchdDaemonJob, stopLaunchdDaemon } from "./runtime";
 
 describe("macOS daemon stop (#2382)", () => {
 	it("boots the job out and removes its login item so it stays stopped across login", () => {
@@ -13,7 +13,10 @@ describe("macOS daemon stop (#2382)", () => {
 		mkdirSync(dirname(plist), { recursive: true });
 		writeFileSync(plist, "<plist><dict><key>RunAtLoad</key><true/></dict></plist>");
 		const calls: (readonly string[])[] = [];
+		const unloaded = { platform: "darwin", spawnSync: () => ({ status: 113 }) } as const;
 		try {
+			expect(hasLaunchdDaemonJob(workspace, unloaded, home)).toBe(true);
+			expect(hasLaunchdDaemonJob(workspace, { ...unloaded, platform: "linux" }, home)).toBe(false);
 			stopLaunchdDaemon(
 				workspace,
 				(args) => {
@@ -24,6 +27,7 @@ describe("macOS daemon stop (#2382)", () => {
 			);
 			expect(calls.some((args) => args.join(" ").includes(launchdDaemonLabel(workspace)))).toBe(true);
 			expect(existsSync(plist)).toBe(false);
+			expect(hasLaunchdDaemonJob(workspace, unloaded, home)).toBe(false);
 		} finally {
 			rmSync(home, { recursive: true, force: true });
 		}
