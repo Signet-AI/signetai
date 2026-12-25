@@ -9,8 +9,9 @@ import { type AgentRemovalInput, type AgentRemovalResult, removeAgentInTx } from
 import type { WriteAuthor } from "../../auth/audit-owner";
 import { type PurgeBatchResult, purgeAuthoredMemoryBatchInTx } from "../../auth/organization-purge";
 import type { DbAccessor, ReadDb, WriteDb } from "./accessor";
-import { getDbAccessorPath, hasDbAccessor, resolveSqliteAgentsDir } from "./accessor";
-import { registerDbAccessorCloseParticipant } from "./accessor-lifecycle";
+import { getDbAccessor, getDbAccessorPath, hasDbAccessor, resolveSqliteAgentsDir } from "./accessor";
+import { isDbAccessorClosing, registerDbAccessorCloseParticipant } from "./accessor-lifecycle";
+import { DbOwnerClosedError } from "./errors";
 import {
 	createDbOwnerClient,
 	DbOwnerAdmissionError,
@@ -479,15 +480,24 @@ function inlineOwner(accessor: DbAccessor): DbOwnerClient {
 	};
 }
 
-const clients = new Map<
-	string,
-	{
-		owner: DbOwnerClient;
-		identity: string;
-		startPromise: Promise<DbOwnerClient> | null;
-	}
->();
+const clients = new Map<string, { owner: DbOwnerClient; identity: string }>();
 const retiredClientClosures = new Map<string, Promise<void>>();
+const lifetimes = new Map<string, AbortController>();
+const closedAccessors = new WeakSet<DbAccessor>();
+
+function dbOwnerLifetime(dbPath: string): AbortSignal {
+	if (isDbAccessorClosing()) throw new DbOwnerClosedError();
+	let lifetime = lifetimes.get(dbPath);
+	if (lifetime === undefined) {
+		lifetime = new AbortController();
+		lifetimes.set(dbPath, lifetime);
+	}
+	return lifetime.signal;
+}
+
+function assertOwnerOpen(signal: AbortSignal): void {
+	if (isDbAccessorClosing() || signal.aborted) throw new DbOwnerClosedError();
+}
 
 async function dbIdentity(dbPath: string): Promise<string> {
 	try {
@@ -499,10 +509,58 @@ async function dbIdentity(dbPath: string): Promise<string> {
 }
 
 export async function registerDbOwnerClient(dbPath: string, owner: DbOwnerClient): Promise<void> {
+	const signal = dbOwnerLifetime(dbPath);
+	const identity = await dbIdentity(dbPath);
+	assertOwnerOpen(signal);
+	if (retiredClientClosures.has(dbPath)) throw new DbOwnerClosedError();
 	const current = clients.get(dbPath);
 	if (current !== undefined && current.owner !== owner)
 		throw new Error("A different DB owner is already registered for this workspace");
-	clients.set(dbPath, { owner, identity: await dbIdentity(dbPath), startPromise: null });
+	clients.set(dbPath, { owner, identity });
+}
+
+async function resolveDbOwnerClient(
+	dbPath: string,
+	signal: AbortSignal,
+	startup?: Pick<DbOwnerClientOptions, "workerPath" | "migrationControl" | "workerRole">,
+): Promise<DbOwnerClient> {
+	const prepare = async (owner: DbOwnerClient): Promise<DbOwnerClient> => {
+		if (startup !== undefined) await owner.start();
+		assertOwnerOpen(signal);
+		return owner;
+	};
+	const identity = await dbIdentity(dbPath);
+	assertOwnerOpen(signal);
+	const retiredClosure = retiredClientClosures.get(dbPath);
+	if (retiredClosure !== undefined) {
+		if (startup === undefined) throw new DbOwnerClosedError();
+		await retiredClosure;
+		assertOwnerOpen(signal);
+	}
+	const current = clients.get(dbPath);
+	if (current !== undefined) {
+		const health = current.owner.health();
+		if (health.staleEpoch) return prepare(current.owner);
+		if (startup === undefined) {
+			if (current.identity !== identity) throw new DbOwnerDiedError("DB owner database was replaced");
+			return prepare(current.owner);
+		}
+		if (
+			current.identity === identity &&
+			health.state !== "closed" &&
+			health.state !== "dead" &&
+			health.state !== "failed"
+		)
+			return prepare(current.owner);
+		clients.delete(dbPath);
+		await retireClient(dbPath, current.owner);
+		assertOwnerOpen(signal);
+	}
+	const existing = clients.get(dbPath);
+	if (existing !== undefined) return prepare(existing.owner);
+	const owner = createDbOwnerClient({ dbPath, ...startup });
+	clients.set(dbPath, { owner, identity });
+	return prepare(owner);
 }
 
 export async function startDbOwnerWithRole(
@@ -510,43 +568,8 @@ export async function startDbOwnerWithRole(
 	workerRole: "generic" | "recall",
 	options: Pick<DbOwnerClientOptions, "workerPath" | "migrationControl"> = {},
 ): Promise<DbOwnerClient> {
-	const identity = await dbIdentity(dbPath);
-	const key = dbPath;
-	const retiredClosure = retiredClientClosures.get(key);
-	if (retiredClosure !== undefined) await retiredClosure;
-	const current = clients.get(key);
-	if (
-		current !== undefined &&
-		!current.owner.health().staleEpoch &&
-		(current.identity !== identity ||
-			current.owner.health().state === "closed" ||
-			current.owner.health().state === "dead" ||
-			current.owner.health().state === "failed")
-	) {
-		clients.delete(key);
-		const closing = current.owner.close();
-		retiredClientClosures.set(key, closing);
-		try {
-			await closing;
-		} finally {
-			if (retiredClientClosures.get(key) === closing) retiredClientClosures.delete(key);
-		}
-	}
-	let entry = clients.get(key);
-	if (entry === undefined) {
-		entry = { owner: createDbOwnerClient({ dbPath, workerRole, ...options }), identity, startPromise: null };
-		clients.set(key, entry);
-	}
-	if (entry.startPromise !== null) return await entry.startPromise;
-	const owner = entry.owner;
-	const pendingStart = owner.start().then(() => owner);
-	entry.startPromise = pendingStart;
-	try {
-		return await pendingStart;
-	} finally {
-		const currentEntry = clients.get(key);
-		if (currentEntry?.owner === owner && currentEntry.startPromise === pendingStart) currentEntry.startPromise = null;
-	}
+	const signal = dbOwnerLifetime(dbPath);
+	return await resolveDbOwnerClient(dbPath, signal, { workerRole, ...options });
 }
 export async function startDbOwner(
 	dbPath = resolveWorkspaceLayout(resolveSqliteAgentsDir()).database,
@@ -565,8 +588,8 @@ async function getCurrentProcessOwner(): Promise<DbOwnerClient> {
 	return inlineOwner(getDbAccessor());
 }
 
-function registeredOwnerError(): DbOwnerDiedError {
-	return new DbOwnerDiedError("DB owner maintenance is no longer registered");
+function registeredOwnerError(): DbOwnerClosedError {
+	return new DbOwnerClosedError("DB owner maintenance is no longer registered");
 }
 
 function registeredOwnerProxy(owner: DbOwnerClient): DbOwnerClient {
@@ -627,12 +650,19 @@ function registeredOwnerProxy(owner: DbOwnerClient): DbOwnerClient {
 }
 export async function getDbOwner(dbPath?: string): Promise<DbOwnerClient> {
 	if (process.env.SIGNET_DB_OWNER_WORKER === "1") return await getCurrentProcessOwner();
+	if (isDbAccessorClosing() || isDbOwnerMaintenanceClosing()) throw new DbOwnerClosedError();
 	const registered = getDbOwnerMaintenance()?.owner;
 	if (registered !== undefined) return registeredOwnerProxy(registered);
-	if (isDbOwnerMaintenanceClosing()) throw registeredOwnerError();
-	if (hasDbAccessor()) return await startDbOwner(getDbAccessorPath());
+	if (hasDbAccessor()) {
+		const path = getDbAccessorPath();
+		if (!clients.has(path) && closedAccessors.has(getDbAccessor())) throw new DbOwnerClosedError();
+		return await resolveDbOwnerClient(path, dbOwnerLifetime(path));
+	}
+	if (dbPath !== undefined && clients.has(dbPath)) {
+		return await resolveDbOwnerClient(dbPath, dbOwnerLifetime(dbPath));
+	}
 	if (isolatedTestAccessor !== null) return inlineOwner(isolatedTestAccessor);
-	return await startDbOwner(dbPath);
+	throw new DbOwnerClosedError();
 }
 export async function getDbRecallOwner(dbPath?: string): Promise<DbOwnerClient> {
 	return getDbOwner(dbPath);
@@ -1176,17 +1206,28 @@ export function ownerStatement(
 	return { sql, params, result };
 }
 
+function retireClient(dbPath: string, owner: DbOwnerClient): Promise<void> {
+	const closing = owner.close().then(() => {
+		if (retiredClientClosures.get(dbPath) === closing) retiredClientClosures.delete(dbPath);
+	});
+	retiredClientClosures.set(dbPath, closing);
+	return closing;
+}
+
 export async function closeDbOwner(dbPath?: string): Promise<void> {
-	if (dbPath !== undefined) {
-		const entry = clients.get(dbPath);
-		clients.delete(dbPath);
-		if (entry) await entry.owner.close();
-		return;
+	if (hasDbAccessor() && (dbPath === undefined || getDbAccessorPath() === dbPath)) closedAccessors.add(getDbAccessor());
+	if (dbPath === undefined) isolatedTestAccessor = null;
+	const paths = dbPath === undefined ? new Set([...lifetimes.keys(), ...retiredClientClosures.keys()]) : [dbPath];
+	const closing: Promise<void>[] = [];
+	for (const path of paths) {
+		lifetimes.get(path)?.abort();
+		lifetimes.delete(path);
+		const entry = clients.get(path);
+		clients.delete(path);
+		const pending = entry === undefined ? retiredClientClosures.get(path) : retireClient(path, entry.owner);
+		if (pending !== undefined) closing.push(pending);
 	}
-	const entries = [...clients.values()];
-	clients.clear();
-	await Promise.all(entries.map((entry) => entry.owner.close()));
-	isolatedTestAccessor = null;
+	await Promise.all(closing);
 }
 
 registerDbAccessorCloseParticipant({

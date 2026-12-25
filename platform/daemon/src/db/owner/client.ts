@@ -1,4 +1,4 @@
-import { DbOwnerError, DbOwnerEpochRetiredError } from "./errors";
+import { DbOwnerClosedError, DbOwnerError, DbOwnerEpochRetiredError } from "./errors";
 import { observeRequestOwnerJob } from "../observability/request-profile";
 import { randomUUID } from "node:crypto";
 import {
@@ -316,6 +316,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	let child: ChildProcess | null = null;
 	let activeChildClose: Promise<void> | null = null;
 	let retiredChildClose: Promise<void> | null = null;
+	const retiredWaiters = new Set<() => void>();
 	let startPromise: Promise<void> | null = null;
 	let startupResolve: (() => void) | null = null;
 	let startupReject: ((error: unknown) => void) | null = null;
@@ -551,7 +552,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				job.resolveMetrics(undefined);
 				if (!job.settled) {
 					job.settled = true;
-					job.reject(error);
+					const mayHaveWritten = job.job.lane !== "read" && (job.dispatched || job.dispatching);
+					job.reject(closed && !mayHaveWritten ? new DbOwnerClosedError() : error);
 				}
 			});
 		}
@@ -802,7 +804,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	}
 
 	function handleStdout(owner: ChildProcess, chunk: string): void {
-		if (child !== owner) return;
+		if (closed || child !== owner) return;
 		let lines: readonly string[];
 		try {
 			lines = input.read(chunk);
@@ -865,7 +867,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	}
 
 	async function start(): Promise<void> {
-		if (closed) throw new DbOwnerError("DB_OWNER_CLOSED", "DB owner client is closed");
+		if (closed) throw new DbOwnerClosedError();
 		if (state === "ready" && child !== null) {
 			const owner = child;
 			if (ownerIsDead(owner)) {
@@ -880,7 +882,14 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		if (startPromise !== null) return await startPromise;
 		const retiredClose = retiredChildClose;
 		if (retiredClose !== null) {
-			await retiredClose;
+			await new Promise<void>((resolve) => {
+				retiredWaiters.add(resolve);
+				void retiredClose.then(() => {
+					retiredWaiters.delete(resolve);
+					resolve();
+				});
+			});
+			if (closed) throw new DbOwnerClosedError();
 			if (retiredChildClose === retiredClose) retiredChildClose = null;
 			return await start();
 		}
@@ -1062,6 +1071,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	}
 
 	function submit<Result>(request: DbOwnerRequest, submitOptions: DbOwnerSubmitOptions): DbOwnerJobHandle<Result> {
+		if (closed) throw new DbOwnerClosedError();
 		if (staleEpoch && submitOptions.lane !== "read" && submitOptions.lane !== "verify")
 			throw new DbOwnerEpochRetiredError();
 		if (writeBlocked && submitOptions.lane !== "read" && submitOptions.lane !== "verify")
@@ -1256,6 +1266,11 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		const ownerClose = activeChildClose;
 		const retiredClose = retiredChildClose;
 		closed = true;
+		for (const resolve of retiredWaiters) resolve();
+		retiredWaiters.clear();
+		startupReject?.(new DbOwnerClosedError());
+		startupResolve = null;
+		startupReject = null;
 		state = "failed";
 		lastError = "DB owner client is closing; active job outcome may be unknown";
 		rejectAll(new DbOwnerDiedError(lastError));

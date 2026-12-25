@@ -3,7 +3,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import { migrate } from "@signet/core-binding";
-import { getDbOwner } from "../../db/owner/runtime";
+import { startDbOwner } from "../../db/owner/runtime";
 import { recordEmbeddingUsage } from "./usage";
 import { type TelemetryCollector, createTelemetryCollector, setActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { cleanupTestTempDir, createTestTempDir } from "../../runtime/testing/test-temp-dir";
@@ -26,7 +26,7 @@ async function resetWorkspace(): Promise<void> {
 	mkdirSync(join(dir, "memory"), { recursive: true });
 	const path = join(dir, "memory", "memories.db");
 	migrate(path, { networkFilesystem: false, now: new Date().toISOString() });
-	const owner = await getDbOwner(path);
+	const owner = await startDbOwner(path);
 	await owner.initialize(dir);
 	initDbAccessorLite(
 		path,
