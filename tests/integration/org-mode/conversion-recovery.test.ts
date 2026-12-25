@@ -56,6 +56,7 @@ test("failed labeling is reported honestly and signet org convert retries it wit
 		expect(converted.code, converted.stderr).toBe(0);
 		const done = await waitConverted(daemon);
 		const db = new Database(resolveWorkspaceLayout(daemon.workspace).database);
+		db.exec("PRAGMA busy_timeout = 30000");
 		db.exec(
 			"UPDATE org_jobs SET status='failed',error='injected labeling failure',finished_at='2026-01-01T00:00:00.000Z' WHERE kind IN ('classify','classify-preparing')",
 		);
