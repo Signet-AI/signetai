@@ -4,18 +4,18 @@ This report is generated from the deterministic migration ledger in `scripts/eve
 
 ## Current inventory
 
-- Exact ledger inventory: 664 sites
+- Exact ledger inventory: 581 sites
 - Synchronous `withWriteTx()` sites: 41
 - Synchronous `withReadDb()` sites: 45
 - Async-named DB sites: 104
 - Async-named ON-PARENT DB sites: 103
 - Async-named OFF-PARENT DB sites: 1
-- Synchronous filesystem/process sites: 474
+- Synchronous filesystem/process sites: 391
 - Compile-visible legacy DB sites remaining: 86
   - `withWriteTx`: 41
   - `withReadDb`: 45
 
-The 664-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 41 synchronous writes, 45 synchronous reads, and 104 async-named DB sites are the complete database-call inventory; 86 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 103 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
+The 581-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 41 synchronous writes, 45 synchronous reads, and 104 async-named DB sites are the complete database-call inventory; 86 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 103 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
 
 ## Execution-home inventory
 
@@ -110,8 +110,8 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:ontology.assertion.supersede.write` (withWriteTx)
 - `db:ontology.extract.source.read` (withReadDb)
 - `db:ontology.extract.proposals.write` (withWriteTx)
-- `ontology/proposals/aspect-feedback.ts:79` (withWriteTx)
-- `ontology/proposals/aspect-feedback.ts:165` (withWriteTx)
+- `ontology/proposals/aspect-feedback.ts:66` (withWriteTx)
+- `ontology/proposals/aspect-feedback.ts:152` (withWriteTx)
 - `db:ontology.duplicate-merges.read` (withReadDbAsync)
 - `db:ontology.duplicate-merge-candidates.read` (withReadDbAsync)
 - `db:ontology.entity-merge-plan.read` (withReadDbAsync)
