@@ -9,7 +9,6 @@ import {
 	type HookUploadEndState,
 	HookUploadMissing,
 } from "../../transcripts/capture/hook-uploads";
-import { UploadGenerationChanged } from "../../transcripts/import/staged-upload-owner";
 import { requestMemoryHead } from "../../dreaming/head/head";
 import { buildCrossAgentSessionSection } from "../../agents/cross-agent/session-section";
 import { budgetIdentityContent } from "../../harness/identity/context";
@@ -2150,6 +2149,14 @@ async function appendSessionEndAssistantTurn(
 	}
 }
 
+async function settledUploadReceipt(upload: HookUploadRow, error: unknown): Promise<SessionEndResponse> {
+	const current = await hookUploadStaging.get(hookUploadScope(upload));
+	const receipt = hookUploadResult(current);
+	if (receipt) return receipt;
+	if (current.upload_generation !== upload.upload_generation) throw new HookUploadBusy();
+	throw error;
+}
+
 async function captureSessionEndEvidence(
 	req: SessionEndRequest,
 	workspaces: readonly string[],
@@ -2188,7 +2195,8 @@ async function captureSessionEndEvidence(
 				endedAt,
 			});
 		} catch (error) {
-			if (upload || isRetryableWritePressure(error)) throw error;
+			if (upload) return settledUploadReceipt(upload, error);
+			if (isRetryableWritePressure(error)) throw error;
 			logger.warn("hooks", "Transcript capture enqueue failed", {
 				error: error instanceof Error ? error.message : String(error),
 				sessionKey,
@@ -2222,12 +2230,10 @@ export async function handleSessionEnd(
 				generation: upload.upload_generation,
 				signal: hookUploadWorkSignal(60_000),
 			})
-			.catch(async (error: unknown) => {
-				if (!(error instanceof UploadGenerationChanged)) throw error;
-				const settled = hookUploadResult(await hookUploadStaging.get(hookUploadScope(upload)));
-				if (settled) return { kind: "settled", receipt: settled } as const;
-				throw new HookUploadBusy();
-			});
+			.catch(async (error: unknown) => ({
+				kind: "settled" as const,
+				receipt: await settledUploadReceipt(upload, error),
+			}));
 		if (sealed.kind === "settled") return sealed.receipt;
 		if (sealed.kind === "consumed") {
 			const replay = hookUploadResult(sealed.upload);

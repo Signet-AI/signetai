@@ -529,58 +529,64 @@ test("A21 concurrent duplicate deliveries of a rejected snapshot all get its rec
 		const hidden =
 			'User: visible question\n<signet-memory source="x">RESUMECANARY412 recall</signet-memory>\nAssistant: visible answer\n';
 		const delta = "User: after resume\nAssistant: resumed answer\n";
-		const final = success(
-			await snapshot(daemon, user.connector, user.agentId, session, "final", "", hidden),
-			"hidden final",
-		);
-		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "hidden final committed");
-		await settleIdleHeads(daemon);
-		const replies = new Map<string, number>();
-		for (let round = 0; round < 12; round++) {
-			const declared = success(
-				await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", {
-					agentId: user.agentId,
-					sessionKey: session,
-					harness: "codex",
-					boundary: "turn",
-					baseOffset: Buffer.byteLength(hidden),
-					baseSha256: hash(hidden),
-					totalBytes: Buffer.byteLength(delta),
-					sha256: hash(delta),
-				}),
-				"declare a mismatched base",
-			);
-			const id = text(declared.uploadId);
-			const uploaded = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
-				method: "PATCH",
-				headers: {
-					authorization: `Bearer ${user.connector.bearer}`,
-					"content-type": "application/octet-stream",
-					"upload-offset": "0",
-					"upload-checksum": hash(delta),
-				},
-				body: delta,
-			});
-			assert.equal(uploaded.status, 200, await uploaded.text());
-			const deliveries = await Promise.all(
-				Array.from({ length: 4 }, () =>
-					retryUnderPressure(() =>
-						request(daemon.origin, "/api/hooks/session-end", user.connector, "POST", {
+		const deliverCopies = async (rounds: number, base: string, content: (round: number) => string) => {
+			const replies = new Map<string, number>();
+			for (let round = 0; round < rounds; round++) {
+				const body = content(round);
+				const declared = success(
+					await request(daemon.origin, "/api/hooks/session-end/uploads", user.connector, "POST", {
+						agentId: user.agentId,
+						sessionKey: session,
+						harness: "codex",
+						boundary: "turn",
+						baseOffset: Buffer.byteLength(base),
+						baseSha256: hash(base),
+						totalBytes: Buffer.byteLength(body),
+						sha256: hash(body),
+					}),
+					"declare a rejected snapshot",
+				);
+				const id = text(declared.uploadId);
+				const uploaded = await fetch(`${daemon.origin}/api/hooks/session-end/uploads/${id}`, {
+					method: "PATCH",
+					headers: {
+						authorization: `Bearer ${user.connector.bearer}`,
+						"content-type": "application/octet-stream",
+						"upload-offset": "0",
+						"upload-checksum": hash(body),
+					},
+					body,
+				});
+				assert.equal(uploaded.status, 200, await uploaded.text());
+				const deliveries = await Promise.all(
+					Array.from({ length: 4 }, async (_, copy) => {
+						await Bun.sleep(copy * (round % 6));
+						return request(daemon.origin, "/api/hooks/session-end", user.connector, "POST", {
 							agentId: user.agentId,
 							sessionKey: session,
 							harness: "codex",
 							reason: "turn_snapshot",
 							transcriptUpload: { uploadId: id },
-						}),
-					),
-				),
-			);
-			for (const reply of deliveries) {
-				const key = `${reply.status} ${JSON.stringify(reply.body)}`;
-				replies.set(key, (replies.get(key) ?? 0) + 1);
+						});
+					}),
+				);
+				for (const reply of deliveries) {
+					const key = `${reply.status} ${JSON.stringify(reply.body)}`;
+					replies.set(key, (replies.get(key) ?? 0) + 1);
+				}
 			}
-		}
-		assert.deepEqual(Object.fromEntries(replies), {
+			return Object.fromEntries(replies);
+		};
+		const final = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "final", "", hidden),
+			"hidden final",
+		);
+		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "hidden final committed");
+		assert.deepEqual(await deliverCopies(36, "", (round) => `User: rewritten ${round}\nAssistant: changed answer\n`), {
+			'409 {"error":"Transcript rewrite on closed session","reason":"transcript_rewrite_on_closed_session","retryable":false}': 144,
+		});
+		await settleIdleHeads(daemon);
+		assert.deepEqual(await deliverCopies(12, hidden, () => delta), {
 			'409 {"error":"Transcript base mismatch","reason":"transcript_base_mismatch"}': 48,
 		});
 	} finally {
