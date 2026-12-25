@@ -228,6 +228,7 @@ async function runFile(
 		process.execPath,
 		[
 			"test",
+			"--isolate=modules",
 			"--preload",
 			HERMETIC_TEST_GUARD,
 			"--preload",
@@ -245,7 +246,7 @@ async function runFile(
 	);
 	let escalation: ReturnType<typeof setTimeout> | undefined;
 	const stop = () => {
-		reap(child, "SIGTERM");
+		reap(child, STOP_SIGNALS.find((signal) => signal === stopped.reason) ?? "SIGTERM");
 		escalation = setTimeout(() => reap(child, "SIGKILL"), STOP_GRACE_MS);
 	};
 	stopped.addEventListener("abort", stop, { once: true });
@@ -319,7 +320,7 @@ async function run(): Promise<number> {
 		...(pattern === undefined ? [] : ["-t", pattern]),
 	];
 	const stopping = new AbortController();
-	for (const signal of STOP_SIGNALS) process.on(signal, () => stopping.abort());
+	for (const signal of STOP_SIGNALS) process.on(signal, () => stopping.abort(signal));
 	const files = shardTests(discoverTests(positionals), values.shard);
 	const [only] = files;
 	if (only !== undefined && files.length === 1 && values["timings-out"] === undefined) {

@@ -2,9 +2,8 @@ import { runProjectionWorker } from "./projection-worker-client";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { UMAP } from "umap-js";
+import type { ProjectionInputRow, ProjectionQuery, ReaderInput } from "@signet/core-binding";
 import type { ReadDb, WriteDb } from "../../db/owner/accessor";
-import { escapeLike } from "../../db/owner/sql-utils";
-import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 let nativeKnn: typeof import("@signet/native") | null = null;
 try {
 	const esmRequire = createRequire(import.meta.url);
@@ -31,26 +30,6 @@ export interface ProjectionNode {
 export interface ProjectionResult {
 	readonly nodes: readonly ProjectionNode[];
 	readonly edges: readonly [number, number][];
-}
-
-export interface ProjectionFilters {
-	readonly query?: string;
-	readonly who?: readonly string[];
-	readonly types?: readonly string[];
-	readonly sourceTypes?: readonly string[];
-	readonly tags?: readonly string[];
-	readonly pinned?: boolean;
-	readonly since?: string;
-	readonly until?: string;
-	readonly importanceMin?: number;
-	readonly importanceMax?: number;
-}
-
-export interface ProjectionQuery {
-	readonly scope?: ReadScope;
-	readonly limit?: number;
-	readonly offset?: number;
-	readonly filters?: ProjectionFilters;
 }
 
 export interface ProjectionQueryResult {
@@ -234,182 +213,6 @@ interface EmbeddingRow {
 	dimensions: number | null;
 }
 
-function isBlob(v: unknown): v is Uint8Array {
-	return v instanceof Uint8Array || Buffer.isBuffer(v);
-}
-
-function toEmbeddingRow(raw: Record<string, unknown>): EmbeddingRow | null {
-	const { id, content, created_at, vector } = raw;
-	if (typeof id !== "string" || typeof content !== "string" || typeof created_at !== "string" || !isBlob(vector)) {
-		return null;
-	}
-	return {
-		id,
-		content,
-		author_user_id: typeof raw.author_user_id === "string" ? raw.author_user_id : null,
-		who: typeof raw.who === "string" ? raw.who : null,
-		importance: typeof raw.importance === "number" ? raw.importance : null,
-		type: typeof raw.type === "string" ? raw.type : null,
-		tags: typeof raw.tags === "string" ? raw.tags : null,
-		pinned: typeof raw.pinned === "number" ? raw.pinned : null,
-		source_type: typeof raw.source_type === "string" ? raw.source_type : null,
-		source_id: typeof raw.source_id === "string" ? raw.source_id : null,
-		created_at,
-		vector,
-		dimensions: typeof raw.dimensions === "number" ? raw.dimensions : null,
-	};
-}
-
-const EMBEDDINGS_SELECT_SQL = `
-	SELECT m.id, m.content, m.author_user_id, m.who, m.importance, m.type, m.tags, m.pinned,
-	       m.source_type, m.source_id, m.created_at,
-	       e.vector, e.dimensions
-`;
-
-const EMBEDDINGS_FROM_SQL = `
-	FROM embeddings e
-	INNER JOIN memories m ON m.id = e.source_id
-	WHERE e.source_type = 'memory'
-	  AND e.vector IS NOT NULL AND length(e.vector) > 0
-`;
-
-function normalizeFilterValues(values: readonly string[] | undefined): string[] {
-	if (!values) return [];
-	const normalized = values.map((value) => value.trim()).filter((value) => value.length > 0);
-	return [...new Set(normalized)];
-}
-
-function buildProjectionWhere(filters: ProjectionFilters | undefined): {
-	clause: string;
-	params: unknown[];
-} {
-	if (!filters) return { clause: "", params: [] };
-
-	const parts: string[] = [];
-	const params: unknown[] = [];
-
-	const query = filters.query?.trim();
-	if (query && query.length > 0) {
-		const pattern = `%${escapeLike(query)}%`;
-		parts.push(
-			"(m.content LIKE ? ESCAPE '\\' OR m.tags LIKE ? ESCAPE '\\' OR m.who LIKE ? ESCAPE '\\' OR m.type LIKE ? ESCAPE '\\' OR m.source_type LIKE ? ESCAPE '\\' OR m.source_id LIKE ? ESCAPE '\\')",
-		);
-		params.push(pattern, pattern, pattern, pattern, pattern, pattern);
-	}
-
-	const whoValues = normalizeFilterValues(filters.who);
-	if (whoValues.length > 0) {
-		parts.push(`m.who IN (${whoValues.map(() => "?").join(", ")})`);
-		params.push(...whoValues);
-	}
-
-	const typeValues = normalizeFilterValues(filters.types);
-	if (typeValues.length > 0) {
-		parts.push(`m.type IN (${typeValues.map(() => "?").join(", ")})`);
-		params.push(...typeValues);
-	}
-
-	const sourceTypeValues = normalizeFilterValues(filters.sourceTypes);
-	if (sourceTypeValues.length > 0) {
-		parts.push(`m.source_type IN (${sourceTypeValues.map(() => "?").join(", ")})`);
-		params.push(...sourceTypeValues);
-	}
-
-	const tagValues = normalizeFilterValues(filters.tags);
-	for (const tag of tagValues) {
-		parts.push("m.tags LIKE ? ESCAPE '\\'");
-		params.push(`%${escapeLike(tag)}%`);
-	}
-
-	if (typeof filters.pinned === "boolean") {
-		parts.push("m.pinned = ?");
-		params.push(filters.pinned ? 1 : 0);
-	}
-
-	if (typeof filters.since === "string" && filters.since.length > 0) {
-		parts.push("m.created_at >= ?");
-		params.push(filters.since);
-	}
-
-	if (typeof filters.until === "string" && filters.until.length > 0) {
-		parts.push("m.created_at <= ?");
-		params.push(filters.until);
-	}
-
-	if (typeof filters.importanceMin === "number" && Number.isFinite(filters.importanceMin)) {
-		parts.push("m.importance >= ?");
-		params.push(filters.importanceMin);
-	}
-
-	if (typeof filters.importanceMax === "number" && Number.isFinite(filters.importanceMax)) {
-		parts.push("m.importance <= ?");
-		params.push(filters.importanceMax);
-	}
-
-	return {
-		clause: parts.length > 0 ? ` AND ${parts.join(" AND ")}` : "",
-		params,
-	};
-}
-
-interface ProjectionRowsResult {
-	readonly rows: EmbeddingRow[];
-	readonly total: number;
-	readonly offset: number;
-	readonly limit: number;
-	readonly hasMore: boolean;
-}
-
-function loadProjectionRows(db: ReadDb, query: ProjectionQuery): ProjectionRowsResult {
-	const offset =
-		typeof query.offset === "number" && Number.isFinite(query.offset) ? Math.max(0, Math.trunc(query.offset)) : 0;
-	const requestedLimit =
-		typeof query.limit === "number" && Number.isFinite(query.limit) ? Math.max(1, Math.trunc(query.limit)) : null;
-
-	const filter = buildProjectionWhere(query.filters);
-	const access = query.scope ? readScopeSql("m", query.scope, { current: true }) : { sql: "", args: [] };
-	const clause = `${filter.clause}${access.sql}${query.scope ? " AND COALESCE(m.is_deleted,0)=0" : ""}`;
-	const params = [...filter.params, ...access.args];
-
-	let sql = `${EMBEDDINGS_SELECT_SQL} ${EMBEDDINGS_FROM_SQL}${clause} ORDER BY m.created_at DESC,m.id`;
-	const rowParams: unknown[] = [...params];
-	if (requestedLimit !== null) {
-		sql += " LIMIT ? OFFSET ?";
-		rowParams.push(requestedLimit + 1, offset);
-	} else if (offset > 0) {
-		sql += " LIMIT -1 OFFSET ?";
-		rowParams.push(offset);
-	}
-
-	const rawRows = db.prepare(sql).all(...rowParams) as Record<string, unknown>[];
-	const rows = rawRows.map(toEmbeddingRow).filter((row): row is EmbeddingRow => row !== null);
-	const trimmedRows = requestedLimit !== null ? rows.slice(0, requestedLimit) : rows;
-
-	let effectiveTotal: number;
-	let hasMore: boolean;
-
-	if (requestedLimit !== null) {
-		hasMore = rows.length > requestedLimit;
-
-		const countClause = `${EMBEDDINGS_FROM_SQL}${clause} AND typeof(e.vector) = 'blob'`;
-		const totalRow = db.prepare(`SELECT COUNT(*) AS count ${countClause}`).get(...params) as
-			| { count?: number }
-			| undefined;
-		effectiveTotal = totalRow && typeof totalRow.count === "number" ? totalRow.count : 0;
-
-		if (rawRows.length !== rows.length && !hasMore) {
-			hasMore = offset + trimmedRows.length < effectiveTotal;
-		}
-	} else {
-		effectiveTotal = rows.length + offset;
-		hasMore = false;
-	}
-
-	const limit = requestedLimit ?? Math.max(0, effectiveTotal - offset);
-
-	return { rows: trimmedRows, total: effectiveTotal, offset, limit, hasMore };
-}
-
 function buildNodesFromRows(
 	rows: readonly EmbeddingRow[],
 	xs: readonly number[],
@@ -493,28 +296,6 @@ function finishProjection(rows: readonly EmbeddingRow[], projected: number[][], 
 	return { nodes, edges };
 }
 
-export function computeProjection(db: ReadDb, nComponents: 2 | 3): ProjectionResult {
-	const { rows } = loadProjectionRows(db, {});
-	return computeProjectionFromRows(rows, nComponents);
-}
-
-export function computeProjectionForQuery(
-	db: ReadDb,
-	nComponents: 2 | 3,
-	query: ProjectionQuery,
-): ProjectionQueryResult {
-	const loaded = loadProjectionRows(db, query);
-	const result = computeProjectionFromRows(loaded.rows, nComponents);
-	return {
-		result,
-		total: loaded.total,
-		count: loaded.rows.length,
-		limit: loaded.limit,
-		offset: loaded.offset,
-		hasMore: loaded.hasMore,
-	};
-}
-
 export function getCachedProjection(db: ReadDb, nComponents: 2 | 3): CachedProjection | null {
 	const rawResult = db
 		.prepare("SELECT dimensions, embedding_count, payload, created_at FROM umap_cache WHERE dimensions = ? LIMIT 1")
@@ -558,27 +339,9 @@ export function invalidateProjectionCache(db: WriteDb): void {
 	db.prepare("DELETE FROM umap_cache").run();
 }
 
-export type ProjectionInputRow = Omit<EmbeddingRow, "vector"> & { readonly vectorHex: string };
-export interface ProjectionInput {
-	readonly rows: readonly ProjectionInputRow[];
-	readonly total: number;
-	readonly offset: number;
-	readonly limit: number;
-	readonly hasMore: boolean;
-	readonly agents: readonly string[];
-}
-export function gatherProjectionRows(db: ReadDb, query: ProjectionQuery): Omit<ProjectionInput, "agents"> {
-	const loaded = loadProjectionRows(db, query);
-	const rows = loaded.rows.map(({ vector, ...row }) => ({
-		...row,
-		dimensions: Math.min(row.dimensions ?? vector.byteLength / 4, UMAP_MAX_DIMENSIONS),
-		vectorHex: Buffer.from(vector.subarray(0, UMAP_MAX_DIMENSIONS * 4)).toString("hex"),
-	}));
-	return { ...loaded, rows };
-}
 const scopedProjectionCache = new Map<string, { readonly expiresAt: number; readonly value: ProjectionResult }>();
 export async function projectVisibleMemories(
-	scope: ReadScope,
+	reader: ReaderInput,
 	nComponents: 2 | 3,
 	query: ProjectionQuery,
 	signal?: AbortSignal,
@@ -590,17 +353,21 @@ export async function projectVisibleMemories(
 	let total = 0,
 		bytes = 0;
 	let agents: readonly string[] = [];
+	let fingerprint = "";
 	while (rows.length < limit) {
 		signal?.throwIfAborted();
-		const page = await contentRead<ProjectionInput>(
+		const { result: page } = await contentRead(
+			reader,
 			{
 				op: "projection_rows",
-				scope,
 				query: { ...query, offset: offset + rows.length, limit: Math.min(100, limit - rows.length) },
 			},
 			signal,
 		);
 		if (page.agents.length > 10000) throw new Error("Projection agent admission limit exceeded");
+		if (fingerprint && fingerprint !== page.scopeFingerprint)
+			throw new Error("Projection authority changed while paging");
+		fingerprint = page.scopeFingerprint;
 		agents = page.agents;
 		total = page.total;
 		if (!page.rows.length) break;
@@ -612,14 +379,11 @@ export async function projectVisibleMemories(
 	const key = createHash("sha256")
 		.update(
 			JSON.stringify({
-				scope: {
-					...scope,
-					compartments: scope.compartments === "all" ? "all" : [...scope.compartments].sort((a, b) => a - b),
-				},
+				fingerprint,
 				agents,
 				nComponents,
 				query,
-				rows,
+				rows: rows.map((row) => [row.id, row.version]),
 			}),
 		)
 		.digest("hex");
@@ -642,7 +406,21 @@ export async function projectVisibleMemories(
 
 export function computeProjectionInput(rows: readonly ProjectionInputRow[], dimensions: 2 | 3): ProjectionResult {
 	return computeProjectionFromRows(
-		rows.map(({ vectorHex, ...row }) => ({ ...row, vector: Buffer.from(vectorHex, "hex") })),
+		rows.map((row) => ({
+			id: row.id,
+			content: row.content,
+			author_user_id: row.authorUserId,
+			who: row.who,
+			importance: row.importance,
+			type: row.type,
+			tags: row.tags,
+			pinned: row.pinned === null ? null : Number(row.pinned),
+			source_type: row.sourceType,
+			source_id: row.sourceId,
+			created_at: row.createdAt,
+			vector: Buffer.from(row.vectorHex, "hex"),
+			dimensions: row.dimensions,
+		})),
 		dimensions,
 	);
 }

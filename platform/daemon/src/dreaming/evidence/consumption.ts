@@ -1,7 +1,8 @@
+import { dreamingPassPartition } from "@signet/core-binding";
+import { dreamingReadScope, readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import { compartmentFor, compartmentForWrite } from "@signet/core-binding";
 import { createHash, randomUUID } from "node:crypto";
 
-import { dreamingPassPartitionInDb, dreamingReadScopeInDb } from "../../memory/classifications/owner";
 import { prepareTypedStatement, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import { type EpisodicSourceKind, type EpisodicSourceRecord, readEpisodicSource } from "./episodic-sources";
 import { renderDreamingEvidence } from "./evidence";
@@ -298,7 +299,7 @@ export function verifiedDreamingEvidenceDelivery(
 	const source = readEpisodicSource(db, {
 		agentId: delivery.agentId,
 		from: `${delivery.kind}:${delivery.id}`,
-		readScope: dreamingReadScopeInDb(db, delivery.agentId, label),
+		readScope: dreamingReadScope(db, delivery.agentId, label),
 		preferredCompartment: label,
 		...(delivery.queue ? { exactCompartment: label } : {}),
 	});
@@ -561,7 +562,7 @@ export function recordDreamingEvidenceConsumptionInTx(
 	},
 ): void {
 	if (!tableExists(db, "dreaming_evidence_consumption")) return;
-	const partition = dreamingPassPartitionInDb(db, params.passId);
+	const partition = dreamingPassPartition(db, params.passId);
 	const label = partition.compartmentId;
 	const deliveries = persistedEvidenceDeliveries(db, params.passId);
 	const revisions = new Map<
@@ -569,7 +570,7 @@ export function recordDreamingEvidenceConsumptionInTx(
 		{ readonly delivery: DreamingEvidenceDelivery; readonly ranges: Array<readonly [number, number]>; queued: boolean }
 	>();
 	for (const delivery of deliveries) {
-		dreamingPassPartitionInDb(db, params.passId, delivery.agentId);
+		dreamingPassPartition(db, params.passId, delivery.agentId);
 		const key = revisionKey(delivery);
 		const entry = revisions.get(key) ?? { delivery, ranges: [], queued: false };
 		entry.queued ||= delivery.queue;
@@ -868,7 +869,7 @@ export function resolveStalledEvidenceAttentionInTx(db: WriteDb, passId: string,
 	db.prepare(
 		`UPDATE dreaming_attention SET resolved_at = datetime('now'), resolved_by_pass_id = ?
 		 WHERE agent_id = ? AND subject_ref = ? AND compartment_id IS ? AND resolved_at IS NULL AND ${STALLED_EVIDENCE_ATTENTION_SQL}`,
-	).run(passId, agentId, ref, dreamingPassPartitionInDb(db, passId, agentId).compartmentId);
+	).run(passId, agentId, ref, dreamingPassPartition(db, passId, agentId).compartmentId);
 }
 
 export interface DreamingEvidenceCursor {
@@ -1242,12 +1243,69 @@ export function sourceHasEligibleUnconsumedEvidence(
 	);
 }
 
+const READABLE_EVIDENCE_TABLES = ["memory_artifacts", "session_transcripts"] as const;
+const MAX_ELIGIBILITY_AGENTS = 1000;
+
+function readableEvidenceDb(db: ReadDb, scope: ReadScope): ReadDb {
+	return {
+		prepare(sql) {
+			if (sql.trimStart().toUpperCase().startsWith("PRAGMA ")) return db.prepare(sql);
+			const args: unknown[] = [];
+			const views = READABLE_EVIDENCE_TABLES.map((table) => {
+				const columns = new Set(
+					db
+						.prepare(`PRAGMA table_info(${table})`)
+						.all<Record<string, unknown>>()
+						.flatMap((column) => (typeof column.name === "string" ? [column.name] : [])),
+				);
+				const predicate = readScopeSql("_content", columns.has("project") ? scope : { ...scope, projects: null }, {
+					visibility: columns.has("visibility") ? "visibility" : null,
+					memory: null,
+					session: columns.has("session_key") ? "session_key" : null,
+					source: columns.has("source_id") ? "source_id" : null,
+				});
+				args.push(...predicate.args);
+				return `${table} AS (SELECT _content.*, _content.rowid AS rowid FROM main.${table} _content WHERE 1=1${predicate.sql}${!columns.has("project") && scope.projects !== null ? " AND 0" : ""})`;
+			});
+			const statement = db.prepare(`WITH ${views.join(",")} ${sql}`);
+			return {
+				get: (...params: unknown[]) => statement.get(...args, ...params),
+				all<Row>(...params: unknown[]) {
+					return statement.all<Row>(...args, ...params);
+				},
+				run() {
+					throw new Error("Source eligibility cannot mutate");
+				},
+			};
+		},
+	};
+}
+
+export function readableSourceHasEligibleEvidence(
+	db: ReadDb,
+	scope: ReadScope,
+	sourceEntryId: string,
+	legacyObsidianRoot?: string,
+): boolean {
+	const readable = readableEvidenceDb(db, scope);
+	const agents = readable
+		.prepare(
+			"SELECT DISTINCT agent_id FROM memory_artifacts WHERE source_id=? UNION SELECT DISTINCT agent_id FROM session_transcripts WHERE source_id=? LIMIT ?",
+		)
+		.all<{ agent_id: string }>(sourceEntryId, sourceEntryId, MAX_ELIGIBILITY_AGENTS + 1);
+	if (agents.length > MAX_ELIGIBILITY_AGENTS)
+		throw new Error(`Source eligibility exceeds the ${MAX_ELIGIBILITY_AGENTS}-agent admission limit`);
+	return agents.some((agent) =>
+		sourceHasEligibleUnconsumedEvidence(readable, agent.agent_id, sourceEntryId, legacyObsidianRoot),
+	);
+}
+
 export const IMPORTED_SOURCE_ATTENTION_ROWS_PER_SCOPE = 20;
 export const IMPORTED_SOURCE_ATTENTION_RENDER_BUDGET = 8;
 
 export function resolveImportedSourceAttentionInTx(db: WriteDb, passId: string, scopes: readonly string[]): number {
 	if (!tableExists(db, "dreaming_attention")) return 0;
-	const label = dreamingPassPartitionInDb(db, passId).compartmentId;
+	const label = dreamingPassPartition(db, passId).compartmentId;
 	const checkSeq = "(CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.drainCheckSeq') END)";
 	const pendingSource =
 		"agent_id = ? AND compartment_id IS ? AND kind = 'evidence_requeue' AND resolved_at IS NULL AND subject_ref LIKE 'source:%'";
@@ -1277,7 +1335,7 @@ export function resolveImportedSourceAttentionInTx(db: WriteDb, passId: string, 
 	let resolved = 0;
 	let renderBudget = IMPORTED_SOURCE_ATTENTION_RENDER_BUDGET;
 	for (const agentId of new Set(scopes)) {
-		dreamingPassPartitionInDb(db, passId, agentId);
+		dreamingPassPartition(db, passId, agentId);
 		const rows = pending.all(agentId, label, IMPORTED_SOURCE_ATTENTION_ROWS_PER_SCOPE);
 		const check = nextCheckSeq.get(agentId, label);
 		if (!check) throw new Error("Imported source attention sequence is missing");

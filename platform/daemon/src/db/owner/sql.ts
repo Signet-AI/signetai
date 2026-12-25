@@ -14,6 +14,7 @@ export interface DbOwnerSqlOptions {
 	readonly deadlineMs?: number;
 	readonly estimatedWorkUnits?: number;
 	readonly embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest;
+	readonly vectorShardSwap?: import("./protocol").DbOwnerVectorShardSwap;
 }
 
 const compartmentParameter = z.object({
@@ -140,6 +141,7 @@ export function ownerBatch(
 		})),
 		requireChanges: options.requireChanges,
 		embeddingProjection: options.embeddingProjection,
+		vectorShardSwap: options.vectorShardSwap,
 	};
 	return submit<readonly DbOwnerRunResult[]>(client, request, options);
 }

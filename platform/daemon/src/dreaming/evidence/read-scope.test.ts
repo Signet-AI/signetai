@@ -1,4 +1,5 @@
 import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
+import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import * as contentReads from "../../recall/scope/content-read";
 import { getDreamingReviewedEvidence } from "./reviews";
 import { getDreamingEvidenceExclusions } from "../passes/dreaming";
@@ -16,14 +17,15 @@ import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import type { ReadScope } from "../../recall/scope/read-scope";
+import { memberPrincipal, readerScope, seedUserSession } from "../../../test-support/reader-scope";
 import { getActiveDreamingPasses, getDreamingPass, getDreamingPasses, getDreamingToolCalls } from "../passes/dreaming";
 import { listDreamingAttention, createDreamingCapabilities } from "../operations/capabilities";
 import { readDreamingPassRecord } from "../passes/runbook";
 import { zoomDreamingHistory } from "../passes/history";
 
 let dir = "";
-const scope: ReadScope = { reach: { kind: "all" }, compartments: [], projects: null };
-const audience: ReadScope = { ...scope, compartments: [1] };
+let scope: ReadScope;
+let audience: ReadScope;
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "dream-read-scope-"));
 	await initDbAccessor(join(dir, "test.db"), { agentsDir: dir });
@@ -50,6 +52,8 @@ beforeEach(async () => {
 			"INSERT INTO dreaming_history_nodes(agent_id,scope_key,level,idx,pass_id,text,compartment_id) VALUES('agent-b','agent-b',0,0,'hidden','secret',1)",
 		).run();
 	});
+	scope = readerScope({ reach: { kind: "all" }, compartments: [], projects: null }, memberPrincipal("outsider"));
+	audience = readerScope({ reach: { kind: "all" }, compartments: [1], projects: null }, memberPrincipal("hr"));
 });
 afterEach(async () => {
 	dreamingLiveEvents.reset();
@@ -76,7 +80,7 @@ test("stored pass reads enforce label and reach before limits and child logs", a
 	).toBeNull();
 });
 test("optional review metadata cannot shorten a SQL-admitted Dreaming page", async () => {
-	const metadata = spyOn(contentReads, "contentRead").mockResolvedValueOnce([]);
+	const metadata = spyOn(contentReads, "contentRead").mockResolvedValueOnce({ op: "dream_pass_review", result: [] });
 	try {
 		const page = await getDreamingPasses(getDbAccessor(), "agent-a", 1, { ...scope, organizationMode: true });
 		expect(page.map((pass) => pass.id)).toEqual(["visible"]);
@@ -167,6 +171,7 @@ test("public evidence search excludes classified sources before its limit", asyn
 });
 
 function orgApp(userId: string, permissions: Principal["permissions"] = rolePermissions("admin")): Hono {
+	seedUserSession(userId, `test-${userId}`, "admin");
 	const principal: Principal = {
 		kind: "user",
 		userId,
@@ -174,7 +179,7 @@ function orgApp(userId: string, permissions: Principal["permissions"] = rolePerm
 		permissions,
 		compliance: false,
 		groupIds: [],
-		credential: { kind: "session", id: "test" },
+		credential: { kind: "session", id: `test-${userId}` },
 		sessionId: null,
 		deviceId: null,
 		harness: null,
@@ -401,10 +406,16 @@ test("head, review attention, and graph capabilities preserve visible results wh
 		agentId: "default",
 		unavailable: true,
 	});
+	const persons = getSyncDbAccessor().withReadDb((db) =>
+		Number(db.prepare("SELECT COUNT(*) AS n FROM entities WHERE person_user_id IS NOT NULL").get()?.n),
+	);
 	const quality = await getDreamingQualityReport(getDbAccessor(), "agent-a", scope);
-	expect(quality).toMatchObject({ graphGarbageRate: { totalEntities: 1 }, structureQuality: { totalEntities: 1 } });
+	expect(quality).toMatchObject({
+		graphGarbageRate: { totalEntities: 1 + persons },
+		structureQuality: { totalEntities: 1 + persons },
+	});
 	expect(await getDreamingQualityReport(getDbAccessor(), "agent-a", audience)).toMatchObject({
-		graphGarbageRate: { totalEntities: 2 },
+		graphGarbageRate: { totalEntities: 2 + persons },
 	});
 });
 
@@ -422,9 +433,9 @@ test("exclusion and reviewed-evidence logs inherit the stored pass audience", as
 	expect(await getDreamingEvidenceExclusions(getDbAccessor(), "agent-a", scope)).toMatchObject([
 		{ sourceId: "visible" },
 	]);
-	expect(await getDreamingReviewedEvidence(getDbAccessor(), "agent-a", scope)).toMatchObject([{ sourceId: "visible" }]);
+	expect(await getDreamingReviewedEvidence(scope)).toMatchObject([{ sourceId: "visible" }]);
 	expect(await getDreamingEvidenceExclusions(getDbAccessor(), "agent-a", audience)).toHaveLength(2);
-	expect(await getDreamingReviewedEvidence(getDbAccessor(), "agent-a", audience)).toHaveLength(2);
+	expect(await getDreamingReviewedEvidence(audience)).toHaveLength(2);
 });
 
 test("artifact aliases, deduplication, and transcript suppression cannot observe hidden rows", async () => {

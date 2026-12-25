@@ -10,6 +10,7 @@ import components from "../../../../core/binding/generated/openapi-components.js
 import { requirePermission } from "../../auth";
 import { unrestrictedAdministratorSession } from "../../auth/principal";
 import { isLoopbackRequest } from "../../auth/middleware";
+import { classifyCoreIsolationError } from "../../auth/write-destination";
 import { localTransportIdentity } from "../server/local-endpoint";
 import { jsonBody } from "../server/request-body";
 import type { DbOwnerClient } from "../../db/owner/client";
@@ -347,7 +348,8 @@ export function registerCoreMaintenanceRoutes(
 				}
 				return c.json(
 					{ error: { code, message } },
-					code === "INVALID_REQUEST" || code === "LIMIT_EXCEEDED" ? 400 : 503,
+					classifyCoreIsolationError(error)?.status ??
+						(code === "INVALID_REQUEST" || code === "LIMIT_EXCEEDED" ? 400 : 503),
 				);
 			} finally {
 				if (allocation && !retained) {

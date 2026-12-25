@@ -1,4 +1,5 @@
-import { registerPublicReadResponse, publicReadValue } from "../../recall/scope/public-response";
+import { rethrowCoreIsolationError } from "../../auth/write-destination";
+import { registerPublicReadResponse } from "../../recall/scope/public-response";
 import { resolveKnowledgeReadScope } from "./read-scope";
 import type { Context, Hono } from "hono";
 import { requirePermission } from "../../auth";
@@ -118,6 +119,7 @@ function statusForError(err: unknown): 400 | 403 | 404 | 409 | 500 {
 }
 
 function messageForError(err: unknown): string {
+	rethrowCoreIsolationError(err);
 	return err instanceof Error ? err.message : "Ontology proposal request failed";
 }
 

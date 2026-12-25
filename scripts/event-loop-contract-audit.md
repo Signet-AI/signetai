@@ -4,24 +4,24 @@ This report is generated from the deterministic migration ledger in `scripts/eve
 
 ## Current inventory
 
-- Exact ledger inventory: 688 sites
+- Exact ledger inventory: 687 sites
 - Synchronous `withWriteTx()` sites: 41
 - Synchronous `withReadDb()` sites: 45
-- Async-named DB sites: 113
+- Async-named DB sites: 112
 - Async-named ON-PARENT DB sites: 111
-- Async-named OFF-PARENT DB sites: 2
+- Async-named OFF-PARENT DB sites: 1
 - Synchronous filesystem/process sites: 489
 - Compile-visible legacy DB sites remaining: 86
   - `withWriteTx`: 41
   - `withReadDb`: 45
 
-The 688-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 41 synchronous writes, 45 synchronous reads, and 113 async-named DB sites are the complete database-call inventory; 86 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 111 ON-PARENT callbacks from the 2 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
+The 687-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 41 synchronous writes, 45 synchronous reads, and 112 async-named DB sites are the complete database-call inventory; 86 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 111 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
 
 ## Execution-home inventory
 
-- Database accessor sites classified: 199
+- Database accessor sites classified: 198
 - ON-PARENT callback execution: 197
-- OFF-PARENT callback execution: 2
+- OFF-PARENT callback execution: 1
 - Ratchet: new ON-PARENT async-named sites fail the audit; the campaign target is ON-PARENT → 0
 
 The classifier follows execution home, not API spelling. A direct accessor callback is ON-PARENT unless its source is the explicit DB-owner process entrypoint; shared modules remain ON-PARENT when they can also be reached from the HTTP daemon. Owner IPC helpers named dbOwner, owner, or ThroughDbOwner are already off-parent by construction because their SQL statements execute in the owner child rather than through a local accessor callback.
@@ -61,7 +61,7 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db/maintenance/yielding-writes.ts:62` (withWriteTxAsync)
 - `db/maintenance/yielding-writes.ts:69` (withWriteTx)
 - `db/maintenance/yielding-writes.ts:92` (withReadDb)
-- `db/owner/accessor.ts:2655` (withWriteTxAsync)
+- `db/owner/accessor.ts:2712` (withWriteTxAsync)
 - `db:dreaming.operations.cite-evidence.read` (withReadDb)
 - `db:dreaming.operations.duplicate-group.read` (withReadDb)
 - `db:dreaming.operations.entity-name.read` (withReadDb)
@@ -122,7 +122,7 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:recall.ledger.apply.async` (withWriteTxAsync)
 - `db:recall.ledger.apply.sync` (withWriteTx)
 - `db:path-feedback.site.613` (withWriteTx)
-- `recall/graph/traversal.ts:245` (withReadDbAsync)
+- `recall/graph/traversal.ts:206` (withReadDbAsync)
 - `db:aggregate-recall.site.720` (withReadDbAsync)
 - `db:aggregate-recall.site.726` (withWriteTxAsync)
 - `db:aggregate-recall.site.987` (withWriteTxAsync)
@@ -136,7 +136,7 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `recall/temporal/fallback.ts:36` (withReadDb)
 - `recall/temporal/fallback.ts:153` (withReadDb)
 - `recall/temporal/fallback.ts:202` (withReadDb)
-- `recall/temporal/recall.ts:461` (withReadDb)
+- `recall/temporal/recall.ts:462` (withReadDb)
 - `db:session-checkpoints.site.247` (withReadDb)
 - `db:session-checkpoints.site.262` (withReadDb)
 - `db:session-checkpoints.site.276` (withReadDb)
@@ -229,7 +229,6 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 ### OFF-PARENT sites
 
 - `db:recall.embedding.config.read` (withReadDbAsync)
-- `db:recall.vector.search.read` (withReadDbAsync)
 
 ## A3 Slice 2 migration notes
 

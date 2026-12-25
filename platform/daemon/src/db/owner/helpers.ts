@@ -19,6 +19,7 @@ try {
 	const esmRequire = createRequire(import.meta.url);
 	native = esmRequire("@signet/native");
 } catch {}
+
 export function vectorToBlob(vec: readonly number[]): Buffer {
 	if (native !== null) {
 		return native.vectorToBlob(vec as number[]);

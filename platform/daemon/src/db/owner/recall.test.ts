@@ -1,18 +1,23 @@
 import { prepareVectorFixtureFile } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { afterAll, beforeAll, afterEach, describe, expect, test } from "bun:test";
-import { migrate } from "@signet/core-binding";
-import { bindVectorAdmissionWriters, syncEmbeddingCompartment } from "@signet/core";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { isolationCall, isolationCommand, maintenanceCall, migrate, open } from "@signet/core-binding";
+import { syncEmbeddingCompartment } from "@signet/core";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor, initDbAccessorLite } from "./accessor";
 import { createDbOwnerClient } from "./client";
+import { ownerRun } from "./sql";
 import { vectorSearchThroughDbOwner, hybridRecallThroughDbOwner } from "./recall";
-import { getDbRecallOwner, registerDbOwnerClient } from "./runtime";
+import { getDbRecallOwner, registerDbOwnerClient, registerInlineIsolationCommand } from "./runtime";
 import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
 import { hybridRecall, type RecallResponse } from "../../recall/search/memory-search";
 import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
+import { scopeReader } from "../../recall/scope/read-scope";
+import { localReaderScope } from "../../../test-support/reader-scope";
 import { setActiveTelemetry } from "../../telemetry/usage/telemetry";
+import { z } from "zod";
 
 const ownerVectorFixture = new Float32Array(768);
 ownerVectorFixture[0] = 1;
@@ -28,13 +33,19 @@ afterAll(() => {
 
 let directory: string | null = null;
 let previousSignetPath: string | undefined;
-let stopInferenceServer: (() => void) | null = null;
+let stopInferenceServer: (() => void | Promise<void>) | null = null;
 
-function testConfig(path: string): ResolvedMemoryConfig {
+function testConfig(path: string, ollamaPort?: number): ResolvedMemoryConfig {
+	if (ollamaPort !== undefined) {
+		writeFileSync(
+			join(path, "agent.yaml"),
+			`embedding:\n  provider: ollama\n  model: fake\n  dimensions: 3\n  base_url: http://127.0.0.1:${ollamaPort}\n`,
+		);
+	}
 	const raw = loadMemoryConfig(path);
 	return {
 		...raw,
-		embedding: { ...raw.embedding, provider: "none" },
+		embedding: ollamaPort === undefined ? { ...raw.embedding, provider: "none" } : raw.embedding,
 		search: { ...raw.search, rehearsal_enabled: false, min_score: 0 },
 		pipelineV2: {
 			...raw.pipelineV2,
@@ -77,8 +88,52 @@ function comparable(response: RecallResponse): unknown {
 	};
 }
 
+const scopeCallLogEntry = z.union([
+	z.object({ connection: z.number(), reader: z.unknown(), slots: z.array(z.unknown()) }),
+	z.object({ connection: z.number(), tx: z.enum(["BEGIN", "COMMIT", "ROLLBACK"]) }),
+	z.object({
+		content: z.object({ op: z.string(), base: z.string().optional(), shards: z.string().optional() }),
+	}),
+]);
+
+function readScopeCallLog(log: string): {
+	readonly calls: number;
+	readonly connections: number;
+	readonly tokens: readonly string[];
+	readonly phases: readonly (readonly string[])[];
+	readonly reads: readonly string[];
+} {
+	const entries = readFileSync(log, "utf8")
+		.split("\n")
+		.filter((line) => line.length > 0)
+		.map((line) => scopeCallLogEntry.parse(JSON.parse(line)));
+	const calls = entries.flatMap((entry) => ("slots" in entry ? [entry] : []));
+	const tokenOf = (call: (typeof calls)[number]) => call.slots.map((slot) => JSON.stringify([call.reader, slot]));
+	const sessions = new Set(calls.map((call) => call.connection));
+	const phases: string[][] = [];
+	let open: string[] | null = null;
+	for (const entry of entries) {
+		if ("tx" in entry && sessions.has(entry.connection)) {
+			open = entry.tx === "BEGIN" ? [] : null;
+			if (open !== null) phases.push(open);
+		} else if ("slots" in entry) {
+			if (open === null) phases.push(tokenOf(entry));
+			else open.push(...tokenOf(entry));
+		}
+	}
+	return {
+		calls: calls.length,
+		connections: sessions.size,
+		tokens: calls.flatMap(tokenOf),
+		phases: phases.filter((phase) => phase.length > 0),
+		reads: entries.flatMap((entry) =>
+			"content" in entry ? [[entry.content.op, entry.content.base ?? entry.content.shards].join(":")] : [],
+		),
+	};
+}
+
 afterEach(async () => {
-	stopInferenceServer?.();
+	await stopInferenceServer?.();
 	stopInferenceServer = null;
 	await closeDbAccessor();
 	Bun.gc(true);
@@ -94,37 +149,32 @@ describe("DB owner recall lane", () => {
 		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-recall-embedding-"));
 		previousSignetPath = process.env.SIGNET_PATH;
 		mkdirSync(join(directory, "memory"), { recursive: true });
-		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerRecallEmbeddingTest\n");
 		process.env.SIGNET_PATH = directory;
-		const databasePath = join(directory, "memory", "memories.db");
-		copyFileSync(templateDatabase, databasePath);
-		initDbAccessor(databasePath);
-		seedFacts();
 		const embedDelayMs = 250;
+		let requests = 0;
 		const server = Bun.serve({
+			hostname: "127.0.0.1",
 			port: 0,
-			fetch: async () => {
+			fetch: async (request) => {
+				if (request.method !== "POST" || new URL(request.url).pathname !== "/api/embeddings") {
+					return new Response(null, { status: 404 });
+				}
+				requests++;
 				await Bun.sleep(embedDelayMs);
 				return Response.json({ embedding: [1, 0, 0] });
 			},
 		});
-		stopInferenceServer = () => server.stop();
-		const raw = testConfig(directory);
-		const cfg: ResolvedMemoryConfig = {
-			...raw,
-			embedding: {
-				...raw.embedding,
-				provider: "ollama",
-				model: "fake",
-				dimensions: 3,
-				base_url: `http://127.0.0.1:${server.port}`,
-			},
-		};
+		stopInferenceServer = () => server.stop(true);
+		const cfg = testConfig(directory, server.port);
+		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
+		initDbAccessor(databasePath);
+		seedFacts();
 		await closeDbAccessor();
 
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
-		await client.initialize(directory ?? undefined);
 		try {
+			await client.initialize(directory ?? undefined);
 			const routed = await hybridRecallThroughDbOwner(
 				client,
 				{
@@ -139,6 +189,7 @@ describe("DB owner recall lane", () => {
 				},
 				cfg,
 			);
+			expect(requests).toBe(1);
 			const stages = new Map(routed.meta.timings.stages.map((stage) => [stage.name, stage.durationMs]));
 			expect(stages.get("query_embedding_total") ?? 0).toBeGreaterThanOrEqual(embedDelayMs * 0.75);
 			expect(routed.meta.timings.totalMs).toBeGreaterThanOrEqual(embedDelayMs * 0.75);
@@ -183,6 +234,203 @@ describe("DB owner recall lane", () => {
 			const routed = await hybridRecallThroughDbOwner(client, params, cfg, { queryEmbedding: null });
 			expect(comparable(routed)).toEqual(comparable(direct));
 			expect(routed.results.map((result) => result.id)).not.toContain("owner-fact-other-agent");
+		} finally {
+			await client.close();
+		}
+	});
+
+	test("an owner recall resolves each scope token and entity shard list once per job", async () => {
+		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-recall-scope-calls-"));
+		previousSignetPath = process.env.SIGNET_PATH;
+		mkdirSync(join(directory, "memory"), { recursive: true });
+		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerRecallScopeCallTest\n");
+		process.env.SIGNET_PATH = directory;
+		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
+		initDbAccessor(databasePath);
+		seedFacts();
+		const base = testConfig(directory);
+		const raw = loadMemoryConfig(directory);
+		const cfg: ResolvedMemoryConfig = { ...base, pipelineV2: { ...base.pipelineV2, graph: raw.pipelineV2.graph } };
+		await closeDbAccessor();
+		const log = join(directory, "scope-calls.jsonl");
+		writeFileSync(log, "");
+		const previousLog = process.env.SIGNET_TEST_SCOPE_CALL_LOG;
+		process.env.SIGNET_TEST_SCOPE_CALL_LOG = log;
+		const client = createDbOwnerClient({
+			dbPath: databasePath,
+			workerRole: "recall",
+			workerPath: join(import.meta.dir, "..", "..", "..", "test-support", "scope-call-log-worker.ts"),
+		});
+		const recall = async (agentId: string) => {
+			writeFileSync(log, "");
+			const response = await hybridRecallThroughDbOwner(
+				client,
+				{
+					query: "owner recall fixture",
+					keywordQuery: "owner recall fixture",
+					limit: 5,
+					agentId,
+					readScope: localTestReadScope(agentId),
+					readPolicy: "isolated",
+					trackRecallAccess: false,
+					claimRecallResults: false,
+				},
+				cfg,
+				{ queryEmbedding: null },
+			);
+			return { ids: response.results.map((row) => row.id).sort(), ...readScopeCallLog(log) };
+		};
+		try {
+			await client.initialize(directory ?? undefined);
+			const first = await recall("agent-a");
+			expect(first.ids).toEqual(["owner-fact-a", "owner-fact-a-second"]);
+			expect(first.tokens.length).toBeGreaterThan(1);
+			expect(first.tokens.length).toBe(new Set(first.tokens).size);
+			expect(first.calls).toBeLessThanOrEqual(first.tokens.length);
+			expect(first.connections).toBe(1);
+			expect(first.phases).toEqual([first.tokens]);
+			expect(first.reads).toContain("fts_candidates:entities_fts");
+			expect(first.reads).not.toContain("shards:entities_fts");
+			const other = await recall("agent-b");
+			expect(other.ids).toEqual(["owner-fact-other-agent"]);
+			expect(other.tokens.length).toBe(new Set(other.tokens).size);
+			const again = await recall("agent-a");
+			expect(again.ids).toEqual(first.ids);
+			expect(again.tokens.length).toBe(first.tokens.length);
+			expect(again.tokens.length).toBe(new Set(again.tokens).size);
+			expect(again.reads).toEqual(first.reads);
+		} finally {
+			if (previousLog === undefined) delete process.env.SIGNET_TEST_SCOPE_CALL_LOG;
+			else process.env.SIGNET_TEST_SCOPE_CALL_LOG = previousLog;
+			await client.close();
+		}
+	});
+
+	test("an owner recall ends its read snapshot before it waits on the embedding provider", async () => {
+		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-recall-snapshot-"));
+		previousSignetPath = process.env.SIGNET_PATH;
+		mkdirSync(join(directory, "memory"), { recursive: true });
+		process.env.SIGNET_PATH = directory;
+		const requested = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			idleTimeout: 0,
+			fetch: async (request) => {
+				if (request.method !== "POST" || new URL(request.url).pathname !== "/api/embeddings") {
+					return new Response(null, { status: 404 });
+				}
+				requested.resolve();
+				await release.promise;
+				return Response.json({ embedding: [1, 0, 0] });
+			},
+		});
+		stopInferenceServer = () => {
+			release.resolve();
+			return server.stop(true);
+		};
+		const cfg = testConfig(directory, server.port);
+		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
+		initDbAccessor(databasePath);
+		seedFacts();
+		getDbAccessor().withWriteTx((db) => db.exec("CREATE TABLE checkpoint_probe (value TEXT)"));
+		await closeDbAccessor();
+		const log = join(directory, "scope-calls.jsonl");
+		writeFileSync(log, "");
+		const previousLog = process.env.SIGNET_TEST_SCOPE_CALL_LOG;
+		const client = createDbOwnerClient({
+			dbPath: databasePath,
+			workerRole: "recall",
+			workerPath: join(import.meta.dir, "..", "..", "..", "test-support", "scope-call-log-worker.ts"),
+		});
+		const params = {
+			query: "owner recall fixture",
+			keywordQuery: "owner recall fixture",
+			limit: 5,
+			agentId: "agent-a",
+			readScope: localTestReadScope("agent-a"),
+			readPolicy: "isolated" as const,
+			trackRecallAccess: false,
+			claimRecallResults: false,
+		};
+		try {
+			process.env.SIGNET_TEST_SCOPE_CALL_LOG = log;
+			await client.initialize(directory ?? undefined);
+			await hybridRecallThroughDbOwner(client, params, cfg, { queryEmbedding: null });
+			writeFileSync(log, "");
+			const pending = hybridRecallThroughDbOwner(client, params, cfg);
+			const deadline = Promise.withResolvers<never>();
+			const timer = setTimeout(() => deadline.reject(new Error("Fixture embedding request did not arrive")), 10_000);
+			try {
+				await Promise.race([
+					requested.promise,
+					deadline.promise,
+					pending.then(() => {
+						throw new Error("Recall completed without requesting the fixture embedding");
+					}),
+				]);
+			} finally {
+				clearTimeout(timer);
+			}
+			await Bun.sleep(1_000);
+			{
+				using outside = new Database(databasePath);
+				outside.exec("PRAGMA busy_timeout = 5000");
+				outside.exec("INSERT INTO checkpoint_probe VALUES ('committed while recall waits')");
+				outside.exec("PRAGMA busy_timeout = 0");
+				const checkpoint = outside.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+				expect(checkpoint).toEqual(expect.objectContaining({ busy: 0 }));
+			}
+			release.resolve();
+			const response = await pending;
+			expect(response.results.map((row) => row.id)).toContain("owner-fact-a");
+			const job = readScopeCallLog(log);
+			expect(job.connections).toBe(1);
+			expect(job.phases.length).toBeGreaterThan(0);
+			for (const phase of job.phases) expect(phase.length).toBe(new Set(phase).size);
+		} finally {
+			release.resolve();
+			if (previousLog === undefined) delete process.env.SIGNET_TEST_SCOPE_CALL_LOG;
+			else process.env.SIGNET_TEST_SCOPE_CALL_LOG = previousLog;
+			await client.close();
+		}
+	}, 30_000);
+
+	test("admission-sharded recall inside the recall owner reads content natively", async () => {
+		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-recall-admission-"));
+		previousSignetPath = process.env.SIGNET_PATH;
+		mkdirSync(join(directory, "memory"), { recursive: true });
+		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerRecallAdmissionTest\n");
+		process.env.SIGNET_PATH = directory;
+		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
+		initDbAccessor(databasePath);
+		seedFacts();
+		const cfg = testConfig(directory);
+		await closeDbAccessor();
+		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
+		try {
+			await client.initialize(directory ?? undefined);
+			const scope = localTestReadScope("agent-a");
+			const routed = await hybridRecallThroughDbOwner(
+				client,
+				{
+					query: "owner recall fixture",
+					keywordQuery: "owner recall fixture",
+					limit: 5,
+					agentId: "agent-a",
+					readScope: { ...scope, inFlightUserId: "outsider" },
+					readPolicy: "isolated",
+					trackRecallAccess: false,
+					claimRecallResults: false,
+				},
+				cfg,
+				{ queryEmbedding: null },
+			);
+			expect(routed.results.map((row) => row.id)).not.toContain("owner-fact-other-agent");
 		} finally {
 			await client.close();
 		}
@@ -334,7 +582,6 @@ describe("DB owner recall lane", () => {
 		expect(prepareVectorFixtureFile(databasePath).phase).toBe("ready");
 		initDbAccessor(databasePath);
 		getDbAccessor().withWriteTx((db) => {
-			bindVectorAdmissionWriters(db);
 			db.prepare(
 				`INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by)
 				 VALUES (?, ?, 'fact', 'agent-a', 'global', datetime('now'), datetime('now'), 'test')`,
@@ -349,10 +596,13 @@ describe("DB owner recall lane", () => {
 		const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
 		await client.initialize(directory ?? undefined);
 		try {
-			const result = await vectorSearchThroughDbOwner(client, Array.from(ownerVectorFixture), {
+			const result = await vectorSearchThroughDbOwner(client, {
+				reader: scopeReader(localTestReadScope("agent-a")),
+				queryEmbedding: Array.from(ownerVectorFixture),
+				filters: {},
+				currentOnly: true,
 				limit: 1,
 				maxScanRows: 10,
-				readScope: localTestReadScope("agent-a"),
 			});
 			expect(result.results).toEqual([{ id: "owner-vector-fact", score: 1 }]);
 			expect(["complete", "recent-window"]).toContain(result.completeness);
@@ -374,7 +624,6 @@ describe("DB owner recall lane", () => {
 			expect(prepareVectorFixtureFile(databasePath).phase).toBe("ready");
 			initDbAccessor(databasePath);
 			getDbAccessor().withWriteTx((db) => {
-				bindVectorAdmissionWriters(db);
 				db.exec(
 					"INSERT INTO classifications(id,name) VALUES('cls_scope_hidden','Hidden'); INSERT INTO compartments(id,key) VALUES(7,'cls_scope_hidden'); INSERT INTO compartment_members(compartment_id,classification_id) VALUES(7,'cls_scope_hidden')",
 				);
@@ -402,11 +651,25 @@ describe("DB owner recall lane", () => {
 					process.env.SIGNET_DB_OWNER_WORKER = "1";
 					try {
 						const owner = await getDbRecallOwner(databasePath);
-						return await vectorSearchThroughDbOwner(owner, Array.from(ownerVectorFixture), {
-							limit: 5,
-							maxScanRows: 10,
-							readScope,
+						const handle = open(databasePath, {
+							networkFilesystem: false,
+							readonly: true,
+							now: new Date().toISOString(),
 						});
+						registerInlineIsolationCommand((command) => isolationCommand(handle, command));
+						try {
+							return await vectorSearchThroughDbOwner(owner, {
+								reader: scopeReader(localReaderScope(readScope)),
+								queryEmbedding: Array.from(ownerVectorFixture),
+								filters: {},
+								currentOnly: true,
+								limit: 5,
+								maxScanRows: 10,
+							});
+						} finally {
+							registerInlineIsolationCommand(null);
+							handle.close();
+						}
 					} finally {
 						if (previousOwnerWorker === undefined) delete process.env.SIGNET_DB_OWNER_WORKER;
 						else process.env.SIGNET_DB_OWNER_WORKER = previousOwnerWorker;
@@ -416,10 +679,13 @@ describe("DB owner recall lane", () => {
 				const client = createDbOwnerClient({ dbPath: databasePath, workerRole: "recall" });
 				await client.initialize(directory ?? undefined);
 				try {
-					return await vectorSearchThroughDbOwner(client, Array.from(ownerVectorFixture), {
+					return await vectorSearchThroughDbOwner(client, {
+						reader: scopeReader(localReaderScope(readScope)),
+						queryEmbedding: Array.from(ownerVectorFixture),
+						filters: {},
+						currentOnly: true,
 						limit: 5,
 						maxScanRows: 10,
-						readScope,
 					});
 				} finally {
 					await client.close();
@@ -429,6 +695,267 @@ describe("DB owner recall lane", () => {
 			expect(result.results.map((row) => row.id)).toEqual(["scope-own"]);
 		},
 	);
+
+	test("an owner write before any vector maintenance keeps vector admission current", async () => {
+		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-vector-writer-"));
+		previousSignetPath = process.env.SIGNET_PATH;
+		mkdirSync(join(directory, "memory"), { recursive: true });
+		writeFileSync(join(directory, "agent.yaml"), "name: DbOwnerVectorWriterTest\n");
+		process.env.SIGNET_PATH = directory;
+		const databasePath = join(directory, "memory", "memories.db");
+		copyFileSync(templateDatabase, databasePath);
+		expect(prepareVectorFixtureFile(databasePath).phase).toBe("ready");
+		initDbAccessor(databasePath);
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				`INSERT INTO memories (id, content, type, agent_id, visibility, project, created_at, updated_at, updated_by)
+				 VALUES ('moved', 'moved fixture', 'fact', 'agent-a', 'global', 'alpha', datetime('now'), datetime('now'), 'test')`,
+			).run();
+			db.prepare(
+				"INSERT INTO embeddings (id, content_hash, source_id, source_type, vector, dimensions, chunk_text, agent_id, created_at) VALUES ('moved-embedding', 'moved-hash', 'moved', 'memory', ?, 768, '', 'agent-a', datetime('now'))",
+			).run(ownerVectorFixture);
+			expect(syncEmbeddingCompartment(db, "embeddings", "moved-embedding")).toBe(1);
+		});
+		await closeDbAccessor();
+		const client = createDbOwnerClient({ dbPath: databasePath });
+		await client.initialize(directory ?? undefined);
+		try {
+			const search = (project: string) =>
+				vectorSearchThroughDbOwner(client, {
+					reader: scopeReader(
+						localReaderScope({ reach: { kind: "own", agentId: "agent-a" }, compartments: [], projects: [project] }),
+					),
+					queryEmbedding: Array.from(ownerVectorFixture),
+					filters: {},
+					currentOnly: true,
+					limit: 5,
+					maxScanRows: 10,
+				});
+			expect((await search("alpha")).results.map((row) => row.id)).toEqual(["moved"]);
+			await ownerRun(client, "UPDATE memories SET project='beta' WHERE id='moved'", [], {
+				operation: "test.move-project",
+				lane: "write",
+			});
+			expect((await search("beta")).results.map((row) => row.id)).toEqual(["moved"]);
+			expect((await search("alpha")).results).toEqual([]);
+		} finally {
+			await client.close();
+		}
+	});
+
+	describe("main-thread joined writers write through the current vector admission", () => {
+		const officer = {
+			kind: "user",
+			userId: "officer",
+			credential: { kind: "session", id: "officer-session" },
+			role: "admin",
+			permissions: ["remember", "recall", "modify", "forget", "recover", "admin", "classify", "audit"],
+			compliance: true,
+			sessionId: "officer-session",
+			sourceKeyId: null,
+			boundAgentId: null,
+			allowedProjects: null,
+		} as const;
+		function ownerFixture() {
+			directory = mkdtempSync(join(tmpdir(), "signet-joined-vector-writer-"));
+			const databasePath = join(directory, "memories.db");
+			copyFileSync(templateDatabase, databasePath);
+			const handle = open(databasePath, { networkFilesystem: false, now: new Date().toISOString(), lock: "file" });
+			const db = handle.connection();
+			db.exec(
+				"UPDATE organization SET claimed_at='2020-01-01T00:00:00.000Z' WHERE id=1;INSERT INTO users(id,username,display_name,role,compliance,status) VALUES('officer','officer','officer','admin',1,'active');INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('officer-session','officer','browser','h','2099-01-01T00:00:00.000Z');INSERT INTO classifications(id,name) VALUES('cls_hidden','Hidden');DELETE FROM embedding_index_state;DROP TABLE vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[768] distance_metric=cosine)",
+			);
+			const seed = () => {
+				db.exec("BEGIN IMMEDIATE");
+				for (const [id, offset] of [
+					["a", 0.1],
+					["b", 0.2],
+					["c", 0.3],
+					...Array.from({ length: 260 }, (_, i) => [`bulk-${i}`, 0.5 + i / 1000] as const),
+				] as const) {
+					const vector = new Float32Array(768);
+					vector[0] = 1;
+					vector[1] = offset;
+					db.prepare(
+						"INSERT INTO memories(id,content,type,agent_id,visibility,project,created_at,updated_at,updated_by) VALUES(?,?,'fact','default','global','alpha','2020','2020','test')",
+					).run(id, id);
+					db.prepare(
+						"INSERT INTO embeddings(id,content_hash,source_id,source_type,agent_id,vector,dimensions,chunk_text,created_at) VALUES(?,?,?,'memory','default',?,768,'','2020')",
+					).run(id, id, id, vector);
+					syncEmbeddingCompartment(db, "embeddings", id);
+				}
+				db.exec("COMMIT");
+			};
+			const repair = () => {
+				let phase = "";
+				for (let turn = 0; turn < 100 && phase !== "ready"; turn++)
+					phase = maintenanceCall(handle, "index.admissionRepairStep", {
+						requestId: crypto.randomUUID(),
+						now: new Date().toISOString(),
+						scope: {
+							kind: "workspaceBackup",
+							principal: { kind: "workspaceMaintenance", operatorId: "joined-writer-test", local: true },
+						},
+						projection: "vec_embeddings",
+						store: "embeddings",
+						budget: { maxRows: 1000, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
+					}).phase;
+				expect(phase).toBe("ready");
+			};
+			const publish = () => {
+				const queued = isolationCall(handle, "classification.mutate", {
+					op: "enqueue",
+					requestId: crypto.randomUUID(),
+					now: new Date().toISOString(),
+					principal: officer,
+					id: "cls_hidden",
+					target: { kind: "memory", id: "a", agentId: "default" },
+					remove: false,
+				});
+				if (queued.op !== "enqueue") throw new Error(`unexpected ${queued.op}`);
+				const jobId = queued.result.jobId;
+				for (let turn = 0; turn < 100; turn++) {
+					isolationCall(handle, "classification.mutate", {
+						op: "execute",
+						requestId: crypto.randomUUID(),
+						now: new Date().toISOString(),
+						principal: { kind: "systemJob", jobId, agentId: "default" },
+						jobId,
+					});
+					if (db.prepare("SELECT 1 FROM org_jobs WHERE id=? AND status='complete'").get(jobId)) return;
+				}
+				throw new Error("classification did not publish");
+			};
+			const search = (project: string) => {
+				const query = new Float32Array(768);
+				query[0] = 1;
+				return isolationCall(handle, "search.vector", {
+					reader: {
+						principal: { kind: "local" },
+						requestedReach: { kind: "own", agentId: "default" },
+						projects: [project],
+						now: new Date().toISOString(),
+					},
+					queryEmbedding: Array.from(query),
+					filters: {},
+					currentOnly: true,
+					limit: 2,
+					maxScanRows: 10_000,
+				}).results.map((row) => row.id);
+			};
+			const joinWriter = () =>
+				initDbAccessorLite(
+					databasePath,
+					"",
+					() => ({ state: "ready", databaseReady: true, coreEpoch: db.epoch }),
+					() => {
+						throw new Error("Fixture writer unexpectedly retired");
+					},
+				);
+			const move = () =>
+				getDbAccessor().withWriteTxAsync((writer) =>
+					writer.prepare("UPDATE memories SET project='beta' WHERE id='b'").run(),
+				);
+			const touch = () =>
+				getDbAccessor().withWriteTxAsync((writer) =>
+					writer.prepare("UPDATE memories SET content='touched' WHERE id='c'").run(),
+				);
+			return { db, seed, repair, publish, search, joinWriter, move, touch };
+		}
+
+		test("a publication on the owner connection rebinds the joined writer", async () => {
+			const owner = ownerFixture();
+			try {
+				owner.seed();
+				owner.repair();
+				owner.joinWriter();
+				owner.publish();
+				await owner.move();
+				expect(owner.search("beta")).toEqual(["b"]);
+				expect(owner.search("alpha")).toEqual(["a", "c"]);
+			} finally {
+				await closeDbAccessor();
+				owner.db.close();
+			}
+		});
+
+		test("a writer joined before the admission table existed rebinds once it is ready", async () => {
+			const owner = ownerFixture();
+			try {
+				owner.joinWriter();
+				owner.seed();
+				owner.repair();
+				await owner.move();
+				expect(owner.search("beta")).toEqual(["b"]);
+				expect(owner.search("alpha")).toEqual(["a", "c"]);
+			} finally {
+				await closeDbAccessor();
+				owner.db.close();
+			}
+		});
+
+		test("a writer that wrote before a publication rebinds after it", async () => {
+			const owner = ownerFixture();
+			try {
+				owner.seed();
+				owner.repair();
+				owner.joinWriter();
+				await owner.touch();
+				owner.publish();
+				await owner.move();
+				expect(owner.search("beta")).toEqual(["b"]);
+				expect(owner.search("alpha")).toEqual(["a", "c"]);
+			} finally {
+				await closeDbAccessor();
+				owner.db.close();
+			}
+		});
+
+		test("a rolled-back transaction does not keep the rebind it undid", async () => {
+			const owner = ownerFixture();
+			try {
+				owner.seed();
+				owner.repair();
+				owner.joinWriter();
+				await owner.touch();
+				owner.publish();
+				await expect(
+					getDbAccessor().withWriteTxAsync((writer) => {
+						writer.prepare("UPDATE memories SET content='discarded' WHERE id='c'").run();
+						throw new Error("discard the transaction");
+					}),
+				).rejects.toThrow("discard the transaction");
+				await owner.move();
+				expect(owner.search("beta")).toEqual(["b"]);
+				expect(owner.search("alpha")).toEqual(["a", "c"]);
+			} finally {
+				await closeDbAccessor();
+				owner.db.close();
+			}
+		});
+
+		test("a failed statement does not keep the rebind its savepoint undid", async () => {
+			const owner = ownerFixture();
+			try {
+				owner.seed();
+				owner.repair();
+				owner.joinWriter();
+				await owner.touch();
+				owner.publish();
+				await getDbAccessor().withWriteTxAsync((writer) => {
+					expect(() =>
+						writer.prepare("INSERT INTO classifications(id,name) VALUES('cls_hidden','again')").run(),
+					).toThrow("UNIQUE");
+				});
+				await owner.move();
+				expect(owner.search("beta")).toEqual(["b"]);
+				expect(owner.search("alpha")).toEqual(["a", "c"]);
+			} finally {
+				await closeDbAccessor();
+				owner.db.close();
+			}
+		});
+	});
 
 	test("nested recall-owner vector search does not reject its own isolated request", async () => {
 		directory = mkdtempSync(join(tmpdir(), "signet-db-owner-nested-vector-search-"));
@@ -441,7 +968,6 @@ describe("DB owner recall lane", () => {
 		expect(prepareVectorFixtureFile(databasePath).phase).toBe("ready");
 		initDbAccessor(databasePath);
 		getDbAccessor().withWriteTx((db) => {
-			bindVectorAdmissionWriters(db);
 			db.prepare(
 				`INSERT INTO memories (id, content, type, agent_id, visibility, created_at, updated_at, updated_by)
 				 VALUES (?, ?, 'fact', 'agent-a', 'global', datetime('now'), datetime('now'), 'test')`,
@@ -462,11 +988,18 @@ describe("DB owner recall lane", () => {
 		process.env.SIGNET_DB_OWNER_WORKER = "1";
 		try {
 			const owner = await getDbRecallOwner(databasePath);
-			const result = await vectorSearchThroughDbOwner(owner, Array.from(ownerVectorFixture), {
+			const handle = open(databasePath, { networkFilesystem: false, readonly: true, now: new Date().toISOString() });
+			registerInlineIsolationCommand((command) => isolationCommand(handle, command));
+			const result = await vectorSearchThroughDbOwner(owner, {
+				reader: scopeReader(localTestReadScope("agent-a")),
+				queryEmbedding: Array.from(ownerVectorFixture),
+				filters: {},
+				currentOnly: true,
 				limit: 1,
 				maxScanRows: 10,
-				readScope: localTestReadScope("agent-a"),
 			});
+			registerInlineIsolationCommand(null);
+			handle.close();
 			expect(result.results).toEqual([{ id: "nested-owner-vector-fact", score: 1 }]);
 		} finally {
 			if (previousOwnerWorker === undefined) delete process.env.SIGNET_DB_OWNER_WORKER;

@@ -1,0 +1,3 @@
+{
+	"platform/core/crates/signet-core/src/isolation_admission.rs::classifications_for_write": "platform/core/crates/signet-core/src/compartments.rs::classifications_for_write"
+}

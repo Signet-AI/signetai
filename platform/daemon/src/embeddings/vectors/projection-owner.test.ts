@@ -1,14 +1,28 @@
+import { executeClassification } from "../../memory/classifications/test-support/native-classification.test";
 import { expect, test } from "bun:test";
-import { bindVectorAdmissionWriters, syncEmbeddingCompartment, vectorSearchWithMetadata } from "@signet/core";
+import { randomUUID } from "node:crypto";
+import { isolationCall, type CoreHandle } from "@signet/core-binding";
+import { syncEmbeddingCompartment } from "@signet/core";
+import { fixtureLocalReader, fixtureVectorSearch } from "./test-support/vector-fixture.test";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import {
 	currentClassificationFixture,
 	classificationFixtureCore,
 } from "../../memory/classifications/test-support/classification-fixture.test";
-import { executeEmbeddingProjection } from "./projection-owner";
+import { indexProjectMode, type EmbeddingProjectionRequest } from "./projection";
 import { embeddingProfileFingerprint } from "../index/profile";
-import { executeClassification } from "../../memory/classifications/owner";
 import type { ClassificationActor } from "../../memory/classifications/classifications";
+
+function project(core: CoreHandle, request: EmbeddingProjectionRequest) {
+	return isolationCall(core, "index.project", {
+		requestId: randomUUID(),
+		now: new Date().toISOString(),
+		principal: { kind: "local" },
+		mode: indexProjectMode(request),
+		store: request.store,
+		projection: request.projection,
+	});
+}
 
 test("new vectors inherit their memory label and profile rebuilds preserve shard isolation", () => {
 	const db = currentClassificationFixture();
@@ -18,7 +32,7 @@ test("new vectors inherit their memory label and profile rebuilds preserve shard
 	db.exec(
 		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);
-	executeEmbeddingProjection(classificationFixtureCore(db), {
+	project(classificationFixtureCore(db), {
 		store: "embeddings",
 		projection: "vec_embeddings",
 		ids: [],
@@ -79,13 +93,13 @@ test("new vectors inherit their memory label and profile rebuilds preserve shard
 		db.prepare(`SELECT id FROM vec_embeddings__c${c} WHERE embedding MATCH ? AND k=1`).all(new Float32Array([1, 0, 0])),
 	).toEqual([{ id: "emb" }]);
 	db.prepare("UPDATE embeddings SET dimensions=4,vector=? WHERE id='emb'").run(new Float32Array([1, 0, 0, 0]));
-	executeEmbeddingProjection(classificationFixtureCore(db), {
+	project(classificationFixtureCore(db), {
 		store: "embeddings",
 		projection: "vec_embeddings",
 		ids: [],
 		resetDimensions: 4,
 	});
-	executeEmbeddingProjection(classificationFixtureCore(db), {
+	project(classificationFixtureCore(db), {
 		store: "embeddings",
 		projection: "vec_embeddings",
 		ids: ["emb"],
@@ -143,7 +157,7 @@ test.each(["promoted", "rebuild"] as const)(
 			let phase = "pending";
 			for (let i = 0; i < 10 && phase !== "ready"; i++)
 				phase =
-					executeEmbeddingProjection(classificationFixtureCore(db), {
+					project(classificationFixtureCore(db), {
 						projection,
 						store: wrongStore,
 						ids: [],
@@ -153,12 +167,7 @@ test.each(["promoted", "rebuild"] as const)(
 			expect(db.query("SELECT embedding_id FROM vector_shard_members WHERE projection=?").all(projection)).toEqual([
 				{ embedding_id: "legacy" },
 			]);
-			expect(
-				vectorSearchWithMetadata(db, new Float32Array([1, 0, 0]), {
-					limit: 1,
-					readScope: { reach: { kind: "own", agentId: "default" }, projects: null, compartments: "all" },
-				}).results.map((r) => r.id),
-			).toEqual(["m"]);
+			expect(fixtureVectorSearch(db, fixtureLocalReader, [1, 0, 0], 1)).toEqual(["m"]);
 		} finally {
 			db.close();
 		}
@@ -174,18 +183,17 @@ test("projection owner resumes metadata-only upgrade repair and keeps the legacy
 		db.exec(
 			"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);UPDATE vector_shard_repairs SET phase='pending',active_generation=0 WHERE projection='vec_embeddings'",
 		);
-		bindVectorAdmissionWriters(db);
 		db.prepare(
 			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('legacy','hash','memory','m',?,3,'now','default','chunk')",
 		).run(new Float32Array([1, 0, 0]));
-		executeEmbeddingProjection(classificationFixtureCore(db), {
+		project(classificationFixtureCore(db), {
 			store: "embeddings",
 			projection: "vec_embeddings",
 			ids: ["legacy"],
 		});
 		let phase = "pending";
 		for (let i = 0; i < 10 && phase !== "ready"; i++) {
-			const result = executeEmbeddingProjection(classificationFixtureCore(db), {
+			const result = project(classificationFixtureCore(db), {
 				store: "embeddings",
 				projection: "vec_embeddings",
 				ids: [],

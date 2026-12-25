@@ -15,6 +15,8 @@ struct Envelope {
     op: String,
     request_id: Option<String>,
     payload: rmpv::Value,
+    #[serde(default)]
+    escaped_utf16: bool,
 }
 
 #[derive(Serialize)]
@@ -41,6 +43,8 @@ impl From<Error> for WireError {
             Error::WorkspaceLock(_) => "WORKSPACE_LOCK",
             Error::TargetVersion => "TARGET_VERSION_UNSUPPORTED",
             Error::ClassifiedDestination => "classified_destination",
+            Error::AuthorityChanged => "AUTHORITY_CHANGED",
+            Error::Isolation(code) => code.code(),
             Error::Conflict(_) => "CONFLICT",
             Error::Invalid(_) => "INVALID_REQUEST",
             Error::Unsupported(_) => "UNSUPPORTED",
@@ -255,6 +259,58 @@ pub const OPERATIONS: &[Operation] = &[
         name: "queue.begin_drain",
         mutating: true,
     },
+    Operation {
+        name: "scope.resolveWrite",
+        mutating: false,
+    },
+    Operation {
+        name: "index.project",
+        mutating: true,
+    },
+    Operation {
+        name: "fts.partition",
+        mutating: true,
+    },
+    Operation {
+        name: "content.read",
+        mutating: false,
+    },
+    Operation {
+        name: "content.publicResponse",
+        mutating: false,
+    },
+    Operation {
+        name: "content.redactPointers",
+        mutating: false,
+    },
+    Operation {
+        name: "classification.read",
+        mutating: false,
+    },
+    Operation {
+        name: "classification.mutate",
+        mutating: true,
+    },
+    Operation {
+        name: "classification.import",
+        mutating: true,
+    },
+    Operation {
+        name: "classification.reconcileSupersede",
+        mutating: true,
+    },
+    Operation {
+        name: "search.keyword",
+        mutating: false,
+    },
+    Operation {
+        name: "search.vector",
+        mutating: false,
+    },
+    Operation {
+        name: "search.hybrid",
+        mutating: false,
+    },
 ];
 
 fn request_fingerprint(op: &str, payload: &serde_json::Value) -> Result<String> {
@@ -277,17 +333,55 @@ enum CallOutput {
     ExportPage(signet_core::maintenance_contract::OfflineExportPageResponse),
 }
 
+#[derive(Deserialize)]
+struct EnvelopeOperation {
+    op: String,
+}
+
+const MAX_POINTER_ENVELOPE_BYTES: usize = 64 * 1024 * 1024;
+
+fn admit_call_size(request: &[u8]) -> Result<()> {
+    if request.len() <= signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
+        return Ok(());
+    }
+    if request.len() <= MAX_POINTER_ENVELOPE_BYTES
+        && rmp_serde::from_slice::<EnvelopeOperation>(request)
+            .is_ok_and(|header| header.op == "content.redactPointers")
+    {
+        return Ok(());
+    }
+    Err(Error::Invalid("Core request exceeds byte limit".into()))
+}
+
 pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
     let mut abort_on_error = true;
     let result = (|| -> Result<CallOutput> {
-        if request.len() > signet_core::maintenance_contract::MAX_MAINTENANCE_ENVELOPE_BYTES {
-            return Err(Error::Invalid("Core request exceeds byte limit".into()));
-        }
+        admit_call_size(request)?;
         let envelope: Envelope =
             rmp_serde::from_slice(request).map_err(|e| Error::Invalid(e.to_string()))?;
         if let Err(error) = instance.admit_import_call(&envelope.op) {
             abort_on_error = false;
             return Err(error);
+        }
+        if let Some(operation) =
+            signet_core::isolation_contract::IsolationOperation::from_name(&envelope.op)
+        {
+            let payload = rmpv::ext::from_value::<serde_json::Value>(envelope.payload)
+                .map_err(|e| Error::Invalid(e.to_string()))?;
+            let fingerprint = operation
+                .mutating()
+                .then(|| request_fingerprint(&envelope.op, &payload))
+                .transpose()?;
+            let request = signet_core::isolation_contract::IsolationRequest::decode(
+                operation,
+                payload,
+                envelope.request_id.as_deref(),
+                envelope.escaped_utf16,
+            )?;
+            return crate::helpers::value(
+                instance.isolation_call(&request, fingerprint.as_deref())?,
+            )
+            .map(CallOutput::Value);
         }
         if !OPERATIONS.iter().any(|op| op.name == envelope.op)
             && !signet_core::shard_ops::MUTATING.contains(&envelope.op.as_str())

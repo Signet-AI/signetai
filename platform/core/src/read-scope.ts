@@ -3,6 +3,7 @@ import {
 	missingClassificationAudienceSql,
 	inFlightClassificationLabelsSql,
 	classificationLabelsForJobsSql,
+	type ScopeSource,
 } from "@signet/core-binding";
 export {
 	classificationJobTargetIndexSql,
@@ -23,6 +24,7 @@ export interface ReadScope {
 	readonly inFlightUserId?: string;
 	readonly compartments: "all" | readonly number[];
 	readonly projects: readonly string[] | null;
+	readonly source?: ScopeSource;
 }
 const REACH_KINDS: ReadonlySet<string> = new Set(["all", "own", "shared", "group"]);
 function field(value: object, key: string): unknown {
@@ -66,7 +68,14 @@ export function usesAdmissionShards(scope: ReadScope): boolean {
 }
 export function localAllReadScope(reach: AgentReach): ReadScope {
 	if (!validReach(reach)) throw new Error("read scope required");
-	return { reach, compartments: "all", projects: null };
+	return {
+		reach,
+		compartments: "all",
+		projects: null,
+		source: {
+			reader: { principal: { kind: "local" }, requestedReach: reach, projects: null, now: new Date().toISOString() },
+		},
+	};
 }
 
 export const CLASSIFICATION_JOB_TARGET_INDEX = "idx_org_jobs_classification_target";

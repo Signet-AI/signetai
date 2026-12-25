@@ -1,6 +1,6 @@
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
 import { openConnection } from "@signet/core-binding";
-import { FTS_BASES, hasPendingFtsAdmissionRepair, localAllReadScope, type MigrationDb } from "@signet/core";
+import { FTS_BASES, hasPendingFtsAdmissionRepair, localAllReadScope } from "@signet/core";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,20 +18,7 @@ import { withContentPassWrites } from "./owner";
 import { readCuratedMemoryHead, requestMemoryHead, writeMemoryHead, type MemoryHeadRequest } from "./head";
 
 async function settleOwnerMaintenance(path: string): Promise<void> {
-	const db = createMigrationDb(path, { readonly: true });
-	const reader: MigrationDb = {
-		exec(sql: string) {
-			db.exec(sql);
-		},
-		prepare(sql: string) {
-			const statement = db.prepare<Record<string, unknown>, unknown[]>(sql);
-			return {
-				get: (...params: unknown[]) => statement.get(...params) ?? undefined,
-				all: (...params: unknown[]) => statement.all(...params),
-				run: (...params: unknown[]) => statement.run(...params),
-			};
-		},
-	};
+	const reader = openConnection(path, { networkFilesystem: false, now: new Date().toISOString(), readonly: true });
 	try {
 		const deadline = Date.now() + 10_000;
 		while (FTS_BASES.some((base) => hasPendingFtsAdmissionRepair(reader, base))) {
@@ -39,7 +26,7 @@ async function settleOwnerMaintenance(path: string): Promise<void> {
 			await new Promise((resolve) => setTimeout(resolve, 25));
 		}
 	} finally {
-		db.close();
+		reader.close();
 	}
 }
 
@@ -143,6 +130,14 @@ describe("memory head owner runtime", () => {
 		const dbPath = join(root, "memory", "memories.db");
 		const jobs = await observeHeadRequests();
 		await settleOwnerMaintenance(dbPath);
+		const inspect = () =>
+			requestMemoryHead({
+				action: "inspect",
+				agentId: "default",
+				content,
+				readScope: localAllReadScope({ kind: "own", agentId: "default" }),
+			});
+		expect(await inspect()).toMatchObject({ generated: true, status: "current" });
 		const epoch = client.health().coreEpoch;
 		if (epoch === undefined) throw new Error("Fixture owner epoch required");
 		const writer = openConnection(dbPath, {
@@ -152,20 +147,13 @@ describe("memory head owner runtime", () => {
 			now: new Date().toISOString(),
 		});
 		const version = writer.query("PRAGMA data_version").get();
+		writer.exec("CREATE TABLE head_contention_fixture (id INTEGER)");
 		writer.exec("BEGIN IMMEDIATE");
 		let reading: Promise<unknown> | undefined;
 		let finalVersion: unknown;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			reading = Promise.all([
-				readCuratedMemoryHead("default"),
-				requestMemoryHead({
-					action: "inspect",
-					agentId: "default",
-					content,
-					readScope: localAllReadScope({ kind: "own", agentId: "default" }),
-				}),
-			]);
+			reading = Promise.all([readCuratedMemoryHead("default"), inspect()]);
 			const result = await Promise.race([
 				reading,
 				new Promise((_, reject) => {
@@ -177,6 +165,7 @@ describe("memory head owner runtime", () => {
 				{ generated: true, status: "current" },
 			]);
 			expect(jobs.map((job) => ({ action: job.operation, lane: job.lane }))).toEqual([
+				{ action: "memory-head.inspect", lane: "read" },
 				{ action: "memory-head.read", lane: "read" },
 				{ action: "memory-head.inspect", lane: "read" },
 			]);

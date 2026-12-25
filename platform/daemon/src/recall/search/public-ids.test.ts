@@ -1,5 +1,6 @@
 import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
+import { seedUserSession } from "../../../test-support/reader-scope";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { compartmentFor, ensureCompartmentShards } from "@signet/core";
 import { spawnSync } from "node:child_process";
@@ -96,6 +97,7 @@ async function seedWorld(name: string, hiddenArtifacts: number): Promise<number>
 }
 
 function appFor(principal: Principal): Hono {
+	if (principal.userId) seedUserSession(principal.userId, principal.credential.id, "operator");
 	const app = new Hono();
 	app.use("*", async (c, next) => {
 		bindPrincipalAccess(principal, {

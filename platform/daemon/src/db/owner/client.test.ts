@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { migrate, openConnection } from "@signet/core-binding";
+import { isolationCall, migrate, open, openConnection } from "@signet/core-binding";
 import { afterEach, describe, expect, test, setSystemTime, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
@@ -30,7 +30,6 @@ import {
 import type { DbOwnerRequest } from "./protocol";
 import { getDreamingCapability } from "../../dreaming/operations/capabilities";
 import { shouldRecordDbOwnerCancellation } from "./db-owner-worker";
-import { vectorSearchWithMetadata } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { startEmbeddingIndexMigration } from "../../embeddings/index/migration";
 import { closeDbAccessor, getDbAccessor, initDbAccessor, initDbAccessorLite } from "./accessor";
@@ -115,7 +114,7 @@ describe("DB owner client", () => {
 		} catch (error) {
 			throw new Error("This vector admission test requires bun run build:native", { cause: error });
 		}
-		if (typeof native.scanAdmittedVectors !== "function")
+		if (typeof native.vectorToBlob !== "function")
 			throw new Error("This vector admission test requires a current bun run build:native");
 		const fixture = await makeMigratedDb();
 		const extension = findSqliteVecExtension();
@@ -145,11 +144,12 @@ describe("DB owner client", () => {
 		);
 		const accessor = getDbAccessor();
 		try {
-			const db = openConnection(fixture.path, {
+			const searchHandle = open(fixture.path, {
 				readonly: true,
 				networkFilesystem: false,
 				now: new Date().toISOString(),
 			});
+			const db = searchHandle.connection();
 			try {
 				const before = db.query("SELECT * FROM embedding_index_state").all();
 				const handle = await startEmbeddingIndexMigration({
@@ -175,10 +175,18 @@ describe("DB owner client", () => {
 					expect(handle).toBeNull();
 					expect(db.query("SELECT * FROM embedding_index_state").all()).toEqual(before);
 					expect(
-						vectorSearchWithMetadata(db, vector, {
-							limit: 1,
+						isolationCall(searchHandle, "search.vector", {
+							reader: {
+								principal: { kind: "local" },
+								requestedReach: { kind: "own", agentId: "default" },
+								projects: null,
+								now: new Date().toISOString(),
+							},
+							queryEmbedding: [...vector],
+							filters: {},
 							currentOnly: true,
-							readScope: { reach: { kind: "own", agentId: "default" }, projects: null, compartments: "all" },
+							limit: 1,
+							maxScanRows: 1,
 						}),
 					).toMatchObject({ completeness: "complete", results: [{ id: "paused-memory" }] });
 				} finally {
@@ -2368,8 +2376,8 @@ process.stdin.on("data", (chunk) => {
 		const timedOut = [];
 		for (let index = 0; index < MAX_DB_OWNER_PENDING_JOBS; index += 1) {
 			const handle = client.submit(
-				{ kind: "sleep", durationMs: 250 },
-				{ operation: "maintenance.queue-admission-timeout", lane: "maintenance", deadlineMs: 50 },
+				{ kind: "sleep", durationMs: 1_750 },
+				{ operation: "maintenance.queue-admission-timeout", lane: "maintenance", deadlineMs: 1_000 },
 			);
 			timedOut.push(
 				handle.result.then(
@@ -2377,8 +2385,8 @@ process.stdin.on("data", (chunk) => {
 					(error: unknown) => error,
 				),
 			);
+			if (index === 0) await waitFor(() => client?.health().activeJobId === handle.job.id);
 		}
-		await waitFor(() => client?.health().activeJobId !== null);
 		const timeoutErrors = await Promise.all(timedOut);
 		expect(timeoutErrors.every((error) => error instanceof DbOwnerDeadlineError)).toBe(true);
 

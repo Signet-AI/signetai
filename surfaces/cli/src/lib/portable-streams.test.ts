@@ -193,3 +193,87 @@ test("metadata has a total byte bound independent of file count", async () => {
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test.each([true, false])(
+	"an authority change mid-export restarts it without duplicating rows: json=%s",
+	async (json) => {
+		const root = mkdtempSync(join(tmpdir(), "portable-authority-restart-"));
+		const handle = open(join(root, "signet.db"), { networkFilesystem: false, now: new Date().toISOString() });
+		const warn = spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const now = new Date().toISOString();
+			for (const id of ["restart-a", "restart-b"])
+				handle
+					.connection()
+					.prepare(
+						"INSERT INTO memories(id,content,type,agent_id,visibility,created_at,updated_at,updated_by) VALUES(?,?,'fact','default','global',?,?,'test')",
+					)
+					.run(id, `content ${id}`, now, now);
+			let pages = 0;
+			const opened: string[] = [];
+			const client: MaintenanceClient = {
+				async call(op, payload) {
+					if (op === "offline.exportOpen") opened.push(op);
+					if (op === "offline.exportPage") {
+						pages++;
+						if (pages === 2) throw Object.assign(new Error("permissions changed"), { code: "AUTHORITY_CHANGED" });
+						const page = maintenanceCall(handle, op, payload);
+						return pages === 1 ? { ...page, complete: false, nextCursor: "restart-cursor" } : page;
+					}
+					const result = maintenanceCall(handle, op, payload);
+					if (op === "offline.exportClose" && pages === 2) throw new Error("owner connection lost during close");
+					return result;
+				},
+			};
+			const output = join(root, json ? "bundle.json" : "bundle");
+			await writePortableExport(root, client, output, json, {});
+			expect(opened).toHaveLength(2);
+			const memories = json
+				? String(JSON.parse(fs.readFileSync(output, "utf8"))["memories.jsonl"])
+				: fs.readFileSync(join(output, "memories.jsonl"), "utf8");
+			const ids = memories
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => JSON.parse(line).id)
+				.sort();
+			expect(ids).toEqual(["restart-a", "restart-b"]);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("Export close also failed: owner connection lost"));
+			expect(warn).toHaveBeenCalledWith("export restarted: permissions changed during export (1/2)");
+		} finally {
+			warn.mockRestore();
+			handle.close();
+			rmSync(root, { recursive: true, force: true });
+		}
+	},
+);
+
+test("an export that keeps losing authority stops after bounded restarts", async () => {
+	const root = mkdtempSync(join(tmpdir(), "portable-authority-limit-"));
+	const handle = open(join(root, "signet.db"), { networkFilesystem: false, now: new Date().toISOString() });
+	const warn = spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		let opens = 0;
+		const client: MaintenanceClient = {
+			async call(op, payload) {
+				if (op === "offline.exportOpen") opens++;
+				if (op === "offline.exportPage")
+					throw Object.assign(new Error("permissions changed"), { code: "AUTHORITY_CHANGED" });
+				return maintenanceCall(handle, op, payload);
+			},
+		};
+		await expect(writePortableExport(root, client, join(root, "bundle.json"), true, {})).rejects.toMatchObject({
+			code: "AUTHORITY_CHANGED",
+			message: "export failed: permissions changed three times; run the export again",
+		});
+		expect(opens).toBe(3);
+		expect(warn.mock.calls).toEqual([
+			["export restarted: permissions changed during export (1/2)"],
+			["export restarted: permissions changed during export (2/2)"],
+		]);
+		expect(existsSync(join(root, "bundle.json"))).toBe(false);
+	} finally {
+		warn.mockRestore();
+		handle.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});

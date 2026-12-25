@@ -45,34 +45,6 @@ function makeAccessor(db: Database, writeDb: WriteDb = db as unknown as WriteDb)
 	};
 }
 
-function failVectorDeleteOnce(db: Database): WriteDb {
-	let failed = false;
-	return {
-		exec(sql: string): void {
-			db.exec(sql);
-		},
-		prepare(sql: string): SqliteStatement {
-			const statement = db.prepare(sql) as unknown as SqliteStatement;
-			if (!/^DELETE FROM vec_embeddings WHERE id\s*=\s*\?$/.test(sql)) return statement;
-			return {
-				run(...params: unknown[]) {
-					if (!failed) {
-						failed = true;
-						throw new Error("simulated vec delete failure");
-					}
-					return statement.run(...params);
-				},
-				get(...params: unknown[]) {
-					return statement.get(...params);
-				},
-				all<Row = unknown>(...params: unknown[]) {
-					return statement.all<Row>(...params);
-				},
-			};
-		},
-	};
-}
-
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 function testRetentionConfig(overrides: Partial<RetentionConfig> = {}): RetentionConfig {
@@ -404,8 +376,9 @@ describe("retention worker", () => {
 			"entity-expired",
 		);
 
-		const failingAccessor = makeAccessor(db, failVectorDeleteOnce(db));
-		const failingHandle = startRetentionWorker(failingAccessor, testRetentionConfig());
+		db.exec(`CREATE TEMP TRIGGER fail_retention_vector_delete BEFORE DELETE ON vec_embeddings
+			WHEN OLD.id = 'emb-expired' BEGIN SELECT RAISE(ABORT, 'simulated vec delete failure'); END`);
+		const failingHandle = startRetentionWorker(accessor, testRetentionConfig());
 		await expect(failingHandle.sweep()).rejects.toThrow("failed to reconcile vec_embeddings");
 		failingHandle.stop();
 		expect(db.prepare("SELECT id FROM memories WHERE id = ?").get("mem-expired")).toBeTruthy();
@@ -423,7 +396,8 @@ describe("retention worker", () => {
 		});
 		expect(db.prepare("SELECT memory_id FROM memories_cold WHERE memory_id = ?").get("mem-expired")).toBeNull();
 
-		const retryHandle = startRetentionWorker(failingAccessor, testRetentionConfig());
+		db.exec("DROP TRIGGER fail_retention_vector_delete");
+		const retryHandle = startRetentionWorker(accessor, testRetentionConfig());
 		const retry = await retryHandle.sweep();
 		const repeat = await retryHandle.sweep();
 		retryHandle.stop();

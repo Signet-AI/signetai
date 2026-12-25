@@ -8,9 +8,31 @@ mod fts_writer;
 
 pub struct Tx<'c> {
     conn: &'c mut dyn Connection,
+    validity: Option<crate::scope_cache::Validity>,
 }
 
 impl Tx<'_> {
+    pub(crate) fn database_key(&self) -> Option<String> {
+        self.conn.database_key().map(str::to_owned)
+    }
+
+    pub(crate) fn track_validity(
+        &mut self,
+        validity: Option<crate::scope_cache::Validity>,
+    ) -> Option<crate::scope_cache::Validity> {
+        std::mem::replace(&mut self.validity, validity)
+    }
+
+    pub(crate) fn observe_expiry(
+        &mut self,
+        at: chrono::DateTime<chrono::FixedOffset>,
+        expired: bool,
+    ) {
+        if let Some(validity) = &mut self.validity {
+            validity.observe(at, expired);
+        }
+    }
+
     pub fn integrity_check(
         &mut self,
         mode: &crate::maintenance_contract::IntegrityCheckMode,
@@ -139,6 +161,14 @@ impl Tx<'_> {
         crate::compartments::sync_embedding_compartment(self.conn, input)
     }
 
+    pub(crate) fn compartment_for(&mut self, labels: &[String], now: &str) -> Result<Option<i64>> {
+        crate::compartments::compartment_for(self.conn, labels, now)
+    }
+
+    pub(crate) fn backfill_evidence_citations(&mut self) -> Result<()> {
+        crate::migrations::backfill_evidence_citations(self.conn)
+    }
+
     pub(crate) fn prepare_vector_writer(&mut self, base: &str, store: &str) -> Result<bool> {
         crate::compartments::prepare_vector_admission_writer(self.conn, base, store, true)
     }
@@ -149,6 +179,17 @@ impl Tx<'_> {
 
     pub(crate) fn repair_fts_writer(&mut self, base: &str) -> Result<crate::shard_ops::Step> {
         fts_writer::repair(self, base)
+    }
+
+    pub(crate) fn trial<R>(
+        &mut self,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
+    ) -> Result<Result<R>> {
+        self.conn.execute_batch("SAVEPOINT core_trial")?;
+        let outcome = f(self);
+        self.conn
+            .execute_batch("ROLLBACK TO core_trial; RELEASE core_trial")?;
+        Ok(outcome)
     }
 
     pub fn execute(&mut self, sql: &str, params: Params<'_>) -> Result<Changes> {
@@ -272,6 +313,20 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
     now: &str,
     f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
 ) -> Result<R> {
+    run_authorized_write(conn, epoch, request_id, op, fingerprint, now, |_| Ok(()), f)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
+    conn: &mut dyn Connection,
+    epoch: u64,
+    request_id: Option<&str>,
+    op: &str,
+    fingerprint: &str,
+    now: &str,
+    authorize: impl FnOnce(&mut Tx<'_>) -> Result<()>,
+    f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
+) -> Result<R> {
     if op.is_empty() || request_id.is_some_and(str::is_empty) {
         return Err(Error::Invalid(
             "operation and request id must not be empty".into(),
@@ -291,6 +346,10 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
     };
     transaction(conn, mode, |conn| {
         crate::ordering::check_epoch(conn, epoch)?;
+        authorize(&mut Tx {
+            conn,
+            validity: None,
+        })?;
         conn.execute(
             "DELETE FROM core_request_results WHERE request_id IN (SELECT request_id FROM core_request_results WHERE committed_at <= ? ORDER BY committed_at LIMIT 256)",
             Params::Positional(&[Value::from(cutoff.as_str())]),
@@ -326,7 +385,10 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
                 return rmp_serde::from_slice(encoded).map_err(|e| Error::Invalid(e.to_string()));
             }
         }
-        let result = f(&mut Tx { conn })?;
+        let result = f(&mut Tx {
+            conn,
+            validity: None,
+        })?;
         if let Some(id) = request_id {
             let encoded =
                 rmp_serde::to_vec_named(&result).map_err(|e| Error::Invalid(e.to_string()))?;
@@ -338,6 +400,26 @@ pub fn run_write<R: Serialize + DeserializeOwned>(
         }
         Ok(result)
     })
+}
+
+pub fn on_connection<R>(
+    conn: &mut dyn Connection,
+    write: bool,
+    f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
+) -> Result<R> {
+    match (conn.is_autocommit(), write) {
+        (false, _) => f(&mut Tx {
+            conn,
+            validity: None,
+        }),
+        (true, false) => run_read(conn, f),
+        (true, true) => transaction(conn, TransactionMode::Write, |conn| {
+            f(&mut Tx {
+                conn,
+                validity: None,
+            })
+        }),
+    }
 }
 
 struct ReadPolicy<'c> {
@@ -358,15 +440,19 @@ pub fn run_read<R>(
     f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
 ) -> Result<R> {
     if !conn.is_autocommit() {
-        if conn
-            .query("PRAGMA query_only", Params::None)?
-            .first("query_only")
-            .and_then(Value::as_i64)
-            != Some(1)
+        if conn.read_guard() != Some(true)
+            && conn
+                .query("PRAGMA query_only", Params::None)?
+                .first("query_only")
+                .and_then(Value::as_i64)
+                != Some(1)
         {
             return Err(Error::Invalid("nested core transaction".into()));
         }
-        return f(&mut Tx { conn });
+        return f(&mut Tx {
+            conn,
+            validity: None,
+        });
     }
     let policy = conn.query("PRAGMA query_only", Params::None)?;
     let restore = match policy.first("query_only").and_then(Value::as_i64) {
@@ -374,14 +460,44 @@ pub fn run_read<R>(
         Some(1) => false,
         _ => return Err(Error::Invalid("invalid query_only policy".into())),
     };
-    conn.execute_batch("PRAGMA query_only = ON")?;
+    if restore && conn.read_guard() == Some(false) && conn.holds_write_transaction() == Some(false)
+    {
+        conn.set_read_guard(true);
+        let guard = ReadGuard { conn };
+        return transaction(guard.conn, TransactionMode::Read, |conn| {
+            let value = f(&mut Tx {
+                conn,
+                validity: None,
+            })?;
+            if conn.holds_write_transaction() != Some(false) {
+                return Err(Error::Invalid("read operation attempted a write".into()));
+            }
+            Ok(value)
+        });
+    }
+    if restore {
+        conn.execute_batch("PRAGMA query_only = ON")?;
+    }
     let mut policy = ReadPolicy { conn, restore };
     let result = transaction(policy.conn, TransactionMode::Read, |conn| {
-        f(&mut Tx { conn })
+        f(&mut Tx {
+            conn,
+            validity: None,
+        })
     });
     if policy.restore {
         policy.conn.execute_batch("PRAGMA query_only = OFF")?;
         policy.restore = false;
     }
     result
+}
+
+struct ReadGuard<'c> {
+    conn: &'c mut dyn Connection,
+}
+
+impl Drop for ReadGuard<'_> {
+    fn drop(&mut self) {
+        self.conn.set_read_guard(false);
+    }
 }

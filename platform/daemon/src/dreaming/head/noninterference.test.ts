@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { closeDbAccessor } from "../../db/owner/accessor";
 import { requestMemoryHead } from "./head";
 import { resolveReadScope } from "../../recall/scope/read-scope";
+import { sessionPrincipal } from "../../../test-support/reader-scope";
 
 test("hidden evidence cannot invalidate a reader's unchanged MEMORY.md entries", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "signet-head-noninterference-"));
@@ -35,7 +36,7 @@ test("hidden evidence cannot invalidate a reader's unchanged MEMORY.md entries",
 		});
 		const readScope = await resolveReadScope(
 			{ reach: { kind: "own", agentId: "default" }, projects: null },
-			{ userId: "alice", groupIds: [], local: false },
+			sessionPrincipal("alice"),
 		);
 		const read = () => requestMemoryHead({ action: "inspect", agentId: "default", content: "", readScope });
 		const before = await read();

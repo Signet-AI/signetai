@@ -1,6 +1,6 @@
 import { readMemoriesFtsIndexRowCount } from "@signet/core-binding";
 import { knowledgeTargetSql } from "../../ontology/graph/hygiene";
-import { isPublicReadField } from "../../recall/scope/public-response";
+import { isPublicReadColumn } from "../../recall/scope/public-response";
 import { z } from "zod";
 import type { DbAccessor } from "../../db/owner/accessor";
 
@@ -1183,7 +1183,7 @@ export async function readTableSampleAsync(
 			? columns
 			: columns.filter(
 					(column) =>
-						isPublicReadField(column.name) &&
+						isPublicReadColumn(column.name) &&
 						!column.name.endsWith("_json") &&
 						(column.name === "agent_id" || !/_(?:id|ids|key|path)$/.test(column.name)) &&
 						!["payload", "result", "proposal_evidence", "evidence", "evidence_meta"].includes(column.name) &&

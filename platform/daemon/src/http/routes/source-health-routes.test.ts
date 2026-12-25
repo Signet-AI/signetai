@@ -114,10 +114,9 @@ test("a source whose counts cannot be read reports unknown, not empty (#2512)", 
 	const source = discordSource();
 	artifact(source, "source_discord_message", "discord://guild/1/channel/2/message/3", {});
 	const original = reads.contentRead;
-	const spy = spyOn(reads, "contentRead").mockImplementation((request, ...rest) => {
-		if (typeof request === "object" && request !== null && Reflect.get(request, "op") === "sources.stats_artifacts")
-			return Promise.reject(new Error("deadline exceeded"));
-		return original(request, ...rest);
+	const spy = spyOn(reads, "contentRead").mockImplementation((reader, read, ...rest) => {
+		if (read.op === "sources.stats_artifacts") return Promise.reject(new Error("deadline exceeded"));
+		return original(reader, read, ...rest);
 	});
 	try {
 		const body = await health(source.id);

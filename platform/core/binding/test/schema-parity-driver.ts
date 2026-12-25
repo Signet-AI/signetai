@@ -21,7 +21,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198, 199, 200, 201] as const;
+const addedVersions = [197, 198, 199, 200, 201, 202, 203] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",
@@ -32,6 +32,10 @@ const artifacts = addedVersions.flatMap((version) => {
 inspector.close();
 const owned = new Set([...artifacts, "idx_recovery_embeddings_duplicate"]);
 const addedVersionValues = new Set<string>(addedVersions.map(String));
+const addedColumns = new Map([
+	["transcript_capture_jobs", { column: "lifecycle_token", sql: ", lifecycle_token TEXT NOT NULL DEFAULT ''" }],
+	["embedding_index_state", { column: "projection_cursor_generation", sql: ", projection_cursor_generation INTEGER" }],
+]);
 const artifactFreshness = {
 	current:
 		"OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.ended_at IS NULL))",
@@ -45,8 +49,9 @@ export function referenceCatalog(actual: Catalog): Catalog {
 					Object.entries(actual.data)
 						.filter(([name]) => !owned.has(name))
 						.map(([name, table]) => {
-							if (name === "transcript_capture_jobs") {
-								const index = table.columns.indexOf("lifecycle_token");
+							const added = addedColumns.get(name);
+							if (added) {
+								const index = table.columns.indexOf(added.column);
 								return [
 									name,
 									{
@@ -66,16 +71,20 @@ export function referenceCatalog(actual: Catalog): Catalog {
 	return {
 		...actual,
 		schema: actual.schema
-			.filter((object) => !owned.has(object.name) && !owned.has(object.tbl_name))
+			.filter(
+				(object) =>
+					!owned.has(object.name) &&
+					!owned.has(object.tbl_name) &&
+					!(object.type === "trigger" && object.name.startsWith("authority_version_")),
+			)
 			.map((object) => {
-				if (object.name === "transcript_capture_jobs" && object.type === "table")
-					return { ...object, sql: object.sql?.replace(", lifecycle_token TEXT NOT NULL DEFAULT ''", "") ?? null };
 				if (object.name === "memory_artifacts_head_freshness_au")
 					return {
 						...object,
 						sql: object.sql?.replace(artifactFreshness.current, artifactFreshness.reference) ?? null,
 					};
-				return object;
+				const added = object.type === "table" ? addedColumns.get(object.name) : undefined;
+				return added ? { ...object, sql: object.sql?.replace(added.sql, "") ?? null } : object;
 			}),
 		...(data === undefined ? {} : { data }),
 	};

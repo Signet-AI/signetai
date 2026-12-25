@@ -31,6 +31,8 @@ Exports identity files, `agent.yaml`, memories, entities, relations, and install
 
 In a claimed organization, an export through the running daemon contains only what the signed-in owner can read, and its manifest has `audienceScoped: true`. Run it on the instance host as `signet export --local`, after the owner runs `signet login` there. It is not a full backup.
 
+If the owner's permissions change during export, the CLI discards the partial output and starts over, up to twice. A third change stops the export without publishing it.
+
 ### `signet export bundle` against an organization
 
 Streams your organization evidence as newline-delimited JSON (`signet-org-ndjson`).

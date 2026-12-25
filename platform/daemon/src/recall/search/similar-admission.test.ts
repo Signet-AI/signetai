@@ -6,7 +6,9 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor } from "../../db/owner/accessor";
-import { executeContentRead } from "../scope/content-read-owner";
+import { getDbOwner } from "../../db/owner/runtime";
+import { ownerContentRead } from "../scope/content-read";
+import { legacyReader } from "../../../test-support/reader-scope";
 
 test("similar reads the admission projection even when the legacy projection is empty", async () => {
 	const root = mkdtempSync(join(tmpdir(), "similar-admission-"));
@@ -31,15 +33,14 @@ test("similar reads the admission projection even when the legacy projection is 
 		}
 		getSyncDbAccessor().withWriteTx((db) => {
 			db.exec("DELETE FROM vec_embeddings");
-			const response = executeContentRead(db, {
-				op: "similar",
-				vector: [1, 0, 0],
-				excludeId: "seed",
-				limit: 5,
-				scope: { organizationMode: true, reach: { kind: "own", agentId: "default" }, projects: null, compartments: [] },
-			});
-			expect(response).toEqual({ results: [{ id: "visible", score: 1 }], completeness: "complete" });
 		});
+		const response = await ownerContentRead(
+			await getDbOwner(),
+			legacyReader({ kind: "own", agentId: "default" }),
+			{ op: "similar", vector: [1, 0, 0], excludeId: "seed", limit: 5, type: null },
+			{ operation: "test.similar-admission", lane: "read", deadlineMs: 5000 },
+		);
+		expect(response.result).toEqual({ results: [{ id: "visible", score: 1 }], completeness: "complete" });
 	} finally {
 		await closeDbAccessor();
 		rmSync(root, { recursive: true, force: true });

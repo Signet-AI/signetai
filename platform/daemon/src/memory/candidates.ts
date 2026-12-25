@@ -8,6 +8,8 @@ import { logger } from "../runtime/logging/logger";
 import { effectiveScore } from "./classification";
 import { activeMemoryStateSql } from "../recall/search/memory-search";
 import { derivedScopeSql, evidenceScopeSql } from "../recall/scope/tables";
+import { ownerContentRead } from "../recall/scope/content-read";
+import { scopeReader } from "../recall/scope/read-scope";
 
 export interface ScoredMemory {
 	id: string;
@@ -235,10 +237,7 @@ async function readableMemoryFtsTables(
 	options: { readonly operation: string; readonly lane: "read"; readonly deadlineMs: number },
 ): Promise<string[]> {
 	if (usesAdmissionShards(scope))
-		return await owner.submit<string[]>(
-			{ kind: "content_read", request: { op: "shards", base: "memories_fts", scope } },
-			{ ...options, estimatedWorkUnits: 1 },
-		).result;
+		return (await ownerContentRead(owner, scopeReader(scope), { op: "shards", base: "memories_fts" }, options)).result;
 	const base = "memories_fts";
 	const readable = scope.compartments === "all" ? null : new Set(scope.compartments);
 	const rows = await ownerReadAll(

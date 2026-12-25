@@ -1,4 +1,4 @@
-import { PERMISSION_MATRIX } from "./policy";
+import { isolationPolicy, type IsolationPrincipal } from "@signet/core-binding";
 import type { Permission, TokenClaims, TokenRole } from "./types";
 import { PERMISSIONS } from "./types";
 
@@ -21,7 +21,7 @@ export interface Principal {
 }
 
 export function rolePermissions(role: TokenRole, compliance = false): ReadonlySet<Permission> {
-	return new Set([...PERMISSION_MATRIX[role], ...(compliance ? (["classify", "audit"] as const) : [])]);
+	return new Set(isolationPolicy({ op: "rolePermissions", role, compliance }));
 }
 
 export function localPrincipal(): Principal {
@@ -73,4 +73,37 @@ export function unrestrictedAdministratorSession(p: Principal): boolean {
 		p.boundAgentId === null &&
 		p.allowedProjects === null
 	);
+}
+
+export function isolationPrincipal(p: Principal): IsolationPrincipal {
+	const permissions = [...p.permissions];
+	const allowedProjects = p.allowedProjects === null ? null : [...p.allowedProjects];
+	if (p.osIdentity) return { kind: "hostOperator", uid: p.osIdentity.uid, username: p.osIdentity.username };
+	if (p.kind === "local") return { kind: "local" };
+	const credential = p.credential;
+	if (p.kind === "legacy") {
+		if (credential.kind !== "api_key" && credential.kind !== "token") throw new Error("principal_required");
+		return {
+			kind: "legacy",
+			credential: { kind: credential.kind, id: credential.id },
+			role: p.role,
+			permissions,
+			boundAgentId: p.boundAgentId,
+			allowedProjects,
+		};
+	}
+	if (p.userId === null || (credential.kind !== "session" && credential.kind !== "api_key"))
+		throw new Error("principal_required");
+	return {
+		kind: "user",
+		userId: p.userId,
+		credential: { kind: credential.kind, id: credential.id },
+		role: p.role,
+		permissions,
+		compliance: p.compliance,
+		sessionId: p.sessionId,
+		sourceKeyId: p.sourceKeyId ?? null,
+		boundAgentId: p.boundAgentId,
+		allowedProjects,
+	};
 }

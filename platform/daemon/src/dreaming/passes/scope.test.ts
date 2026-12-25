@@ -1,12 +1,9 @@
+import { assertDreamingMutationLabel, dreamingPassPartition } from "@signet/core-binding";
+import { dreamingReadScope } from "../../recall/scope/read-scope";
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, describe, expect, it } from "bun:test";
 import { runMigrations } from "@signet/core-binding";
 import { readScopeSql } from "../../recall/scope/read-scope";
-import {
-	dreamingPassPartitionInDb,
-	dreamingReadScopeInDb,
-	assertDreamingMutationLabelInDb,
-} from "../../memory/classifications/owner";
 
 const databases: Database[] = [];
 afterEach(() => {
@@ -32,47 +29,47 @@ function fixture() {
 describe("Dreaming derivation partition", () => {
 	it("reads only the same agent and classification subsets before paging", () => {
 		const db = fixture();
-		const scope = dreamingReadScopeInDb(db, "shared", 3);
+		const scope = dreamingReadScope(db, "shared", 3);
 		const clause = readScopeSql("e", scope, { visibility: null });
 		expect(
 			db.prepare(`SELECT id FROM entities e WHERE 1=1 ${clause.sql} ORDER BY id LIMIT 10`).all(...clause.args),
 		).toEqual([{ id: "a" }, { id: "ab" }, { id: "b" }, { id: "public" }]);
-		const unclassified = readScopeSql("e", dreamingReadScopeInDb(db, "shared", null), { visibility: null });
+		const unclassified = readScopeSql("e", dreamingReadScope(db, "shared", null), { visibility: null });
 		expect(db.prepare(`SELECT id FROM entities e WHERE 1=1 ${unclassified.sql}`).all(...unclassified.args)).toEqual([
 			{ id: "public" },
 		]);
 	});
 	it("rejects cross-label and cross-agent mutations", () => {
 		const db = fixture();
-		const partition = dreamingPassPartitionInDb(db, "pass", "shared");
+		const partition = dreamingPassPartition(db, "pass", "shared");
 		expect(partition).toEqual({ agentId: "shared", compartmentId: 3 });
-		assertDreamingMutationLabelInDb(db, "entities", "ab", partition);
+		assertDreamingMutationLabel(db, "entities", "ab", partition);
 		for (const id of ["public", "a", "b", "c", "other"])
-			expect(() => assertDreamingMutationLabelInDb(db, "entities", id, partition)).toThrow("compartment_mismatch");
-		expect(() => dreamingPassPartitionInDb(db, "pass", "other")).toThrow();
+			expect(() => assertDreamingMutationLabel(db, "entities", id, partition)).toThrow("compartment_mismatch");
+		expect(() => dreamingPassPartition(db, "pass", "other")).toThrow();
 	});
 	it("invalidates a pass after a classification transition", () => {
 		const db = fixture();
 		db.exec(
 			"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('agent','shared','shared','a')",
 		);
-		expect(() => dreamingPassPartitionInDb(db, "pass", "shared")).toThrow("compartment_mismatch");
+		expect(() => dreamingPassPartition(db, "pass", "shared")).toThrow("compartment_mismatch");
 	});
 	it("blocks admission while classification labels are still moving", () => {
 		const db = fixture();
 		db.exec(
 			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('job','classify','running','{\"target\":{\"agentId\":\"shared\"}}','now')",
 		);
-		expect(() => dreamingPassPartitionInDb(db, "pass", "shared")).toThrow("compartment_mismatch");
+		expect(() => dreamingPassPartition(db, "pass", "shared")).toThrow("compartment_mismatch");
 		db.exec("UPDATE org_jobs SET status='complete'");
-		expect(dreamingPassPartitionInDb(db, "pass", "shared").compartmentId).toBe(3);
+		expect(dreamingPassPartition(db, "pass", "shared").compartmentId).toBe(3);
 	});
 
 	it("excludes the organization aggregator only in personal mode", () => {
 		const db = fixture();
 		db.exec("UPDATE organization SET claimed_at='2026-11-25',agent_model='personal' WHERE id=1");
-		expect(() => dreamingPassPartitionInDb(db, "pass", "shared")).toThrow("org_policy");
+		expect(() => dreamingPassPartition(db, "pass", "shared")).toThrow("org_policy");
 		db.exec("UPDATE organization SET agent_model='single'");
-		expect(dreamingPassPartitionInDb(db, "pass", "shared").agentId).toBe("shared");
+		expect(dreamingPassPartition(db, "pass", "shared").agentId).toBe("shared");
 	});
 });

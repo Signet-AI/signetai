@@ -27,6 +27,10 @@ pub enum Error {
     WorkspaceLock(String),
     #[error("classified destination")]
     ClassifiedDestination,
+    #[error("AUTHORITY_CHANGED: permissions changed while the export was open")]
+    AuthorityChanged,
+    #[error("{}", .0.code())]
+    Isolation(crate::isolation_contract::IsolationErrorCode),
     #[error("targetVersion is supported only by migrate")]
     TargetVersion,
     #[error("Export snapshot expired")]

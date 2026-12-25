@@ -1,28 +1,6 @@
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 #[napi]
-pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
-    let len = a.len().min(b.len());
-    let mut dot: f64 = 0.0;
-    let mut norm_a: f64 = 0.0;
-    let mut norm_b: f64 = 0.0;
-
-    for i in 0..len {
-        let ai = a[i] as f64;
-        let bi = b[i] as f64;
-        dot += ai * bi;
-        norm_a += ai * ai;
-        norm_b += bi * bi;
-    }
-
-    let denom = norm_a.sqrt() * norm_b.sqrt();
-    if denom > 0.0 {
-        dot / denom
-    } else {
-        0.0
-    }
-}
-#[napi]
 pub fn squared_distance(a: &[f64], b: &[f64]) -> f64 {
     let len = a.len().min(b.len());
     let mut distance: f64 = 0.0;

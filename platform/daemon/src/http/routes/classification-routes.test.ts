@@ -1,41 +1,53 @@
+import {
+	classificationPrincipal,
+	executeClassification,
+	fixtureCall,
+} from "../../memory/classifications/test-support/native-classification.test";
 import { expect, test } from "bun:test";
 import { Hono } from "hono";
-import { executeClassification } from "../../memory/classifications/owner";
 import { currentClassificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 import { registerClassificationRoutes } from "./classification-routes";
+import type { ClassificationCall } from "../../memory/classifications/classifications";
 
 function routeFixture(eager = false) {
 	const db = currentClassificationFixture();
+	for (const user of ["alice", "bob", "carol"])
+		classificationPrincipal(db, { userId: user, compliance: user === "carol" });
 	const app = new Hono();
 	app.use("*", async (c, next) => {
 		const user = c.req.header("x-test-user") ?? "bob";
+		const session = `fixture-${user}`;
 		c.set("principal", {
 			kind: "user",
 			userId: user,
+			role: "admin",
 			groupIds: [],
 			compliance: user === "carol",
 			permissions: new Set(c.req.header("x-test-classify") === "0" ? [] : user === "carol" ? ["classify"] : []),
-			credential: { kind: "session", id: user },
+			credential: { kind: "session", id: session },
+			sessionId: session,
+			deviceId: null,
+			harness: null,
 			allowedProjects: null,
 			boundAgentId: null,
 		});
 		await next();
 	});
-	registerClassificationRoutes(app, {
-		request: async (request) => {
-			const result = executeClassification(db, request);
-			if (
-				eager &&
-				request.op === "enqueue" &&
-				typeof result === "object" &&
-				result !== null &&
-				"jobId" in result &&
-				typeof result.jobId === "string"
+	const native = fixtureCall(db);
+	const call: ClassificationCall = async (command) => {
+		const response = await native(command);
+		if (eager && command.op === "classification.mutate" && response.op === "enqueue") {
+			const jobId = response.result.jobId;
+			for (
+				let turn = 0;
+				turn < 20 && db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)?.status !== "complete";
+				turn++
 			)
-				executeClassification(db, { op: "execute", jobId: result.jobId });
-			return result;
-		},
-	});
+				executeClassification(db, { op: "execute", jobId });
+		}
+		return response;
+	};
+	registerClassificationRoutes(app, { call });
 	const json = (user: string, body: unknown, canClassify = true) => ({
 		method: "POST",
 		headers: { "content-type": "application/json", "x-test-user": user, "x-test-classify": canClassify ? "1" : "0" },

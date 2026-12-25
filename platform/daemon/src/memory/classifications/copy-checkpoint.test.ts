@@ -1,8 +1,8 @@
+import { executeClassification, fixtureCall } from "./test-support/native-classification.test";
 import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
 const up = migrationAt(177);
 import { expect, test } from "bun:test";
 import { classificationFixture, currentClassificationFixture } from "./test-support/classification-fixture.test";
-import { executeClassification } from "./owner";
 import { executeClassificationJob } from "./classifications";
 import { readScopeSql } from "../../recall/scope/read-scope";
 
@@ -24,7 +24,7 @@ function apply(
 	const job = executeClassification(db, { op: "enqueue", actor, id, target, remove });
 	if (typeof job !== "object" || job === null || !("jobId" in job) || typeof job.jobId !== "string")
 		throw new Error("missing job");
-	return executeClassificationJob(job.jobId, async (request) => executeClassification(db, request));
+	return executeClassificationJob(job.jobId, null, fixtureCall(db));
 }
 test("one derivation fans through every copy kind and the full copy chain", async () => {
 	const db = currentClassificationFixture();

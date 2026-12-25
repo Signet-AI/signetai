@@ -1,6 +1,6 @@
+import { executeClassification, fixtureCall } from "./test-support/native-classification.test";
 import { migrationAt } from "../../../../core/binding/test/migrations/fixture.ts";
 const writeMigration = migrationAt(178);
-import { executeClassification } from "./owner";
 import { executeClassificationJob } from "./classifications";
 
 import { expect, setSystemTime, spyOn, test } from "bun:test";
@@ -58,7 +58,7 @@ for (const table of ["embeddings", "embeddings_staging"]) {
 			});
 			if (typeof job !== "object" || job === null || !("jobId" in job) || typeof job.jobId !== "string")
 				throw new Error("missing job");
-			await executeClassificationJob(job.jobId, async (request) => executeClassification(db, request));
+			await executeClassificationJob(job.jobId, null, fixtureCall(db));
 			expect(db.prepare("SELECT status,error FROM org_jobs WHERE id=?").get(job.jobId)).toEqual({
 				status: "complete",
 				error: null,
@@ -567,9 +567,7 @@ test("at-rest narrowing supersede repair resumes from its marker and never start
 		db.prepare("UPDATE org_jobs SET progress_json=? WHERE id='job_supersede_audience_repair'").run(
 			JSON.stringify({ rowid: 6000 }),
 		);
-		await executeClassificationJob("job_supersede_audience_repair", async (request) =>
-			executeClassification(db, request),
-		);
+		await executeClassificationJob("job_supersede_audience_repair", null, fixtureCall(db));
 		expect(
 			db
 				.prepare(
@@ -854,8 +852,7 @@ test("a classification that fails while fencing its target re-arms the narrowing
 	try {
 		insertMemory(db, "fenced-successor");
 		insertMemory(db, "fenced-predecessor");
-		const run = async (jobId: string) =>
-			executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+		const run = async (jobId: string) => executeClassificationJob(jobId, null, fixtureCall(db));
 		expect(executeClassification(db, { op: "recover" })).toEqual({
 			jobs: ["job_supersede_audience_repair"],
 			nextCursor: null,
@@ -918,7 +915,7 @@ for (const transition of ["cancel", "failed admission"] as const)
 						"SELECT COUNT(*) AS n FROM memories WHERE id LIKE 'window-predecessor-%' AND superseded_by IS NOT NULL",
 					)
 					.get();
-			const drive = () => executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+			const drive = () => executeClassificationJob(jobId, null, fixtureCall(db));
 			if (transition === "cancel")
 				expect(executeClassification(db, { op: "cancel", actor: supersedeActor, jobId })).toEqual({
 					jobId,
@@ -1015,7 +1012,7 @@ test("a restore resumed across a VACUUM restores every detach record", async () 
 		const before = historyRowids();
 		db.exec("VACUUM");
 		expect(historyRowids()).toEqual(before);
-		await executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+		await executeClassificationJob(jobId, null, fixtureCall(db));
 		expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(jobId)).toEqual({ status: "cancelled" });
 		expect(linked()).toBe(total);
 		expect(
@@ -1070,9 +1067,16 @@ async function cancelWorld(foreign: number) {
 		}
 		const cancelled = executeClassification(db, { op: "cancel", actor: supersedeActor, jobId });
 		const turns: unknown[] = [];
-		await executeClassificationJob(jobId, async (request) => {
-			const value = executeClassification(db, request);
-			if (request.op === "execute") turns.push(value);
+		await executeClassificationJob(jobId, null, async (command) => {
+			const value = await fixtureCall(db)(command);
+			if (value.op === "execute") {
+				const { status, phase, updated } = value.result;
+				turns.push({
+					status,
+					...(phase ? { phase } : {}),
+					...(updated === undefined || updated === null ? {} : { updated }),
+				});
+			}
 			return value;
 		});
 		return {
@@ -1132,7 +1136,7 @@ test("a cancel whose restore job failed reports failed until a retried cancel re
 		for (let attempt = 0; attempt < 5; attempt++)
 			executeClassification(db, { op: "record-error", jobId: restore, error: "restore_io_failed" });
 		expect(job(restore)).toEqual({ status: "failed", error: "restore_io_failed" });
-		const drive = () => executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+		const drive = () => executeClassificationJob(jobId, null, fixtureCall(db));
 		await expect(drive()).rejects.toThrow("supersede_restore_failed");
 		expect(job(jobId)).toEqual({ status: "failed", error: "supersede_restore_failed" });
 		expect(linked()).toBeLessThan(total);

@@ -8,7 +8,7 @@ import { nativeWorkerBootstrap } from "./lib/native-worker-bootstrap";
 
 setDefaultTimeout(60_000);
 
-test.each(["kernel", "inline"])("bundled owner %s loads its native scan without the parent asset registry", (mode) => {
+test.each(["kernel", "inline"])("bundled owner %s loads its native addon without the parent asset registry", (mode) => {
 	const root = resolve(import.meta.dir, "..");
 	const directory = mkdtempSync(join(tmpdir(), "signet-owner-native-"));
 	try {
@@ -22,31 +22,29 @@ test.each(["kernel", "inline"])("bundled owner %s loads its native scan without 
 const path=materializeEmbeddedNativeAddon("signet-native");
 if(!path)throw Error("owner_native_asset_missing");
 const addon=require(path);
-const rows=Buffer.alloc(8);rows.writeBigInt64LE(1n);
-const result=addon.scanAdmittedVectors(new Float32Array([1,0,0]),[{vectors:Buffer.from(new Float32Array([1,0,0]).buffer),rowids:rows,validity:Buffer.from([1]),eligibility:Buffer.from([1])}],1);
+const result={blob:[...addon.vectorToBlob([1,0,0])]};
 ${
 	mode === "inline"
 		? `
-const {openConnection}=await import(${JSON.stringify(join(root, "platform/core/binding/index.ts"))});
-const core=await import(${JSON.stringify(join(root, "platform/core/src/index.ts"))});
+const {open,isolationCall,isolationCommand}=await import(${JSON.stringify(join(root, "platform/core/binding/index.ts"))});
 const workspace=${JSON.stringify(directory)};
 process.env.SIGNET_PATH=workspace;process.env.SIGNET_WORKSPACE=workspace;
 process.env.SIGNET_DB_OWNER_WORKER="1";
-const dbPath=workspace+"/signet.db", db=openConnection(dbPath,{networkFilesystem:false,now:new Date().toISOString()});
+const dbPath=workspace+"/signet.db", handle=open(dbPath,{networkFilesystem:false,now:new Date().toISOString()}), db=handle.connection();
 db.exec("DROP TABLE vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[768] distance_metric=cosine)");
 const vector=new Float32Array(768);vector[0]=1;
 db.exec("INSERT INTO memories(id,content,created_at,updated_at,agent_id) VALUES('inline-memory','fixture','2020','2020','default')");
 db.query("INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('inline-vector','hash','memory','inline-memory',?,768,'2020','default','')").run(vector);
 db.query("INSERT INTO vec_embeddings(id,embedding) VALUES('inline-vector',?)").run(vector);
-core.beginVectorAdmissionRepairInTx(db,"vec_embeddings","embeddings");
-for(let n=0;n<10;n++){const step=core.stepVectorAdmissionRepairInTx(db,"vec_embeddings");if(step.phase==="prepared"){core.publishVectorAdmissionRepairInTx(db,"vec_embeddings");break;}}
-db.close();
+for(let n=0;n<10;n++){const step=isolationCall(handle,"index.project",{requestId:crypto.randomUUID(),now:new Date().toISOString(),principal:{kind:"local"},mode:{kind:"repair",ftsBase:null},store:"embeddings",projection:"vec_embeddings"});if(step.complete)break;}
 const accessor=await import(${JSON.stringify(join(root, "platform/daemon/src/db/owner/accessor.ts"))});
-accessor.initDbAccessor(dbPath,{agentsDir:workspace});
+await accessor.initDbAccessorAsync(dbPath,{agentsDir:workspace,connection:db});
 const runtime=await import(${JSON.stringify(join(root, "platform/daemon/src/db/owner/runtime.ts"))});
+runtime.registerInlineIsolationCommand((command)=>isolationCommand(handle,command));
 const recall=await import(${JSON.stringify(join(root, "platform/daemon/src/db/owner/recall.ts"))});
-const response=await recall.vectorSearchThroughDbOwner(await runtime.getDbRecallOwner(dbPath),[...vector],{limit:1,readScope:{reach:{kind:"own",agentId:"default"},projects:null,compartments:"all"}});
+const response=await recall.vectorSearchThroughDbOwner(await runtime.getDbRecallOwner(dbPath),{reader:{principal:{kind:"local"},requestedReach:{kind:"own",agentId:"default"},projects:null,now:new Date().toISOString()},queryEmbedding:[...vector],filters:{},currentOnly:true,limit:1,maxScanRows:10});
 result.inline={completeness:response.completeness,ids:response.results.map(row=>row.id)};
+handle.close();
 `
 		: ""
 }
@@ -100,10 +98,7 @@ console.log(JSON.stringify(result));process.exit(0);`,
 		expect(result.stderr).toBe("");
 		expect(result.status).toBe(0);
 		expect(JSON.parse(result.stdout)).toEqual({
-			rows: [{ rowid: "1", distance: 0 }],
-			scannedRows: 1,
-			eligibleRows: 1,
-			heapPeak: 1,
+			blob: [0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0],
 			...(mode === "inline" ? { inline: { completeness: "complete", ids: ["inline-memory"] } } : {}),
 		});
 	} finally {

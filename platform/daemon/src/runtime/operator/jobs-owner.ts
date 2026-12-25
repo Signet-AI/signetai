@@ -1,6 +1,8 @@
+import { coreCall, userVisibility } from "@signet/core-binding";
 import { settingsSchema, settingsColumns } from "../../auth/organization-settings-contract";
 import {
 	publicUrlChangeSql,
+	sessionLimitsSchema,
 	visibleAgentSql,
 	voidPasswordResetSql,
 	type StoredOrganizationRow,
@@ -23,7 +25,6 @@ import {
 } from "../../workspace/organization-upgrade-contract";
 import { z } from "zod";
 import { prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
-import { executeClassification } from "../../memory/classifications/owner";
 import { readVisibilitySchema, readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import { auditAuthoredWriteInTx } from "../../auth/audit-owner";
 import {
@@ -61,8 +62,6 @@ const sessionSchema = z.object({
 	revoked_at: z.string().nullable(),
 	access_expires_at: z.string(),
 	device_id: z.string().nullable(),
-	source_key_id: z.string().nullable(),
-	source_key_ceiling_json: z.string().nullable(),
 });
 const keySchema = z.object({
 	user_id: z.string().nullable(),
@@ -131,23 +130,18 @@ function actorScope(
 		if (session.user_id !== actor.userId || session.revoked_at || session.access_expires_at <= new Date().toISOString())
 			deny("permission");
 		checkDevice(session.device_id);
-		if (session.source_key_id) {
-			checkKey(session.source_key_id);
-			if (!session.source_key_ceiling_json) deny("permission");
-			const ceiling = z
-				.object({
-					permissions: z.array(z.string()),
-					agentId: z.string().nullable(),
-					projects: z.array(z.string()).nullable(),
-					expiresAt: z.string(),
-				})
-				.parse(JSON.parse(session.source_key_ceiling_json));
-			if (global && (ceiling.agentId !== null || ceiling.projects !== null)) deny("permission");
-			if (!ceiling.permissions.includes(permission) || ceiling.expiresAt <= new Date().toISOString())
+		const outcome = sessionLimitsSchema.parse(
+			coreCall(db, "isolation.session_limits", { sessionId: actor.credentialId, now: new Date().toISOString() }),
+		);
+		if ("denied" in outcome) deny("permission");
+		const limits = outcome.limits;
+		if (limits !== null) {
+			if (limits.permissions !== null && !limits.permissions.some((granted) => granted === permission))
 				deny("permission");
-			if (ceiling.agentId && (original.reach.kind !== "own" || ceiling.agentId !== original.reach.agentId))
+			if (global && (limits.agentId !== null || limits.projects !== null)) deny("permission");
+			if (limits.agentId && (original.reach.kind !== "own" || limits.agentId !== original.reach.agentId))
 				deny("agent_not_permitted");
-			intersect(ceiling.projects);
+			intersect(limits.projects);
 		}
 	}
 	const groups = db
@@ -172,12 +166,7 @@ function actorScope(
 		)
 	)
 		deny("agent_not_permitted");
-	const visibility = readVisibilitySchema.parse(
-		executeClassification(
-			{ exec: (sql) => db.exec(sql), prepare: (sql) => prepareTypedStatement<Record<string, unknown>>(db, sql) },
-			{ op: "visibility", subject: { userId: actor.userId, groupIds: groups, local: false } },
-		),
-	);
+	const visibility = readVisibilitySchema.parse(userVisibility(db, actor.userId));
 	const visible = visibility.compartments;
 	const compartments =
 		visible === "all"
@@ -832,16 +821,11 @@ function operation(db: WriteDb, request: OperatorRequest): unknown {
 	}
 	if (request.op === "list") {
 		const actor = request.actor;
-		const groups = db
+		const _groups = db
 			.prepare("SELECT group_id FROM group_members WHERE user_id=?")
 			.all<{ group_id: string }>(actor.userId)
 			.map((g) => g.group_id);
-		const visible = readVisibilitySchema.parse(
-			executeClassification(
-				{ exec: (sql) => db.exec(sql), prepare: (sql) => prepareTypedStatement<Record<string, unknown>>(db, sql) },
-				{ op: "visibility", subject: { userId: actor.userId, groupIds: groups, local: false } },
-			),
-		).compartments;
+		const visible = readVisibilitySchema.parse(userVisibility(db, actor.userId)).compartments;
 		const where = [
 			"j.kind='operator'",
 			"EXISTS(SELECT 1 FROM agents a WHERE a.id=json_extract(j.params_json,'$.scope.reach.agentId') AND a.archived_at IS NULL AND (a.kind='organization' OR (a.kind='personal' AND a.owner_user_id=?) OR (a.kind='team' AND EXISTS(SELECT 1 FROM group_members gm WHERE gm.group_id=a.owner_group_id AND gm.user_id=?)) OR a.kind='legacy'))",

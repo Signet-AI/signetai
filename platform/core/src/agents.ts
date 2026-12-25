@@ -1,26 +1,27 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isolationPolicy, type AgentPolicyResult, type JsonValue, type PolicyReadPolicy } from "@signet/core-binding";
 import type { AgentDefinition, ReadPolicy } from "./types";
 
-export type AgentRosterReadPolicy = "isolated" | "shared" | "group";
-
-export interface ResolvedAgentMemoryPolicy {
-	readonly readPolicy: AgentRosterReadPolicy;
-	readonly policyGroup: string | null;
-	readonly effectiveScope: "agent" | "global" | "group";
-}
+export type AgentRosterReadPolicy = PolicyReadPolicy;
+export type ResolvedAgentMemoryPolicy = AgentPolicyResult;
 
 export function resolveAgentMemoryPolicy(readPolicy: unknown, policyGroup: unknown): ResolvedAgentMemoryPolicy {
-	if (readPolicy !== "isolated" && readPolicy !== "shared" && readPolicy !== "group") {
-		throw new Error("memory must be one of: isolated, shared, group");
-	}
-	if (readPolicy === "group") {
-		if (typeof policyGroup !== "string" || policyGroup.length === 0)
-			throw new Error("group is required when memory is group");
-		return { readPolicy, policyGroup, effectiveScope: "group" };
-	}
-	if (policyGroup !== undefined && policyGroup !== null) throw new Error("group is only valid when memory is group");
-	return { readPolicy, policyGroup: null, effectiveScope: readPolicy === "shared" ? "global" : "agent" };
+	return isolationPolicy({
+		op: "agentPolicy",
+		readPolicy: json(readPolicy),
+		policyGroup: json(policyGroup),
+		normalize: false,
+	});
+}
+
+function json(value: unknown): JsonValue | null {
+	if (value === undefined || value === null) return null;
+	if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+	if (Array.isArray(value)) return value.map(json);
+	if (typeof value === "object")
+		return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, json(entry)]));
+	return null;
 }
 
 export interface NormalizedAgentRosterEntry {
@@ -70,30 +71,13 @@ export function getAgentIdentityFiles(name: string, agentsDir: string): Record<s
 	return result;
 }
 
-function normalizeReadPolicy(
-	readPolicy: unknown,
-	policyGroup: unknown,
-): {
-	readonly readPolicy: AgentRosterReadPolicy;
-	readonly policyGroup: string | null;
-} {
-	if (readPolicy === "shared") return { readPolicy: "shared", policyGroup: null };
-	if (readPolicy === "isolated") return { readPolicy: "isolated", policyGroup: null };
-	if (
-		typeof readPolicy === "object" &&
-		readPolicy !== null &&
-		(readPolicy as { type?: unknown }).type === "group" &&
-		typeof (readPolicy as { group?: unknown }).group === "string"
-	) {
-		return {
-			readPolicy: "group",
-			policyGroup: (readPolicy as { group: string }).group,
-		};
-	}
-	if (readPolicy === "group" && typeof policyGroup === "string") {
-		return { readPolicy: "group", policyGroup };
-	}
-	return { readPolicy: "isolated", policyGroup: null };
+function normalizeReadPolicy(readPolicy: unknown, policyGroup: unknown): AgentPolicyResult {
+	return isolationPolicy({
+		op: "agentPolicy",
+		readPolicy: json(readPolicy),
+		policyGroup: json(policyGroup),
+		normalize: true,
+	});
 }
 
 export function normalizeAgentRosterEntry(entry: unknown): NormalizedAgentRosterEntry | null {

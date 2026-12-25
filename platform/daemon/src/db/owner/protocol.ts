@@ -42,6 +42,11 @@ export type DbOwnerParameter =
 			readonly parentMemoryId?: string;
 	  };
 
+export interface DbOwnerVectorShardSwap {
+	readonly active: "vec_embeddings" | "vec_embeddings_staging";
+	readonly staging: "vec_embeddings" | "vec_embeddings_staging";
+}
+
 export interface DbOwnerStatement {
 	readonly sql: string;
 	readonly params?: readonly DbOwnerParameter[];
@@ -224,6 +229,7 @@ export interface DbOwnerSourceEvidenceEligibility {
 	readonly agentId: string;
 	readonly sourceEntryId: string;
 	readonly legacyObsidianRoot?: string;
+	readonly scope?: import("../../recall/scope/read-scope").ReadScope;
 }
 
 import type { EpisodicSourceKind } from "../../dreaming/evidence/episodic-sources";
@@ -429,8 +435,54 @@ export type DbOwnerMaintenanceRequest =
 			readonly command: Extract<import("@signet/core-binding").MaintenanceCommand, { readonly op: "storage.snapshot" }>;
 	  };
 
+export interface DbOwnerIsolationKinds {
+	readonly classification:
+		| "scope.resolveWrite"
+		| "classification.read"
+		| "classification.mutate"
+		| "classification.import"
+		| "classification.reconcileSupersede";
+	readonly content_read: "content.read" | "content.publicResponse";
+	readonly fts_partition: "fts.partition";
+	readonly embedding_projection: "index.project" | "index.vectorRepairNeeded";
+	readonly vector_search: "search.vector";
+	readonly recall: "search.keyword" | "search.hybrid";
+}
+
+export type DbOwnerIsolationRequest = {
+	[K in keyof DbOwnerIsolationKinds]: {
+		readonly kind: K;
+		readonly command: Extract<
+			import("@signet/core-binding").IsolationCommand,
+			{ readonly op: DbOwnerIsolationKinds[K] }
+		>;
+	};
+}[keyof DbOwnerIsolationKinds];
+
+export type DbOwnerWiredIsolationOperation =
+	| "scope.resolveWrite"
+	| "index.project"
+	| "index.vectorRepairNeeded"
+	| "fts.partition"
+	| "classification.read"
+	| "classification.mutate"
+	| "classification.import"
+	| "classification.reconcileSupersede"
+	| "content.read"
+	| "content.publicResponse"
+	| "content.redactPointers"
+	| "search.keyword"
+	| "search.vector"
+	| "search.hybrid";
+
 export type DbOwnerRequest =
 	| DbOwnerMaintenanceRequest
+	| {
+			readonly kind: "content_read";
+			readonly body: string;
+			readonly redaction: import("../../recall/scope/pointers").PointerRedaction;
+	  }
+	| Extract<DbOwnerIsolationRequest, { readonly command: { readonly op: DbOwnerWiredIsolationOperation } }>
 	| {
 			readonly kind: "session_start_candidates";
 			readonly scope: import("../../recall/scope/read-scope").ReadScope;
@@ -443,39 +495,31 @@ export type DbOwnerRequest =
 			readonly maxPerSession: number;
 	  }
 	| { readonly kind: "session_finalizer_author"; readonly agentId: string; readonly sessionKey: string }
-	| { readonly kind: "content_read"; readonly request: import("../../recall/scope/content-read").ContentReadRequest }
+	| { readonly kind: "session_limits"; readonly sessionId: string; readonly now: string }
 	| { readonly kind: "transcript_capture_enqueue"; readonly input: CaptureEnqueueInput }
 	| {
 			readonly kind: "transcript_capture_transition";
 			readonly input: import("../../transcripts/capture/owner").CaptureTransitionInput;
 	  }
-	| { readonly kind: "fts_partition"; readonly action: "ensure" | "rebuild" }
-	| {
-			readonly kind: "embedding_projection";
-			readonly request: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest;
-	  }
 	| { readonly kind: "operator_job"; readonly request: import("../../runtime/operator/job-contract").OperatorRequest }
-	| {
-			readonly kind: "classification";
-			readonly request: import("../../memory/classifications/classifications").ClassificationRequest;
-	  }
 	| { readonly kind: "memory_head"; readonly request: MemoryHeadRequest }
 	| { readonly kind: "initialize"; readonly agentsDir?: string }
-	| { readonly kind: "query"; readonly statement: DbOwnerStatement }
+	| {
+			readonly kind: "query";
+			readonly statement: DbOwnerStatement;
+			readonly redactPointers?: import("../../recall/scope/pointers").PointerRedaction;
+	  }
 	| { readonly kind: "transaction"; readonly transaction: DbOwnerTransaction }
 	| {
 			readonly kind: "batch";
 			readonly statements: readonly DbOwnerStatement[];
 			readonly requireChanges?: boolean;
 			readonly embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest;
+			readonly vectorShardSwap?: DbOwnerVectorShardSwap;
 	  }
 	| {
 			readonly kind: "recall";
 			readonly payload: DbOwnerRecallPayload;
-	  }
-	| {
-			readonly kind: "vector_search";
-			readonly payload: DbOwnerVectorSearchPayload;
 	  }
 	| { readonly kind: "vector_repair"; readonly input: DbOwnerVectorRepairInput }
 	| { readonly kind: "source_snapshot_import"; readonly input: DbOwnerSourceSnapshotImport }
@@ -488,11 +532,6 @@ export type DbOwnerRequest =
 			readonly kind: "reflection_list";
 			readonly scope: import("../../recall/scope/read-scope").ReadScope;
 			readonly input: import("../../workers/reflection-owner").ReflectionListInput;
-	  }
-	| {
-			readonly kind: "dreaming_reviewed_read";
-			readonly agentId: string;
-			readonly scope?: import("../../recall/scope/read-scope").ReadScope;
 	  }
 	| {
 			readonly kind: "reflection_get";
@@ -612,18 +651,7 @@ export interface DbOwnerRecallPayload {
 	readonly agentId?: string;
 	readonly query?: string;
 	readonly queryEmbedding?: readonly number[] | null;
-}
-
-export interface DbOwnerVectorSearchPayload {
-	readonly queryEmbedding: readonly number[];
-	readonly options: {
-		readonly limit?: number;
-		readonly type?: string;
-		readonly excludeAggregateRecall?: boolean;
-		readonly maxScanRows?: number;
-		readonly readScope: ReadScope;
-		readonly shardNames?: readonly string[];
-	};
+	readonly redactPointers?: import("../../recall/scope/pointers").PointerRedaction;
 }
 
 export type DbOwnerVectorRepairOperation = "resync" | "clean-orphans";

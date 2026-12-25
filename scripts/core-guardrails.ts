@@ -82,12 +82,15 @@ export function historicalContent(path: string): string | undefined {
 	return exists.length === 0 ? undefined : command(["git", "show", `${base}:${path}`]);
 }
 
-export function readLedger(name: string): Ledger {
+export const relocationSchema = z.record(z.string(), z.string());
+export type Relocations = Readonly<Record<string, string>>;
+
+export function readLedger(name: string, relocations: Relocations = {}): Ledger {
 	const current = ledgerSchema.parse(JSON.parse(readFileSync(resolve(root, "scripts", name), "utf8")));
 	const historical = historicalContent(`scripts/${name}`);
 	if (historical !== undefined) {
 		const previous = ledgerSchema.parse(JSON.parse(historical));
-		const growth = checkLedger(current, new Set(Object.keys(previous)));
+		const growth = checkLedger(current, new Set(Object.keys(previous)), relocations);
 		if (growth.length > 0) throw new Error(growth.join("\n"));
 	}
 	return current;
@@ -98,10 +101,66 @@ export function allowedLedgerEntries(name: string, seed: () => ReadonlySet<strin
 	return historical === undefined ? seed() : new Set(Object.keys(ledgerSchema.parse(JSON.parse(historical))));
 }
 
-export function checkLedger(current: Ledger, frozen: ReadonlySet<string>): readonly string[] {
+export function checkLedger(
+	current: Ledger,
+	frozen: ReadonlySet<string>,
+	relocations: Relocations = {},
+): readonly string[] {
+	const claimed = new Set<string>();
 	return Object.keys(current)
-		.filter((path) => !frozen.has(path))
-		.map((path) => `Exception ledger grew: ${path}`);
+		.filter((entry) => !frozen.has(entry))
+		.filter((entry) => {
+			const origin = relocations[entry];
+			if (origin === undefined || !frozen.has(origin) || current[origin] !== undefined || claimed.has(origin)) {
+				return true;
+			}
+			claimed.add(origin);
+			return false;
+		})
+		.map((entry) => `Exception ledger grew: ${entry}`);
+}
+
+export function functionSignature(source: string, name: string): string | undefined {
+	const start = new RegExp(`\\bfn ${name}\\s*[<(]`).exec(source)?.index;
+	if (start === undefined) return undefined;
+	let depth = 0;
+	for (let index = start; index < source.length; index += 1) {
+		const char = source[index];
+		if (char === "(" || char === "<" || char === "[") depth += 1;
+		if (char === ")" || char === "]" || (char === ">" && source[index - 1] !== "-")) depth -= 1;
+		if ((char === "{" || char === ";") && depth === 0) {
+			return source
+				.slice(start, index)
+				.replace(/\s+/g, " ")
+				.replace(/\s*([(),<>:&[\]])\s*/g, "$1")
+				.replace(/,([)>\]])/g, "$1")
+				.trim();
+		}
+	}
+	return undefined;
+}
+
+function entrySymbol(entry: string): { readonly path: string; readonly name: string } | undefined {
+	const separator = entry.indexOf("::");
+	return separator < 0 ? undefined : { path: entry.slice(0, separator), name: entry.slice(separator + 2) };
+}
+
+export function checkRelocations(
+	relocations: Relocations,
+	frozen: ReadonlySet<string>,
+	base: (path: string) => string | undefined,
+	head: (path: string) => string | undefined,
+): readonly string[] {
+	return Object.entries(relocations).flatMap(([destination, origin]) => {
+		if (frozen.has(destination) || !frozen.has(origin)) return [`Stale relocation: ${origin} -> ${destination}`];
+		const from = entrySymbol(origin);
+		const to = entrySymbol(destination);
+		const before = from === undefined ? undefined : functionSignature(base(from.path) ?? "", from.name);
+		const after = to === undefined ? undefined : functionSignature(head(to.path) ?? "", to.name);
+		return before !== undefined && before === after
+			? []
+			: [`Relocation does not preserve the signature: ${origin} -> ${destination}`];
+	});
 }
 
 export function frozenFiles(prefix: string): readonly string[] {

@@ -1,3 +1,4 @@
+import { dreamingPassPartition } from "@signet/core-binding";
 import { compartmentForWrite } from "@signet/core-binding";
 import { z } from "zod";
 import { attempt as attemptRunbookJson } from "@signet/core";
@@ -269,8 +270,7 @@ export async function readDreamingHistoryLinePage(
 }
 
 import type { Database } from "bun:sqlite";
-import { readScopeSql } from "../../recall/scope/read-scope";
-import { dreamingPassPartitionInDb } from "../../memory/classifications/owner";
+import { readScopeSql, scopeReader } from "../../recall/scope/read-scope";
 import { evidenceLeasedByOtherPassesInScopes, releaseDreamingEvidenceLeasesInTx } from "../evidence/leases";
 import { createHash, randomUUID } from "node:crypto";
 import { withWritePrincipal } from "@signet/core";
@@ -541,8 +541,7 @@ export function _testParseEpisodicCursor(value: string | null): EpisodicCursor |
 	return parseEpisodicCursor(value);
 }
 
-export interface DreamingPassRow
-	extends Partial<Omit<import("../../recall/scope/content-read").DreamPassReview, "id">> {
+export interface DreamingPassRow extends Partial<Omit<import("@signet/core-binding").DreamPassReview, "id">> {
 	readonly id: string;
 	readonly mode: string;
 	readonly status: string;
@@ -952,11 +951,14 @@ async function withDreamPassReview<T extends { readonly id: string }>(
 ): Promise<readonly T[]> {
 	if (!scope?.organizationMode || !rows.length) return rows;
 	const { contentRead } = await import("../../recall/scope/content-read");
-	const metadata = await contentRead<readonly import("../../recall/scope/content-read").DreamPassReview[]>(
-		{ op: "dream_pass_review", scope, ids: rows.map((row) => row.id) },
+	const { result: metadata } = await contentRead(
+		scopeReader(scope),
+		{ op: "dream_pass_review", ids: rows.map((row) => row.id) },
 		signal,
 	);
-	const byId = new Map(metadata.map((row) => [row.id, row]));
+	const byId = new Map(
+		metadata.map(({ classifications, ...row }) => [row.id, classifications ? { ...row, classifications } : row]),
+	);
 	return rows.map((row) => ({ ...row, ...byId.get(row.id) }));
 }
 export async function getDreamingPasses(
@@ -2411,7 +2413,7 @@ function writeDreamingTranscriptManifestInTx(
 			})
 		)
 			continue;
-		const partition = dreamingPassPartitionInDb(db, params.passId, entry.scope);
+		const partition = dreamingPassPartition(db, params.passId, entry.scope);
 		const compartmentId = compartmentForWrite(db, {
 			agentId: entry.scope,
 			sessionKey: entry.source.id,
@@ -2470,8 +2472,8 @@ function writeDreamingTranscriptManifestInTx(
 	}
 }
 export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPassFinalize): void {
-	const partition = dreamingPassPartitionInDb(db, input.passId, input.agentId);
-	for (const scope of input.scopes) dreamingPassPartitionInDb(db, input.passId, scope);
+	const partition = dreamingPassPartition(db, input.passId, input.agentId);
+	for (const scope of input.scopes) dreamingPassPartition(db, input.passId, scope);
 	const peerHeldEvidence = evidenceLeasedByOtherPassesInScopes(db, input.passId, input.scopes);
 	let memoryHeadResult: Record<string, unknown> | null = null;
 	withContentPassWrites(db, input.passId, () =>

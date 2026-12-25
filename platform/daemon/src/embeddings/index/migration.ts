@@ -1,7 +1,5 @@
-import { compartmentForWrite, syncEmbeddingCompartment } from "@signet/core-binding";
-import { z } from "zod";
+import { coreCall, compartmentFor, syncEmbeddingCompartment } from "@signet/core-binding";
 import { projectEmbeddingRows, repairVectorAdmissionThroughOwner } from "../vectors/projection";
-import { vectorShardSwapStatements, resetCompartmentVectorShards } from "@signet/core";
 import { randomUUID } from "node:crypto";
 import { type DbAccessor, DbWriteQueueFullError, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import {
@@ -106,8 +104,8 @@ function isVecVirtualTable(db: ReadDb, name: string): boolean {
 	return typeof row?.sql === "string" && /^CREATE\s+VIRTUAL\s+TABLE/i.test(row.sql);
 }
 
-function createVectorIndex(db: WriteDb, table: string, dimensions: number): void {
-	resetCompartmentVectorShards(db, table);
+function createVectorIndex(db: WriteDb, table: "vec_embeddings" | "vec_embeddings_staging", dimensions: number): void {
+	coreCall(db, "shards.reset_vector_shards", { projection: table });
 	db.exec(`
 		CREATE VIRTUAL TABLE ${table} USING vec0(
 			id TEXT PRIMARY KEY,
@@ -235,26 +233,35 @@ async function ownerUpdateProgress(owner: DbOwnerClient, values: Record<string, 
 	);
 }
 
-async function ownerProjectionCursor(
-	owner: DbOwnerClient,
-): Promise<{ lastId: string | null; slot: "active" | "staging" | null }> {
+interface ProjectionCursor {
+	readonly lastId: string | null;
+	readonly generation: number | null;
+}
+
+interface PersistedProjectionCursor extends ProjectionCursor {
+	readonly slot: string | null;
+}
+
+async function ownerProjectionCursor(owner: DbOwnerClient): Promise<PersistedProjectionCursor> {
 	const columns = await ownerStateColumns(owner);
-	if (!columns.has("projection_cursor_last_id")) return { lastId: null, slot: null };
+	if (!columns.has("projection_cursor_last_id")) return { lastId: null, generation: null, slot: null };
+	const generation = columns.has("projection_cursor_generation")
+		? "projection_cursor_generation"
+		: "NULL AS projection_cursor_generation";
 	const row = await ownerReadOne<{
 		readonly projection_cursor_last_id: string | null;
 		readonly projection_cursor_slot: string | null;
+		readonly projection_cursor_generation: number | null;
 	}>(
 		owner,
-		"SELECT projection_cursor_last_id, projection_cursor_slot FROM embedding_index_state WHERE id = 1",
+		`SELECT projection_cursor_last_id, projection_cursor_slot, ${generation} FROM embedding_index_state WHERE id = 1`,
 		[],
 		ownerMaintenanceOptions("embedding-index.cursor-read"),
 	);
 	return {
 		lastId: row?.projection_cursor_last_id ?? null,
-		slot:
-			row?.projection_cursor_slot === "active" || row?.projection_cursor_slot === "staging"
-				? row.projection_cursor_slot
-				: null,
+		generation: row?.projection_cursor_generation ?? null,
+		slot: row?.projection_cursor_slot ?? null,
 	};
 }
 
@@ -273,24 +280,20 @@ async function updateProgressThroughAccessor(accessor: DbAccessor, values: Recor
 	});
 }
 
-async function projectionCursorThroughAccessor(
-	accessor: DbAccessor,
-): Promise<{ lastId: string | null; slot: "active" | "staging" | null }> {
+async function projectionCursorThroughAccessor(accessor: DbAccessor): Promise<PersistedProjectionCursor> {
 	return accessor.withReadDbAsync(
 		async (db) => {
 			const columns = (db.prepare("PRAGMA table_info(embedding_index_state)").all() as Array<{ name?: string }>).map(
 				(row) => row.name,
 			);
-			if (!columns.includes("projection_cursor_last_id")) return { lastId: null, slot: null };
+			if (!columns.includes("projection_cursor_last_id")) return { lastId: null, generation: null, slot: null };
 			const row = db
 				.prepare("SELECT projection_cursor_last_id, projection_cursor_slot FROM embedding_index_state WHERE id = 1")
 				.get() as { projection_cursor_last_id?: string | null; projection_cursor_slot?: string | null } | undefined;
 			return {
 				lastId: row?.projection_cursor_last_id ?? null,
-				slot:
-					row?.projection_cursor_slot === "active" || row?.projection_cursor_slot === "staging"
-						? row.projection_cursor_slot
-						: null,
+				generation: null,
+				slot: row?.projection_cursor_slot ?? null,
 			};
 		},
 		{ siteToken: "db:embedding.index.projection-cursor" },
@@ -309,15 +312,17 @@ async function ownerIsVecVirtualTable(owner: DbOwnerClient, name: string): Promi
 
 async function resetStagingVectorIndexThroughOwner(
 	owner: DbOwnerClient,
+	store: "embeddings" | "embeddings_staging",
 	dimensions: number,
 	projectionSlot?: "active" | "staging",
-): Promise<void> {
-	await projectEmbeddingRows(owner, {
-		store: "embeddings",
+): Promise<number> {
+	const reset = await projectEmbeddingRows(owner, {
+		store,
 		projection: vectorTableForSlot(projectionSlot),
 		ids: [],
 		resetDimensions: assertDimensions(dimensions),
 	});
+	return reset.generation;
 }
 
 async function rebuildVectorIndexThroughOwner(
@@ -326,23 +331,38 @@ async function rebuildVectorIndexThroughOwner(
 	dimensions: number,
 	batchSize = VECTOR_REBUILD_BATCH_SIZE,
 	shouldContinue?: () => boolean,
-	resumeLastId: string | null = null,
-	persistCursor?: (lastId: string) => Promise<void>,
+	resume: ProjectionCursor = { lastId: null, generation: null },
+	persistCursor?: (lastId: string, generation: number) => Promise<void>,
 ): Promise<void> {
 	const canCancel = shouldContinue !== undefined;
 	const isRunning = shouldContinue ?? (() => true);
 	const limit = Math.max(1, Math.min(50, Math.floor(batchSize)));
 	const table = vectorTableForSlot(projectionSlot);
-	let lastId: string | null = resumeLastId;
-	let initialized = resumeLastId !== null;
+	let lastId: string | null = resume.lastId;
+	let initialized = resume.lastId !== null;
+	let generation: number | undefined;
 	let retries = 0;
 
 	while (true) {
 		if (!isRunning()) throw new Error("Embedding vector rebuild stopped");
 		try {
 			if (!initialized) {
-				await resetStagingVectorIndexThroughOwner(owner, dimensions, projectionSlot);
+				generation = await resetStagingVectorIndexThroughOwner(owner, "embeddings", dimensions, projectionSlot);
 				initialized = true;
+			}
+			if (generation === undefined) {
+				const current = (await projectEmbeddingRows(owner, { store: "embeddings", projection: table, ids: [] }))
+					.generation;
+				if (current !== resume.generation) {
+					logger.warn("embedding", "Projection generation moved while the rebuild was stopped; restarting it", {
+						resumedFrom: resume.generation,
+						current,
+					});
+					lastId = null;
+					initialized = false;
+					continue;
+				}
+				generation = current;
 			}
 			const rows: readonly { readonly id: string; readonly vector_hex: string }[] = await ownerReadAll<{
 				readonly id: string;
@@ -356,9 +376,16 @@ async function rebuildVectorIndexThroughOwner(
 				ownerMaintenanceOptions("embedding-index.rebuild.read", limit),
 			);
 			if (rows.length === 0) return;
-			await projectEmbeddingRows(owner, { store: "embeddings", projection: table, ids: rows.map((r) => r.id) });
+			generation = (
+				await projectEmbeddingRows(owner, {
+					store: "embeddings",
+					projection: table,
+					ids: rows.map((r) => r.id),
+					expectedGeneration: generation,
+				})
+			).generation;
 			lastId = rows[rows.length - 1]?.id ?? null;
-			if (lastId !== null) await persistCursor?.(lastId);
+			if (lastId !== null) await persistCursor?.(lastId, generation);
 			retries = 0;
 		} catch (error) {
 			if (!isRunning()) throw error;
@@ -379,8 +406,8 @@ async function rebuildVectorIndex(
 	batchSize = VECTOR_REBUILD_BATCH_SIZE,
 	shouldContinue?: () => boolean,
 	owner?: DbOwnerClient,
-	resumeLastId: string | null = null,
-	persistCursor?: (lastId: string) => Promise<void>,
+	resume: ProjectionCursor = { lastId: null, generation: null },
+	persistCursor?: (lastId: string, generation: number | null) => Promise<void>,
 ): Promise<void> {
 	if (owner)
 		return rebuildVectorIndexThroughOwner(
@@ -389,14 +416,14 @@ async function rebuildVectorIndex(
 			dimensions,
 			batchSize,
 			shouldContinue,
-			resumeLastId,
+			resume,
 			persistCursor,
 		);
 	const canCancel = shouldContinue !== undefined;
 	const isRunning = shouldContinue ?? (() => true);
 	const limit = Math.max(1, Math.floor(batchSize));
-	let lastId: string | null = resumeLastId;
-	let initialized = resumeLastId !== null;
+	let lastId: string | null = resume.lastId;
+	let initialized = resume.lastId !== null;
 	let retries = 0;
 
 	while (true) {
@@ -447,7 +474,7 @@ async function rebuildVectorIndex(
 				}
 			});
 			lastId = rows[rows.length - 1]?.id ?? null;
-			if (lastId !== null) await persistCursor?.(lastId);
+			if (lastId !== null) await persistCursor?.(lastId, null);
 			retries = 0;
 		} catch (error) {
 			if (error instanceof Error && error.message.startsWith("Embedding ")) throw error;
@@ -470,30 +497,33 @@ async function completeProjectionRebuild(
 	shouldContinue?: () => boolean,
 	owner?: DbOwnerClient,
 ): Promise<void> {
-	const cursor = owner ? await ownerProjectionCursor(owner) : await projectionCursorThroughAccessor(accessor);
+	const slot = profile.projectionSlot ?? "active";
+	const persisted = owner ? await ownerProjectionCursor(owner) : await projectionCursorThroughAccessor(accessor);
+	const cursor: ProjectionCursor = persisted.slot === slot ? persisted : { lastId: null, generation: null };
 	const persistCursor = owner
-		? async (lastId: string) =>
+		? async (lastId: string, generation: number | null) =>
 				await ownerUpdateProgress(owner, {
 					migration_phase: "projection",
 					projection_cursor_last_id: lastId,
-					projection_cursor_slot: profile.projectionSlot ?? "active",
+					projection_cursor_slot: slot,
+					projection_cursor_generation: generation,
 				})
 		: async (lastId: string) =>
 				await updateProgressThroughAccessor(accessor, {
 					migration_phase: "projection",
 					projection_cursor_last_id: lastId,
-					projection_cursor_slot: profile.projectionSlot ?? "active",
+					projection_cursor_slot: slot,
 				});
 	if (owner)
 		await ownerUpdateProgress(owner, {
 			migration_phase: "projection",
-			projection_cursor_slot: profile.projectionSlot ?? "active",
+			projection_cursor_slot: slot,
 			provider_endpoint: profile.baseUrl,
 		});
 	else
 		await updateProgressThroughAccessor(accessor, {
 			migration_phase: "projection",
-			projection_cursor_slot: profile.projectionSlot ?? "active",
+			projection_cursor_slot: slot,
 			provider_endpoint: profile.baseUrl,
 		});
 	await rebuildVectorIndex(
@@ -503,7 +533,7 @@ async function completeProjectionRebuild(
 		batchSize,
 		shouldContinue,
 		owner,
-		cursor.lastId,
+		cursor,
 		persistCursor,
 	);
 	if (owner) {
@@ -529,6 +559,7 @@ async function completeProjectionRebuild(
 			migration_phase: null,
 			projection_cursor_last_id: null,
 			projection_cursor_slot: null,
+			projection_cursor_generation: null,
 			no_progress_ticks: 0,
 		});
 		return;
@@ -558,6 +589,7 @@ async function completeProjectionRebuild(
 		migration_phase: null,
 		projection_cursor_last_id: null,
 		projection_cursor_slot: null,
+		projection_cursor_generation: null,
 		no_progress_ticks: 0,
 	});
 }
@@ -1003,11 +1035,18 @@ export async function stageEmbeddingBatch(input: {
 			)
 				return false;
 			if (!row.agent_id) throw new Error("agent_required");
-			const c = compartmentForWrite(db, {
-				agentId: row.agent_id,
-				sourceId: row.source_id,
-				memoryId: row.source_type === "memory" ? row.source_id : undefined,
-			});
+			const c = compartmentFor(
+				db,
+				coreCall<readonly string[]>(db, "isolation.admit_write", {
+					principal: { kind: "local" },
+					input: {
+						agentId: row.agent_id,
+						sourceId: row.source_id,
+						...(row.source_type === "memory" ? { memoryId: row.source_id } : {}),
+					},
+					now: new Date().toISOString(),
+				}),
+			);
 			const previous = db
 				.prepare(
 					"SELECT id FROM embeddings_staging WHERE content_hash=? AND source_type=? AND source_id=? AND agent_id IS ? AND compartment_id IS ?",
@@ -1067,16 +1106,6 @@ async function promoteStagingIndexThroughOwner(
 	const rebuildVectorIndex =
 		(await ownerIsVecVirtualTable(owner, activeVectorTable)) &&
 		(await ownerIsVecVirtualTable(owner, stagingVectorTable));
-	const shards = z
-		.array(z.object({ name: z.string() }))
-		.parse(
-			await ownerReadAll(
-				owner,
-				"SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'vec_embeddings*__c[0-9]*'",
-				[],
-				ownerMaintenanceOptions("embedding-index.shards"),
-			),
-		);
 	const statements: Array<{
 		readonly sql: string;
 		readonly params?: readonly unknown[];
@@ -1118,15 +1147,10 @@ async function promoteStagingIndexThroughOwner(
 			},
 		);
 	}
-	if (!rebuildVectorIndex)
-		statements.push(
-			...vectorShardSwapStatements(
-				shards.map((r) => r.name),
-				activeVectorTable,
-				stagingVectorTable,
-			).map((sql) => ({ sql })),
-		);
-	await ownerBatch(owner, statements, ownerMaintenanceOptions("embedding-index.promote", statements.length));
+	await ownerBatch(owner, statements, {
+		...ownerMaintenanceOptions("embedding-index.promote", statements.length),
+		...(rebuildVectorIndex ? {} : { vectorShardSwap: { active: activeVectorTable, staging: stagingVectorTable } }),
+	});
 
 	await ownerRun(owner, "PRAGMA incremental_vacuum", [], ownerMaintenanceOptions("embedding-index.incremental-vacuum"));
 	return true;
@@ -1182,6 +1206,7 @@ async function beginEmbeddingIndexBuildThroughOwner(
 			progress_total: 0,
 			projection_cursor_last_id: null,
 			projection_cursor_slot: null,
+			projection_cursor_generation: null,
 			no_progress_ticks: 0,
 			provider_endpoint: cfg.base_url,
 		});
@@ -1216,6 +1241,7 @@ async function beginEmbeddingIndexBuildThroughOwner(
 		).then((rows) => rows[0]?.n ?? 0),
 		projection_cursor_last_id: null,
 		projection_cursor_slot: null,
+		projection_cursor_generation: null,
 		no_progress_ticks: 0,
 		provider_endpoint: cfg.base_url,
 	});
@@ -1253,12 +1279,6 @@ export async function promoteStagingIndex(
 		if (state.staging.projectionRebuild) return null;
 		if (!stagingCoverage(db, state.staging.dimensions, state.staging.fingerprint).ready) return null;
 		if (!tableExists(db, vectorTableForSlot(state.staging.projectionSlot))) return null;
-		const shards = db
-			.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'vec_embeddings*__c[0-9]*'")
-			.all()
-			.flatMap((r) =>
-				typeof r === "object" && r !== null && "name" in r && typeof r.name === "string" ? [r.name] : [],
-			);
 
 		const stagingVectorTable = vectorTableForSlot(state.staging.projectionSlot);
 		const activeVectorTable = vectorTableForSlot(state.active.projectionSlot);
@@ -1287,7 +1307,7 @@ export async function promoteStagingIndex(
 				     state = 'ready', last_error = NULL, updated_at = ?
 				 WHERE id = 1`,
 			).run(JSON.stringify({ ...state.staging, projectionSlot: "active" }), new Date().toISOString());
-			for (const sql of vectorShardSwapStatements(shards, activeVectorTable, stagingVectorTable)) db.exec(sql);
+			coreCall(db, "shards.swap_vector_shards", { active: activeVectorTable, staging: stagingVectorTable });
 		}
 		return true;
 	});
@@ -1361,7 +1381,12 @@ export async function startEmbeddingIndexMigration(input: {
 			const hasStagingVectorIndex = await ownerTableExists(migrationOwner, vectorTableForSlot(staging.projectionSlot));
 			if (!hasStagingVectorIndex) throw new Error("Staging vector index is unavailable while resuming a build");
 		} else {
-			await resetStagingVectorIndexThroughOwner(migrationOwner, staging.dimensions, staging.projectionSlot);
+			await resetStagingVectorIndexThroughOwner(
+				migrationOwner,
+				"embeddings_staging",
+				staging.dimensions,
+				staging.projectionSlot,
+			);
 		}
 	} catch (error) {
 		await ownerRun(
@@ -1411,6 +1436,7 @@ export async function startEmbeddingIndexMigration(input: {
 				);
 				await resetStagingVectorIndexThroughOwner(
 					migrationOwner,
+					"embeddings_staging",
 					currentStaging.dimensions,
 					currentStaging.projectionSlot,
 				);

@@ -1,11 +1,7 @@
-import {
-	type AgentReach,
-	type AgentRosterReadPolicy,
-	type ReadScope,
-	readScopeSql,
-	requireReadScope,
-} from "@signet/core";
+import { type AgentReach, type AgentRosterReadPolicy, type ReadScope, requireReadScope } from "@signet/core";
 import { escapeLike } from "../../db/owner/sql-utils";
+import { scopeSlotSql } from "../../db/owner/statement-scope";
+import { scopeReader } from "../scope/read-scope";
 
 export interface MemorySearchFilterFields {
 	readonly scope?: string | null;
@@ -86,8 +82,8 @@ export function buildMemorySearchFilterClause(params: MemorySearchFilterInput): 
 		sql: parts.length > 0 ? ` AND ${parts.join(" AND ")}` : "",
 		args,
 	};
-	const scope = readScopeSql("m", readScope, { current: true });
-	return { sql: base.sql + scope.sql, args: [...base.args, ...scope.args] };
+	const scope = scopeSlotSql({ reader: scopeReader(readScope), alias: "m", kind: "memory", cols: { current: true } });
+	return { sql: base.sql + scope, args: base.args };
 }
 
 export function localAgentReach(

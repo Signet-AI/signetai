@@ -108,11 +108,18 @@ export function isPortableIdentityFile(name: string): boolean {
 	return IDENTITY_FILE_NAMES.some((allowed) => allowed === name);
 }
 
+export const MAX_EXPORT_AUTHORITY_RESTARTS = 2;
+
+function authorityChanged(error: unknown): boolean {
+	return error instanceof Error && "code" in error && error.code === "AUTHORITY_CHANGED";
+}
+
 export async function collectExportData(
 	agentsDir: string,
 	client: MaintenanceClient,
 	options: ExportOptions = {},
 	writePage?: (rows: readonly PortableExportRow[]) => void,
+	restartOutput?: () => void,
 ): Promise<ExportData> {
 	let agentYaml: string | null = null;
 	const yamlPath = join(agentsDir, "agent.yaml");
@@ -131,46 +138,72 @@ export async function collectExportData(
 	const relations: PortableRelation[] = [];
 	const counts = { memory: 0, entity: 0, relation: 0 };
 	const scope: MaintenanceScope = { kind: "workspaceBackup", principal: portablePrincipal };
-	const snapshot = await client.call("offline.exportOpen", {
-		now: new Date().toISOString(),
-		scope,
-		budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
-	});
-	try {
-		let cursor: string | undefined;
-		for (;;) {
-			const page = await client.call("offline.exportPage", {
-				scope,
-				snapshotId: snapshot.snapshotId,
-				cursor,
-				maxRows: MAINTENANCE_CAPS.maxExportPageRows,
-				maxBytes: 1048576,
-				includeEmbeddings: options.includeEmbeddings === true,
-			});
-			for (const row of page.rows) {
-				counts[row.kind]++;
-				if (writePage) continue;
-				if (row.kind === "memory") memories.push(row.row);
-				else if (row.kind === "entity") entities.push(row.row);
-				else relations.push(row.row);
+	const exportSnapshot = async () => {
+		const snapshot = await client.call("offline.exportOpen", {
+			now: new Date().toISOString(),
+			scope,
+			budget: { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 },
+		});
+		try {
+			let cursor: string | undefined;
+			for (;;) {
+				const page = await client.call("offline.exportPage", {
+					scope,
+					snapshotId: snapshot.snapshotId,
+					cursor,
+					maxRows: MAINTENANCE_CAPS.maxExportPageRows,
+					maxBytes: 1048576,
+					includeEmbeddings: options.includeEmbeddings === true,
+				});
+				for (const row of page.rows) {
+					counts[row.kind]++;
+					if (writePage) continue;
+					if (row.kind === "memory") memories.push(row.row);
+					else if (row.kind === "entity") entities.push(row.row);
+					else relations.push(row.row);
+				}
+				writePage?.(page.rows);
+				if (page.complete) break;
+				if (!page.nextCursor || page.nextCursor === cursor) throw new Error("Export snapshot made no progress");
+				cursor = page.nextCursor;
 			}
-			writePage?.(page.rows);
-			if (page.complete) break;
-			if (!page.nextCursor || page.nextCursor === cursor) throw new Error("Export snapshot made no progress");
-			cursor = page.nextCursor;
+		} catch (error) {
+			await client
+				.call("offline.exportClose", { scope, snapshotId: snapshot.snapshotId })
+				.catch((closeError: unknown) => {
+					console.warn(
+						`Export close also failed: ${closeError instanceof Error ? closeError.message : String(closeError)}; the daemon reclaims the snapshot when it expires`,
+					);
+					if (error instanceof Error) Reflect.set(error, "exportCloseError", closeError);
+				});
+			throw error;
 		}
-	} catch (error) {
-		await client
-			.call("offline.exportClose", { scope, snapshotId: snapshot.snapshotId })
-			.catch((closeError: unknown) => {
-				console.warn(
-					`Export close also failed: ${closeError instanceof Error ? closeError.message : String(closeError)}; the daemon reclaims the snapshot when it expires`,
+		await client.call("offline.exportClose", { scope, snapshotId: snapshot.snapshotId });
+		return snapshot;
+	};
+	let snapshot: Awaited<ReturnType<typeof exportSnapshot>> | undefined;
+	for (let restart = 0; snapshot === undefined; restart++) {
+		try {
+			snapshot = await exportSnapshot();
+		} catch (error) {
+			if (!authorityChanged(error)) throw error;
+			if (restart >= MAX_EXPORT_AUTHORITY_RESTARTS || (writePage && !restartOutput))
+				throw Object.assign(
+					new Error("export failed: permissions changed three times; run the export again", { cause: error }),
+					{ code: "AUTHORITY_CHANGED" },
 				);
-				if (error instanceof Error) Reflect.set(error, "exportCloseError", closeError);
-			});
-		throw error;
+			console.warn(
+				`export restarted: permissions changed during export (${restart + 1}/${MAX_EXPORT_AUTHORITY_RESTARTS})`,
+			);
+			memories.length = 0;
+			entities.length = 0;
+			relations.length = 0;
+			counts.memory = 0;
+			counts.entity = 0;
+			counts.relation = 0;
+			restartOutput?.();
+		}
 	}
-	await client.call("offline.exportClose", { scope, snapshotId: snapshot.snapshotId });
 	const skills: Array<{
 		name: string;
 		files: Array<{ path: string; content: string }>;

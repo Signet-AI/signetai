@@ -99,6 +99,24 @@ test("A16 actual HTTP writes reject classified destinations without persisted si
 			"startup integrity sweep durably complete",
 			Math.max(0, deadline - Date.now() - 5_000),
 		);
+		await until(
+			async () =>
+				sweep.read((db) => {
+					const checkpoints = db
+						.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='db_owner_maintenance_checkpoints'")
+						.get();
+					if (checkpoints === null) return false;
+					return (
+						db
+							.query(
+								"SELECT 1 FROM db_owner_maintenance_checkpoints WHERE job_key='fts.memories.startup' AND status='complete'",
+							)
+							.get() !== null
+					);
+				}),
+			"startup FTS recovery durably complete",
+			Math.max(0, deadline - Date.now() - 5_000),
+		);
 		const auditsBefore = sweep.read((db) =>
 			db.query<Record<string, unknown>, []>("SELECT * FROM audit_events ORDER BY id").all(),
 		);

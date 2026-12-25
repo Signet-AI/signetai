@@ -86,6 +86,7 @@ pub enum MaintenanceErrorCode {
     SchemaConflict,
     StaleEpoch,
     RequestIdConflict,
+    AuthorityChanged,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

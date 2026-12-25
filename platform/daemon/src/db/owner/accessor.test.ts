@@ -67,6 +67,8 @@ import {
 	runWriteTxAsync,
 	VEC_EMBEDDING_POST_READY_BUDGET_MS,
 	vecEmbeddingsSchemaNeedsRepair,
+	withScopedReadSession,
+	withoutReadSnapshot,
 } from "./accessor";
 import {
 	establishEventLoopHeartbeatBaseline,
@@ -110,6 +112,126 @@ describe("DbAccessor", () => {
 		});
 		expect(() => statement.get()).toThrow();
 		expect(await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT 2 AS value").get())).toEqual({ value: 2 });
+	});
+	test("a scoped read session pins one snapshot until a write or its end and then releases its connection", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		initDbAccessor(path);
+		const accessor = getDbAccessor();
+		await accessor.withWriteTxAsync((db) => db.exec("CREATE TABLE session_probe (value INTEGER)"));
+		const count = (db: import("./accessor").ReadDb): unknown => {
+			const row = db.prepare("SELECT count(*) AS n FROM session_probe").get();
+			return typeof row === "object" && row !== null && "n" in row ? row.n : null;
+		};
+		const seen = await withScopedReadSession(async () => {
+			const first = await accessor.withReadDbAsync(count);
+			const outside = new Database(path);
+			outside.exec("INSERT INTO session_probe VALUES (1)");
+			outside.close();
+			const second = await accessor.withReadDbAsync(count);
+			await accessor.withWriteTxAsync((db) => db.exec("INSERT INTO session_probe VALUES (2)"));
+			const third = await accessor.withReadDbAsync(count);
+			await expect(withScopedReadSession(async () => undefined)).rejects.toThrow("already open");
+			return [first, second, third];
+		});
+		expect(seen).toEqual([0, 0, 2]);
+		expect(await accessor.withReadDbAsync(count)).toBe(2);
+		await expect(
+			withScopedReadSession(async () => {
+				await accessor.withReadDbAsync(count);
+				throw new Error("job failed");
+			}),
+		).rejects.toThrow("job failed");
+		await accessor.withWriteTxAsync((db) => db.exec("INSERT INTO session_probe VALUES (3)"));
+		expect(await accessor.withReadDbAsync(count)).toBe(3);
+		expect(await withScopedReadSession(async () => await accessor.withReadDbAsync(count))).toBe(3);
+	});
+	test("a scoped read session ends its snapshot for an external wait and reopens it on the next read", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		initDbAccessor(path);
+		const accessor = getDbAccessor();
+		await accessor.withWriteTxAsync((db) => db.exec("CREATE TABLE session_probe (value INTEGER)"));
+		await accessor.withWriteTxAsync((db) => db.exec("INSERT INTO session_probe VALUES (0)"));
+		const count = (db: import("./accessor").ReadDb): unknown => {
+			const row = db.prepare("SELECT count(*) AS n FROM session_probe").get();
+			return typeof row === "object" && row !== null && "n" in row ? row.n : null;
+		};
+		const commitAndCheckpoint = (): unknown => {
+			const outside = Bun.spawnSync([
+				process.execPath,
+				"-e",
+				[
+					'const db = new (require("bun:sqlite").Database)(process.argv[1]);',
+					'db.exec("INSERT INTO session_probe VALUES (1)");',
+					'db.exec("PRAGMA busy_timeout = 0");',
+					'console.log(JSON.stringify(db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()));',
+				].join("\n"),
+				path,
+			]);
+			const row: unknown = JSON.parse(outside.stdout.toString());
+			return typeof row === "object" && row !== null && "busy" in row ? row.busy : null;
+		};
+		const seen = await withScopedReadSession(async () => {
+			const first = await accessor.withReadDbAsync(count);
+			const pinned = commitAndCheckpoint();
+			const waiting = await withoutReadSnapshot(async () => {
+				const released = commitAndCheckpoint();
+				const read = await accessor.withReadDbAsync(count);
+				return { released, read, afterRead: commitAndCheckpoint() };
+			});
+			const reopened = await accessor.withReadDbAsync(count);
+			commitAndCheckpoint();
+			const sameSnapshot = await accessor.withReadDbAsync(count);
+			return { first, pinned, waiting, reopened, sameSnapshot };
+		});
+		expect(seen).toEqual({
+			first: 1,
+			pinned: 1,
+			waiting: { released: 0, read: 3, afterRead: 0 },
+			reopened: 4,
+			sameSnapshot: 4,
+		});
+		expect(await withoutReadSnapshot(async () => await accessor.withReadDbAsync(count))).toBe(5);
+	});
+	test("a failed external-wait commit does not unpin subsequent reads in the session", async () => {
+		const path = tmpDbPath();
+		cleanupDirs.push(join(path, ".."));
+		initDbAccessor(path);
+		const accessor = getDbAccessor();
+		await accessor.withWriteTxAsync((db) => db.exec("CREATE TABLE session_probe (value INTEGER)"));
+		const count = (db: import("./accessor").ReadDb) => db.prepare("SELECT count(*) AS n FROM session_probe").get();
+		await withScopedReadSession(async () => {
+			const restore = await accessor.withReadDbAsync((db) => {
+				if (!("exec" in db) || typeof db.exec !== "function") throw new Error("Expected a SQLite connection");
+				const exec = db.exec;
+				Object.assign(db, {
+					exec(sql: string) {
+						if (sql === "COMMIT") {
+							Reflect.apply(exec, db, ["ROLLBACK"]);
+							throw new Error("injected COMMIT failure");
+						}
+						Reflect.apply(exec, db, [sql]);
+					},
+				});
+				return () => Object.assign(db, { exec });
+			});
+			try {
+				await expect(withoutReadSnapshot(async () => undefined)).rejects.toThrow("injected COMMIT failure");
+			} finally {
+				restore();
+			}
+			expect(await accessor.withReadDbAsync(count)).toEqual({ n: 0 });
+			const outside = Bun.spawnSync([
+				process.execPath,
+				"-e",
+				'new (require("bun:sqlite").Database)(process.argv[1]).exec("INSERT INTO session_probe VALUES (1)")',
+				path,
+			]);
+			expect(outside.exitCode).toBe(0);
+			expect(await accessor.withReadDbAsync(count)).toEqual({ n: 0 });
+		});
+		expect(await accessor.withReadDbAsync(count)).toEqual({ n: 1 });
 	});
 	test("rolled-back writes release statements and leave the writer reusable", () => {
 		const path = tmpDbPath();
@@ -766,7 +888,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:761" },
+				{ siteToken: "db/owner/accessor.test.ts:883" },
 			);
 		} finally {
 			Date.now = realNow;
@@ -799,7 +921,7 @@ describe("DbAccessor", () => {
 				recordEventLoopHeartbeat(5_000, 2_000);
 				state.latched = getEventLoopLiveness(5_000);
 				db.prepare("SELECT 1").get();
-			}, "db/owner/accessor.test.ts:796");
+			}, "db/owner/accessor.test.ts:918");
 		} finally {
 			Date.now = realNow;
 		}
@@ -833,7 +955,7 @@ describe("DbAccessor", () => {
 					state.latched = getEventLoopLiveness(5_000);
 					db.prepare("SELECT 1").get();
 				},
-				{ siteToken: "db/owner/accessor.test.ts:828" },
+				{ siteToken: "db/owner/accessor.test.ts:950" },
 			);
 		} finally {
 			Date.now = realNow;

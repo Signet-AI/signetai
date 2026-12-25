@@ -90,42 +90,6 @@ function tsBuildExactKnnEdges(projected: readonly number[][], k: number): [numbe
 	return result;
 }
 
-function tsMergeHybridScores(
-	vectorIds: string[],
-	vectorScores: number[],
-	keywordIds: string[],
-	keywordScores: number[],
-	alpha: number,
-	minScore: number,
-): { id: string; score: number; source: string }[] {
-	const vectorMap = new Map(vectorIds.map((id, i) => [id, vectorScores[i]]));
-	const keywordMap = new Map(keywordIds.map((id, i) => [id, keywordScores[i]]));
-	const allIds = new Set([...vectorIds, ...keywordIds]);
-	const results: { id: string; score: number; source: string }[] = [];
-
-	for (const id of allIds) {
-		const vs = vectorMap.get(id) ?? 0;
-		const ks = keywordMap.get(id) ?? 0;
-		let score: number;
-		let source: string;
-		if (vs > 0 && ks > 0) {
-			score = alpha * vs + (1 - alpha) * ks;
-			source = "hybrid";
-		} else if (vs > 0) {
-			score = vs;
-			source = "vector";
-		} else {
-			score = ks;
-			source = "keyword";
-		}
-		if (score >= minScore) {
-			results.push({ id, score, source });
-		}
-	}
-	results.sort((a, b) => b.score - a.score);
-	return results;
-}
-
 function tsSquaredDistance(a: readonly number[], b: readonly number[]): number {
 	let distance = 0;
 	for (let i = 0; i < a.length; i++) {
@@ -139,57 +103,6 @@ function tsVectorToBlob(vec: readonly number[]): Buffer {
 	const f32 = new Float32Array(vec);
 	return Buffer.from(f32.buffer.slice(0));
 }
-
-describeNative("cosineSimilarity", () => {
-	test("identical vectors return 1", () => {
-		const v = new Float32Array([1, 2, 3]);
-		expect(native.cosineSimilarity(v, v)).toBeCloseTo(1.0, 10);
-	});
-
-	test("orthogonal vectors return 0", () => {
-		const a = new Float32Array([1, 0, 0]);
-		const b = new Float32Array([0, 1, 0]);
-		expect(native.cosineSimilarity(a, b)).toBeCloseTo(0.0, 10);
-	});
-
-	test("opposite vectors return -1", () => {
-		const a = new Float32Array([1, 0, 0]);
-		const b = new Float32Array([-1, 0, 0]);
-		expect(native.cosineSimilarity(a, b)).toBeCloseTo(-1.0, 10);
-	});
-
-	test("zero vector returns 0", () => {
-		const a = new Float32Array([0, 0, 0]);
-		const b = new Float32Array([1, 2, 3]);
-		expect(native.cosineSimilarity(a, b)).toBe(0);
-	});
-
-	test("empty vectors return 0", () => {
-		const a = new Float32Array([]);
-		const b = new Float32Array([]);
-		expect(native.cosineSimilarity(a, b)).toBe(0);
-	});
-
-	test("mismatched lengths truncate to shorter", () => {
-		const a = new Float32Array([1, 0, 0, 99]);
-		const b = new Float32Array([1, 0, 0]);
-		expect(native.cosineSimilarity(a, b)).toBeCloseTo(1.0, 5);
-	});
-
-	test("parity with TS on random 768-dim vectors", () => {
-		for (let t = 0; t < 50; t++) {
-			const a = new Float32Array(768);
-			const b = new Float32Array(768);
-			for (let i = 0; i < 768; i++) {
-				a[i] = Math.random() * 2 - 1;
-				b[i] = Math.random() * 2 - 1;
-			}
-			const rust = native.cosineSimilarity(a, b);
-			const ts = tsCosineSimilarity(a, b);
-			expect(Math.abs(rust - ts)).toBeLessThan(1e-7);
-		}
-	});
-});
 
 describeNative("squaredDistance", () => {
 	test("identical points return 0", () => {
@@ -268,17 +181,17 @@ describeNative("vectorToBlob + blobToVector", () => {
 });
 
 describeNative("batchCosineSimilarity", () => {
-	test("single row matches individual cosineSimilarity", () => {
+	test("single row matches the cosine reference", () => {
 		const query = new Float32Array([1, 2, 3]);
 		const row = new Float32Array([4, 5, 6]);
 		const matrix = Buffer.from(row.buffer.slice(0));
 		const batch = native.batchCosineSimilarity(query, matrix, 3);
-		const single = native.cosineSimilarity(query, row);
+		const single = tsCosineSimilarity(query, row);
 		expect(batch.length).toBe(1);
 		expect(Math.abs(batch[0] - single)).toBeLessThan(1e-10);
 	});
 
-	test("multiple rows match N individual calls", () => {
+	test("multiple rows match the cosine reference per row", () => {
 		const dim = 128;
 		const n = 20;
 		const query = new Float32Array(dim);
@@ -300,7 +213,7 @@ describeNative("batchCosineSimilarity", () => {
 		expect(batch.length).toBe(n);
 
 		for (let r = 0; r < n; r++) {
-			const single = native.cosineSimilarity(query, rows[r]);
+			const single = tsCosineSimilarity(query, rows[r]);
 			expect(Math.abs(batch[r] - single)).toBeLessThan(1e-7);
 		}
 	});
@@ -468,59 +381,5 @@ describeNative("normaliseAxes", () => {
 		const result = native.normaliseAxes([], [], null, 420);
 		expect(result.xs).toEqual([]);
 		expect(result.ys).toEqual([]);
-	});
-});
-
-describeNative("mergeHybridScores", () => {
-	test("parity with TS merge logic", () => {
-		const vectorIds = ["a", "b", "c"];
-		const vectorScores = [0.9, 0.7, 0.5];
-		const keywordIds = ["b", "c", "d"];
-		const keywordScores = [0.8, 0.6, 0.4];
-		const alpha = 0.7;
-		const minScore = 0.1;
-
-		const rust = native.mergeHybridScores(vectorIds, vectorScores, keywordIds, keywordScores, alpha, minScore);
-		const ts = tsMergeHybridScores(vectorIds, vectorScores, keywordIds, keywordScores, alpha, minScore);
-
-		expect(rust.length).toBe(ts.length);
-		for (let i = 0; i < rust.length; i++) {
-			expect(rust[i].id).toBe(ts[i].id);
-			expect(Math.abs(rust[i].score - ts[i].score)).toBeLessThan(1e-10);
-			expect(rust[i].source).toBe(ts[i].source);
-		}
-	});
-
-	test("vector-only items get source 'vector'", () => {
-		const result = native.mergeHybridScores(["a"], [0.9], [], [], 0.5, 0.0);
-		expect(result.length).toBe(1);
-		expect(result[0].source).toBe("vector");
-		expect(result[0].score).toBe(0.9);
-	});
-
-	test("keyword-only items get source 'keyword'", () => {
-		const result = native.mergeHybridScores([], [], ["a"], [0.8], 0.5, 0.0);
-		expect(result.length).toBe(1);
-		expect(result[0].source).toBe("keyword");
-	});
-
-	test("hybrid items blend with alpha", () => {
-		const result = native.mergeHybridScores(["a"], [1.0], ["a"], [0.5], 0.7, 0.0);
-		expect(result.length).toBe(1);
-		expect(result[0].source).toBe("hybrid");
-		expect(result[0].score).toBeCloseTo(0.85, 10);
-	});
-
-	test("minScore filters low results", () => {
-		const result = native.mergeHybridScores(["a", "b"], [0.9, 0.05], [], [], 0.5, 0.1);
-		expect(result.length).toBe(1);
-		expect(result[0].id).toBe("a");
-	});
-
-	test("results are sorted descending by score", () => {
-		const result = native.mergeHybridScores(["a", "b", "c"], [0.3, 0.9, 0.6], [], [], 0.5, 0.0);
-		for (let i = 1; i < result.length; i++) {
-			expect(result[i].score).toBeLessThanOrEqual(result[i - 1].score);
-		}
 	});
 });

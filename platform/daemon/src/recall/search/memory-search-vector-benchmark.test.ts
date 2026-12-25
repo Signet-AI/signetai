@@ -3,7 +3,10 @@ import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ReadScope, vectorSearchWithMetadata } from "@signet/core";
+import type { ReadScope } from "@signet/core";
+import { isolationCall, open } from "@signet/core-binding";
+import { localReaderScope } from "../../../test-support/reader-scope";
+import { scopeReader } from "../scope/read-scope";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
@@ -30,7 +33,11 @@ const BASES = [
 	"Benchmark results for the vector index after re-embedding the corpus.",
 	"Notes on onboarding a new contributor to the daemon codebase.",
 ] as const;
-const OWN: ReadScope = { reach: { kind: "own", agentId: "default" }, compartments: [], projects: null };
+const OWN: ReadScope = localReaderScope({
+	reach: { kind: "own", agentId: "default" },
+	compartments: [],
+	projects: null,
+});
 
 function positiveInteger(name: string, fallback: number): number {
 	const value = Number(process.env[name] ?? fallback);
@@ -152,6 +159,11 @@ function percentiles(samples: readonly number[]): { readonly p50: number; readon
 			expect(config.search.top_k).toBe(20);
 			const coreLimits = [10, 20, 40];
 			const coreDurations = new Map<number, number[]>(coreLimits.map((limit) => [limit, []]));
+			const search = open(join(dir, "memory", "memories.db"), {
+				networkFilesystem: false,
+				readonly: true,
+				now: new Date().toISOString(),
+			});
 			for (let index = 0; index < warmups + coreSamples; index++) {
 				const query = queryVectors[index % queryVectors.length] ?? queryVectors[0];
 				if (!query) throw new Error("missing query vector");
@@ -159,15 +171,21 @@ function percentiles(samples: readonly number[]): { readonly p50: number; readon
 				const order = [...coreLimits.slice(offset), ...coreLimits.slice(0, offset)];
 				for (const limit of order) {
 					const start = performance.now();
-					const response = getSyncDbAccessor().withReadDb((db) =>
-						vectorSearchWithMetadata(db, query, { limit, readScope: OWN }),
-					);
+					const response = isolationCall(search, "search.vector", {
+						reader: scopeReader(OWN),
+						queryEmbedding: [...query],
+						filters: {},
+						currentOnly: false,
+						limit,
+						maxScanRows: limit,
+					});
 					const elapsed = performance.now() - start;
 					expect(response.results.length).toBe(limit);
 					if (index >= warmups) coreDurations.get(limit)?.push(elapsed);
 				}
 			}
 
+			search.close();
 			const recallDurations: number[] = [];
 			const sourceStageDurations: number[] = [];
 			for (let index = 0; index < warmups + samples; index++) {

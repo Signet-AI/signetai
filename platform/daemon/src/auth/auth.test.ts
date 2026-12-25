@@ -11,7 +11,7 @@ import {
 	requireRateLimit,
 } from "./middleware";
 import { hashPassword, verifyPasswordHash } from "./password";
-import { checkPermission, checkScope } from "./policy";
+import { checkPermission, checkScope } from "./middleware";
 import { AuthRateLimiter } from "./rate-limiter";
 import { createToken, generateSecret, loadOrCreateSecret, verifyToken } from "./tokens";
 import type { TokenClaims, TokenRole } from "./types";

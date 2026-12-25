@@ -1,8 +1,16 @@
 import {
+	isolationCall,
+	maintenanceCall,
 	migrate,
+	open,
 	openConnection,
 	initializeFtsPartitionRepairs as partitionRepair,
+	type ClassificationJobProgress,
+	type ClassificationTarget,
 	type Connection as Database,
+	type CoreHandle,
+	type IsolationPrincipal,
+	type ReaderInput,
 } from "@signet/core-binding";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -11,23 +19,15 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import {
-	admittedFtsShardTables,
 	withFtsAdmissionWrites,
-	beginFtsAdmissionRepairInTx,
-	stepFtsAdmissionRepairInTx,
-	publishFtsAdmissionRepairInTx,
-	prepareFtsAdmissionFenceInTx,
-	publishFtsAdmissionFenceInTx,
+	flushFtsAdmissionWrites,
 	repairFtsAdmissionStepInTx,
 	hasPendingFtsAdmissionRepair,
 	FTS_BASES,
 	installCompartmentFts,
-	cancelFtsAdmissionFenceInTx,
 } from "../../src/compartment-shards";
 
 import type { FtsBase } from "../../src/compartment-shards";
-import type { ReadScope } from "../../src/read-scope";
-import { keywordSearch } from "../../src/search";
 
 let templateDirectory = "";
 let templatePath = "";
@@ -35,28 +35,46 @@ const fixtureConnections: Database[] = [];
 beforeAll(() => {
 	templateDirectory = mkdtempSync(join(tmpdir(), "fts-prefix-"));
 	templatePath = join(templateDirectory, "prefix.db");
-	migrate(templatePath, { networkFilesystem: false, targetVersion: 190, now: new Date().toISOString() });
+	migrate(templatePath, { networkFilesystem: false, now: new Date().toISOString() });
 });
 afterEach(() => {
 	for (const connection of fixtureConnections.splice(0)) connection.close();
 });
 afterAll(() => rmSync(templateDirectory, { recursive: true, force: true }));
 
-function fixture(path = ":memory:", drain = true) {
-	if (path !== ":memory:" && !existsSync(path)) copyFileSync(templatePath, path);
-	const raw = openConnection(path, {
+const handles = new WeakMap<object, CoreHandle>();
+function connect(path: string, repairWrite = false): Database {
+	const handle = open(path, {
 		networkFilesystem: false,
 		repair: true,
+		repairWrite,
 		lock: "file",
 		now: new Date().toISOString(),
 	});
+	const raw = handle.connection();
+	handles.set(raw, handle);
+	return raw;
+}
+function coreHandle(db: object): CoreHandle {
+	const handle = handles.get(db);
+	if (!handle) throw new Error("fixture core handle missing");
+	return handle;
+}
+function admissionWrites<T extends Database>(raw: T): T {
+	const db = withFtsAdmissionWrites(raw);
+	handles.set(db, coreHandle(raw));
+	return db;
+}
+function fixture(path = ":memory:", drain = true) {
+	if (path !== ":memory:" && !existsSync(path)) copyFileSync(templatePath, path);
+	const raw = connect(path);
 	fixtureConnections.push(raw);
-	if (path === ":memory:") raw.migrate({ targetVersion: 190, now: new Date().toISOString() });
+	if (path === ":memory:") raw.migrate({ now: new Date().toISOString() });
 	raw.exec(
-		"DELETE FROM agents; INSERT INTO agents(id,created_at,updated_at) VALUES('alice','fixture','fixture'),('bob','fixture','fixture')",
+		"DELETE FROM agents WHERE 1; INSERT INTO users(id,username,display_name,role,status) VALUES('alice-user','alice','alice','member','active'); INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('alice-session','alice-user','browser','h','2099-01-01T00:00:00.000Z'); INSERT INTO agents(id,created_at,updated_at) VALUES('alice','fixture','fixture'),('bob','fixture','fixture'),('org-agent','fixture','fixture'); UPDATE organization SET claimed_at='2020-01-01T00:00:00.000Z',organization_agent_id='org-agent',legacy_key_deadline=NULL WHERE id=1",
 	);
 	installCompartmentFts(raw, "memories_fts", null);
-	const db = withFtsAdmissionWrites(raw);
+	const db = admissionWrites(raw);
 	for (const base of drain ? FTS_BASES : []) {
 		let ready = false;
 		for (let turn = 0; turn < 10 && !ready; turn++) ready = repairFtsAdmissionStepInTx(raw, base).phase === "ready";
@@ -64,13 +82,120 @@ function fixture(path = ":memory:", drain = true) {
 	}
 	return { raw, db };
 }
-const scope: ReadScope = {
-	organizationMode: true,
-	reach: { kind: "own", agentId: "alice" },
-	compartments: [],
-	projects: null,
-	inFlightUserId: "alice-user",
+function reader(agentId = "alice", projects: string[] | null = null): ReaderInput {
+	return {
+		principal: {
+			kind: "user",
+			userId: "alice-user",
+			credential: { kind: "session", id: "alice-session" },
+			role: "member",
+			permissions: ["recall"],
+			compliance: false,
+			sessionId: "alice-session",
+			sourceKeyId: null,
+			boundAgentId: null,
+			allowedProjects: null,
+		},
+		requestedReach: { kind: "own", agentId },
+		projects,
+		now: new Date().toISOString(),
+	};
+}
+function admittedFtsShardTables(db: object, base: FtsBase, agentId = "alice", projects: string[] | null = null) {
+	const answer = isolationCall(coreHandle(db), "content.read", {
+		reader: reader(agentId, projects),
+		read: { op: "shards", base },
+	});
+	if (answer.op !== "shards") throw new Error(`content.read answered ${answer.op}`);
+	return answer.result;
+}
+function keywordSearch(db: object, query: string, limit: number, agentId = "alice") {
+	return isolationCall(coreHandle(db), "search.keyword", {
+		reader: reader(agentId),
+		query,
+		filters: {},
+		limit,
+	}).results.map(({ id, score }) => ({ id, score }));
+}
+const officer: IsolationPrincipal = {
+	kind: "user",
+	userId: "officer-user",
+	credential: { kind: "session", id: "officer-session" },
+	role: "admin",
+	permissions: ["remember", "recall", "modify", "forget", "recover", "admin", "classify", "audit"],
+	compliance: true,
+	sessionId: "officer-session",
+	sourceKeyId: null,
+	boundAgentId: null,
+	allowedProjects: null,
 };
+function stageClassification(db: Database, id: "cls_hidden" | "cls_shared", target: ClassificationTarget): string {
+	db.exec(
+		"INSERT OR IGNORE INTO users(id,username,display_name,role,compliance,status) VALUES('officer-user','officer','officer','admin',1,'active'); INSERT OR IGNORE INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('officer-session','officer-user','browser','h','2099-01-01T00:00:00.000Z'); INSERT OR IGNORE INTO classifications(id,name) VALUES('cls_hidden','Hidden'),('cls_shared','Shared'); INSERT OR IGNORE INTO classification_audience VALUES('cls_shared','user','alice-user')",
+	);
+	for (const [projection, store] of [
+		["vec_embeddings", "embeddings"],
+		["vec_embeddings_staging", "embeddings_staging"],
+	] as const) {
+		let phase = "";
+		for (let turn = 0; turn < 20 && phase !== "ready" && phase !== "unavailable"; turn++)
+			phase = maintenanceCall(coreHandle(db), "index.admissionRepairStep", {
+				requestId: crypto.randomUUID(),
+				now: new Date().toISOString(),
+				scope: {
+					kind: "workspaceBackup",
+					principal: { kind: "workspaceMaintenance", operatorId: "fts-admission-test", local: true },
+				},
+				projection,
+				store,
+				budget: { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
+			}).phase;
+		expect(["ready", "unavailable"]).toContain(phase);
+	}
+	const queued = isolationCall(coreHandle(db), "classification.mutate", {
+		op: "enqueue",
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		principal: officer,
+		id,
+		target,
+		remove: false,
+	});
+	if (queued.op !== "enqueue") throw new Error(`classification.mutate answered ${queued.op}`);
+	return queued.result.jobId;
+}
+function executeTurn(db: object, jobId: string, agentId: string): ClassificationJobProgress {
+	const turn = isolationCall(coreHandle(db), "classification.mutate", {
+		op: "execute",
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		principal: { kind: "systemJob", jobId, agentId },
+		jobId,
+	});
+	if (turn.op !== "execute") throw new Error(`classification.mutate answered ${turn.op}`);
+	return turn.result;
+}
+function preparing(raw: Database, jobId: string): boolean {
+	return (
+		raw.query<{ kind: string }, [string]>("SELECT kind FROM org_jobs WHERE id=?").get(jobId)?.kind ===
+		"classify-preparing"
+	);
+}
+function fence(raw: Database, jobId: string): string | undefined {
+	return raw
+		.query<{ phase: string }, [string]>("SELECT phase FROM fts_shard_repairs WHERE base='memories_fts' AND job_id=?")
+		.get(jobId)?.phase;
+}
+function runJob(raw: Database, jobId: string, agentId: string, between: () => void = () => {}): number {
+	for (let turn = 1; turn <= 100; turn++) {
+		const progress = executeTurn(raw, jobId, agentId);
+		if (progress.status === "complete") return turn;
+		if (progress.status !== "running" && progress.status !== "pending")
+			throw new Error(`classification job ended ${progress.status}`);
+		between();
+	}
+	throw new Error("classification job did not finish");
+}
 
 for (const base of FTS_BASES)
 	test(`${base} keeps native BM25, snippets, and order independent of hidden agents`, () => {
@@ -106,7 +231,7 @@ for (const base of FTS_BASES)
 			insert("V1", "alpha alpha status report", "alice");
 			insert("V2", "beta status report notes", "alice");
 			const read = () =>
-				admittedFtsShardTables(raw, base, scope).flatMap((table) =>
+				admittedFtsShardTables(raw, base).flatMap((table) =>
 					raw
 						.prepare<{ rowid: number; rank: number; excerpt: string }, []>(
 							`SELECT rowid,bm25(${table}) rank,snippet(${table},0,'[',']','...',20) excerpt FROM ${table} WHERE ${table} MATCH 'alpha OR beta' ORDER BY rank,rowid`,
@@ -171,17 +296,10 @@ for (const base of FTS_BASES)
 		}
 	});
 
-function prepareAgentFence(raw: Database, job: string, agent: string): number[] {
-	raw
-		.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES(?,'classify-preparing','pending',?)")
-		.run(job, JSON.stringify({ id: `cls-${job}`, target: { kind: "agent", id: agent, agentId: agent } }));
-	const work: number[] = [];
-	for (let turn = 0; turn < 100; turn++) {
-		const result = prepareFtsAdmissionFenceInTx(raw, job, 100, performance.now() + 1000);
-		work.push(result.updated);
-		if (result.prepared) return work;
-	}
-	throw new Error("fence did not prepare");
+function bulk(db: Database, prefix: string, agent: string, count = 150): void {
+	db.prepare(
+		"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<?) INSERT INTO memories(id,content,agent_id,visibility,project,created_at,updated_at) SELECT ?||i,'filler note',?,'private',NULL,'2026-12-09','2026-12-09' FROM c",
+	).run(count, prefix, agent);
 }
 
 function drainAdmission(raw: Database): void {
@@ -192,49 +310,60 @@ function drainAdmission(raw: Database): void {
 	}
 }
 
-test("another agent's writes during a prepared fence retain unique keyword results", () => {
+test("another agent's writes during fence preparation retain unique keyword results", () => {
 	const { raw, db } = fixture();
 	try {
 		db.prepare(
 			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A1','alpha one','alice','global','2026-12-09','2026-12-09'),('B1','alpha bob','bob','private','2026-12-09','2026-12-09')",
 		).run();
-		prepareAgentFence(raw, "bob-job", "bob");
-		db.prepare(
-			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A2','alpha two','alice','global','2026-12-09','2026-12-09')",
-		).run();
-		db.prepare("UPDATE memories SET content='alpha one edited' WHERE id='A1'").run();
-		publishFtsAdmissionFenceInTx(raw, "bob-job");
-		for (const drained of [false, true]) {
-			if (drained) drainAdmission(raw);
-			expect(
-				keywordSearch(raw, "alpha", 20, scope)
-					.map((row) => row.id)
-					.sort(),
-			).toEqual(["A1", "A2"]);
-			expect(keywordSearch(raw, "edited", 20, scope).map((row) => row.id)).toEqual(["A1"]);
-			expect(
-				keywordSearch(raw, "alpha", 20, { ...scope, reach: { kind: "own", agentId: "bob" } }).map((row) => row.id),
-			).toEqual(["B1"]);
-			expect(raw.query(duplicateMembers).all()).toEqual([]);
-		}
+		bulk(db, "BF", "bob");
+		drainAdmission(raw);
+		const jobId = stageClassification(raw, "cls_shared", { kind: "agent", id: "bob", agentId: "bob" });
+		let wrote = false;
+		runJob(raw, jobId, "bob", () => {
+			if (wrote || fence(raw, jobId) !== "prepared") return;
+			db.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A2','alpha two','alice','global','2026-12-09','2026-12-09')",
+			).run();
+			db.prepare("UPDATE memories SET content='alpha one edited' WHERE id='A1'").run();
+			wrote = true;
+		});
+		expect(wrote).toBe(true);
+		expect(raw.query(duplicateMembers).all()).toEqual([]);
+		drainAdmission(raw);
+		expect(
+			keywordSearch(raw, "alpha", 20)
+				.map((row) => row.id)
+				.sort(),
+		).toEqual(["A1", "A2"]);
+		expect(keywordSearch(raw, "edited", 20).map((row) => row.id)).toEqual(["A1"]);
+		expect(keywordSearch(raw, "alpha", 20, "bob").map((row) => row.id)).toEqual(["B1"]);
+		expect(raw.query(duplicateMembers).all()).toEqual([]);
 	} finally {
 		raw.close();
 	}
 });
 
 test("startup duplicate scanning does not schedule work while a fence owns the base", () => {
-	const { raw } = fixture();
+	const { raw, db: writer } = fixture();
+	bulk(writer, "BF", "bob");
+	drainAdmission(raw);
 	raw.exec("DELETE FROM fts_shard_repairs WHERE base='memories_fts:duplicate_scan'");
 	const directory = mkdtempSync(join(tmpdir(), "native-fts-restart-"));
 	const path = join(directory, "restart.db");
 	raw.prepare("VACUUM INTO ?").run(path);
 	raw.close();
-	const restarted = openConnection(path, { networkFilesystem: false, repair: true, now: new Date().toISOString() });
+	const restarted = connect(path, true);
 	try {
-		const db = withFtsAdmissionWrites(restarted);
-		prepareAgentFence(db, "bob-job", "bob");
-		expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(false);
-		publishFtsAdmissionFenceInTx(db, "bob-job");
+		const db = admissionWrites(restarted);
+		const jobId = stageClassification(db, "cls_shared", { kind: "agent", id: "bob", agentId: "bob" });
+		let owned = 0;
+		runJob(restarted, jobId, "bob", () => {
+			if (fence(restarted, jobId) === undefined) return;
+			expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(false);
+			owned++;
+		});
+		expect(owned).toBeGreaterThan(0);
 		expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(true);
 		drainAdmission(db);
 		expect(hasPendingFtsAdmissionRepair(db, "memories_fts")).toBe(false);
@@ -252,7 +381,7 @@ test("opening a writer repairs duplicate live partitions persisted by an earlier
 		db.prepare(
 			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A1','alpha alice','alice','global','2026-12-09','2026-12-09'),('B1','alpha bob','bob','private','2026-12-09','2026-12-09')",
 		).run();
-		const before = keywordSearch(raw, "alpha", 20, scope);
+		const before = keywordSearch(raw, "alpha", 20);
 		raw.exec(
 			"INSERT INTO fts_shard_keys(base,generation,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count) SELECT base,generation+1,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count FROM fts_shard_keys WHERE agent_id='alice';UPDATE fts_shard_repairs SET active_generation=active_generation+1,last_generation=last_generation+1 WHERE base='memories_fts';DELETE FROM fts_shard_repairs WHERE base='memories_fts:duplicate_scan'",
 		);
@@ -264,22 +393,20 @@ test("opening a writer repairs duplicate live partitions persisted by an earlier
 				"SELECT base,generation+1,rowid,",
 			),
 		);
-		expect(keywordSearch(raw, "alpha", 20, scope)).toHaveLength(2);
+		expect(keywordSearch(raw, "alpha", 20)).toHaveLength(2);
 		raw.close();
-		const reopened = openConnection(path, {
-			networkFilesystem: false,
-			repair: true,
-			lock: "file",
-			now: new Date().toISOString(),
-		});
+		const reopened = connect(path);
 		try {
-			const owner = withFtsAdmissionWrites(reopened);
+			const owner = admissionWrites(reopened);
 			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
 			owner.exec("BEGIN");
+			const expired = repairFtsAdmissionStepInTx(owner, "memories_fts", 1, performance.now() - 1);
+			expect(expired.updated).toBe(0);
+			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
 			expect(repairFtsAdmissionStepInTx(owner, "memories_fts", 1).updated).toBeLessThanOrEqual(1);
 			owner.exec("ROLLBACK");
 			drainAdmission(owner);
-			expect(keywordSearch(reopened, "alpha", 20, scope)).toEqual(before);
+			expect(keywordSearch(reopened, "alpha", 20)).toEqual(before);
 			expect(
 				reopened
 					.query(
@@ -311,7 +438,7 @@ for (const wrapped of [false, true])
 				)
 				.run();
 			drainAdmission(raw);
-			const matches = admittedFtsShardTables(raw, "memory_hints_fts", scope).flatMap((table) =>
+			const matches = admittedFtsShardTables(raw, "memory_hints_fts").flatMap((table) =>
 				raw.prepare(`SELECT rowid FROM ${table} WHERE ${table} MATCH 'zebra'`).all(),
 			);
 			expect(matches).toEqual([{ rowid: 1 }]);
@@ -326,13 +453,13 @@ test("the core keyword entry point uses read-admission shards", () => {
 		db.prepare(
 			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha alpha status report','alice','global','2026-12-09','2026-12-09'),('V2','alpha beta status report notes','alice','global','2026-12-09','2026-12-09')",
 		).run();
-		const before = keywordSearch(raw, "alpha", 20, scope);
+		const before = keywordSearch(raw, "alpha", 20);
 		expect(before.map((row) => row.id)).toEqual(["V1", "V2"]);
 		for (let i = 0; i < 3; i++)
 			db.prepare(
 				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,?,'bob','private','2026-12-09','2026-12-09')",
 			).run(`H${i}`, `alpha private ${i}`);
-		expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
+		expect(keywordSearch(raw, "alpha", 20)).toEqual(before);
 	} finally {
 		raw.close();
 	}
@@ -346,17 +473,13 @@ test("another agent's classification cannot split a subsequent visible keyword w
 			db.prepare(
 				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha alpha status report','alice','global','2026-12-09','2026-12-09'),('V2','beta status report notes','alice','global','2026-12-09','2026-12-09'),('H','alpha private','bob','private','2026-12-09','2026-12-09')",
 			).run();
-		changed.raw
-			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
-			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "agent", id: "bob", agentId: "bob" } }));
-		let prepared = false;
-		for (let turn = 0; turn < 100 && !prepared; turn++)
-			prepared = prepareFtsAdmissionFenceInTx(changed.raw, "job", 2, performance.now() + 100).prepared;
-		expect(prepared).toBe(true);
-		changed.raw.prepare("UPDATE org_jobs SET kind='classify' WHERE id='job'").run();
-		publishFtsAdmissionFenceInTx(changed.raw, "job");
+		runJob(
+			changed.raw,
+			stageClassification(changed.raw, "cls_hidden", { kind: "agent", id: "bob", agentId: "bob" }),
+			"bob",
+		);
 		const read = (raw: Database) =>
-			admittedFtsShardTables(raw, "memories_fts", scope).flatMap((table) =>
+			admittedFtsShardTables(raw, "memories_fts").flatMap((table) =>
 				raw
 					.prepare<{ id: string; rank: number }, []>(
 						`SELECT m.id,bm25(${table}) rank FROM ${table} JOIN memories m ON m.rowid=${table}.rowid WHERE ${table} MATCH 'alpha OR beta' ORDER BY rank,m.id`,
@@ -381,16 +504,21 @@ test("cancelling a prepared keyword fence removes its shadow shards and journals
 		const original = raw
 			.query("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB '*_fts__admission_[0-9]*' ORDER BY name")
 			.all();
-		raw
-			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
-			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "memory", id: "V1", agentId: "alice" } }));
-		let prepared = false;
-		for (let turn = 0; turn < 100 && !prepared; turn++)
-			prepared = prepareFtsAdmissionFenceInTx(raw, "job", 2, performance.now() + 100).prepared;
-		expect(prepared).toBe(true);
-		let done = false;
-		for (let turn = 0; turn < 100 && !done; turn++) done = cancelFtsAdmissionFenceInTx(raw, "job");
-		expect(done).toBe(true);
+		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "V1", agentId: "alice" });
+		for (let turn = 0; turn < 100 && fence(raw, jobId) !== "prepared"; turn++)
+			expect(executeTurn(raw, jobId, "alice").phase).toBe("preparing-shards");
+		expect(fence(raw, jobId)).toBe("prepared");
+		const cancelled = isolationCall(coreHandle(raw), "classification.mutate", {
+			op: "cancel",
+			requestId: crypto.randomUUID(),
+			now: new Date().toISOString(),
+			principal: officer,
+			jobId,
+		});
+		expect(cancelled.op).toBe("cancel");
+		let status = "";
+		for (let turn = 0; turn < 100 && status !== "cancelled"; turn++) status = executeTurn(raw, jobId, "alice").status;
+		expect(status).toBe("cancelled");
 		expect(
 			raw
 				.query(
@@ -399,7 +527,7 @@ test("cancelling a prepared keyword fence removes its shadow shards and journals
 				.all(),
 		).toEqual(original);
 		expect(raw.query("SELECT count(*) n FROM fts_shard_repair_partitions").get()).toEqual({ n: 0 });
-		expect(admittedFtsShardTables(raw, "memories_fts", scope)).toHaveLength(1);
+		expect(admittedFtsShardTables(raw, "memories_fts")).toHaveLength(1);
 	} finally {
 		raw.close();
 	}
@@ -412,18 +540,32 @@ test("a resumable FTS rebuild keeps the old generation authoritative until verif
 			"INSERT INTO memories(id,content,agent_id,visibility,compartment_id,created_at,updated_at) VALUES(?,?,'alice','global',NULL,'2026-12-09','2026-12-09')",
 		);
 		for (let i = 0; i < 25; i++) insert.run(`row-${i}`, `alpha beta status ${i}`);
-		const before = admittedFtsShardTables(raw, "memories_fts", scope);
-		beginFtsAdmissionRepairInTx(raw, "memories_fts");
-		let phase = "copying";
-		for (let turn = 0; turn < 100 && phase !== "prepared"; turn++) {
-			const result = stepFtsAdmissionRepairInTx(raw, "memories_fts", 2);
-			expect(result.updated).toBeLessThanOrEqual(2);
-			expect(admittedFtsShardTables(raw, "memories_fts", scope)).toEqual(before);
-			phase = result.phase;
+		const before = admittedFtsShardTables(raw, "memories_fts");
+		const budget = { maxRows: 2, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 };
+		let result = isolationCall(coreHandle(raw), "fts.partition", {
+			requestId: "rebuild-0",
+			now: new Date().toISOString(),
+			principal: { kind: "local" },
+			action: "rebuild",
+			base: "memories_fts",
+			budget,
+		});
+		let pages = 1;
+		for (; pages < 100 && !result.complete; pages++) {
+			expect(admittedFtsShardTables(raw, "memories_fts")).toEqual(before);
+			result = isolationCall(coreHandle(raw), "fts.partition", {
+				requestId: `rebuild-${pages}`,
+				now: new Date().toISOString(),
+				principal: { kind: "local" },
+				action: "rebuild",
+				base: "memories_fts",
+				budget,
+				...(result.cursor ? { cursor: result.cursor } : {}),
+			});
 		}
-		expect(phase).toBe("prepared");
-		publishFtsAdmissionRepairInTx(raw, "memories_fts");
-		const after = admittedFtsShardTables(raw, "memories_fts", scope);
+		expect(result.phase).toBe("ready");
+		expect(pages).toBeGreaterThanOrEqual(25);
+		const after = admittedFtsShardTables(raw, "memories_fts");
 		expect(after).not.toEqual(before);
 		const matches = (tables: string[]) =>
 			tables.flatMap((table) =>
@@ -446,7 +588,7 @@ test("classification publishes keyword membership without a shared-statistics wi
 			"INSERT INTO memories(id,content,agent_id,visibility,compartment_id,created_at,updated_at) VALUES('V1','alpha alpha status report','alice','global',NULL,'2026-12-09','2026-12-09'),('V2','beta status report notes','alice','global',NULL,'2026-12-09','2026-12-09')",
 		).run();
 		const read = () =>
-			admittedFtsShardTables(raw, "memories_fts", scope).flatMap((table) =>
+			admittedFtsShardTables(raw, "memories_fts").flatMap((table) =>
 				raw
 					.prepare<{ id: string; rank: number }, []>(
 						`SELECT m.id,bm25(${table}) rank FROM ${table} JOIN memories m ON m.rowid=${table}.rowid WHERE ${table} MATCH 'alpha OR beta' ORDER BY rank,m.id`,
@@ -454,24 +596,26 @@ test("classification publishes keyword membership without a shared-statistics wi
 					.all(),
 			);
 		const before = read();
-		raw
-			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
-			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "memory", id: "V1", agentId: "alice" } }));
-		let prepared = false;
-		for (let turn = 0; turn < 100 && !prepared; turn++) {
-			prepared = prepareFtsAdmissionFenceInTx(raw, "job", 2, performance.now() + 100).prepared;
+		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "V1", agentId: "alice" });
+		raw.exec(
+			"CREATE TRIGGER fail_apply BEFORE INSERT ON classification_assignments BEGIN SELECT RAISE(ABORT,'apply_failed'); END",
+		);
+		let turns = 0;
+		let failure = "";
+		for (; turns < 100 && failure === ""; turns++) {
+			try {
+				expect(executeTurn(raw, jobId, "alice").phase).toBe("preparing-shards");
+			} catch (error) {
+				failure = error instanceof Error ? error.message : String(error);
+			}
 			expect(read()).toEqual(before);
+			expect(preparing(raw, jobId)).toBe(true);
 		}
-		expect(prepared).toBe(true);
-		raw.exec("BEGIN IMMEDIATE");
-		raw.prepare("UPDATE org_jobs SET kind='classify' WHERE id='job'").run();
-		publishFtsAdmissionFenceInTx(raw, "job");
-		raw.exec("ROLLBACK");
-		expect(read()).toEqual(before);
-		raw.exec("BEGIN IMMEDIATE");
-		raw.prepare("UPDATE org_jobs SET kind='classify' WHERE id='job'").run();
-		publishFtsAdmissionFenceInTx(raw, "job");
-		raw.exec("COMMIT");
+		expect(turns).toBeGreaterThan(1);
+		expect(failure).toContain("apply_failed");
+		raw.exec("DROP TRIGGER fail_apply");
+		runJob(raw, jobId, "alice");
+		drainAdmission(raw);
 		const after = read();
 		expect(after.map((row) => row.id)).toEqual(["V2"]);
 		db.prepare("UPDATE memories SET content='alpha alpha alpha secret beta' WHERE id='V1'").run();
@@ -480,7 +624,9 @@ test("classification publishes keyword membership without a shared-statistics wi
 		if (typeof rowid !== "number") throw new Error("visible fixture row is missing");
 		db.prepare("DELETE FROM memories WHERE id='V1'").run();
 		expect(read()).toEqual(after);
-		expect(raw.prepare("SELECT COUNT(*) n FROM fts_shard_members WHERE rowid=?").get(rowid)).toEqual({ n: 0 });
+		expect(
+			raw.prepare("SELECT COUNT(*) n FROM fts_shard_members WHERE base='memories_fts' AND rowid=?").get(rowid),
+		).toEqual({ n: 0 });
 	} finally {
 		raw.close();
 	}
@@ -495,7 +641,7 @@ test("keyword BM25 and candidate order are independent of unreadable agents, pro
 		insert.run("V1", "alpha alpha status report", "alice", "visible", null);
 		insert.run("V2", "beta status report notes", "alice", "visible", null);
 		const read = () =>
-			admittedFtsShardTables(raw, "memories_fts", { ...scope, projects: ["visible"] }).flatMap((table) =>
+			admittedFtsShardTables(raw, "memories_fts", "alice", ["visible"]).flatMap((table) =>
 				raw
 					.prepare<{ id: string; rank: number }, []>(
 						`SELECT m.id,bm25(${table}) rank FROM ${table} JOIN memories m ON m.rowid=${table}.rowid WHERE ${table} MATCH 'alpha OR beta OR gamma OR delta' ORDER BY rank,m.id`,
@@ -547,7 +693,7 @@ test("deferred identity FTS survives rollback and restart", () => {
 		const before = raw.query("SELECT * FROM fts_shard_repairs ORDER BY base").all();
 		raw.exec("BEGIN");
 		db.prepare("INSERT INTO principals VALUES('rollback')").run();
-		expect(() => admittedFtsShardTables(raw, "entities_fts", scope)).toThrow("fts_shard_repair_pending");
+		expect(hasPendingFtsAdmissionRepair(raw, "entities_fts", "alice")).toBe(true);
 		raw.exec("ROLLBACK");
 		expect(raw.query("SELECT * FROM fts_shard_repairs ORDER BY base").all()).toEqual(before);
 		expect(raw.query("SELECT count(*) n FROM principals").get()).toEqual({ n: 0 });
@@ -560,13 +706,8 @@ test("deferred identity FTS survives rollback and restart", () => {
 		const progress = raw.query("SELECT * FROM fts_shard_repairs WHERE base='entities_fts'").get();
 		raw.close();
 		initialOpen = false;
-		reopened = openConnection(path, {
-			networkFilesystem: false,
-			repair: true,
-			lock: "file",
-			now: new Date().toISOString(),
-		});
-		const resumed = withFtsAdmissionWrites(reopened);
+		reopened = connect(path);
+		const resumed = admissionWrites(reopened);
 		expect(reopened.query("SELECT * FROM fts_shard_repairs WHERE base='entities_fts'").get()).toEqual(progress);
 		resumed.prepare("UPDATE entities SET name='beta revised',canonical_name='beta revised' WHERE id='claim1'").run();
 		resumed.prepare("DELETE FROM entities WHERE id='claim2'").run();
@@ -586,12 +727,12 @@ test("deferred identity FTS survives rollback and restart", () => {
 					)
 					.get()?.active_generation === 0
 			)
-				expect(() => admittedFtsShardTables(resumed, "entities_fts", scope)).toThrow("fts_shard_repair_pending");
+				expect(() => admittedFtsShardTables(resumed, "entities_fts")).toThrow("fts_shard_repair_pending");
 			ready = result.phase === "ready";
 		}
 		expect(ready).toBe(true);
 		const complete = reopened;
-		const actual = admittedFtsShardTables(complete, "entities_fts", scope)
+		const actual = admittedFtsShardTables(complete, "entities_fts")
 			.flatMap((t) =>
 				complete
 					.query<{ name: string }, []>(`SELECT name FROM ${t} WHERE ${t} MATCH 'alpha'`)
@@ -607,9 +748,7 @@ test("deferred identity FTS survives rollback and restart", () => {
 				.all()
 				.map((r) => r.name),
 		);
-		expect(
-			admittedFtsShardTables(complete, "entities_fts", { ...scope, reach: { kind: "own", agentId: "bob" } }),
-		).toEqual([]);
+		expect(admittedFtsShardTables(complete, "entities_fts", "bob")).toEqual([]);
 		expect(complete.query("SELECT count(*) n FROM fts_shard_dirty").get()).toEqual({ n: 0 });
 	} finally {
 		if (initialOpen) raw.close();
@@ -624,24 +763,21 @@ for (const hiddenJob of [false, true])
 			db.prepare(
 				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha alpha','alice','global','2026-12-09','2026-12-09'),('B1','alpha','bob','private','2026-12-09','2026-12-09')",
 			).run();
-			const before = keywordSearch(raw, "alpha", 20, scope);
+			const before = keywordSearch(raw, "alpha", 20);
 			if (hiddenJob) {
-				raw
-					.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
-					.run(JSON.stringify({ id: "cls_hidden", target: { kind: "agent", id: "bob", agentId: "bob" } }));
-				let prepared = false;
-				for (let t = 0; t < 100 && !prepared; t++)
-					prepared = prepareFtsAdmissionFenceInTx(raw, "job", 2, performance.now() + 100).prepared;
-				expect(prepared).toBe(true);
+				const jobId = stageClassification(raw, "cls_hidden", { kind: "agent", id: "bob", agentId: "bob" });
+				for (let t = 0; t < 100 && fence(raw, jobId) !== "prepared"; t++)
+					expect(executeTurn(raw, jobId, "bob").phase).toBe("preparing-shards");
+				expect(fence(raw, jobId)).toBe("prepared");
 			}
 			db.prepare(
 				"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT 'H'||i,'alpha private','bob','private','2026-12-09','2026-12-09' FROM c",
 			).run();
-			expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
+			expect(keywordSearch(raw, "alpha", 20)).toEqual(before);
 			for (let t = 0; t < 100; t++) {
 				const result = repairFtsAdmissionStepInTx(raw, "memories_fts", 2);
 				expect(result.updated).toBeLessThanOrEqual(2);
-				expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
+				expect(keywordSearch(raw, "alpha", 20)).toEqual(before);
 				if (result.phase === "ready" || result.phase === "busy") break;
 			}
 		} finally {
@@ -655,7 +791,7 @@ test("a synchronized write keeps the change count of the statement it wraps", ()
 		raw.exec("CREATE TABLE unrelated_rows(id TEXT PRIMARY KEY)");
 		db.prepare("INSERT INTO unrelated_rows(id) VALUES ('one'),('two')").run();
 		expect(db.prepare("SELECT changes() n").get()).toEqual({ n: 2 });
-		db.prepare("UPDATE agents SET policy_group='staff'").run();
+		db.prepare("UPDATE agents SET policy_group='staff' WHERE id IN ('alice','bob')").run();
 		expect(db.prepare("SELECT changes() n").get()).toEqual({ n: 2 });
 	} finally {
 		raw.close();
@@ -680,15 +816,15 @@ test("a keyword fence drains a deferred bulk-write backlog before it publishes",
 			"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<150) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT 'D'||i,'alpha backlog','alice','global','2026-12-09','2026-12-09' FROM c",
 		).run();
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty WHERE base='memories_fts'").get()).toEqual({ n: 150 });
-		raw
-			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
-			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "memory", id: "D1", agentId: "alice" } }));
-		let prepared = false;
-		for (let turn = 0; turn < 100 && !prepared; turn++)
-			prepared = prepareFtsAdmissionFenceInTx(raw, "job", 100, performance.now() + 100).prepared;
-		expect(prepared).toBe(true);
-		expect(() => publishFtsAdmissionFenceInTx(raw, "job")).not.toThrow();
-		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty").get()).toEqual({ n: 0 });
+		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "D1", agentId: "alice" });
+		runJob(raw, jobId, "alice");
+		expect(
+			raw
+				.query(
+					"SELECT count(*) n FROM fts_shard_dirty d JOIN memories m ON m.rowid=d.rowid WHERE d.base='memories_fts' AND m.id<>'D1'",
+				)
+				.get(),
+		).toEqual({ n: 0 });
 	} finally {
 		raw.close();
 	}
@@ -699,13 +835,10 @@ test("hidden classification does not reject a visible bulk write", () => {
 		db.prepare(
 			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('B1','alpha','bob','private','2026-12-09','2026-12-09')",
 		).run();
-		raw
-			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
-			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "agent", id: "bob", agentId: "bob" } }));
-		let prepared = false;
-		for (let t = 0; t < 100 && !prepared; t++)
-			prepared = prepareFtsAdmissionFenceInTx(raw, "job", 2, performance.now() + 100).prepared;
-		expect(prepared).toBe(true);
+		const jobId = stageClassification(raw, "cls_hidden", { kind: "agent", id: "bob", agentId: "bob" });
+		for (let t = 0; t < 100 && fence(raw, jobId) !== "prepared"; t++)
+			expect(executeTurn(raw, jobId, "bob").phase).toBe("preparing-shards");
+		expect(fence(raw, jobId)).toBe("prepared");
 		expect(() =>
 			db
 				.prepare(
@@ -723,14 +856,14 @@ test("migration 189 converts a legacy base marker with active shards", () => {
 		db.prepare(
 			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha alpha','alice','global','2026-12-09','2026-12-09'),('H1','alpha hidden','bob','private','2026-12-09','2026-12-09')",
 		).run();
-		const before = keywordSearch(raw, "alpha", 20, scope);
+		const before = keywordSearch(raw, "alpha", 20);
 		raw.exec("UPDATE fts_shard_repairs SET active_generation=0,phase='pending' WHERE base='memories_fts'");
 		partitionRepair(raw);
-		expect(() => keywordSearch(raw, "alpha", 20, scope)).toThrow("fts_shard_repair_pending");
+		expect(() => keywordSearch(raw, "alpha", 20)).toThrow("fts_shard_repair_pending");
 		let ready = false;
 		for (let i = 0; i < 50 && !ready; i++) ready = repairFtsAdmissionStepInTx(raw, "memories_fts", 1).phase === "ready";
 		expect(ready).toBe(true);
-		expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
+		expect(keywordSearch(raw, "alpha", 20)).toEqual(before);
 		expect(raw.query("SELECT count(*) n FROM fts_shard_pending").get()).toEqual({ n: 0 });
 	} finally {
 		raw.close();
@@ -750,35 +883,28 @@ test("a fence does identical work regardless of another agent's retired partitio
 				"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<800) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT 'B'||i,'alpha bob','bob','private','2026-12-09','2026-12-09' FROM n",
 			).run();
 			drainAdmission(raw);
-			if (bobJob) {
-				prepareAgentFence(raw, "bob-job", "bob");
-				publishFtsAdmissionFenceInTx(raw, "bob-job");
-				raw.exec("UPDATE org_jobs SET kind='classify-done',status='complete' WHERE id='bob-job'");
-			}
-			const plans: string[] = [];
-			const observed = new Proxy(raw, {
-				get(target, key) {
-					if (key === "prepare")
-						return (sql: string) => {
-							if (sql.startsWith("SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation")) {
-								const statement = target.prepare<{ detail: string }, [string, string]>(`EXPLAIN QUERY PLAN ${sql}`);
-								try {
-									plans.push(...statement.all("memories_fts", "alice").map((row) => row.detail));
-								} finally {
-									statement.finalize();
-								}
-							}
-							return target.prepare(sql);
-						};
-					const value = Reflect.get(target, key);
-					return typeof value === "function" ? value.bind(target) : value;
-				},
+			if (bobJob)
+				runJob(raw, stageClassification(raw, "cls_shared", { kind: "agent", id: "bob", agentId: "bob" }), "bob");
+			const jobId = stageClassification(raw, "cls_shared", { kind: "agent", id: "alice", agentId: "alice" });
+			const work: string[] = [];
+			let fenced = false;
+			runJob(raw, jobId, "alice", () => {
+				work.push(
+					JSON.stringify(raw.query("SELECT base,phase FROM fts_shard_repairs WHERE job_id=? ORDER BY base").all(jobId)),
+				);
+				if (fence(raw, jobId) !== "prepared" || fenced) return;
+				fenced = true;
+				expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "alice")).toBe(false);
 			});
-			const work = prepareAgentFence(observed, "alice-job", "alice");
+			expect(fenced).toBe(true);
+			const plans = raw
+				.prepare<{ detail: string }, [string, string]>(
+					"EXPLAIN QUERY PLAN SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL AND agent_id=? ORDER BY id LIMIT 1",
+				)
+				.all("memories_fts", "alice")
+				.map((row) => row.detail);
 			expect(plans.length).toBeGreaterThan(0);
 			expect(plans.every((detail) => detail.includes("base=? AND agent_id=?"))).toBe(true);
-			expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "alice")).toBe(false);
-			publishFtsAdmissionFenceInTx(raw, "alice-job");
 			if (bobJob) expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "bob")).toBe(true);
 			return work;
 		} finally {
@@ -801,21 +927,25 @@ test("a keyword fence leaves another agent's deferred backlog to the repair work
 		db.prepare(
 			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A1','alpha alice','alice','global','2026-12-09','2026-12-09')",
 		).run();
-		raw
-			.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('job','classify-preparing','pending',?)")
-			.run(JSON.stringify({ id: "cls_hidden", target: { kind: "memory", id: "A1", agentId: "alice" } }));
-		let prepared = false;
-		let updated = 0;
-		for (let turn = 0; turn < 100 && !prepared; turn++) {
-			const result = prepareFtsAdmissionFenceInTx(raw, "job", 100, performance.now() + 100);
-			prepared = result.prepared;
-			updated += result.updated;
-		}
-		expect(prepared).toBe(true);
-		expect(updated).toBeLessThan(10);
-		expect(() => publishFtsAdmissionFenceInTx(raw, "job")).not.toThrow();
-		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty WHERE base='memories_fts'").get()).toEqual({ n: 150 });
-		const bob = { ...scope, reach: { kind: "own" as const, agentId: "bob" } };
+		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "A1", agentId: "alice" });
+		runJob(raw, jobId, "alice", () => {
+			if (fence(raw, jobId) !== undefined)
+				expect(
+					raw
+						.query(
+							"SELECT count(*) n FROM fts_shard_dirty d JOIN memories m ON m.rowid=d.rowid WHERE d.base='memories_fts' AND m.agent_id='bob'",
+						)
+						.get(),
+				).toEqual({ n: 150 });
+		});
+		expect(
+			raw
+				.query(
+					"SELECT count(*) n FROM fts_shard_dirty d JOIN memories m ON m.rowid=d.rowid WHERE d.base='memories_fts' AND m.agent_id='bob'",
+				)
+				.get(),
+		).toEqual({ n: 150 });
+		const bob = "bob";
 		expect(() => keywordSearch(raw, "alpha", 200, bob)).toThrow("fts_shard_repair_pending");
 		let ready = false;
 		for (let turn = 0; turn < 10 && !ready; turn++)
@@ -833,7 +963,7 @@ test("rows written on an unwrapped connection stay pending for their partition u
 		db.prepare(
 			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('B1','alpha bob','bob','private','2026-12-09','2026-12-09'),('V1','beta alice','alice','global','2026-12-09','2026-12-09')",
 		).run();
-		const bob = { ...scope, reach: { kind: "own" as const, agentId: "bob" } };
+		const bob = "bob";
 		const bobBefore = keywordSearch(raw, "alpha", 20, bob);
 		expect(bobBefore.map((row) => row.id)).toEqual(["B1"]);
 		externalExec(
@@ -848,14 +978,14 @@ test("rows written on an unwrapped connection stay pending for their partition u
 		);
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty WHERE base='memories_fts'").get()).toEqual({ n: 4 });
 		expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(raw, base))).toEqual(["memories_fts"]);
-		expect(() => keywordSearch(raw, "alpha", 20, scope)).toThrow("fts_shard_repair_pending");
+		expect(() => keywordSearch(raw, "alpha", 20)).toThrow("fts_shard_repair_pending");
 		expect(keywordSearch(raw, "alpha", 20, bob)).toEqual(bobBefore);
 		let ready = false;
 		for (let turn = 0; turn < 10 && !ready; turn++)
 			ready = raw.transaction(() => repairFtsAdmissionStepInTx(raw, "memories_fts", 2))().phase === "ready";
 		expect(ready).toBe(true);
 		expect(
-			keywordSearch(raw, "alpha", 20, scope)
+			keywordSearch(raw, "alpha", 20)
 				.map((row) => row.id)
 				.sort(),
 		).toEqual(["V1", "offline-0", "offline-1", "offline-2"]);
@@ -874,14 +1004,9 @@ test("a writer compiles keyword triggers after another connection adds a column"
 		"CREATE TABLE transcript_owners(session_key TEXT PRIMARY KEY);CREATE TABLE entity_deletions(n INTEGER);INSERT INTO entity_deletions VALUES(0);CREATE TRIGGER entities_deletion_count AFTER DELETE ON entities BEGIN UPDATE entity_deletions SET n=n+1; END;CREATE VIRTUAL TABLE deleted_entity_names USING fts5(name);CREATE TRIGGER entities_keyword_delete AFTER DELETE ON entities BEGIN INSERT INTO deleted_entity_names(name) VALUES(old.name); END;CREATE TRIGGER transcript_owner_purge AFTER DELETE ON transcript_owners BEGIN DELETE FROM entities WHERE agent_id=old.session_key; END",
 	);
 	raw.close();
-	const writer = openConnection(path, {
-		networkFilesystem: false,
-		repair: true,
-		lock: "file",
-		now: new Date().toISOString(),
-	});
+	const writer = connect(path);
 	try {
-		const db = withFtsAdmissionWrites(writer);
+		const db = admissionWrites(writer);
 		db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
 		db.prepare(
 			"INSERT INTO entities(id,agent_id,name,canonical_name,compartment_id,entity_type,created_at,updated_at) VALUES('owned','alice','alpha owned','alpha owned',NULL,'person','2026-12-09','2026-12-09')",
@@ -905,6 +1030,37 @@ test("a writer compiles keyword triggers after another connection adds a column"
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+test("a wrapped write waits for another process's write lock instead of failing busy", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "fts-write-lock-"));
+	const path = join(dir, "index.db");
+	const { raw, db } = fixture(path);
+	raw.exec("CREATE TABLE unrelated_rows(id TEXT PRIMARY KEY)");
+	const holder = Bun.spawn(
+		[
+			process.execPath,
+			"-e",
+			'import {Database} from "bun:sqlite"; const db=new Database(process.argv[1]); db.exec("BEGIN IMMEDIATE"); db.exec("INSERT INTO unrelated_rows VALUES(\'theirs\')"); console.log("locked"); Bun.sleepSync(500); db.exec("COMMIT"); db.close();',
+			path,
+		],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	try {
+		const reader = holder.stdout.getReader();
+		let output = "";
+		while (!output.includes("locked")) {
+			const chunk = await reader.read();
+			if (chunk.done) throw new Error(`lock holder exited: ${await new Response(holder.stderr).text()}`);
+			output += new TextDecoder().decode(chunk.value);
+		}
+		db.prepare("INSERT INTO unrelated_rows(id) VALUES ('mine')").run();
+		expect(await holder.exited).toBe(0);
+		expect(raw.query("SELECT id FROM unrelated_rows ORDER BY id").all()).toEqual([{ id: "mine" }, { id: "theirs" }]);
+	} finally {
+		holder.kill();
+		raw.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 class ReturnedRow {}
 const writeEntryPoints: Record<string, (db: Database, sql: string, id: string) => unknown> = {
 	"database run": (db, sql, id) => db.run(sql, [id]),
@@ -923,14 +1079,9 @@ for (const [entryPoint, write] of Object.entries(writeEntryPoints))
 			"CREATE TABLE transcript_owners(session_key TEXT PRIMARY KEY);CREATE TABLE entity_deletions(n INTEGER);INSERT INTO entity_deletions VALUES(0);CREATE TRIGGER entities_deletion_count AFTER DELETE ON entities BEGIN UPDATE entity_deletions SET n=n+1; END;CREATE VIRTUAL TABLE deleted_entity_names USING fts5(name);CREATE TRIGGER entities_keyword_delete AFTER DELETE ON entities BEGIN INSERT INTO deleted_entity_names(name) VALUES(old.name); END;CREATE TRIGGER transcript_owner_purge AFTER DELETE ON transcript_owners BEGIN DELETE FROM entities WHERE agent_id=old.session_key; END",
 		);
 		raw.close();
-		const writer = openConnection(path, {
-			networkFilesystem: false,
-			repair: true,
-			lock: "file",
-			now: new Date().toISOString(),
-		});
+		const writer = connect(path);
 		try {
-			const db = withFtsAdmissionWrites(writer);
+			const db = admissionWrites(writer);
 			db.prepare("INSERT INTO transcript_owners VALUES('alice')").run();
 			db.prepare(
 				"INSERT INTO entities(id,agent_id,name,canonical_name,compartment_id,entity_type,created_at,updated_at) VALUES('owned','alice','alpha owned','alpha owned',NULL,'person','2026-12-09','2026-12-09')",
@@ -948,7 +1099,7 @@ for (const [entryPoint, write] of Object.entries(writeEntryPoints))
 				"entry",
 			);
 			expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(writer, base, "alice"))).toEqual([]);
-			expect(keywordSearch(writer, "alpha", 20, scope).map((row) => row.id)).toEqual(["entry"]);
+			expect(keywordSearch(writer, "alpha", 20).map((row) => row.id)).toEqual(["entry"]);
 		} finally {
 			writer.close();
 			rmSync(dir, { recursive: true, force: true });
@@ -970,14 +1121,9 @@ function externalExec(path: string, sql: string): void {
 }
 
 function countingDatabase(path: string) {
-	const raw = openConnection(path, {
-		networkFilesystem: false,
-		repair: true,
-		lock: "file",
-		now: new Date().toISOString(),
-	});
+	const raw = connect(path);
 	const compiled: string[] = [];
-	return new Proxy(Object.assign(raw, { compiled }), {
+	const counting = new Proxy(Object.assign(raw, { compiled }), {
 		get(target, key) {
 			if (key === "prepare")
 				return (...args: Parameters<Database["prepare"]>) => {
@@ -988,13 +1134,15 @@ function countingDatabase(path: string) {
 			return typeof value === "function" ? value.bind(target) : value;
 		},
 	});
+	handles.set(counting, coreHandle(raw));
+	return counting;
 }
 function countingWriter(prefix: string) {
 	const dir = mkdtempSync(join(tmpdir(), prefix));
 	const path = join(dir, "index.db");
 	fixture(path).raw.close();
 	const writer = countingDatabase(path);
-	return { dir, path, writer, db: withFtsAdmissionWrites(writer) };
+	return { dir, path, writer, db: admissionWrites(writer) };
 }
 test("a repeated keyword write compiles once per connection and admits every row", () => {
 	const { dir, writer, db } = countingWriter("fts-write-cache-");
@@ -1006,7 +1154,7 @@ test("a repeated keyword write compiles once per connection and admits every row
 		expect(writer.compiled.filter((sql) => sql === insert)).toHaveLength(1);
 		expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(writer, base, "alice"))).toEqual([]);
 		expect(
-			keywordSearch(writer, "alpha", 20, scope)
+			keywordSearch(writer, "alpha", 20)
 				.map((row) => row.id)
 				.sort(),
 		).toEqual(["four", "one", "three", "two"]);
@@ -1042,7 +1190,7 @@ test("a reused keyword write runs against the schema another connection changed"
 		expect(writer.query("SELECT fixture_added FROM memories WHERE id='after'").get()).toEqual({ fixture_added: null });
 		expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(writer, base, "alice"))).toEqual([]);
 		expect(
-			keywordSearch(writer, "cached", 20, scope)
+			keywordSearch(writer, "cached", 20)
 				.map((row) => row.id)
 				.sort(),
 		).toEqual(["after", "before"]);
@@ -1051,7 +1199,7 @@ test("a reused keyword write runs against the schema another connection changed"
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
-test("admitting rows reuses the admission statements its connection compiled", () => {
+test("admitting rows runs the admission statements in the native connection, not the JS writer", () => {
 	const { dir, writer, db } = countingWriter("fts-admission-statements-");
 	const member = "INSERT INTO fts_shard_members(base,generation,rowid,partition_id) VALUES(?,?,?,?)";
 	try {
@@ -1059,10 +1207,10 @@ test("admitting rows reuses the admission statements its connection compiled", (
 			db.prepare(
 				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES(?,?,'alice','global','2026-12-09','2026-12-09')",
 			).run(id, `alpha ${id}`);
-		expect(writer.compiled.filter((sql) => sql === member)).toHaveLength(1);
+		expect(writer.compiled.filter((sql) => sql === member)).toHaveLength(0);
 		expect(writer.query("SELECT count(*) n FROM fts_shard_members WHERE base='memories_fts'").get()).toEqual({ n: 3 });
 		expect(
-			keywordSearch(writer, "alpha", 20, scope)
+			keywordSearch(writer, "alpha", 20)
 				.map((row) => row.id)
 				.sort(),
 		).toEqual(["one", "three", "two"]);
@@ -1120,14 +1268,9 @@ test("an interrupted duplicate scan resumes from its persisted cursor after a re
 		expect(raw.query("SELECT count(*) n FROM fts_shard_dirty").get()).toEqual({ n: 0 });
 		expect(scanTurn(raw, "memories_fts")).toEqual({ phase: "copying", updated: 100 });
 		raw.close();
-		const reopened = openConnection(path, {
-			networkFilesystem: false,
-			repair: true,
-			lock: "file",
-			now: new Date().toISOString(),
-		});
+		const reopened = connect(path);
 		try {
-			const owner = withFtsAdmissionWrites(reopened);
+			const owner = admissionWrites(reopened);
 			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
 			let scanned = 0;
 			for (let turn = 0; turn < 10; turn++) {
@@ -1163,14 +1306,9 @@ test("a completed duplicate scan does not rerun when the owner restarts", () => 
 		expect(scanned).toBe(150);
 		raw.close();
 		for (let restart = 0; restart < 2; restart++) {
-			const reopened = openConnection(path, {
-				networkFilesystem: false,
-				repair: true,
-				lock: "file",
-				now: new Date().toISOString(),
-			});
+			const reopened = connect(path);
 			try {
-				const owner = withFtsAdmissionWrites(reopened);
+				const owner = admissionWrites(reopened);
 				expect(FTS_BASES.filter((base) => hasPendingFtsAdmissionRepair(owner, base))).toEqual([]);
 				for (const base of FTS_BASES) expect(scanTurn(reopened, base)).toEqual({ phase: "ready", updated: 0 });
 			} finally {
@@ -1189,7 +1327,7 @@ test("a write repairs a duplicate membership left after the scan completed", () 
 		db.prepare(
 			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A1','alpha alice','alice','global','2026-12-09','2026-12-09')",
 		).run();
-		const before = keywordSearch(raw, "alpha", 20, scope);
+		const before = keywordSearch(raw, "alpha", 20);
 		raw.exec(
 			"INSERT INTO fts_shard_keys(base,generation,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count) SELECT base,generation+1,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs,row_count FROM fts_shard_keys WHERE agent_id='alice';UPDATE fts_shard_repairs SET active_generation=active_generation+1,last_generation=last_generation+1 WHERE base='memories_fts'",
 		);
@@ -1202,7 +1340,7 @@ test("a write repairs a duplicate membership left after the scan completed", () 
 		db.prepare("UPDATE memories SET content='alpha alice' WHERE id='A1'").run();
 		expect(raw.query(duplicateMembers).all()).toEqual([]);
 		drainAdmission(raw);
-		expect(keywordSearch(raw, "alpha", 20, scope)).toEqual(before);
+		expect(keywordSearch(raw, "alpha", 20)).toEqual(before);
 	} finally {
 		raw.close();
 	}
@@ -1243,10 +1381,41 @@ test("core helper writes publish FTS admission within their savepoint and roll b
 		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).not.toBeNull();
 		db.core("compartments.compartment_for", { ids: [], now: "2026-12-09T00:00:00.000Z" });
 		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).toBeNull();
-		expect(keywordSearch(raw, "alpha", 20, scope).map((row) => row.id)).toEqual(["native"]);
+		expect(
+			raw
+				.query(
+					"SELECT m.id FROM fts_shard_members f JOIN fts_shard_keys k ON k.id=f.partition_id JOIN memories m ON m.rowid=f.rowid WHERE f.base='memories_fts' AND k.retired_generation IS NULL",
+				)
+				.all(),
+		).toEqual([{ id: "native" }]);
 		raw.exec("ROLLBACK");
-		expect(keywordSearch(raw, "alpha", 20, scope)).toEqual([]);
+		expect(keywordSearch(raw, "alpha", 20)).toEqual([]);
 		expect(raw.prepare("SELECT 1 FROM memories WHERE id='native'").get()).toBeNull();
+	} finally {
+		raw.close();
+	}
+});
+
+test("a flush publishes FTS admission an unwrapped statement on the writer left pending", () => {
+	const { raw, db } = fixture();
+	try {
+		flushFtsAdmissionWrites(db);
+		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).toBeNull();
+		raw
+			.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('native','alpha native','alice','global','2026-12-09','2026-12-09')",
+			)
+			.run();
+		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).not.toBeNull();
+		flushFtsAdmissionWrites(db);
+		expect(raw.prepare("SELECT 1 FROM fts_shard_dirty LIMIT 1").get()).toBeNull();
+		expect(
+			raw
+				.query(
+					"SELECT m.id FROM fts_shard_members f JOIN fts_shard_keys k ON k.id=f.partition_id JOIN memories m ON m.rowid=f.rowid WHERE f.base='memories_fts' AND k.retired_generation IS NULL",
+				)
+				.all(),
+		).toEqual([{ id: "native" }]);
 	} finally {
 		raw.close();
 	}

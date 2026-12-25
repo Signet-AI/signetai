@@ -28,6 +28,22 @@ beforeEach(async () => {
 	process.env.SIGNET_AGENT_ID = "daemon-agent";
 	await closeDbAccessor();
 	await initTestDbAccessor(join(dir, "test.db"));
+	const now = new Date().toISOString();
+	await organizationWrite([
+		statement("UPDATE organization SET claimed_at=? WHERE id=1", [now]),
+		statement("INSERT INTO users(id,username,display_name,role) VALUES (?,?,?,'admin')", ["alice", "alice", "Alice"]),
+		statement(
+			"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES (?,?,'browser','h','2099-01-01T00:00:00.000Z')",
+			["alice-session", "alice"],
+		),
+		statement("INSERT INTO agents(id,name,kind,owner_user_id,created_at,updated_at) VALUES (?,?,'personal',?,?,?)", [
+			"alice-agent",
+			"Alice",
+			"alice",
+			now,
+			now,
+		]),
+	]);
 });
 afterEach(async () => {
 	clearSourceIndexProgressForTests();
@@ -205,17 +221,6 @@ it("redacts identity from source creation and deletion responses", async () => {
 });
 
 it("document imports persist their admitted source identity", async () => {
-	const now = new Date().toISOString();
-	await organizationWrite([
-		statement("INSERT INTO users(id,username,display_name,role) VALUES (?,?,?,'member')", ["alice", "alice", "Alice"]),
-		statement("INSERT INTO agents(id,name,kind,owner_user_id,created_at,updated_at) VALUES (?,?,'personal',?,?,?)", [
-			"alice-agent",
-			"Alice",
-			"alice",
-			now,
-			now,
-		]),
-	]);
 	const instance = app("member");
 	registerImportRoutes(instance, {
 		durableImportAdmission: {

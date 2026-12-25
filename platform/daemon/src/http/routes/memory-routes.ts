@@ -1,18 +1,20 @@
-import { compartmentForWrite } from "@signet/core-binding";
+import { rethrowCoreIsolationError } from "../../auth/write-destination";
+import {
+	compartmentForWrite,
+	type AuthoredExportRow,
+	type DocumentRow,
+	type ScopeFingerprint,
+	type ForgetCandidatesQuery,
+} from "@signet/core-binding";
 import { auditOrgExport } from "../../auth/organization-admin";
 import { encodeExportRecord } from "../../embeddings/vectors/projection-worker-client";
-import { readPointerMiddleware } from "../../recall/scope/pointers";
+import { type PointerRedaction, readPointerMiddleware, responsePointerRedaction } from "../../recall/scope/pointers";
 import { projectVisibleMemories } from "../../embeddings/vectors/umap-projection";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import {
-	type AgentRosterReadPolicy,
-	applyRecallScoreThreshold,
-	redactCredentials,
-	vectorSearchWithMetadata,
-} from "@signet/core";
+import { type AgentRosterReadPolicy, applyRecallScoreThreshold, redactCredentials } from "@signet/core";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { ftsRepairPendingResponse } from "../../db/integrity/fts-read-status";
 import { stream } from "hono/streaming";
@@ -43,11 +45,11 @@ import { evidenceCompartmentInTx, syncVecDeleteBySourceId, syncVecInsert, vector
 import { memoryWriteDedupeSql } from "../../db/owner/helpers";
 import { requireWriteAuthor } from "../../auth/audit-owner";
 import type { DbOwnerClient } from "../../db/owner/client";
-import { DB_OWNER_MAX_WORK_UNITS, type DbOwnerParameter } from "../../db/owner/protocol";
-import { hybridRecallThroughDbOwner } from "../../db/owner/recall";
-import { dbOwnerQuery } from "../../db/owner/runtime";
-import { contentRead } from "../../recall/scope/content-read";
-import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
+import { DB_OWNER_MAX_WORK_UNITS, type DbOwnerParameter, type DbOwnerStatement } from "../../db/owner/protocol";
+import { hybridRecallResponseThroughDbOwner, hybridRecallThroughDbOwner } from "../../db/owner/recall";
+import { dbOwnerQuery, dbOwnerRedactedQuery } from "../../db/owner/runtime";
+import { contentRead, type ContentReadAnswer } from "../../recall/scope/content-read";
+import { readScopeSql, scopeReader, type ReadScope } from "../../recall/scope/read-scope";
 import { resolveRouteReadScope } from "./read-scope";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import { buildEmbeddingHealth } from "../../embeddings/index/health";
@@ -70,7 +72,6 @@ import {
 import { recordMemorySearchTelemetry } from "../../telemetry/search/memory-search";
 import { publicRecallResponse } from "../../recall/search/public-response";
 import { resolveMemorySearchTelemetryProject } from "../../telemetry/search/memory-search-project";
-import type { buildMemoryTimeline } from "../../recall/temporal/memory-timeline";
 import { recordPathFeedback } from "../../recall/graph/path-feedback";
 import { enqueueDocumentIngestJob } from "../../workers";
 import {
@@ -118,7 +119,6 @@ import {
 	checkEmbeddingProvider,
 	chunkBySentence,
 	type FilterParams,
-	type ForgetCandidatesRequest,
 	inferType,
 	parseBoundedInt,
 	parseCsvQuery,
@@ -165,6 +165,32 @@ export interface MemoryRoutesDeps {
 	readonly getInferenceRouterOrNull?: typeof getInferenceRouterOrNull;
 	readonly memoryCaptureAdmission?: ConcurrencyAdmission;
 	readonly recallOwner?: DbOwnerClient;
+}
+
+function documentRecord(row: DocumentRow): Record<string, unknown> {
+	return {
+		id: row.id,
+		source_url: row.sourceUrl,
+		source_type: row.sourceType,
+		content_type: row.contentType,
+		title: row.title,
+		status: row.status,
+		connector_id: row.connectorId,
+		chunk_count: row.chunkCount,
+		memory_count: row.memoryCount,
+		metadata_json: row.metadataJson,
+		agent_id: row.agentId,
+		project: row.project,
+		created_at: row.createdAt,
+		updated_at: row.updatedAt,
+		authorUserId: row.authorUserId,
+	};
+}
+
+function exportRecord(row: AuthoredExportRow): Record<string, unknown> {
+	const { table: _table, exportCursor: _cursor, exportContentBytes: _bytes, content: _content, ...fields } = row;
+	if (!("pinned" in fields)) return fields;
+	return { ...fields, pinned: fields.pinned === null ? null : Number(fields.pinned) };
 }
 
 function parseOptionalIsoTimestamp(value: unknown): string | null {
@@ -617,7 +643,8 @@ function redactProjectionNodes(nodes: readonly ProjectionNode[]): ProjectionNode
 const RESULT_TOO_LARGE_ERROR = "Result is too large; request a smaller limit";
 
 function isOwnerResultTooLarge(error: unknown): boolean {
-	return (error as { readonly code?: unknown } | null)?.code === "DB_OWNER_RESULT_TOO_LARGE";
+	const code = error instanceof Error && "code" in error ? error.code : undefined;
+	return code === "DB_OWNER_RESULT_TOO_LARGE" || code === "LIMIT_EXCEEDED";
 }
 
 function isFtsQuerySyntaxError(error: unknown): boolean {
@@ -655,26 +682,62 @@ async function resolveMemoryReadScope(
 	};
 }
 
+const SESSION_POINTER_SQL =
+	"typeof(m.source_id) = 'text' AND typeof(m.source_type) = 'text' AND substr(m.source_type, 1, 7) = 'session'";
+
+function memoryReadStatement(memoryId: string, scope: MemoryReadScope, response: boolean): DbOwnerStatement {
+	return {
+		sql: `SELECT m.id, m.content, m.author_user_id AS authorUserId, m.type, m.importance, m.tags, m.pinned, m.who, m.agent_id,
+		        m.source_id, m.source_type, m.source_path, m.runtime_path,
+		        m.idempotency_key, m.project, NULL AS session_id, m.confidence,
+		        m.access_count, m.last_accessed, m.is_deleted, m.deleted_at,
+		        m.extraction_status, m.embedding_model, m.version,
+		        m.memory_kind, m.created_at, m.updated_at, m.updated_by${
+							response
+								? `,
+		        CASE WHEN ${SESSION_POINTER_SQL} THEN m.source_id END AS sessionId,
+		        CASE WHEN ${SESSION_POINTER_SQL} THEN 1 ELSE 0 END AS session_pointer`
+								: ""
+						}
+		 FROM memories m
+		 WHERE m.id = ?
+		   AND (m.is_deleted = 0 OR m.is_deleted IS NULL)${scope.sql}`,
+		params: [memoryId, ...scope.args],
+		result: "get",
+	};
+}
+
 async function readMemoryInScope(
 	memoryId: string,
 	scope: MemoryReadScope,
 ): Promise<Record<string, unknown> | undefined> {
-	return await dbOwnerQuery<Record<string, unknown> | undefined>(
-		{
-			sql: `SELECT m.id, m.content, m.author_user_id AS authorUserId, m.type, m.importance, m.tags, m.pinned, m.who, m.agent_id,
-			        m.source_id, m.source_type, m.source_path, m.runtime_path,
-			        m.idempotency_key, m.project, NULL AS session_id, m.confidence,
-			        m.access_count, m.last_accessed, m.is_deleted, m.deleted_at,
-			        m.extraction_status, m.embedding_model, m.version,
-			        m.memory_kind, m.created_at, m.updated_at, m.updated_by
-			 FROM memories m
-			 WHERE m.id = ?
-			   AND (m.is_deleted = 0 OR m.is_deleted IS NULL)${scope.sql}`,
-			params: [memoryId, ...scope.args],
-			result: "get",
-		},
+	return await dbOwnerQuery<Record<string, unknown> | undefined>(memoryReadStatement(memoryId, scope, false), {
+		operation: "memory.get",
+		lane: "read",
+		deadlineMs: 5_000,
+		estimatedWorkUnits: 1,
+	});
+}
+
+async function readMemoryResponseInScope(
+	memoryId: string,
+	scope: MemoryReadScope,
+	redaction: PointerRedaction,
+): Promise<Record<string, unknown> | undefined> {
+	const row = await dbOwnerRedactedQuery<Record<string, unknown> | undefined | null>(
+		memoryReadStatement(memoryId, scope, true),
+		redaction,
 		{ operation: "memory.get", lane: "read", deadlineMs: 5_000, estimatedWorkUnits: 1 },
 	);
+	if (!row) return undefined;
+	const { sessionId, session_pointer: pointer, ...memory } = row;
+	return {
+		...memory,
+		sourcePath: memory.source_path,
+		runtimePath: memory.runtime_path,
+		idempotencyKey: memory.idempotency_key,
+		sessionId: pointer === 1 ? sessionId : undefined,
+	};
 }
 
 async function readReplayedMemory(
@@ -708,6 +771,7 @@ interface MemoryMutationScope {
 	readonly readScope: ReadScope | "internal";
 	readonly sql: string;
 	readonly args: readonly DbOwnerParameter[];
+	readonly target: { readonly agentId: string | null; readonly project: string | null };
 }
 
 async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationScope | Response> {
@@ -718,7 +782,12 @@ async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationSco
 		if (read instanceof Response) return read;
 		const readScope: ReadScope = { ...read.readScope, reach: { kind: "own", agentId: resolved.agentId } };
 		const access = readScopeSql("m", readScope);
-		return { readScope, sql: access.sql, args: ownerParameters(access.args) };
+		return {
+			readScope,
+			sql: access.sql,
+			args: ownerParameters(access.args),
+			target: { agentId: resolved.agentId, project: null },
+		};
 	}
 	const requestedAgentId = c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id");
 	const sessionKey = c.req.query("sessionKey") ?? c.req.query("session_key") ?? c.req.header("x-signet-session-key");
@@ -745,6 +814,7 @@ async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationSco
 		readScope: "internal",
 		sql: parts.join(""),
 		args,
+		target: { agentId: agentId ?? null, project: project ?? null },
 	};
 }
 
@@ -911,6 +981,21 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 	): Promise<RecallResponse> => {
 		if (recallOwner !== undefined) return await hybridRecallThroughDbOwner(recallOwner, params, config);
 		return await hybridRecallFn(params, config, embedFn);
+	};
+	const routeRecallResponse = async (
+		c: Context,
+		params: RecallParams,
+		config: ResolvedMemoryConfig,
+		embedFn: Parameters<typeof hybridRecall>[2],
+	): Promise<{ readonly recall: RecallResponse; readonly response: unknown }> => {
+		const redaction = responsePointerRedaction(c);
+		if (recallOwner === undefined || redaction === undefined) {
+			const recall = await routeRecall(params, config, embedFn);
+			return { recall, response: publicRecallResponse(recall) };
+		}
+		const result = await hybridRecallResponseThroughDbOwner(recallOwner, params, config, redaction);
+		c.set("readPointersRedacted", true);
+		return result;
 	};
 	const fetchEmbeddingFn = deps.fetchEmbedding ?? fetchEmbedding;
 	const getInferenceRouterOrNullFn = deps.getInferenceRouterOrNull ?? getInferenceRouterOrNull;
@@ -1112,40 +1197,46 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const exportSignal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(120_000)]);
 		return stream(c, async (output) => {
 			try {
+				const reader = scopeReader(resolved.scope);
+				let fingerprint: ScopeFingerprint | null = null;
 				for (const table of ["memories", "session_transcripts", "memory_artifacts"] as const) {
 					let cursor = 0;
 					while (!exportSignal.aborted) {
-						const rows = await contentRead<ReadonlyArray<Record<string, unknown>>>(
-							{ op: "export", table, author, scope: resolved.scope, cursor, limit: 100 },
+						const page: ContentReadAnswer<"export"> = await contentRead(
+							reader,
+							{ op: "export", table, author, cursor, limit: 100, expectedScopeFingerprint: fingerprint },
 							exportSignal,
 						);
-						for (const { exportCursor, exportContentBytes, ...row } of rows) {
-							if (typeof exportContentBytes !== "number") {
+						fingerprint = page.result.scopeFingerprint;
+						const rows = page.result.rows;
+						for (const exported of rows) {
+							const row = exportRecord(exported);
+							if (exported.exportContentBytes === null) {
 								await output.write(
-									`${JSON.stringify({ kind: table, ...row, ...(typeof row.content === "string" ? { content: redactCredentials(row.content) } : {}) })}\n`,
+									`${JSON.stringify({ kind: table, ...row, ...(typeof exported.content === "string" ? { content: redactCredentials(exported.content) } : {}) })}\n`,
 								);
 								continue;
 							}
-							if (typeof exportCursor !== "number") throw new Error("Invalid export cursor");
 							const parts: Uint8Array[] = [];
-							for (let offset = 0; offset < exportContentBytes; offset += 1024 * 1024) {
+							for (let offset = 0; offset < exported.exportContentBytes; offset += 1024 * 1024) {
 								exportSignal.throwIfAborted();
-								const part = await contentRead<{ content: string } | null>(
+								const part = await contentRead(
+									reader,
 									{
 										op: "export_content",
 										table,
 										author,
-										scope: resolved.scope,
-										row: exportCursor,
+										row: exported.exportCursor,
 										offset,
-										length: Math.min(1024 * 1024, exportContentBytes - offset),
-										expectedBytes: exportContentBytes,
-										expectedUpdatedAt: typeof row.updatedAt === "string" ? row.updatedAt : null,
+										length: Math.min(1024 * 1024, exported.exportContentBytes - offset),
+										expectedBytes: exported.exportContentBytes,
+										expectedUpdatedAt: exported.updatedAt,
+										expectedScopeFingerprint: page.result.scopeFingerprint,
 									},
 									exportSignal,
 								);
-								if (!part) throw new Error("Export row changed during streaming");
-								parts.push(Buffer.from(part.content, "hex"));
+								if (part.result.contentHex === null) throw new Error("Export row changed during streaming");
+								parts.push(Buffer.from(part.result.contentHex, "hex"));
 							}
 							const encoded = await encodeExportRecord({ kind: table, ...row }, parts, exportSignal);
 							for (let offset = 0; offset < encoded.length; offset += 65536)
@@ -1154,7 +1245,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 						if (rows.length === 0) break;
 						const next = rows.at(-1)?.exportCursor;
-						if (typeof next !== "number" || next <= cursor) throw new Error("Invalid export cursor");
+						if (next === undefined || next <= cursor) throw new Error("Invalid export cursor");
 						cursor = next;
 					}
 				}
@@ -1179,22 +1270,35 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			};
 			if (Object.values(filters).some((value) => value !== undefined && (!value.length || value.length > 200)))
 				return c.json({ error: "Invalid memory review filter", reason: "invalid_filter" }, 400);
-			const result = await contentRead<{
-				memories: Array<{ content: string }>;
-				stats: { total: number; critical: number; withEmbeddings: number };
-			}>({
+			const { result } = await contentRead(scopeReader(scope.readScope), {
 				op: "memory_list",
-				scope: scope.readScope,
 				limit,
 				offset,
-				type,
-				...filters,
+				type: type ?? null,
+				author: filters.author ?? null,
+				team: filters.team ?? null,
+				classification: filters.classification ?? null,
 			});
 			return c.json({
 				...result,
-				memories: result.memories.map((row) => ({ ...row, content: redactCredentials(row.content) })),
+				memories: result.memories.map((row) => ({
+					id: row.id,
+					content: redactCredentials(row.content),
+					authorUserId: row.authorUserId,
+					created_at: row.createdAt,
+					who: row.who,
+					importance: row.importance,
+					tags: row.tags,
+					source_type: row.sourceType,
+					pinned: row.pinned === null ? null : Number(row.pinned),
+					type: row.type,
+					agent_id: row.agentId,
+					project: row.project,
+					...(row.classifications?.length ? { classifications: row.classifications } : {}),
+				})),
 			});
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			const tooLarge = isOwnerResultTooLarge(e);
 			if (!tooLarge) logger.error("memory", "Error loading memories", e as Error);
 			return c.json(
@@ -1229,6 +1333,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			);
 			return c.json({ memories: rows.map((row) => ({ ...row, content: redactCredentials(row.content) })) });
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			const tooLarge = isOwnerResultTooLarge(e);
 			if (!tooLarge) logger.error("memory", "Error loading most-used memories", e as Error);
 			return c.json(
@@ -1301,6 +1406,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			);
 			return c.json({ agentId, minSessions, limit, injectedNeverUsed, contradicted, highUsed });
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			if (isOwnerResultTooLarge(e)) return c.json({ error: RESULT_TOO_LARGE_ERROR }, 413);
 			logger.error("memory", "Error loading curator slices", e as Error);
 			return c.json({ error: "Failed to load curator slices" }, 500);
@@ -1312,12 +1418,14 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const tzOffsetMin = Number.isNaN(raw) ? 0 : Math.max(-840, Math.min(840, raw));
 			const scope = await resolveMemoryReadScope(c, { allowAllAgents: true });
 			if (scope instanceof Response) return scope;
-			const timeline = await contentRead<ReturnType<typeof buildMemoryTimeline>>(
-				{ op: "timeline", scope: scope.readScope, tzOffsetMin },
+			const timeline = await contentRead(
+				scopeReader(scope.readScope),
+				{ op: "timeline", tzOffsetMin, now: new Date().toISOString() },
 				c.req.raw.signal,
 			);
-			return c.json(timeline);
+			return c.json(timeline.result);
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			logger.error("memory", "Error building memory timeline", e as Error);
 			return c.json(
 				{
@@ -1359,6 +1467,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			);
 			return c.json({ items: rows });
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			logger.error("memory", "Error fetching review queue", e as Error);
 			return c.json({ error: "Failed to fetch review queue", items: [] }, 500);
 		}
@@ -1413,7 +1522,10 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			let rows: Array<Record<string, unknown>> = [];
 			if (query) {
 				try {
-					const shards = await contentRead<string[]>({ op: "shards", base: "memories_fts", scope: scope.readScope });
+					const { result: shards } = await contentRead(scopeReader(scope.readScope), {
+						op: "shards",
+						base: "memories_fts",
+					});
 					const shardSql = shards
 						.map((table) => `SELECT rowid, bm25(${table}) AS score FROM ${table} WHERE ${table} MATCH ?`)
 						.join(" UNION ALL ");
@@ -1468,6 +1580,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ results });
 		} catch (e) {
 			recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
+			rethrowCoreIsolationError(e);
 			if (isOwnerResultTooLarge(e)) return c.json({ results: [], error: RESULT_TOO_LARGE_ERROR }, 413);
 			logger.error("memory", "Error searching memories", e as Error);
 			return ftsRepairPendingResponse(e, c) ?? c.json({ results: [], error: "Search failed" }, 500);
@@ -1609,7 +1722,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			auth?.claims && auth.claims.role !== "admin" ? parseOptionalString(auth.claims.scope?.project) : undefined;
 		const mutationScope: MemoryMutationScope | Response = c.get("organization")
 			? await resolveMemoryMutationScope(c)
-			: { readScope: "internal", sql: "", args: [] };
+			: { readScope: "internal", sql: "", args: [], target: { agentId: null, project: null } };
 		if (mutationScope instanceof Response) return mutationScope;
 		const supersedeReadScope = mutationScope.readScope;
 		if (
@@ -2293,7 +2406,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				recallMode: "direct",
 				...(scopeProject ? { project: scopeProject } : {}),
 			};
-			const result = await routeRecall(
+			const { recall: result, response } = await routeRecallResponse(
+				c,
 				params,
 				cfg,
 				recallAttributedEmbedFn(fetchEmbedding, agentId, recordRouteOperationFailure(c)),
@@ -2317,9 +2431,10 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				c.header("x-signet-operation-degraded", "1");
 				c.header("x-signet-operation-cause", result.meta.degradation ?? "fts_index_incomplete");
 			}
-			return c.json(publicRecallResponse(result));
+			return c.json(response);
 		} catch (e) {
 			recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
+			rethrowCoreIsolationError(e);
 			logger.error("memory", "Search (recall alias) failed", e as Error);
 			if (e instanceof Error && "code" in e && e.code === "STALE_EPOCH")
 				return c.json({ error: e.message, code: e.code, results: [] }, 503);
@@ -2344,6 +2459,13 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const scope = await resolveMemoryReadScope(c);
 		if (scope instanceof Response) return scope;
+		const redaction = responsePointerRedaction(c);
+		if (redaction) {
+			const response = await readMemoryResponseInScope(memoryId, scope, redaction);
+			if (!response) return c.json({ error: "not found" }, 404);
+			c.set("readPointersRedacted", true);
+			return c.json(response);
+		}
 		const row = await readMemoryInScope(memoryId, scope);
 
 		if (!row) {
@@ -3152,7 +3274,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			ids = c.get("organization") ? [...new Set(parsedIds)] : parsedIds;
 		}
 
-		const request: ForgetCandidatesRequest = {
+		const request: ForgetCandidatesQuery = {
 			query: parseOptionalString(payload.query) ?? "",
 			type: parseOptionalString(payload.type) ?? "",
 			tags: parseOptionalString(payload.tags) ?? "",
@@ -3186,14 +3308,14 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (mutationScope instanceof Response) return mutationScope;
 		const read = await resolveMemoryReadScope(c);
 		if (read instanceof Response) return read;
-		const candidates = await contentRead<Array<import("../../recall/scope/forget-read").ForgetCandidate>>(
+		const { result: candidates } = await contentRead(
+			scopeReader(read.readScope),
 			{
 				op: "forget_candidates",
 				legacy: !c.get("organization"),
-				scope: read.readScope,
-				request,
-				ids: ids.length ? ids : undefined,
-				mutation: mutationScope,
+				query: request,
+				ids: ids.length ? ids : null,
+				mutation: mutationScope.target,
 			},
 			c.req.raw.signal,
 		);
@@ -3215,7 +3337,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				candidates: candidates.map((candidate) => ({
 					id: candidate.id,
 					score: Math.round(candidate.score * 1000) / 1000,
-					pinned: candidate.pinned === 1,
+					pinned: candidate.pinned === true,
 					version: candidate.version,
 				})),
 			});
@@ -3570,6 +3692,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		} catch (e) {
 			const recallSurface = normalizeRecallSurface(body.recallSurface, "explicit_api");
 			if (recallAttempted) recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
+			rethrowCoreIsolationError(e);
 			logger.error("memory", "Recall failed", e as Error);
 			if (e instanceof Error && "code" in e && e.code === "STALE_EPOCH")
 				return c.json({ error: e.message, code: e.code, results: [] }, 503);
@@ -3620,14 +3743,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const queryVector = new Float32Array(
 				vectorBytes.buffer.slice(vectorBytes.byteOffset, vectorBytes.byteOffset + vectorBytes.byteLength),
 			);
-			const searchOptions = { limit: k, type };
-			const searchData = await contentRead<{
-				results: Array<{ id: string; score: number }>;
-				completeness: string;
-				searchedWindow?: number;
-				method?: string;
-			}>(
-				{ op: "similar", scope: scope.readScope, vector: [...queryVector], excludeId: id, ...searchOptions },
+			const { result: searchData } = await contentRead(
+				scopeReader(scope.readScope),
+				{ op: "similar", vector: [...queryVector], excludeId: id, limit: k, type: type ?? null },
 				c.req.raw.signal,
 			);
 			const candidates = searchData.results.filter((r) => r.id !== id);
@@ -3636,7 +3754,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				return c.json({
 					results: [],
 					completeness: searchData.completeness,
-					...(searchData.searchedWindow === undefined ? {} : { searchedWindow: searchData.searchedWindow }),
+					...(typeof searchData.searchedWindow === "number" ? { searchedWindow: searchData.searchedWindow } : {}),
 				});
 			}
 
@@ -3684,10 +3802,11 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({
 				results,
 				completeness: searchData.completeness,
-				...(searchData.searchedWindow === undefined ? {} : { searchedWindow: searchData.searchedWindow }),
-				...(results.length < k && searchData.results.length >= searchOptions.limit ? { truncated: true } : {}),
+				...(typeof searchData.searchedWindow === "number" ? { searchedWindow: searchData.searchedWindow } : {}),
+				...(results.length < k && searchData.results.length >= k ? { truncated: true } : {}),
 			});
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			logger.error("memory", "Similarity search failed", e as Error);
 			return c.json({ error: "Similarity search failed", results: [] }, 500);
 		}
@@ -3697,28 +3816,17 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const limit = parseBoundedInt(c.req.query("limit"), 600, 50, 5000);
 		const offset = parseBoundedInt(c.req.query("offset"), 0, 0, 100000);
 
-		type EmbeddingRow = {
-			id: string;
-			content: string;
-			who: string | null;
-			importance: number | null;
-			type: string | null;
-			tags: string | null;
-			source_type: string | null;
-			source_id: string | null;
-			created_at: string;
-			vector?: Buffer;
-			dimensions?: number | null;
-		};
-
 		const scope = await resolveMemoryReadScope(c);
 		if (scope instanceof Response) return scope;
 
 		try {
-			const { total, rows } = await contentRead<{
-				total: number;
-				rows: Array<EmbeddingRow & { authorUserId: string | null; vector_hex?: string }>;
-			}>({ op: "embeddings", scope: scope.readScope, vectors: withVectors, limit, offset }, c.req.raw.signal);
+			const {
+				result: { total, rows },
+			} = await contentRead(
+				scopeReader(scope.readScope),
+				{ op: "embeddings", vectors: withVectors, limit, offset },
+				c.req.raw.signal,
+			);
 
 			const embeddings = rows.map((row) => ({
 				id: row.id,
@@ -3728,12 +3836,12 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				importance: typeof row.importance === "number" ? row.importance : 0.5,
 				type: row.type,
 				tags: parseTagsField(row.tags),
-				sourceType: row.source_type ?? "memory",
-				sourceId: row.source_id ?? row.id,
-				createdAt: row.created_at,
+				sourceType: row.sourceType ?? "memory",
+				sourceId: row.sourceId ?? row.id,
+				createdAt: row.createdAt,
 				vector:
-					withVectors && row.vector_hex
-						? blobToVector(Buffer.from(row.vector_hex, "hex"), row.dimensions ?? null)
+					withVectors && row.vectorHex
+						? blobToVector(Buffer.from(row.vectorHex, "hex"), row.dimensions ?? null)
 						: undefined,
 				authorUserId: row.authorUserId,
 			}));
@@ -3747,6 +3855,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				hasMore: offset + embeddings.length < total,
 			});
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			return c.json({
 				error: (e as Error).message,
 				embeddings: [],
@@ -3844,7 +3953,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		try {
 			const projection = await projectVisibleMemories(
-				resolved.scope,
+				scopeReader(resolved.scope),
 				nComponents,
 				{
 					limit,
@@ -3879,6 +3988,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				edges: projection.result.edges,
 			});
 		} catch (err) {
+			rethrowCoreIsolationError(err);
 			const message = err instanceof Error ? err.message : String(err);
 			return c.json({ status: "error", message }, 500);
 		}
@@ -3945,10 +4055,11 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				session: null,
 				source: "id",
 			});
-			const compartment = await contentRead<{ exists: boolean; id: number | null; key: string }>(
+			const { result: compartment } = await contentRead(
+				scopeReader(resolved.scope),
 				{
 					op: "dedupe_compartment",
-					writeScope: {
+					destination: {
 						agentId: scopedAgent.agentId,
 						sessionKey: c.req.header("x-signet-session-key") ?? null,
 						sourceId: parseOptionalString(body.connector_id) ?? id,
@@ -4018,6 +4129,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const jobId = await enqueueDocumentIngestJob(accessor, id);
 			return c.json({ id, status: "queued", jobId: jobId ?? undefined }, 201);
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			logger.error("documents", "Failed to create document", e as Error);
 			return c.json({ error: "Failed to create document" }, 500);
 		}
@@ -4028,37 +4140,45 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (resolved instanceof Response) return resolved;
 		const limit = parseBoundedInt(c.req.query("limit"), 50, 1, 500);
 		const offset = parseBoundedInt(c.req.query("offset"), 0, 0, Number.MAX_SAFE_INTEGER);
-		const result = await contentRead<{ documents: unknown[]; total: number }>(
+		const { result } = await contentRead(
+			scopeReader(resolved.scope),
 			{
 				op: "documents",
 				localGlobal,
+				memoryReader: null,
 				mode: "list",
-				scope: resolved.scope,
-				status: c.req.query("status"),
+				id: null,
+				status: c.req.query("status") ?? null,
 				limit,
 				offset,
 			},
 			c.req.raw.signal,
 		);
-		return c.json({ ...result, limit, offset });
+		if (result.mode !== "list") throw new Error("documents answered the wrong mode");
+		return c.json({ documents: result.documents.map(documentRecord), total: result.total, limit, offset });
 	});
 	app.get("/api/documents/:id", async (c) => {
 		const localGlobal = !c.get("organization") && !shouldEnforceAuthScope(c);
 		const resolved = await resolveRouteReadScope(c, { localGlobal, allowAllAgents: true });
 		if (resolved instanceof Response) return resolved;
-		const row = await contentRead<Record<string, unknown> | null>(
+		const { result } = await contentRead(
+			scopeReader(resolved.scope),
 			{
 				op: "documents",
 				localGlobal,
+				memoryReader: null,
 				mode: "detail",
-				scope: resolved.scope,
 				id: c.req.param("id"),
+				status: null,
 				limit: 1,
 				offset: 0,
 			},
 			c.req.raw.signal,
 		);
-		return row ? c.json(row) : c.json({ error: "Document not found" }, 404);
+		if (result.mode !== "detail") throw new Error("documents answered the wrong mode");
+		return result.document
+			? c.json({ ...documentRecord(result.document), raw_content: result.document.rawContent ?? null })
+			: c.json({ error: "Document not found" }, 404);
 	});
 	app.get("/api/documents/:id/chunks", async (c) => {
 		const localGlobal = !c.get("organization") && !shouldEnforceAuthScope(c);
@@ -4066,22 +4186,32 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (resolved instanceof Response) return resolved;
 		const memory = await resolveMemoryReadScope(c);
 		if (memory instanceof Response) return memory;
-		const rows = await contentRead<Array<{ content: string }> | null>(
+		const { result } = await contentRead(
+			scopeReader(resolved.scope),
 			{
 				op: "documents",
 				localGlobal,
+				memoryReader: scopeReader(memory.readScope),
 				mode: "chunks",
-				memoryScope: memory.readScope,
-				scope: resolved.scope,
 				id: c.req.param("id"),
+				status: null,
 				limit: 1000,
 				offset: 0,
 			},
 			c.req.raw.signal,
 		);
+		if (result.mode !== "chunks") throw new Error("documents answered the wrong mode");
+		const rows = result.chunks;
 		if (!rows) return c.json({ error: "Document not found" }, 404);
 		return c.json({
-			chunks: rows.map((row) => ({ ...row, content: redactCredentials(row.content) })),
+			chunks: rows.map((row) => ({
+				id: row.id,
+				content: redactCredentials(row.content),
+				type: row.type,
+				created_at: row.createdAt,
+				authorUserId: row.authorUserId,
+				chunk_index: row.chunkIndex,
+			})),
 			count: rows.length,
 		});
 	});

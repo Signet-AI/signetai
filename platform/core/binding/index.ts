@@ -2,7 +2,7 @@ import type { MigrateResult } from "./generated/index.ts";
 export type * from "./generated/index.ts";
 import { ClassifiedDestinationError } from "./write-principal.ts";
 import { pack } from "msgpackr/pack";
-import { unpack } from "msgpackr/unpack";
+import { Unpackr, unpack } from "msgpackr/unpack";
 import {
 	invoke,
 	native,
@@ -15,6 +15,7 @@ import {
 export { MemoryStore } from "./offline-store.ts";
 export * from "./constants.ts";
 export * from "./maintenance.ts";
+export * from "./isolation.ts";
 export interface MigrationDb {
 	exec(sql: string): void;
 	prepare(sql: string): {
@@ -25,6 +26,7 @@ export interface MigrationDb {
 	};
 }
 export * from "./compartments.ts";
+export * from "./classifications.ts";
 export * from "./read-scope.ts";
 export * from "./fts.ts";
 export * from "./evidence.ts";
@@ -87,21 +89,69 @@ export function hasPendingMigrations(connection: Connection): boolean {
 	return connection.hasPendingMigrations();
 }
 
-function wirePayload(value: unknown): unknown {
-	if (typeof value === "number" && Number.isSafeInteger(value) && (value > 0xffff_ffff || value < -0x8000_0000))
-		return BigInt(value);
-	if (Array.isArray(value)) return value.map(wirePayload);
+function wirePayload(value: unknown, encodeText?: (text: string) => string): unknown {
+	if (typeof value === "string" && encodeText) return encodeText(value);
+	if (typeof value === "number")
+		return Number.isSafeInteger(value) && (value > 0xffff_ffff || value < -0x8000_0000) ? BigInt(value) : value;
 	if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
 		return value;
-	return Object.fromEntries(
-		Object.entries(value)
-			.filter(([, value]) => value !== undefined)
-			.map(([key, value]) => [key, wirePayload(value)]),
+	if (Array.isArray(value)) return value.map((item) => wirePayload(item, encodeText));
+	const wired: Record<string, unknown> = {};
+	for (const key of Object.keys(value)) {
+		const item: unknown = Reflect.get(value, key);
+		if (item === undefined) continue;
+		const name = encodeText ? encodeText(key) : key;
+		const entry = wirePayload(item, encodeText);
+		if (name === "__proto__")
+			Object.defineProperty(wired, name, { value: entry, enumerable: true, writable: true, configurable: true });
+		else wired[name] = entry;
+	}
+	return wired;
+}
+
+const utf16Escape = "\u{10ffff}";
+function pointerWirePayload(payload: unknown): { payload: unknown; escaped: boolean } {
+	if (typeof payload !== "object" || payload === null || !("value" in payload))
+		return { payload: wirePayload(payload), escaped: false };
+	const { value, ...rest } = payload;
+	let escaped = false;
+	const encoded = wirePayload(value, (text) =>
+		text.replace(/[\ud800-\udfff]|\u{10ffff}/gu, (match) => {
+			escaped = true;
+			return utf16Escape + (match === utf16Escape ? match : String.fromCharCode(match.charCodeAt(0) + 0x800));
+		}),
+	);
+	const fields = Object.fromEntries(Object.entries(rest).map(([key, item]) => [key, wirePayload(item)]));
+	return { payload: { ...fields, value: encoded }, escaped };
+}
+
+function decodePointerText(text: string): string {
+	return text.replace(/\u{10ffff}(\u{10ffff}|[\ue000-\ue7ff])/gu, (_, match: string) =>
+		match === utf16Escape ? match : String.fromCharCode(match.charCodeAt(0) - 0x800),
 	);
 }
 
+function restorePointerText(value: object): void {
+	const renamed: [string, unknown][] = [];
+	for (const key of Object.keys(value)) {
+		const item: unknown = Reflect.get(value, key);
+		const decoded = typeof item === "string" ? decodePointerText(item) : item;
+		if (typeof decoded === "object" && decoded !== null) restorePointerText(decoded);
+		const name = decodePointerText(key);
+		if (name !== key) {
+			Reflect.deleteProperty(value, key);
+			renamed.push([name, decoded]);
+		} else if (decoded !== item) Reflect.set(value, key, decoded);
+	}
+	for (const [key, item] of renamed)
+		Object.defineProperty(value, key, { value: item, enumerable: true, writable: true, configurable: true });
+}
+
 export function pure<T>(op: string, payload: unknown): T {
-	return decode(invoke(() => native.pure(pack({ op, payload: wirePayload(payload) }))));
+	return decode(
+		invoke(() => native.pure(pack({ op, payload: wirePayload(payload) }))),
+		op === "content.redactUnreferencedJson",
+	);
 }
 
 export function coreOperationMutates(op: string): boolean {
@@ -131,11 +181,23 @@ function normalizeWireNumbers(value: object): void {
 		}
 	}
 }
-function decode<T>(bytes: Uint8Array): T {
+const projectionUnpack = new Unpackr({ mapsAsObjects: false });
+
+function projectionValue(value: unknown): unknown {
+	if (value instanceof Map) return Object.fromEntries(Array.from(value, ([key, item]) => [key, projectionValue(item)]));
+	if (Array.isArray(value)) return value.map(projectionValue);
+	return value;
+}
+
+function decode<T>(bytes: Uint8Array, projection = false): T {
+	const packet = projection ? projectionUnpack.unpack(bytes) : unpack(bytes);
 	const response: {
 		readonly ok: T;
 		readonly error?: { readonly code: string; readonly message: string; readonly errno?: number };
-	} = unpack(bytes);
+	} =
+		packet instanceof Map
+			? Object.fromEntries(Array.from(packet, ([key, item]) => [key, projectionValue(item)]))
+			: packet;
 	normalizeWireNumbers(response);
 	if (response.error !== undefined) {
 		if (response.error.code === "classified_destination") throw new ClassifiedDestinationError();
@@ -161,13 +223,23 @@ export class CoreHandle {
 		return this.sql;
 	}
 	call<T>(op: string, payload: unknown, requestId?: string): T {
-		return decode(
+		const projection = op === "content.redactPointers" || op === "content.publicResponse";
+		const encoded = projection ? pointerWirePayload(payload) : { payload: wirePayload(payload), escaped: false };
+		const result = decode<T>(
 			invoke(() =>
 				this.native.call(
-					pack({ op, payload: wirePayload(payload), ...(requestId === undefined ? {} : { requestId }) }),
+					pack({
+						op,
+						payload: encoded.payload,
+						...(requestId === undefined ? {} : { requestId }),
+						...(encoded.escaped && op === "content.redactPointers" ? { escapedUtf16: true } : {}),
+					}),
 				),
 			),
+			projection,
 		);
+		if (encoded.escaped && typeof result === "object" && result !== null) restorePointerText(result);
+		return result;
 	}
 	close(): void {
 		this.sql.close();

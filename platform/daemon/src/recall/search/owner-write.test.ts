@@ -1,4 +1,5 @@
 import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
+import { localReaderScope } from "../../../test-support/reader-scope";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -44,7 +45,7 @@ test("recall delivery still dedupes when parent synchronous writes are unavailab
 				agentId: "default",
 				sessionKey: "owner-write-session",
 				trackRecallAccess: false,
-				readScope: { reach: { kind: "own" as const, agentId: "default" }, compartments: [], projects: null },
+				readScope: localReaderScope({ reach: { kind: "own", agentId: "default" }, compartments: [], projects: null }),
 			};
 			const first = await hybridRecall(params, loadMemoryConfig(directory), async () => null);
 			expect(first.results.map((row) => row.id)).toEqual(["owner-write-memory"]);

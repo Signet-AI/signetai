@@ -10,7 +10,7 @@ import * as email from "../../auth/organization-email";
 import { rateLimitClientAddress } from "../../auth/request-network";
 import { contentRead } from "../../recall/scope/content-read";
 import { resolveRouteReadScope } from "./read-scope";
-import { audienceSubjectFromPrincipal } from "../../recall/scope/read-scope";
+import { scopeReader } from "../../recall/scope/read-scope";
 import { organizationWrite, auditStatement } from "../../auth/organization-store";
 import { startAgentPurge } from "../../agents/identity/purge";
 import type { Context, Hono, MiddlewareHandler } from "hono";
@@ -132,18 +132,20 @@ export function registerOrganizationRoutes(
 				((p.permissions.has("admin") || (p.compliance && p.permissions.has("classify"))) &&
 					p.boundAgentId === null &&
 					p.allowedProjects === null);
-			const result = await contentRead(
-				{
-					op: "result_attribution",
-					...input,
-					scope: resolved.scope,
-					subject: audienceSubjectFromPrincipal(p),
-					directory,
-				},
+			const { result } = await contentRead(
+				scopeReader(resolved.scope),
+				{ op: "result_attribution", ...input },
 				c.req.raw.signal,
 			);
 			if (directory && p.kind !== "local") await organizationWrite([auditStatement(p, "user.lookup", "user", null)]);
-			return c.json(result);
+			return c.json({
+				...result,
+				memories: result.memories.map(({ authorKind, sourcePath, ...memory }) => ({
+					...memory,
+					...(authorKind ? { authorKind } : {}),
+					...(sourcePath ? { sourcePath } : {}),
+				})),
+			});
 		}),
 	);
 

@@ -16,7 +16,7 @@ import { setOperatorSettings } from "../../runtime/operator/settings";
 import { operatorSettingsInputSchema } from "../../runtime/operator/settings-contract";
 import { operatorLogSnapshot, operatorLogStream } from "../../runtime/operator/logs";
 import { requirePermission } from "../../auth";
-import { checkPermission } from "../../auth/policy";
+import { checkPermission } from "../../auth/middleware";
 import { DB_OWNER_READ_DEADLINE_MS, dbOwnerAgentRemove, dbOwnerQuery } from "../../db/owner/runtime.js";
 
 import { type LogCategory, type LogEntry, logger } from "../../runtime/logging/logger.js";

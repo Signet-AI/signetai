@@ -1,5 +1,6 @@
+import { dreamingPassPartition } from "@signet/core-binding";
+import { dreamingReadScope } from "../../recall/scope/read-scope";
 import { createHash } from "node:crypto";
-import { dreamingPassPartitionInDb, dreamingReadScopeInDb } from "../../memory/classifications/owner";
 import { prepareTypedStatement } from "../../db/owner/accessor";
 import { runDbOwnerDomainOperation } from "../../db/owner/runtime";
 
@@ -96,7 +97,7 @@ function failureClass(
 	const source = readEpisodicSource(db, {
 		agentId,
 		from: reference.sourceRef,
-		readScope: dreamingReadScopeInDb(db, agentId, compartmentId),
+		readScope: dreamingReadScope(db, agentId, compartmentId),
 		preferredCompartment: compartmentId,
 	});
 	if (source === null) {
@@ -131,7 +132,7 @@ export function collectRejectedDreamingEvidenceInDb(
 	operations: readonly Pick<DreamingOperationRequest, "evidence">[],
 	passId?: string,
 ): readonly RejectedDreamingEvidence[] {
-	const compartmentId = passId === undefined ? null : dreamingPassPartitionInDb(db, passId, agentId).compartmentId;
+	const compartmentId = passId === undefined ? null : dreamingPassPartition(db, passId, agentId).compartmentId;
 	const indexes = rejectedIndexes(result, operations);
 	const candidates = new Map<string, RejectedDreamingEvidence>();
 	for (const index of indexes) {
@@ -200,11 +201,11 @@ export function recordRejectedDreamingEvidenceInTx(
 		   source_fingerprint = excluded.source_fingerprint`,
 	);
 	for (const item of items) {
-		const partition = dreamingPassPartitionInDb(db, passId, item.agentId);
+		const partition = dreamingPassPartition(db, passId, item.agentId);
 		const source = readEpisodicSource(db, {
 			agentId: item.agentId,
 			from: `${item.sourceKind}:${item.sourceId}`,
-			readScope: dreamingReadScopeInDb(db, item.agentId, partition.compartmentId),
+			readScope: dreamingReadScope(db, item.agentId, partition.compartmentId),
 			preferredCompartment: partition.compartmentId,
 		});
 		const classified =
@@ -234,7 +235,7 @@ export function resolveRequeuedDreamingEvidenceInTx(
 	result: ApplyDreamingOperationsResult,
 	operations: readonly Pick<DreamingOperationRequest, "evidence">[],
 ): void {
-	const partition = dreamingPassPartitionInDb(db, passId, agentId);
+	const partition = dreamingPassPartition(db, passId, agentId);
 	const indexes = result.items.filter((item) => item.ok).map((item) => item.index);
 	if (indexes.length === 0) return;
 	const statement = db.prepare(
@@ -262,7 +263,7 @@ export function resolveRequeuedDreamingEvidenceInTx(
 			const source = readEpisodicSource(db, {
 				agentId,
 				from: reference.sourceRef,
-				readScope: dreamingReadScopeInDb(db, agentId, partition.compartmentId),
+				readScope: dreamingReadScope(db, agentId, partition.compartmentId),
 				preferredCompartment: partition.compartmentId,
 			});
 			if (source === null) continue;
@@ -344,7 +345,7 @@ export function autoRequeueRepairedDreamingEvidenceInDb(
 			agentId: row.agent_id,
 			from: `${row.source_kind}:${row.source_id}`,
 			preferredCompartment: row.compartment_id,
-			readScope: dreamingReadScopeInDb(db, row.agent_id, row.compartment_id),
+			readScope: dreamingReadScope(db, row.agent_id, row.compartment_id),
 		});
 		if (source === null) continue;
 		if (row.failure_class === "incomplete_transcript" && !source.completed) continue;

@@ -1,4 +1,4 @@
-import { inFlightClassificationSql } from "@signet/core-binding";
+import { inFlightClassificationSql, type SessionBinding, storedSessionBinding } from "@signet/core-binding";
 import { attemptAsync, normalizePublicUrl, PUBLIC_URL_RULE, USERNAME_PATTERN, USERNAME_RULE } from "@signet/core";
 import { logger } from "../runtime/logging/logger";
 import { recordAuthObservation } from "./observations";
@@ -8,7 +8,7 @@ import { z } from "zod";
 import { requestOrganizationUpgradeContinuation } from "../workspace/organization-upgrade";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { prepareTypedStatement, type ReadDb } from "../db/owner/accessor";
-import { dbOwnerQuery, dbOwnerTransaction, ownerStatement } from "../db/owner/runtime";
+import { dbOwnerQuery, dbOwnerSessionLimits, dbOwnerTransaction, ownerStatement } from "../db/owner/runtime";
 import { type AgentRecord, bindPrincipalAccess, principalAccess } from "./agent-access";
 import type { Principal } from "./principal";
 import { rolePermissions } from "./principal";
@@ -470,80 +470,66 @@ export async function userPrincipal(
 		allowedProjects,
 	};
 }
-const keySessionCeilingSchema = z
-	.object({
-		permissions: z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length),
-		agentId: z.string().min(1).max(200).nullable(),
-		projects: z.array(z.string().min(1).max(4096)).max(100).nullable(),
-		expiresAt: z.iso.datetime().optional(),
-	})
-	.strict();
-export interface SessionKeyBinding {
-	readonly sourceKeyId: string | null;
-	readonly ceiling: z.infer<typeof keySessionCeilingSchema>;
+export type SessionKeyBinding = SessionBinding;
+type StoredSessionCeilingColumns = Pick<
+	SessionRow,
+	"source_key_id" | "source_key_ceiling_json" | "permission_ceiling_json"
+>;
+export function sourceSessionBinding(session: StoredSessionCeilingColumns): SessionKeyBinding | undefined {
+	const outcome = storedSessionBinding({
+		sourceKeyId: session.source_key_id,
+		sourceKeyCeilingJson: session.source_key_ceiling_json,
+		permissionCeilingJson: session.permission_ceiling_json,
+	});
+	if ("denied" in outcome) throw new IdentityError(401, outcome.denied);
+	return outcome.binding ?? undefined;
 }
-function storedJson(value: string): unknown {
-	try {
-		return JSON.parse(value);
-	} catch {
-		throw new IdentityError(401, "invalid_credential");
-	}
+function storedBinding(binding: SessionKeyBinding): SessionKeyBinding | undefined {
+	const ceiling = JSON.stringify(binding.ceiling);
+	return sourceSessionBinding({
+		source_key_id: binding.sourceKeyId,
+		source_key_ceiling_json: binding.sourceKeyId ? ceiling : null,
+		permission_ceiling_json: binding.sourceKeyId ? null : ceiling,
+	});
 }
-export function sourceSessionBinding(session: SessionRow): SessionKeyBinding | undefined {
-	const raw = session.source_key_id ? session.source_key_ceiling_json : session.permission_ceiling_json;
-	if (!session.source_key_id && !raw && !session.source_key_ceiling_json) return undefined;
-	if (!raw || (!session.source_key_id && session.source_key_ceiling_json))
-		throw new IdentityError(401, "invalid_credential");
-	const ceiling = keySessionCeilingSchema.safeParse(storedJson(raw));
-	if (!ceiling.success) throw new IdentityError(401, "invalid_credential");
-	return { sourceKeyId: session.source_key_id, ceiling: ceiling.data };
-}
-function intersectProjects(left: readonly string[] | null, right: readonly string[] | null): readonly string[] | null {
-	if (left === null) return right;
-	return right === null ? left : left.filter((project) => right.includes(project));
-}
+export const sessionLimitsSchema = z.union([
+	z
+		.object({
+			limits: z
+				.object({
+					sourceKeyId: z.string().nullable(),
+					permissions: z.array(z.enum(PERMISSIONS)).nullable(),
+					agentId: z.string().nullable(),
+					projects: z.array(z.string()).nullable(),
+					expiresAt: z.string().nullable(),
+					validUntil: z.string().nullable(),
+				})
+				.strict()
+				.nullable(),
+		})
+		.strict(),
+	z
+		.object({
+			denied: z.enum(["invalid_credential", "revoked", "expired", "device_revoked", "agent_binding_conflict"]),
+		})
+		.strict(),
+]);
 async function sessionKeyLimits(session: SessionRow) {
-	const binding = sourceSessionBinding(session);
-	if (!binding) return undefined;
-	if (!binding.sourceKeyId) return { ...binding.ceiling, expiresAt: undefined, sourceKeyId: undefined };
-	if (!binding.ceiling.expiresAt) throw new IdentityError(401, "invalid_credential");
-	const key = await readBoundKey(binding.sourceKeyId);
-	if (!key || key.user_id !== session.user_id || key.kind !== "personal")
-		throw new IdentityError(401, "invalid_credential");
-	if (key.revoked_at) throw new IdentityError(401, "revoked");
-	await activeUser(session.user_id, key.device_id);
-	const expiresAt =
-		key.expires_at && key.expires_at < binding.ceiling.expiresAt ? key.expires_at : binding.ceiling.expiresAt;
-	if (expiresAt <= new Date().toISOString()) throw new IdentityError(401, "expired");
-	const scope = z
-		.object({ user: z.string().optional(), agent: z.string().optional(), project: z.string().optional() })
-		.passthrough()
-		.safeParse(storedJson(key.scope_json));
-	const permissions = z.array(z.enum(PERMISSIONS)).safeParse(storedJson(key.permissions_json));
-	const projects = key.allowed_projects_json
-		? z.array(z.string()).safeParse(storedJson(key.allowed_projects_json))
-		: { success: true as const, data: null };
-	if (
-		!scope.success ||
-		!permissions.success ||
-		!projects.success ||
-		(scope.data.user && scope.data.user !== session.user_id)
-	)
-		throw new IdentityError(401, "invalid_credential");
-	if (key.agent_id && scope.data.agent && key.agent_id !== scope.data.agent)
-		throw new IdentityError(401, "invalid_credential");
-	const liveAgent = key.agent_id ?? scope.data.agent ?? null;
-	if (binding.ceiling.agentId && liveAgent && binding.ceiling.agentId !== liveAgent)
-		throw new IdentityError(401, "agent_binding_conflict");
+	const outcome = sessionLimitsSchema.parse(
+		await dbOwnerSessionLimits(session.id, (value) => {
+			const parsed = sessionLimitsSchema.parse(value);
+			return "limits" in parsed ? (parsed.limits?.validUntil ?? null) : null;
+		}),
+	);
+	if ("denied" in outcome) throw new IdentityError(401, outcome.denied);
+	const limits = outcome.limits;
+	if (limits === null) return undefined;
 	return {
-		sourceKeyId: key.id,
-		permissions: binding.ceiling.permissions.filter((permission) => permissions.data.includes(permission)),
-		agentId: binding.ceiling.agentId ?? liveAgent,
-		projects: intersectProjects(
-			binding.ceiling.projects,
-			intersectProjects(projects.data, scope.data.project ? [scope.data.project] : null),
-		),
-		expiresAt,
+		sourceKeyId: limits.sourceKeyId ?? undefined,
+		permissions: limits.permissions ?? undefined,
+		agentId: limits.agentId,
+		projects: limits.projects,
+		expiresAt: limits.expiresAt ?? undefined,
 	};
 }
 
@@ -552,9 +538,10 @@ export function sessionMaterial(
 	kind: SessionRow["kind"],
 	deviceId: string | null,
 	org: OrganizationRow,
-	binding?: SessionKeyBinding,
+	requested?: SessionKeyBinding,
 	admission?: "key-exchange",
 ) {
+	const binding = requested && storedBinding(requested);
 	if (binding?.sourceKeyId && kind !== "browser") throw new IdentityError(403, "org_policy");
 	const sessionId = id("ses");
 	const access = secret();

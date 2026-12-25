@@ -8,6 +8,14 @@ describe("read scope constructors", () => {
 			reach: { kind: "own", agentId: "a" },
 			compartments: "all",
 			projects: null,
+			source: {
+				reader: {
+					principal: { kind: "local" },
+					requestedReach: { kind: "own", agentId: "a" },
+					projects: null,
+					now: expect.any(String),
+				},
+			},
 		});
 		expect(localAllReadScope({ kind: "group", agentId: "a", group: "g" }).reach).toEqual({
 			kind: "group",

@@ -1,12 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { coreCall, compartmentFor } from "@signet/core-binding";
 import type { PipelineEmbeddingTrackerConfig, PipelineRepairConfig } from "@signet/core";
 import type { DbAccessor } from "../../db/owner/accessor";
-import {
-	evidenceCompartmentInTx,
-	syncVecDeleteBySourceExceptHash,
-	syncVecInsert,
-	vectorToBlob,
-} from "../../db/owner/helpers";
+import { syncVecDeleteBySourceExceptHash, syncVecInsert, vectorToBlob } from "../../db/owner/helpers";
 import { listStaleEmbeddingRows } from "./coverage";
 import { isActiveEmbeddingConfig } from "./state";
 import {
@@ -145,7 +141,7 @@ export function startEmbeddingTracker(
 	repairCfg: PipelineRepairConfig,
 	fetchEmbeddingFn: (text: string, cfg: EmbeddingConfig) => Promise<number[] | null>,
 	checkProviderFn: (cfg: EmbeddingConfig) => Promise<{ available: boolean }>,
-	agentId = "default",
+	agentId: string,
 ): EmbeddingTrackerHandle {
 	let running = true;
 	let timer: ReturnType<typeof setTimeout> | null = null;
@@ -249,7 +245,12 @@ export function startEmbeddingTracker(
 							if (!isActiveEmbeddingConfig(db, embeddingCfg)) return false;
 							for (const { row, vector, contentHash } of cycle.results) {
 								syncVecDeleteBySourceExceptHash(db, "memory", row.id, contentHash);
-								const compartment = evidenceCompartmentInTx(db, agentId, [{ kind: "memory", id: row.id }]);
+								const labels = coreCall<readonly string[]>(db, "isolation.admit_write", {
+									principal: { kind: "local" },
+									input: { agentId, memoryId: row.id },
+									now: new Date().toISOString(),
+								});
+								const compartment = compartmentFor(db, labels);
 								const previous = db
 									.prepare(
 										"SELECT id FROM embeddings WHERE content_hash=? AND source_type='memory' AND source_id=? AND agent_id=? AND compartment_id IS ?",

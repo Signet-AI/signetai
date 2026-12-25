@@ -1,3 +1,4 @@
+import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { ftsRepairPendingResponse } from "../../db/integrity/fts-read-status";
 import { principalMessageReadScope } from "../../auth/message-read-scope";
@@ -612,6 +613,7 @@ function registerSessionStart(app: Hono): void {
 					code: isDbOwnerUnavailable(e) ? String(e.code) : undefined,
 				});
 			}
+			rethrowCoreIsolationError(e);
 			logger.error("hooks", "Session start hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -748,6 +750,7 @@ function registerUserPromptSubmit(app: Hono): void {
 				),
 			);
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			logger.error("hooks", "User prompt submit hook failed", e as Error);
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -809,6 +812,7 @@ function registerNotifications(app: Hono): void {
 			});
 			return notifications ? c.json({ inject: notifications.inject, notifications }) : c.json({ inject: "" });
 		} catch (error) {
+			rethrowCoreIsolationError(error);
 			logger.error("hooks", "Notification hook failed", error instanceof Error ? error : new Error(String(error)));
 			return c.json({ error: "Hook execution failed" }, 500);
 		}
@@ -874,6 +878,7 @@ function registerDirectMessageWake(app: Hono): void {
 			}
 			return c.json(result);
 		} catch (error) {
+			rethrowCoreIsolationError(error);
 			logger.error("hooks", "Direct message wake failed", error instanceof Error ? error : new Error(String(error)));
 			return c.json({ error: "Direct message wake failed", retryAfterMs: 30_000 }, 500);
 		}
@@ -1494,6 +1499,7 @@ function registerRecall(app: Hono): void {
 				return c.json(withHookRecallCompat(publicRecallResponse(result)));
 			} catch (e) {
 				if (recallAttempted) recordRecallOutcome({ surface: recallSurface, error: true, delivery: "not_delivered" });
+				rethrowCoreIsolationError(e);
 				logger.error("hooks", "Recall hook failed", e as Error);
 				c.header("x-signet-operation-cause", normalizePipelineCause(e));
 				return ftsRepairPendingResponse(e, c) ?? c.json({ error: "Hook execution failed" }, 500);
@@ -1569,6 +1575,7 @@ function registerPreCompaction(app: Hono): void {
 				});
 			return c.json(result);
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
 			if (e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
 			logger.error("hooks", "Pre-compaction hook failed", e as Error);
@@ -2039,6 +2046,7 @@ function registerCrossAgentMessages(app: Hono): void {
 				}),
 			);
 		} catch (error) {
+			rethrowCoreIsolationError(error);
 			if (error instanceof AgentMessageNotFoundError) return c.json({ error: error.message }, 404);
 			logger.error(
 				"hooks",
@@ -2071,6 +2079,7 @@ function registerCrossAgentMessages(app: Hono): void {
 			const message = await relayClaimedAcpMessage(attempt);
 			return c.json({ message });
 		} catch (error) {
+			rethrowCoreIsolationError(error);
 			if (error instanceof AgentMessageNotFoundError) return c.json({ error: error.message }, 404);
 			const message = error instanceof Error ? error.message : String(error);
 			if (
@@ -2196,6 +2205,7 @@ function registerCrossAgentMessages(app: Hono): void {
 				});
 				message = await relayClaimedAcpMessage(attempt);
 			} catch (error) {
+				rethrowCoreIsolationError(error);
 				logger.error(
 					"hooks",
 					"Failed to persist ACP delivery result",

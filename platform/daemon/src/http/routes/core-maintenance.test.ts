@@ -38,6 +38,7 @@ test("claimed organization backup authority cannot expose classified memory to a
 	const budget = { maxRows: 100000, maxBytes: 1073741824, maxWorkUnits: 100000, deadlineMs: 30000 };
 	seed.connection().exec(`
 		UPDATE organization SET claimed_at='now',claimed_by='owner' WHERE id=1;
+		INSERT INTO users(id,username,display_name,role,status) VALUES('owner','owner','Owner','admin','active'),('non-owner','non-owner','Non-owner','member','active');
 		INSERT INTO classifications(id,name) VALUES('secret','Secret');
 		INSERT INTO compartments(id,key) VALUES(901,'classified-export');
 		INSERT INTO compartment_members(compartment_id,classification_id) VALUES(901,'secret');
@@ -58,6 +59,11 @@ test("claimed organization backup authority cannot expose classified memory to a
 		INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('export-classification','classify','pending','{"id":"secret","target":{"kind":"memory","id":"pending-memory","agentId":"agent-a"}}','now');
 	`);
 	const row = seed.connection().query("SELECT * FROM organization WHERE id=1").get<StoredOrganizationRow>();
+	const people = seed
+		.connection()
+		.query("SELECT id FROM entities WHERE entity_type='person' ORDER BY id")
+		.all<{ id: string }>()
+		.map(({ id }) => id);
 	if (!row) throw new Error("Missing organization");
 	const organization = organizationFromRow(row);
 	const deniedScope = {
@@ -131,7 +137,12 @@ test("claimed organization backup authority cannot expose classified memory to a
 	);
 	expect(readable.status).toBe(200);
 	const rows: { rows: readonly { row: { id: string } }[] } = await readable.json();
-	expect(rows.rows.map(({ row }) => row.id)).toEqual(["readable-memory", "readable-entity", "readable-relation"]);
+	expect(rows.rows.map(({ row }) => row.id)).toEqual([
+		"readable-memory",
+		...people,
+		"readable-entity",
+		"readable-relation",
+	]);
 	expect((await request("offline.exportClose", { scope, snapshotId: token.snapshotId }, true)).status).toBe(200);
 	const agentScope = { kind: "agent", agentId: "agent-a", visibility: "global" };
 	const agentOpened = await request("offline.exportOpen", { scope: agentScope, budget }, true);

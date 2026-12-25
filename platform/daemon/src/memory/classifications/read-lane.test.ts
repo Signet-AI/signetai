@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classificationFixture } from "./test-support/classification-fixture.test";
-import { classificationRequest } from "./classifications";
+import { classificationCall, classificationRead } from "./classifications";
+import { classificationPrincipal } from "./test-support/native-classification.test";
 import { initDbAccessorLite, closeDbAccessor } from "../../db/owner/accessor";
 import { createDbOwnerClient } from "../../db/owner/client";
 import {
@@ -16,6 +17,7 @@ test("readable compartment reads overtake queued maintenance work", async () => 
 	const directory = mkdtempSync(join(tmpdir(), "classification-lane-")),
 		path = join(directory, "memory.db");
 	const db = classificationFixture();
+	const alice = classificationPrincipal(db, { userId: "alice" });
 	db.prepare("VACUUM INTO ?").run(path);
 	db.close();
 	const owner = createDbOwnerClient({ dbPath: path });
@@ -41,7 +43,7 @@ test("readable compartment reads overtake queued maintenance work", async () => 
 			{ kind: "sleep", durationMs: 100 },
 			{ operation: "test.second", lane: "maintenance", deadlineMs: 5000, estimatedWorkUnits: 1 },
 		);
-		const read = classificationRequest({ op: "readable", subject: { local: false, userId: "alice", groupIds: [] } });
+		const read = classificationCall(classificationRead(alice, { op: "readable" }));
 		expect(await Promise.race([read.then(() => "read"), second.result.then(() => "maintenance")])).toBe("read");
 		await Promise.all([first.result, second.result, read]);
 	} finally {

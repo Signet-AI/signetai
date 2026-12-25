@@ -154,6 +154,7 @@ describe("startEmbeddingTracker admission", () => {
 				return Array.from({ length: activeCfg.dimensions }, () => 0.01);
 			},
 			async () => ({ available: true }),
+			"default",
 		);
 		try {
 			const deadline = Date.now() + 5_000;
@@ -226,6 +227,7 @@ describe("startEmbeddingTracker admission", () => {
 				return Array.from({ length: activeCfg.dimensions }, () => 0.01);
 			},
 			async () => ({ available: true }),
+			"default",
 		);
 		try {
 			const deadline = startedAt + 10_000;

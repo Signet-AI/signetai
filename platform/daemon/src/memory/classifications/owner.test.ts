@@ -1,4 +1,7 @@
+import { executeClassification, fixtureCall } from "./test-support/native-classification.test";
 import {
+	fixtureOutsiderReader,
+	fixtureVectorSearch,
 	fixtureVectorStep,
 	openVectorFixtureConnection,
 } from "../../embeddings/vectors/test-support/vector-fixture.test";
@@ -11,11 +14,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classificationFixture as legacyClassificationFixture } from "./test-support/classification-fixture.test";
 import {
-	bindVectorAdmissionWriters,
 	compartmentFor,
 	syncEmbeddingCompartment,
 	resetVectorAdmissionProjection,
-	vectorSearchWithMetadata,
 	FTS_BASES,
 	repairFtsAdmissionStepInTx,
 	withFtsAdmissionWrites,
@@ -25,12 +26,11 @@ import { executeClassificationJob, resumeClassificationJobs } from "./classifica
 import { currentClassificationFixture as classificationFixture } from "./test-support/classification-fixture.test";
 import { expect, test, describe, beforeAll, afterAll } from "bun:test";
 import { purgeMemoryInTx } from "../../sources/lifecycle/purge-tx";
-import { executeClassification } from "./owner";
 
-import type { ClassificationActor } from "./classifications";
+import type { ClassificationActor } from "./test-support/native-classification.test";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 
-const CLASSIFICATION_CRASH_CHILD = `import{openConnection}from${JSON.stringify(import.meta.resolve("@signet/core-binding"))};const e=process.env;const{bindVectorAdmissionWriters}=await import(e.CRASH_CORE);const{executeClassification}=await import(e.CRASH_OWNER);const statement=e.CRASH_STATEMENT;const raw=openConnection(e.CRASH_DB,{networkFilesystem:false,repair:true,lock:"file",now:new Date().toISOString()});raw.prepare("SELECT vec_version()").get();raw.exec('PRAGMA synchronous=FULL');bindVectorAdmissionWriters(raw);const db={core:(...a)=>raw.core(...a),exec:s=>raw.exec(s),prepare:s=>{const q=raw.prepare(s);return{run:(...a)=>{if(statement&&s.startsWith(statement))process.kill(process.pid,'SIGKILL');return q.run(...a)},get:(...a)=>q.get(...a),all:(...a)=>q.all(...a)}}};executeClassification(db,{op:'execute',jobId:e.CRASH_JOB});if(statement)throw Error('crash_boundary_not_reached');process.kill(process.pid,'SIGKILL');`;
+const CLASSIFICATION_CRASH_CHILD = `const e=process.env;const{openVectorFixtureConnection}=await import(e.CRASH_FIXTURE);const{executeClassification}=await import(e.CRASH_OWNER);const db=openVectorFixtureConnection(e.CRASH_DB,{networkFilesystem:false,repair:true,repairWrite:true,lock:"file",now:new Date().toISOString()});db.prepare("SELECT vec_version()").get();db.exec('PRAGMA synchronous=FULL');const boundary=e.CRASH_BOUNDARY;if(boundary)db.exec('CREATE TEMP TABLE spin(x);WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO temp.spin SELECT i FROM n;CREATE TEMP TRIGGER crash_boundary BEFORE '+boundary+' BEGIN SELECT count(*) FROM temp.spin a,temp.spin b,temp.spin c,temp.spin d; END');process.stdout.write('ready\\n');executeClassification(db,{op:'execute',jobId:e.CRASH_JOB});if(boundary)throw Error('crash_boundary_not_reached');process.kill(process.pid,'SIGKILL');`;
 
 const compliance: ClassificationActor = {
 	userId: "carol",
@@ -78,7 +78,7 @@ test("classification and rebuild never relabel structural person identities", as
 		});
 		if (typeof queued !== "object" || queued === null || !("jobId" in queued) || typeof queued.jobId !== "string")
 			throw new Error("Job fixture failed");
-		await executeClassificationJob(queued.jobId, async (request) => executeClassification(db, request));
+		await executeClassificationJob(queued.jobId, null, fixtureCall(db));
 		executeClassification(db, { op: "rebuild", agentId: "default" });
 		expect(db.prepare("SELECT * FROM entities WHERE person_user_id IS NOT NULL ORDER BY id").all()).toEqual(before);
 		expect(db.prepare("SELECT compartment_id FROM memories WHERE id='m'").get()?.compartment_id).toBeNumber();
@@ -137,7 +137,7 @@ test("owners apply, only compliance removes, hidden definitions are absent and f
 		typeof enqueue === "object" && enqueue !== null && "jobId" in enqueue && typeof enqueue.jobId === "string"
 			? enqueue.jobId
 			: "";
-	await executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+	await executeClassificationJob(jobId, null, fixtureCall(db));
 	const m = db.prepare("SELECT compartment_id FROM memories WHERE id=?").get("m");
 	expect(m?.compartment_id).toBeNumber();
 	expect(db.prepare("SELECT compartment_id FROM entities WHERE id=?").get("e")).toEqual(m);
@@ -152,7 +152,7 @@ test("owners apply, only compliance removes, hidden definitions are absent and f
 		typeof remove === "object" && remove !== null && "jobId" in remove && typeof remove.jobId === "string"
 			? remove.jobId
 			: "";
-	await executeClassificationJob(removeId, async (request) => executeClassification(db, request));
+	await executeClassificationJob(removeId, null, fixtureCall(db));
 	expect(db.prepare("SELECT compartment_id FROM memories WHERE id=?").get("m")).toEqual({ compartment_id: null });
 	expect(db.prepare("SELECT compartment_id FROM entities WHERE id=?").get("e")).toEqual({ compartment_id: null });
 	expect(
@@ -193,9 +193,7 @@ test("audit failure rolls back assignments, derived rows and FTS and leaves a fa
 	db.exec(
 		"CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events WHEN new.action='classification.apply' BEGIN SELECT RAISE(ABORT,'crash'); END",
 	);
-	await expect(executeClassificationJob(jobId, async (request) => executeClassification(db, request))).rejects.toThrow(
-		"crash",
-	);
+	await expect(executeClassificationJob(jobId, null, fixtureCall(db))).rejects.toThrow("crash");
 	expect(db.prepare("SELECT count(*) n FROM classification_assignments").get()).toEqual({ n: 0 });
 	expect(db.prepare("SELECT compartment_id FROM memories WHERE id=?").get("m")).toEqual({ compartment_id: null });
 	expect(db.prepare("SELECT compartment_id FROM entities WHERE id=?").get("e")).toEqual({ compartment_id: null });
@@ -219,7 +217,7 @@ test("audience intersection and group revocation are effective on the next owner
 		executeClassification(db, { op: "enqueue", actor: compliance, id: first, target, remove: false }),
 		"jobId",
 	);
-	await executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+	await executeClassificationJob(jobId, null, fixtureCall(db));
 	expect(executeClassification(db, { op: "readable", subject: bob })).toHaveLength(1);
 	db.exec("DELETE FROM group_members WHERE group_id='hr' AND user_id='bob'");
 	expect(executeClassification(db, { op: "readable", subject: bob })).toEqual([]);
@@ -240,7 +238,7 @@ test("audience intersection and group revocation are effective on the next owner
 		executeClassification(db, { op: "enqueue", actor: compliance, id: second, target, remove: false }),
 		"jobId",
 	);
-	await executeClassificationJob(job2, async (request) => executeClassification(db, request));
+	await executeClassificationJob(job2, null, fixtureCall(db));
 	expect(executeClassification(db, { op: "readable", subject: bob })).toHaveLength(0);
 	const current = db.prepare("SELECT compartment_id FROM memories WHERE id=?").get("m");
 	expect(executeClassification(db, { op: "readable", subject: bob })).not.toContain(current?.compartment_id);
@@ -257,7 +255,7 @@ test("session and managed source fan out once and rebuild repairs tampered deriv
 		executeClassification(db, { op: "enqueue", actor: compliance, id, target: sourceTarget, remove: false }),
 		"jobId",
 	);
-	await executeClassificationJob(job, async (request) => executeClassification(db, request));
+	await executeClassificationJob(job, null, fixtureCall(db));
 	const c = db.prepare("SELECT compartment_id FROM memories WHERE id=?").get("m");
 	expect(c?.compartment_id).toBeNumber();
 	expect(db.prepare("SELECT compartment_id FROM entities WHERE id='second'").get()).toEqual(c);
@@ -284,7 +282,7 @@ test("direct attributes, their materialized memories, hints and vectors move wit
 		executeClassification(db, { op: "enqueue", actor: compliance, id, target, remove: false }),
 		"jobId",
 	);
-	await executeClassificationJob(jobId, async (request) => executeClassification(db, request));
+	await executeClassificationJob(jobId, null, fixtureCall(db));
 	const expected = db.prepare("SELECT compartment_id FROM memories WHERE id='m'").get();
 	for (const [table, key] of [
 		["entity_attributes", "attr"],
@@ -321,9 +319,10 @@ test("an execution admission failure preserves a pending job for startup resumpt
 		"jobId",
 	);
 	await expect(
-		executeClassificationJob(jobId, async (request) => {
-			if (request.op === "execute") throw new Error("owner_admission_failed");
-			return executeClassification(db, request);
+		executeClassificationJob(jobId, null, async (command) => {
+			if (command.op === "classification.mutate" && command.payload.op === "execute")
+				throw new Error("owner_admission_failed");
+			return fixtureCall(db)(command);
 		}),
 	).rejects.toThrow("owner_admission_failed");
 	expect(db.prepare("SELECT status,error FROM org_jobs WHERE id=?").get(jobId)).toEqual({
@@ -331,7 +330,7 @@ test("an execution admission failure preserves a pending job for startup resumpt
 		error: "owner_admission_failed",
 	});
 	expect(db.prepare("SELECT count(*) n FROM classification_assignments").get()).toEqual({ n: 0 });
-	await resumeClassificationJobs(async (request) => executeClassification(db, request));
+	await resumeClassificationJobs({ kind: "local" }, fixtureCall(db));
 	expect(db.prepare("SELECT status,error FROM org_jobs WHERE id=?").get(jobId)).toEqual({
 		status: "complete",
 		error: null,
@@ -367,19 +366,21 @@ test("classification authority never overrides credential agent or project bindi
 	);
 	const scoped = { ...compliance, boundAgentId: "default", allowedProjects: ["atlas"] };
 	const jobId = field(executeClassification(db, { op: "enqueue", actor: scoped, id, target, remove: false }), "jobId");
-	await executeClassificationJob(jobId, async (request) => executeClassification(db, request));
-	expect(
+	await executeClassificationJob(jobId, null, fixtureCall(db));
+	const otherItems = () =>
 		executeClassification(db, {
 			op: "items",
 			id,
 			actor: { ...compliance, boundAgentId: "other" },
 			cursor: null,
 			scope: { reach: { kind: "own", agentId: "other" }, projects: null, compartments: [] },
-		}),
-	).toEqual({ items: [], nextCursor: null });
+		});
+	expect(otherItems).toThrow("not_found");
+	db.exec("INSERT INTO agents(id,name,kind,created_at,updated_at) VALUES('other','Other','organization','now','now')");
+	expect(otherItems()).toEqual({ items: [], nextCursor: null });
 	db.exec("UPDATE agents SET archived_at='now' WHERE id='default'");
 	const removal = field(executeClassification(db, { op: "enqueue", actor: scoped, id, target, remove: true }), "jobId");
-	await executeClassificationJob(removal, async (request) => executeClassification(db, request));
+	await executeClassificationJob(removal, null, fixtureCall(db));
 	expect(db.prepare("SELECT compartment_id FROM memories WHERE id='m'").get()).toEqual({ compartment_id: null });
 	db.close();
 });
@@ -457,7 +458,7 @@ test("child relabel closure retains independent pass provenance through classify
 			executeClassification(db, { op: "enqueue", actor: compliance, id: classification, target, remove: false }),
 			"jobId",
 		);
-		await executeClassificationJob(apply, async (request) => executeClassification(db, request));
+		await executeClassificationJob(apply, null, fixtureCall(db));
 		for (const table of tables)
 			expect(
 				db
@@ -472,7 +473,7 @@ test("child relabel closure retains independent pass provenance through classify
 			executeClassification(db, { op: "enqueue", actor: compliance, id: classification, target, remove: true }),
 			"jobId",
 		);
-		await executeClassificationJob(remove, async (request) => executeClassification(db, request));
+		await executeClassificationJob(remove, null, fixtureCall(db));
 		executeClassification(db, { op: "rebuild", agentId: "default" });
 		for (const table of tables)
 			expect(db.prepare(`SELECT compartment_id FROM ${table}`).all()).toEqual([{ compartment_id: 44 }]);
@@ -582,7 +583,7 @@ test("a hidden agent's keyword backlog cannot delay another agent's classificati
 				n: hidden,
 			});
 			const label = field(
-				executeClassification(db, {
+				executeClassification(raw, {
 					op: "create",
 					actor: compliance,
 					name: "Private",
@@ -594,11 +595,11 @@ test("a hidden agent's keyword backlog cannot delay another agent's classificati
 				"id",
 			);
 			const jobId = field(
-				executeClassification(db, { op: "enqueue", actor: alice, id: label, target, remove: false }),
+				executeClassification(raw, { op: "enqueue", actor: alice, id: label, target, remove: false }),
 				"jobId",
 			);
 			for (let ticks = 1; ticks <= 20; ticks++) {
-				executeClassification(db, { op: "execute", jobId });
+				executeClassification(raw, { op: "execute", jobId });
 				if (raw.prepare("SELECT kind FROM org_jobs WHERE id=?").get(jobId)?.kind === "classify") return ticks;
 			}
 			throw new Error("classification never published");
@@ -636,16 +637,7 @@ describe("classification cancellation durability", () => {
 		});
 		let initialClosed = false;
 		initial.exec("PRAGMA synchronous=FULL");
-		const scope = {
-			reach: { kind: "own", agentId: "default" },
-			projects: null,
-			compartments: [],
-			inFlightUserId: "bob",
-		} as const;
-		const read = (db: Database) =>
-			vectorSearchWithMetadata(db, new Float32Array([1, 0, 0]), { limit: 1, readScope: scope }).results.map(
-				(r) => r.id,
-			);
+		const read = (db: Database) => fixtureVectorSearch(db, fixtureOutsiderReader, [1, 0, 0], 1);
 		const membership = (db: Database) =>
 			db
 				.query(
@@ -671,21 +663,36 @@ describe("classification cancellation durability", () => {
 			db.prepare("SELECT vec_version()").get();
 			return db;
 		};
-		const crash = async (jobId: string, statement = "") => {
+		const crash = async (jobId: string, boundary = "") => {
 			const child = Bun.spawn([process.execPath, "-e", CLASSIFICATION_CRASH_CHILD], {
 				env: {
 					...process.env,
-					CRASH_CORE: import.meta.resolve("@signet/core"),
-					CRASH_OWNER: import.meta.resolve("./owner"),
+					CRASH_FIXTURE: import.meta.resolve("../../embeddings/vectors/test-support/vector-fixture.test"),
+					CRASH_OWNER: import.meta.resolve("./test-support/native-classification.test"),
 					CRASH_DB: path,
-					CRASH_EXTENSION: extension,
 					CRASH_JOB: jobId,
-					CRASH_STATEMENT: statement,
+					CRASH_BOUNDARY: boundary,
 				},
 				stdout: "pipe",
 				stderr: "pipe",
 			});
-			await child.exited;
+			try {
+				if (boundary) {
+					const reader = child.stdout.getReader();
+					let output = "";
+					while (!output.includes("ready\n")) {
+						const chunk = await reader.read();
+						if (chunk.done) break;
+						output += new TextDecoder().decode(chunk.value);
+					}
+					reader.releaseLock();
+					await Bun.sleep(2000);
+					child.kill("SIGKILL");
+				}
+				await child.exited;
+			} finally {
+				child.kill("SIGKILL");
+			}
 			expect({ signal: child.signalCode, error: await new Response(child.stderr).text() }).toEqual({
 				signal: "SIGKILL",
 				error: "",
@@ -772,7 +779,7 @@ describe("classification cancellation durability", () => {
 			executeClassification(initial, { op: "cancel", actor: compliance, jobId });
 			initial.close();
 			initialClosed = true;
-			await crash(jobId, "DELETE FROM vector_shard_members WHERE projection=? AND generation=? AND embedding_id=?");
+			await crash(jobId, "DELETE ON main.vector_shard_members");
 			let reader = open(true);
 			expect(membership(reader)).toEqual(before);
 			expect(read(reader)).toEqual(["m"]);
@@ -797,12 +804,15 @@ describe("classification cancellation durability", () => {
 				expect(
 					db.query(`SELECT COUNT(*) n FROM vec_embeddings__admission_${slot} WHERE json_extract(id,'$[1]')>1`).get(),
 				).toEqual({ n: 0 });
+				db.exec(
+					"WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<299) INSERT INTO session_transcripts(session_key,content,agent_id,created_at) SELECT printf('pause-%03d',i),'fixture','default','2020' FROM n",
+				);
 				const applied = field(
 					executeClassification(db, { op: "enqueue", actor: compliance, id: label, target: all, remove: false }),
 					"jobId",
 				);
 				db.exec(
-					"CREATE TEMP TRIGGER pause_materialization BEFORE UPDATE OF compartment_id ON memories WHEN new.compartment_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'pause_materialization');END",
+					"CREATE TEMP TRIGGER pause_materialization BEFORE UPDATE OF compartment_id ON session_transcripts WHEN new.session_key='pause-299' AND new.compartment_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'pause_materialization');END",
 				);
 				expect(() => finish(db, applied, "complete")).toThrow("pause_materialization");
 				db.exec("DROP TRIGGER pause_materialization");
@@ -812,7 +822,7 @@ describe("classification cancellation durability", () => {
 				expect(read(db)).toEqual([]);
 				expect(db.query("SELECT COUNT(*) n FROM classification_assignments").get()).toEqual({ n: 1 });
 				db.close();
-				await crash(applied, "UPDATE org_jobs SET params_json=");
+				await crash(applied, "UPDATE OF params_json ON main.org_jobs");
 				const recovered = open(true);
 				try {
 					expect(read(recovered)).toEqual([]);
@@ -838,7 +848,7 @@ describe("classification cancellation durability", () => {
 			if (!initialClosed) initial.close();
 			rmSync(directory, { recursive: true, force: true });
 		}
-	});
+	}, 30_000);
 });
 
 test("classification owner prepares vector membership before publishing its read fence", () => {
@@ -855,16 +865,7 @@ test("classification owner prepares vector membership before publishing its read
 			"INSERT INTO embeddings(id,content_hash,source_type,source_id,vector,dimensions,created_at,agent_id,chunk_text) VALUES('vector','hash','memory','m',?,3,'now','default','chunk')",
 		).run(new Float32Array([1, 0, 0]));
 		syncEmbeddingCompartment(db, "embeddings", "vector");
-		const read = () =>
-			vectorSearchWithMetadata(db, new Float32Array([1, 0, 0]), {
-				limit: 2,
-				readScope: {
-					reach: { kind: "own", agentId: "default" },
-					projects: null,
-					compartments: [],
-					inFlightUserId: "bob",
-				},
-			}).results.map((row) => row.id);
+		const read = () => fixtureVectorSearch(db, fixtureOutsiderReader, [1, 0, 0], 2);
 		expect(read()).toEqual(["m"]);
 		const classification = field(
 			executeClassification(db, {
@@ -967,7 +968,6 @@ function vectorStagedFixture() {
 		"DROP TABLE IF EXISTS vec_embeddings;CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 	);
 	resetVectorAdmissionProjection(db, "vec_embeddings");
-	bindVectorAdmissionWriters(db);
 	const enqueue = (name: string) => {
 		const classification = field(
 			executeClassification(db, {
@@ -992,16 +992,7 @@ function vectorStagedFixture() {
 			"jobId",
 		);
 	};
-	const read = () =>
-		vectorSearchWithMetadata(db, new Float32Array([1, 0, 0]), {
-			limit: 2,
-			readScope: {
-				reach: { kind: "own", agentId: "default" },
-				projects: null,
-				compartments: [],
-				inFlightUserId: "bob",
-			},
-		}).results.map((row) => row.id);
+	const read = () => fixtureVectorSearch(db, fixtureOutsiderReader, [1, 0, 0], 2);
 	const job = (jobId: string) => db.prepare("SELECT kind,status,error FROM org_jobs WHERE id=?").get(jobId);
 	const projection = () =>
 		db.prepare("SELECT phase,job_id FROM vector_shard_repairs WHERE projection='vec_embeddings'").get();
@@ -1134,7 +1125,7 @@ test("only the owner of an owner-private label may remove it from their own pers
 			});
 			if (typeof queued !== "object" || queued === null || !("jobId" in queued) || typeof queued.jobId !== "string")
 				throw new Error("Job fixture failed");
-			return executeClassificationJob(queued.jobId, async (request) => executeClassification(db, request));
+			return executeClassificationJob(queued.jobId, null, fixtureCall(db));
 		};
 		const create = (name: string) => {
 			const created = executeClassification(db, {

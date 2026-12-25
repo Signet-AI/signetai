@@ -1,7 +1,17 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { seedUserSession, sessionPrincipal } from "../../../test-support/reader-scope";
 import { contentRead } from "../../recall/scope/content-read";
+import { scopeReader } from "../../recall/scope/read-scope";
+import type { ReaderInput } from "@signet/core-binding";
+
+const localReader: ReaderInput = {
+	principal: { kind: "local" },
+	requestedReach: { kind: "all" },
+	projects: null,
+	now: new Date().toISOString(),
+};
 import { createHash } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,6 +57,7 @@ beforeAll(async () => {
 		db.prepare("INSERT INTO classification_audience VALUES ('cls_hr','user','carol')").run();
 		compartment = compartmentFor(db, ["cls_hr"]);
 	});
+	for (const user of ["alice", "bob", "carol"]) seedUserSession(user, `session:${user}`, "admin");
 	const org = await readOrganization();
 	app = new Hono();
 	app.use("*", async (c, next) => {
@@ -60,10 +71,12 @@ beforeAll(async () => {
 			c.req.path === "/api/embeddings/projection" || c.req.header("x-test-admin") === "1"
 				? ("admin" as const)
 				: ("operator" as const);
+		const userId = c.req.header("x-test-user") ?? "alice";
 		const principal = {
 			...localPrincipal(),
 			kind: "user" as const,
-			userId: c.req.header("x-test-user") ?? "alice",
+			userId,
+			credential: { kind: "session" as const, id: `session:${userId}` },
 			role,
 			permissions: new Set(
 				[...rolePermissions(role)].filter(
@@ -88,7 +101,10 @@ beforeAll(async () => {
 		c.set("organization", org);
 		await next();
 	});
-	registerMemoryRoutes(app, { fetchEmbedding: async () => null });
+	registerMemoryRoutes(app, {
+		fetchEmbedding: async () => null,
+		recallOwner: await getDbOwnerForAccessor(getDbAccessor()),
+	});
 	registerSessionRoutes(app, {
 		gitConfig: {
 			enabled: false,
@@ -203,15 +219,7 @@ describe("organization session read routes", () => {
 			).run(at, at);
 			db.prepare("INSERT INTO classification_audience VALUES ('cls_session_extra','user','carol')").run();
 		});
-		await classify({ kind: "session", id: "private", agentId: "beta" }, "cls_session_extra", {
-			local: true,
-			userId: null,
-			groupIds: [],
-			compliance: true,
-			boundAgentId: null,
-			allowedProjects: null,
-			credential: "local",
-		});
+		await classify({ kind: "local" }, { kind: "session", id: "private", agentId: "beta" }, "cls_session_extra");
 		expect(await Promise.all(paths.map((path) => request(path)))).toEqual(before);
 		expect(await search()).toEqual(beforeSearch);
 		getDbAccessor().withWriteTx((db) =>
@@ -382,23 +390,29 @@ describe("organization transcript import reads", () => {
 });
 
 test("A14d prospective dedupe labels come from assignments without creating compartments", async () => {
-	expect(await contentRead({ op: "dedupe_compartment", writeScope: { agentId: "beta" } })).toEqual({
+	const dedupe = async (destination: { readonly agentId: string; readonly sourceId?: string }) =>
+		(await contentRead(localReader, { op: "dedupe_compartment", destination })).result;
+	expect(await dedupe({ agentId: "beta" })).toEqual({
 		exists: true,
 		id: null,
 		key: "",
 	});
-	expect(
-		await contentRead({ op: "dedupe_compartment", writeScope: { agentId: "beta", sourceId: "hr-import" } }),
-	).toEqual({ exists: true, id: compartment, key: "cls_hr" });
+	expect(await dedupe({ agentId: "beta", sourceId: "hr-import" })).toEqual({
+		exists: true,
+		id: compartment,
+		key: "cls_hr",
+	});
 	getDbAccessor().withWriteTx((db) => {
 		db.prepare("INSERT INTO classifications(id,name,created_at,updated_at) VALUES ('cls_new','New',?,?)").run(at, at);
 		db.prepare(
 			"INSERT INTO classification_assignments VALUES ('source','future-source','beta','cls_new','carol',?)",
 		).run(at);
 	});
-	expect(
-		await contentRead({ op: "dedupe_compartment", writeScope: { agentId: "beta", sourceId: "future-source" } }),
-	).toEqual({ exists: false, id: null, key: "cls_new" });
+	expect(await dedupe({ agentId: "beta", sourceId: "future-source" })).toEqual({
+		exists: false,
+		id: null,
+		key: "cls_new",
+	});
 });
 
 test("A14d document URL dedupe cannot reveal a hidden duplicate", async () => {
@@ -609,15 +623,7 @@ describe("organization memory read routes", () => {
 				.prepare("INSERT INTO classifications(id,name,created_at,updated_at) VALUES ('cls_payroll','Payroll',?,?)")
 				.run(at, at),
 		);
-		await classify({ kind: "memory", id: "hidden", agentId: "beta" }, "cls_payroll", {
-			local: true,
-			userId: null,
-			groupIds: [],
-			compliance: true,
-			boundAgentId: null,
-			allowedProjects: null,
-			credential: "local",
-		});
+		await classify({ kind: "local" }, { kind: "memory", id: "hidden", agentId: "beta" }, "cls_payroll");
 		expect(await Promise.all(paths.map((path) => request(path)))).toEqual(before);
 		for (const suffix of ["", "/history", "/lineage"]) {
 			const hidden = await request(`/api/memory/hidden${suffix}`);
@@ -728,15 +734,19 @@ test("A15 metadata lists do not transfer transcript bodies", async () => {
 	});
 	const scope = await (await import("../../recall/scope/read-scope")).resolveReadScope(
 		{ reach: { kind: "all" }, projects: null },
-		{ local: false, userId: "bob", groupIds: [] },
+		sessionPrincipal("bob"),
 	);
-	const rows = await contentRead<Array<Record<string, unknown>>>({
+	const { result } = await contentRead(scopeReader(scope), {
 		op: "transcripts",
 		mode: "list",
-		scope,
+		sessionKey: null,
+		query: null,
+		excludeSessionKey: null,
 		limit: 100,
 	});
-	expect(rows.every((row) => !("content" in row))).toBe(true);
+	if (result.mode !== "list") throw new Error("transcripts answered the wrong mode");
+	expect(result.transcripts.length).toBeGreaterThan(0);
+	expect(result.transcripts.every((row) => row.content === undefined || row.content === null)).toBe(true);
 	getDbAccessor().withWriteTx((db) =>
 		db.prepare("DELETE FROM session_transcripts WHERE session_key LIKE 'a15-list-%'").run(),
 	);
@@ -750,15 +760,17 @@ test("A15 byte pages bound transcript export replies independently of row count"
 	});
 	const scope = await (await import("../../recall/scope/read-scope")).resolveReadScope(
 		{ reach: { kind: "all" }, projects: null },
-		{ local: false, userId: "bob", groupIds: [] },
+		sessionPrincipal("bob"),
 	);
-	const rows = await contentRead<Array<Record<string, unknown>>>({
+	const {
+		result: { rows },
+	} = await contentRead(scopeReader(scope), {
 		op: "export",
 		table: "session_transcripts",
 		author: "bob",
-		scope,
 		cursor: 0,
 		limit: 200,
+		expectedScopeFingerprint: null,
 	});
 	expect(rows.length).toBeGreaterThan(0);
 	expect(Buffer.byteLength(JSON.stringify(rows))).toBeLessThanOrEqual(4 * 1024 * 1024);
@@ -794,19 +806,17 @@ test("A15 export failures after headers terminate with an error record", async (
 });
 
 test("A15 unlisted SQL cannot enter the content-read owner", async () => {
-	const { executeContentRead } = await import("../../recall/scope/content-read-owner");
-	getDbAccessor().withReadDb((db) => {
-		expect(() =>
-			Reflect.apply(executeContentRead, null, [
-				db,
-				{
-					op: "scoped_query",
-					scope: { reach: { kind: "all" }, compartments: [], projects: null },
-					statement: { sql: "SELECT 1 AS unrestricted", result: "get" },
-				},
-			]),
-		).toThrow();
-	});
+	const owner = await getDbOwnerForAccessor(getDbAccessor());
+	const smuggled = { op: "scoped_query", statement: { sql: "SELECT 1 AS unrestricted", result: "get" } };
+	await expect(
+		owner.submit(
+			{
+				kind: "content_read",
+				command: { op: "content.read", payload: { reader: localReader, read: Reflect.get({ smuggled }, "smuggled") } },
+			},
+			{ operation: "test.unlisted-sql", lane: "read", deadlineMs: 5000 },
+		).result,
+	).rejects.toThrow("unknown variant");
 });
 
 test("A15 transcript export redacts content and terminates failed streams explicitly", async () => {
@@ -880,11 +890,14 @@ test("B2 own identities and foreign session links survive without transcripts in
 			expect(await response.text()).toContain(`"session_key":"${identity}"`);
 		}
 	}
-	const { redactReadPointers } = await import("../../recall/scope/pointers");
-	const { resolveReadScope } = await import("../../recall/scope/read-scope");
-	const scope = await resolveReadScope(
-		{ reach: { kind: "all" }, projects: null },
-		{ local: false, userId: "bob", groupIds: [] },
+	const { redactReadPointers: redactJson } = await import("../../recall/scope/pointers");
+	const redactReadPointers = async (value: unknown, reader: ReaderInput) => {
+		const body = JSON.stringify(value);
+		return JSON.parse((await redactJson(body, reader)) ?? body);
+	};
+	const { resolveReadScope, scopeReader } = await import("../../recall/scope/read-scope");
+	const scope = scopeReader(
+		await resolveReadScope({ reach: { kind: "all" }, projects: null }, sessionPrincipal("bob")),
 	);
 	expect(
 		await redactReadPointers({ sessionId: "b2-claim", source_type: "session", source_id: "b2-nox" }, scope),
@@ -1052,28 +1065,6 @@ test("B8 transcript export offset uses bounded owner work", async () => {
 	expect(response.body).toContain("message 900");
 	expect(performance.now() - started).toBeLessThan(500);
 });
-test("B8 scoped owner caches schema column inspection", async () => {
-	const { executeContentRead } = await import("../../recall/scope/content-read-owner");
-	const { resolveReadScope } = await import("../../recall/scope/read-scope");
-	const scope = await resolveReadScope(
-		{ reach: { kind: "all" }, projects: null },
-		{ local: true, userId: null, groupIds: [] },
-	);
-	getDbAccessor().withReadDb((db) => {
-		let inspections = 0;
-		const observed = {
-			prepare(sql: string) {
-				if (sql.startsWith("PRAGMA table_info")) inspections++;
-				return db.prepare(sql);
-			},
-		};
-		const input = { op: "sources.stats_artifacts", scope, parameters: ["beta", "b8-empty"] };
-		expect(Reflect.apply(executeContentRead, null, [observed, input])).toEqual({ n: 0 });
-		expect(Reflect.apply(executeContentRead, null, [observed, input])).toEqual({ n: 0 });
-		expect(inspections).toBe(1);
-	});
-});
-
 test("B7 byte streaming preserves multibyte characters at every chunk boundary", async () => {
 	const content = "🙂a".repeat(2 * 1024 * 1024);
 	getDbAccessor().withWriteTx((db) =>
@@ -1100,3 +1091,210 @@ test("B7 byte streaming preserves multibyte characters at every chunk boundary",
 		db.prepare("DELETE FROM session_transcripts WHERE session_key='b7-unicode'").run(),
 	);
 }, 60000);
+test("large scoped documents survive owner pointer projection", async () => {
+	const content = "large document ".repeat(1_200_000);
+	getDbAccessor().withWriteTx((db) =>
+		db
+			.prepare(
+				"INSERT INTO documents(id,source_type,status,raw_content,created_at,updated_at,agent_id,author_user_id,compartment_id) VALUES ('ptr2-large-doc','text','completed',?,?,?,'beta','bob',?)",
+			)
+			.run(content, at, at, compartment),
+	);
+	try {
+		const path = "/api/documents/ptr2-large-doc?agentId=beta";
+		const response = await request(path, "carol");
+		expect(response.status).toBe(200);
+		expect(Buffer.byteLength(response.body)).toBeGreaterThan(16 * 1024 * 1024);
+		expect(JSON.parse(response.body)).toMatchObject({ id: "ptr2-large-doc", raw_content: content });
+		expect((await request(path, "alice")).status).toBe(404);
+	} finally {
+		getDbAccessor().withWriteTx((db) => db.prepare("DELETE FROM documents WHERE id='ptr2-large-doc'").run());
+	}
+}, 60000);
+
+test("large scoped transcript reads preserve their checked row", async () => {
+	const content = "T".repeat(17 * 1024 * 1024);
+	getDbAccessor().withWriteTx((db) =>
+		db
+			.prepare(
+				"INSERT INTO session_transcripts(session_key,agent_id,content,harness,created_at,updated_at,speaker_user_id) VALUES ('ptr2-large','beta',?,'test',?,?,'bob')",
+			)
+			.run(content, at, at),
+	);
+	try {
+		const response = await request("/api/sessions/ptr2-large/transcript?agentId=beta", "bob");
+		expect(response.status).toBe(200);
+		expect(JSON.parse(response.body)).toMatchObject({ sessionKey: "ptr2-large", speakerUserId: "bob", content });
+	} finally {
+		getDbAccessor().withWriteTx((db) =>
+			db.prepare("DELETE FROM session_transcripts WHERE session_key='ptr2-large'").run(),
+		);
+	}
+}, 60000);
+
+test("large scoped JSON transcript exports preserve content and hide internal fields", async () => {
+	const content = "large export ".repeat(100_000).trimEnd();
+	getDbAccessor().withWriteTx((db) => {
+		const insert = db.prepare(
+			"INSERT INTO session_transcripts(session_key,agent_id,content,harness,created_at,updated_at,speaker_user_id) VALUES (?,'beta',?,'ptr2-export',?,?,'bob')",
+		);
+		for (let index = 0; index < 16; index++) insert.run(`ptr2-export-${index}`, `User: ${content}`, at, at);
+	});
+	try {
+		const response = await request("/api/sources/imports/export/transcripts?harness=ptr2-export&json=true", "bob");
+		expect(response.status).toBe(200);
+		expect(Buffer.byteLength(response.body)).toBeGreaterThan(16 * 1024 * 1024);
+		const records: unknown[] = JSON.parse(response.body);
+		expect(records).toHaveLength(16);
+		for (const record of records) {
+			expect(record).not.toHaveProperty("speaker_user_id");
+			expect(JSON.stringify(record)).toContain(content);
+		}
+	} finally {
+		getDbAccessor().withWriteTx((db) =>
+			db.prepare("DELETE FROM session_transcripts WHERE harness='ptr2-export'").run(),
+		);
+	}
+}, 60000);
+
+test.each(["organization", "local"])(
+	"%s memory history preserves lone surrogates while hiding pointers",
+	async (mode) => {
+		const metadata = { "tail\ud800": 7, invalid: "\udfff" };
+		seed("ptr2-surrogate", null);
+		getDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					"INSERT OR REPLACE INTO memory_history(id,memory_id,event,changed_by,metadata,session_id,created_at) VALUES ('ptr2-surrogate-history','ptr2-surrogate','DEDUP','fixture',?,'ptr2-unreadable',?)",
+				)
+				.run(JSON.stringify(metadata), at),
+		);
+		try {
+			const response = await app.request("http://localhost/api/memory/ptr2-surrogate/history?agentId=beta", {
+				headers: mode === "local" ? { "x-test-local": "1" } : { "x-test-user": "bob" },
+			});
+			expect(response.status).toBe(200);
+			const body = await response.text();
+			expect(body).toContain('"tail\\ud800":7');
+			expect(body).toContain('"invalid":"\\udfff"');
+			expect(JSON.parse(body)).toMatchObject({
+				history: [{ metadata, sessionId: null }],
+			});
+			expect(body).not.toContain("ptr2-unreadable");
+		} finally {
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare("DELETE FROM memory_history WHERE memory_id='ptr2-surrogate'").run();
+				db.prepare("DELETE FROM memories WHERE id='ptr2-surrogate'").run();
+			});
+		}
+	},
+);
+
+test.each(["inline", "owner"])("%s changed JSON preserves __proto__ keys", async (lane) => {
+	const { readPointerMiddleware } = await import("../../recall/scope/pointers");
+	const scoped = new Hono();
+	scoped.use("*", async (c, next) => {
+		c.set("readResponseReader", localReader);
+		c.set("organization", await readOrganization());
+		await next();
+	});
+	scoped.use("*", readPointerMiddleware);
+	const input =
+		lane === "inline"
+			? '{"__proto__":{"keep":1,"compartment_id":42},"__proto_":"literal"}'
+			: '{"__proto__":{"keep":1,"sessionId":"unreadable-session"},"__proto_":"literal"}';
+	scoped.get("/", (c) => c.body(input, 200, { "Content-Type": "application/json" }));
+	const response = await scoped.request("/");
+	expect(response.status).toBe(200);
+	expect(await response.text()).toBe(
+		lane === "inline"
+			? '{"__proto__":{"keep":1},"__proto_":"literal"}'
+			: '{"__proto__":{"keep":1,"sessionId":null},"__proto_":"literal"}',
+	);
+});
+
+test("scoped JSON without references does not submit a pointer redaction job", async () => {
+	const { readPointerMiddleware } = await import("../../recall/scope/pointers");
+	const scoped = new Hono();
+	const body = '{ "content": "session:example", "sessionId": null }';
+	const overwritten = '{"sessionId":"missing-session","session\\u0049d":null}';
+	const large = JSON.stringify({ content: "scope output ".repeat(100_000) });
+	const bodies: Readonly<Record<string, string>> = {
+		large,
+		overwritten,
+		pointer: '{"sessionId":null,"session\\u0049d":"missing-session"}',
+	};
+	scoped.use("*", readPointerMiddleware);
+	scoped.get("/", (c) => {
+		c.set("readResponseReader", localReader);
+		return c.body(bodies[c.req.query("case") ?? ""] ?? body, 200, { "content-type": "application/json" });
+	});
+	const owner = await getDbOwnerForAccessor(getDbAccessor());
+	const submit = spyOn(owner, "submit");
+	const operations = () => submit.mock.calls.map(([, options]) => options.operation);
+	try {
+		const response = await scoped.request("/");
+		expect(response.status).toBe(200);
+		const text = await response.text();
+		expect(operations()).not.toContain("content.redactPointers");
+		expect(text).toBe(body);
+		const duplicate = await scoped.request("/?case=overwritten");
+		expect(duplicate.status).toBe(200);
+		const duplicateText = await duplicate.text();
+		expect(duplicateText).toBe(overwritten);
+		expect(JSON.parse(duplicateText)).toEqual({ sessionId: null });
+		expect(operations()).not.toContain("content.redactPointers");
+		const referenced = await scoped.request("/?case=pointer");
+		expect(referenced.status).toBe(200);
+		expect(await referenced.json()).toEqual({ sessionId: null });
+		expect(operations().filter((operation) => operation === "content.redactPointers")).toHaveLength(1);
+		const oversized = await scoped.request("/?case=large");
+		expect(oversized.status).toBe(200);
+		expect(await oversized.text()).toBe(large);
+		expect(operations().filter((operation) => operation === "content.redactPointers")).toHaveLength(2);
+	} finally {
+		submit.mockRestore();
+	}
+});
+
+test("memory reads and searches redact session pointers inside their own owner request", async () => {
+	getDbAccessor().withWriteTx((db) => {
+		db.prepare(
+			"INSERT INTO session_claims(session_key,agent_id,runtime_path,harness,claimed_at,expires_at,state) VALUES ('c5-hidden','beta','plugin','test',?,?,'active')",
+		).run(at, at);
+		db.prepare(
+			"INSERT INTO memories(id,type,content,created_at,updated_at,updated_by,agent_id,visibility,author_user_id,source_type,source_id) VALUES ('c5-pointer','fact','atlas pointer',?,?,'fixture','beta','private','bob','session','c5-hidden')",
+		).run(at, at);
+		db.prepare(
+			"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_by,applied_at) VALUES ('session','c5-hidden','beta','cls_hr','carol',?)",
+		).run(at);
+	});
+	const owner = await getDbOwnerForAccessor(getDbAccessor());
+	const submit = owner.submit;
+	const operations: string[] = [];
+	owner.submit = (request, options) => {
+		operations.push(options.operation ?? "");
+		return submit.call(owner, request, options);
+	};
+	try {
+		const hidden = JSON.parse((await request("/api/memory/c5-pointer?agentId=beta", "alice")).body);
+		expect(hidden).toMatchObject({ id: "c5-pointer", source_type: "session", source_id: null, sessionId: null });
+		expect(operations.filter((operation) => operation === "content.redactPointers")).toEqual([]);
+		expect(operations.filter((operation) => operation === "memory.get")).toHaveLength(1);
+		const visible = JSON.parse((await request("/api/memory/c5-pointer?agentId=beta", "carol")).body);
+		expect(visible).toMatchObject({ source_id: "c5-hidden", sessionId: "c5-hidden" });
+		operations.length = 0;
+		const body = (await request("/api/memory/search?q=pointer&agentId=beta", "alice")).body;
+		expect(body).toContain('"id":"c5-pointer"');
+		expect(operations.filter((operation) => operation === "content.redactPointers")).toEqual([]);
+		expect(operations.filter((operation) => operation === "recall.hybrid")).toHaveLength(1);
+		const { redactReadPointers } = await import("../../recall/scope/pointers");
+		const { resolveReadScope, scopeReader } = await import("../../recall/scope/read-scope");
+		const alice = scopeReader(
+			await resolveReadScope({ reach: { kind: "all" }, projects: null }, sessionPrincipal("alice")),
+		);
+		expect(JSON.parse((await redactReadPointers(body, alice)) ?? body)).toEqual(JSON.parse(body));
+	} finally {
+		owner.submit = submit;
+	}
+});

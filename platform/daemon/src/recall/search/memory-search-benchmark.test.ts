@@ -1,22 +1,13 @@
-import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
-import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor } from "../../db/owner/accessor";
+import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
+import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { loadMemoryConfig } from "../../config/memory-config";
-import { hybridRecall as scopedHybridRecall } from "./memory-search";
-import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
-import type { RecallParams } from "./memory-search";
-
-type ScopedHybridRecallRest = Parameters<typeof scopedHybridRecall> extends [unknown, ...infer Rest] ? Rest : never;
-function hybridRecall(
-	params: Omit<RecallParams, "readScope"> & LocalScopeHint,
-	...rest: ScopedHybridRecallRest
-): ReturnType<typeof scopedHybridRecall> {
-	return scopedHybridRecall(withLocalReadScope(params), ...rest);
-}
+import { closeDbAccessor } from "../../db/owner/accessor";
+import { localAllReadScope } from "../scope/read-scope";
+import { hybridRecall } from "./memory-search";
 
 (process.env.SIGNET_RECALL_BENCHMARK === "1" ? test : test.skip)(
 	"measures scoped hybridRecall over 20000 unclassified memories",
@@ -54,7 +45,7 @@ function hybridRecall(
 						query: queries[index % queries.length] ?? "atlas",
 						agentId: "default",
 						limit: 10,
-						readScope: { reach: { kind: "own", agentId: "default" }, compartments: [], projects: null },
+						readScope: { ...localAllReadScope({ kind: "own", agentId: "default" }), compartments: [] },
 						trackRecallAccess: false,
 					},
 					config,

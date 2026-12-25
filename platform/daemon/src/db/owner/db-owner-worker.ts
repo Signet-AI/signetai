@@ -4,29 +4,38 @@ import {
 	syncEmbeddingCompartment,
 	inFlightClassificationSql,
 } from "@signet/core-binding";
-import { executeEmbeddingProjectionInTx } from "../../embeddings/vectors/projection-owner";
+import { indexProjectMode } from "../../embeddings/vectors/projection";
+import { registerInlineIsolationCommand } from "./runtime";
+import { expandScopeSlots, hasScopeSlots } from "./statement-scope";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
 import { ScopedHeadCache } from "../../dreaming/head/scoped-cache";
 import type { Database as BunDatabase } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { open, openConnection, type Connection, type CoreHandle, maintenanceCall } from "@signet/core-binding";
-import { ownerAdmittedScan } from "./native";
+import {
+	coreCall,
+	coreOperationMutates,
+	isolationCommand,
+	open,
+	openConnection,
+	type Connection,
+	type CoreHandle,
+	maintenanceCall,
+} from "@signet/core-binding";
 
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { dirname, resolve } from "node:path";
 import {
+	attempt,
 	withWritePrincipal,
 	deleteCompartmentVectors,
 	activeVectorProjectionTable,
-	activeVectorSearchTables,
 	resolveSqliteJournalConfig,
 	requireReadScope,
 	readScopeSql,
 	resolveWorkspaceLayout,
-	vectorSearchWithMetadata,
-	bindVectorAdmissionWriters,
 	withFtsAdmissionWrites,
+	flushFtsAdmissionWrites,
 	FTS_BASES,
 	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,
@@ -43,7 +52,6 @@ import type {
 	DbOwnerParameter,
 	DbOwnerRecallPayload,
 	DbOwnerStatement,
-	DbOwnerVectorSearchPayload,
 } from "./protocol";
 import {
 	DB_OWNER_MAX_DEADLINE_MS,
@@ -70,7 +78,10 @@ import {
 	purgeObsidianSourceFileStructureInTx,
 } from "../../sources/providers/obsidian/graph";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
-import { sourceHasEligibleUnconsumedEvidence } from "../../dreaming/evidence/consumption";
+import {
+	readableSourceHasEligibleEvidence,
+	sourceHasEligibleUnconsumedEvidence,
+} from "../../dreaming/evidence/consumption";
 import { DREAMING_SURPRISAL_SELECTOR_VERSION, selectDreamingSurprisalInDb } from "../../dreaming/passes/surprisal";
 import type { writeSessionTranscriptRow } from "../../transcripts/store/session-transcripts";
 import {
@@ -159,19 +170,19 @@ export function runDbOwnerWorker(): void {
 	let coreHandle: CoreHandle;
 	const scopedHeads = new ScopedHeadCache((key) => {
 		writeTemporary(() => {
-			db.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
-			db.prepare("DELETE FROM temp.signet_head_scopes WHERE cache_key=?").run(key);
+			coreConnection.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
+			coreConnection.prepare("DELETE FROM temp.signet_head_scopes WHERE cache_key=?").run(key);
 		});
 	});
 	const writeTemporary = (run: () => void): void => {
-		db.exec("SAVEPOINT owner_temporary_write");
+		coreConnection.exec("SAVEPOINT owner_temporary_write");
 		try {
 			run();
 		} catch (error) {
-			db.exec("ROLLBACK TO owner_temporary_write");
+			coreConnection.exec("ROLLBACK TO owner_temporary_write");
 			throw error;
 		} finally {
-			db.exec("RELEASE owner_temporary_write");
+			coreConnection.exec("RELEASE owner_temporary_write");
 		}
 	};
 	let headDataVersion: unknown;
@@ -219,7 +230,8 @@ export function runDbOwnerWorker(): void {
 			authorityEpoch = BigInt(epoch);
 			const dirty = db.prepare("SELECT cache_key FROM temp.signet_head_dirty").all<{ cache_key: string }>();
 			for (const row of dirty) scopedHeads.invalidate(row.cache_key);
-			if (dirty.length > 0) writeTemporary(() => db.exec("DELETE FROM temp.signet_head_dirty"));
+			if (dirty.length > 0) writeTemporary(() => coreConnection.exec("DELETE FROM temp.signet_head_dirty"));
+			if (activeJob?.id === event.jobId && activeJob.lane !== "read") flushFtsAdmissionWrites(db);
 		}
 		let frames: Iterable<string>;
 		try {
@@ -263,6 +275,7 @@ export function runDbOwnerWorker(): void {
 		});
 		coreConnection = coreHandle.connection();
 		db = coreConnection;
+		registerInlineIsolationCommand((command) => isolationCommand(coreHandle, command));
 	} catch (error) {
 		send({ type: "fatal", error: serializeError(error) });
 		closeAndExit(1);
@@ -349,7 +362,7 @@ export function runDbOwnerWorker(): void {
 		if (now - lastMaintenanceAt >= MAINTENANCE_STARVATION_MS) return 0;
 		return Math.max(0, FOREGROUND_GRACE_MS - (now - lastForegroundAt));
 	}
-	let activeJobId: string | null = null;
+	let activeJob: DbOwnerJob | null = null;
 	let writeBlocked = false;
 	let draining = false;
 
@@ -424,26 +437,56 @@ export function runDbOwnerWorker(): void {
 		context?: JobExecutionContext,
 		writeTransaction = false,
 	): unknown {
-		const params = (statement.params ?? []).map((value) => bindParameter(value, writeTransaction));
-		const prepared = db.prepare(statement.sql);
-		if (statement.result === "all" && statement.readonly !== false)
-			return enforceResultLimit(statement, prepared.all(...params));
-		if (statement.result === "get" && statement.readonly !== false)
-			return enforceResultLimit(statement, prepared.get(...params));
+		const bound = () => {
+			const scoped = expandScopeSlots(db, statement.sql, statement.params ?? []);
+			return {
+				prepared: db.prepare(scoped.sql),
+				params: scoped.params.map((value) => bindParameter(value, writeTransaction)),
+			};
+		};
+		if ((statement.result === "all" || statement.result === "get") && statement.readonly !== false) {
+			const read = () => {
+				const { prepared, params } = bound();
+				return enforceResultLimit(
+					statement,
+					statement.result === "all" ? prepared.all(...params) : prepared.get(...params),
+				);
+			};
+			return hasScopeSlots(statement.sql) && !coreConnection.inTransaction ? withReadTransaction(read) : read();
+		}
 		if (statement.result === "all" || statement.result === "get") {
-			return withBusyRetry(
-				() =>
-					enforceResultLimit(statement, statement.result === "all" ? prepared.all(...params) : prepared.get(...params)),
-				context,
-			);
+			return withBusyRetry(() => {
+				const { prepared, params } = bound();
+				return enforceResultLimit(
+					statement,
+					statement.result === "all" ? prepared.all(...params) : prepared.get(...params),
+				);
+			}, context);
 		}
 		if (statement.transactional === false) {
+			const { prepared, params } = bound();
 			const result = prepared.run(...params);
 			if (context !== undefined) context.committed = true;
 			return enforceResultLimit(statement, result);
 		}
 
-		return withBusyRetry(() => enforceResultLimit(statement, prepared.run(...params)), context);
+		return withBusyRetry(() => {
+			const { prepared, params } = bound();
+			return enforceResultLimit(statement, prepared.run(...params));
+		}, context);
+	}
+
+	function withReadTransaction<Result>(read: () => Result): Result {
+		if (coreConnection.inTransaction) return read();
+		coreConnection.exec("BEGIN");
+		try {
+			const result = read();
+			coreConnection.exec("COMMIT");
+			return result;
+		} catch (error) {
+			attempt(() => coreConnection.exec("ROLLBACK"));
+			throw error;
+		}
 	}
 
 	function executeReadOnlyStatement(statement: DbOwnerStatement): unknown {
@@ -461,14 +504,21 @@ export function runDbOwnerWorker(): void {
 				configureEvidencePurgeConnection(readonlyDb);
 				if (reuse) readDb = readonlyDb;
 			}
-			const params = (statement.params ?? []).map((value) => bindParameter(value));
-			const prepared = readonlyDb.prepare(statement.sql);
+			const scopedRead = hasScopeSlots(statement.sql);
+			if (scopedRead) readonlyDb.exec("BEGIN");
 			try {
-				return statement.result === "all"
-					? enforceResultLimit(statement, prepared.all(...params))
-					: enforceResultLimit(statement, prepared.get(...params));
+				const scoped = expandScopeSlots(readonlyDb, statement.sql, statement.params ?? []);
+				const params = scoped.params.map((value) => bindParameter(value));
+				const prepared = readonlyDb.prepare(scoped.sql);
+				try {
+					return statement.result === "all"
+						? enforceResultLimit(statement, prepared.all(...params))
+						: enforceResultLimit(statement, prepared.get(...params));
+				} finally {
+					prepared.finalize?.();
+				}
 			} finally {
-				prepared.finalize?.();
+				if (scopedRead) readonlyDb.exec("COMMIT");
 			}
 		} finally {
 			if (readonlyDb !== readDb) readonlyDb.close(true);
@@ -506,6 +556,7 @@ export function runDbOwnerWorker(): void {
 		requireChanges: boolean,
 		context?: JobExecutionContext,
 		embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest,
+		vectorShardSwap?: import("./protocol").DbOwnerVectorShardSwap,
 	): readonly unknown[] {
 		if (embeddingProjection?.repair && embeddingProjection.ftsBase === undefined)
 			throw new Error("Vector admission repair requires a standalone owner operation");
@@ -523,7 +574,15 @@ export function runDbOwnerWorker(): void {
 				}
 				results.push(result);
 			}
-			if (embeddingProjection) executeEmbeddingProjectionInTx(db, embeddingProjection);
+			if (vectorShardSwap) coreCall(db, "shards.swap_vector_shards", vectorShardSwap);
+			if (embeddingProjection)
+				coreCall(db, "shards.project", {
+					principal: { kind: "local" },
+					now: new Date().toISOString(),
+					mode: indexProjectMode(embeddingProjection),
+					store: embeddingProjection.store,
+					projection: embeddingProjection.projection,
+				});
 			commit(context);
 			return enforceResultLimit({ sql: "db-owner-batch", result: "all" }, results) as readonly unknown[];
 		} catch (error) {
@@ -535,8 +594,9 @@ export function runDbOwnerWorker(): void {
 	}
 
 	function executeStatementWithoutTransaction(statement: DbOwnerStatement): SqliteRunResult {
-		const params = (statement.params ?? []).map((value) => bindParameter(value, true));
-		return db.prepare(statement.sql).run(...params);
+		const scoped = expandScopeSlots(db, statement.sql, statement.params ?? []);
+		const params = scoped.params.map((value) => bindParameter(value, true));
+		return db.prepare(scoped.sql).run(...params);
 	}
 
 	async function executeSessionTranscriptWrite(
@@ -844,6 +904,13 @@ export function runDbOwnerWorker(): void {
 	function executeSourceEvidenceEligibility(
 		request: Extract<DbOwnerJob["request"], { readonly kind: "source_evidence_eligibility" }>,
 	): boolean {
+		if (request.input.scope)
+			return readableSourceHasEligibleEvidence(
+				db as unknown as ReadDb,
+				requireReadScope(request.input.scope),
+				request.input.sourceEntryId,
+				request.input.legacyObsidianRoot,
+			);
 		return sourceHasEligibleUnconsumedEvidence(
 			db as unknown as ReadDb,
 			request.input.agentId,
@@ -1186,7 +1253,7 @@ export function runDbOwnerWorker(): void {
 			await initDbAccessorAsync(ownerDbPath, { connection: coreConnection });
 			recallAccessorReady = true;
 		}
-		const { getDbAccessor } = await import("./accessor");
+		const { getDbAccessor, withScopedReadSession } = await import("./accessor");
 		const { resolveActiveEmbeddingConfig } = await import("../../embeddings/index/state");
 		const { hybridRecall } = await import("../../recall/search/memory-search");
 		const config = payload.config as Parameters<typeof hybridRecall>[1];
@@ -1229,35 +1296,24 @@ export function runDbOwnerWorker(): void {
 							}),
 						);
 		queryEmbedding.catch(() => undefined);
-		return await hybridRecall(
-			payload.params as Parameters<typeof hybridRecall>[0],
-			{ ...config, embedding },
-			async () => {
+		const recall = await withScopedReadSession(() =>
+			hybridRecall(payload.params as Parameters<typeof hybridRecall>[0], { ...config, embedding }, async () => {
 				const vector = await queryEmbedding;
 				return vector === null ? null : [...vector];
-			},
+			}),
 		);
+		if (payload.redactPointers === undefined) return recall;
+		const { publicRecallResponse } = await import("../../recall/search/public-response");
+		return { recall, response: await redactPointers(publicRecallResponse(recall), payload.redactPointers) };
 	}
 
-	async function executeVectorSearch(payload: DbOwnerVectorSearchPayload): Promise<unknown> {
-		if (!recallAccessorReady) {
-			const { initDbAccessorAsync } = await import("./accessor");
-			await initDbAccessorAsync(ownerDbPath, { connection: coreConnection });
-			recallAccessorReady = true;
-		}
-		const { getDbAccessor } = await import("./accessor");
-		return await getDbAccessor().withReadDbAsync(
-			(db) =>
-				vectorSearchWithMetadata(
-					db,
-					new Float32Array(payload.queryEmbedding),
-					{
-						...payload.options,
-						readScope: requireReadScope(payload.options.readScope),
-					},
-					ownerAdmittedScan(),
-				),
-			{ siteToken: "db:recall.vector.search.read", operation: "recall.vector-search" },
+	async function redactPointers(
+		value: unknown,
+		redaction: import("../../recall/scope/pointers").PointerRedaction,
+	): Promise<unknown> {
+		const { redactPointerValue } = await import("../../recall/scope/pointers");
+		return redactPointerValue(JSON.parse(JSON.stringify(value) ?? "null"), redaction, (command) =>
+			isolationCommand(coreHandle, command),
 		);
 	}
 
@@ -1501,37 +1557,27 @@ export function runDbOwnerWorker(): void {
 			}
 		}
 		if (job.request.kind === "query") {
-			return job.request.statement.readonly
+			if (job.request.redactPointers !== undefined && job.request.statement.result === "run")
+				throw new Error("Pointer redaction requires a row result");
+			const value = job.request.statement.readonly
 				? executeReadOnlyStatement(job.request.statement)
 				: executeStatement(job.request.statement, context);
+			if (job.request.redactPointers === undefined || value === undefined) return value;
+			return await redactPointers(value, job.request.redactPointers);
 		}
-		if (job.request.kind === "content_read") {
-			const { executeContentRead } = await import("../../recall/scope/content-read-owner");
-			return executeContentRead(db, job.request.request, () => {
-				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
-				if (job.lane === "read" && Date.now() >= job.deadlineAt)
-					throw Object.assign(new Error("DB owner content read exceeded its deadline"), { code: "DB_OWNER_DEADLINE" });
-			});
+		if (job.request.kind === "content_read" && "body" in job.request) {
+			const { redactResponseJson } = await import("../../recall/scope/pointers");
+			return redactResponseJson(job.request.body, job.request.redaction, (command) =>
+				isolationCommand(coreHandle, command),
+			);
 		}
-		if (job.request.kind === "embedding_projection") {
-			const { executeEmbeddingProjection } = await import("../../embeddings/vectors/projection-owner");
-			const result = executeEmbeddingProjection(coreHandle, job.request.request);
-			context.committed = true;
+		if ("command" in job.request) {
+			const mutating = coreOperationMutates(job.request.command.op);
+			if (mutating && (job.lane === "read" || job.lane === "verify"))
+				throw new Error("Mutating core operation requires a writable owner lane");
+			const result = isolationCommand(coreHandle, job.request.command);
+			if (mutating) context.committed = true;
 			return result;
-		}
-		if (job.request.kind === "fts_partition") {
-			const { createMemoriesFts, recreateMemoriesFtsSchema } = await import("@signet/core");
-			db.exec("BEGIN IMMEDIATE");
-			try {
-				if (job.request.action === "rebuild") recreateMemoriesFtsSchema(db);
-				else createMemoriesFts(db);
-				db.exec("COMMIT");
-				context.committed = true;
-				return { ok: true };
-			} catch (error) {
-				db.exec("ROLLBACK");
-				throw error;
-			}
 		}
 		if (job.request.kind === "operator_job") {
 			const { executeOperatorJob } = await import("../../runtime/operator/jobs-owner");
@@ -1542,16 +1588,6 @@ export function runDbOwnerWorker(): void {
 		if (job.request.kind === "database_probe") {
 			if (job.lane !== "read") throw new Error("Database probes require the read lane");
 			return db.prepare("SELECT 1").get();
-		}
-		if (job.request.kind === "classification") {
-			const { executeClassification } = await import("../../memory/classifications/owner");
-			const request = job.request.request;
-			const result =
-				request.op === "execute" || request.op === "rebuild"
-					? withWritePrincipal(undefined, () => executeClassification(db, request))
-					: executeClassification(db, request);
-			context.committed = true;
-			return result;
 		}
 		if (job.request.kind === "memory_head") {
 			const { executeMemoryHead, requireMemoryHeadAgentId } = await import("../../dreaming/head/owner");
@@ -1614,28 +1650,32 @@ export function runDbOwnerWorker(): void {
 				) {
 					scopedHeads.set(key, fence, { generated: true, status: result.status, content: result.content });
 					try {
-						if (scopedHeads.get(key, fence) !== undefined)
-							writeTemporary(() => {
-								db.prepare(
-									"INSERT INTO temp.signet_head_scopes(cache_key,agent_id,compartments_json) VALUES(?,?,?)",
-								).run(key, request.agentId, scope.compartments === "all" ? null : JSON.stringify(scope.compartments));
-								db.prepare(
+						writeTemporary(() => {
+							if (scopedHeads.get(key, fence) === undefined) return;
+							coreConnection
+								.prepare("INSERT INTO temp.signet_head_scopes(cache_key,agent_id,compartments_json) VALUES(?,?,?)")
+								.run(key, request.agentId, scope.compartments === "all" ? null : JSON.stringify(scope.compartments));
+							coreConnection
+								.prepare(
 									"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id) VALUES(?,?,'head',?)",
-								).run(key, request.agentId, request.agentId);
-								for (const reference of dependencies) {
-									const dependency: unknown = JSON.parse(reference);
-									if (
-										!Array.isArray(dependency) ||
-										typeof dependency[0] !== "string" ||
-										typeof dependency[1] !== "string" ||
-										!(dependency[2] === null || typeof dependency[2] === "number")
-									)
-										throw new Error("Invalid scoped head dependency");
-									db.prepare(
+								)
+								.run(key, request.agentId, request.agentId);
+							for (const reference of dependencies) {
+								const dependency: unknown = JSON.parse(reference);
+								if (
+									!Array.isArray(dependency) ||
+									typeof dependency[0] !== "string" ||
+									typeof dependency[1] !== "string" ||
+									!(dependency[2] === null || typeof dependency[2] === "number")
+								)
+									throw new Error("Invalid scoped head dependency");
+								coreConnection
+									.prepare(
 										"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id,compartment_id) VALUES(?,?,?,?,?)",
-									).run(key, request.agentId, dependency[0], dependency[1], dependency[2]);
-								}
-							});
+									)
+									.run(key, request.agentId, dependency[0], dependency[1], dependency[2]);
+							}
+						});
 					} catch (error) {
 						scopedHeads.invalidate(key);
 						throw error;
@@ -1654,6 +1694,7 @@ export function runDbOwnerWorker(): void {
 				job.request.requireChanges === true,
 				context,
 				job.request.embeddingProjection,
+				job.request.vectorShardSwap,
 			);
 		if (job.request.kind === "source_snapshot_import") return executeSourceSnapshotImport(job.request, context);
 		if (job.request.kind === "vector_repair") return executeVectorRepair(job.request, context);
@@ -1703,6 +1744,8 @@ export function runDbOwnerWorker(): void {
 			);
 		}
 		if (job.request.kind === "transcript_bulk_commit") return executeTranscriptBulkCommit(job.request, context);
+		if (job.request.kind === "session_limits")
+			return coreCall(db, "isolation.session_limits", { sessionId: job.request.sessionId, now: job.request.now });
 		if (job.request.kind === "session_finalizer_author") {
 			const { readSessionFinalizerAuthorInTx } = await import("./helpers");
 			return readSessionFinalizerAuthorInTx(db, job.request.agentId, job.request.sessionKey);
@@ -1850,12 +1893,6 @@ export function runDbOwnerWorker(): void {
 				fresh: true,
 			});
 
-		if (job.request.kind === "dreaming_reviewed_read")
-			return (await import("../../recall/scope/content-read-owner")).readDreamingReviewedEvidenceInOwner(
-				db,
-				job.request.agentId,
-				job.request.scope,
-			);
 		if (job.request.kind === "reflection_list") {
 			const { readReflectionsInOwner } = await import("../../workers/reflection-owner");
 			return readReflectionsInOwner(db, job.request.scope, job.request.input);
@@ -1899,7 +1936,6 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "source_evidence_eligibility") return executeSourceEvidenceEligibility(job.request);
 		if (job.request.kind === "dreaming_evidence_coverage") return await executeDreamingEvidenceCoverage(job.request);
-		if (job.request.kind === "vector_search") return await executeVectorSearch(job.request.payload);
 		if (
 			job.request.kind === "source_graph_index" ||
 			job.request.kind === "source_graph_file_purge" ||
@@ -2053,7 +2089,7 @@ export function runDbOwnerWorker(): void {
 				return;
 			}
 			if (job.workloadClass === "maintenance") lastMaintenanceAt = Date.now();
-			activeJobId = job.id;
+			activeJob = job;
 			send({ type: "started", jobId: job.id, workloadClass: job.workloadClass });
 			const startedAt = Date.now();
 			const context: JobExecutionContext = { jobId: job.id, deadlineAt: job.deadlineAt, committed: false };
@@ -2090,7 +2126,7 @@ export function runDbOwnerWorker(): void {
 				}
 			} finally {
 				if (job.workloadClass !== "maintenance") lastForegroundAt = Date.now();
-				activeJobId = null;
+				activeJob = null;
 				if (job.lane !== "read") scheduleFtsRepair();
 				setImmediate(() => void next());
 			}
@@ -2104,7 +2140,8 @@ export function runDbOwnerWorker(): void {
 			return;
 		}
 		if (command.type === "cancel") {
-			if (!shouldRecordDbOwnerCancellation(command.jobId, activeJobId, foregroundQueue, maintenanceQueue)) return;
+			if (!shouldRecordDbOwnerCancellation(command.jobId, activeJob?.id ?? null, foregroundQueue, maintenanceQueue))
+				return;
 			cancelled.add(command.jobId);
 			return;
 		}
@@ -2190,7 +2227,7 @@ export function runDbOwnerWorker(): void {
 		closeAndExit(0);
 	});
 
-	void activeJobId;
+	void activeJob;
 }
 
 const entrypoint = process.argv[1] ?? "";

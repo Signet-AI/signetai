@@ -11,6 +11,7 @@ import { ownerReadAll } from "../../db/owner/sql";
 import { getDreamingEvidenceExclusions, requestDreamingEvidenceRequeue } from "../../dreaming/passes/dreaming";
 import { bindDreamingPassTools } from "../../dreaming/tools/pass-tools";
 import { registerPipelineRoutes } from "./pipeline-routes";
+import { seedUserSession } from "../../../test-support/reader-scope";
 
 let directory = "";
 beforeEach(async () => {
@@ -170,6 +171,7 @@ it("does not authorize pass tools by a hidden bare pass id", async () => {
 		const member: Principal = {
 			...local,
 			kind: "legacy",
+			credential: { kind: "token", id: "member" },
 			role: "operator",
 			permissions: new Set(["modify", "recall"]),
 			boundAgentId: "alice",
@@ -194,6 +196,7 @@ it("requires a running readable owned pass or explicit admin target for operatio
 	const member: Principal = {
 		...local,
 		kind: "legacy",
+		credential: { kind: "token", id: "member" },
 		role: "operator",
 		permissions: new Set(["modify", "recall"]),
 		boundAgentId: "alice",
@@ -294,6 +297,7 @@ it("Dreaming user status excludes hidden active passes and pages before LIMIT ev
 		userId: "reader",
 		credential: { kind: "session", id: "reader-session" },
 	};
+	seedUserSession("reader", "reader-session", "admin");
 	bindPrincipalAccess(principal, {
 		agentModel: "single",
 		personalAgentsSelfService: false,

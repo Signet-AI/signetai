@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	acceptCredentialAuthority,
+	cachedAuthority,
 	cachedAuthorityQuery,
 	withCredentialAuthority,
 	withoutCredentialAuthority,
@@ -91,5 +92,26 @@ describe("credential authority reads", () => {
 		await read(content);
 		await read(content);
 		expect(calls).toBe(3);
+	});
+
+	test("a cached authority answer expires at its validity deadline", async () => {
+		let calls = 0;
+		const read = () =>
+			withCredentialAuthority("expiring-credential", async () => {
+				const value = await cachedAuthority(
+					JSON.stringify(["session_limits", "fixture"]),
+					() => "expiring:0",
+					async () => {
+						calls++;
+						return { value: { calls }, validUntil: new Date(Date.now() + 200).toISOString() };
+					},
+				);
+				acceptCredentialAuthority();
+				return value;
+			});
+		expect(await read()).toEqual({ calls: 1 });
+		expect(await read()).toEqual({ calls: 1 });
+		await Bun.sleep(250);
+		expect(await read()).toEqual({ calls: 2 });
 	});
 });

@@ -1,7 +1,8 @@
+import { dreamingPassPartition } from "@signet/core-binding";
+import { dreamingReadScope } from "../../recall/scope/read-scope";
 import type { ReadDb } from "../../db/owner/accessor";
 import { organizationClaimedInDb, structuralPersonIdentityInDb } from "../../auth/organization-store";
 import { type EpisodicSourceRecord, readEpisodicSource } from "./episodic-sources";
-import { dreamingPassPartitionInDb, dreamingReadScopeInDb } from "../../memory/classifications/owner";
 
 export function enrichDreamingSpeakersInTx(
 	db: ReadDb,
@@ -9,8 +10,8 @@ export function enrichDreamingSpeakersInTx(
 	sources: readonly EpisodicSourceRecord[],
 	agentId?: string,
 ): EpisodicSourceRecord[] {
-	const partition = dreamingPassPartitionInDb(db, passId, agentId);
-	const readScope = dreamingReadScopeInDb(db, partition.agentId, partition.compartmentId);
+	const partition = dreamingPassPartition(db, passId, agentId);
+	const readScope = dreamingReadScope(db, partition.agentId, partition.compartmentId);
 	const claimed = organizationClaimedInDb(db);
 	return sources.map((input) => {
 		const source = readEpisodicSource(db, { agentId: partition.agentId, from: `${input.kind}:${input.id}`, readScope });

@@ -1035,7 +1035,8 @@ copy under the workspace's `backups/core` directory and returns
 open, repeat it on page and close. Every page reads the same database version.
 Too many open exports return `429` with `Retry-After`. A token expires after
 five minutes without a page, and six hours after open in any case. On
-`SNAPSHOT_EXPIRED` or `RESTART_REQUIRED` (both `503`), open a new export.
+`SNAPSHOT_EXPIRED` or `RESTART_REQUIRED` (both `503`), open a new export. On
+`409 AUTHORITY_CHANGED`, discard the partial export and start a new one.
 
 Agent-scoped exports contain only memories of the requested visibility,
 project, and session; entities and relations are exported only in a

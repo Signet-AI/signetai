@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { vectorAdmissionProjectionReady } from "../../../platform/core/src/compartment-shards";
+import { openConnection } from "../../../platform/core/binding/index";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import { OrgDaemon } from "./daemon";
 
@@ -10,9 +10,20 @@ test("a booting daemon rebuilds a stale vector projection right after the databa
 		await daemon.stop();
 		const path = resolveWorkspaceLayout(daemon.workspace).database;
 		const ready = () => {
-			const db = new Database(path, { readonly: true });
+			const db = openConnection(path, {
+				networkFilesystem: false,
+				now: new Date().toISOString(),
+				readonly: true,
+				lock: "external",
+			});
 			try {
-				return vectorAdmissionProjectionReady(db, "vec_embeddings", "embeddings");
+				return (
+					db
+						.prepare(
+							"SELECT 1 FROM vector_shard_repairs r WHERE r.projection='vec_embeddings' AND r.phase='ready' AND r.job_id IS NULL AND r.store='embeddings' AND r.active_generation>=1 AND r.source_root=(SELECT rootpage FROM sqlite_master WHERE type='table' AND name='embeddings')",
+						)
+						.get() !== null
+				);
 			} finally {
 				db.close();
 			}

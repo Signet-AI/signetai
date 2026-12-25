@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { admittedFtsShardTables } from "../../../platform/core/src/compartment-shards";
 import { join } from "node:path";
 import { repo } from "./daemon";
 import { legacyUpgradeFixture, legacyUpgradeSnapshot } from "./legacy-upgrade-fixture";
@@ -21,13 +20,12 @@ test("real legacy upgrade preserves evidence and resumes committed ownership and
 						?.phase !== "ready"
 				)
 					return false;
-				const shards = admittedFtsShardTables(db, "entities_fts", {
-					organizationMode: true,
-					reach: { kind: "own", agentId: "legacy-user" },
-					compartments: [],
-					projects: null,
-					inFlightUserId: administrator,
-				});
+				const shards = db
+					.query<{ partition_id: number }, [string]>(
+						"SELECT DISTINCT f.partition_id FROM fts_shard_members f JOIN fts_shard_keys k ON k.id=f.partition_id WHERE f.base='entities_fts' AND k.agent_id='legacy-user' AND k.compartment_id IS NULL AND k.retired_generation IS NULL AND f.rowid IN (SELECT rowid FROM entities WHERE person_user_id=?)",
+					)
+					.all(administrator)
+					.map((row) => `entities_fts__admission_${row.partition_id}`);
 				return shards.some((table) =>
 					db
 						.query(

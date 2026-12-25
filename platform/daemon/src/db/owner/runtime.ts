@@ -1,8 +1,9 @@
 import { stat } from "node:fs/promises";
-import { cachedAuthorityQuery } from "../../auth/authority-cache";
-import { ownerAdmittedScan } from "./native";
+import { coreCall, coreOperationMutates, type IsolationCommand } from "@signet/core-binding";
+import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cache";
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
-import { requireReadScope, resolveWorkspaceLayout, vectorSearchWithMetadata } from "@signet/core";
+import { expandScopeSlots } from "./statement-scope";
+import { resolveWorkspaceLayout } from "@signet/core";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
 import { type AgentRemovalInput, type AgentRemovalResult, removeAgentInTx } from "../../agents/identity/removal";
 import type { WriteAuthor } from "../../auth/audit-owner";
@@ -98,8 +99,9 @@ function inlineParameter(
 }
 
 function inlineStatement(db: ReadDb | WriteDb, statement: DbOwnerStatement, writeTransaction = false): unknown {
-	const params = (statement.params ?? []).map((value) => inlineParameter(value, db, writeTransaction));
-	const prepared = db.prepare(statement.sql);
+	const scoped = expandScopeSlots(db, statement.sql, statement.params ?? []);
+	const params = scoped.params.map((value) => inlineParameter(value, db, writeTransaction));
+	const prepared = db.prepare(scoped.sql);
 	if (statement.result === "all") return prepared.all(...params);
 	if (statement.result === "get") return prepared.get(...params);
 	return prepared.run(...params);
@@ -138,22 +140,51 @@ function unreachableInlineRequest(request: never): never {
 	throw new Error(`Unreachable inline DB owner request: ${String(request)}`);
 }
 
+let inlineIsolationCommand: ((command: IsolationCommand) => unknown) | null = null;
+
+export function registerInlineIsolationCommand(execute: ((command: IsolationCommand) => unknown) | null): void {
+	inlineIsolationCommand = execute;
+}
+
 async function executeInlineOwnerRequest(
 	accessor: DbAccessor,
 	request: DbOwnerRequest,
 	deadlineAt: number,
 ): Promise<unknown> {
+	if (
+		"command" in request &&
+		(request.kind === "classification" ||
+			request.kind === "content_read" ||
+			request.kind === "embedding_projection" ||
+			request.kind === "vector_search" ||
+			request.kind === "recall")
+	) {
+		if (!inlineIsolationCommand || coreOperationMutates(request.command.op))
+			throw new Error(`Unsupported inline owner request: ${request.kind}`);
+		return inlineIsolationCommand(request.command);
+	}
+	if (request.kind === "content_read" && "body" in request) {
+		const isolate = inlineIsolationCommand;
+		if (isolate === null) throw new Error("Unsupported inline owner request: pointer redaction");
+		const { redactResponseJson } = await import("../../recall/scope/pointers");
+		return redactResponseJson(request.body, request.redaction, isolate);
+	}
 	if (request.kind === "query") {
-		if (
+		const redaction = request.redactPointers;
+		const isolate = inlineIsolationCommand;
+		if (redaction !== undefined && (request.statement.result === "run" || isolate === null))
+			throw new Error("Unsupported inline owner request: pointer redaction");
+		const value =
 			request.statement.readonly === false ||
 			(request.statement.result === "run" && request.statement.transactional !== false)
-		) {
-			return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => inlineStatement(db, request.statement));
-		}
-		if (request.statement.result === "run") {
-			return await invokeAccessorAsync(accessor, "withWriteDbAsync", (db) => inlineStatement(db, request.statement));
-		}
-		return await invokeAccessorAsync(accessor, "withReadDbAsync", (db) => inlineStatement(db, request.statement));
+				? await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => inlineStatement(db, request.statement))
+				: request.statement.result === "run"
+					? await invokeAccessorAsync(accessor, "withWriteDbAsync", (db) => inlineStatement(db, request.statement))
+					: await invokeAccessorAsync(accessor, "withReadDbAsync", (db) => inlineStatement(db, request.statement));
+		if (redaction === undefined || value === undefined) return value;
+		if (isolate === null) throw new Error("Unsupported inline owner request: pointer redaction");
+		const { redactPointerValue } = await import("../../recall/scope/pointers");
+		return redactPointerValue(JSON.parse(JSON.stringify(value) ?? "null"), redaction, isolate);
 	}
 	if (request.kind === "transaction") {
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
@@ -177,6 +208,7 @@ async function executeInlineOwnerRequest(
 	if (request.kind === "batch") {
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
 			const results = request.statements.map((statement) => inlineStatement(db, statement, true));
+			if (request.vectorShardSwap) coreCall(db, "shards.swap_vector_shards", request.vectorShardSwap);
 			if (
 				request.requireChanges === true ||
 				request.statements.some((statement) => statement.requireChanges === true)
@@ -224,6 +256,10 @@ async function executeInlineOwnerRequest(
 			deadlineAt,
 		);
 	}
+	if (request.kind === "session_limits")
+		return await invokeAccessorAsync(accessor, "withReadDbAsync", (db) =>
+			coreCall(db, "isolation.session_limits", { sessionId: request.sessionId, now: request.now }),
+		);
 	if (request.kind === "session_finalizer_author") {
 		const { readSessionFinalizerAuthorInTx } = await import("./helpers");
 		return await invokeAccessorAsync(accessor, "withReadDbAsync", (db) =>
@@ -305,14 +341,6 @@ async function executeInlineOwnerRequest(
 			}),
 		);
 
-	if (request.kind === "dreaming_reviewed_read")
-		return invokeAccessorAsync(accessor, "withReadDbAsync", async (db) =>
-			(await import("../../recall/scope/content-read-owner")).readDreamingReviewedEvidenceInOwner(
-				db,
-				request.agentId,
-				request.scope,
-			),
-		);
 	if (request.kind === "reflection_list") {
 		const { readReflectionsInOwner } = await import("../../workers/reflection-owner");
 		return await invokeAccessorAsync(accessor, "withReadDbAsync", (db) =>
@@ -340,29 +368,6 @@ async function executeInlineOwnerRequest(
 		});
 	if (request.kind === "agent_remove")
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => removeAgentInTx(db as never, request.input));
-	if (request.kind === "content_read") {
-		const { executeContentRead } = await import("../../recall/scope/content-read-owner");
-		if ("scope" in request.request) requireReadScope(request.request.scope);
-		return invokeAccessorAsync(accessor, "withReadDbAsync", (db) => {
-			if (!("exec" in db)) throw new Error("Content reads require an owner connection");
-			return executeContentRead(db, request.request, () => {
-				if (Date.now() >= deadlineAt) throw new Error("Content read deadline exceeded");
-			});
-		});
-	}
-	if (request.kind === "vector_search") {
-		return invokeAccessor(accessor, "withReadDb", (db) =>
-			vectorSearchWithMetadata(
-				db,
-				new Float32Array(request.payload.queryEmbedding),
-				{
-					...request.payload.options,
-					readScope: requireReadScope(request.payload.options.readScope),
-				},
-				ownerAdmittedScan(),
-			),
-		);
-	}
 	switch (request.kind) {
 		case "session_start_candidates":
 		case "transcript_capture_transition":
@@ -371,8 +376,6 @@ async function executeInlineOwnerRequest(
 		case "connector_errors":
 		case "organization_purge_plan":
 		case "operator_job":
-		case "classification":
-		case "embedding_projection":
 		case "initialize":
 		case "recall":
 		case "source_snapshot_import":
@@ -700,20 +703,65 @@ async function submitWithAdmission<Result>(
 	}
 }
 
+export function dbOwnerRedactedQuery<Row = unknown>(
+	statement: DbOwnerStatement,
+	redactPointers: import("../../recall/scope/pointers").PointerRedaction,
+	options: DbOwnerSqlOptions,
+): Promise<Row>;
+export async function dbOwnerRedactedQuery(
+	statement: DbOwnerStatement,
+	redactPointers: import("../../recall/scope/pointers").PointerRedaction,
+	options: DbOwnerSqlOptions,
+): Promise<unknown> {
+	if (statement.result === "run") throw new Error("Pointer redaction requires a row result");
+	return await submitQuery(await getDbOwner(), statement, options, redactPointers);
+}
+
+function submitQuery(
+	owner: DbOwnerClient,
+	statement: DbOwnerStatement,
+	options: DbOwnerSqlOptions,
+	redactPointers?: import("../../recall/scope/pointers").PointerRedaction,
+): Promise<unknown> {
+	return submitWithAdmission<unknown>(
+		owner,
+		{ kind: "query", statement, ...(redactPointers === undefined ? {} : { redactPointers }) },
+		{ ...options, lane: options.lane ?? "read" },
+	);
+}
+
+function authorityStamp(owner: DbOwnerClient): string | null {
+	const health = owner.health();
+	const version = owner.authorityVersion?.();
+	return health.state === "ready" && version
+		? JSON.stringify([getDbAccessorPath(), health.pid, health.generation, version])
+		: null;
+}
+export async function dbOwnerSessionLimits(
+	sessionId: string,
+	validUntil: (value: unknown) => string | null,
+): Promise<unknown> {
+	const owner = await getDbOwner();
+	return await cachedAuthority(
+		JSON.stringify(["session_limits", sessionId]),
+		() => authorityStamp(owner),
+		async () => {
+			const value = await submitWithAdmission<unknown>(
+				owner,
+				{ kind: "session_limits", sessionId, now: new Date().toISOString() },
+				{ operation: "organization.session-limits", lane: "read" },
+			);
+			return { value, validUntil: validUntil(value) };
+		},
+	);
+}
 export function dbOwnerQuery<Row = unknown>(statement: DbOwnerStatement, options: DbOwnerSqlOptions): Promise<Row>;
 export async function dbOwnerQuery(statement: DbOwnerStatement, options: DbOwnerSqlOptions): Promise<unknown> {
 	const owner = await getDbOwner();
 	return await cachedAuthorityQuery(
 		statement,
-		() => {
-			const health = owner.health();
-			const version = owner.authorityVersion?.();
-			return health.state === "ready" && version
-				? JSON.stringify([getDbAccessorPath(), health.pid, health.generation, version])
-				: null;
-		},
-		() =>
-			submitWithAdmission<unknown>(owner, { kind: "query", statement }, { ...options, lane: options.lane ?? "read" }),
+		() => authorityStamp(owner),
+		() => submitQuery(owner, statement, options),
 	);
 }
 
@@ -955,17 +1003,6 @@ export async function dbOwnerQueueDiagnostics(
 		accessor ? await getDbOwnerForAccessor(accessor) : await getDbOwner(),
 		{ kind: "queue_diagnostics_read", scope },
 		{ operation: "diagnostics.queue.read", lane: "read", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
-	);
-}
-export async function dbOwnerReviewedEvidence(
-	accessor: DbAccessor,
-	agentId: string,
-	scope?: import("../../recall/scope/read-scope").ReadScope,
-): Promise<readonly import("../../recall/scope/content-read-owner").DreamingReviewedEvidence[]> {
-	return submitWithAdmission(
-		await getDbOwnerForAccessor(accessor),
-		{ kind: "dreaming_reviewed_read", agentId, scope },
-		{ operation: "dreaming.reviewed.read", lane: "read", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
 	);
 }
 export async function dbOwnerReflectionList(

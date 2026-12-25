@@ -1,7 +1,7 @@
+import type { DreamingPartition } from "@signet/core-binding";
 import type { DreamingConfig, DreamingPolicies } from "@signet/core";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import { prepareTypedStatement } from "../../db/owner/accessor";
-import type { DreamingPartition } from "../../memory/classifications/owner";
 import type { DbAccessor } from "../../db/owner/accessor";
 import type { DbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { ownerQueryAll, ownerQueryOne } from "../../db/maintenance/maintenance";

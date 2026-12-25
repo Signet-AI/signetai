@@ -1,6 +1,6 @@
-import { syncEmbeddingCompartment } from "@signet/core-binding";
+import { coreCall } from "@signet/core-binding";
 import { randomUUID } from "node:crypto";
-import { missingCompartmentVectorSql, activeVectorProjectionTable } from "@signet/core";
+import { activeVectorProjectionTable } from "@signet/core";
 import type {
 	DbOwnerVectorRepairInput,
 	DbOwnerVectorRepairOperation,
@@ -154,7 +154,7 @@ function missingVectorWhere(
 			FROM embeddings e
 			LEFT JOIN ${vectorTable} v ON v.id = e.id
 			${quarantineJoin}
-			WHERE ${missingCompartmentVectorSql(db, vectorTable, "e")}
+			WHERE ${coreCall<string>(db, "shards.missing_vector_predicate", { base: vectorTable, alias: "e" })}
 			${quarantinePredicate}
 			  AND COALESCE(NULLIF(e.agent_id, ''), 'default') = ?
 			${keyset.sql}`,
@@ -444,7 +444,13 @@ function processMissingVectors(
 
 		try {
 			guard(options);
-			const changed = syncEmbeddingCompartment(db, "embeddings", candidate.id, activeVectorProjectionTable(db));
+			const changed = coreCall<number>(db, "compartments.sync_embedding_compartment", {
+				store: "embeddings",
+				id: candidate.id,
+				projection: activeVectorProjectionTable(db),
+				skipStaleDimensions: false,
+				now: nowIso(),
+			});
 			cursor = candidate.id;
 			counters.batchRows += 1;
 			counters.batchProcessed += 1;

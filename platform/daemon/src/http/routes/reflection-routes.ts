@@ -1,4 +1,5 @@
-import { registerPublicReadResponse, publicReadValue } from "../../recall/scope/public-response";
+import { rethrowCoreIsolationError } from "../../auth/write-destination";
+import { registerPublicReadResponse } from "../../recall/scope/public-response";
 import { randomUUID } from "node:crypto";
 import { attempt, resolveDefaultBasePath } from "@signet/core";
 import type { Hono } from "hono";
@@ -207,6 +208,7 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 
 			return c.json({ success: true, memoryId });
 		} catch (e) {
+			rethrowCoreIsolationError(e);
 			if (e instanceof Error && e.message === "reflection_agent_conflict")
 				return c.json({ error: "Reflection belongs to another write agent", reason: "agent_binding_conflict" }, 403);
 			logger.error("reflections", "Failed to save answer", e instanceof Error ? e : undefined);

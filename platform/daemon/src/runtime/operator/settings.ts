@@ -16,7 +16,8 @@ import { unrestrictedAdministratorSession, type Principal } from "../../auth/pri
 import { canActAs, organizationAgentOf, principalAccess } from "../../auth/agent-access";
 import { requireAdmin } from "../../auth/organization-operations";
 import { auditStatement, IdentityError, organizationWrite } from "../../auth/organization-store";
-import { classificationRequest, importActor } from "../../memory/classifications/classifications";
+import { classificationCall, classificationRead } from "../../memory/classifications/classifications";
+import { isolationPrincipal } from "../../auth/principal";
 import { operatorActor, operatorRequest } from "./jobs";
 import {
 	operatorEmbeddingSchema,
@@ -207,10 +208,13 @@ export async function writeOperatorSettings(
 			const agent = principalAccess(p)?.agents.find((item) => item.id === input.value.agentId);
 			if (!agent || !canActAs(p, agent, organizationAgentOf(p))) throw new IdentityError(403, "agent_not_permitted");
 			if (input.value.classificationId) {
-				const actor = importActor(p);
-				if (!actor) throw new IdentityError(403, "permission");
-				const label = await classificationRequest<unknown>({ op: "get", actor, id: input.value.classificationId });
-				if (!label) throw new IdentityError(404, "not_found");
+				await classificationCall(
+					classificationRead(isolationPrincipal(p), {
+						op: "get",
+						id: input.value.classificationId,
+						includePrincipals: false,
+					}),
+				);
 			}
 			root.organizationSetup = { ...record(root.organizationSetup), sourcesDefaults: input.value };
 		} else if (input.section === "instructions") {

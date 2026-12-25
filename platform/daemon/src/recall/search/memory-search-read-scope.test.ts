@@ -4,12 +4,14 @@ import {
 	openVectorFixtureConnection,
 } from "../../embeddings/vectors/test-support/vector-fixture.test";
 import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
+import { expandScopeSlots } from "../../db/owner/statement-scope";
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bindVectorAdmissionWriters, compartmentFor, ensureCompartmentShards, type ReadScope } from "@signet/core";
+import { compartmentFor, ensureCompartmentShards, type ReadScope } from "@signet/core";
+import { coreCall } from "@signet/core-binding";
 import { normalizeAndHashContent } from "../text/content-normalization";
 import { closeDbAccessor, getDbAccessor, type WriteDb } from "../../db/owner/accessor";
 import { repairFtsAdmissionThroughOwner } from "../../embeddings/vectors/projection";
@@ -20,6 +22,7 @@ import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory
 import { type RecallParams, type RecallResponse, hybridRecall } from "./memory-search";
 import { buildMemorySearchFilterClause } from "./filters";
 import { localTestReadScope } from "../scope/test-support/local-read-scope";
+import { localReaderScope, memberPrincipal, readerScope } from "../../../test-support/reader-scope";
 import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "../../sources/providers/native-memory/constants";
 import { setActiveTelemetry } from "../../telemetry/usage/telemetry";
 
@@ -42,12 +45,13 @@ function normalized(response: RecallResponse): unknown {
 	return JSON.parse(JSON.stringify({ ...response, meta }));
 }
 
-const outsider = (): ReadScope => ({ reach: { kind: "all" }, compartments: [], projects: null });
-const audience = (compartment: number): ReadScope => ({
-	reach: { kind: "all" },
-	compartments: [compartment],
-	projects: null,
-});
+const outsider = (): ReadScope => localReaderScope({ reach: { kind: "all" }, compartments: [], projects: null });
+const audience = (compartment: number): ReadScope =>
+	localReaderScope({
+		reach: { kind: "all" },
+		compartments: [compartment],
+		projects: null,
+	});
 
 describe("hybridRecall read scope", () => {
 	let dir = "";
@@ -91,7 +95,15 @@ describe("hybridRecall read scope", () => {
 		await getDbAccessor().withWriteTxAsync((db) => ensureEmbeddingIndexState(db, embedding));
 		for (let step = 0; step < 100; step++) {
 			if ((await ownerVectorStep()).phase === "ready") {
-				await getDbAccessor().withWriteTxAsync((db) => bindVectorAdmissionWriters(db));
+				await getDbAccessor().withWriteTxAsync((db) =>
+					coreCall(db, "shards.project", {
+						principal: { kind: "local" },
+						now: new Date().toISOString(),
+						mode: { kind: "repair", ftsBase: null },
+						store: "embeddings",
+						projection: "vec_embeddings",
+					}),
+				);
 				return;
 			}
 		}
@@ -402,7 +414,7 @@ describe("hybridRecall read scope", () => {
 					active,
 					async () => [1, 0, 0],
 				);
-			const below = await perform({ ...outsider(), projects: ["cap-0"] });
+			const below = await perform(localReaderScope({ reach: { kind: "all" }, compartments: [], projects: ["cap-0"] }));
 			expect(below.meta.vectorCompleteness).toBe("complete");
 			expect(below.meta.degraded).toBeUndefined();
 			expect(below.results.map((r) => r.id)).toContain("cap-0");
@@ -562,14 +574,23 @@ describe("hybridRecall read scope", () => {
 	});
 
 	it("builds the memory filter from a provided read scope instead of the local agent policy", async () => {
-		const scoped = buildMemorySearchFilterClause({ agentId: "default", readPolicy: "shared", readScope: outsider() });
+		const expand = (filter: { readonly sql: string; readonly args: readonly unknown[] }) =>
+			getDbAccessor().withReadDb((db) => {
+				const expanded = expandScopeSlots(db, filter.sql, filter.args);
+				return { sql: expanded.sql, args: expanded.params };
+			});
+		const scoped = expand(
+			buildMemorySearchFilterClause({ agentId: "default", readPolicy: "shared", readScope: outsider() }),
+		);
 		expect(scoped.sql).toContain("m.compartment_id IS NULL");
 		expect(scoped.sql).toContain("SELECT id FROM agents WHERE archived_at IS NULL");
 		expect(scoped.sql).not.toContain("m.visibility = 'global'");
-		const local = buildMemorySearchFilterClause({
-			agentId: "agent-a",
-			readScope: localTestReadScope("agent-a", "shared"),
-		});
+		const local = expand(
+			buildMemorySearchFilterClause({
+				agentId: "agent-a",
+				readScope: localTestReadScope("agent-a", "shared"),
+			}),
+		);
 		expect(local.sql).toContain("(m.visibility = 'global' OR m.agent_id = ?)");
 		expect(local.args).toContain("agent-a");
 	});
@@ -595,17 +616,27 @@ describe("hybridRecall read scope", () => {
 			);
 		});
 		await repairFtsAdmissionThroughOwner(await getDbOwner());
-		const scope: ReadScope = { ...outsider(), inFlightUserId: "bob" };
+		const scope = readerScope(
+			{ organizationMode: true, reach: { kind: "all" }, compartments: [], projects: null, inFlightUserId: "bob" },
+			memberPrincipal("bob"),
+		);
 		const response = await recall(scope, false, {
 			query: "inflight secret sealed",
 			keywordQuery: "inflight secret sealed",
 		});
 		expect(JSON.stringify(response.results)).not.toContain("inflight");
 		expect(JSON.stringify(response.results)).not.toContain("sealed");
-		const allowed = await recall({ ...outsider(), inFlightUserId: "alice" }, false, {
-			query: "inflight secret sealed",
-			keywordQuery: "inflight secret sealed",
-		});
+		const allowed = await recall(
+			readerScope(
+				{ organizationMode: true, reach: { kind: "all" }, compartments: [], projects: null, inFlightUserId: "alice" },
+				memberPrincipal("alice"),
+			),
+			false,
+			{
+				query: "inflight secret sealed",
+				keywordQuery: "inflight secret sealed",
+			},
+		);
 		expect(allowed.results.map((row) => row.id)).toContain("transcript:inflight-session");
 	});
 });

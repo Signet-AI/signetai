@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { activeVectorProjectionTable, missingCompartmentVectorPredicate } from "@signet/core";
+import type { FtsPartitionResponse } from "@signet/core-binding";
 import {
 	DbOwnerAdmissionError,
 	DbOwnerDeadlineError,
@@ -579,11 +580,33 @@ function memoryPartition(client: DbOwnerClient): Promise<string> {
 	partitionConditions.set(client, condition);
 	return condition;
 }
-async function ensureFtsSchema(client: DbOwnerClient, deadlineMs: number): Promise<void> {
-	await client.submit(
-		{ kind: "fts_partition", action: "ensure" },
-		{ operation: "maintenance.fts.schema.ensure", lane: "maintenance", deadlineMs, estimatedWorkUnits: 8 },
+function ftsPartition(
+	client: DbOwnerClient,
+	action: "ensure" | "rebuild",
+	operation: string,
+	deadlineMs: number,
+): Promise<FtsPartitionResponse> {
+	return client.submit<FtsPartitionResponse>(
+		{
+			kind: "fts_partition",
+			command: {
+				op: "fts.partition",
+				payload: {
+					requestId: randomUUID(),
+					now: new Date().toISOString(),
+					principal: { kind: "local" },
+					action,
+					base: "memories_fts",
+					budget: { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
+				},
+			},
+		},
+		{ operation, lane: "maintenance", deadlineMs, estimatedWorkUnits: 100 },
 	).result;
+}
+
+async function ensureFtsSchema(client: DbOwnerClient, deadlineMs: number): Promise<void> {
+	await ftsPartition(client, "ensure", "maintenance.fts.schema.ensure", deadlineMs);
 }
 
 async function ensureCheckpoint(client: DbOwnerClient, key: string, deadlineMs: number): Promise<void> {
@@ -1119,10 +1142,7 @@ export function createDbOwnerMaintenance(options: CreateDbOwnerMaintenanceOption
 		const key = checkpointKey(rebuildOptions.checkpointKey);
 		setFtsIndexIncomplete(true);
 		await ensureCheckpoint(owner, key, deadlineMs);
-		await owner.submit(
-			{ kind: "fts_partition", action: "rebuild" },
-			{ operation: "maintenance.fts.rebuild.schema", lane: "maintenance", deadlineMs, estimatedWorkUnits: 9 },
-		).result;
+		await ftsPartition(owner, "rebuild", "maintenance.fts.rebuild.schema", deadlineMs);
 		await submit(
 			owner,
 			{

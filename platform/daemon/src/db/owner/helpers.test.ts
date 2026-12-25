@@ -1,9 +1,9 @@
+import { userVisibility } from "@signet/core-binding";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { ClassifiedDestinationError, compartmentFor, withWritePrincipal } from "@signet/core";
-import { classificationVisibilityInDb } from "../../memory/classifications/owner";
 import { memoryWriteDedupeSql, tableExists } from "./helpers";
-import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
+import { readScopeSql, readVisibilitySchema, type ReadScope } from "../../recall/scope/read-scope";
 import { currentClassificationFixture } from "../../memory/classifications/test-support/classification-fixture.test";
 
 test("tableExists returns false for a missing Bun SQLite table", () => {
@@ -84,12 +84,9 @@ test("every row inside the remember dedupe boundary is readable under the writer
 									if (error instanceof ClassifiedDestinationError) continue;
 									throw error;
 								}
-								const visible = classificationVisibilityInDb(db, {
-									userId: user,
-									groupIds: [],
-									local: false,
-									hostOperator: user === null,
-								});
+								const visible = readVisibilitySchema.parse(
+									user === null ? { organizationMode: true, compartments: [] } : userVisibility(db, user),
+								);
 								const scope: ReadScope = { ...visible, reach, projects, organizationMode: true };
 								const readable = readScopeSql("readable", scope);
 								const outside = db

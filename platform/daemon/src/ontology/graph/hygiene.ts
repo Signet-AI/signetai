@@ -7,7 +7,8 @@ import {
 import { z } from "zod";
 import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS } from "../../db/owner/runtime";
 import type { DbOwnerParameter } from "../../db/owner/protocol";
-import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
+import { readScopeSql, scopeReader, type ReadScope } from "../../recall/scope/read-scope";
+import { ownerContentRead } from "../../recall/scope/content-read";
 import { createHash } from "node:crypto";
 import { attempt, redactCredentials, SOURCE_NATIVE_TOPOLOGY_ENTITY_TYPES } from "@signet/core";
 import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
@@ -1778,14 +1779,13 @@ export async function knowledgeReadOwner(
 				),
 			);
 	const readableShards = usesAdmissionShards(readScope)
-		? await owner.submit<string[]>(
-				{ kind: "content_read", request: { op: "shards", base: "entities_fts", scope: readScope } },
-				{
-					operation: "knowledge.fts-admission",
-					lane: "read",
-					deadlineMs: DB_OWNER_READ_DEADLINE_MS,
-					estimatedWorkUnits: 1,
-				},
+		? (
+				await ownerContentRead(
+					owner,
+					scopeReader(readScope),
+					{ op: "shards", base: "entities_fts" },
+					{ operation: "knowledge.fts-admission", lane: "read", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
+				)
 			).result
 		: z
 				.array(z.object({ name: z.string() }))

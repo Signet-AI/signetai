@@ -1,7 +1,5 @@
-import { usesAdmissionShards } from "@signet/core";
 import { createHash } from "node:crypto";
 import { recallAgentId } from "./filters";
-import { cachedRecallShardNames, withRecallShardCatalogue } from "./shard-catalogue";
 import {
 	type AccountingProvenance,
 	type AccountingSummaryProvenance,
@@ -14,16 +12,15 @@ import {
 	SOURCE_CHUNK_SOURCE_TYPE,
 	redactCredentials,
 	redactCredentialsDeep,
-	selectShardTables,
-	readScopeSql,
 	requireReadScope,
-	type VectorSearchCompleteness,
-	type VectorSearchResponse,
 } from "@signet/core";
+import type { FtsBase, MemorySearchFilters, SearchCompleteness, SearchDegradation } from "@signet/core-binding";
+import { expandScopeSlots, scopeSlotSql, type ScopeSlot } from "../../db/owner/statement-scope";
 import { normalizeAndHashContent } from "../text/content-normalization";
-import { getDbAccessor, getDbAccessorPath, runWriteTxAsync } from "../../db/owner/accessor";
+import { getDbAccessor, getDbAccessorPath, runWriteTxAsync, withoutReadSnapshot } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
-import type { SourceVectorCandidateOutcome } from "../scope/content-read";
+import { ownerContentRead, type ContentReadOf } from "../scope/content-read";
+import { scopeReader } from "../scope/read-scope";
 import { vectorSearchThroughDbOwner } from "../../db/owner/recall";
 import { cancellableOwner, ownerBytesFromHex, ownerReadAll, ownerReadOne } from "../../db/owner/sql";
 import { getDbOwner, getDbRecallOwner } from "../../db/owner/runtime";
@@ -43,7 +40,6 @@ import {
 	hasMemoryMetadataFilters,
 	hasMemoryOnlyFilters,
 	hasRestrictedMemoryContentFilters,
-	memorySearchReadScope,
 	type MemorySearchFilterClause as FilterClause,
 } from "./filters";
 import { isFtsIndexIncomplete } from "../../db/integrity/fts-index-state";
@@ -55,7 +51,7 @@ import { constructContextBlocksViaOwner } from "../context/construction";
 import { DEFAULT_DAMPENING, type ScoredRow, applyDampening } from "../text/dampening";
 import { getGraphBoostIdsViaOwner, tokenizeGraphQuery } from "../graph/search";
 import {
-	type resolveFocalEntities,
+	type FocalEntityResult,
 	resolveFocalEntitiesViaOwner,
 	setTraversalStatus,
 	traverseKnowledgeGraphViaOwner,
@@ -93,7 +89,6 @@ import { escapeLike } from "../../db/owner/sql-utils";
 import { recordRecallPerformed } from "../../telemetry/search/recall";
 import { type TemporalTimeOptions, hasFreshnessIntent, resolveTemporalRecall } from "../temporal/recall";
 
-export { buildAgentScopeClause } from "./memory-access-scope";
 export { activeMemoryStateSql };
 
 interface ScopeClause {
@@ -116,103 +111,36 @@ const ENTITY_COLUMNS: ScopeColumns = { memory: null, session: null, source: "sou
 const TRANSCRIPT_COLUMNS: ScopeColumns = { memory: null, session: "session_key", source: "source_id", project: true };
 const DELIVERED_COLUMNS: ScopeColumns = { memory: "item_id", session: "session_key", source: null, project: false };
 
-export interface RecallScopes {
-	readonly memory: ReadScope;
-	readonly owned: ReadScope;
-	readonly child: ReadScope;
+function scopeClause(scope: ReadScope, slot: Omit<ScopeSlot, "reader">): ScopeClause {
+	return { sql: scopeSlotSql({ reader: scopeReader(scope), ...slot }), args: [] };
 }
 
-export function recallScopes(
-	params: Pick<RecallParams, "agentId" | "readPolicy" | "policyGroup" | "readScope">,
-): RecallScopes {
-	const provided = memorySearchReadScope(params);
-	const owned: ReadScope = {
-		...provided,
-		reach:
-			provided.reach.kind === "shared" || provided.reach.kind === "group"
-				? { kind: "own", agentId: provided.reach.agentId }
-				: provided.reach,
-	};
-	const child: ReadScope = { ...provided, reach: { kind: "all" } };
-	return { memory: provided, owned, child };
-}
-
-function scopedRowSql(alias: string, scope: ReadScope, columns: ScopeColumns): ScopeClause {
-	if (!columns.project && scope.projects !== null) return { sql: " AND 0", args: [] };
-	return readScopeSql(
+function scopedRowSql(alias: string, scope: ReadScope, columns: ScopeColumns, child = false): ScopeClause {
+	return scopeClause(scope, {
 		alias,
-		{ ...scope, projects: columns.project ? scope.projects : null },
-		{ visibility: null, memory: columns.memory, session: columns.session, source: columns.source },
-	);
-}
-
-function childRowSql(alias: string, scope: ReadScope, columns: ScopeColumns): ScopeClause {
-	return scopedRowSql(alias, { ...scope, projects: null }, columns);
-}
-
-function memoryScopeSql(alias: string, scope: ReadScope): ScopeClause {
-	return readScopeSql(alias, scope);
-}
-
-type RecallFtsBase =
-	| "memories_fts"
-	| "memory_hints_fts"
-	| "session_transcripts_fts"
-	| "memory_artifacts_fts"
-	| "entities_fts";
-
-async function readShardCatalogue(
-	owner: DbOwnerClient,
-	workloadClass: "foreground" | "maintenance",
-): Promise<readonly string[]> {
-	return cachedRecallShardNames(async () => {
-		const rows = await ownerReadAll<Record<string, unknown>>(
-			owner,
-			"SELECT name FROM sqlite_master WHERE type='table'",
-			[],
-			{
-				operation: "memory-search.shard-catalogue",
-				workloadClass,
-				estimatedWorkUnits: 1,
-				deadlineMs: 5_000,
-			},
-		);
-		return rows.flatMap((row) => (typeof row.name === "string" ? [row.name] : []));
+		kind: columns.project ? "evidence" : "derived",
+		cols: { memory: columns.memory, session: columns.session, source: columns.source },
+		...(child ? { child: true } : {}),
 	});
 }
 
-export async function ownerFtsShardTables(
-	owner: DbOwnerClient,
-	base: RecallFtsBase,
-	scope: ReadScope,
-	workloadClass: "foreground" | "maintenance" = "foreground",
-): Promise<string[]> {
-	if (usesAdmissionShards(scope))
-		return await owner.submit<string[]>(
-			{ kind: "content_read", request: { op: "shards", base, scope } },
-			{
-				operation: "memory-search.fts-admission",
-				lane: "read",
-				workloadClass,
-				deadlineMs: 5000,
-				estimatedWorkUnits: 1,
-			},
-		).result;
-	if (scope.compartments !== "all" && scope.compartments.length === 0) return [base];
-	return selectShardTables(await readShardCatalogue(owner, workloadClass), scope.compartments).filter(
-		(name) => name === base || name.startsWith(`${base}__c`),
-	);
+function childRowSql(alias: string, scope: ReadScope, columns: ScopeColumns): ScopeClause {
+	return scopeClause(scope, {
+		alias,
+		kind: "evidence",
+		cols: { memory: columns.memory, session: columns.session, source: columns.source },
+		child: true,
+		unprojected: true,
+	});
 }
 
-export async function ownerVecShardTables(
-	owner: DbOwnerClient,
-	compartments: ReadScope["compartments"],
-	base: "vec_embeddings" | "vec_embeddings_staging" = "vec_embeddings",
-): Promise<string[]> {
-	if (compartments !== "all" && compartments.length === 0) return [base];
-	return selectShardTables(await readShardCatalogue(owner, "foreground"), compartments).filter(
-		(name) => name === base || name.startsWith(`${base}__c`),
-	);
+function scopedAll(db: import("../../db/owner/accessor").ReadDb, sql: string, params: readonly unknown[]): unknown[] {
+	const read = expandScopeSlots(db, sql, params);
+	return db.prepare(read.sql).all(...read.params);
+}
+
+function memoryScopeSql(alias: string, scope: ReadScope): ScopeClause {
+	return scopeClause(scope, { alias, kind: "memory" });
 }
 
 export interface RecallParams {
@@ -290,8 +218,8 @@ export interface RecallResponse {
 		totalReturned: number;
 		hasSupplementary: boolean;
 		noHits: boolean;
-		vectorCompleteness?: VectorSearchCompleteness;
-		degraded?: VectorSearchResponse["degraded"];
+		vectorCompleteness?: SearchCompleteness;
+		degraded?: readonly SearchDegradation[];
 		searchedWindow?: number;
 		sourceVectorSearch?: SourceChunkVectorDiagnostics;
 		reranker?: RerankOutcome;
@@ -631,47 +559,37 @@ async function mergeShardRows<Row>(
 	return rows.sort(compare).slice(0, limit);
 }
 
-interface KeywordHintRow {
-	readonly id: string;
-	readonly hint: string;
-	readonly raw_score: number;
+function searchFilters(params: import("./filters").MemorySearchFilterFields): MemorySearchFilters {
+	return {
+		scope: params.scope ?? null,
+		type: params.type ?? null,
+		tags: params.tags ?? null,
+		who: params.who ?? null,
+		pinned: params.pinned ?? null,
+		importanceMin: params.importance_min ?? null,
+		since: params.since ?? null,
+		until: params.until ?? null,
+		project: params.project ?? null,
+		excludeAggregateRecall: params.aggregate === true || params.excludeAggregateRecallMemories === true,
+	};
 }
-interface KeywordStageRows {
-	readonly memories: Array<{ id: string; raw_score: number }>;
-	readonly hints: KeywordHintRow[];
-	readonly hintsUnavailable: boolean;
-}
+
 function keywordRequest(
-	family: "memory" | "hint" | "combined",
-	scope: ReadScope,
+	family: "hint" | "combined",
 	match: string,
 	limit: number,
 	params: import("./filters").MemorySearchFilterFields,
 	includeHints = false,
-): Extract<import("../scope/content-read").ContentReadRequest, { op: "fts_candidates" }> {
+	shards?: FtsBase,
+): ContentReadOf<"fts_candidates"> {
 	return {
 		op: "fts_candidates",
 		family,
-		scope,
 		match,
 		limit,
 		includeHints,
-		filters: {
-			scope: params.scope,
-			type: params.type,
-			tags: params.tags,
-			who: params.who,
-			pinned: params.pinned,
-			importance_min: params.importance_min,
-			since: params.since,
-			until: params.until,
-			project: params.project,
-			agentId: params.agentId,
-			readPolicy: params.readPolicy,
-			policyGroup: params.policyGroup,
-			aggregate: params.aggregate,
-			excludeAggregateRecallMemories: params.excludeAggregateRecallMemories,
-		},
+		filters: searchFilters(params),
+		...(shards === undefined ? {} : { shards }),
 	};
 }
 async function readKeywordCandidates(
@@ -681,17 +599,15 @@ async function readKeywordCandidates(
 	limit: number,
 	params: import("./filters").MemorySearchFilterFields,
 	includeHints: boolean,
-): Promise<KeywordStageRows> {
-	return owner.submit<KeywordStageRows>(
-		{ kind: "content_read", request: keywordRequest("combined", scope, match, limit, params, includeHints) },
-		{
-			operation: "memory-search.keyword-stage",
-			lane: "read",
-			workloadClass: "foreground",
-			estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, limit),
-			deadlineMs: 30000,
-		},
-	).result;
+	shards?: FtsBase,
+): Promise<import("@signet/core-binding").FtsCandidatesResponse> {
+	const answer = await ownerContentRead(
+		owner,
+		scopeReader(scope),
+		keywordRequest("combined", match, limit, params, includeHints, shards),
+		{ operation: "memory-search.keyword-stage", lane: "read", workloadClass: "foreground", deadlineMs: 30000 },
+	);
+	return answer.result;
 }
 
 async function readLexicalFallbackThroughOwner(
@@ -767,8 +683,8 @@ async function authorizeScoredCandidates(
 
 interface AuthorizedVectorCandidates {
 	readonly results: ReadonlyArray<{ readonly id: string; readonly score: number }>;
-	readonly degraded?: VectorSearchResponse["degraded"];
-	readonly completeness: VectorSearchCompleteness;
+	readonly degraded?: readonly SearchDegradation[];
+	readonly completeness: SearchCompleteness;
 	readonly searchedWindow?: number;
 }
 
@@ -776,34 +692,20 @@ async function findAuthorizedVectorCandidates(
 	queryVector: Float32Array,
 	params: RecallParams,
 	cfg: ResolvedMemoryConfig,
-	filter: FilterClause,
 	readScope: ReadScope,
 	execution?: RecallExecutionOptions,
 ): Promise<AuthorizedVectorCandidates> {
 	const maxWork = Math.min(DB_OWNER_MAX_WORK_UNITS, 10_000);
-	const targetCount = Math.min(cfg.search.top_k, maxWork);
+	const targetCount = Math.max(1, Math.min(cfg.search.top_k, maxWork));
 	const owner = cancellableOwner(await getDbRecallOwner(getDbAccessorPath()), execution?.signal);
-	const shardNames =
-		readScope.compartments !== "all" && readScope.compartments.length === 0
-			? []
-			: await readShardCatalogue(owner, "foreground");
 	checkRecallCancellation(execution);
-	const vectorResult = await vectorSearchThroughDbOwner(owner, [...queryVector], {
-		limit: Math.max(1, targetCount),
-		type: params.type,
+	const vectorResult = await vectorSearchThroughDbOwner(owner, {
+		reader: scopeReader(readScope),
+		queryEmbedding: [...queryVector],
+		filters: searchFilters(params),
 		currentOnly: true,
-		memoryScope: params.scope ?? null,
-		excludeAggregateRecall: params.aggregate === true || params.excludeAggregateRecallMemories === true,
-		tags: params.tags,
-		who: params.who,
-		pinned: params.pinned,
-		importanceMin: params.importance_min,
-		since: params.since,
-		until: params.until,
-		project: params.project,
-		maxScanRows: Math.max(1, targetCount),
-		readScope,
-		shardNames,
+		limit: targetCount,
+		maxScanRows: targetCount,
 	});
 	const searchedWindow = vectorResult.searchedWindow ?? vectorResult.results.length;
 	if (vectorResult.completeness === "unavailable")
@@ -813,11 +715,10 @@ async function findAuthorizedVectorCandidates(
 			searchedWindow,
 			...(vectorResult.degraded ? { degraded: vectorResult.degraded } : {}),
 		};
-	const candidates = vectorResult.results
-		.filter((row) => Number.isFinite(row.score) && row.score > 0)
-		.map((row) => ({ id: row.id, score: row.score, source: "vector" }));
-	const scoped = await authorizeScoredCandidates(candidates, filter, owner);
-	const unique = new Map(scoped.map((row) => [row.id, { id: row.id, score: row.score }]));
+	const unique = new Map<string, { id: string; score: number }>();
+	for (const row of vectorResult.results)
+		if (Number.isFinite(row.score) && row.score > 0 && !unique.has(row.id))
+			unique.set(row.id, { id: row.id, score: row.score });
 	return {
 		results: [...unique.values()].sort((left, right) => right.score - left.score).slice(0, targetCount),
 		completeness: vectorResult.completeness,
@@ -828,12 +729,12 @@ async function findAuthorizedVectorCandidates(
 async function loadObservedScores(
 	ids: readonly string[],
 	agentId: string,
-	child: ReadScope,
+	readScope: ReadScope,
 	execution?: RecallExecutionOptions,
 ): Promise<Map<string, number>> {
 	if (ids.length === 0) return new Map();
 	const placeholders = ids.map(() => "?").join(", ");
-	const session = scopedRowSql("st", child, TRANSCRIPT_COLUMNS);
+	const session = scopedRowSql("st", readScope, TRANSCRIPT_COLUMNS, true);
 	const sessionVisible = `AND (NOT EXISTS (SELECT 1 FROM session_transcripts st WHERE st.session_key = sm.session_key)
 			   OR EXISTS (SELECT 1 FROM session_transcripts st WHERE st.session_key = sm.session_key${session.sql}))`;
 	const rows = await ownerReadAll<{ memory_id: string; score: number }>(
@@ -1002,7 +903,7 @@ export interface SourceChunkVectorDiagnostics {
 
 export interface SourceChunkVectorOutcome {
 	readonly hits: ReadonlyArray<SourceChunkVectorHit>;
-	readonly completeness: VectorSearchCompleteness;
+	readonly completeness: SearchCompleteness;
 	readonly searchedWindow?: number;
 	readonly diagnostics: SourceChunkVectorDiagnostics;
 }
@@ -1217,7 +1118,7 @@ export async function buildSourceChunkVectorHits(
 	readScope: ReadScope,
 ): Promise<SourceChunkVectorOutcome> {
 	const hits: SourceChunkVectorHit[] = [];
-	const scope = recallScopes({ agentId, readScope }).owned;
+	const scope = readScope;
 	const stats = {
 		indexedQueries: 0,
 		fallbackBatches: 0,
@@ -1228,7 +1129,7 @@ export async function buildSourceChunkVectorHits(
 		workUnits: 0,
 		termination: "exhausted" as SourceChunkVectorDiagnostics["termination"],
 	};
-	const outcome = (completeness: VectorSearchCompleteness, searchedWindow?: number): SourceChunkVectorOutcome => ({
+	const outcome = (completeness: SearchCompleteness, searchedWindow?: number): SourceChunkVectorOutcome => ({
 		hits: [...hits].sort((a, b) => b.score - a.score).slice(0, limit),
 		completeness,
 		...(searchedWindow === undefined ? {} : { searchedWindow }),
@@ -1338,30 +1239,24 @@ export async function buildSourceChunkVectorHits(
 	);
 	if (scopedChunks?.present !== 1) return outcome("complete", 0);
 
-	const admission = await owner.submit<SourceVectorCandidateOutcome | null>(
+	const { result: admission } = await ownerContentRead(
+		owner,
+		scopeReader(scope),
 		{
-			kind: "content_read",
-			request: {
-				op: "source_vector_candidates",
-				scope,
-				projection: vecTable,
-				vector: [...queryVec],
-				excludedSourceIds: [...existingSourceIds],
-				limit,
-				bodyByteLimit: MAX_SOURCE_CHUNK_BODY_BYTES,
-				workUnitLimit: SOURCE_CHUNK_MAX_WORK_UNITS,
-			},
+			op: "source_vector_candidates",
+			projection: vecTable,
+			vector: [...queryVec],
+			excludedSourceIds: [...existingSourceIds],
+			limit,
+			bodyByteLimit: MAX_SOURCE_CHUNK_BODY_BYTES,
+			workUnitLimit: SOURCE_CHUNK_MAX_WORK_UNITS,
 		},
-		{
-			operation: "memory-search.source-candidates",
-			lane: "read",
-			estimatedWorkUnits: SOURCE_CHUNK_MAX_WORK_UNITS,
-			deadlineMs: 30000,
-		},
-	).result;
-	if (admission && "unavailable" in admission) return outcome("unavailable");
-	const partitionedCandidates = admission && "rows" in admission ? admission : undefined;
+		{ operation: "memory-search.source-candidates", lane: "read", deadlineMs: 30000 },
+	);
+	if (admission.status === "unavailable") return outcome("unavailable");
+	const partitionedCandidates = admission.status === "candidates" ? admission : undefined;
 	if (!partitionedCandidates && scope.organizationMode) return outcome("unavailable");
+	const vecTables = admission.status === "unpartitioned" ? admission.tables : [];
 
 	const excludedSourceIds = [...existingSourceIds];
 	const excludedPlaceholders = excludedSourceIds.map(() => "?").join(", ");
@@ -1432,9 +1327,14 @@ export async function buildSourceChunkVectorHits(
 		}
 	};
 
-	const vecTables = partitionedCandidates ? [] : await ownerVecShardTables(owner, scope.compartments, vecTable);
 	let indexedSearchAvailable = partitionedCandidates !== undefined || vecTables.length > 0;
-	const ranked: KnnRow[] = [...(partitionedCandidates?.rows ?? [])];
+	const ranked: KnnRow[] = (partitionedCandidates?.rows ?? []).map((row) => ({
+		id: row.id,
+		source_id: row.sourceId,
+		source_type: row.sourceType,
+		created_at: row.createdAt,
+		distance: row.distance,
+	}));
 	if (partitionedCandidates) {
 		stats.indexedQueries = partitionedCandidates.indexedQueries;
 		stats.workUnits = partitionedCandidates.workUnits;
@@ -1788,20 +1688,7 @@ async function readTranscriptContent(
 	return { text: Buffer.concat(pages).toString("utf8"), complete: readBytes === bytes };
 }
 
-interface TranscriptEvidenceRow {
-	readonly session_id: string | null;
-	readonly source_id: string | null;
-	readonly source_path: string;
-	readonly source_sha256: string;
-	readonly updated_at: string;
-	readonly harness: string | null;
-	readonly project: string | null;
-	readonly captured_at: string;
-	readonly agent_id: string;
-	readonly artifact_rowid: number;
-	readonly content_bytes: number;
-	readonly rank: number;
-}
+type TranscriptEvidenceRow = import("@signet/core-binding").TranscriptFtsCandidate;
 
 export interface TranscriptEvidencePrefetch {
 	readonly query: string;
@@ -1826,38 +1713,25 @@ async function readTranscriptEvidenceRows(
 	checkRecallCancellation(execution);
 	const remainingMs = deadlineAt - Date.now();
 	if (remainingMs <= 0) throw new Error("Transcript evidence read exceeded its deadline");
-	const dates = dateBoundsSql("COALESCE(ma.started_at, ma.captured_at)", dateBounds);
-	const artifact = scopedRowSql("ma", scope, ARTIFACT_COLUMNS);
-	const tables = await ownerFtsShardTables(owner, "memory_artifacts_fts", scope, workloadClass);
-	if (tables.length === 0) return [];
-	return await mergeShardRows(
-		tables,
-		fetchLimit,
-		async (table) =>
-			await ownerReadAll<TranscriptEvidenceRow>(
-				owner,
-				`SELECT ma.session_id, ma.source_id, ma.source_path, ma.source_sha256, ma.updated_at, ma.harness, ma.project,
-					COALESCE(ma.started_at, ma.captured_at) AS captured_at, ma.agent_id, ma.rowid AS artifact_rowid,
-					length(CAST(ma.content AS BLOB)) AS content_bytes, bm25(${table}) AS rank
-				 FROM ${table}
-				 JOIN memory_artifacts ma ON ma.rowid = ${table}.rowid
-				 WHERE ${table} MATCH ?
-				   ${artifact.sql}
-				   AND ma.source_kind = 'transcript'
-				   AND COALESCE(ma.is_deleted, 0) = 0
-				   ${project ? "AND (ma.project = ? OR ma.project IS NULL)" : ""}
-				   ${dates.sql}
-				 ORDER BY rank ASC LIMIT ?`,
-				[fts, ...artifact.args, ...(project ? [project] : []), ...dates.args, fetchLimit],
-				{
-					operation: "memory-search.transcript-evidence",
-					workloadClass,
-					estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, fetchLimit),
-					deadlineMs: Math.max(1, remainingMs),
-				},
-			),
-		(left, right) => left.rank - right.rank,
+	const answer = await ownerContentRead(
+		owner,
+		scopeReader(scope),
+		{
+			op: "transcript_fts_candidates",
+			match: fts,
+			limit: fetchLimit,
+			project: project ?? null,
+			since: dateBounds.since ?? null,
+			until: dateBounds.until ?? null,
+		},
+		{
+			operation: "memory-search.transcript-evidence",
+			lane: "read",
+			workloadClass,
+			deadlineMs: Math.max(1, remainingMs),
+		},
 	);
+	return answer.result;
 }
 
 async function readTranscriptEvidenceResult(
@@ -1873,14 +1747,14 @@ async function readTranscriptEvidenceResult(
 	const transcript = await readTranscriptContent(
 		owner,
 		scope,
-		row.artifact_rowid,
-		row.content_bytes,
+		row.artifactRowid,
+		row.contentBytes,
 		deadlineAt,
 		workloadClass,
 		execution,
 	);
 	if (transcript === null) return null;
-	const sessionId = row.session_id ?? row.source_path;
+	const sessionId = row.sessionId ?? row.sourcePath;
 	const content = transcriptExcerpt(redactCredentials(transcript.text), query, 900);
 	return {
 		id: `transcript:${sessionId}`,
@@ -1889,17 +1763,17 @@ async function readTranscriptEvidenceResult(
 		truncated: !transcript.complete || content.length < transcript.text.length,
 		score: Math.round((1 / (1 + Math.abs(row.rank))) * 100) / 100,
 		source: "transcript",
-		readProvenance: nativeArtifactProvenance(row.agent_id, row.source_path),
-		source_id: row.source_id ?? sessionId,
+		readProvenance: nativeArtifactProvenance(row.agentId, row.sourcePath),
+		source_id: row.sourceId ?? sessionId,
 		session_id: sessionId,
-		source_path: row.source_path,
+		source_path: row.sourcePath,
 		type: "transcript",
 		tags: null,
 		pinned: false,
 		importance: 0.5,
 		who: row.harness ?? "transcript",
 		project: row.project,
-		created_at: row.captured_at,
+		created_at: row.capturedAt,
 		supplementary: true,
 	};
 }
@@ -1915,7 +1789,7 @@ export async function prefetchTranscriptEvidence(
 	readScope: ReadScope,
 ): Promise<TranscriptEvidencePrefetch | null> {
 	checkRecallCancellation(execution);
-	const scope = recallScopes({ readScope }).owned;
+	const scope = readScope;
 	const fts = sanitizeFtsQuery(query);
 	if (fts.length === 0 || maxResults <= 0) return null;
 	const owner = await recallOwner(execution);
@@ -1934,7 +1808,7 @@ export async function prefetchTranscriptEvidence(
 	const results = new Map<number, RecallResult | null>();
 	for (const row of rows.slice(0, maxResults)) {
 		results.set(
-			row.artifact_rowid,
+			row.artifactRowid,
 			await readTranscriptEvidenceResult(owner, scope, query, row, deadlineAt, "maintenance", execution),
 		);
 	}
@@ -1981,16 +1855,16 @@ async function buildTranscriptEvidenceResults(
 			);
 	const selected = rows
 		.filter((row) => {
-			const sessionId = row.session_id ?? row.source_path;
-			return !represented.has(sessionId) && !(row.source_id && represented.has(row.source_id));
+			const sessionId = row.sessionId ?? row.sourcePath;
+			return !represented.has(sessionId) && !(row.sourceId && represented.has(row.sourceId));
 		})
 		.slice(0, maxResults);
 	const settled = await Promise.allSettled(
 		selected.map(async (row) => {
-			if (!usablePrefetch || !prefetch.results.has(row.artifact_rowid)) {
+			if (!usablePrefetch || !prefetch.results.has(row.artifactRowid)) {
 				return await readTranscriptEvidenceResult(owner, scope, query, row, deadlineAt, "foreground", execution);
 			}
-			const prefetched = prefetch.results.get(row.artifact_rowid) ?? null;
+			const prefetched = prefetch.results.get(row.artifactRowid) ?? null;
 			if (prefetched === null) return null;
 			checkRecallCancellation(execution);
 			const remainingMs = deadlineAt - Date.now();
@@ -2005,16 +1879,16 @@ async function buildTranscriptEvidenceResults(
 				   AND ma.session_id IS ? AND ma.source_id IS ? AND ma.project IS ? AND ma.harness IS ?
 				   AND COALESCE(ma.started_at, ma.captured_at) = ?`,
 				[
-					row.artifact_rowid,
+					row.artifactRowid,
 					...artifact.args,
-					row.source_path,
-					row.source_sha256,
-					row.updated_at,
-					row.session_id,
-					row.source_id,
+					row.sourcePath,
+					row.sourceSha256,
+					row.updatedAt,
+					row.sessionId,
+					row.sourceId,
 					row.project,
 					row.harness,
-					row.captured_at,
+					row.capturedAt,
 				],
 				{
 					operation: "memory-search.transcript-evidence.validate",
@@ -2031,7 +1905,7 @@ async function buildTranscriptEvidenceResults(
 		if (result.status !== "rejected" || (result.reason instanceof Error && result.reason.name === "AbortError"))
 			continue;
 		logger.warn("memory", "Transcript evidence row failed (non-fatal)", {
-			artifactRowid: selected[index]?.artifact_rowid,
+			artifactRowid: selected[index]?.artifactRowid,
 			error: result.reason instanceof Error ? result.reason.message : String(result.reason),
 		});
 	}
@@ -2045,7 +1919,7 @@ async function buildTranscriptEvidenceResults(
 
 async function buildNativeArtifactRecallHits(
 	params: RecallParams,
-	scopes: RecallScopes,
+	readScope: ReadScope,
 	query: string,
 	existingSourceIds: ReadonlySet<string>,
 	execution?: RecallExecutionOptions,
@@ -2055,9 +1929,16 @@ async function buildNativeArtifactRecallHits(
 
 	try {
 		const owner = await recallOwner(execution);
-		const tables = await ownerFtsShardTables(owner, "memory_artifacts_fts", scopes.owned);
+		const tables = (
+			await ownerContentRead(
+				owner,
+				scopeReader(readScope),
+				{ op: "shards", base: "memory_artifacts_fts" },
+				{ operation: "memory-search.fts-admission", lane: "read", deadlineMs: 5000 },
+			)
+		).result;
 		if (tables.length === 0) return [];
-		const artifact = scopedRowSql("ma", scopes.owned, ARTIFACT_COLUMNS);
+		const artifact = scopedRowSql("ma", readScope, ARTIFACT_COLUMNS);
 		const artifactLimit = Math.max(2, Math.min(50, params.limit ?? 10) + existingSourceIds.size);
 		const artifactProject = params.project ? "AND (ma.project = ? OR ma.project IS NULL)" : "";
 		const artifactDates = dateBoundsSql("ma.captured_at", params);
@@ -2126,7 +2007,7 @@ async function buildNativeArtifactRecallHits(
 		const mirroredHashes = new Set<string>();
 		if (candidateHashes.size > 0) {
 			const hashPlaceholders = [...candidateHashes].map(() => "?").join(", ");
-			const mirrorScope = readScopeSql("m", scopes.owned, { visibility: null, current: true });
+			const mirrorScope = scopeClause(readScope, { alias: "m", kind: "evidence", cols: { current: true } });
 			const mirrorParts = [
 				"SELECT DISTINCT m.content_hash",
 				"FROM memories m",
@@ -2267,7 +2148,7 @@ export async function hybridRecall(
 	embedFn: EmbedFn,
 	execution?: RecallExecutionOptions,
 ): Promise<RecallResponse> {
-	return withRecallShardCatalogue(() => scopedHybridRecall(params, cfg, embedFn, execution));
+	return scopedHybridRecall(params, cfg, embedFn, execution);
 }
 
 async function scopedHybridRecall(
@@ -2282,8 +2163,7 @@ async function scopedHybridRecall(
 	const limit = normalizeRecallLimit(params.limit);
 	const minScore = cfg.search.min_score;
 	const filter = buildFilterClause(params);
-	const scopes = recallScopes(params);
-	const keywordReadScope = scopes.memory;
+	const readScope = requireReadScope(params.readScope);
 	const needsPostFilter = params.scope !== undefined || !!params.project || !!params.agentId || !!params.readScope;
 	const timings = createRecallTimingCollector();
 	let lexicalSearchPartial = false;
@@ -2336,7 +2216,7 @@ async function scopedHybridRecall(
 	const deliveredSession = selectionDedupeEnabled ? undefined : params.skipDeliveredIn?.trim();
 	const loadDelivered = async (sessionKey: string): Promise<Set<string>> => {
 		const agentId = actingAgentId;
-		const eventScope = childRowSql("ev", scopes.child, DELIVERED_COLUMNS);
+		const eventScope = childRowSql("ev", readScope, DELIVERED_COLUMNS);
 		const keys = new Set<string>();
 		let before = Number.MAX_SAFE_INTEGER;
 		while (keys.size < DELIVERED_LOOKUP_LIMIT) {
@@ -2403,11 +2283,13 @@ async function scopedHybridRecall(
 	const crossEncoderRuntime = nativeRerankRuntime(cfg.pipelineV2.reranker);
 	const scoreWithCrossEncoder = createCrossEncoderScoreMemo({
 		score: (rerankQuery, documents, deadlineAt) =>
-			nativeRerank(crossEncoderModelId, rerankQuery, documents, crossEncoderRuntime, deadlineAt),
+			withoutReadSnapshot(() =>
+				nativeRerank(crossEncoderModelId, rerankQuery, documents, crossEncoderRuntime, deadlineAt),
+			),
 		activeDevice: nativeRerankActiveDevice,
 		requestedDevice: crossEncoderRuntime.device,
 	});
-	let vectorDegraded: VectorSearchResponse["degraded"];
+	let vectorDegraded: readonly SearchDegradation[] | undefined;
 	const finish = async (response: UntimedRecallResponse): Promise<RecallResponse> => {
 		checkRecallCancellation(execution);
 		let transcriptEvidence: RecallTranscriptEvidenceMeta | undefined;
@@ -2423,7 +2305,7 @@ async function scopedHybridRecall(
 				const placed = await timings.timeAsync("transcript_evidence", async () => {
 					const evidence = await timings.timeAsync("transcript_evidence_fetch", async () =>
 						buildTranscriptEvidenceResults(
-							scopes.owned,
+							readScope,
 							params.project,
 							params,
 							textQuery,
@@ -2506,7 +2388,8 @@ async function scopedHybridRecall(
 				await timings.timeAsync("access_tracking_update", async () => {
 					const trackedPlaceholders = trackedIds.map(() => "?").join(", ");
 					await runWriteTxAsync(getDbAccessor(), (db) => {
-						db.prepare(
+						const update = expandScopeSlots(
+							db,
 							`UPDATE memories
 							 SET last_accessed = datetime('now'), access_count = access_count + 1
 							 WHERE id IN (
@@ -2515,7 +2398,9 @@ async function scopedHybridRecall(
 							   WHERE m.id IN (${trackedPlaceholders})
 							     AND m.is_deleted = 0${filter.sql}
 							 )`,
-						).run(...trackedIds, ...filter.args);
+							[...trackedIds, ...filter.args],
+						);
+						db.prepare(update.sql).run(...update.params);
 					});
 				});
 			}
@@ -2633,6 +2518,7 @@ async function scopedHybridRecall(
 		cfg.search.temporal_prior_enabled && !params.since && !params.until && hasFreshnessIntent(params.query);
 
 	const keywordQuery = sanitizeFtsQuery((params.keywordQuery ?? query).trim());
+	let queryVecSettled = false;
 	const queryVecPromise = (() => {
 		const embeddingStart = performance.now();
 		let promise: Promise<number[] | null>;
@@ -2644,13 +2530,15 @@ async function scopedHybridRecall(
 			promise = Promise.reject(e);
 		}
 		const timed = promise.finally(() => {
+			queryVecSettled = true;
 			timings.record("query_embedding_total", embeddingStart);
 		});
 		timed.catch(() => undefined);
 		return timed;
 	})();
 	let graphQueryTokens: string[] | undefined;
-	let focalCache: { agentId: string; value: ReturnType<typeof resolveFocalEntities> } | null = null;
+	let focalEntityShards: readonly string[] | undefined;
+	let focalCache: { agentId: string; value: FocalEntityResult } | null = null;
 	const getGraphQueryTokens = (): string[] => {
 		graphQueryTokens ??= tokenizeGraphQuery(query);
 		return graphQueryTokens;
@@ -2659,10 +2547,11 @@ async function scopedHybridRecall(
 		owner: DbOwnerClient,
 		agentId: string,
 		deadlineAt?: number,
-	): Promise<ReturnType<typeof resolveFocalEntities>> => {
+	): Promise<FocalEntityResult> => {
 		if (focalCache?.agentId === agentId) return focalCache.value;
 		const value = await resolveFocalEntitiesViaOwner(owner, agentId, {
 			queryTokens: getGraphQueryTokens(),
+			entityShards: focalEntityShards,
 			includePinned: false,
 			deadlineAt,
 			readScope: params.readScope,
@@ -2670,7 +2559,9 @@ async function scopedHybridRecall(
 		focalCache = { agentId, value };
 		return value;
 	};
-	let keywordHints: KeywordHintRow[] | null = null;
+	const traversalPrimary =
+		cfg.pipelineV2.graph.enabled && cfg.pipelineV2.traversal?.enabled && cfg.pipelineV2.traversal?.primary !== false;
+	let keywordHints: readonly import("@signet/core-binding").FtsHintCandidate[] | null = null;
 	let keywordHintsUnavailable = false;
 	const bm25Map = new Map<string, number>();
 	const hintMap = new Map<string, number>();
@@ -2679,19 +2570,21 @@ async function scopedHybridRecall(
 	try {
 		await timings.timeAsync("memory_fts", async () => {
 			if (keywordQuery.length === 0) return;
-			let ftsRows: Array<{ id: string; raw_score: number }> = [];
+			let ftsRows: ReadonlyArray<{ readonly id: string; readonly rawScore: number }> = [];
 			let ftsFailed = false;
 			try {
 				const owner = await recallOwner(execution);
 				const stage = await readKeywordCandidates(
 					owner,
-					keywordReadScope,
+					readScope,
 					keywordQuery,
 					cfg.search.top_k,
 					params,
 					cfg.pipelineV2.hints?.enabled === true,
+					traversalPrimary && getGraphQueryTokens().length > 0 ? "entities_fts" : undefined,
 				);
 				ftsRows = stage.memories;
+				focalEntityShards = stage.shards ?? undefined;
 				keywordHints = stage.hints;
 				keywordHintsUnavailable = stage.hintsUnavailable;
 			} catch (error) {
@@ -2701,12 +2594,12 @@ async function scopedHybridRecall(
 				});
 			}
 
-			const addFtsScores = (rows: ReadonlyArray<{ id: string; raw_score: number }>): void => {
-				const rawScores = rows.map((r) => Math.abs(r.raw_score));
+			const addFtsScores = (rows: ReadonlyArray<{ readonly id: string; readonly rawScore: number }>): void => {
+				const rawScores = rows.map((r) => Math.abs(r.rawScore));
 				const maxRaw = rawScores.length > 0 ? Math.max(...rawScores) : 1;
 				const normalizer = maxRaw > 0 ? maxRaw : 1;
 				for (const row of rows) {
-					const normalised = Math.abs(row.raw_score) / normalizer;
+					const normalised = Math.abs(row.rawScore) / normalizer;
 					bm25Map.set(row.id, normalised);
 				}
 			};
@@ -2748,27 +2641,25 @@ async function scopedHybridRecall(
 				if (keywordHintsUnavailable) throw new Error("Hint FTS search unavailable");
 				const rows =
 					keywordHints ??
-					(await (
-						await recallOwner(execution)
-					).submit<KeywordHintRow[]>(
-						{
-							kind: "content_read",
-							request: keywordRequest("hint", keywordReadScope, keywordQuery, cfg.search.top_k, params),
-						},
-						{
-							operation: "memory-search.hints-fts",
-							lane: "read",
-							workloadClass: "foreground",
-							estimatedWorkUnits: Math.min(DB_OWNER_MAX_WORK_UNITS, cfg.search.top_k),
-							deadlineMs: 30000,
-						},
-					).result);
+					(
+						await ownerContentRead(
+							await recallOwner(execution),
+							scopeReader(readScope),
+							keywordRequest("hint", keywordQuery, cfg.search.top_k, params),
+							{
+								operation: "memory-search.hints-fts",
+								lane: "read",
+								workloadClass: "foreground",
+								deadlineMs: 30000,
+							},
+						)
+					).result.hints;
 
-				const rawScores = rows.map((r) => Math.abs(r.raw_score));
+				const rawScores = rows.map((r) => Math.abs(r.rawScore));
 				const maxRaw = rawScores.length > 0 ? Math.max(...rawScores) : 1;
 				const normalizer = maxRaw > 0 ? maxRaw : 1;
 				for (const row of rows) {
-					const hint = (Math.abs(row.raw_score) / normalizer) * hintQueryCoverage(keywordQuery, row.hint);
+					const hint = (Math.abs(row.rawScore) / normalizer) * hintQueryCoverage(keywordQuery, row.hint);
 					if (hint <= 0) continue;
 					hintMap.set(row.id, Math.max(hintMap.get(row.id) ?? 0, hint));
 				}
@@ -2818,8 +2709,6 @@ async function scopedHybridRecall(
 			}
 		}
 	}
-	const traversalPrimary =
-		cfg.pipelineV2.graph.enabled && cfg.pipelineV2.traversal?.enabled && cfg.pipelineV2.traversal?.primary !== false;
 	const primaryTraversalFetch = timings.timeAsync("traversal_fetch", async () => {
 		const traversalCfg = cfg.pipelineV2.traversal;
 		if (!traversalPrimary || !traversalCfg || getGraphQueryTokens().length === 0) return null;
@@ -2848,13 +2737,15 @@ async function scopedHybridRecall(
 	embeddingProfileKnown.catch(() => undefined);
 	let queryVecF32: Float32Array | null = null;
 	try {
-		const queryVec = await timings.timeAsync("query_embedding_wait", () => queryVecPromise);
+		const queryVec = await timings.timeAsync("query_embedding_wait", () =>
+			queryVecSettled ? queryVecPromise : withoutReadSnapshot(() => queryVecPromise),
+		);
 		if (queryVec) queryVecF32 = new Float32Array(queryVec);
 	} catch (e) {
 		logger.warn("memory", "Embedding failed", { error: String(e) });
 	}
 	const vectorMap = new Map<string, number>();
-	let vectorCompleteness: VectorSearchCompleteness | undefined;
+	let vectorCompleteness: SearchCompleteness | undefined;
 	let searchedWindow: number | undefined;
 	let comparableQueryVector = null as Float32Array | null;
 	if (queryVecF32) {
@@ -2873,14 +2764,7 @@ async function scopedHybridRecall(
 						return;
 					}
 					comparableQueryVector = queryVector;
-					const vectorResult = await findAuthorizedVectorCandidates(
-						queryVector,
-						params,
-						cfg,
-						filter,
-						scopes.memory,
-						execution,
-					);
+					const vectorResult = await findAuthorizedVectorCandidates(queryVector, params, cfg, readScope, execution);
 					vectorCompleteness = vectorResult.completeness;
 					searchedWindow = vectorResult.searchedWindow;
 					if (vectorResult.degraded?.includes("vector_fanout_cap")) {
@@ -2994,7 +2878,7 @@ async function scopedHybridRecall(
 												"memory-search.traversal.embedding-rescore",
 												pageRows,
 											),
-										scopes.child,
+										readScope,
 									);
 								} catch (e) {
 									checkRecallCancellation(execution);
@@ -3131,7 +3015,7 @@ async function scopedHybridRecall(
 							if (missingIds.length > 0) {
 								const placeholders = missingIds.map(() => "?").join(", ");
 								let baseRows: Array<{ id: string; traversal_score: number }> = [];
-								const attribute = scopedRowSql("ea", scopes.owned, ATTRIBUTE_COLUMNS);
+								const attribute = scopedRowSql("ea", readScope, ATTRIBUTE_COLUMNS);
 								try {
 									baseRows = [
 										...(await graphOwnerReadAll<{ id: string; traversal_score: number }>(
@@ -3215,13 +3099,15 @@ async function scopedHybridRecall(
 				const placeholders = candidateIds.map(() => "?").join(", ");
 				const contentRows = await getDbAccessor()
 					.withReadDbAsync(
-						async (db) =>
-							db
-								.prepare(
-									`SELECT m.id, m.content FROM memories m
+						async (db) => {
+							const read = expandScopeSlots(
+								db,
+								`SELECT m.id, m.content FROM memories m
 								 WHERE m.id IN (${placeholders})${filter.sql}`,
-								)
-								.all(...candidateIds, ...filter.args) as Array<{ id: string; content: string }>,
+								[...candidateIds, ...filter.args],
+							);
+							return db.prepare(read.sql).all(...read.params) as Array<{ id: string; content: string }>;
+						},
 						{ siteToken: "db:recall.temporal-topic.content", signal: execution?.signal },
 					)
 					.catch(rethrowRecallCancellation(execution));
@@ -3293,14 +3179,16 @@ async function scopedHybridRecall(
 					const wanted = coverageIds.map(() => "(?)").join(", ") || "(NULL)";
 					const contentRows = await getDbAccessor()
 						.withReadDbAsync(
-							async (db) =>
-								db
-									.prepare(
-										`WITH wanted(id) AS (VALUES ${wanted})
+							async (db) => {
+								const read = expandScopeSlots(
+									db,
+									`WITH wanted(id) AS (VALUES ${wanted})
  SELECT m.id, m.content FROM wanted CROSS JOIN memories m ON m.id = wanted.id
  WHERE 1 = 1${filter.sql}`,
-									)
-									.all(...coverageIds, ...filter.args) as Array<{ id: string; content: string }>,
+									[...coverageIds, ...filter.args],
+								);
+								return db.prepare(read.sql).all(...read.params) as Array<{ id: string; content: string }>;
+							},
 							{ siteToken: "db:recall.facet-coverage.content", signal: execution?.signal },
 						)
 						.catch(rethrowRecallCancellation(execution));
@@ -3339,12 +3227,12 @@ async function scopedHybridRecall(
 			const contentRows = await getDbAccessor()
 				.withReadDbAsync(
 					async (db) =>
-						db
-							.prepare(
-								`SELECT m.id, m.content FROM memories m
+						scopedAll(
+							db,
+							`SELECT m.id, m.content FROM memories m
 							 WHERE m.id IN (${rerankPlaceholders})${filter.sql}`,
-							)
-							.all(...rerankIds, ...filter.args) as Array<{
+							[...rerankIds, ...filter.args],
+						) as Array<{
 							id: string;
 							content: string;
 						}>,
@@ -3382,12 +3270,16 @@ async function scopedHybridRecall(
 							outcome,
 						})
 					: blend;
-			const reranked = await rerank(query, candidates, provider, {
-				topN: cfg.pipelineV2.reranker.topN,
-				timeoutMs: cfg.pipelineV2.reranker.timeoutMs,
-				model: cfg.pipelineV2.reranker.model,
-				throwOnError: cfg.pipelineV2.reranker.useExtractionModel,
-			});
+			const reranking = () =>
+				rerank(query, candidates, provider, {
+					topN: cfg.pipelineV2.reranker.topN,
+					timeoutMs: cfg.pipelineV2.reranker.timeoutMs,
+					model: cfg.pipelineV2.reranker.model,
+					throwOnError: cfg.pipelineV2.reranker.useExtractionModel,
+				});
+			const reranked = await (cfg.pipelineV2.reranker.useExtractionModel
+				? withoutReadSnapshot(reranking)
+				: reranking());
 			const rerankedMap = new Map(reranked.map((row) => [row.id, row.score]));
 			if (outcome.kind === "cross-encoder") {
 				const device = nativeRerankActiveDevice();
@@ -3433,13 +3325,13 @@ async function scopedHybridRecall(
 			const dampenRows = await getDbAccessor()
 				.withReadDbAsync(
 					async (db) =>
-						db
-							.prepare(
-								`WITH wanted(id) AS (VALUES ${dampenIds.map(() => "(?)").join(", ") || "(NULL)"})
+						scopedAll(
+							db,
+							`WITH wanted(id) AS (VALUES ${dampenIds.map(() => "(?)").join(", ") || "(NULL)"})
  SELECT m.id, m.content, m.type FROM wanted CROSS JOIN memories m ON m.id = wanted.id
  WHERE 1 = 1${filter.sql}`,
-							)
-							.all(...dampenIds, ...filter.args) as Array<{
+							[...dampenIds, ...filter.args],
+						) as Array<{
 							id: string;
 							content: string;
 							type: string;
@@ -3453,13 +3345,13 @@ async function scopedHybridRecall(
 			let agentMemoryCount: number | undefined;
 
 			if (cfg.pipelineV2.graph.enabled) {
-				const linkedEntity = scopedRowSql("en", scopes.child, ENTITY_COLUMNS);
+				const linkedEntity = scopedRowSql("en", readScope, ENTITY_COLUMNS, true);
 				const links = await graphOwnerReadAll<{
 					memory_id: string;
 					entity_id: string;
 				}>(
 					`SELECT mem.memory_id, mem.entity_id FROM memory_entity_mentions mem
-					 ${scopes.child === null ? "" : `JOIN entities en ON en.id = mem.entity_id${linkedEntity.sql}`}
+					 JOIN entities en ON en.id = mem.entity_id${linkedEntity.sql}
 					 WHERE mem.memory_id IN (${dampenPh})`,
 					[...linkedEntity.args, ...dampenIds],
 					"memory-search.dampening.links",
@@ -3548,7 +3440,7 @@ async function scopedHybridRecall(
 		try {
 			currentness = await loadCurrentnessInfo(
 				scored.map((row) => row.id),
-				scopes.owned,
+				readScope,
 				execution,
 			);
 			applyCurrentnessBias(scored, currentness);
@@ -3588,7 +3480,7 @@ async function scopedHybridRecall(
 		const observedScores = await loadObservedScores(
 			scored.map((row) => row.id),
 			actingAgentId,
-			scopes.child,
+			readScope,
 			execution,
 		);
 		scored.sort((a, b) => {
@@ -3610,7 +3502,7 @@ async function scopedHybridRecall(
 							cfg.embedding.dimensions,
 							async (sql, sqlParams, pageRows) =>
 								await graphOwnerReadAll<OwnerVectorRow>(sql, sqlParams, "memory-search.temporal-window-fill", pageRows),
-							scopes.child,
+							readScope,
 						);
 					} catch (e) {
 						checkRecallCancellation(execution);
@@ -3714,7 +3606,7 @@ async function scopedHybridRecall(
 			allowArtifactFallbacks && results.length < limit
 				? await timings.timeAsync(
 						"native_artifact_fallback",
-						async () => await buildNativeArtifactRecallHits(params, scopes, query, new Set(), execution),
+						async () => await buildNativeArtifactRecallHits(params, readScope, query, new Set(), execution),
 					)
 				: [];
 		if (nativeHits.length > 0 && results.length < limit) {
@@ -3780,14 +3672,14 @@ async function scopedHybridRecall(
 			await getDbAccessor()
 				.withReadDbAsync(
 					async (db) =>
-						db
-							.prepare(
-								`WITH wanted(id) AS (VALUES ${wantedIds})
+						scopedAll(
+							db,
+							`WITH wanted(id) AS (VALUES ${wantedIds})
  SELECT m.id, m.content, m.source_id, m.type, m.tags, m.pinned, m.importance, m.who, m.project, m.created_at, m.visibility, m.scope
  FROM wanted CROSS JOIN memories m ON m.id = wanted.id
  WHERE 1 = 1${activeMemoryStateSql("m")}${filter.sql}`,
-							)
-							.all(...topIds, ...filter.args) as Array<{
+							[...topIds, ...filter.args],
+						) as Array<{
 							id: string;
 							content: string;
 							source_id: string | null;
@@ -3909,7 +3801,7 @@ async function scopedHybridRecall(
 		const existingSourceIds = new Set(results.map((row) => row.source_id).filter((id): id is string => !!id));
 		const nativeHits = allowArtifactFallbacks
 			? await timings.timeAsync("native_artifact_supplement", () =>
-					buildNativeArtifactRecallHits(params, scopes, query, existingSourceIds, execution),
+					buildNativeArtifactRecallHits(params, readScope, query, existingSourceIds, execution),
 				)
 			: [];
 		const candidates = nativeHits.map((hit): RecallResult => {
@@ -3952,7 +3844,9 @@ async function scopedHybridRecall(
 		const llmSummaryStart = performance.now();
 		try {
 			const summCandidates = results.slice(0, 12).map((r) => ({ id: r.id, content: r.content, score: r.score }));
-			const s = await summarizeRecallWithLlm(getLlmProvider(), query, summCandidates, summarizeLeft);
+			const s = await withoutReadSnapshot(() =>
+				summarizeRecallWithLlm(getLlmProvider(), query, summCandidates, summarizeLeft),
+			);
 			if (s) recallSummary = redactCredentials(s);
 		} catch (e) {
 			checkRecallCancellation(execution);
@@ -4006,10 +3900,10 @@ async function scopedHybridRecall(
 		const rationaleStart = performance.now();
 		try {
 			const dPlaceholders = decisionIds.map(() => "?").join(", ");
-			const rationaleEntity = scopedRowSql("en", scopes.child, ENTITY_COLUMNS);
+			const rationaleEntity = scopedRowSql("en", readScope, ENTITY_COLUMNS, true);
 			const entityIds = await graphOwnerReadAll<{ entity_id: string }>(
 				`SELECT DISTINCT mem.entity_id FROM memory_entity_mentions mem
-				 ${scopes.child === null ? "" : `JOIN entities en ON en.id = mem.entity_id${rationaleEntity.sql}`}
+				 JOIN entities en ON en.id = mem.entity_id${rationaleEntity.sql}
 				 WHERE mem.memory_id IN (${dPlaceholders})`,
 				[...rationaleEntity.args, ...decisionIds],
 				"memory-search.rationale.entities",
@@ -4100,12 +3994,12 @@ async function scopedHybridRecall(
 					if (focal.entityIds.length === 0) return null;
 					let eids = focal.entityIds;
 					const ph = eids.map(() => "?").join(", ");
-					const contextEntity = scopedRowSql("en", scopes.child, ENTITY_COLUMNS);
+					const contextEntity = scopedRowSql("en", readScope, ENTITY_COLUMNS, true);
 					const scoped = await graphOwnerReadAll<{ entity_id: string }>(
 						`SELECT DISTINCT mem.entity_id
 						 FROM memory_entity_mentions mem
 						 JOIN memories m ON m.id = mem.memory_id
-						 ${scopes.child === null ? "" : `JOIN entities en ON en.id = mem.entity_id${contextEntity.sql}`}
+						 JOIN entities en ON en.id = mem.entity_id${contextEntity.sql}
 						 WHERE mem.entity_id IN (${ph})
 						   ${activeMemoryStateSql("m")}
 						   ${filter.sql}`,

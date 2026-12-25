@@ -1,14 +1,10 @@
-import { usesAdmissionShards } from "@signet/core";
-import { cachedRecallShardNames } from "../search/shard-catalogue";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { ownerReadAll } from "../../db/owner/sql";
-import { type ReadScope, readScopeSql } from "../scope/read-scope";
+import { type ReadScope, readScopeSql, scopeReader } from "../scope/read-scope";
+import { ownerContentRead } from "../scope/content-read";
 import {
 	type ScopeSql,
-	type TraversalReadDb,
 	derivedReadScopeSql,
-	entityFtsTablesFromDb,
-	entityFtsTablesFromNames,
 	mergeEntityFtsRows,
 	rankedEntityCandidatesSql,
 	requireReadScope,
@@ -81,52 +77,6 @@ function entityFts(table: string, entity: ScopeSql): string {
 			 LIMIT 20`;
 }
 
-export function getGraphBoostIds(
-	query: string,
-	db: TraversalReadDb,
-	timeoutMs: number,
-	_agentId: string | undefined,
-	readScope: ReadScope,
-): GraphBoostResult {
-	const empty: GraphBoostResult = {
-		graphLinkedIds: new Set(),
-		entityHits: 0,
-		timedOut: false,
-	};
-
-	try {
-		const deadline = Date.now() + timeoutMs;
-		const tokens = tokenizeGraphQuery(query);
-		if (tokens.length === 0) return empty;
-		const { scope, entity, memory } = graphScopes(readScope);
-		let entityIds: string[] = [];
-		try {
-			const fts = tokens.join(" OR ");
-			const tables = entityFtsTablesFromDb(db, scope);
-			if (tables.length === 0) throw new Error("Entity FTS unavailable");
-			entityIds = mergeEntityFtsRows(
-				tables.flatMap((table) => db.prepare(entityFts(table, entity)).all(fts, ...entity.args)),
-				20,
-			);
-		} catch {
-			const like = entityLike(tokens, entity, scope);
-			entityIds = (db.prepare(like.sql).all(...like.args) as Array<{ id: string }>).map((row) => row.id);
-		}
-
-		if (entityIds.length === 0) return empty;
-		if (Date.now() > deadline) return { ...empty, timedOut: true };
-
-		const expansion = expansionStatement(entityIds, entity, memory);
-		const memoryRows = db.prepare(expansion.sql).all(...expansion.args) as Array<{ memory_id: string }>;
-		return {
-			graphLinkedIds: new Set(memoryRows.map((r) => r.memory_id)),
-			entityHits: entityIds.length,
-			timedOut: Date.now() > deadline,
-		};
-	} catch {
-		return empty;
-	}
-}
 export async function getGraphBoostIdsViaOwner(
 	query: string,
 	owner: DbOwnerClient,
@@ -156,28 +106,16 @@ export async function getGraphBoostIdsViaOwner(
 
 		let entityIds: string[] = [];
 		try {
-			const shards = usesAdmissionShards(scope)
-				? []
-				: scope.compartments !== "all" && scope.compartments.length === 0
-					? ["entities_fts"]
-					: await cachedRecallShardNames(async () =>
-							(
-								await ownerReadAll<{ name: string }>(
-									owner,
-									"SELECT name FROM sqlite_master WHERE type='table'",
-									[],
-									options("memory-search.graph-boost.entity-shards"),
-								)
-							).map((row) => row.name),
-						);
 			const fts = tokens.join(" OR ");
 			const rows: object[] = [];
-			const tables = usesAdmissionShards(scope)
-				? await owner.submit<string[]>(
-						{ kind: "content_read", request: { op: "shards", base: "entities_fts", scope } },
-						options("memory-search.graph-boost.fts-admission"),
-					).result
-				: entityFtsTablesFromNames(shards, scope);
+			const tables = (
+				await ownerContentRead(
+					owner,
+					scopeReader(scope),
+					{ op: "shards", base: "entities_fts" },
+					options("memory-search.graph-boost.fts-admission"),
+				)
+			).result;
 			if (tables.length === 0) throw new Error("Entity FTS unavailable");
 			for (const table of tables) {
 				rows.push(

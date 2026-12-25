@@ -57,7 +57,6 @@ const {
 	handleCheckpointExtract,
 	effectiveScore,
 	selectWithBudget,
-	isDuplicate: scopedIsDuplicate,
 	inferType,
 	getAllScoredCandidates,
 	writeMemoryMd: synthWriteMemoryMd,
@@ -100,9 +99,6 @@ async function handleUserPromptSubmit(
 		principal: localPrincipal(),
 		readScope: localAllReadScope(reachForPolicy(agentId, policy)),
 	});
-}
-function isDuplicate(db: Parameters<typeof scopedIsDuplicate>[0], content: string, agentId: string) {
-	return scopedIsDuplicate(db, content, agentId, localTestReadScope(agentId));
 }
 
 test("rejects missing hook authors before doing work", async () => {
@@ -724,52 +720,6 @@ describe("selectWithBudget", () => {
 
 	test.serial("empty input returns empty", async () => {
 		expect(selectWithBudget([], 1000)).toEqual([]);
-	});
-});
-
-describe("isDuplicate", () => {
-	test.serial("detects high overlap as duplicate", async () => {
-		await createMemoryDb([
-			{
-				content: "The user prefers dark mode and vim keybindings always",
-			},
-		]);
-
-		const db = openTestDb();
-		const result = isDuplicate(db, "The user prefers dark mode and vim keybindings", "default");
-		db.close();
-
-		expect(result).toBe(true);
-	});
-
-	test.serial("unrelated content is not duplicate", async () => {
-		await createMemoryDb([{ content: "Project uses TypeScript and Bun" }]);
-
-		const db = openTestDb();
-		const result = isDuplicate(db, "The weather is sunny and warm today", "default");
-		db.close();
-
-		expect(result).toBe(false);
-	});
-
-	test.serial("empty database returns false", async () => {
-		await createMemoryDb([]);
-
-		const db = openTestDb();
-		const result = isDuplicate(db, "Some new content here", "default");
-		db.close();
-
-		expect(result).toBe(false);
-	});
-
-	test.serial("short words are filtered out", async () => {
-		await createMemoryDb([{ content: "is an a to or" }]);
-
-		const db = openTestDb();
-		const result = isDuplicate(db, "is an a to or", "default");
-		db.close();
-
-		expect(result).toBe(false);
 	});
 });
 

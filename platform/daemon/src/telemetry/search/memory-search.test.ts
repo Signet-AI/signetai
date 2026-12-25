@@ -1,3 +1,4 @@
+import { executeClassification } from "../../memory/classifications/test-support/native-classification.test";
 import {
 	fixtureVectorStep,
 	openVectorFixtureConnection,
@@ -10,7 +11,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compartmentFor } from "@signet/core";
-import { executeClassification } from "../../memory/classifications/owner";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import type { RecallResponse } from "../../recall/search/memory-search";
 import { listMemorySearchTelemetry, recordMemorySearchTelemetry } from "./memory-search";

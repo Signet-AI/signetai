@@ -166,4 +166,18 @@ pub trait Connection {
     }
 
     fn is_autocommit(&self) -> bool;
+
+    fn holds_write_transaction(&self) -> Option<bool> {
+        None
+    }
+
+    fn read_guard(&self) -> Option<bool> {
+        None
+    }
+
+    fn set_read_guard(&mut self, _active: bool) {}
+
+    fn database_key(&self) -> Option<&str> {
+        None
+    }
 }

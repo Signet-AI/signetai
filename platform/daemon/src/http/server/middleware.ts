@@ -10,7 +10,8 @@ import { ftsRepairPendingResponse } from "../../db/integrity/fts-read-status";
 import { cors } from "hono/cors";
 import { isAuthOpenPath } from "../../auth";
 import { organizationReadRequest } from "../../auth/agent-access";
-import { createIdentityMiddleware } from "../../auth/identity-middleware";
+import { createIdentityMiddleware, failure } from "../../auth/identity-middleware";
+import { classifyCoreIsolationError } from "../../auth/write-destination";
 import { bufferReadAudit } from "../../auth/organization-runtime";
 import { logger } from "../../runtime/logging/logger";
 import { hostRouteGuard } from "./host-route-guard";
@@ -48,6 +49,8 @@ export function registerGlobalMiddleware(app: Hono): void {
 			);
 		}
 		if (error instanceof HTTPException) return error.getResponse();
+		const denied = classifyCoreIsolationError(error);
+		if (denied) return failure(context, denied);
 		logger.error("daemon", "HTTP request failed", error);
 		return context.text("Internal Server Error", 500);
 	});

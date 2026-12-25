@@ -7,6 +7,8 @@ export {
 	getClientAddress,
 	getPeerAddress,
 	isAuthOpenPath,
+	checkPermission,
+	checkScope,
 	requirePermission,
 	requirePermissionWithRateLimit,
 	requireRateLimit,
@@ -14,7 +16,6 @@ export {
 } from "./middleware";
 export { hashPassword, verifyPasswordHash, verifyPlainPassword } from "./password";
 
-export { checkPermission, checkScope, PERMISSION_MATRIX } from "./policy";
 export type { RateLimitConfig } from "./rate-limiter";
 export { AuthRateLimiter, DEFAULT_RATE_LIMITS } from "./rate-limiter";
 export { createToken, generateSecret, loadOrCreateSecret, verifyToken } from "./tokens";

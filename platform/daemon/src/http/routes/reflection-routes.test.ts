@@ -8,7 +8,7 @@ import type { LlmProvider } from "@signet/core";
 import { Hono } from "hono";
 import { bindPrincipalAccess } from "../../auth/agent-access";
 import { readOrganization } from "../../auth/organization-store";
-import { localPrincipal } from "../../auth/principal";
+import { sessionPrincipal } from "../../../test-support/reader-scope";
 import { closeDbAccessor, type DbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { closeInferenceProviderResolver, initInferenceProviderResolver } from "../../inference/router/llm";
 import { txIngestEnvelope } from "../../memory/transactions";
@@ -74,10 +74,10 @@ function seedReflection(
 
 function app(userId?: string): Hono {
 	const next = new Hono();
+	const principal = userId ? sessionPrincipal(userId) : null;
 	next.use("*", async (c, next) => {
 		c.set("author", { userId: null, credential: "local" });
-		if (userId) {
-			const principal = { ...localPrincipal(), kind: "user" as const, userId };
+		if (principal) {
 			bindPrincipalAccess(principal, {
 				agentModel: "single",
 				personalAgentsSelfService: false,
@@ -138,6 +138,20 @@ afterEach(async () => {
 });
 
 describe("reflection routes", () => {
+	it("preserves lone UTF-16 code units in organization reflection patterns", async () => {
+		seedReflection("utf16-reflection", "default");
+		const patterns = [{ "\ud800": "before\udfffafter", literal: "\u{10ffff}\ue000" }];
+		await dbAccessor.withWriteTxAsync((db) => {
+			db.prepare("UPDATE daily_reflections SET patterns=? WHERE id=?").run(
+				JSON.stringify(patterns),
+				"utf16-reflection",
+			);
+		});
+		const response = await app("alice").request("/api/reflections");
+		expect(response.status).toBe(200);
+		expect((await response.json()).reflections[0].patterns).toEqual(patterns);
+	});
+
 	it("reflection answer pointers require a readable target", async () => {
 		seedReflection("pointer-reflection", "default");
 		await dbAccessor.withWriteTxAsync((db) =>

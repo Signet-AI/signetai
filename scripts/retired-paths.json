@@ -1,5 +1,35 @@
 [
 	{
+		"path": "platform/daemon/src/recall/scope/content-read-owner.ts",
+		"reason": "Scoped content reads are the native content.read, content.redactPointers and content.publicResponse operations in signet-core isolation_content; the daemon client is recall/scope/content-read.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/recall/scope/named-content-reads.ts",
+		"reason": "Named source, import and projection reads are typed content.read variants; positional parameters are gone.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/recall/scope/forget-read.ts",
+		"reason": "Forget candidates are the native content.read forget_candidates variant.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/memory/classifications/owner.ts",
+		"reason": "Classification transitions and the Dreaming classification helpers are native: classification.* operations and the classifications.* bridge in signet-core isolation_classifications.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/memory/classifications/access.ts",
+		"reason": "Readable classifications for another user are the native classification.read readableBy query; the daemon wrapper is readableClassificationsFor in classifications.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/auth/policy.ts",
+		"reason": "Credential permission, scope and role policy is the native isolation.policy operation; middleware only adapts its decisions.",
+		"retiredIn": "2026-12-19"
+	},
+	{
 		"path": "platform/core/src/export.ts",
 		"reason": "Portable data transitions are native core operations; runtime file serialization lives in surfaces/cli/src/lib/portable-files.ts.",
 		"retiredIn": "2026-12-12"
@@ -1140,6 +1170,71 @@
 		"retiredIn": "2026-12-10"
 	},
 	{
+		"path": "platform/daemon/src/recall/search/shard-catalogue.ts",
+		"reason": "Recall shard lists come from the native content.read shards variant per read; the per-request sqlite_master cache is gone.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/recall/search/memory-access-scope.ts",
+		"reason": "Recall read predicates are native statement scope slots (db/owner/statement-scope.ts); the TS agent scope clause builder had no production caller.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/db/owner/native.ts",
+		"reason": "The owner no longer runs the TypeScript admitted-vector scan; search.vector runs the native scan inside signet-core.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/src/search.test.ts",
+		"reason": "Low-level keyword, vector and hybrid search are native search.* operations; their proofs are platform/core/binding/test/isolation-search.test.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/src/search-read-scope.test.ts",
+		"reason": "Read-scope invariance of search is proven through search.* in platform/core/binding/test/isolation-search.test.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/src/search-selective-knn.test.ts",
+		"reason": "Selective KNN exactness is proven through search.vector in platform/core/binding/test/isolation-search.test.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/src/search-oversampling.test.ts",
+		"reason": "KNN oversampling is internal to the native search.vector operation; only its exact results are observable.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/daemon/src/recall/graph/traversal-compare.test.ts",
+		"reason": "It compared the synchronous focal resolver, now deleted, against an old in-file traversal on the developer's live workspace; graph recall runs through resolveFocalEntitiesViaOwner and traverseKnowledgeGraphViaOwner, covered by traversal.test.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/src/select-shard-tables.test.ts",
+		"reason": "Physical shard selection is the native select_shard_tables behind content.read shards and source_vector_candidates; isolation-search.test.ts covers readable shards and rejected shadow and zero-padded names.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/core/binding/test/keyword-oracle.ts",
+		"reason": "The TS keyword oracle read admission tables through the deleted TS selector; fts-admission and vector-shard-authority tests assert the native search.keyword operation instead.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/native/src/admitted_vector.rs",
+		"reason": "The admitted vector scan runs in signet-core isolation_search (scan_admitted); the @signet/native copy had no production caller.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/native/src/admitted-vector.test.ts",
+		"reason": "It tested the deleted @signet/native admitted scan; the production kernel is covered by isolation-search.test.ts.",
+		"retiredIn": "2026-12-19"
+	},
+	{
+		"path": "platform/native/src/search.rs",
+		"reason": "Hybrid score merging runs in signet-core isolation_search (merge_hybrid_scores, search.hybrid); the @signet/native copy had no production caller.",
+		"retiredIn": "2026-12-19"
+	},
+	{
 		"path": "platform/daemon/src/sources/providers/filesystem/connector.ts",
 		"reason": "The /api/connectors filesystem document connector duplicated Sources without a lifecycle; index folders as Sources.",
 		"retiredIn": "2026-12-20"
@@ -1153,5 +1248,15 @@
 		"path": "platform/core/src/connector-types.ts",
 		"reason": "Connector runtime types belonged to the retired /api/connectors subsystem; Sources own ingestion.",
 		"retiredIn": "2026-12-20"
+	},
+	{
+		"path": "platform/daemon/src/embeddings/vectors/projection-owner.ts",
+		"reason": "The vector projection runs through native index.project; the only remaining handler wrote documents for the retired /api/connectors subsystem.",
+		"retiredIn": "2026-12-21"
+	},
+	{
+		"path": "tests/integration/org-mode/l4-snapshot-preload.ts",
+		"reason": "The L4 snapshot fixture uses the production vector maintenance cadence now that idle passes are read-only.",
+		"retiredIn": "2026-12-25"
 	}
 ]

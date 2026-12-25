@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 import type { buildExportTranscriptRecord } from "@signet/core";
-import type { ProjectionInputRow, ProjectionResult } from "./umap-projection";
+import type { ProjectionInputRow } from "@signet/core-binding";
+import type { ProjectionResult } from "./umap-projection";
 import { resolveEmbeddedWorkerPath } from "../../runtime/update/native-runtime-assets";
 const active = new Map<Worker, { cancel: () => void; closed: Promise<void> }>();
 let stopping = false;
