@@ -6,7 +6,7 @@ import {
 	isolationCall,
 	maintenanceCall,
 	open,
-	redactUnreferencedPointers,
+	redactUnreferencedJson,
 	type ContentRead,
 	type ContentReadResponse,
 	type CoreHandle,
@@ -749,6 +749,9 @@ describe("import reads", () => {
 });
 
 describe("content.redactPointers and content.publicResponse", () => {
+	const inline = (value: JsonValue, organizationMode: boolean) =>
+		redactUnreferencedJson(JSON.stringify(value), organizationMode);
+
 	test("the pure projection separates actual references from fields it can redact locally", () => {
 		const value = {
 			content: "session:not-a-pointer",
@@ -757,18 +760,18 @@ describe("content.redactPointers and content.publicResponse", () => {
 			id: "row",
 			rowid: 7,
 		};
-		expect(redactUnreferencedPointers(value, false)).toEqual({ complete: true });
-		expect(redactUnreferencedPointers(value, true)).toEqual({
+		expect(inline(value, false)).toEqual({ complete: true });
+		expect(inline(value, true)).toEqual({
 			complete: true,
 			value: { content: value.content, sessionKey: value.sessionKey, agentId: value.agentId, id: value.id },
 		});
-		expect(redactUnreferencedPointers({ supersededBy: null, supersededAt: "old" }, false)).toEqual({
+		expect(inline({ supersededBy: null, supersededAt: "old" }, false)).toEqual({
 			complete: true,
 			value: { supersededBy: null, supersededAt: null },
 		});
 		for (const organizationMode of [true, false]) {
-			expect(redactUnreferencedPointers([{ source_ref: "artifact:some-id" }], organizationMode)).toBeNull();
-			expect(redactUnreferencedPointers({ metadata: { nested: [""] } }, organizationMode)).toBeNull();
+			expect(inline([{ source_ref: "artifact:some-id" }], organizationMode)).toBeNull();
+			expect(inline({ metadata: { nested: [""] } }, organizationMode)).toBeNull();
 		}
 	});
 
@@ -784,7 +787,10 @@ describe("content.redactPointers and content.publicResponse", () => {
 			rowid: 7,
 		};
 		const expected = { "lone\ud800": "tail\udfff🙂", [marker]: marker };
-		expect(redactUnreferencedPointers(value, true)).toEqual({ complete: true, value: expected });
+		expect(inline(value, true)).toBeNull();
+		expect(
+			isolationCall(handle, "content.redactPointers", { reader: own(local), value, organizationMode: true }),
+		).toEqual({ complete: true, value: expected });
 		const result = isolationCall(handle, "content.redactPointers", {
 			reader: own(local),
 			value: { ...value, memoryId: id, parentId: "\ud800", metadata: [id, "\udfff"] },
@@ -799,8 +805,8 @@ describe("content.redactPointers and content.publicResponse", () => {
 	test("the pure projection enforces the pointer depth limit even after finding a reference", () => {
 		let value: JsonValue = { sessionId: "hidden" };
 		for (let depth = 0; depth < 31; depth++) value = [value];
-		expect(redactUnreferencedPointers(value, false)).toBeNull();
-		expect(code(() => redactUnreferencedPointers([value], false))).toBe("LIMIT_EXCEEDED");
+		expect(inline(value, false)).toBeNull();
+		expect(code(() => inline([value], false))).toBe("LIMIT_EXCEEDED");
 	});
 	test("a hidden memory reference is redacted together with its derived lineage and reason", () => {
 		const { handle } = workspace({ claimed: true });

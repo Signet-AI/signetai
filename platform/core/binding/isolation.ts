@@ -53,13 +53,6 @@ export function isolationCommand(handle: CoreHandle, command: IsolationCommand):
 	return handle.call<unknown>(command.op, command.payload, requestId);
 }
 
-export function redactUnreferencedPointers(
-	value: Wire.JsonValue,
-	organizationMode: boolean,
-): Wire.RedactedValue | null {
-	return pure("content.redactUnreferenced", { value, organizationMode });
-}
-
 export function redactUnreferencedJson(body: string, organizationMode: boolean): Wire.RedactedValue | null {
 	return pure("content.redactUnreferencedJson", { body, organizationMode });
 }

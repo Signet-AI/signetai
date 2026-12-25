@@ -296,12 +296,6 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
         "isolation.policy" => {
             policy(rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?)
         }
-        "content.redactUnreferenced" => {
-            value(signet_core::isolation_content::content_redact_unreferenced(
-                &decode(p, "value")?,
-                boolean(p, "organizationMode", false)?,
-            )?)
-        }
         "content.redactUnreferencedJson" => {
             let Ok(json) = serde_json::from_str(text(p, "body")?) else {
                 return value(Option::<signet_core::isolation_contract::RedactedValue>::None);

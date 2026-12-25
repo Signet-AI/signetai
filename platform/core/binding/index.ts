@@ -154,13 +154,6 @@ function decodePointerResult<T>(bytes: Uint8Array, escaped: boolean): T {
 }
 
 export function pure<T>(op: string, payload: unknown): T {
-	if (op === "content.redactUnreferenced") {
-		const encoded = pointerWirePayload(payload);
-		return decodePointerResult(
-			invoke(() => native.pure(pack({ op, payload: encoded.payload }))),
-			encoded.escaped,
-		);
-	}
 	return decode(invoke(() => native.pure(pack({ op, payload: wirePayload(payload) }))));
 }
 
