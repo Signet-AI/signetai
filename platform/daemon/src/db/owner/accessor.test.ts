@@ -1373,8 +1373,10 @@ describe("DbAccessor", () => {
 			expect(refusal.message).toContain(
 				"startup cannot continue because pending migrations require a verified rollback point",
 			);
-			expect(refusal.message).toContain("Operator repair is required.");
-			expect(refusal.message).not.toMatch(/signet repair migration-verify|\b(?:restore|copy)\b/i);
+			expect(refusal.message).toContain(
+				"Leave the daemon stopped, run `signet repair migration-verify`, then start it again.",
+			);
+			expect(refusal.message).not.toMatch(/\b(?:restore|copy)\b/i);
 		},
 	);
 

@@ -217,6 +217,8 @@ See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use ea
 
 After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If the automatic checks cannot finish, `/health` reports `degraded:integrity-unverified`, and the backup and the next migration wait. Run this command to repeat the check.
 
+If an update needs a migration while such a backup is waiting, the daemon refuses to start. The database is not changed. Leave the daemon stopped, run this command, then run `signet daemon start`. With the daemon stopped, the command checks the local database directly.
+
 | Option | Default | Meaning |
 |---|---|---|
 | `--reason <text>` | `manual migration verification` | Reason recorded in the audit log. |

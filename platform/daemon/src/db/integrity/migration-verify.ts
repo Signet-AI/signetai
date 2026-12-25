@@ -12,6 +12,7 @@ import {
 	readMigrationVerifyCheckpoint,
 	resolveParkedMigrationVerify,
 	type MigrationVerifyCheckpoint,
+	type ParkedMigrationResolution,
 } from "./incremental";
 import {
 	degradedIntegritySweepBefore,
@@ -23,7 +24,7 @@ import { MIGRATION_VERIFY_OPERATOR_COMMAND } from "./migration-verify-command";
 import { runOwnerJob } from "../maintenance/maintenance";
 import { maintenanceOwnerRequest } from "../maintenance/core-operation";
 import { INTEGRITY_PRINCIPAL, fullIntegrityBudget } from "./incremental";
-import type { IntegrityCheckResponse } from "@signet/core-binding";
+import type { IntegrityCheckpointResolveParkedResponse, IntegrityCheckResponse } from "@signet/core-binding";
 
 export const MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS = 300_000;
 export const MIGRATION_VERIFY_RETRY_INTERVAL_MS = 30 * 60_000;
@@ -460,8 +461,12 @@ export class ParkedMigrationReverifyRefused extends Error {
 	}
 }
 
-export interface ParkedMigrationReverifyRuntime {
-	readonly owner: DbOwnerClient;
+export interface ParkedMigrationVerification {
+	readonly readCheckpoint: (key: string) => Promise<MigrationVerifyCheckpoint>;
+	readonly resolveParked: (
+		key: string,
+		resolution: ParkedMigrationResolution,
+	) => Promise<IntegrityCheckpointResolveParkedResponse>;
 	readonly pendingBackupPath: () => string | null;
 	readonly databaseSizeBytes: () => Promise<number>;
 	readonly pruneBackup: (backupPath: string) => void | Promise<void>;
@@ -471,6 +476,11 @@ export interface ParkedMigrationReverifyRuntime {
 	readonly log?: (message: string, details?: Record<string, unknown>) => void;
 	readonly onStart?: () => void;
 	readonly onSettle?: () => void;
+}
+
+export interface ParkedMigrationReverifyRuntime
+	extends Omit<ParkedMigrationVerification, "readCheckpoint" | "resolveParked"> {
+	readonly owner: DbOwnerClient;
 }
 
 export interface ParkedMigrationReverifyRequest {
@@ -513,100 +523,109 @@ export async function reverifyParkedMigration(
 	const controller = new AbortController();
 	parkedReverifyInFlight = controller;
 	try {
-		const backupPath = runtime.pendingBackupPath();
-		if (backupPath === null)
-			throw new ParkedMigrationReverifyRefused("no_backup", "No migration rollback backup is awaiting verification");
-		const key = migrationVerifyCheckpointKey(backupPath);
-		const checkpoint = await readMigrationVerifyCheckpoint(runtime.owner, key, 5_000);
-		if (checkpoint.status === MIGRATION_VERIFY_FAILED_STATUS)
-			throw new ParkedMigrationReverifyRefused(
-				"failed_terminal",
-				"Migration verification found corruption; this state is terminal. Restore the database from a verified backup.",
-			);
-		if (checkpoint.status !== MIGRATION_VERIFY_PARKED_STATUS && checkpoint.status !== "complete")
-			throw new ParkedMigrationReverifyRefused(
-				"not_parked",
-				checkpoint.status === "running"
-					? "Migration verification is still pending; the daemon verifies it automatically"
-					: `Migration verification is ${checkpoint.status}, not parked`,
-			);
-		const actor = cutAtBytes(request.actor.trim(), 200) || "operator";
-		const reason = request.reason.trim() || "manual migration verification";
-		const requestId = randomUUID();
-		const effects: MigrationVerifyOutcomeEffects = {
-			backupPath,
-			pruneBackup: () => runtime.pruneBackup(backupPath),
-			publishStatus: runtime.publishStatus,
-			armWriteBlock: runtime.armWriteBlock,
-			resetGlobalLatch: runtime.resetGlobalLatch,
-			log: runtime.log,
-		};
-		const startedAt = Date.now();
-		let attemptDeadlineMs = 0;
-		let messages: readonly string[] = [];
-		let status: string = checkpoint.status;
-		let auditId: string | null = null;
-		let previousSweep =
-			checkpoint.status === "complete" && checkpoint.updatedAt !== undefined
-				? degradedIntegritySweepBefore(Date.parse(checkpoint.updatedAt))
-				: null;
-		if (checkpoint.status === MIGRATION_VERIFY_PARKED_STATUS) {
-			runtime.onStart?.();
-			try {
-				attemptDeadlineMs = migrationVerifyAttemptDeadlineMs(await runtime.databaseSizeBytes());
-				try {
-					previousSweep = getDatabaseIntegrityStatus().incrementalProgress;
-					const resolved = await resolveParkedMigrationVerify(runtime.owner, key, {
-						requestId,
-						actor,
-						reason,
-						deadlineMs: attemptDeadlineMs,
-						signal: controller.signal,
-					});
-					status = resolved.checkpoint.status;
-					messages = resolved.messages;
-					auditId = resolved.auditId ?? null;
-				} catch (error) {
-					const message = error instanceof Error ? error.message : String(error);
-					runtime.log?.("Manual migration verification owner reply failed; checking durable status", {
-						error: message,
-					});
-					status = (await readMigrationVerifyCheckpoint(runtime.owner, key, 5_000)).status;
-					if (status !== "complete") messages = [message];
-					if (status !== MIGRATION_VERIFY_PARKED_STATUS) auditId = `integrity:${requestId}`;
-				}
-			} finally {
-				runtime.onSettle?.();
-			}
-		}
-		const result: MigrationVerifyResult = {
-			phase: status === "complete" ? "pass" : status === MIGRATION_VERIFY_FAILED_STATUS ? "failed" : "incomplete",
-			admitted: true,
-			messages,
-			elapsedMs: Date.now() - startedAt,
-			attemptDeadlineMs,
-		};
-		if (result.phase === "pass") await completeMigrationVerifyPass(effects, async () => {}, result, previousSweep);
-		else if (result.phase === "failed") await recordMigrationVerifyFailure(effects, async () => {}, result);
-		else
-			runtime.log?.("Manual migration verification incomplete; checkpoint stays parked", {
-				messages,
-				elapsedMs: result.elapsedMs,
-			});
-		const pending = runtime.pendingBackupPath() !== null;
-		return {
-			status: result.phase,
-			checkpointKey: key,
-			checkpointStatus: status,
-			backup: basename(backupPath),
-			messages,
-			elapsedMs: result.elapsedMs,
-			attemptDeadlineMs,
-			auditId,
-			migrationBackupPending: pending,
-			ftsStartupRecovery: result.phase === "pass" && !pending ? "next_start" : "blocked",
-		};
+		return await verifyParkedMigration(
+			{
+				...runtime,
+				readCheckpoint: (key) => readMigrationVerifyCheckpoint(runtime.owner, key, 5_000),
+				resolveParked: (key, resolution) =>
+					resolveParkedMigrationVerify(runtime.owner, key, { ...resolution, signal: controller.signal }),
+			},
+			request,
+		);
 	} finally {
 		parkedReverifyInFlight = null;
 	}
+}
+
+export async function verifyParkedMigration(
+	runtime: ParkedMigrationVerification,
+	request: ParkedMigrationReverifyRequest,
+): Promise<ParkedMigrationReverifyResult> {
+	const backupPath = runtime.pendingBackupPath();
+	if (backupPath === null)
+		throw new ParkedMigrationReverifyRefused("no_backup", "No migration rollback backup is awaiting verification");
+	const key = migrationVerifyCheckpointKey(backupPath);
+	const checkpoint = await runtime.readCheckpoint(key);
+	if (checkpoint.status === MIGRATION_VERIFY_FAILED_STATUS)
+		throw new ParkedMigrationReverifyRefused(
+			"failed_terminal",
+			"Migration verification found corruption; this state is terminal. Restore the database from a verified backup.",
+		);
+	if (checkpoint.status !== MIGRATION_VERIFY_PARKED_STATUS && checkpoint.status !== "complete")
+		throw new ParkedMigrationReverifyRefused(
+			"not_parked",
+			checkpoint.status === "running"
+				? "Migration verification is still pending; the daemon verifies it automatically"
+				: `Migration verification is ${checkpoint.status}, not parked`,
+		);
+	const actor = cutAtBytes(request.actor.trim(), 200) || "operator";
+	const reason = request.reason.trim() || "manual migration verification";
+	const requestId = randomUUID();
+	const effects: MigrationVerifyOutcomeEffects = {
+		backupPath,
+		pruneBackup: () => runtime.pruneBackup(backupPath),
+		publishStatus: runtime.publishStatus,
+		armWriteBlock: runtime.armWriteBlock,
+		resetGlobalLatch: runtime.resetGlobalLatch,
+		log: runtime.log,
+	};
+	const startedAt = Date.now();
+	let attemptDeadlineMs = 0;
+	let messages: readonly string[] = [];
+	let status: string = checkpoint.status;
+	let auditId: string | null = null;
+	let previousSweep =
+		checkpoint.status === "complete" && checkpoint.updatedAt !== undefined
+			? degradedIntegritySweepBefore(Date.parse(checkpoint.updatedAt))
+			: null;
+	if (checkpoint.status === MIGRATION_VERIFY_PARKED_STATUS) {
+		runtime.onStart?.();
+		try {
+			attemptDeadlineMs = migrationVerifyAttemptDeadlineMs(await runtime.databaseSizeBytes());
+			try {
+				previousSweep = getDatabaseIntegrityStatus().incrementalProgress;
+				const resolved = await runtime.resolveParked(key, { requestId, actor, reason, deadlineMs: attemptDeadlineMs });
+				status = resolved.checkpoint.status;
+				messages = resolved.messages;
+				auditId = resolved.auditId ?? null;
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				runtime.log?.("Manual migration verification owner reply failed; checking durable status", {
+					error: message,
+				});
+				status = (await runtime.readCheckpoint(key)).status;
+				if (status !== "complete") messages = [message];
+				if (status !== MIGRATION_VERIFY_PARKED_STATUS) auditId = `integrity:${requestId}`;
+			}
+		} finally {
+			runtime.onSettle?.();
+		}
+	}
+	const result: MigrationVerifyResult = {
+		phase: status === "complete" ? "pass" : status === MIGRATION_VERIFY_FAILED_STATUS ? "failed" : "incomplete",
+		admitted: true,
+		messages,
+		elapsedMs: Date.now() - startedAt,
+		attemptDeadlineMs,
+	};
+	if (result.phase === "pass") await completeMigrationVerifyPass(effects, async () => {}, result, previousSweep);
+	else if (result.phase === "failed") await recordMigrationVerifyFailure(effects, async () => {}, result);
+	else
+		runtime.log?.("Manual migration verification incomplete; checkpoint stays parked", {
+			messages,
+			elapsedMs: result.elapsedMs,
+		});
+	const pending = runtime.pendingBackupPath() !== null;
+	return {
+		status: result.phase,
+		checkpointKey: key,
+		checkpointStatus: status,
+		backup: basename(backupPath),
+		messages,
+		elapsedMs: result.elapsedMs,
+		attemptDeadlineMs,
+		auditId,
+		migrationBackupPending: pending,
+		ftsStartupRecovery: result.phase === "pass" && !pending ? "next_start" : "blocked",
+	};
 }

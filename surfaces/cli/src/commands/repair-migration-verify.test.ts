@@ -120,6 +120,34 @@ describe("signet repair migration-verify", () => {
 		expect(process.exitCode).toBe(1);
 	});
 
+	it("checks the database directly when the local daemon is offline", async () => {
+		const program = new Command();
+		const repair = registerRepairQueueCommands(program, {
+			baseUrl: "http://localhost:3850",
+			apiCall: async () => {
+				throw new Error("Unexpected queue call");
+			},
+		});
+		const notice = spyOn(console, "error").mockImplementation(() => {});
+		const requests: unknown[] = [];
+		registerRepairMigrationVerifyCommand(
+			repair,
+			async () => ({ ok: false, reason: "offline" }),
+			async (request) => {
+				requests.push(request);
+				return { status: "pass", backup: "signet.db.bak-v175-1", ftsStartupRecovery: "next_start" };
+			},
+		);
+		try {
+			await program.parseAsync(["node", "test", "repair", "migration-verify", "--reason", "refused upgrade"]);
+		} finally {
+			notice.mockRestore();
+		}
+		expect(requests).toEqual([{ actor: "operator", reason: "refused upgrade" }]);
+		expect(process.exitCode).toBe(0);
+		expect(lines.join("\n")).toContain("Start the daemon");
+	});
+
 	it("reports exit 5 through the command error reporter when the daemon is offline", async () => {
 		await run({ ok: false, reason: "offline" }).catch((error: unknown) => reportCommandError(error, true));
 		expect(process.exitCode).toBe(5);

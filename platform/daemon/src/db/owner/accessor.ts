@@ -1,3 +1,4 @@
+import { MIGRATION_VERIFY_OPERATOR_COMMAND } from "../integrity/migration-verify-command";
 import {
 	configureEvidencePurgeConnection,
 	createMemoriesFts,
@@ -445,7 +446,7 @@ const MIGRATION_CHECKPOINT_FAILED_STATUS = "failed:integrity-unverified";
 const MIGRATION_VERIFY_CHECKPOINT_PREFIX = "database.migration-verify:";
 function terminalMigrationBackupRefusal(label: string, name: string, status: string | undefined): string {
 	return status === MIGRATION_CHECKPOINT_PARKED_STATUS || status === "parked"
-		? `${label} ${name} from an earlier upgrade was never verified (${status}). The database was not changed; startup cannot continue because pending migrations require a verified rollback point. Operator repair is required.`
+		? `${label} ${name} from an earlier upgrade was never verified (${status}). The database was not changed; startup cannot continue because pending migrations require a verified rollback point. Leave the daemon stopped, run \`${MIGRATION_VERIFY_OPERATOR_COMMAND}\`, then start it again.`
 		: `${label} ${name} failed integrity verification (${status}); restore the database from a verified backup before upgrading`;
 }
 export function isGeneratedMigrationBackupName(base: string, name: string): boolean {
