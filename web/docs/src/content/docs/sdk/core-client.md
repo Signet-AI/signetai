@@ -30,16 +30,12 @@ const client = new SignetClient({ daemonUrl: window.location.origin, cookieAuth:
 | `daemonUrl` | `string` | none | Daemon base URL. Must be `http:` or `https:` with no user info, query, or fragment. |
 | `transport` | `SignetTransport` | none | Prebuilt transport, such as a `NodeTransport`. |
 | `credentialProvider` | `() => Promise<string \| null>` | none | Called before each attempt. A string is sent as `Authorization: Bearer <value>`; `null` sends no credential. |
-| `cookieAuth` | `boolean` | `false` | Sends cookies (`credentials: "include"`) and the CSRF header. |
+| `cookieAuth` | `boolean` | `false` | For browsers. Sends the session cookie and the CSRF header. |
 | `timeoutMs` | `number` | `10000` | Total time budget for one call, including retries. |
 | `retries` | `number` | `2` | Retry count, 0 to 2. Other values throw `RangeError`. |
 | `runtimePath` | `string` | none | Sent as `x-signet-runtime-path` on every request. Provenance only; it does not grant access. |
 
-A credential that is longer than 64 KiB or contains characters other than non-space printable ASCII (`0x21` to `0x7E`) is rejected with `SignetCredentialError` before the request is sent. If `credentialProvider` throws, the call rejects with `SignetCredentialError` (`reason: "credential_provider_error"`).
-
-With `cookieAuth`, the SDK reads the CSRF cookie name from the `x-signet-csrf-cookie` response header. Until it has a valid name, it calls `GET /api/auth/methods` before each attempt of a request other than GET, HEAD, or OPTIONS. It then copies the cookie value from `document.cookie` into the `x-signet-csrf` header. Outside a browser there is no `document`, so no CSRF header is sent.
-
-The transport removes `x-signet-actor` and `x-signet-actor-type` from every request, including per-call headers. Redirects are not followed; a redirect response rejects the call.
+If `credentialProvider` throws or returns an invalid value, the call rejects with `SignetCredentialError`. Redirects are not followed; a redirect response rejects the call.
 
 ## Request control
 
@@ -60,24 +56,22 @@ await client.recall("deployment preferences", { limit: 5 }, {
 });
 ```
 
-A non-finite `deadline`, or a `timeoutMs` that is negative or above 2,147,483,647, throws `RangeError`. When the budget runs out the call rejects with `SignetTimeoutError`, or with the last retryable error if an earlier attempt failed. An aborted signal rejects with `SignetNetworkError`, or `SignetTimeoutError` if the abort reason is a `TimeoutError`.
+When the budget runs out, the call rejects with `SignetTimeoutError`, or with the last error if an earlier attempt failed. An aborted signal rejects with `SignetNetworkError`.
 
-The polling helpers (`waitForJob`, `waitForDocument`, `createAndIngestDocument`) default to a 30-second budget instead of 10 seconds. See [Helper methods](/sdk/types-migration/#helper-methods).
+The polling helpers (`waitForJob`, `waitForDocument`, `createAndIngestDocument`) default to a 30-second budget. See [Helper methods](/sdk/types-migration/#helper-methods).
 
 ## Retries
 
-A call is retried at most `retries` times, all within the single `timeoutMs` budget.
+A call is retried at most `retries` times, with backoff, inside the single `timeoutMs` budget.
 
-- Eligible methods: GET, HEAD, OPTIONS, PUT, and DELETE. POST is retried only when the request has a nonempty `Idempotency-Key` header. PATCH is never retried.
-- Retried failures: network errors and HTTP 408, 429, 500, 502, 503, and 504. Other statuses, including 401 and 403, reject immediately.
-- Delay: exponential backoff from 500 ms with jitter. For 429 and 503, a `Retry-After` header (seconds or HTTP date) sets the minimum delay.
-- If the delay would reach the end of the budget, the SDK waits until the deadline and makes one last attempt only if time remains. Otherwise the call rejects with the last error.
+- Eligible methods: GET, HEAD, OPTIONS, PUT, and DELETE. POST is retried only when the request has an `Idempotency-Key` header. PATCH is never retried.
+- Retried failures: network errors and HTTP 408, 429, 500, 502, 503, and 504. A `Retry-After` header is honored for 429 and 503. Other statuses, including 401 and 403, reject immediately.
 
 ## Responses
 
-A JSON response is parsed and returned. A response without a JSON content type is returned as a string. An empty body, including 204 and 205, returns `undefined`. When there is nothing to export, `exportTelemetry` resolves to an empty string, but `exportMemorySearchTelemetry` resolves to `undefined` although its type is `string` ([#2559](https://github.com/Signet-AI/signetai/issues/2559)).
+A JSON response is parsed and returned. Other content types are returned as a string.
 
-A non-2xx status rejects with `SignetApiError`, `SignetUnauthorizedError` (401), or `SignetForbiddenError` (403). The error message is the body's `error` string when present. See [Errors](/sdk/types-migration/#errors).
+A non-2xx status rejects with `SignetApiError`, `SignetUnauthorizedError` (401), or `SignetForbiddenError` (403). See [Errors](/sdk/types-migration/#errors).
 
 ## Target resolution
 
@@ -89,9 +83,9 @@ A non-2xx status rejects with `SignetApiError`, `SignetUnauthorizedError` (401),
 | `origin` | Origin of `url`. Login storage and the outbox are keyed by it. |
 | `harness` | `options.harness`, or `cli` when unset. |
 | `credential` | `{ source, reason?, get(control?), refresh?(rejected, control?) }`. `source` is `flag`, `env`, `key-file`, `keychain`, `login-file`, or `none`. |
-| `remote` | `true` when a credential was found or the host is not loopback. `NodeTransport` uses it to decide whether to upload transcripts instead of passing file paths. |
+| `remote` | `true` when a credential was found or the host is not loopback. Transcripts are then uploaded instead of passed as file paths. |
 
-Options: `harness`, `flagUrl`, `flagKey`, `configUrl`, `env` (defaults to `process.env`), and `keyring` (a replacement keychain adapter, mainly for tests). The connector registry is read only when `harness` is set, and is skipped when both `flagUrl` and `flagKey` are given.
+Options: `harness`, `flagUrl`, `flagKey`, `configUrl`, `env` (defaults to `process.env`), and `keyring` (a replacement keychain adapter). The connector registry is read only when `harness` is set.
 
 URL precedence, first match wins:
 
@@ -111,7 +105,7 @@ Credential precedence, first match wins:
 
 `SIGNET_API_KEY` and `SIGNET_API_KEY_FILE` are used only when neither `flagUrl` nor `SIGNET_DAEMON_URL` is set, or when `SIGNET_DAEMON_URL` has the same origin as the resolved URL.
 
-`resolveTarget` throws `TypeError` when `flagUrl` or `flagKey` is an empty string. For a non-loopback `http:` URL it prints one warning to stderr per process, because the credential travels in clear text. A key file is read and checked during resolution, so a missing or insecure file fails there instead of on the first request. Each request reads and checks the file again and uses its current contents; if it is missing or fails the check, the request fails before it is sent. Environment variables are listed in [Environment variables](/configuration/environment/).
+A key file is checked during resolution and read again for each request, so you can rotate it in place. `resolveTarget` throws if it is missing or has insecure permissions. A non-loopback `http:` URL prints a warning, because the credential travels in clear text. See [Environment variables](/configuration/environment/).
 
 ## Login storage and refresh
 
@@ -119,11 +113,11 @@ Credential files live under the configuration directory: `~/.config/signet` on m
 
 ### Connector registry and key files
 
-- `new ConnectorRegistry({ env? })` manages `connectors.json`. `read()` returns a map of harness name to `{ url, keyFile?, agentId?, deviceId?, keyId? }`. `set(harness, entry)` and `remove(harness)` update the file under a lock.
-- `writeKeyFile(origin, harness, credential, { env? })` writes `keys/<origin-hash>/<harness>.key` and returns the path. `connectorKeyFilePath` returns the same path without writing.
-- `readKeyFile(path)` returns the trimmed key. It throws when the file is missing, empty, spans more than one line, or has insecure permissions.
+- `new ConnectorRegistry({ env? })` manages `connectors.json`. `read()` returns a map of harness name to `{ url, keyFile?, agentId?, deviceId?, keyId? }`. `set(harness, entry)` and `remove(harness)` update the file.
+- `writeKeyFile(origin, harness, credential, { env? })` writes a key file and returns its path. `connectorKeyFilePath` returns the same path without writing.
+- `readKeyFile(path)` returns the key. It throws when the file is missing, empty, spans more than one line, or has insecure permissions.
 
-Harness names must match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`.
+Harness names use letters, digits, `.`, `_`, and `-`, and start with a letter or digit.
 
 ### LoginStore
 
@@ -131,22 +125,14 @@ Harness names must match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`.
 
 | Member | Behavior |
 |---|---|
-| `save(login)` | Writes to the OS keychain (service `signet-login`, account = origin). If the keychain is unavailable, writes `login/<origin-hash>.json` instead. Returns `"keychain"` or `"login-file"`. |
+| `save(login)` | Writes to the OS keychain, or to a file when the keychain is unavailable. Returns `"keychain"` or `"login-file"`. |
 | `load()` | Returns `{ source, credential }` or `null`. |
 | `clear()` | Removes the stored login. |
 | `accessToken()` | Returns the access token, refreshing first if it has expired. Returns `null` when no login is stored. |
-| `refresh(rejectedToken?)` | Returns a usable access token. If the stored access token has not expired and differs from `rejectedToken`, it returns that token without calling the daemon. Otherwise it calls `POST /api/auth/refresh` and stores the new pair. |
+| `refresh(rejectedToken?)` | Returns a usable access token, calling `POST /api/auth/refresh` when the stored one has expired or equals `rejectedToken`. |
 | `source`, `reason` | Last observed source and a diagnostic such as `keyring_unavailable` when the file fallback is in use. |
 
-Refresh behavior:
-
-- `NodeTransport` refreshes once when a request returns 401 with reason `expired`, then repeats the request once.
-- Refresh runs under a file lock per origin, so concurrent processes do not refresh the same login twice.
-- An expired refresh token rejects with `SignetUnauthorizedError` (`expired`) without calling the daemon.
-- Network, timeout, and server errors from the refresh call reject with their own error types, not with a 401.
-- If the daemon issued a new pair but the SDK could not store it, the call rejects with `SignetCredentialError` and `reason: "refresh_in_doubt"`. The same `LoginStore` instance keeps the new pair in memory and tries to store it again on the next call before it refreshes again.
-
-Tell the user to run `signet login` for `SignetUnauthorizedError`, not for network errors.
+`NodeTransport` refreshes an expired login and repeats the request once. When the refresh token has expired too, the call rejects with `SignetUnauthorizedError`; tell the user to run `signet login`. Network and server errors during a refresh keep their own error types and do not mean the login is invalid.
 
 ## Durable hook delivery
 
@@ -164,63 +150,47 @@ const replay = await transport.flush({ timeoutMs: 5000 });
 const status = await transport.outbox.status();
 ```
 
-`createNodeClient(target, options)` does the same in one call. `NodeTransportOptions` accepts `env`, `fetch`, `timeoutMs`, `retries`, `retryDelayMs`, `headers`, `deliveryPaths`, `hookLifecycle`, and `onTranscriptFailure`.
+`createNodeClient(target, options)` builds the transport and client in one call. `NodeTransportOptions` accepts `env`, `fetch`, `timeoutMs`, `retries`, `retryDelayMs`, `headers`, `deliveryPaths` (extra POST paths to deliver durably), `hookLifecycle`, and `onTranscriptFailure`.
 
-`onTranscriptFailure(message, details)` is called when a hook call that carries a transcript fails, including during a later flush. `details` has `route`, `agentId`, `sessionKey`, `byteSize`, and `error`. Without it, the transport logs the same data with `console.warn`.
+- `onTranscriptFailure(message, details)` is called when a hook call that carries a transcript fails, including during a later flush. `details` has `route`, `agentId`, `sessionKey`, `byteSize`, and `error`. Without it, the transport logs a warning.
+- `hookLifecycle` maps native hook event names to a `turn` or `final` capture boundary for remote session-end calls. `nativeHookBoundary(mapping, event)` returns the boundary for an event.
 
 ### Delivery
 
-Delivery applies to `POST /api/hooks/session-end`, `POST /api/hooks/session-checkpoint-extract`, `POST /api/hooks/pre-compaction`, and any extra paths in `deliveryPaths`. For those calls the transport:
+The transport writes the request to the outbox, sends it, and removes the entry on success. On failure the call still rejects, and the entry is kept or dropped by the [outbox rules](#outbox-rules).
 
-1. Adds an `Idempotency-Key` header if the call has none. An explicit key must be 1 to 512 printable non-space ASCII characters.
-2. Writes the request to the outbox before sending it. If this step fails, the call rejects with `SignetOutboxAdmissionError` and the foreground send does not run, but an entry may already be written and a flush may send it, or may already have sent it. `transport.outbox.entries()` lists only pending, unclaimed entries, so it cannot confirm whether the request was written or sent; a retry creates a separate entry.
-3. Sends the request. On success it removes the entry and then flushes older entries. If removing the entry fails, the call still succeeds and no flush runs; the entry may stay claimed.
-4. On failure the original call still rejects. Whether the entry stays queued depends on the response (see the rules below).
+- An `Idempotency-Key` header is added when the call has none.
+- If the request cannot be queued, the call rejects with `SignetOutboxAdmissionError`. It may still be delivered later, so a retry can create a duplicate.
+- Put scope such as the agent and session in the JSON body. Query parameters and most per-call headers reject with `TypeError`.
 
-A delivery call rejects with `TypeError` if it has query parameters, or per-call headers other than `Idempotency-Key` and the scope headers `x-signet-agent-id`, `x-signet-session-key`, `x-signet-session-id`, `x-signet-runtime-path`, and `x-signet-harness`. Put scope in the JSON body. Replay sends the recorded body and scope headers with the current credential.
-
-Transcripts on a remote target (`target.remote` is `true`):
-
-- For `sessionEnd` with `transcript` or `transcriptPath`, the transport uploads the transcript in chunks through `/api/hooks/session-end/uploads` and sends `transcriptUpload: { uploadId }` instead. The limit is 256 MiB. An interrupted upload resumes on replay.
-- For `checkpointExtract` and `preCompaction`, a transcript up to 4 MiB is sent as `transcript`, read from `transcriptPath` when needed. A larger one is uploaded in chunks the same way, up to 256 MiB. `preCompaction` also appends inline transcript text to `sessionContext`.
-- For other hook calls with `transcriptPath`, the transport reads the file and sends its contents as `transcript`, up to 4 MiB.
-
-On a loopback target the path is sent as is, and an inline `transcript` over 4 MiB on a delivery route is uploaded in chunks. If the daemon refuses the path, the transport retries once and sends the transcript as it would to a remote target.
-
-`userPromptSubmit` never sends a transcript: the transport removes `transcript`, `transcriptPath`, `transcript_path`, `transcriptUpload`, and `transcriptOmitted` from the body.
-
-`hookLifecycle` maps native hook event names to a `turn` or `final` capture boundary for remote session-end calls. `nativeHookBoundary(mapping, event)` returns the boundary for an event.
+On a remote target, the transport reads `transcriptPath` and uploads the transcript, up to 256 MiB for `sessionEnd`, `checkpointExtract`, and `preCompaction`, and up to 4 MiB for other hook calls. An interrupted upload resumes on replay. On a loopback target the path is sent as is. `userPromptSubmit` never sends a transcript.
 
 ### Outbox rules
-
-The outbox directory is `outbox/<origin-hash>/<harness>/` under the configuration directory.
 
 | Outcome | Effect on the entry |
 |---|---|
 | 2xx | Removed. |
-| Network error, timeout, 401, 408, 429, or 5xx | Kept for replay, with the failure recorded. |
-| 403 with reason `agent_not_permitted`, `agent_binding_conflict`, `actor_conflict`, `project_not_permitted`, or `permission` | Moved to quarantine. |
+| Network error, timeout, 401, 408, 429, or 5xx | Kept for replay. |
+| 403 with an agent, project, actor, or permission reason | Moved to quarantine. |
 | Any other 4xx | Dropped and counted. |
 | 20 attempts, or 7 days since creation | Moved to quarantine. |
 | Unreadable or invalid file | Moved to quarantine. |
 
-The outbox holds at most 200 entries and 64 MiB. When it is full, the oldest pending entries are evicted and counted. Claimed and quarantined entries are never evicted; if they alone fill the outbox, new deliveries fail with `SignetOutboxAdmissionError`.
-
-Outboxes from older SDK versions that were keyed by origin only are moved to a shared quarantine for that origin with reason `legacy_unattributed`.
+The outbox holds at most 200 entries and 64 MiB. When it is full, the oldest pending entries are evicted and counted.
 
 ### Flush, status, and purge
 
 | Call | Behavior |
 |---|---|
-| `transport.flush({ signal?, deadline?, timeoutMs?, force? })` | Replays pending entries in order. Default budget 5 seconds, at most 60 seconds per entry. `force` ignores the backoff between attempts but not the budget. Stops at the first retryable failure. |
-| `transport.outbox.status()` | `{ pending, claimed, bytes, quarantined, quarantine, evicted, dropped, lastDrop, lastFlush, countersLost }`. `pending` includes claimed entries. `quarantine` lists `{ file, reason }`. |
+| `transport.flush({ signal?, deadline?, timeoutMs?, force? })` | Replays pending entries in order and stops at the first retryable failure. Default budget 5 seconds. `force` ignores the backoff between attempts. |
+| `transport.outbox.status()` | `{ pending, claimed, bytes, quarantined, quarantine, evicted, dropped, lastDrop, lastFlush, countersLost }`. `quarantine` lists `{ file, reason }`. |
 | `transport.outbox.entries()` | Pending entries. |
-| `transport.outbox.purge({ includeLegacy? })` | Deletes every entry, claim, quarantine file, and counter for this outbox. Shared legacy records are deleted only with `includeLegacy: true`. |
-| `transport.outbox.recoverLegacy(file, harness)` | Moves one `legacy_unattributed` record into this outbox. `harness` must equal the outbox harness. |
+| `transport.outbox.purge({ includeLegacy? })` | Deletes every entry, quarantine file, and counter for this outbox. `includeLegacy: true` also deletes shared records from older SDK versions. |
+| `transport.outbox.recoverLegacy(file, harness)` | Moves one quarantined `legacy_unattributed` record from an older SDK version into this outbox. |
 
-`flush` rejects with `RangeError` for an invalid `timeoutMs` or `deadline`; other failures are reported in its result. It returns `OutboxFlushResult`: `{ state, pending, sent, failure, quarantined?, dropped? }`, where `state` is `complete`, `deferred` (work remains, such as quarantined entries), or `failed`. `failure` is `{ code, status, reason }` or `null`. `pending: null` means the outbox could not be read; it does not mean zero.
+`flush` returns `OutboxFlushResult`: `{ state, pending, sent, failure, quarantined?, dropped? }`, where `state` is `complete`, `deferred` (work remains, such as quarantined entries), or `failed`. `failure` is `{ code, status, reason }` or `null`. `pending: null` means the outbox could not be read; it does not mean zero.
 
-Ordinary requests never read the outbox. Call `flush()` yourself after login or reconnect, or rely on the flush that follows each successful delivery; check `transport.outbox.status()` rather than assume that flush ran.
+A successful delivery also flushes older entries. Ordinary requests do not, so call `flush()` yourself after login or reconnect.
 
 ## Memory lifecycle
 
@@ -247,7 +217,7 @@ if (!saved.chunked) {
 | `recall(query, opts?)` | `POST /api/memory/recall` | Returns `RecallResponse` with `results`, `query`, `method`, and `meta`. |
 | `getMemory(id)` | `GET /api/memory/:id` | `MemoryRecord`. |
 | `listMemories({ limit?, offset?, type? })` | `GET /api/memories` | `{ memories, stats }`. |
-| `modifyMemory(id, patch)` | `PATCH /api/memory/:id` | `patch.reason` is required. `ifVersion` is sent as `if_version`. |
+| `modifyMemory(id, patch)` | `PATCH /api/memory/:id` | `patch.reason` is required. |
 | `forgetMemory(id, { reason, force?, ifVersion? })` | `DELETE /api/memory/:id` | `reason` is required. Soft delete. |
 | `recoverMemory(id, { reason?, ifVersion? })` | `POST /api/memory/:id/recover` | Restores a forgotten memory. |
 | `getHistory(id, { limit? })` | `GET /api/memory/:id/history` | Change history. |
@@ -259,11 +229,11 @@ if (!saved.chunked) {
 
 `remember` returns one of two shapes. Content that the daemon splits into chunks returns `{ chunked: true, ids, group_id, chunk_count }` with no `id`. Otherwise the result has `id` and optional `deduped`, `embedded`, `type`, `tags`, `pinned`, `importance`, and `content`. Check `chunked` before you read `id`.
 
-`recall` options (`SdkRecallOptions`): `limit` (default 10, clamped to 1 through 100 by the SDK), `keywordQuery`, `project`, `type`, `tags`, `who`, `pinned`, `importance_min`, `since`, `until`, `time`, `expand`, `agentId`, `sessionKey`, `includeRecalled`, `scope`, `sourceOnly`, `aggregate`, `aggregateBudget` (`small`, `medium`, or `large`), `saveAggregate`, `recallSurface`, and `minScore`. The snake_case aliases `keyword_query`, `agent_id`, `session_key`, `include_recalled`, `source_only`, `aggregate_budget`, and `save_aggregate` are also accepted. `minScore` is sent to the daemon, and the SDK also removes results whose `score` is below it.
+`recall` options (`SdkRecallOptions`): `limit` (default 10, max 100), `keywordQuery`, `project`, `type`, `tags`, `who`, `pinned`, `importance_min`, `since`, `until`, `time`, `expand`, `agentId`, `sessionKey`, `includeRecalled`, `scope`, `sourceOnly`, `aggregate`, `aggregateBudget` (`small`, `medium`, or `large`), `saveAggregate`, `recallSurface`, and `minScore`, which drops results scoring below it.
 
 `batchForget` takes `mode` plus `query`, `ids` (up to 200), or at least one of `type`, `tags`, `who`, `source_type`, `since`, and `until`. Execute mode requires `reason`. When a preview matches more than 25 memories, execute also requires the preview's `confirmToken` as `confirm_token`.
 
-Field and query names follow the method signatures. The SDK does not translate camelCase to snake_case except where noted. Route details are on [Memory API](/api/memory/).
+Route details are on [Memory API](/api/memory/).
 
 ## Documents
 
@@ -294,7 +264,7 @@ Field and query names follow the method signatures. The SDK does not translate c
 
 ## Token creation
 
-`createToken({ role, scope?, ttlSeconds? })` calls `POST /api/auth/token`, which requires the `admin` permission. `role` must be `admin`, `operator`, `agent`, or `readonly`. `scope` may set `project`, `agent`, and `user`. Without a positive `ttlSeconds`, the daemon uses its configured default lifetime. The result is `{ token, expiresAt }`.
+`createToken({ role, scope?, ttlSeconds? })` calls `POST /api/auth/token`, which requires the `admin` permission. `role` must be `admin`, `operator`, `agent`, or `readonly`. `scope` may set `project`, `agent`, and `user`. Without `ttlSeconds`, the daemon uses its configured default lifetime. The result is `{ token, expiresAt }`.
 
 ```typescript
 const issued = await client.createToken({
@@ -305,13 +275,13 @@ const issued = await client.createToken({
 const caller = await client.whoami();
 ```
 
-The daemon returns 400 when no auth secret is available, such as in local mode, and 403 with reason `org_policy` on an organization daemon. `whoami()` calls `GET /api/auth/whoami`; the SDK types the result as `{ authenticated, claims }`, and the daemon also returns fields such as `permissions` and `mode`. Roles and scopes are described in [Authentication](/auth/).
+Tokens are not available in local mode (400) or on an organization daemon (403 with reason `org_policy`). `whoami()` calls `GET /api/auth/whoami` and returns `{ authenticated, claims }`. Roles and scopes are described in [Authentication](/auth/).
 
 Keep issued tokens out of source control and logs.
 
 ## Secret execution is asynchronous
 
-`execWithSecrets(command, secrets, { timeoutMs? })` calls `POST /api/secrets/exec`. `secrets` maps environment variable names to stored secret names and must not be empty. The daemon answers 202 with a `SecretExecJob` whose `status` is `queued` or `running`, not process output, or 429 when its job queue is full. Poll `getSecretExecJob(job.id)` until `status` is `completed` or `failed`.
+`execWithSecrets(command, secrets, { timeoutMs? })` calls `POST /api/secrets/exec`. `secrets` maps environment variable names to stored secret names and must not be empty. It returns a queued `SecretExecJob`, not process output, or rejects with 429 when the job queue is full. Poll `getSecretExecJob(job.id)` until `status` is `completed` or `failed`.
 
 ```typescript
 let job = await client.execWithSecrets("node ./sync.js", {
@@ -333,7 +303,7 @@ if (job.status === "completed") {
 }
 ```
 
-`SecretExecJob` is `{ id, status, createdAt, startedAt?, completedAt?, timeoutMs, result?, error? }`, where `status` is `queued`, `running`, `completed`, or `failed`, and `result` is `{ stdout, stderr, code, timedOut? }`.
+`SecretExecJob` is `{ id, status, createdAt, startedAt?, completedAt?, timeoutMs, result?, error? }`, where `result` is `{ stdout, stderr, code, timedOut? }`.
 
 Other secret methods:
 

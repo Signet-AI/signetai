@@ -3,9 +3,6 @@ title: "Inference API"
 description: "Inference routing, execution, streaming, OAuth, dashboard chat, and OpenAI-compatible gateway endpoints."
 ---
 
-Inference routing, execution, streaming, OAuth, dashboard chat, and
-OpenAI-compatible gateway endpoints.
-
 [Back to HTTP API overview](/api/).
 
 Routing config (accounts, targets, policies, task classes, workloads) lives in
@@ -30,15 +27,12 @@ remote feature for unrestricted admin sessions. See
 
 - Errors from native routes have an `error` string and can include `details`.
   Gateway routes (`/v1/...`) use `{ "error": { "message", "details" } }`.
-- `503` means inference is unavailable, for example because the inference
-  router is not initialized.
+- `503` means inference is unavailable.
 - A JSON body that is not an object returns `400`. A body over the route's
   limit returns `413`.
 - Running requests are limited per kind. When a limit is reached the route
-  returns `429`; native execute and stream responses include
-  `details: { kind, active, limits }`, gateway responses put it under
-  `error.details`, and `POST /api/assistant/chat` returns only `error`.
-  Defaults:
+  returns `429`. Except on `POST /api/assistant/chat`, `details` has
+  `{ kind, active, limits }`. Defaults:
 
   | Kind | Default | Environment variable |
   |---|---|---|
@@ -58,19 +52,18 @@ fields. All are optional.
 | `operation` | string | `default`, `interactive`, `tool_planning`, `code_reasoning`, `memory_extraction`, `session_synthesis`, `aggregate_recall`, or `repair`. Default `interactive`. |
 | `taskClass` | string | A task class id from config. |
 | `explicitPolicy` | string | A policy id to use instead of the default. |
-| `explicitTargets` | string[] | Target refs (`target/model`). At most 8; duplicates are dropped. |
+| `explicitTargets` | string[] | Target refs (`target/model`). At most 8. |
 | `privacy` | string | `remote_ok`, `restricted_remote`, or `local_only`. |
 | `costCeiling` | string | `low`, `medium`, or `high`. |
 | `requireTools`, `requireStreaming`, `requireMultimodal` | boolean | Capability requirements. |
-| `expectedInputTokens`, `expectedOutputTokens` | number | Non-negative; values above 10,000,000 are lowered to it. |
+| `expectedInputTokens`, `expectedOutputTokens` | number | Non-negative. |
 | `latencyBudgetMs` | number | Non-negative; capped at 10 minutes. |
-| `promptPreview` | string | Trimmed and cut to 4,000 characters. |
+| `promptPreview` | string | Prompt text used for routing. Cut to 4,000 characters. |
 | `refresh` | boolean | Reload config and runtime state before routing. |
 
 String hints (`agentId`, `taskClass`, `explicitPolicy`, target refs) may
-contain only letters, digits, `.`, `_`, `:`, `/`, and `-`. Longer than 160
-characters returns `413`; other invalid values return `400`. A wrongly typed
-field or a negative number returns `400`.
+contain only letters, digits, `.`, `_`, `:`, `/`, and `-`, up to 160
+characters. Invalid fields return `400`, or `413` for a hint that is too long.
 
 ## Status and catalog
 
@@ -130,8 +123,8 @@ Provider and model registry. Requires `diagnostics`.
 |---|---|
 | `providers` | Provider ids. |
 | `models` | Per provider: `[{ id, name, contextWindow, input, reasoning }]`. |
-| `modelErrors` | Per provider: why its model list could not be read. A failed provider is listed here, not as an empty list. |
-| `recommendedModels` | Per provider: Signet's default model, only when that provider's catalog has it. A provider without an entry needs an explicit model choice. |
+| `modelErrors` | Per provider: why its model list could not be read. |
+| `recommendedModels` | Per provider: Signet's default model. A provider without an entry needs an explicit model choice. |
 | `oauthProviders` | Same items as `GET /api/inference/oauth/providers`. |
 | `acpxAgents` | `claude`, `codex`, `opencode`, `gemini`, `pi`, `openclaw`, `kimi`. |
 
@@ -169,8 +162,8 @@ the session id. Each event is JSON with a `type`:
 
 A login session expires after 10 minutes.
 
-**Errors:** `404` for an unknown or invalid provider id. `429` when 8 logins
-are already active.
+**Errors:** `404` for an unknown provider id. `429` when too many logins
+are active.
 
 ### POST /api/inference/oauth/complete
 
@@ -182,8 +175,7 @@ Answer one pending login interaction. Requires `admin`. Body limit 16 KiB.
 | `responseId` | string | yes | From the `prompt`, `select`, or `manual_code` event. |
 | `value` | string | yes | The answer, the selected option id, or the callback URL. |
 
-Each `responseId` can be answered once. Empty values are rejected unless the
-interaction allows them; a `select` answer must be one of the offered options.
+Each `responseId` can be answered once.
 
 **Response:** `{ "success": true }`.
 
@@ -211,7 +203,7 @@ when telemetry is enabled; otherwise `enabled: false` with empty `events`.
 | `limit` | Default `50`, max `500`. |
 | `since`, `until` | Timestamp bounds. |
 | `event` | `inference.route`, `inference.execute`, `inference.stream`, or `inference.fallback`. Other values return `400` when telemetry is enabled. |
-| `failures` | `1` returns only failed, cancelled, or fallback events. `problems=1` is an alias. |
+| `failures` | `1` returns only failed, cancelled, or fallback events. |
 
 **Response:**
 
@@ -329,11 +321,11 @@ The `x-signet-request-id` response header carries the request id for
 | `done` | `requestId`, `text`, `usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`; omitted when the provider reports no usage), `decision`, `attempts`. |
 | `cancelled` | `requestId`, `partialText`, `decision`, `attempts`. Sent on cancellation or client disconnect. |
 | `error` | `requestId`, `error`, `partialText`, `decision`, `attempts`. The provider failed mid-stream. |
-| `keepalive` | `requestId`, `keepalive: true`. Sent every 15 seconds. |
+| `keepalive` | `requestId`, `keepalive: true`. Sent periodically. |
 
-The stream ends after `done`, `cancelled`, or `error`. A client that reads too
-slowly can instead receive an `overflow` event, after which the stream closes;
-treat a stream that ends without one of those three events as incomplete.
+The stream ends after `done`, `cancelled`, or `error`. Treat a stream that
+ends without one of them as incomplete, for example after an `overflow` event
+for a client that reads too slowly.
 
 **Errors before the stream starts:** `400`, `413`, `429` as for execute;
 `502` when no target can start.
@@ -378,7 +370,7 @@ Route and run a chat completion. Body limit 512 KiB.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `messages` | array | yes | 1 to 128 entries. Entries without string `content` are skipped; a missing `role` is `user`. Total content up to 200,000 characters; more returns `413`. |
+| `messages` | array | yes | 1 to 128 entries. Total content up to 200,000 characters; more returns `413`. |
 | `model` | string | no | `signet:auto` or `auto` (default routing), `policy:<id>`, or a `target/model` ref. Other values use default routing. |
 | `max_tokens` | number | no | Non-negative; capped at 100,000. |
 | `stream` | boolean | no | `true` for SSE chunks. |
@@ -404,10 +396,9 @@ the chosen target ref. `usage` has `prompt_tokens`, `completion_tokens`, and
 `data: [DONE]`. The first chunk carries `delta.role: "assistant"`. The last
 chunk has `finish_reason` `stop`, `cancelled`, or `error`, and a `signet`
 field with `decision` and `attempts` (plus `partialText`, and `error` on
-failure). A client that reads too slowly can get an `overflow` event and a
-closed stream without `[DONE]`; treat that as incomplete. The
-`x-signet-request-id` header (`chatcmpl_<uuid>`) can be used
-with `DELETE /api/inference/requests/:id`.
+failure). Treat a stream that closes without `[DONE]` as
+incomplete. The
+`x-signet-request-id` header can be used with `DELETE /api/inference/requests/:id`.
 
 **Errors:** `400` for invalid fields or hints, `413` for oversized bodies or
 messages, `429` at the concurrency limit, `502` when no target succeeds.
@@ -447,9 +438,9 @@ Run one chat turn and stream the reply. Requires `recall`. Body limit 96 KiB.
 | `modelSelection` | object | no | `{ targetRef, model }` from `GET /api/assistant/models`. |
 
 Without `modelSelection`, the interactive workload's routing applies. With it,
-the pair must be in the current model list and be admitted by routing for this
-request; otherwise the turn ends with an `error` event. The selection applies
-to this request only and does not change config.
+the pair must be in the current model list and allowed by routing; otherwise
+the turn ends with an `error` event. The selection applies to this request
+only.
 
 **Response:** an SSE stream of unnamed `data` events, each a JSON object with
 a `type`:
@@ -466,29 +457,19 @@ a `type`:
 | `done` | `model` | The turn finished. |
 | `error` | `message` | The turn failed. |
 
-`done` or `error` ends the stream. The turn is limited to 90 seconds and 1 MiB
-of output; a turn over the output limit is cancelled and the stream closes with
-neither event. Disconnecting cancels the turn.
+`done` or `error` ends the stream. A turn is limited to 90 seconds and 1 MiB of
+output. Treat a stream that closes without either event as incomplete.
+Disconnecting cancels the turn.
 
 The model can read memory and the knowledge graph for the resolved agent, and
 can call two write tools, both acting with the caller's credential:
 
-- `remember_user_message` saves the current user message through
-  `POST /api/memory/remember` with idempotency key
-  `dashboard-chat:<requestId>:<messageIndex>`.
+- `remember_user_message` saves the current user message as a memory.
 - `request_dreaming` saves the message the same way, then requests an
-  incremental pass through `POST /api/dream/trigger`.
+  incremental Dreaming pass.
 
 Neither write is undone if the turn is cancelled. Chat history is not stored
 by this route.
-
-Outside an organization, the daemon keeps the chat's model session for 15
-minutes after the last turn, keyed by credential subject, agent, and
-`conversationId`; a later turn sends only the new user message to it. The
-daemon keeps at most three such sessions; while all three are held, a new
-conversation gets an `error` event (`All routed agent targets failed.`). In a
-claimed organization, every turn starts a new session from the request's
-messages.
 
 **Errors before the stream starts:** `400` for an invalid body, `403` if the
 caller cannot use the agent, `429` at the concurrency limit, `503` if

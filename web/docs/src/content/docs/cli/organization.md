@@ -24,20 +24,15 @@ Commands that only make sense on the host, such as `signet daemon start`, stop w
 
 ### Commands that work against a remote organization
 
-From another device, after `signet login`, these organization commands work: `org users list|invite|role|reactivate|deactivate`, `org teams ...`, `org access <user>`, `org jobs`, `org agents list`, `org remote-features list`, `audit`, `classification ...`, `classify`, `agent ...`, `auth sso set`, `auth devices`, and `auth sessions`.
+After `signet login` on another device, these organization commands work: `org users list|invite|role|reactivate|deactivate`, `org teams ...`, `org access <user>`, `org jobs`, `org agents list`, `org remote-features list`, `audit`, `classification ...`, `classify`, `agent ...`, `auth sso set`, `auth devices`, and `auth sessions`.
 
-The other organization and account commands on this page currently run only on the instance host: `org users invites|uninvite`, `org access explain|grant|revoke`, `org settings`, `org invites`, `org keys`, `org upgrade`, `org agents show|create`, `org email`, and `auth approve|profile|password`. Against a remote target they stop with "This manages a local daemon" ([#2405](https://github.com/Signet-AI/signetai/issues/2405)). `org remote-features allow|deny` reach a remote daemon, but it refuses them with `host_operation_local_only`; run them on the host.
+Run the other commands on this page on the instance host.
 
 ## Private host socket
 
-On Linux and macOS the daemon listens on a private Unix socket for its own workspace. For a local target the CLI uses that socket when it exists. It does not need a login or API key: a request without a credential acts as the host operator. A request that carries a credential acts as that user instead, and a bad credential is refused rather than falling back to the operator. The CLI sends one over the socket only for `signet export --local`, where an organization owner's session authorizes the [audience-scoped export](/cli/data-portability/). A remote target never uses the socket.
+On Linux and macOS, commands run on the host reach the daemon through a private Unix socket. You need no login or API key there: you act as the host operator. A remote target never uses the socket, and Windows has none.
 
-- The socket lives in `$XDG_RUNTIME_DIR/signet/`, or in `$TMPDIR/signet-<uid>/` when `XDG_RUNTIME_DIR` is unset or the path would be too long for a Unix socket. Its file name is derived from the workspace path.
-- The CLI uses the socket only if you own it, its mode is `0600`, and its directory is a real directory with mode `0700`. Otherwise the command fails with `local_socket_unsafe`.
-- `--socket <path>` selects a socket. If that socket is missing or unsafe, the command fails. It does not fall back to TCP.
-- `--no-socket` forces TCP.
-- `org convert` and `org password reset` ignore `--socket` and `--no-socket`. They use the default workspace's socket when it exists, and TCP otherwise. ([#2417](https://github.com/Signet-AI/signetai/issues/2417))
-- Windows has no socket. `--socket` fails there with `local_socket_unavailable`.
+`--socket <path>` selects a socket and fails if it is missing or unsafe. `--no-socket` uses TCP instead. If a command fails with `local_socket_unsafe`, check that you own the socket, that its mode is `0600`, and that its directory's mode is `0700`.
 
 ```bash
 signet --local daemon status --json
@@ -45,7 +40,7 @@ signet --local org remote-features list
 signet --local --no-socket daemon status --json
 ```
 
-`org password reset` and changing remote features need the socket. Over TCP the daemon refuses them with `host_operation_local_only`.
+`org password reset` and changing remote features need the socket. Over TCP they fail with `host_operation_local_only`.
 
 ## Output and exit codes
 
@@ -60,11 +55,11 @@ Most organization commands print the daemon's JSON response, indented. With `--j
 
 Errors go to stderr. With `--json`, an error is an object with `error`, `reason`, `status`, and, for a missing permission, `required`.
 
-Commands with `--wait` poll the tracked job for up to 5 minutes. A failed, cancelled, or incomplete job exits `1`. On timeout the job may still be running; check it with `signet org jobs <id>`.
+Commands with `--wait` wait up to 5 minutes for the tracked job. A failed, cancelled, or incomplete job exits `1`. On timeout the job may still be running; check it with `signet org jobs <id>`.
 
 ## `signet org convert`
 
-Turns the personal workspace on this machine into an organization, or back. It runs over the private socket. On Windows it uses loopback TCP with the workspace's one-time setup token. See [Set up an organization](/organization/setup/) for what changes.
+Turns the personal workspace on this machine into an organization, or back. See [Set up an organization](/organization/setup/) for what changes.
 
 ```bash
 signet org convert
@@ -84,23 +79,17 @@ signet org convert --revert
 | `--legacy-keys <action>` | `assign` | `assign` or `revoke` existing API keys. |
 | `--host-feature <features...>` | none | Host features to keep available in the dashboard. |
 | `--backup-root <path>` | daemon default | Where the daemon writes the snapshot taken before conversion. |
-| `--path <path>` | active workspace | Where the CLI keeps conversion state. It does not choose the daemon: the command always talks to the [default workspace's](/configuration/workspace-identity/#workspace-selection) daemon. ([#2418](https://github.com/Signet-AI/signetai/issues/2418)) |
+| `--path <path>` | active workspace | Where the CLI keeps conversion state. |
 | `--status` | | Show conversion and labeling progress, then exit. |
 | `--revert` | | Return to personal mode while you are the only user. |
 | `--no-wait` | | Return when the mode switches, without waiting for private labeling. |
 | `--json` | | Print the conversion status as JSON. |
 
-What you see:
-
-- The command saves a snapshot and prints its path.
-- It stores your login and one connector key per harness, then switches the daemon to organization mode. No restart is needed.
-- It waits while your existing memory is labeled private and prints progress per agent.
-- If it is interrupted, run it again to continue. If labeling failed, running it again retries the failed agents.
-- `--json` output includes `labeling.pending`, `labeling.failed`, `labeling.complete`, and `labeling.errors`.
+The command saves a snapshot and prints its path, stores your login and one connector key per harness, and switches the daemon to organization mode without a restart. It then waits while your existing memory is labeled private. If it is interrupted or labeling fails, run it again to continue.
 
 Harness names for `--harness`: `claude-code` (or `claude`), `codex`, `opencode`, `pi`, `oh-my-pi`, `hermes` (or `hermes-agent`), `openclaw`, `kimi`, `muse-code`, `forge`, `gemini`.
 
-When a harness is bound to one agent, its key is stored under the harness name, so the harness uses it without `signet connect`. When one harness is bound to several agents, only the `default` agent's key uses the plain name. The others are stored as `<harness>.<agent>`, and harnesses do not read those yet.
+Bind each harness to one agent. When one harness is bound to several, it uses the `default` agent's key.
 
 ## `signet org password reset`
 
@@ -116,10 +105,9 @@ printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
 | `--password-stdin` | Read the new password from stdin. Required with `--non-interactive`. |
 | `--json` | Print the result as JSON. |
 
-- It works only over the private socket, as your OS user. Over TCP it fails with `host_operation_local_only`.
+- Run it on the host as your OS user. It needs the [private socket](#private-host-socket).
 - It fails with `password_reset_requires_single_user` once a second account exists. Ask another administrator to reset it.
-- It signs out all of your sessions: browsers, CLI, and desktop. API and connector keys keep working. Revoke them with `signet api-key revoke` if they may be exposed.
-- The audit log records `user.password_reset`.
+- It signs out all of your sessions. API and connector keys keep working. Revoke them with `signet api-key revoke` if they may be exposed.
 
 ## `signet org users`
 
@@ -189,7 +177,7 @@ signet org agents create "Research assistant" --new-team Research
 | `signet org access grant <user> <agent>` | Add the person to the agent's team. |
 | `signet org access revoke <user> <agent>` | Remove the person from the agent's team. |
 
-`grant` and `revoke` work only on team agents, because a team agent's access comes from its team. The reply names the team and the other agents the change affects. The organization agent and agents for everyone already reach every active person; `grant` returns `409 everyone_has_access`.
+`grant` and `revoke` work only on team agents. They change team membership, so they also affect the team's other agents, which the reply lists.
 
 ## `signet org invites`
 
@@ -226,7 +214,7 @@ Sends invitations and password reset links through SMTP.
 | `--password-reset <on\|off>` | Let people reset a forgotten password by email. |
 | `--non-interactive` | Never prompt. A password must then come from `--password-stdin`. |
 
-The command asks for the password when none is stored, when you change the host, port, security, or username, or with `--change-password`. Otherwise it keeps the stored password. The password is kept in Signet Secrets.
+The command asks for the password when none is stored or when you change the connection settings. Otherwise it keeps the stored password.
 
 ```bash
 signet org email set --preset resend --from signet@example.com
@@ -295,10 +283,9 @@ signet --local org remote-features allow git.sync
 signet --local org remote-features deny git.sync
 ```
 
-- `list` works for administrators, remotely or on the host.
-- `allow` and `deny` work only over the private socket on the host. Over TCP they fail with `host_operation_local_only`.
-- The change is recorded in the audit log with your OS user, and it survives restarts.
-- Features: `sources.github`, `sources.filesystem`, `sources.discord`, `git.sync`, `plugins.manage`, `secrets.providers`, `inference.local`, `harness.repair`, `config.apply`, `skills.manage`, `graphiq.manage`, `daemon.update`.
+`list` works for administrators, remotely or on the host. `allow` and `deny` work only on the host, over the [private socket](#private-host-socket).
+
+Features: `sources.github`, `sources.filesystem`, `sources.discord`, `git.sync`, `plugins.manage`, `secrets.providers`, `inference.local`, `harness.repair`, `config.apply`, `skills.manage`, `graphiq.manage`, `daemon.update`.
 
 See [Administration](/organization/administration/) for what each feature allows.
 
@@ -316,8 +303,6 @@ signet audit --export > audit.ndjson
 | `--action <action>` | Only this action, for example `user.password_reset`. |
 | `--since <iso>` | Only events at or after this UTC time. |
 | `--export` | Print every matching event as newline-delimited JSON. |
-
-Without `--export` or `--json`, each event prints as its time, action, and who it is attributed to.
 
 ## `signet classification`
 
@@ -344,18 +329,18 @@ signet classify session:abc --as cls_legal --agent agent-123 --wait
 |---|---|
 | `<target>` | `memory:<id>`, `session:<key>`, `source:<id>`, or `agent:<id>`. |
 | `--as <classification>` | Classification name or ID. Required. |
-| `--agent <id>` | Agent that owns the target. The server refuses the request without it, including for `agent:<id>` targets. |
+| `--agent <id>` | Agent that owns the target. Required, including for `agent:<id>` targets. |
 | `--wait` | Wait for the job to finish. |
 
-The command prints the impact preview, then submits the classification right away. It does not ask for confirmation.
+The command prints an impact preview and applies the classification without asking for confirmation.
 
 ## `signet agent`
 
-Manages agents. On a personal workspace it edits the local roster in `agent.yaml` and the daemon. Against a signed-in organization it calls the organization's agent routes.
+Manages agents, on a personal workspace or in a signed-in organization.
 
 | Command | Personal workspace | Organization |
 |---|---|---|
-| `signet agent list` | Roster table. Reads `agent.yaml` if the daemon is offline. | JSON list of agents you can see. |
+| `signet agent list` | Roster table. Works offline. | JSON list of agents you can see. |
 | `signet agent add <name>` | Creates `agents/<name>/` and a roster entry. | Creates a personal agent, or a team agent with `--team <id>`. |
 | `signet agent info <name>` | Read policy, memory count, and identity files. | Agent details. |
 | `signet agent show <name>` | Read policy and effective scope from the daemon. | Agent details. |
@@ -417,21 +402,29 @@ printf '%s' "$SECRET" | signet auth sso set --issuer https://id.example.com --cl
 | `--client-secret-ref <name>` | Name of the secret in Signet Secrets that holds the client secret. Default `SIGNET_OIDC_CLIENT_SECRET`. |
 | `--client-secret-stdin` | Read the client secret from stdin instead. Cannot be combined with `--client-secret-ref`. |
 
-The client secret never goes on the command line. `--client-secret-ref` and `--client-secret-stdin` are mutually exclusive.
-
-The command has no option for allowed email domains and saves none. Until you add domains in **Settings → Security** in the dashboard, every SSO sign-in is refused ([#2401](https://github.com/Signet-AI/signetai/issues/2401)). See [People and access](/organization/people/) for the full SSO setup.
+After this command, set the allowed email domains in **Settings → Security** in the dashboard. See [People and access](/organization/people/) for the full SSO setup.
 
 ## Organization behavior of other commands
 
-Some commands change behavior against a remote organization. Each is documented on its own page.
+These commands behave differently against a remote organization.
 
 | Command | Organization behavior | Page |
 |---|---|---|
 | `signet doctor` | Runs organization checks. Exits `2` when it finds problems. | [Runtime operations](/cli/operations/#signet-doctor) |
-| `signet logs`, `signet daemon logs` | Reads organization logs. `--json` prints one JSON snapshot; with `--follow`, it prints NDJSON. | [Runtime operations](/cli/operations/#signet-daemon-logs) |
+| `signet logs`, `signet daemon logs` | Reads organization logs. `--json` prints JSON. | [Runtime operations](/cli/operations/#signet-daemon-logs) |
 | `signet restart`, `signet daemon restart` | Asks a supervised daemon to restart. `--wait` waits for it. | [Runtime operations](/cli/operations/#signet-daemon-restart) |
 | `signet pause`, `signet resume` | Pauses or resumes the instance's extraction workers. | [Runtime operations](/cli/operations/#signet-daemon-pause-and-resume) |
 | `signet repair queue ...` | Runs as a tracked job. `--wait` waits for it. | [Runtime operations](/cli/operations/#signet-repair-queue) |
 | `signet embed audit`, `signet embed backfill` | Run as tracked jobs. `--wait` waits for them. | [Data and portability](/cli/data-portability/#audit-embedding-coverage) |
 | `signet export bundle` | Exports organization evidence. | [Data and portability](/cli/data-portability/#export-and-import-a-portable-bundle) |
 | `signet import` | Imports source evidence. Requires `--agent`. | [Data and portability](/cli/data-portability/#export-and-import-a-portable-bundle) |
+
+## Troubleshooting
+
+### "This manages a local daemon"
+
+Some organization and account commands, such as `org settings` and `auth password`, refuse a remote organization. Run them on the instance host, or use the dashboard ([#2405](https://github.com/Signet-AI/signetai/issues/2405)).
+
+### Every SSO sign-in is refused
+
+Signet refuses every SSO sign-in until allowed email domains are set, and `signet auth sso set` clears them. Add your domains in **Settings → Security** in the dashboard after each run ([#2401](https://github.com/Signet-AI/signetai/issues/2401)).

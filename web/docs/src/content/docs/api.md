@@ -52,10 +52,9 @@ credential returns `401`. See
 
 ## Local workspace maintenance
 
-`POST /api/maintenance/core` runs allowlisted inspections, snapshots,
-exports, and internal CLI telemetry through the database owner. It requires
-`admin` over a local connection. In a claimed organization it works only over
-the private socket, with stricter rules for each operation. See [Local core maintenance](/api/operations/#local-core-maintenance).
+`POST /api/maintenance/core` inspects, snapshots, and exports the workspace
+database. It requires `admin` over a local connection. See
+[Local core maintenance](/api/operations/#local-core-maintenance).
 
 ## Authentication
 
@@ -98,27 +97,17 @@ sign-in, people, teams, and classifications are in the
 
 Four routes limit how many requests run at once:
 
-- `POST /api/hooks/user-prompt-submit` (requests answered by a bypass skip the
-  limit)
+- `POST /api/hooks/user-prompt-submit`
 - `POST /api/memory/remember`
 - `POST /api/hooks/stop`
 - `/mcp`
 
-Each runs at most eight requests at once. Up to 64 more wait, each for at most
-two seconds. Waiting requests are admitted in turn across callers. Callers are
-told apart by signed-in user or credential subject; requests without a
-credential count as one caller.
-
-A request that does not get a slot returns `503` with a `Retry-After` header
-of 1 to 30 seconds, based on the queue length and recent request time. The hook
-and capture routes return `reason: "admission"` with a route-specific `error`,
-for example:
+A request that waits too long for a slot returns `503` with a `Retry-After`
+header. The hook and capture routes return `reason: "admission"`, for example:
 
 ```json
 { "error": "Too many concurrent memory captures (max 8); retry shortly", "reason": "admission" }
 ```
-
-`user-prompt-submit` names prompt submissions and `stop` names stop hooks.
 
 `/mcp` returns a JSON-RPC error with `reason: "admission"`; see
 [`ALL /mcp`](/api/telemetry-logs/#all-mcp). The capture or hook did not run.
@@ -128,38 +117,28 @@ Retry it if it must be delivered.
 
 | Body | Meaning |
 |---|---|
-| `{ "error": "server initializing" }` | `team` or `hybrid` mode and the auth secret is not loaded yet. |
+| `{ "error": "server initializing" }` | The daemon is still starting. |
 | `{ "error": "shutting down" }` | The daemon is stopping. Health routes still answer. |
-| `{ "error", "repairGuidance" }` | Writes are blocked when [migration verification](/diagnostics/#database-integrity-checks) finds corruption, when the daemon cannot read the verification checkpoint at startup, or when startup defers an upgrade because earlier verification is still running. Routine background verification does not block writes. Applies to every method except `GET`, `HEAD`, and `OPTIONS`. |
+| `{ "error", "repairGuidance" }` | Writes are blocked by [migration verification](/diagnostics/#database-integrity-checks). Follow `repairGuidance`. Applies to every method except `GET`, `HEAD`, and `OPTIONS`. |
 | `reason: "organization_requires_team_mode"` | The workspace is an organization but the daemon is not in `team` mode. Health routes still answer. |
 | `{ "error", "code", "retryable" }` with `Retry-After: 1` | The database owner is unavailable, for example busy, starting, or over its queue limit. `code` names the condition. Retry when `retryable` is `true`. |
 
-When a hook session-start, stop, or session-end request cannot be written
-because the database is under write pressure, it returns `503` with
-`retryable: true`, `Retry-After: 1`, and a `reason` or `code` when known. A
-write that was already sent before a `503` may or may not have completed.
+When a hook session-start, stop, or session-end request cannot be written, it
+returns `503` with `retryable: true` and `Retry-After: 1`. A write that was
+already sent before a `503` may or may not have completed.
 
 ### Stale owner epoch
 
-If another daemon takes over database ownership of the workspace, this
-daemon's database owner is retired:
+If another daemon takes over the workspace, this daemon can no longer write.
+Requests that need the database can return:
 
-- Writes fail. Hook session-start, stop,
-  and session-end, memory capture, `GET /api/memory/search`, and
-  `POST /api/memory/recall` return
-  `{ "error": "another owner took over this workspace", "code": "STALE_EPOCH" }`
-  (the search and recall routes add `results: []`). Errors that reach the
-  shared error handler return the general database-owner body with
-  `retryable: false`. Some routes handle owner errors themselves and return
-  their own status, such as `500`.
-- `GET /health` reports `dbOwner.state: "retired"` and
-  `dbOwner.staleEpoch: true`. This is not reported as a database integrity
-  failure.
-- Reads that do not write keep working while the retired owner process runs.
-  After it exits, every route except `/health*` and `/api/status` returns `503`
-  with `code: "STALE_EPOCH"`.
-- The daemon does not take ownership back on its own. Stop whichever daemon
-  should not own the workspace, then restart the one that should.
+```json
+{ "error": "another owner took over this workspace", "code": "STALE_EPOCH" }
+```
+
+`GET /health` reports `dbOwner.state: "retired"` and
+`dbOwner.staleEpoch: true`. Do not retry. Stop whichever daemon should not own
+the workspace, then restart the one that should.
 
 ## Reference pages
 
@@ -176,26 +155,3 @@ daemon's database owner is retired:
 | [Operations](/api/operations/) | Git sync, updates, diagnostics, repair, and pipeline operation endpoints. |
 | [Knowledge and ontology](/api/knowledge-ontology/) | Knowledge navigation, ontology proposal, Dreaming, and checkpoint endpoints. |
 | [Telemetry and logs](/api/telemetry-logs/) | Analytics, telemetry, log, and MCP endpoints. |
-
-## Maintenance
-
-When you add or change a daemon route, update the matching page under
-`web/docs/src/content/docs/api/` and run `bun scripts/doc-drift.ts --markdown`
-from the repository root.
-
-The script reads routes registered with `app.get`, `app.post`, and the other
-method helpers in `platform/daemon/src/daemon.ts`,
-`platform/daemon/src/http/routes/`, and `platform/daemon/src/http/mcp/route.ts`.
-It compares them with the routes documented in `api.md` and every page under
-`api/`. A route counts as documented only in one of two forms:
-
-- a level 2 or 3 heading with the method and path, such as
-  `### GET /api/auth/whoami`
-- a table row that starts with the method and the path in backticks, such as
-  ``| GET | `/api/auth/whoami` |``
-
-It reports routes missing from the docs and documented routes not found in
-source. It also checks the latest migration named in
-[Pipeline storage](/architecture/pipeline-storage/), key file paths in
-`CLAUDE.md`, and package tables. Without `--markdown` it prints JSON. It exits
-with status `1` when it finds drift.

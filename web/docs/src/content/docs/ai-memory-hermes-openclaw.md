@@ -9,23 +9,20 @@ This guide assumes Signet is installed and running. If it isn't, follow [Install
 
 ## Connect both harnesses
 
-Install Hermes Agent and OpenClaw on the same machine as the daemon, then connect them from the dashboard or the CLI.
-
-**Dashboard:** open **Settings → Connectors** and choose **Connect** next to Hermes Agent and OpenClaw. The setup walkthrough's **Harnesses** step does the same.
-
-**CLI:**
+On the machine that runs the daemon, with Hermes Agent and OpenClaw installed:
 
 ```bash
 signet connect hermes-agent
+signet setup --non-interactive --harness openclaw
 signet connect openclaw
 ```
 
-The Hermes Agent connector installs a Python memory provider plugin and sets `memory.provider: signet` in the Hermes config. `signet connect openclaw` registers the Signet runtime plugin, `signet-memory-openclaw`, in OpenClaw's config and sets OpenClaw's workspace to your Signet workspace. On a fresh setup it does not install the plugin package ([#2491](https://github.com/Signet-AI/signetai/issues/2491)), so also run `signet setup --non-interactive --harness openclaw`, then restart OpenClaw. The harness pages list the files each one writes and what each hook does:
+The setup command installs the OpenClaw plugin package. `signet connect openclaw` also makes your Signet workspace OpenClaw's agent workspace.
+
+Restart both tools. The harness pages list the files each command writes and what each hook does:
 
 - [Hermes Agent](/harnesses/hermes-agent/)
 - [OpenClaw](/harnesses/openclaw/)
-
-To connect Hermes Agent on another machine, see [Remote connectors](/remote-connectors/). For OpenClaw, the connector writes `daemonUrl: http://127.0.0.1:3850` into the plugin's entry (`plugins.entries.signet-memory-openclaw.config`) in OpenClaw's config, and `--url` doesn't change it ([#2341](https://github.com/Signet-AI/signetai/issues/2341)). Edit that `daemonUrl` to reach another machine. The plugin sends no API key, so it can't use a daemon that requires authentication yet.
 
 ## Check that memory is shared
 
@@ -37,7 +34,7 @@ To connect Hermes Agent on another machine, see [Remote connectors](/remote-conn
    signet recall "staging database port"
    ```
 
-   If `signet recall` finds the memory but OpenClaw doesn't use it, check OpenClaw's connector health under **Settings → Connectors**.
+   If `signet recall` finds the memory but OpenClaw doesn't use it, check OpenClaw's connector health in the dashboard under **Settings → Connectors**.
 
 ## Keep agents separate when you need to
 
@@ -45,4 +42,4 @@ Each harness writes as the Signet agent it is configured with. When both use the
 
 ## Run it on a server
 
-Your self hosted AI memory doesn't have to run on the machine you work on. The daemon can run on a server you control; see [Self-hosting](/self-hosting/) and [Auth](/auth/). Hermes Agent can connect to it over the network with an API key. OpenClaw can reach it through its plugin's `daemonUrl`, but only when the daemon doesn't require authentication for those requests ([#2341](https://github.com/Signet-AI/signetai/issues/2341)).
+Your self hosted AI memory doesn't have to run on the machine you work on. The daemon can run on a server you control; see [Self-hosting](/self-hosting/). To connect Hermes Agent and OpenClaw to it from another machine, sign in and pass its URL to `signet connect`; see [Remote connectors](/remote-connectors/).

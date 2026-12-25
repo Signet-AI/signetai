@@ -7,7 +7,7 @@ These commands browse and maintain the knowledge graph, run Dreaming, and compil
 
 Most commands accept `--agent <name>` for the agent scope (default `default`) and `--json` for JSON output.
 
-`knowledge` commands and `ontology` commands other than `config` check for a running daemon before they send a request. If the check fails, they print "Daemon is not running" and exit `5`. `dream` and `context compile` exit `1` when the daemon is down. When the daemon answers with an error, `ontology` commands exit `1`. See [Exit codes](/cli/environment/#daemon-not-running).
+When the daemon is down, `knowledge` and `ontology` commands exit `5`, and `dream` and `context compile` exit `1`. See [Exit codes](/cli/environment/#daemon-not-running).
 
 ## `signet knowledge`
 
@@ -42,7 +42,7 @@ signet knowledge attributes Nicholai food restaurants favorite_restaurant --stat
 
 ## `signet ontology`
 
-Inspects and changes the operational ontology. Changes are audited. When a request carries a credential, the audit trail records that identity. Otherwise it records the name from `--actor` or `--created-by`.
+Inspects and changes the operational ontology. Changes are audited under your credential's identity, or under the name from `--actor` or `--created-by` when there is none.
 
 ### Read
 
@@ -78,7 +78,7 @@ These commands apply a change right away. Each accepts the shared options below.
 | `signet ontology aspect create <entity> <name>` | Create an aspect. |
 | `signet ontology aspect rename <entity> <selector> <new-name>` | Rename an aspect. |
 | `signet ontology aspect archive <entity> <selector>` | Archive an aspect. |
-| `signet ontology aspect merge <entity> <target> <source...>` | Move source aspects' values into the target and archive the sources. The `--new-name <name>` option is accepted but currently ignored ([#2412](https://github.com/Signet-AI/signetai/issues/2412)); rename the target afterward with `aspect rename`. |
+| `signet ontology aspect merge <entity> <target> <source...> [--new-name <name>]` | Move source aspects' values into the target and archive the sources. To rename the target, run `aspect rename` afterward. |
 | `signet ontology claim set <entity> <aspect> <group> <claim> --value <text> [--kind <k>]` | Set a claim's current value. |
 | `signet ontology claim archive --attribute-id <id>` | Archive a claim value. |
 | `signet ontology claim restore --attribute-id <id>` | Restore a claim version. |
@@ -92,7 +92,7 @@ Shared options:
 | Option | Default | Meaning |
 |---|---|---|
 | `--dry-run` | off | Validate and preview. Writes nothing. |
-| `--propose` | off | Create a pending proposal instead of applying. Use it for large refactors you want to review. Cannot be combined with `--dry-run`. |
+| `--propose` | off | Create a pending proposal instead of applying. Cannot be combined with `--dry-run`. |
 | `--actor <name>` | `operator` | Audit name when the request has no credential. |
 | `--reason <text>` | | Reason recorded in the audit trail. |
 | `--evidence-file <path>` | | JSON evidence, one object or an array. |
@@ -120,7 +120,7 @@ Proposals are changes waiting for review.
 | `signet ontology propose --operation <op> --payload-file <path>` | Create a proposal from a JSON object. Also accepts `--confidence`, `--rationale`, `--risk`, and the evidence options below. |
 | `signet ontology import-proposals --file <path>` | Import proposals from a JSON array, `{ "proposals": [...] }`, or `extract` output. The `--source-*` options set default evidence. |
 | `signet ontology entity merge-plan <target> <source...>` | Preview a merge. `--propose` saves it as a proposal; `--force` allows pinned or mixed-type sources. Also accepts `--rationale` and `--evidence-file`. |
-| `signet ontology repair --duplicates` | Find entities with the same canonical name. `--limit` caps the results. `--write-proposals` saves merge proposals and cannot be combined with `--dry-run`. `--orphans` is reserved: it adds nothing to `--duplicates`, and on its own the command exits `1`. |
+| `signet ontology repair --duplicates` | Find entities with the same canonical name. `--limit` caps the results. `--write-proposals` saves merge proposals and cannot be combined with `--dry-run`. `--orphans` is reserved. |
 
 Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--source-kind`, `--source-id`, `--source-path`, and `--source-root`.
 
@@ -133,7 +133,7 @@ Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--so
 | `signet ontology extract --from <source>` | Find candidate changes in `transcript:<id>`, `artifact:<path>`, or `source:<path>`. |
 | `signet ontology consolidate` | Combine pending proposals into fewer, higher-confidence ones. `--proposals` picks the status to read (default `pending`). |
 
-Both only preview unless you pass `--write-proposals`, which saves the results as pending proposals even when you also pass `--dry-run` ([#2562](https://github.com/Signet-AI/signetai/issues/2562)). `extract --write-assertions` is always refused ([#2563](https://github.com/Signet-AI/signetai/issues/2563)). `--use-provider` uses the configured extraction model; set `--provider-timeout-ms` and `--provider-max-tokens` to bound it. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
+Both only preview (`--dry-run`) unless you pass `--write-proposals`, which saves the results as pending proposals. Extraction creates proposals only, so `extract --write-assertions` is refused. `--use-provider` uses the configured extraction model, limited by `--provider-timeout-ms` and `--provider-max-tokens`. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
 
 ### Assertions
 
@@ -170,7 +170,7 @@ Assertions record who said or believed what, with a source.
 | `signet ontology pipeline status` | Graph-related pipeline state from the daemon. |
 | `signet ontology pipeline config` | Graph-related pipeline settings. |
 | `signet ontology pipeline explain` | What can currently write to the graph, and whether automatic writes are blocked. |
-| `signet ontology config show`, `validate`, `explain` | A fixed description of how ontology changes are applied. They do not read any file or contact the daemon. |
+| `signet ontology config show`, `validate`, `explain` | How ontology changes are applied. Works offline. |
 
 ## `signet dream`
 
@@ -207,7 +207,7 @@ signet context compile --profile review --max-chars 1500 --dry-run
 | Option | Default | Meaning |
 |---|---|---|
 | `--profile <name>` | `coding` | Profile name. |
-| `--output <path>` | `context-profiles/<profile>/AGENTS.md` | Output path inside the workspace. It cannot be a symlink or leave the workspace. |
+| `--output <path>` | `context-profiles/<profile>/AGENTS.md` | Output path inside the workspace. |
 | `--max-chars <n>` | `2200` | Longest output. At most 20000. |
 | `--sources <paths>` | `AGENTS.md,USER.md,IDENTITY.md,SOUL.md` | Comma-separated source files. |
 | `--agent <agent>`, `--policy <policy>`, `--target <targetRef>` | | Inference routing. See [`signet route`](/cli/operations/#signet-route). |

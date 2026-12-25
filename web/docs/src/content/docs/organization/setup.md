@@ -31,7 +31,7 @@ Host setup:
 1. Creates a workspace in `team` mode, or reuses an existing one that is already in `team` mode. It does not install harnesses.
 2. Starts that workspace's daemon.
 3. Checks that the public URL reaches this daemon. If it does not, setup fails instead of saving a wrong address.
-4. Prints the daemon address, the setup URL (`<public URL>/auth/setup`), and a one-time setup token.
+4. Prints the setup URL (`<public URL>/auth/setup`) and a one-time setup token.
 
 Errors you may see:
 
@@ -91,9 +91,7 @@ After conversion, CLI commands on this machine keep working without `--local`.
 
 ### Private labeling
 
-After the switch, a background job labels each of your agents as private. Harnesses keep working while it runs, and it resumes after a restart. On a busy machine it takes a few minutes for tens of thousands of memories.
-
-Until labeling finishes, invitations are refused with `conversion_labeling`.
+After the switch, a background job labels each of your agents as private. Harnesses keep working while it runs, and it resumes after a restart. Until it finishes, invitations are refused with `conversion_labeling`.
 
 `signet org convert` waits for labeling and prints each agent's state. `--no-wait` returns once the mode has switched. To check progress later:
 
@@ -117,8 +115,8 @@ Or choose **Return to personal mode** under **Settings → General**. The option
 
 Revert:
 
-- Removes the remote access Signet set up (its `tailscale serve` handler, the public URL, and `auth.trustedProxies`). If that fails, revert refuses with `503 remote_teardown_failed` and nothing changes.
-- Removes the private labels. This takes about as long as labeling did.
+- Removes remote access, including the public URL and `auth.trustedProxies`. If that fails, revert refuses with `503 remote_teardown_failed`.
+- Removes the private labels.
 - Revokes the credentials conversion created and expires unused invitations.
 - Moves identity files back. A file you edited after conversion is kept beside the original as `<name>.after-conversion`.
 - Sets `auth.mode` back to `local`.
@@ -129,10 +127,7 @@ Revert refuses with:
 
 - `conversion_has_members`: someone else has joined. Export your material or transfer the administrator role instead.
 - `conversion_labeling`: private labeling has not finished yet. Wait, then try again.
-- `503 conversion_unlabeling`: removing the private labels did not finish. Any remote access is already removed and some labels may be gone, but the mode has not switched. Run it again. If a removal job failed, revert does not retry it and keeps returning this error ([#2421](https://github.com/Signet-AI/signetai/issues/2421)).
-- `503 revert_incomplete`: revert did not finish. The message gives the reason, for example `authority_busy` when a harness turn was still running after 30 seconds. Remote access and private labels may already be removed. Fix the cause and run it again.
-
-If revert stops partway, the daemon tries to finish it at the next start, or you can run `signet org convert --revert` again. Neither retries a failed label-removal job (see `conversion_unlabeling` above). `signet org convert --status` shows the error recorded for a stalled revert, such as `unlabeling_incomplete`; it does not show why a removal job failed.
+- `503 conversion_unlabeling` or `503 revert_incomplete`: revert stopped partway. Remote access may already be removed. Check `signet org convert --status`, fix the cause, and run revert again.
 
 A claimed or converted organization cannot drop back to `local` or `hybrid` by editing `agent.yaml`. See [Modes](/auth/#modes).
 
@@ -148,20 +143,19 @@ This applies to a `team` or `hybrid` workspace that already had API keys and age
 4. Set the deadline for legacy keys.
 5. Confirm the exact revision you reviewed.
 
-Signet saves a dry run before anything changes. You can edit every mapping or cancel until you confirm. If the inventory changes, review the new revision.
+Nothing changes until you confirm. Until then you can edit every mapping or cancel.
 
-Confirmation starts a tracked job. Closing the wizard does not cancel it, and it resumes after a restart. If it stops on a conflict, fix the conflict and choose **Retry continuation**. One upgrade runs at a time, with up to 256 legacy agents and 1,000 unowned keys.
+Confirmation starts a tracked job that keeps running if you close the wizard. If it stops on a conflict, fix the conflict and choose **Retry continuation**.
 
-Agents mapped to organization memory become retained stores. Their IDs, memory, and classifications stay in place. Agent lists show them as **(imported)**. Only an administrator who names one can write to it.
+Agents mapped to organization memory keep their memory and classifications, and agent lists show them as **(imported)**. Only an administrator who names one can write to it.
 
 Keys:
 
-- Existing API keys keep working for 14 days after the claim. After the deadline you set, unassigned legacy keys are rejected.
+- API keys from a Signet version without organizations keep working for 14 days after the claim. After the deadline you set, unassigned legacy keys are rejected.
 - An assigned key keeps its permissions and agent, limited by its new owner's access.
 - Old signed tokens stop working at the claim. Replace them with user sessions or owned API keys.
-- API keys created on the unclaimed `team` daemon by this version of Signet are not part of the review and stop working with `401 empty_scope` when you claim ([#2398](https://github.com/Signet-AI/signetai/issues/2398)). Issue new credentials after claiming.
 
-The same steps are available from the CLI with `signet org upgrade` and `signet org keys`. Both currently run only on the instance host ([#2405](https://github.com/Signet-AI/signetai/issues/2405)). See [Organization commands](/cli/organization/).
+To do this from the CLI, run `signet org upgrade` and `signet org keys` on the instance host. See [Organization commands](/cli/organization/).
 
 ## Join an organization
 
@@ -175,9 +169,7 @@ signet setup --join https://memory.example.com
 
 This uses the same device sign-in as `signet login`. It approves this computer in your browser. It does not create a local workspace, configure providers, or start a local daemon. Add `--device-code` on a machine without a browser to print the approval URL instead.
 
-After sign-in, the CLI explains what others can read, shows your read and write defaults, and asks about each detected harness. It keeps a harness's existing connection unless you approve switching it. Nothing is imported. Without a terminal (for example in a pipe), it reports what it found and changes nothing. For JSON output, sign in with `signet login --url https://memory.example.com --json` instead; it also changes nothing. Run `signet connect` afterward.
-
-The instance is saved as `daemon.url` in `~/.config/signet/config.yaml` (the Signet application-data directory on Windows). Signing in does not create `~/.agents` or change a personal workspace.
+After sign-in, the CLI explains what others can read, shows your read and write defaults, and asks about each detected harness. It keeps a harness's existing connection unless you approve switching it. Nothing is imported, and a personal workspace on this computer is not changed. Without a terminal, setup connects no harnesses; run `signet connect` afterward.
 
 To connect harnesses later, see [Connect a harness](/organization/people/#connect-a-harness).
 
@@ -191,7 +183,7 @@ Joining does not connect a harness or copy personal memories. Until your first c
 
 ## A Signet for one person
 
-An organization with one active person and no pending invitations is a single-person Signet. `signet whoami --json` reports `organization.solo: true`. Settings work the same as for a larger organization. **People** shows **Just you so far**, and you can create teams and team agents before anyone joins.
+An organization can have just one person. Settings work the same as for a larger organization, and you can create teams and team agents before anyone joins.
 
 To use it from your other devices, turn on remote access on the instance host:
 
@@ -211,8 +203,15 @@ See [Use Signet from another device](/getting-started/setup/#use-signet-from-ano
 
 - Keep the instance in `team` mode. Do not put a `hybrid` daemon behind a proxy you do not control.
 - Serve it over HTTPS.
-- Set the public URL to the proxy's origin. Use `signet setup --host --public-url` when you create the instance. On an existing instance, use `signet remote enable --public-url` or **Remote access**. It must be an origin only: `https://` (or `http://` for a loopback host), with no path, query, user name, or password. Anything else is refused: `signet setup --host` rejects it before starting, and the API returns `400 invalid_public_url`. `signet remote enable --public-url` and **Remote access** check the scheme first: a valid URL that is not `https://`, even on loopback, returns `400 public_url_not_https`. They then check that a request to the URL reaches this Signet, and they accept the proxy's forwarded headers only when the proxy connects to Signet from a loopback address. A connection from any other address fails the check with `503 public_url_unverified`.
+- Set the public URL to the proxy's origin. Use `signet setup --host --public-url` when you create the instance. On an existing instance, use `signet remote enable --public-url` or **Remote access**. Use an `https://` origin with no path, query, user name, or password.
+- For `signet remote enable` and **Remote access**, the proxy must connect to Signet from a loopback address. Otherwise they fail with `503 public_url_unverified`.
 - List the proxy's addresses in `auth.trustedProxies` so rate limits and browser origins use the real client. See [Reverse proxies and browser origins](/auth/#reverse-proxies-and-browser-origins).
 - Never point a proxy at the private local socket.
 
 Set the public URL before you configure SSO or send invitations; their links use it.
+
+## Troubleshooting
+
+### API keys fail with `401 empty_scope` after claiming
+
+Keys you created on the unclaimed `team` daemon with a current version of Signet stop working when you claim it. Issue new keys after claiming ([#2398](https://github.com/Signet-AI/signetai/issues/2398)).
