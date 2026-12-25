@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { getDbOwner } from "../../db/owner/runtime";
+import { closeDbOwner, startDbOwner } from "../../db/owner/runtime";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,7 +34,7 @@ let owner: DbOwnerClient;
 beforeEach(async () => {
 	if (!DB_AVAILABLE) return;
 	await closeDbAccessor();
-	owner = await getDbOwner(DB_PATH);
+	owner = await startDbOwner(DB_PATH);
 	await owner.initialize(AGENTS_DIR);
 });
 
@@ -55,6 +55,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await closeDbAccessor();
+	await closeDbOwner(DB_PATH);
 	rmSync(AGENTS_DIR, { recursive: true, force: true });
 	if (originalSignetPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 	else process.env.SIGNET_PATH = originalSignetPath;

@@ -267,7 +267,7 @@ test("an admitted lookup fails while earlier accessor close participants are dra
 	}
 });
 
-test("queries, transactions and batches fail closed after accessor shutdown", async () => {
+test("queries, transactions and batches report uninitialized after accessor shutdown", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "db-owner-close-"));
 	try {
 		initDbAccessor(join(directory, "signet.db"), { agentsDir: directory });
@@ -280,7 +280,7 @@ test("queries, transactions and batches fail closed after accessor shutdown", as
 				within(reason(dbOwnerTransaction([query], write))),
 				within(reason(dbOwnerBatch([query], write))),
 			]);
-			for (const result of results) expect(result).toMatchObject({ code: "DB_OWNER_CLOSED" });
+			for (const result of results) expect(result).toMatchObject({ code: "DB_OWNER_NOT_INITIALIZED" });
 			expect(spawn).not.toHaveBeenCalled();
 		} finally {
 			spawn.mockRestore();
