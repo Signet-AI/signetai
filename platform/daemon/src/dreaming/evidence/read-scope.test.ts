@@ -15,7 +15,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
-import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { getDbOwner, getDbOwnerForAccessor } from "../../db/owner/runtime";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { memberPrincipal, readerScope, seedUserSession } from "../../../test-support/reader-scope";
 import { getActiveDreamingPasses, getDreamingPass, getDreamingPasses, getDreamingToolCalls } from "../passes/dreaming";
@@ -170,7 +170,11 @@ test("public evidence search excludes classified sources before its limit", asyn
 	expect(await invoke(audience)).toMatchObject({ ok: true, items: [{ id: "hidden-memory" }] });
 });
 
-function orgApp(userId: string, permissions: Principal["permissions"] = rolePermissions("admin")): Hono {
+function orgApp(
+	userId: string,
+	permissions: Principal["permissions"] = rolePermissions("admin"),
+	organization?: Awaited<ReturnType<typeof readOrganization>>,
+): Hono {
 	seedUserSession(userId, `test-${userId}`, "admin");
 	const principal: Principal = {
 		kind: "user",
@@ -200,7 +204,7 @@ function orgApp(userId: string, permissions: Principal["permissions"] = rolePerm
 	const app = new Hono();
 	app.use("*", async (c, next) => {
 		c.set("principal", principal);
-		c.set("organization", await readOrganization());
+		c.set("organization", organization ?? (await readOrganization()));
 		await next();
 	});
 	registerPipelineRoutes(app);
@@ -244,11 +248,12 @@ test("organization diagnostic aggregates omit unscoped corpus state", async () =
 		});
 		for (const field of ["activeSessions", "bypassedSessions", "sessions", "health", "resources", "embedding"])
 			expect(status).not.toHaveProperty(field);
-		if ("transcripts" in status)
-			expect(status.transcripts).toEqual({
+		const { transcripts, ...rest } = status;
+		if (transcripts)
+			expect(transcripts).toEqual({
 				capture: { scope: "own", quarantined: 0, stuckSessions: 0, waiting: 0, dropped: 0 },
 			});
-		result.push(status);
+		result.push(rest);
 		for (const path of paths) {
 			const response = await app.request(path);
 			expect(response.status).toBe(200);
@@ -263,6 +268,24 @@ test("organization diagnostic aggregates omit unscoped corpus state", async () =
 		db.exec("UPDATE dreaming_passes SET tokens_consumed=99999,summary='hidden diagnostic text' WHERE id='hidden'"),
 	);
 	expect(await snapshot()).toBe(before);
+});
+
+test("organization status answers without capture counts while the database is slow", async () => {
+	const organization = await readOrganization();
+	const app = orgApp("outside", undefined, organization);
+	const pid = (await getDbOwner()).health().pid;
+	if (typeof pid !== "number" || pid === process.pid) throw new Error("the DB owner must run in its own process");
+	process.kill(pid, "SIGSTOP");
+	let slow: Response;
+	try {
+		slow = await app.request("/api/status");
+	} finally {
+		process.kill(pid, "SIGCONT");
+	}
+	expect(slow.status).toBe(200);
+	const status = await slow.json();
+	expect(status).toMatchObject({ status: "running" });
+	expect(status).not.toHaveProperty("transcripts");
 });
 
 test("organization routes hide pass existence and status changes, with audience SSE access", async () => {

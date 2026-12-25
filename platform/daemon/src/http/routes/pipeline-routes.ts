@@ -18,7 +18,7 @@ import { hybridProxyDetected } from "../../auth/middleware";
 import { auditRuntimeStatus } from "../../auth/organization-runtime";
 import type { ReadDb } from "../../db/owner/accessor";
 import { getDbAccessor } from "../../db/owner/accessor.js";
-import { DbOwnerCancelledError, isDbOwnerUnavailable } from "../../db/owner/client";
+import { DbOwnerCancelledError, DbOwnerDeadlineError, isDbOwnerUnavailable } from "../../db/owner/client";
 import {
 	getDbOwnerMaintenanceState,
 	ownerQueryAll,
@@ -381,6 +381,16 @@ function captureAuthor(principal: Principal | undefined): CaptureAuthor | undefi
 	return { userId: principal.userId, uploadPrincipal: hookUploadPrincipalId(principal) };
 }
 
+async function ownCaptureHealth(author: CaptureAuthor): Promise<object | null> {
+	try {
+		const health = await getTranscriptCaptureHealth(getDbAccessor(), null, undefined, author, { deadlineMs: 100 });
+		return { scope: "own", ...health };
+	} catch (error) {
+		if (error instanceof DbOwnerDeadlineError) return null;
+		throw error;
+	}
+}
+
 export function registerPipelineRoutes(app: Hono): void {
 	registerPublicReadResponse(app, "/api/dream/*");
 	app.use("/api/diagnostics", async (c, next) => {
@@ -420,6 +430,7 @@ export function registerPipelineRoutes(app: Hono): void {
 	app.get("/api/status", async (c) => {
 		if (c.get("organization")) {
 			const author = captureAuthor(c.get("principal"));
+			const capture = author ? await ownCaptureHealth(author) : null;
 			return c.json({
 				...operatorRestartCapabilities(),
 				status: "running",
@@ -429,16 +440,7 @@ export function registerPipelineRoutes(app: Hono): void {
 				auth: { hybridProxyDetected },
 				audit: { dropped: auditRuntimeStatus().dropped },
 				content: scopedTotalsUnavailable,
-				...(author
-					? {
-							transcripts: {
-								capture: {
-									scope: "own",
-									...(await getTranscriptCaptureHealth(getDbAccessor(), null, undefined, author, { deadlineMs: 100 })),
-								},
-							},
-						}
-					: {}),
+				...(capture ? { transcripts: { capture } } : {}),
 			});
 		}
 		const config = loadMemoryConfig(AGENTS_DIR);
