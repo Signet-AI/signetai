@@ -9,6 +9,8 @@ const TABLE: &str = "db_integrity_checkpoints";
 const COVERAGE_PREFIX: char = '\0';
 const FINDINGS_PREFIX: char = '\u{1}';
 const MAX_FINDING_MESSAGES: usize = 16;
+const MAX_CARRIED_FINDINGS: usize = 64;
+const OTHER_TABLES: &str = "(other tables)";
 const TELEMETRY_CURSOR: &str = "\u{ffff}:telemetry_integrity";
 const CATALOG: &str = "SELECT name, type, sql, rootpage, name || ':' || type AS cursor FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name <> 'db_integrity_checkpoints' AND NOT (type = 'table' AND name = 'telemetry_events') AND type IN ('table','index','view','trigger')";
 
@@ -418,9 +420,22 @@ fn table_exists(tx: &mut Tx<'_>, name: &str) -> Result<bool> {
 }
 
 fn record_finding(cp: &mut IntegrityCheckpoint, finding: IntegrityFinding) {
-    cp.needs_integrity_check
-        .retain(|known| !known.covers(&finding.table, finding.rootpage));
-    cp.needs_integrity_check.push(finding);
+    let findings = &mut cp.needs_integrity_check;
+    if let Some(known) = findings
+        .iter_mut()
+        .find(|known| known.table == finding.table)
+    {
+        known.messages = finding.messages;
+    } else if findings.len() + 1 < MAX_CARRIED_FINDINGS {
+        findings.push(finding);
+    } else if findings.iter().all(|known| known.table != OTHER_TABLES) {
+        findings.push(IntegrityFinding {
+            table: OTHER_TABLES.into(),
+            rootpage: 0,
+            schema_version: 0,
+            messages: finding.messages,
+        });
+    }
 }
 
 fn most(limits: &MaintenanceBudget) -> MaintenanceBudget {
@@ -769,6 +784,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
         let finding = |messages: &[String]| IntegrityFinding {
             table: name.clone(),
             rootpage,
+            schema_version: i64::from(schema_version),
             messages: messages
                 .iter()
                 .take(MAX_FINDING_MESSAGES)
@@ -791,7 +807,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
         let resumed = ChunkState::decode(&cp.object_cursor, &cursor).or_else(|| {
             cp.needs_integrity_check
                 .iter()
-                .find(|finding| chunkable && finding.covers(&name, rootpage))
+                .find(|finding| chunkable && finding.table == name)
                 .map(|finding| {
                     ChunkState::repairing(Some(IndexRepair {
                         messages: finding.messages.clone(),
@@ -1193,30 +1209,31 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
                 cp.unverified_indexes.retain(|entry| *entry != name);
             }
             if full_check && chunkable {
-                cp.needs_integrity_check
-                    .retain(|finding| !finding.covers(&name, rootpage));
                 if failed {
                     record_finding(&mut cp, finding(&messages));
+                } else {
+                    cp.needs_integrity_check.retain(|finding| {
+                        !finding.clearable_by(&name, rootpage, i64::from(schema_version))
+                    });
                 }
             }
             if let Some(repair) = prior_repair {
                 if !full_check {
                     record_finding(&mut cp, finding(&repair.messages));
                     messages.extend(repair.messages);
-                    if !failed {
-                        unverified_indexes.push(name.clone());
-                    }
                 }
                 if !failed && !repair.carried {
                     reindexed = Some(repair.reindexed);
                 }
             }
-            if cp
-                .needs_integrity_check
-                .iter()
-                .any(|finding| finding.table == name && finding.rootpage != rootpage)
+            if chunkable
+                && !failed
+                && cp
+                    .needs_integrity_check
+                    .iter()
+                    .any(|finding| finding.table == name)
             {
-                cp.unverified_indexes.push(name.clone());
+                unverified_indexes.push(name.clone());
             }
             if cp.unverified_indexes.is_empty() && listed > 0 {
                 cp.status = IntegrityCheckpointStatus::Running;
