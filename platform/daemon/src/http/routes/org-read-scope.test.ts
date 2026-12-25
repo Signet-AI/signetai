@@ -1087,6 +1087,51 @@ test("B7 byte streaming preserves multibyte characters at every chunk boundary",
 		db.prepare("DELETE FROM session_transcripts WHERE session_key='b7-unicode'").run(),
 	);
 }, 60000);
+test("large scoped transcript reads preserve their checked row", async () => {
+	const content = "T".repeat(17 * 1024 * 1024);
+	getDbAccessor().withWriteTx((db) =>
+		db
+			.prepare(
+				"INSERT INTO session_transcripts(session_key,agent_id,content,harness,created_at,updated_at,speaker_user_id) VALUES ('ptr2-large','beta',?,'test',?,?,'bob')",
+			)
+			.run(content, at, at),
+	);
+	try {
+		const response = await request("/api/sessions/ptr2-large/transcript?agentId=beta", "bob");
+		expect(response.status).toBe(200);
+		expect(JSON.parse(response.body)).toMatchObject({ sessionKey: "ptr2-large", speakerUserId: "bob", content });
+	} finally {
+		getDbAccessor().withWriteTx((db) =>
+			db.prepare("DELETE FROM session_transcripts WHERE session_key='ptr2-large'").run(),
+		);
+	}
+}, 60000);
+
+test("large scoped JSON transcript exports preserve content and hide internal fields", async () => {
+	const content = "large export ".repeat(100_000).trimEnd();
+	getDbAccessor().withWriteTx((db) => {
+		const insert = db.prepare(
+			"INSERT INTO session_transcripts(session_key,agent_id,content,harness,created_at,updated_at,speaker_user_id) VALUES (?,'beta',?,'ptr2-export',?,?,'bob')",
+		);
+		for (let index = 0; index < 16; index++) insert.run(`ptr2-export-${index}`, `User: ${content}`, at, at);
+	});
+	try {
+		const response = await request("/api/sources/imports/export/transcripts?harness=ptr2-export&json=true", "bob");
+		expect(response.status).toBe(200);
+		expect(Buffer.byteLength(response.body)).toBeGreaterThan(16 * 1024 * 1024);
+		const records: unknown[] = JSON.parse(response.body);
+		expect(records).toHaveLength(16);
+		for (const record of records) {
+			expect(record).not.toHaveProperty("speaker_user_id");
+			expect(JSON.stringify(record)).toContain(content);
+		}
+	} finally {
+		getDbAccessor().withWriteTx((db) =>
+			db.prepare("DELETE FROM session_transcripts WHERE harness='ptr2-export'").run(),
+		);
+	}
+}, 60000);
+
 test("scoped JSON without references does not submit a pointer redaction job", async () => {
 	const { readPointerMiddleware } = await import("../../recall/scope/pointers");
 	const scoped = new Hono();

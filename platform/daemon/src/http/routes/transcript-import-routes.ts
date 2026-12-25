@@ -331,6 +331,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 			emitted = 0,
 			opened = false;
 		const encoder = new TextEncoder();
+		c.set("readPointersRedacted", true);
 		return new Response(
 			new ReadableStream<Uint8Array>({
 				async pull(controller) {

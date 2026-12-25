@@ -271,6 +271,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		if (resolved instanceof Response) return resolved;
 		const row = await transcriptDetail(resolved.scope, key, c.req.raw.signal);
 		if (!row) return c.json({ error: "Transcript not found" }, 404);
+		c.set("readPointersRedacted", true);
 		return c.json(row);
 	});
 
