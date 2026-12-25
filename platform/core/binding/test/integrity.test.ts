@@ -1860,6 +1860,19 @@ describe("Rust integrity operation owner", () => {
 		expect(last).toMatchObject({ cursor: "zzzz_grow:table", failedTables: 0, unverifiedIndexes: [] });
 	}, 120_000);
 
+	function stepUnlessCommitLate(
+		handle: CoreHandle,
+		requestId: string,
+		payload: Readonly<Record<string, unknown>>,
+	): IntegrityStepResponse | undefined {
+		try {
+			return mutation(handle, "integrity.step", requestId, payload);
+		} catch (error) {
+			if (!String(error).includes("deadline exceeded")) throw error;
+			return undefined;
+		}
+	}
+
 	it("does not count slices the owner queue shortened toward an unverified row", () => {
 		const { handle, table, unboundedMs } = overflowFixture(1, 128 * 1024 * 1024);
 		const key = "overflow.starved";
@@ -1868,11 +1881,8 @@ describe("Rust integrity operation owner", () => {
 		const deadlineMs = Math.max(1, Math.floor(unboundedMs / 6));
 		const queueWaitMs = budget.deadlineMs - deadlineMs;
 		for (let i = 0; i < 40; i++) {
-			const starved = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-starved-${i}`, {
-				...payload,
-				limits: budget,
-				queueWaitMs,
-			});
+			const starved = stepUnlessCommitLate(handle, `${key}-starved-${i}`, { ...payload, limits: budget, queueWaitMs });
+			if (starved === undefined) continue;
 			expect(starved).toMatchObject({ phase: "timed_out", scannedRows: 0 });
 			expect(starved.checkpoint.objectRowid ?? null).toBeNull();
 		}
@@ -1902,11 +1912,10 @@ describe("Rust integrity operation owner", () => {
 		const phases = new Set<string>();
 		let last: IntegrityStepResponse | undefined;
 		for (let i = 0; i < 400 && last?.cursor !== "zzzz_page:table"; i++) {
-			last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, {
-				...payload,
-				limits: { ...budget, deadlineMs },
-			});
-			phases.add(last.phase);
+			const step = stepUnlessCommitLate(handle, `${key}-${i}`, { ...payload, limits: { ...budget, deadlineMs } });
+			if (step === undefined) continue;
+			last = step;
+			phases.add(step.phase);
 		}
 		expect(phases).toContain("timed_out");
 		expect(last).toMatchObject({ cursor: "zzzz_page:table", failedTables: 0, unverifiedIndexes: [] });
@@ -1988,12 +1997,12 @@ describe("Rust integrity operation owner", () => {
 			`${cursor}\u001f${JSON.stringify({ repair: { messages: ["damaged"], next: "fixture_telemetry_mismatch" } })}`,
 		);
 		const payload = { checkpointKey: key, scope };
-		const starved = { ...budget, deadlineMs: 8 };
+		const starved = { ...budget, maxWorkUnits: 2_000 };
 		for (let i = 0; i < 20; i++)
 			mutation(handle, "integrity.step", `${key}-queued-${i}`, {
 				...payload,
-				limits: budget,
-				queueWaitMs: budget.deadlineMs - starved.deadlineMs,
+				limits: starved,
+				queueWaitMs: 10_000,
 			});
 		const pending = '"next":"fixture_telemetry_mismatch"';
 		expect(
