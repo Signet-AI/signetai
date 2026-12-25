@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { join } from "node:path";
 
-test("Actual remember and prompt capture helper overhead stays below 1ms p95", async () => {
+test("Actual remember and prompt capture helper overhead stays below 5ms p95", async () => {
 	const child = Bun.spawn(
 		[process.execPath, join(import.meta.dir, "../../../evals/compartment-writes/helper-overhead.ts")],
 		{
