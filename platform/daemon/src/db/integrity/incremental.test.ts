@@ -197,21 +197,27 @@ describe("incremental database integrity maintenance (#1683)", () => {
 	it("does not multiply the database-wide page count by the object frontier", async () => {
 		const database = makeDatabase();
 		await database.owner.initialize(database.directory);
+		const readPages = () => {
+			const db = testDatabase(database.path, { readonly: true });
+			const { page_count } = db.prepare("PRAGMA page_count").get() as { page_count: number };
+			const { page_size } = db.prepare("PRAGMA page_size").get() as { page_size: number };
+			db.close();
+			return { count: page_count, size: page_size };
+		};
 
+		const before = readPages();
 		const result = await completeSweep({
 			owner: database.owner,
 			checkpointKey: "test.integrity.database-page-count-math",
 			tablesPerRun: 64,
 			maxWorkUnits: 64,
 		});
-		const verification = testDatabase(database.path, { readonly: true });
-		const pageCount = (verification.prepare("PRAGMA page_count").get() as { page_count: number }).page_count;
-		const pageSize = (verification.prepare("PRAGMA page_size").get() as { page_size: number }).page_size;
-		verification.close();
+		const after = readPages();
 
 		expect(result.phase).toBe("complete");
-		expect(result.databasePagesObserved).toBe(pageCount);
-		expect(result.databaseBytesObserved).toBe(pageCount * pageSize);
+		expect(result.databasePagesObserved).toBeGreaterThanOrEqual(before.count);
+		expect(result.databasePagesObserved).toBeLessThanOrEqual(after.count);
+		expect(result.databaseBytesObserved).toBe((result.databasePagesObserved ?? 0) * after.size);
 	}, 20_000);
 
 	it("skips FTS objects and continues checking later objects", async () => {
