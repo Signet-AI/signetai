@@ -981,6 +981,7 @@ describe("manual verification of a parked migration checkpoint", () => {
 					return false;
 				}
 			};
+			const entered = join(fixture.directory, "resolution-entered");
 			const parent = spawnChild(
 				process.execPath,
 				[
@@ -989,7 +990,11 @@ describe("manual verification of a parked migration checkpoint", () => {
 					fixture.directory,
 					fixture.key,
 				],
-				{ detached: true, stdio: ["ignore", "pipe", "inherit"] },
+				{
+					detached: true,
+					env: { ...process.env, SIGNET_TEST_RESOLUTION_ENTERED: entered },
+					stdio: ["ignore", "pipe", "inherit"],
+				},
 			);
 			const parentExited = new Promise<void>((resolve) => parent.once("exit", () => resolve()));
 			const group = parent.pid;
@@ -1012,12 +1017,15 @@ describe("manual verification of a parked migration checkpoint", () => {
 				ownerPid = event.ownerPid;
 				expect(ownerPid).toBeGreaterThan(0);
 				expect(alive(ownerPid)).toBe(true);
+				expect(existsSync(entered)).toBe(true);
+				expect(existsSync(`${entered}.error`)).toBe(false);
 				const killedAt = Date.now();
 				parent.kill("SIGKILL");
 				await parentExited;
 				while (alive(ownerPid) && Date.now() - killedAt < 60_000) await Bun.sleep(25);
 				expect(alive(ownerPid)).toBe(false);
 				expect(Date.now() - killedAt).toBeLessThan(5_000);
+				expect(readFileSync(`${entered}.error`, "utf8")).toBe("OWNER_ORPHANED");
 				const after = openConnection(fixture.dbPath, {
 					repair: true,
 					networkFilesystem: false,
