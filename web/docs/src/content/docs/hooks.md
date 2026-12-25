@@ -14,7 +14,7 @@ Most harnesses reach the hooks through `signet hook <name>`, a plugin, or an ext
 | Session start | A session begins or is cleared | Returns identity, `MEMORY.md`, and previews of ranked memories |
 | Prompt submit | Before each user turn | Records the turn and recalls memories when the prompt names a known entity |
 | Stop | The agent finishes a turn | Records the agent's reply |
-| Pre-compaction | Before the harness compacts its context | Returns instructions for writing a summary |
+| Pre-compaction | Before the harness compacts its context | Records a checkpoint |
 | Compaction complete | After compaction | Saves the summary and lets earlier memories be delivered again |
 | Session end | A session ends, forks, switches, or is deleted | Queues transcript capture for Dreaming |
 
@@ -28,7 +28,7 @@ Prompt submit runs on every user turn but adds memory only when it has a reason 
 
 ### Compaction
 
-When a harness compacts its context, the agent loses earlier turns. Pre-compaction gives the harness instructions for a durable summary. Compaction complete saves that summary as a `session_summary` memory linked to the session.
+When a harness compacts its context, the agent loses earlier turns. Pre-compaction records a checkpoint first. The harness then writes its summary with its own prompt; Signet adds nothing to it. Compaction complete saves that summary as a `session_summary` memory linked to the session.
 
 If you build an integration, send `project` with [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) so the summary is filed under the right project.
 
@@ -70,7 +70,7 @@ A transcript is evidence, not memory. Hooks do not extract memories from it, but
 
 ### Turn and final boundaries
 
-Each connector maps its harness's own events to two kinds of boundary. A turn boundary marks the end of a reply. A final boundary marks the end of the session. In the table, the CLI session-end event is the event `signet hook session-end` assumes when the harness payload names none.
+Each connector maps its harness's own events to two kinds of boundary. A turn boundary marks the end of a reply. A final boundary closes the session, on a local or a remote daemon. In the table, the CLI session-end event is the event `signet hook session-end` assumes when the harness payload names none.
 
 Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-session-sweep` for lifecycle-capable connectors; these are not claims of native callbacks.
 
@@ -82,14 +82,36 @@ Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-sessio
 | Kimi (`kimi`) | `SessionEnd` | None | `SessionEnd` |
 | Hermes Agent (`hermes-agent`) | `on_session_end` | Existing live-turn recording | `on_session_end` |
 | OpenCode (`opencode`) | None | `session.idle` | `session.deleted` |
-| OpenClaw (`openclaw`) | None | `agent_end` | Explicit Signet final reasons only |
-| Pi (`pi`) | None | Existing live prompt recording | `session_shutdown`, `session_switch`, `session_fork` |
-| Oh My Pi (`oh-my-pi`) | None | Existing live prompt recording | `session_shutdown`, `session_switch`, `session_fork`, `session_branch` |
+| OpenClaw (`openclaw`) | None | `agent_end` | `session_end`, except when OpenClaw compacts the session |
+| Pi (`pi`) | None | `agent_end` | `session_shutdown`, `session_switch`, `session_fork` |
+| Oh My Pi (`oh-my-pi`) | None | `agent_end` | `session_shutdown`, `session_switch`, `session_fork`, `session_branch` |
 | Forge (`forge`) | None | No lifecycle hook emitter | None |
 | Gemini (`gemini`) | None | No lifecycle hook emitter | None |
 | Unreal (`unreal`) | None | No lifecycle hook emitter | None |
 
-Codex, Muse Code, and OpenClaw have no verified native final event. Their sessions close through the explicit Signet final reasons or the stale-session sweep.
+Codex and Muse Code have no verified native final event. Their sessions close through the explicit Signet final reasons or the stale-session sweep.
+
+What each integration handles during a session:
+
+| Connector | Session closes at | Per-turn context | Replies recorded at | Checkpoint before compaction | Compaction summary from |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code (`claude-code`) | `SessionEnd` | `dynamicContext`, `clockContext` | Turn end | `PreCompact` | None |
+| Codex (`codex`) | None | `dynamicContext`, `clockContext` | None | None | None |
+| Muse Code (`muse-code`) | None | `dynamicContext`, `clockContext` | Turn end | None | None |
+| Kimi (`kimi`) | `SessionEnd` | `dynamicContext`, `clockContext` | None | None | None |
+| Hermes Agent (`hermes-agent`) | `on_session_end` | `dynamicContext`, `clockContext` | Turn end | `on_pre_compress` | None |
+| OpenCode (`opencode`) | `session.deleted` | `dynamicContext`, `clockContext` | Turn end | `experimental.session.compacting` | `session.compacted` |
+| OpenClaw (`openclaw`) | `session_end` | `dynamicContext`, `clockContext` | Turn end | `before_compaction` | `after_compaction` |
+| Pi (`pi`) | `session_shutdown` | `dynamicContext`, `clockContext` | Turn end | `session_before_compact` | `session_compact` |
+| Oh My Pi (`oh-my-pi`) | `session_shutdown` | `dynamicContext`, `clockContext` | Turn end | `session.compacting` | `session_compact` |
+| Forge (`forge`) | None | None | None | None | None |
+| Gemini (`gemini`) | None | None | None | None | None |
+| Unreal (`unreal`) | None | None | None | None | None |
+
+- Claude Code and Muse Code give their hooks only the final message of a turn. The others marked "Turn end" record everything the assistant wrote since your last message.
+- Signet reads Codex replies from Codex's own session files.
+- The hooks installed in Kimi carry no replies, and Kimi does not use all the context its hooks return; see [Kimi Code](/harnesses/kimi/#what-happens-during-a-session).
+- Where the last column says "None", Signet saves no compaction summary.
 
 A connector that targets a remote instance reads the transcript file on your machine and uploads its contents. See [Remote harness connectors](/remote-connectors/).
 

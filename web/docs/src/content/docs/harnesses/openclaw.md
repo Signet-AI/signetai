@@ -54,9 +54,10 @@ Before connect changes a config, it saves the earlier version, without Signet AP
 | `before_prompt_build`, `before_agent_start` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Sends the latest user message and adds recall for the turn |
 | `message_received`, `before_tool_call` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Fetches agent messages for the next prompt |
 | `before_prompt_build`, `before_agent_start`, periodically | [`POST /api/hooks/session-checkpoint-extract`](/api/sessions-hooks/#post-apihookssession-checkpoint-extract) | Records a checkpoint |
-| `before_compaction` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Adds Signet's summary guidance to the compaction |
+| `before_compaction` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint. OpenClaw compacts with its own prompt |
 | `after_compaction` | [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) | Sends the summary |
-| `agent_end` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Records the turn |
+| `agent_end` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records everything the assistant wrote since your last message. With a remote daemon, uploads a transcript snapshot to [`session-end`](/api/sessions-hooks/#post-apihookssession-end) instead |
+| `session_end` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session. Skipped when the reason is `compaction` |
 
 `agent_end` is a turn boundary, not the end of the session. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 

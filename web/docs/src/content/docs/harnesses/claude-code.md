@@ -3,7 +3,7 @@ title: "Claude Code"
 description: "Connect Signet to Claude Code with command hooks in ~/.claude/settings.json and an MCP server in ~/.claude.json."
 ---
 
-The Claude Code connector installs command hooks and an MCP server. Each Claude Code session gets Signet identity and memory context at session start, recall on each prompt, messages from other agents, and summary instructions before compaction. The MCP tools let the agent search and save memory when it decides to.
+The Claude Code connector installs command hooks and an MCP server. Each Claude Code session gets Signet identity and memory context at session start, recall on each prompt, and messages from other agents. The MCP tools let the agent search and save memory when it decides to.
 
 ## Requirements
 
@@ -51,14 +51,14 @@ See the [MCP server reference](/mcp/) for the tools.
 | `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Adds identity and memory context to the session. When a local daemon is offline or times out, the hook adds the workspace identity files instead. |
 | `UserPromptSubmit` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the prompt and adds recalled memory and the current time. |
 | `PreToolUse` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Adds unread messages from other agents. |
-| `PreCompact` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Adds summary instructions to Claude Code's compaction. |
+| `PreCompact` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint. Claude Code compacts with its own instructions. |
 | `Stop` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records the turn's final reply. |
-| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Reports the end of the session. With a remote daemon, also uploads the transcript. |
+| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session and queues capture of its transcript file. After `/clear`, a local daemon captures nothing. |
 | `SessionStart`, `Stop` | [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake) | Waits in the background and wakes an idle session when another agent sends it a direct message. See [Direct-message wake](/hooks/#direct-message-wake). |
 
 `Stop` is a turn boundary and `SessionEnd` is a final boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 
-The `Stop` hook runs in the background. In print mode (`claude -p`), Claude Code can exit before it finishes, so the last reply can be missing.
+The `Stop` hook runs in the background. In print mode (`claude -p`), Claude Code can exit before it finishes, so the last reply can be missing until Signet reads the transcript file.
 
 ## Configuration
 

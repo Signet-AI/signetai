@@ -655,8 +655,8 @@ show as is. A bypassed session adds `bypassed: true`; an internal call adds
 
 ### POST /api/hooks/pre-compaction
 
-Called before context compaction. Returns instructions for the harness's
-compaction prompt.
+Called before context compaction. Records a checkpoint and returns summary
+instructions. Signet's own integrations do not pass them to the harness.
 
 ```json
 {

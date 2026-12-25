@@ -86,15 +86,17 @@ export const hookLifecycle = {
 		session_shutdown: "final",
 		"stale-session-sweep": "final",
 	},
+	sessionExit: "SessionEnd",
 } as const;
 ```
 
-A harness with no lifecycle hooks uses `sessionEndEvent: null` and `events: {}`. Then:
+`sessionExit` is the event the harness sends when a session really ends, or `null` if it has none. A harness with no lifecycle hooks uses `sessionEndEvent: null`, `events: {}`, and `sessionExit: null`. Then:
 
 1. Import the mapping in `surfaces/cli/src/lib/hook-lifecycle.ts`.
-2. Add a row for the harness to the table in [Turn and final boundaries](/hooks/#turn-and-final-boundaries) (`web/docs/src/content/docs/hooks.md`).
+2. Add a row for the harness to both tables in [Turn and final boundaries](/hooks/#turn-and-final-boundaries) (`web/docs/src/content/docs/hooks.md`).
+3. If the harness has lifecycle hooks, add its contract and a simulated host in `tests/support/hook-contract/`.
 
-`tests/integration/hook-lifecycle.test.ts` fails unless the files under `integrations/`, the CLI mapping, and the docs table match.
+`tests/integration/hook-lifecycle.test.ts` fails unless the files under `integrations/`, the CLI mapping, and the docs tables match. `tests/integration/hook-contract.test.ts` plays the simulated host against a real daemon.
 
 ## Register the connector
 
@@ -111,7 +113,7 @@ Then add a page at `web/docs/src/content/docs/harnesses/<id>.md`, a row on [Harn
 ## Test it
 
 - Run the package's tests and build, then exercise the built `dist/` and `bin/install.js`, not only the TypeScript source.
-- Run `bun test tests/integration/hook-lifecycle.test.ts`.
+- Run `bun run test:hermetic tests/integration/hook-lifecycle.test.ts tests/integration/hook-contract.test.ts`.
 - Point `HOME` and the harness's own config variable at a temporary directory before you connect or disconnect in a test. Never test against your real harness config.
 - Run the real harness against a test daemon. Start a session, send a prompt, and end the session. Confirm the session appears in `GET /api/sessions` and the transcript in `GET /api/sessions/:key/transcript`. If you cannot run the real harness, say so in the pull request.
 

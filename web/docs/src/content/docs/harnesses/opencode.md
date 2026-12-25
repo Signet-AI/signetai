@@ -3,7 +3,7 @@ title: "OpenCode"
 description: "Install the Signet plugin and MCP server into OpenCode, and see which OpenCode events reach the daemon."
 ---
 
-The OpenCode connector installs a Signet plugin and Signet's MCP server. The plugin adds Signet context when a session starts, recall on each prompt, messages from other agents, compaction guidance, and memory tools, and it records each user turn. The connector also writes your identity into OpenCode's global `AGENTS.md`.
+The OpenCode connector installs a Signet plugin and Signet's MCP server. The plugin adds Signet context when a session starts, recall on each prompt, messages from other agents, and memory tools, and it records each user turn and reply. The connector also writes your identity into OpenCode's global `AGENTS.md`.
 
 ## Requirements
 
@@ -49,8 +49,9 @@ The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun
 | `chat.message` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the user turn and fetches recall and the current time |
 | `experimental.chat.system.transform`, `tool.execute.before` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Fetches unread messages from other agents |
 | `tool.execute.after` for the `skill` tool | `POST /api/hooks/skill-invocation` | Records the skill use |
-| `experimental.session.compacting` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Adds Signet's summary guidelines to the compaction prompt |
-| `session.idle` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Reports the end of a turn. With a remote daemon, also uploads a transcript snapshot |
+| `experimental.session.compacting` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint. OpenCode compacts with its own prompt |
+| `session.compacted` | [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) | Sends the summary OpenCode wrote |
+| `session.idle` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records everything the assistant wrote since your last message. With a remote daemon, uploads a transcript snapshot to [`session-end`](/api/sessions-hooks/#post-apihookssession-end) instead |
 | `session.deleted` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session. The daemon queues capture of the turns it recorded |
 
 `session.idle` is a turn boundary, not a session end. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).

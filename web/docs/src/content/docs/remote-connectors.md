@@ -102,7 +102,7 @@ signet logout --all
 
 If the daemon cannot be reached, `logout` still clears the local login and exits nonzero. Sessions on the server might still be active until you revoke them from a signed-in client.
 
-When a session ends while the daemon is unavailable or your credential is rejected, Signet keeps a reference to the transcript and sends it later. Keep the original transcript file unchanged until then. After a rejected credential, sign in to the same instance and reconnect or run `doctor` to send it.
+When a session ends while the daemon is unavailable or your credential is rejected, Signet keeps a reference to the transcript and sends it later. Keep the original transcript file unchanged until then. If the file is gone before it is uploaded, Signet still closes the session, but without that transcript. After a rejected credential, sign in to the same instance and reconnect or run `doctor` to send it.
 
 ## Troubleshooting
 

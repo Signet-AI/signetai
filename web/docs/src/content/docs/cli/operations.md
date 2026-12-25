@@ -215,17 +215,17 @@ See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use ea
 
 ## `signet repair background-sessions`
 
-Earlier versions could capture Signet's own background agent runs (Dreaming, daily briefs, and other [ACPX](/configuration/inference-routing/#acpx-targets) work) as if they were your sessions. Signet now skips a session file that names its own run directory in the first 100 lines and the first 256 KB; a file that names it only later is still captured. This command finds the ones already stored for one agent and removes them with the memories derived only from them. A session matches only when it is stored with the exact `acpx-background` directory this workspace uses for its own runs, now or in the older `.daemon` layout. If one of those is a symlink, the directory it points to matches too, so check that you do not work there yourself. Earlier versions stored many Claude Code runs without a directory; the command cannot tell those from your own sessions and leaves them alone.
+Earlier versions could capture Signet's own background agent runs, such as Dreaming through [ACPX](/configuration/inference-routing/#acpx-targets), as if they were your sessions. This command finds those sessions for one agent. With `--apply`, it removes them and the memories derived only from them.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--agent <id>` | the daemon's agent | Agent whose captured sessions to check. |
-| `--apply` | off | Purge. Without it the command only counts what it would remove. |
-| `--json` | off | Print the daemon response as JSON, including the session keys in a preview. |
+| `--agent <id>` | the daemon's agent | Agent whose sessions to check. |
+| `--apply` | off | Purge. Without it, the command previews. |
+| `--json` | off | Print the daemon response, including session keys in a preview. |
 
-Each run purges up to 50 sessions for up to a minute and says how many remain; repeat it until none do. With `--apply` it exits `1` while sessions remain, including one whose purge has started but not finished. A preview exits `0` even when it finds sessions. Both exit `1` when the repair is refused or fails.
+Only the stored directory decides. A session matches when it is stored with this workspace's `acpx-background` directory, its older `.daemon` location, or the directory either one links to. If one is a symlink, check that you do not work in its target. Sessions stored without a directory, as earlier versions did for many Claude Code runs, are kept.
 
-Only the stored directory decides. Background runs in any other directory are left alone, such as those of another or moved workspace. A target with its own `cwd`, or with `hooks` set to `inherit` or `enabled`, normally runs elsewhere and is left alone too, but its sessions match if it ran in one of the directories above. Before this version, a target with no `hooks` setting also ran outside that directory. Delete sessions the command leaves alone with [`DELETE /api/sessions/:key/transcript`](/api/sessions-hooks/#delete-apisessionskeytranscript).
+Each run purges up to 50 sessions and says how many remain. With `--apply`, it exits `1` until none do, or when the repair is refused. A preview exits `0` even when it finds sessions.
 
 ```bash
 signet repair background-sessions

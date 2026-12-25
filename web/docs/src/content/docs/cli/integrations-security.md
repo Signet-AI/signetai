@@ -125,7 +125,7 @@ Harness integrations call these commands. You rarely run them yourself.
 | `signet hook wake` | Wait for a direct message and wake the session. See [Direct message wake](/hooks/#direct-message-wake). |
 | `signet hook stop` | Record the reply that ends a turn. |
 | `signet hook session-end` | Close the session and queue its transcript for Dreaming. |
-| `signet hook pre-compaction` | Return summary instructions before the harness compacts the session. |
+| `signet hook pre-compaction` | Record a checkpoint before the harness compacts the session. Prints nothing without `--json`. |
 | `signet hook compaction-complete` | Save the summary after compaction. |
 | `signet hook synthesis` | Print the rendered `MEMORY.md` without writing it. To run Dreaming, use [`signet dream trigger`](/cli/knowledge/#signet-dream). |
 | `signet hook remember`, `signet hook recall` | Save or recall memories from a JSON payload on stdin, for older integrations. |
