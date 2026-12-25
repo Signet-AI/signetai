@@ -20,6 +20,12 @@ export class DbOwnerClosedError extends DbOwnerError {
 	}
 }
 
+export class DbOwnerReplacingError extends DbOwnerError {
+	constructor() {
+		super("DB_OWNER_REPLACING", "DB owner is being replaced");
+	}
+}
+
 export class DbOwnerEpochRetiredError extends DbOwnerError {
 	constructor() {
 		super("STALE_EPOCH", "another owner took over this workspace");

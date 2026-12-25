@@ -11,7 +11,7 @@ import { type PurgeBatchResult, purgeAuthoredMemoryBatchInTx } from "../../auth/
 import type { DbAccessor, ReadDb, WriteDb } from "./accessor";
 import { getDbAccessor, getDbAccessorPath, hasDbAccessor, resolveSqliteAgentsDir } from "./accessor";
 import { isDbAccessorClosing, registerDbAccessorCloseParticipant } from "./accessor-lifecycle";
-import { DbOwnerClosedError } from "./errors";
+import { DbOwnerClosedError, DbOwnerError, DbOwnerReplacingError } from "./errors";
 import {
 	createDbOwnerClient,
 	DbOwnerAdmissionError,
@@ -485,6 +485,7 @@ const retiredClientClosures = new Map<string, Promise<void>>();
 const closingOwners = new Map<string | undefined, Promise<void>>();
 const lifetimes = new Map<string, AbortController>();
 const closedAccessors = new WeakSet<DbAccessor>();
+let lastClosedAccessorPath: string | undefined;
 
 function assertOwnerAdmissionOpen(dbPath?: string): void {
 	if (isDbAccessorClosing() || closingOwners.has(undefined) || closingOwners.has(dbPath)) {
@@ -519,7 +520,7 @@ export async function registerDbOwnerClient(dbPath: string, owner: DbOwnerClient
 	const signal = dbOwnerLifetime(dbPath);
 	const identity = await dbIdentity(dbPath);
 	assertOwnerOpen(signal);
-	if (retiredClientClosures.has(dbPath)) throw new DbOwnerClosedError();
+	if (retiredClientClosures.has(dbPath)) throw new DbOwnerReplacingError();
 	const current = clients.get(dbPath);
 	if (current !== undefined && current.owner !== owner)
 		throw new Error("A different DB owner is already registered for this workspace");
@@ -540,7 +541,7 @@ async function resolveDbOwnerClient(
 	assertOwnerOpen(signal);
 	const retiredClosure = retiredClientClosures.get(dbPath);
 	if (retiredClosure !== undefined) {
-		if (startup === undefined) throw new DbOwnerClosedError();
+		if (startup === undefined) throw new DbOwnerReplacingError();
 		await retiredClosure;
 		assertOwnerOpen(signal);
 	}
@@ -663,14 +664,17 @@ export async function getDbOwner(dbPath?: string): Promise<DbOwnerClient> {
 	if (registered !== undefined) return registeredOwnerProxy(registered);
 	if (hasDbAccessor()) {
 		const path = getDbAccessorPath();
-		if (!clients.has(path) && closedAccessors.has(getDbAccessor())) throw new DbOwnerClosedError();
+		if (!clients.has(path) && !retiredClientClosures.has(path) && closedAccessors.has(getDbAccessor()))
+			throw new DbOwnerClosedError();
 		return await resolveDbOwnerClient(path, dbOwnerLifetime(path));
 	}
-	if (dbPath !== undefined && clients.has(dbPath)) {
+	if (dbPath !== undefined && (clients.has(dbPath) || retiredClientClosures.has(dbPath))) {
 		return await resolveDbOwnerClient(dbPath, dbOwnerLifetime(dbPath));
 	}
 	if (isolatedTestAccessor !== null) return inlineOwner(isolatedTestAccessor);
-	throw new DbOwnerClosedError();
+	if (lastClosedAccessorPath !== undefined && (dbPath === undefined || dbPath === lastClosedAccessorPath))
+		throw new DbOwnerClosedError();
+	throw new DbOwnerError("DB_OWNER_NOT_INITIALIZED", "DB owner is not initialized");
 }
 export async function getDbRecallOwner(dbPath?: string): Promise<DbOwnerClient> {
 	return getDbOwner(dbPath);
@@ -1247,7 +1251,10 @@ export function closeDbOwner(dbPath?: string): Promise<void> {
 registerDbAccessorCloseParticipant({
 	name: "db-owner",
 	order: 100,
-	close: closeDbOwner,
+	close: (dbPath) => {
+		if (dbPath !== undefined) lastClosedAccessorPath = dbPath;
+		return closeDbOwner(dbPath);
+	},
 });
 
 export async function dbOwnerSourceEvidenceEligibility(

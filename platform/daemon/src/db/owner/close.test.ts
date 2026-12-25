@@ -7,12 +7,13 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { closeDbAccessor, initDbAccessor } from "./accessor";
 import { registerDbAccessorCloseParticipant } from "./accessor-lifecycle";
-import { createDbOwnerClient } from "./client";
+import { createDbOwnerClient, isDbOwnerUnavailable } from "./client";
 import {
 	closeDbOwner,
 	dbOwnerBatch,
 	dbOwnerQuery,
 	dbOwnerTransaction,
+	getDbOwner,
 	registerDbOwnerClient,
 	startDbOwnerWithRole,
 } from "./runtime";
@@ -151,6 +152,55 @@ test("close releases a restart waiting for retired transport reaping", async () 
 		}
 	});
 });
+
+test("a lookup before startup reports not initialized without spawning", async () => {
+	const spawn = spyOn(core, "spawnHidden");
+	try {
+		expect(await reason(getDbOwner())).toMatchObject({ code: "DB_OWNER_NOT_INITIALIZED" });
+		expect(spawn).not.toHaveBeenCalled();
+	} finally {
+		spawn.mockRestore();
+	}
+});
+
+for (const accessor of [false, true]) {
+	test(`a lookup reports an active owner replacement (accessor=${accessor})`, async () => {
+		const directory = await mkdtemp(join(tmpdir(), "db-owner-replacing-"));
+		const dbPath = join(directory, "signet.db");
+		const owner = createDbOwnerClient({ dbPath });
+		const hold = Promise.withResolvers<void>();
+		const entered = Promise.withResolvers<void>();
+		const close = spyOn(owner, "close").mockImplementationOnce(() => {
+			entered.resolve();
+			return hold.promise;
+		});
+		if (accessor) initDbAccessor(dbPath, { agentsDir: directory });
+		try {
+			await registerDbOwnerClient(dbPath, owner);
+			const replacing = startDbOwnerWithRole(dbPath, "generic");
+			const settled = reason(replacing);
+			try {
+				await within(entered.promise);
+				const lookup = await within(reason(getDbOwner(accessor ? undefined : dbPath)));
+				expect(lookup).toMatchObject({ code: "DB_OWNER_REPLACING" });
+				expect(isDbOwnerUnavailable(lookup)).toBe(true);
+				expect(await within(reason(registerDbOwnerClient(dbPath, owner)))).toMatchObject({
+					code: "DB_OWNER_REPLACING",
+				});
+			} finally {
+				hold.resolve();
+				await settled;
+			}
+			expect((await replacing).health().state).toBe("ready");
+		} finally {
+			close.mockRestore();
+			await owner.close();
+			if (accessor) await closeDbAccessor();
+			else await closeDbOwner(dbPath);
+			await rm(directory, { recursive: true, force: true });
+		}
+	});
+}
 
 for (const variant of ["same turn", "next microtask", "accessor only"]) {
 	test(`rejects a read at close without spawning another owner (${variant})`, async () => {
