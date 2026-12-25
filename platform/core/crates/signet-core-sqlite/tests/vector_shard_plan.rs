@@ -1,7 +1,13 @@
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
 use signet_core::compartments::{EmbeddingProjection, sync_embedding_compartment};
 use signet_core::executor::on_connection;
-use signet_core::isolation_contract::SearchVectorRequest;
+use signet_core::isolation_classifications::classification_mutate;
+use signet_core::isolation_contract::{ClassificationMutateRequest, SearchVectorRequest};
 use signet_core::isolation_search::search_vector;
+use signet_core::isolation_shards::bridge;
 use signet_core::maintenance_contract::{IndexAdmissionRepairStepRequest, VectorRepairPhase};
 use signet_core::offline_vector::admission_repair_step;
 use signet_core::storage::{Changes, Connection, Params, RowVisitor, Rows};
@@ -15,6 +21,8 @@ const PARTITIONS: usize = 192;
 struct Observed {
     inner: Sqlite,
     plans: Vec<Vec<String>>,
+    expire_after: Option<&'static str>,
+    expired: Rc<Cell<bool>>,
 }
 
 impl Observed {
@@ -35,6 +43,15 @@ impl Observed {
 }
 
 impl Connection for Observed {
+    fn deadline(&self, budget: Duration) -> Result<Box<dyn Fn() -> bool>> {
+        if self.expire_after.is_none() {
+            return self.inner.deadline(budget);
+        }
+        self.expired.set(false);
+        let expired = Rc::clone(&self.expired);
+        Ok(Box::new(move || budget.is_zero() || expired.get()))
+    }
+
     fn execute_batch(&mut self, sql: &str) -> Result<()> {
         self.inner.execute_batch(sql)
     }
@@ -43,7 +60,11 @@ impl Connection for Observed {
     }
     fn query(&mut self, sql: &str, params: Params<'_>) -> Result<Rows> {
         self.observe(sql, params)?;
-        self.inner.query(sql, params)
+        let rows = self.inner.query(sql, params)?;
+        if !rows.is_empty() && self.expire_after.is_some_and(|needle| sql.contains(needle)) {
+            self.expired.set(true);
+        }
+        Ok(rows)
     }
     fn query_each(
         &mut self,
@@ -191,6 +212,8 @@ fn admitted_partition_selection_uses_the_covering_admission_index() {
     let mut observed = Observed {
         inner,
         plans: Vec::new(),
+        expire_after: None,
+        expired: Rc::default(),
     };
     let response =
         on_connection(&mut observed, false, |tx| search_vector(tx, &request)).expect("search");
@@ -207,4 +230,108 @@ fn admitted_partition_selection_uses_the_covering_admission_index() {
     }
     drop(observed);
     std::fs::remove_dir_all(&directory).expect("cleanup");
+}
+
+struct Fence {
+    directory: std::path::PathBuf,
+    conn: Observed,
+    execute: ClassificationMutateRequest,
+}
+
+impl Fence {
+    fn new(name: &str) -> Self {
+        let directory = std::env::temp_dir().join(format!("signet-{name}-{}", std::process::id()));
+        std::fs::create_dir(&directory).expect("directory");
+        let path = directory.join("fixture.db");
+        let mut conn = Observed {
+            inner: fixture(path.to_str().expect("path")),
+            plans: Vec::new(),
+            expire_after: None,
+            expired: Rc::default(),
+        };
+        let base = serde_json::json!({ "base": "memories_fts" });
+        on_connection(&mut conn, true, |tx| {
+            bridge(tx, "shards.fts_prepare_writer", &base)
+        })
+        .expect("FTS writer");
+        conn.execute_batch("INSERT INTO classifications(id,name) VALUES('cls_fence','Fence')")
+            .expect("label");
+        let enqueue: ClassificationMutateRequest = serde_json::from_value(serde_json::json!({
+            "op": "enqueue", "requestId": "enqueue", "now": NOW, "principal": {"kind": "local"},
+            "id": "cls_fence", "target": {"kind": "memory", "id": "admitted-0", "agentId": "fanout-0"}, "remove": false
+        }))
+        .expect("enqueue request");
+        let queued = on_connection(&mut conn, true, |tx| classification_mutate(tx, &enqueue))
+            .expect("enqueue");
+        let value = serde_json::to_value(queued).expect("queued response");
+        let id = value["result"]["jobId"].as_str().expect("job id");
+        let execute = serde_json::from_value(serde_json::json!({
+            "op": "execute", "requestId": "execute", "now": NOW,
+            "principal": {"kind": "systemJob", "jobId": id, "agentId": "fanout-0"}, "jobId": id
+        }))
+        .expect("execute request");
+        Self {
+            directory,
+            conn,
+            execute,
+        }
+    }
+
+    fn turn(&mut self) -> serde_json::Value {
+        let execute = &self.execute;
+        let progress = on_connection(&mut self.conn, true, |tx| {
+            classification_mutate(tx, execute)
+        })
+        .expect("fence turn");
+        serde_json::to_value(progress).expect("progress")["result"].take()
+    }
+
+    fn repair_state(&mut self) -> Rows {
+        self.conn
+            .query("SELECT phase,job_id,(SELECT count(*) FROM fts_shard_dirty WHERE base='memories_fts') dirty FROM fts_shard_repairs WHERE base='memories_fts'", Params::None)
+            .expect("repair state")
+    }
+
+    fn dirty_a_row(&mut self) {
+        self.conn
+            .execute_batch("UPDATE memories SET content='fresh words' WHERE id='admitted-0'")
+            .expect("dirty row");
+    }
+
+    fn finish(mut self) {
+        self.conn.expire_after = None;
+        assert!((0..50).any(|_| self.turn()["status"] == "complete"));
+        drop(self.conn);
+        std::fs::remove_dir_all(self.directory).expect("cleanup");
+    }
+}
+
+#[test]
+fn expired_classification_turn_defers_dirty_fts_publication() {
+    let mut fence = Fence::new("expired-fence");
+    let base = serde_json::json!({ "base": "memories_fts" });
+    fence
+        .conn
+        .execute_batch("UPDATE fts_shard_repairs SET phase='pending' WHERE base='memories_fts'")
+        .expect("schedule background rebuild");
+    assert!((0..20).any(|_| {
+        on_connection(&mut fence.conn, true, |tx| {
+            bridge(tx, "shards.fts_repair_step", &base)
+        })
+        .expect("FTS repair step")["phase"]
+            == "prepared"
+    }));
+    fence.dirty_a_row();
+    fence.conn.expire_after = Some("SELECT DISTINCT base,rowid FROM fts_shard_pending_rows");
+    assert!((0..10).any(|_| {
+        let progress = fence.turn();
+        fence.conn.expired.get() && progress["phase"] == "preparing-shards"
+    }));
+    let state = fence.repair_state();
+    assert_eq!(
+        state.first("phase").and_then(Value::as_str),
+        Some("prepared")
+    );
+    assert_eq!(state.first("dirty").and_then(Value::as_i64), Some(1));
+    fence.finish();
 }

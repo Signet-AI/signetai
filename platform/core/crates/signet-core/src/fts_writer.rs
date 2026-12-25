@@ -910,6 +910,9 @@ fn repair_step(
     if updated > 0 {
         return Ok(step("copying", updated));
     }
+    if !turn.has_work() {
+        return Ok(step("copying", 0));
+    }
     if state.first("job_id") != Some(&Value::Null) {
         return Ok(step("busy", 0));
     }
