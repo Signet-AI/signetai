@@ -417,11 +417,14 @@ impl Instance {
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
                 let started = Instant::now();
                 let deadline = request.limits.deadline_ms;
+                let reserve = (deadline / 8).max(1);
+                let within = |deadline_ms: u64| MaintenanceBudget {
+                    deadline_ms: deadline_ms.max(1),
+                    ..request.limits.clone()
+                };
                 let mut scan = None;
-                let mut limits = request.limits.clone();
-                limits.deadline_ms = (deadline - deadline / 8).max(1);
                 let read = signet_core::executor::run_read(&mut self.conn, |tx| {
-                    tx.with_maintenance_budget(&limits, |tx| {
+                    tx.with_maintenance_budget(&within(deadline - deadline / 8), |tx| {
                         scan = signet_core::integrity_ops::step_scan(tx, &request)?;
                         match &scan {
                             Some(scan) => scan.read_result(),
@@ -430,29 +433,44 @@ impl Instance {
                     })
                 });
                 if let Err(error) = read
-                    && !scan
-                        .as_ref()
-                        .is_some_and(|scan| scan.witnessed_error(&error))
+                    && !scan.as_ref().is_some_and(|scan| {
+                        scan.witnessed_error(&error) || signet_core::integrity_ops::paused(&error)
+                    })
                 {
                     return Err(error);
                 }
-                limits.deadline_ms = deadline
-                    .saturating_sub(started.elapsed().as_millis().try_into().unwrap_or(u64::MAX))
-                    .max(1);
-                serde_json::to_value(signet_core::executor::run_write(
-                    &mut self.conn,
-                    self.epoch,
-                    Some(&request.request_id),
-                    op,
-                    fingerprint,
-                    &request.now,
-                    |tx| {
-                        tx.with_maintenance_budget(&limits, |tx| {
-                            signet_core::integrity_ops::step_commit(tx, &request, scan)
-                        })
-                    },
-                )?)
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                let left = deadline
+                    .saturating_sub(started.elapsed().as_millis().try_into().unwrap_or(u64::MAX));
+                let mut commit =
+                    |budget: MaintenanceBudget,
+                     scan: Option<&signet_core::integrity_ops::StepScan>| {
+                        signet_core::executor::run_write(
+                            &mut self.conn,
+                            self.epoch,
+                            Some(&request.request_id),
+                            op,
+                            fingerprint,
+                            &request.now,
+                            |tx| {
+                                tx.with_maintenance_budget(&budget, |tx| {
+                                    signet_core::integrity_ops::step_commit(tx, &request, scan)
+                                })
+                            },
+                        )
+                    };
+                let budget = if scan.as_ref().is_some_and(|scan| scan.repairs()) {
+                    within(left.saturating_sub(reserve))
+                } else {
+                    within(left.max(reserve))
+                };
+                let response = commit(budget, scan.as_ref()).or_else(|error| {
+                    match scan.as_ref().and_then(|scan| scan.without_repair(&error)) {
+                        Some(checkpoint) => commit(within(reserve), Some(&checkpoint)),
+                        None => Err(error),
+                    }
+                })?;
+                serde_json::to_value(response)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "integrity.checkpointGet" => {
                 let request: IntegrityCheckpointGetRequest = serde_json::from_value(payload)

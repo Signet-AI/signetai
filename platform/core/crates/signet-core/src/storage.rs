@@ -166,6 +166,10 @@ pub trait Connection {
         ))
     }
 
+    fn has_maintenance_headroom(&self) -> bool {
+        false
+    }
+
     fn is_autocommit(&self) -> bool;
 
     fn holds_write_transaction(&self) -> Option<bool> {

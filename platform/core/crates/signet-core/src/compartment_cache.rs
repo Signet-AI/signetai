@@ -256,6 +256,10 @@ impl<C: Connection> Connection for CompartmentConnection<C> {
         self.connection.set_read_guard(active);
     }
 
+    fn has_maintenance_headroom(&self) -> bool {
+        self.connection.has_maintenance_headroom()
+    }
+
     fn is_autocommit(&self) -> bool {
         self.connection.is_autocommit()
     }
