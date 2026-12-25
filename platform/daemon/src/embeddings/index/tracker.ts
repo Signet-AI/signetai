@@ -39,6 +39,8 @@ interface StaleRow {
 	readonly id: string;
 	readonly content: string;
 	readonly contentHash: string;
+	/** Owning agent of the memory; persisted embeddings are scoped to it. */
+	readonly agentId?: string | null;
 	readonly currentModel: string | null;
 }
 
@@ -79,6 +81,20 @@ function clearRowFailures(failures: FailureMap, row: StaleRow, model: string): v
 	}
 }
 
+function recordRowFailure(
+	failures: FailureMap,
+	row: StaleRow,
+	model: string,
+	pollMs: number,
+	now: number,
+): { readonly attempt: number; readonly retryAfterMs: number } {
+	const key = failureKey(row, model);
+	const attempt = (failures.get(key)?.count ?? 0) + 1;
+	const retryAfterMs = computeEmbeddingRetryBackoffMs(attempt, pollMs);
+	failures.set(key, { count: attempt, retryAt: now + retryAfterMs });
+	return { attempt, retryAfterMs };
+}
+
 export async function processEmbeddingCycle(
 	rows: readonly StaleRow[],
 	failures: FailureMap,
@@ -98,7 +114,6 @@ export async function processEmbeddingCycle(
 	let failed = 0;
 
 	for (const row of readyRows) {
-		const key = failureKey(row, embeddingCfg.model);
 		let vec: number[] | null = null;
 		try {
 			vec = await fetchEmbeddingFn(row.content, embeddingCfg);
@@ -116,17 +131,12 @@ export async function processEmbeddingCycle(
 
 		failed++;
 		failedRows.push(row);
-		const next = (failures.get(key)?.count ?? 0) + 1;
-		const wait = computeEmbeddingRetryBackoffMs(next, pollMs);
-		failures.set(key, {
-			count: next,
-			retryAt: now + wait,
-		});
+		const { attempt, retryAfterMs } = recordRowFailure(failures, row, embeddingCfg.model, pollMs, now);
 		logger.warn("embedding-tracker", "Embedding refresh failed, suppressing retries", {
 			memoryId: row.id,
 			contentHash: row.contentHash,
-			attempt: next,
-			retryAfterMs: wait,
+			attempt,
+			retryAfterMs,
 		});
 	}
 
@@ -217,6 +227,7 @@ export function startEmbeddingTracker(
 				return false;
 			}
 
+			let attempted: CycleResult | undefined;
 			try {
 				const cycle = await processEmbeddingCycle(
 					batch,
@@ -226,6 +237,7 @@ export function startEmbeddingTracker(
 					fetchEmbeddingFn,
 					now,
 				);
+				attempted = cycle;
 				failed += cycle.failed;
 				if (isSystemPressureHigh()) {
 					skippedCycles++;
@@ -248,13 +260,15 @@ export function startEmbeddingTracker(
 						(db: import("../../db/owner/accessor").WriteDb) => {
 							if (!isActiveEmbeddingConfig(db, embeddingCfg)) return false;
 							for (const { row, vector, contentHash } of cycle.results) {
+								// Stale rows span every agent; scope each embedding to its memory's owner.
+								const ownerId = row.agentId ?? agentId;
 								syncVecDeleteBySourceExceptHash(db, "memory", row.id, contentHash);
-								const compartment = evidenceCompartmentInTx(db, agentId, [{ kind: "memory", id: row.id }]);
+								const compartment = evidenceCompartmentInTx(db, ownerId, [{ kind: "memory", id: row.id }]);
 								const previous = db
 									.prepare(
 										"SELECT id FROM embeddings WHERE content_hash=? AND source_type='memory' AND source_id=? AND agent_id=? AND compartment_id IS ?",
 									)
-									.get(contentHash, row.id, agentId, compartment);
+									.get(contentHash, row.id, ownerId, compartment);
 								const embId = typeof previous?.id === "string" ? previous.id : randomUUID();
 								db.prepare(
 									`INSERT INTO embeddings
@@ -273,7 +287,7 @@ export function startEmbeddingTracker(
 									vectorToBlob(vector),
 									vector.length,
 									row.content,
-									agentId,
+									ownerId,
 									compartment,
 								);
 								syncVecInsert(db, embId, vector);
@@ -299,9 +313,16 @@ export function startEmbeddingTracker(
 				logger.debug("embedding-tracker", `Refreshed ${applied ? cycle.results.length : 0} embeddings`);
 				return applied && !budgeted && staleRows.length >= trackerCfg.batchSize;
 			} catch (error) {
+				// Back off rows that were embedded but not persisted, so a persistent
+				// persistence error cannot re-embed the same batch every poll.
+				const unpersisted = attempted?.results.map(({ row }) => row) ?? [];
+				for (const row of unpersisted) recordRowFailure(failures, row, embeddingCfg.model, trackerCfg.pollMs, now);
 				await finishEmbeddingRepairLease(accessor, admission.lease, {
 					successful: [],
-					failed: [],
+					failed: [...(attempted?.failedRows ?? []), ...unpersisted].map((row) => ({
+						id: row.id,
+						contentHash: row.contentHash,
+					})),
 					agentId,
 					model: embeddingCfg.model,
 					pollMs: trackerCfg.pollMs,
