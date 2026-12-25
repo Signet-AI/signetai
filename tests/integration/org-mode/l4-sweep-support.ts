@@ -83,7 +83,6 @@ export class WriteSweep {
 			assert(extension);
 			db.loadExtension(extension);
 			if (snapshotDeadline !== undefined) {
-				this.daemon.preload = join(import.meta.dir, "l4-snapshot-preload.ts");
 				const updated = db
 					.query("UPDATE auth_sessions SET last_used_at=? WHERE user_id=? AND kind='browser'")
 					.run(new Date(snapshotDeadline).toISOString(), this.userId);

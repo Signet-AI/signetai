@@ -1253,5 +1253,10 @@
 		"path": "platform/daemon/src/embeddings/vectors/projection-owner.ts",
 		"reason": "The vector projection runs through native index.project; the only remaining handler wrote documents for the retired /api/connectors subsystem.",
 		"retiredIn": "2026-12-21"
+	},
+	{
+		"path": "tests/integration/org-mode/l4-snapshot-preload.ts",
+		"reason": "The L4 snapshot fixture uses the production vector maintenance cadence now that idle passes are read-only.",
+		"retiredIn": "2026-12-25"
 	}
 ]
