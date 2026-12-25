@@ -405,8 +405,7 @@ Administrative repair operations. Every `/api/repair/*` and
 mode they return `409` with `reason: "tracked_job_required"`; use an
 organization operator job instead.
 
-**Request headers** (optional; `POST /api/repair/dead-memories/forget` ignores
-them and records fixed audit metadata)
+**Request headers** (optional)
 
 | Header | Description |
 |---|---|
@@ -457,7 +456,9 @@ cover every agent. Pruning, deduplicate, and dead-memories/forget never remove
 pinned rows. deduplicate, prune-chunk-groups, and prune-singleton-entities
 also accept `"scope": "all"`, without `agentId`, to run once per agent. With
 several agents, the result sums `affected`, joins the messages, and sets
-`details.agents` to their number.
+`details.agents` to their number. If one agent's run fails, the loop stops:
+`outcome` is that agent's, `details.failedAgent` names it, and
+`details.agentsNotReached` lists the rest. Earlier agents' changes are kept.
 
 **Resumable cursors.** relink-entities, backfill-hints, re-embed-migration, and
 prune-generic-entities return an opaque `cursor` string. Send it back unchanged
@@ -727,8 +728,9 @@ the agent's active memories.
 ### POST /api/repair/deduplicate
 
 Deduplicate one agent's memories by content hash, and optionally by vector
-similarity. Each group keeps one memory; the others are soft-deleted. Pinned
-memories and memories with a manual override are excluded.
+similarity. Only memories with the same project, scope, visibility, and set of
+classifications are merged. Each group keeps one memory; the others are
+soft-deleted. Pinned memories and memories with a manual override are excluded.
 
 **Request body** (optional)
 
@@ -739,9 +741,18 @@ memories and memories with a manual override are excluded.
 | `batchSize` | integer | `memory.pipelineV2.repair.dedupBatchSize` (100) | Most groups to process, 1–500. |
 | `dryRun` | boolean | `false` | Count without deleting. |
 | `semanticEnabled` | boolean | `false` | Also match by vector similarity. |
+| `cursor` | string | none | `details.cursor` from a similarity run that stopped early. |
 | `semanticThreshold` | number | `memory.pipelineV2.repair.dedupSemanticThreshold` (0.92) | 0–1. |
 
-Use `semanticEnabled` only in a workspace with one agent.
+If a request finds exact duplicates, it merges those and leaves the similarity
+search to the next request. A dry run counts both. The search starts from up to
+100 embedded memories, newest first, stops after about 10 seconds, and skips
+memories in a compartment.
+
+While work remains, `details.semanticStoppedEarly` is `true`. Send
+`details.cursor` as `cursor` in the next request; if it is `null`, repeat the
+same request. `cursor` needs `semanticEnabled` and a single agent. With
+`"scope": "all"`, `details.cursors` maps each unfinished agent to its cursor.
 
 Returns `RepairResult` plus `clusters` when it covers one agent.
 
@@ -883,15 +894,19 @@ have not been accessed recently, for one agent. Pinned memories are excluded.
 
 ### POST /api/repair/dead-memories/forget
 
-Soft-delete the supplied memories by ID for one agent. Pinned memories and
-other agents' memories are skipped.
+Soft-delete the supplied memories by ID for one agent. Each memory is checked
+against the dead-memory rule again. Pinned memories, other agents' memories, and
+memories that no longer qualify are skipped.
+
+**Query parameters**: `maxConfidence` and `maxAccessDays`, as in the list route.
+Pass the values you listed with.
 
 **Request body**: `{ "ids": ["mem-1", "mem-2"], "agentId": "default" }`. `ids`
 must be a non-empty array of at most 500 non-empty strings; otherwise `400`.
 
 **Response**: `{ "forgotten": 1, "requested": 2, "skipped": 1 }`. `skipped`
-counts IDs that were pinned, already deleted, not found, or owned by another
-agent.
+counts IDs that were pinned, already deleted, not found, owned by another agent,
+or no longer dead.
 
 ### POST /api/repair/migration-verify
 
