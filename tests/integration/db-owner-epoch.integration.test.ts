@@ -149,6 +149,7 @@ test("real daemon permanently retires stale writes while reads remain available"
 			body: JSON.stringify({ agentId: "default", query: "epoch handoff", limit: 5 }),
 		});
 		expect(recall.status, `${await recall.clone().text()}\n${output}`).toBe(200);
+		expect(await recall.json()).toMatchObject({ results: [expect.objectContaining({ id })] });
 		const integrity = z.object({
 			databaseIntegrity: z.object({ state: z.string(), repairGuidance: z.string().nullable() }),
 		});
@@ -174,8 +175,8 @@ test("real daemon permanently retires stale writes while reads remain available"
 		const after = healthSchema.parse(await (await fetch(`${endpoint}/health`)).json());
 		expect(after.dbOwner?.state).toBe("retired");
 		expect(after.dbOwner?.pid).toBeNull();
-		const rows = next.connection().query("SELECT content FROM memories ORDER BY rowid").all();
-		expect(rows).toEqual([{ content: "epoch handoff keeps durable evidence" }]);
+		const rows = next.connection().query("SELECT content, access_count FROM memories ORDER BY rowid").all();
+		expect(rows).toEqual([{ content: "epoch handoff keeps durable evidence", access_count: 0 }]);
 		kill("SIGTERM");
 		expect(await exited, output).toBe(0);
 		const cleanupDeadline = Date.now() + 5000;
