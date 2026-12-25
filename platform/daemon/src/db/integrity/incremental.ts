@@ -188,6 +188,7 @@ export async function runIncrementalDatabaseIntegrityCheck(
 						checkpointKey: key,
 						scope: { kind: "workspaceBackup", principal: INTEGRITY_PRINCIPAL },
 						limits: integrityBudget(jobOptions().deadlineMs ?? ownerDeadlineMs),
+						nominalDeadlineMs: ownerDeadlineMs,
 						largeTableRows,
 						scanChunkRows,
 					},
