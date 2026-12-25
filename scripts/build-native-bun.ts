@@ -15,6 +15,7 @@ import {
 import { createRequire } from "node:module";
 import { arch, platform } from "node:os";
 import { dirname, join } from "node:path";
+import { NATIVE_BINARY_MAX_BYTES } from "../platform/daemon/src/runtime/update/native-release-limits";
 import { nativeWorkerBootstrap } from "./lib/native-worker-bootstrap";
 import {
 	type ShippedPackage,
@@ -410,16 +411,32 @@ workerAssets.push({
 	contentBase64: Buffer.from(onnxRuntimeNodeRuntimeSource).toString("base64"),
 });
 
+const embeddedFileImports: string[] = [];
+function embedAsFiles(exportName: string, assets: readonly { readonly contentBase64: string }[]): string {
+	const entries = assets.map(({ contentBase64, ...metadata }) => {
+		const id = `asset${embeddedFileImports.length}`;
+		writeFileSync(join(embeddedFileDir, `${id}.bin`), Buffer.from(contentBase64, "base64"));
+		embeddedFileImports.push(`import ${id} from "./embedded/${id}.bin" with { type: "file" };\n`);
+		return `embedded(${JSON.stringify(metadata)}, ${id})`;
+	});
+	return `export const ${exportName} = [${entries.join(", ")}];\n`;
+}
+const embeddedFileDir = join(buildDir, "embedded");
+mkdirSync(embeddedFileDir, { recursive: true });
+const embeddedExports = [
+	embedAsFiles("dashboardAssets", dashboardAssets),
+	embedAsFiles("connectorAssets", connectorAssets),
+	embedAsFiles("graphiqAssets", graphiqAssets),
+	embedAsFiles("skillAssets", skillAssets),
+	embedAsFiles("templateAssets", templateAssets),
+	embedAsFiles("workerAssets", workerAssets),
+	embedAsFiles("wasmAssets", wasmAssets),
+	embedAsFiles("nativeAddonAssets", nativeAddonAssets),
+];
 writeFileSync(
 	join(buildDir, "native-assets.ts"),
-	`export const dashboardAssets = ${JSON.stringify(dashboardAssets)} as const;\n` +
-		`export const connectorAssets = ${JSON.stringify(connectorAssets)} as const;\n` +
-		`export const graphiqAssets = ${JSON.stringify(graphiqAssets)} as const;\n` +
-		`export const skillAssets = ${JSON.stringify(skillAssets)} as const;\n` +
-		`export const templateAssets = ${JSON.stringify(templateAssets)} as const;\n` +
-		`export const workerAssets = ${JSON.stringify(workerAssets)} as const;\n` +
-		`export const wasmAssets = ${JSON.stringify(wasmAssets)} as const;\n` +
-		`export const nativeAddonAssets = ${JSON.stringify(nativeAddonAssets)} as const;\n`,
+	`import { readFileSync } from "node:fs";\n${embeddedFileImports.join("")}` +
+		`const embedded = <T extends object>(metadata: T, path: string) => ({ ...metadata, get contentBase64() { return readFileSync(path, "base64"); } });\n${embeddedExports.join("")}`,
 );
 
 writeFileSync(
@@ -671,6 +688,9 @@ if (process.env.SIGNET_KEYRING_HELPER) {
 				parentPid: process.pid,
 				workerPid: message.pid,
 				workerThreadId: message.threadId,
+				embeddedWorkers: Object.fromEntries(
+					["projection-worker", "export-worker"].map((name) => [name, resolveEmbeddedWorkerPath(name)]),
+				),
 			}) + "\\n",
 		);
 	} finally {
@@ -734,8 +754,15 @@ runBunBuild([
 	".native-build/cli-native.ts",
 ]);
 
+const binaryBytes = statSync(outfile).size;
+if (binaryBytes > NATIVE_BINARY_MAX_BYTES) {
+	throw new Error(
+		`${binaryName} is ${binaryBytes} bytes; installed updaters refuse binaries above ${NATIVE_BINARY_MAX_BYTES} bytes`,
+	);
+}
+
 recordShippedPackages("native", shipped);
-console.log(`Built native Bun executable: ${outfile}`);
+console.log(`Built native Bun executable: ${outfile} (${binaryBytes} bytes)`);
 
 if (!process.env.SIGNET_NATIVE_PLATFORM) {
 	const localName = platform() === "win32" ? "signet.exe" : "signet";
