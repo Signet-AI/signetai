@@ -360,7 +360,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 					failedObjects: 0,
 					unverifiedIndexes: ["!coverage.coverage_unverified"],
 					degradationReason:
-						"degraded:integrity-unverified: indexes not verifiable with bounded probes: !coverage.coverage_unverified",
+						"degraded:integrity-unverified: not verifiable with bounded probes: !coverage.coverage_unverified",
 				});
 			} else {
 				const changed = testDatabase(database.path);
@@ -512,6 +512,45 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		expect(resumed.errors).toEqual([]);
 		expect(resumed.phase).toBe("complete");
 		expect(resumed.checkedObjects).toBeGreaterThan(timedOut.checkedObjects);
+	}, 20_000);
+
+	it("leaves the checkpoint alone when the owner queue consumed the slice deadline", async () => {
+		const database = makeDatabase();
+		await database.owner.initialize(database.directory);
+		const key = "test.integrity.queued-slice";
+		const sweep = { owner: database.owner, checkpointKey: key, tablesPerRun: 1, maxWorkUnits: 1 };
+		const first = await runIncrementalDatabaseIntegrityCheck({ ...sweep, ...patient });
+		expect(first.checkedObjects + first.skippedObjects).toBe(1);
+		const steps: IntegrityStepResponse[] = [];
+		let blocked: Promise<unknown> | undefined;
+		const owner = new Proxy(recordingOwner(database.owner, steps), {
+			get(target, property) {
+				if (property === "submit")
+					return (request: Parameters<DbOwnerClient["submit"]>[0], options: Parameters<DbOwnerClient["submit"]>[1]) => {
+						if (request.kind === "integrity" && request.command.op === "integrity.step")
+							blocked = target.submit(
+								{ kind: "sleep", durationMs: 1_200 },
+								{ operation: "test.queue-blocker", lane: "maintenance", deadlineMs: 5_000 },
+							).result;
+						return target.submit(request, options);
+					};
+				const value = Reflect.get(target, property, target);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
+		const queued = await runIncrementalDatabaseIntegrityCheck({
+			...sweep,
+			owner,
+			runBudgetMs: 60_000,
+			ownerDeadlineMs: 2_000,
+		});
+		await blocked;
+		expect(queued.phase).toBe("timed_out");
+		expect(steps).toEqual([]);
+		expect(queued.lastObject).toBe(first.lastObject);
+		const resumed = await runIncrementalDatabaseIntegrityCheck({ ...sweep, ...patient });
+		expect(resumed.checkedObjects + resumed.skippedObjects).toBe(2);
+		expect(database.owner.health().generation).toBe(1);
 	}, 20_000);
 
 	it("enumerates indexes, views, triggers, and runs the targeted telemetry integrity phase", async () => {
