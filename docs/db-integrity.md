@@ -20,7 +20,13 @@ An attempt counts only if queue wait took at most 10% of the granted deadline; l
 
 The sweep repairs telemetry indexes one per slice: the slice that finds the damage only records it, each later slice runs one `REINDEX` with its audit event, and a last slice checks the table again. A `REINDEX` that does not fit rolls back and is retried under the same 16-attempt limit, then skipped, and the last check reports the table as failed. Only `PRAGMA integrity_check` clears the recorded damage, whatever the table's size by then. If that check does not fit a slice in 16 attempts, index probes run instead; they cannot see `CHECK` or `NOT NULL` damage, so the table is reported as unverified at best.
 
-A failed `PRAGMA integrity_check` on any table that can switch to index probes is also saved in the checkpoint as a finding, and it outlives the sweep. When a sweep restarts, for any reason including a schema change, each table with a finding starts as unverified, and its turn runs `PRAGMA integrity_check` again before any probe. Only a passing check or a dropped table removes the finding. A table that has outgrown the check for a slice therefore stays `degraded` even after its data is fixed.
+A failed `PRAGMA integrity_check` on any table that can switch to index probes is also saved in the checkpoint as a finding, and it outlives the sweep. When a sweep restarts, for any reason including a schema change, each table with a finding starts as unverified, and its turn runs `PRAGMA integrity_check` again before any probe. Only a passing check or a dropped table removes the finding.
+
+A table can outgrow the check for a slice, so the sweep alone could never clear it. The way out is an operator check: `GET /api/repair/integrity-check` (`integrity.fullCheck`) or a passing `signet repair migration-verify`. Each runs the full `PRAGMA integrity_check` in one owner job with a deadline sized to the database, and clears findings in that same job. If the full check fails, `integrity.fullCheck` rechecks each table with a finding on its own, so damage elsewhere does not hold a fixed table. A failed or unfinished check keeps the finding. Clearing writes an audit event and starts a new sweep.
+
+The sweep does not split the check across slices, because `PRAGMA integrity_check` cannot resume. A sliced imitation would cover less than the check that found the damage.
+
+Trap: a read-only connection cannot run this check. SQLite drops `CHECK` constraints when it parses the schema of a database opened read-only, so `PRAGMA integrity_check` there reports `ok` on a table that violates one. Run it on the owner's writable connection.
 
 Why: a slice that outlives the owner's hard deadline retires the owner, and every queued foreground job fails with it.
 

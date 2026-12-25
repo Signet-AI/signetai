@@ -22,6 +22,7 @@ export function maintenanceOwnerRequest(command: MaintenanceCommand): DbOwnerMai
 		case "integrity.checkpointAttempt":
 		case "integrity.checkpointTerminal":
 		case "integrity.checkpointResolveParked":
+		case "integrity.fullCheck":
 		case "integrity.telemetryRepair":
 			return { kind: "integrity", command };
 		case "recovery.startupStep":

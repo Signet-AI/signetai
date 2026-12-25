@@ -9,6 +9,8 @@ import {
 	type IntegrityCheckResponse,
 	type IntegrityCheckpointGetResponse,
 	type IntegrityCheckpointAttemptResponse,
+	type IntegrityCheckpointResolveParkedResponse,
+	type IntegrityFullCheckResponse,
 	type IntegrityStepResponse,
 	type IntegrityTelemetryRepairResponse,
 } from "../index";
@@ -2187,6 +2189,89 @@ describe("Rust integrity operation owner", () => {
 			checkpoint: { unverifiedIndexes: [] },
 		});
 	}, 120_000);
+
+	it.each(["operator check", "parked migration verification"])(
+		"clears carried findings when a full %s passes",
+		(path) => {
+			const handle = fixture();
+			const db = handle.connection();
+			for (const table of ["zzzz_first", "zzzz_second"])
+				db.exec(`CREATE TABLE ${table}(value INTEGER CHECK(value<5));
+			PRAGMA ignore_check_constraints=ON; INSERT INTO ${table} VALUES(9); PRAGMA ignore_check_constraints=OFF`);
+			const key = "operator.clear";
+			const parked = "database.migration-verify:clear.db.bak-v1-1";
+			const payload = { largeTableRows: 10 };
+			const verify = () => {
+				db.prepare(
+					"INSERT OR REPLACE INTO db_integrity_checkpoints(checkpoint_key,status,attempt_count,schema_version,updated_at) VALUES(?,'degraded:integrity-unverified',8,1,'before')",
+				).run(parked);
+				const request = {
+					actor: "operator",
+					reason: "fixed the data",
+					budget: { ...budget, maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits },
+				};
+				return path === "operator check"
+					? mutation<IntegrityFullCheckResponse>(handle, "integrity.fullCheck", crypto.randomUUID(), request)
+					: mutation<IntegrityCheckpointResolveParkedResponse>(
+							handle,
+							"integrity.checkpointResolveParked",
+							crypto.randomUUID(),
+							{ ...request, checkpointKey: parked },
+						);
+			};
+			const stored = () =>
+				db.query("SELECT object_cursor c FROM db_integrity_checkpoints WHERE checkpoint_key=?").get<{ c: string }>(key)
+					?.c;
+			const cleared: (readonly string[])[] = [];
+			expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject({ failedTables: 2 });
+			cleared.push(verify().clearedFindings);
+			expect(stored()).toContain("zzzz_first");
+			db.exec("DELETE FROM zzzz_first WHERE value=9");
+			cleared.push(verify().clearedFindings);
+			expect(stored()).toContain("zzzz_second");
+			db.exec("DELETE FROM zzzz_second WHERE value=9");
+			cleared.push(verify().clearedFindings);
+			expect(stored()).toBe("");
+			expect(cleared).toEqual(
+				path === "operator check" ? [[], ["zzzz_first"], ["zzzz_second"]] : [[], [], ["zzzz_first", "zzzz_second"]],
+			);
+			expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject({
+				status: "complete",
+				failedTables: 0,
+				checkpoint: { unverifiedIndexes: [] },
+			});
+		},
+		120_000,
+	);
+
+	it("restarts the table a sweep was rechecking when an operator check clears it", () => {
+		const handle = fixture();
+		violateTelemetryCheck(handle);
+		const key = "operator.midsweep";
+		let cleared: readonly string[] | undefined;
+		const { last } = sweepOnce(handle, key, "\ufffe", {}, (step) => {
+			if (cleared !== undefined || !step.checkpoint.objectCursor.includes('"repair"')) return;
+			handle.connection().exec("DELETE FROM telemetry_events WHERE id='bad'");
+			cleared = mutation<IntegrityFullCheckResponse>(handle, "integrity.fullCheck", "midsweep", {
+				actor: "operator",
+				reason: "fixed the data",
+				budget,
+			}).clearedFindings;
+			const { checkpoint } = handle.call<IntegrityCheckpointGetResponse>("integrity.checkpointGet", {
+				principal,
+				checkpointKey: key,
+			});
+			expect(checkpoint).toMatchObject({ objectCursor: "", status: "running" });
+		});
+		expect(cleared).toEqual(["telemetry_events"]);
+		expect(last).toMatchObject({ status: "complete", failedTables: 0, checkpoint: { unverifiedIndexes: [] } });
+		expect(
+			handle
+				.connection()
+				.query("SELECT actor_user_id actor, detail_json detail FROM audit_events WHERE id='integrity:midsweep'")
+				.get(),
+		).toEqual({ actor: "operator", detail: expect.stringContaining('"tables":["telemetry_events"]') });
+	}, 60_000);
 
 	it("keeps a telemetry finding when a schema change restarts the sweep during its repair", () => {
 		const handle = fixture();
