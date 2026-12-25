@@ -811,6 +811,7 @@ pub struct IntegrityCheckpointResolveParkedResponse {
     pub messages: Vec<String>,
     pub checked: u64,
     pub cleared_findings: Vec<String>,
+    pub sweep_restarted: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -831,6 +832,7 @@ pub struct IntegrityFullCheckRequest {
 pub struct IntegrityFullCheckResponse {
     pub check: IntegrityCheckResponse,
     pub cleared_findings: Vec<String>,
+    pub sweep_restarted: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

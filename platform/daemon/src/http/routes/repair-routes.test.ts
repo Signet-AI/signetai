@@ -223,7 +223,7 @@ describe("retired semantic repair routes", () => {
 	});
 });
 
-describe("GET /api/repair/integrity-check", () => {
+describe("POST /api/repair/integrity-check", () => {
 	const key = "database.quick-check";
 	const principal = { kind: "workspaceMaintenance", operatorId: "test", local: true } as const;
 	const limits = { maxRows: 100_000, maxBytes: 1024 ** 3, maxWorkUnits: 6_000, deadlineMs: 5_000 };
@@ -293,7 +293,7 @@ describe("GET /api/repair/integrity-check", () => {
 
 	async function check(): Promise<Record<string, unknown>> {
 		const app = makeApp({ getDbAccessor: () => makeAccessor(reader) });
-		const response = await app.request("/api/repair/integrity-check");
+		const response = await app.request("/api/repair/integrity-check", { method: "POST" });
 		expect(response.status).toBe(200);
 		return await response.json();
 	}
@@ -338,9 +338,15 @@ describe("GET /api/repair/integrity-check", () => {
 		expect(await check()).toMatchObject({ ok: true, clearedFindings: [] });
 	}, 60_000);
 
+	it.each(["GET", "HEAD"])("does not run a check on %s", async (method) => {
+		registerParkedMigrationReverify(null);
+		const response = await makeApp().request("/api/repair/integrity-check", { method });
+		expect(response.status).toBe(404);
+	});
+
 	it("reports 503 before integrity maintenance registers the operation", async () => {
 		registerParkedMigrationReverify(null);
-		const response = await makeApp().request("/api/repair/integrity-check");
+		const response = await makeApp().request("/api/repair/integrity-check", { method: "POST" });
 		expect(response.status).toBe(503);
 		expect(await response.json()).toMatchObject({ reason: "unavailable" });
 	});
@@ -366,6 +372,7 @@ describe("POST /api/repair/migration-verify", () => {
 					checkpoint: { status: resolvedStatus },
 					auditId: "integrity:route",
 					clearedFindings: [],
+					sweepRestarted: false,
 					messages: ["check result"],
 					checked: 1,
 				};
