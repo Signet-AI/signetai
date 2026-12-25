@@ -1,6 +1,7 @@
 use crate::storage::MaintenanceScope;
 use rusqlite::ffi;
 use std::ffi::{c_int, c_void};
+use std::ptr::NonNull;
 use std::sync::Arc;
 
 const POINTERS: [c_int; 2] = [
@@ -42,7 +43,7 @@ unsafe extern "C" fn read(
     }
 }
 
-fn current(db: *mut ffi::sqlite3, pointer: c_int) -> Option<*mut ffi::sqlite3_file> {
+fn current(db: *mut ffi::sqlite3, pointer: c_int) -> Option<NonNull<ffi::sqlite3_file>> {
     let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
     let code = unsafe {
         ffi::sqlite3_file_control(
@@ -52,13 +53,16 @@ fn current(db: *mut ffi::sqlite3, pointer: c_int) -> Option<*mut ffi::sqlite3_fi
             std::ptr::from_mut(&mut file).cast(),
         )
     };
-    (code == ffi::SQLITE_OK && !file.is_null()).then_some(file)
+    if code != ffi::SQLITE_OK {
+        return None;
+    }
+    NonNull::new(file)
 }
 
 impl ReadFence {
     pub(crate) fn install(db: *mut ffi::sqlite3, scopes: &[Arc<MaintenanceScope>]) -> Self {
         let installed = POINTERS.map(|pointer| {
-            let file = current(db, pointer)?;
+            let file = current(db, pointer)?.as_ptr();
             let original = unsafe { (*file).pMethods };
             if original.is_null() {
                 return None;
@@ -83,7 +87,7 @@ impl Drop for ReadFence {
             let Some(FencedFile { file, methods }) = fenced else {
                 continue;
             };
-            if current(self.db, pointer) != Some(file) {
+            if current(self.db, pointer).map(NonNull::as_ptr) != Some(file) {
                 continue;
             }
             unsafe {
