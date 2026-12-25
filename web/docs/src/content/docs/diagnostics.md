@@ -46,7 +46,7 @@ When `signet daemon start` fails, it prints the exit code or signal and the last
 Fix the error the output names, then start again:
 
 - **Invalid config**: correct the field it names in `agent.yaml`. See [Configuration](/configuration/#validation).
-- **Port in use**: stop the other process on port 3850.
+- **Port in use**: stop the other process on port 3850, or set `SIGNET_PORT` to a free port.
 - **Workspace `missing` or `incomplete`**: run `signet workspace status`, then restore the configured path or run `signet setup` for it.
 
 ## The daemon is up but not ready

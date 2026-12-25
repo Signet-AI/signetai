@@ -38,7 +38,7 @@ Whether the daemon comes back by itself depends on the system:
   login, see
   [Run the daemon as a service](/cli/operations/#run-the-daemon-as-a-service).
 - **macOS**: launchd restarts the daemon if it exits and starts it at login. After
-  `stop`, it can start again at your next login.
+  `stop`, it stays stopped until you run `signet daemon start`.
 
 To stop background memory extraction but keep the daemon running, use
 `signet daemon pause`, then `signet daemon resume`.

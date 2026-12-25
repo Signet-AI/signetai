@@ -1154,14 +1154,14 @@ must not be bound to an agent or limited to projects.
 
 | Status | `reason` | When |
 |---|---|---|
-| `400` | `invalid_config` | The config file cannot be parsed. |
+| `400` | `invalid_config` | The config file is not valid. |
 | `401` | `missing_credential` | No principal. |
 | `403` | `permission`, `agent_not_permitted`, `project_not_permitted` | Not an unrestricted administrator. |
 | `404` | `config_not_found` | No config file. |
 | `409` | `pipeline_transition` | Another pause or resume is running. |
 | `409` | `config_symlink` | The config file is a symbolic link; it is not changed. |
 | `413` | `config_too_large` | The config file is too large. |
-| `503` | `pipeline_unavailable`, `config_read_deadline` | The pipeline runtime is not initialized, or the config read timed out. |
+| `503` | `pipeline_unavailable`, `config_read_deadline`, `config_busy` | The pipeline runtime is not initialized, the config read timed out, or another change to `agent.yaml` is still in progress. |
 | `500` | `pipeline_transition_failed` | The transition failed. The daemon tries to restore the previous file and runtime; the rollback can also fail. |
 
 ### POST /api/pipeline/resume

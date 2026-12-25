@@ -126,8 +126,10 @@ When `targets` has entries and neither `policies` nor `defaultPolicy` is set, th
 synthesizes a `default` policy with `mode: automatic` and every route ref in both `defaultTargets`
 and `fallbackTargets`.
 
-A `defaultPolicy` that names a missing policy, or an invalid `openrouter` block, makes every routed
-call fail until it is fixed. Other names that do not exist are logged as warnings.
+The config is invalid when `defaultPolicy` names a missing policy, a workload `target` names a
+missing route ref, or a target is incomplete, for example has no model. If it is invalid when the
+daemon starts, every routed call fails until you fix it. If you save an invalid change later, the
+last valid config stays in use. Other names that do not exist are logged as warnings.
 After you edit targets or workloads, run `signet route list` to check that each one appears as you
 expect.
 
@@ -157,15 +159,14 @@ Without one the target is blocked with `missing credential`.
 | `executor` | yes | | How the target runs. See [Executors](#executors). |
 | `models` | yes | | Map of model id to [model entry](#model-entries). At least one entry must have `model`. |
 | `account` | no | | Account id from `inference.accounts`. |
-| `endpoint` | no | provider default | Base URL. |
-| `kind` | no | inferred | `local`, `gateway`, `api`, or `subscription_session`. Inferred as `local` for `ollama` and `llama-cpp`, `gateway` for `openai-compatible`, `subscription_session` for `acpx`, and `api` otherwise. |
+| `endpoint` | no | provider default | Base URL. For OpenAI-compatible servers, Signet adds `/v1` only when the URL has no path. |
+| `kind` | no | inferred | `local`, `gateway`, `api`, or `subscription_session`. Inferred as `local` for `ollama`, `llama-cpp`, and `openai-compatible` on a loopback or empty endpoint, `gateway` for other `openai-compatible` endpoints, `subscription_session` for `acpx`, and `api` otherwise. |
 | `privacy` | no | inferred | `remote_ok`, `restricted_remote`, or `local_only`. Inferred as `local_only` for `ollama`, `llama-cpp`, and `openai-compatible` on a loopback or empty endpoint; `restricted_remote` for `acpx`; `remote_ok` otherwise. |
 | `thinking` | no | | Local chat-template thinking control. See [Local thinking](#local-thinking). |
 | `openrouter` | no | | OpenRouter options. See [OpenRouter](#openrouter). |
 | ACPX fields | for `acpx` | | See [ACPX targets](#acpx-targets). |
 
-A `local_only` task only runs on a target whose `kind` is `local`. Set `kind: local` on a local
-`openai-compatible` server that should serve these tasks.
+A `local_only` task only runs on a target whose `kind` is `local`.
 
 #### Executors
 
@@ -179,8 +180,9 @@ A `local_only` task only runs on a target whose `kind` is `local`. Set `kind: lo
 | `acpx` | A harness CLI through ACPX. See [ACPX targets](#acpx-targets). |
 | any other pi-ai provider id | That pi-ai provider. `GET /api/inference/catalog` lists the ids under `providers` and their models under `models`. |
 
-For a pi-ai provider id outside the first five, the `model` must exist in the pi-ai catalog for that
-provider; otherwise the target fails with `Unknown pi-ai model`.
+For a pi-ai provider id outside the first five, a `model` that is not in the pi-ai catalog for that
+provider needs an `endpoint`, which Signet calls as an OpenAI-compatible server. Without one, the
+target fails with `Unknown pi-ai model`.
 
 #### Model entries
 
@@ -203,6 +205,7 @@ For `executor: openrouter`, an `openrouter` block sets reasoning and OpenRouter 
 | Field | Meaning |
 |-------|---------|
 | `reasoning.enabled` | `true` requests `medium` reasoning, whatever the model's `reasoning` value. |
+| `reasoning.maxTokens` | Turns reasoning on with this token limit. |
 | `provider.order`, `provider.only`, `provider.ignore` | Non-empty arrays of non-empty strings. |
 | `provider.allowFallbacks`, `provider.requireParameters` | `true` or `false`, unquoted. |
 | `provider.dataCollection` | `allow` or `deny`. |
@@ -246,7 +249,7 @@ All fields are optional. A task class tells the router what a kind of request ne
 |-------|---------|---------|
 | `reasoning` | `medium` | Required reasoning depth. Affects the score, not a gate. |
 | `toolsRequired` | | `true` blocks models with `toolUse: false`. |
-| `streamingPreferred` | | `true` blocks models without `streaming: true`. |
+| `streamingPreferred` | | `true` ranks models with `streaming: true` higher. |
 | `multimodalRequired` | | `true` blocks models without `multimodal: true`. |
 | `privacy` | `remote_ok` | Minimum target privacy. `local_only` also requires a target with kind `local`. |
 | `maxLatencyMs` | | Latency budget. Overrides the policy's. |
