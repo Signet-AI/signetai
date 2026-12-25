@@ -318,7 +318,7 @@ export function runDbOwnerWorker(): void {
 
 	function send(event: DbOwnerEvent): void {
 		if (exiting) return;
-		if (authorityEpochReady && !staleEpoch && event.type === "result" && !ownerOrphaned()) {
+		if (authorityEpochReady && !staleEpoch && event.type === "result" && !orphanedBy(undefined)) {
 			const epoch = db.prepare("SELECT epoch FROM temp.signet_authority_epoch WHERE id=1").get()?.epoch;
 			if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 0)
 				throw new Error("Invalid authority epoch");
