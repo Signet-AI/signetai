@@ -870,8 +870,7 @@ function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSc
 	const config: unknown = parseYaml(readFileSync(join(agentsDir, "agent.yaml"), "utf8"));
 	const routing = parseRoutingConfig(config);
 	if (!routing.ok) throw new Error(routing.error.message);
-	const { accounts, targets } = routing.value;
-	const account = accounts[BENCH_ACCOUNT];
+	const { accounts, enabled, targets } = routing.value;
 	const models = Object.entries(targets).flatMap(([targetId, target]) =>
 		Object.entries(target.models).map(([modelId, { model }]) => ({
 			target: `${targetId}/${modelId}`,
@@ -881,17 +880,17 @@ function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSc
 		})),
 	);
 	if (models.length === 0) throw new Error("The workspace has no inference target with a model");
-	const keyed = Object.values(targets).find(
-		(target) =>
-			target.account === BENCH_ACCOUNT &&
-			account?.credentialRef === BENCH_CREDENTIAL_ENV &&
-			!(target.endpoint ? isLocalEndpoint(target.endpoint) : LOCAL_EXECUTORS.has(target.executor)),
+	const keyed = Object.values(targets).filter(
+		({ account = "" }) => enabled && accounts[account]?.credentialRef === BENCH_CREDENTIAL_ENV,
+	);
+	const remote = keyed.find(
+		({ endpoint, executor }) => !(endpoint ? isLocalEndpoint(endpoint) : LOCAL_EXECUTORS.has(executor)),
 	);
 	return {
 		...workspaceAgentSchema.parse(config),
-		dreaming: models,
-		keyFor: keyed ? (keyed.endpoint ? printableUrl(keyed.endpoint) : keyed.executor) : null,
-		providerFamily: account?.providerFamily ?? "",
+		dreaming: enabled ? models : [],
+		keyFor: remote ? (remote.endpoint ? printableUrl(remote.endpoint) : remote.executor) : null,
+		providerFamily: accounts[(remote ?? keyed[0])?.account ?? ""]?.providerFamily ?? "",
 	};
 }
 
