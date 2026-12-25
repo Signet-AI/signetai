@@ -947,10 +947,13 @@ stopped and the rollback backup is still kept.
 2000 bytes. The `x-signet-reason` header also works.
 
 The check can take up to 15 minutes on a large database, and other database
-work waits for it. On Linux and macOS, if the daemon exits before the check
-commits, the owner rolls it back and the checkpoint stays parked. On Windows,
-the owner can finish after the daemon exits. If an earlier check passed but did
-not finish releasing the backup, the route finishes the release and returns `200`.
+work waits for it. On Linux and macOS, if the daemon exits while the check
+runs, the owner rolls the result back and the checkpoint stays parked. The
+owner checks for the daemon one last time as its commit starts. If the daemon
+exits in the short window after that, the commit still completes. On Windows,
+the owner does not check for the daemon, so it can finish after the daemon
+exits. If an earlier check passed but did not finish releasing the backup, the
+route finishes the release and returns `200`.
 
 **Response**:
 `{ status, checkpointKey, checkpointStatus, backup, messages, elapsedMs,
