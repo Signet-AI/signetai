@@ -752,7 +752,10 @@ memories in a compartment.
 While work remains, `details.semanticStoppedEarly` is `true`. Send
 `details.cursor` as `cursor` in the next request; if it is `null`, repeat the
 same request. `cursor` needs `semanticEnabled` and a single agent. With
-`"scope": "all"`, `details.cursors` maps each unfinished agent to its cursor.
+`"scope": "all"`, `details.cursors` maps agents to their cursors. Continue each
+one in its own request, with its `agentId` and without `scope`. An agent that
+timed out before it compared anything has no entry; repeat the `"scope": "all"`
+request for it.
 
 Returns `RepairResult` plus `clusters` when it covers one agent.
 
