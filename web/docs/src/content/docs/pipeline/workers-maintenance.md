@@ -13,7 +13,7 @@ Most workers run when `memory.pipelineV2` is enabled and not paused. Retention r
 
 ## Document ingest
 
-The document worker fetches or reads each queued document, splits it into overlapping chunks, and saves each chunk as a memory linked to the document. If processing fails, the document's status is `failed` with the error text, even while another attempt is queued.
+The document worker fetches or reads each queued document, splits it into overlapping chunks, and saves the text chunks as memories linked to the document. If processing fails, the document's status is `failed` with the error text, even while another attempt is queued.
 
 See [Documents](/documents/) for submitting documents, statuses, and chunk settings.
 
