@@ -172,7 +172,7 @@ fn blocked(tx: &mut Tx<'_>, status: &str, filters: &[&Filter]) -> Result<bool> {
 fn has_table(tx: &mut Tx<'_>) -> Result<bool> {
     Ok(!tx
         .query(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_jobs'",
+            "SELECT 1 FROM pragma_table_info('org_jobs') LIMIT 1",
             Params::Positional(&[]),
         )?
         .is_empty())
