@@ -65,7 +65,7 @@ From the dashboard, choose **Classify…** on a memory, session, source, or agen
 Applying or removing a classification starts a tracked job that continues after a daemon restart.
 
 - Matching material hides as soon as the job is accepted, before it finishes.
-- People who can read the material a job is relabeling get `classification_pending` (HTTP `503`, with `Retry-After`) from reads that could include it, until every label is written. This covers search, lists, records, agent messages, message board reads and activity notices, and Dreaming reads. A message copied to the board before the classification completes stays readable to everyone who can read the board. A read of one memory outside the job's target still works.
+- People who can read the material a job is relabeling get `classification_pending` (HTTP `503`, with `Retry-After`) from reads that could include it, until every label is written. This covers search, lists, records, agent messages, message board reads, writes and activity notices, and Dreaming reads. Promoting a message is refused while its job is running, and a reply or edit that was saved as a job started answers with IDs only. A message copied to the board before the classification starts stays readable to everyone who can read the board. A read of one memory outside the job's target still works.
 - People outside the audience never get this answer. While a classification is removed or a cancellation undoes it, the affected material stays hidden from them until the job finishes.
 - Automatic context injection skips memory during that time and says why in `warnings`. Prompts and transcripts are still recorded.
 - If the job fails, the restriction stays in place. Retry the classification, or have a compliance officer remove it.

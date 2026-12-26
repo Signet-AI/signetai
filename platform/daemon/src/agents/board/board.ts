@@ -4,6 +4,7 @@ import { getAgentScope } from "../identity/agent-id";
 import { agentMessageReadPredicate } from "../cross-agent/message-owner";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import { authoredAuditStatements, requireWriteAuthor } from "../../auth/audit-owner";
+import { type RelabelCode, watchRelabel } from "../../recall/scope/read-scope";
 import {
 	type AgentMessage,
 	type CrossAgentMessageRow,
@@ -165,6 +166,15 @@ export class BoardConflictError extends Error {
 		this.name = "BoardConflictError";
 	}
 }
+
+export class BoardHeldError extends Error {
+	constructor(readonly code: RelabelCode) {
+		super(code);
+		this.name = "BoardHeldError";
+	}
+}
+
+const PROMOTION_ATTEMPTS = 3;
 
 export type BoardError = BoardValidationError | BoardNotFoundError | BoardForbiddenError | BoardConflictError;
 
@@ -722,7 +732,7 @@ async function readPromotableMessage(messageId: string, author: BoardAuthor): Pr
 	return message;
 }
 
-export async function createBoardThread(input: {
+interface CreateBoardThreadInput {
 	readonly viewer: BoardViewer;
 	readonly author: BoardAuthor;
 	readonly topic: string | undefined;
@@ -731,7 +741,24 @@ export async function createBoardThread(input: {
 	readonly tags?: readonly unknown[];
 	readonly fromMessageId?: string;
 	readonly nowMs?: number;
-}): Promise<BoardWriteResult> {
+}
+
+export async function createBoardThread(input: CreateBoardThreadInput): Promise<BoardWriteResult> {
+	const scope = input.author.messageReadScope;
+	if (!input.fromMessageId || !scope) return insertBoardThread(input, "");
+	for (let attempt = 0; attempt < PROMOTION_ATTEMPTS; attempt++) {
+		const watch = await watchRelabel(scope, { messages: true });
+		if (watch.held) throw new BoardHeldError(watch.held);
+		try {
+			return await insertBoardThread(input, watch.marker);
+		} catch (error) {
+			if (!(error instanceof Error && /changed zero rows/.test(error.message))) throw error;
+		}
+	}
+	throw new BoardHeldError("classification_pending");
+}
+
+async function insertBoardThread(input: CreateBoardThreadInput, relabelMarker: string): Promise<BoardWriteResult> {
 	const topic = normalizeTopicSlug(input.topic);
 	const tags = normalizeBoardTags(input.tags);
 	const promoted = input.fromMessageId ? await readPromotableMessage(input.fromMessageId, input.author) : null;
@@ -760,24 +787,30 @@ export async function createBoardThread(input: {
 				 VALUES (?, NULL, NULL, ?, ?, ?)`,
 				[topic, input.author.agentId, now, now],
 			),
-			ownerStatement(
-				`INSERT INTO board_threads (
+			{
+				...ownerStatement(
+					`INSERT INTO board_threads (
 					id, topic_slug, title, author_agent_id, author_session_key, author_harness,
 					status, pinned, source_message_id, post_count, created_at, updated_at, last_post_at
-				) VALUES (?, ?, ?, ?, ?, ?, 'open', 0, ?, 1, ?, ?, ?)`,
-				[
-					threadId,
-					topic,
-					title,
-					input.author.agentId,
-					input.author.sessionKey ?? null,
-					input.author.harness ?? null,
-					promoted?.id ?? null,
-					now,
-					now,
-					now,
-				],
-			),
+				) SELECT ?, ?, ?, ?, ?, ?, 'open', 0, ?, 1, ?, ?, ?${
+					relabelMarker ? " WHERE (SELECT CAST(COALESCE(MAX(seq), 0) AS TEXT) FROM org_job_events) = ?" : ""
+				}`,
+					[
+						threadId,
+						topic,
+						title,
+						input.author.agentId,
+						input.author.sessionKey ?? null,
+						input.author.harness ?? null,
+						promoted?.id ?? null,
+						now,
+						now,
+						now,
+						...(relabelMarker ? [relabelMarker] : []),
+					],
+				),
+				requireChanges: true,
+			},
 			...tags.map((tag) =>
 				ownerStatement("INSERT INTO board_thread_tags (thread_id, tag) VALUES (?, ?)", [threadId, tag]),
 			),

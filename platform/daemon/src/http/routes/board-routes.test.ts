@@ -460,4 +460,74 @@ describe("board relabel barrier", () => {
 		expect(await reads()).toEqual([200, 200, 200]);
 		expect(await notify()).toContain("promoted-title");
 	});
+
+	const admitDuring = async (event: string) => {
+		await relabelJob("alpha", "complete");
+		await dbOwnerBatch(
+			[
+				ownerStatement(
+					`CREATE TRIGGER admit_during AFTER ${event} BEGIN UPDATE org_jobs SET status='running', finished_at=NULL WHERE id='job_board'; END`,
+				),
+			],
+			{ operation: "test.admit-during" },
+		);
+	};
+	const promoted = async () => {
+		const message = await createAgentMessage({
+			fromAgentId: "alpha",
+			toAgentId: "default",
+			content: "promoted-secret",
+		});
+		const created = await send("POST", "/api/board/threads", {
+			agentId: "default",
+			topic: "notes",
+			title: "promoted-title",
+			fromMessageId: message.id,
+		});
+		expect(created.status).toBe(201);
+		return { message, threadId: ((await created.json()) as { thread: { id: string } }).thread.id };
+	};
+
+	it("refuses replies and edits that would echo a held thread", async () => {
+		const { threadId } = await promoted();
+		await relabelJob("alpha", "running");
+		const reply = await send("POST", `/api/board/threads/${threadId}/posts`, { agentId: "default", body: "noted" });
+		const edit = await send("PATCH", `/api/board/threads/${threadId}`, { agentId: "default", pinned: true });
+		for (const response of [reply, edit]) {
+			expect(response.status).toBe(503);
+			const text = await response.text();
+			expect(text).toContain("classification_pending");
+			expect(text).not.toContain("promoted-title");
+		}
+		await relabelJob("alpha", "complete");
+		const detail = await (await send("GET", `/api/board/threads/${threadId}?agent_id=default`)).json();
+		expect(detail).toMatchObject({ thread: { pinned: false, postCount: 1 } });
+	});
+
+	it("withholds content when a job starts during a committed reply or edit", async () => {
+		const { threadId } = await promoted();
+		await admitDuring("INSERT ON board_posts");
+		const reply = await send("POST", `/api/board/threads/${threadId}/posts`, { agentId: "default", body: "noted" });
+		expect(reply.status).toBe(201);
+		expect(await reply.text()).not.toContain("promoted-title");
+		await dbOwnerBatch([ownerStatement("DROP TRIGGER admit_during")], { operation: "test.admit-during" });
+		await admitDuring("UPDATE ON board_threads");
+		const edit = await send("PATCH", `/api/board/threads/${threadId}`, { agentId: "default", pinned: true });
+		expect(edit.status).toBe(200);
+		expect(await edit.text()).not.toContain("promoted-title");
+	});
+
+	it("copies nothing when a job starts between the promotion check and its write", async () => {
+		const { message } = await promoted();
+		await admitDuring("INSERT ON board_topics");
+		const raced = await send("POST", "/api/board/threads", {
+			agentId: "default",
+			topic: "raced",
+			fromMessageId: message.id,
+		});
+		expect(raced.status).toBe(503);
+		await relabelJob("alpha", "complete");
+		const list = await (await send("GET", "/api/board/threads?agent_id=default&topic=raced")).json();
+		expect(list).toMatchObject({ total: 0 });
+	});
 });
