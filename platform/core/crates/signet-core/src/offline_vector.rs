@@ -284,14 +284,18 @@ fn move_row(
 
 fn verify_row(
     tx: &mut Tx<'_>,
-    base: &str,
-    store: &str,
-    table: &str,
-    generation: i64,
+    movement: &compartments::VectorAdmissionMove<'_>,
     dims: u32,
     id: &str,
-    removals: bool,
 ) -> Result<()> {
+    let compartments::VectorAdmissionMove {
+        base,
+        store,
+        table,
+        generation,
+        removals,
+        ..
+    } = *movement;
     let applicable = format!(
         "SELECT id FROM org_jobs WHERE {} OR (kind='classify-preparing' AND id=(SELECT job_id FROM vector_shard_repairs WHERE projection='{base}'))",
         crate::read_scope::caching_classification_sql("org_jobs")
@@ -542,24 +546,21 @@ pub(crate) fn repair_kernel(
             break;
         }
         bytes += needed;
+        let movement = compartments::VectorAdmissionMove {
+            removals,
+            base,
+            store,
+            table: &target,
+            wanted: "(SELECT id FROM _vector_admission_wanted)",
+            generation,
+            preparing: true,
+            fallback_table: fallback,
+            vector_bytes: Some(i64::from(dims) * 4),
+        };
         if phase == "copying" || replay_dirty {
-            move_row(
-                tx,
-                &compartments::VectorAdmissionMove {
-                    removals,
-                    base,
-                    store,
-                    table: &target,
-                    wanted: "(SELECT id FROM _vector_admission_wanted)",
-                    generation,
-                    preparing: true,
-                    fallback_table: fallback,
-                    vector_bytes: Some(i64::from(dims) * 4),
-                },
-                id,
-            )?;
+            move_row(tx, &movement, id)?;
         } else {
-            verify_row(tx, base, store, &target, generation, dims, id, removals)?;
+            verify_row(tx, &movement, dims, id)?;
         }
         if replay_dirty {
             run(
@@ -1052,16 +1053,7 @@ pub(crate) fn step_job(
         if copying {
             repair.relocate(tx, id)?;
         } else {
-            verify_row(
-                tx,
-                base,
-                store,
-                &repair.table,
-                generation,
-                dims,
-                id,
-                repair.removals,
-            )?;
+            verify_row(tx, &repair.movement(), dims, id)?;
         }
         last = id;
         processed += 1;

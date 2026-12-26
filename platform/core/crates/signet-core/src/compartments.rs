@@ -331,11 +331,6 @@ pub fn fts_source_ready(conn: &mut dyn Connection, base: &str) -> Result<bool> {
     Ok(true)
 }
 
-pub fn removals_pending(conn: &mut dyn Connection) -> Result<bool> {
-    Ok(columns(conn, "org_jobs")?.contains("params_json")
-        && !query(conn, &crate::read_scope::removals_pending_sql(), &[])?.is_empty())
-}
-
 pub fn fts_admission_rows_sql(
     conn: &mut dyn Connection,
     base: &str,
@@ -354,7 +349,9 @@ pub fn fts_admission_rows_sql(
         fields.clone()
     };
     let preparing_job = (job != "NULL").then_some(job);
-    let removals = !jobs_idle && removals_pending(conn)?;
+    let removals = !jobs_idle
+        && columns(conn, "org_jobs")?.contains("params_json")
+        && !query(conn, &crate::read_scope::removals_pending_sql(), &[])?.is_empty();
     let own = in_flight_classification_jobs_sql(
         "r",
         &ClassificationColumns {
@@ -1210,7 +1207,8 @@ pub fn prepare_vector_admission_writer(
         .map_err(|e| Error::Invalid(e.to_string()))?;
     let movement = if available {
         vector_admission_move_sql(&VectorAdmissionMove {
-            removals: removals_pending(conn)?,
+            removals: exists(conn, "org_jobs")?
+                && !query(conn, &crate::read_scope::removals_pending_sql(), &[])?.is_empty(),
             base,
             store,
             table: &table,
