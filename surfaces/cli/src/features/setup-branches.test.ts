@@ -5,6 +5,7 @@ import {
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	readlinkSync,
 	rmSync,
@@ -13,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { formatYaml, parseSimpleYaml } from "@signet/core";
 import {
 	SUPPORTED_HARNESSES,
 	type HarnessId,
@@ -66,7 +68,6 @@ afterEach(() => {
 });
 
 function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
-	const text = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value.trim() : null);
 	return {
 		AGENTS_DIR: workspace,
 		DEFAULT_PORT: 4100,
@@ -85,10 +86,6 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 		isGitRepo,
 		launchDashboard: async () => {},
 		normalizeAgentPath: (path) => path,
-		normalizeChoice: (value, allowed) => allowed.find((choice) => choice === text(value)) ?? null,
-		normalizeStringValue: text,
-		parseIntegerValue: () => null,
-		parseSearchBalanceValue: () => null,
 		showStatus: async () => {},
 		signetLogo: () => "",
 		signetBanner: () => "",
@@ -135,7 +132,13 @@ describe("a .gitignore the user already has", () => {
 				agentsDir: workspace,
 				connectedHarnesses: async () => [],
 				detectedHarnesses: async () => [],
-				syncWorkspaceSourceRepo: async () => ({ status: "skipped", path: "", message: "" }),
+				syncWorkspaceSourceRepo: async () => ({
+					status: "skipped",
+					path: "",
+					message: "",
+					branch: "main",
+					defaultBranch: "main",
+				}),
 			}),
 	};
 	const ignore = () => join(workspace, ".gitignore");
@@ -203,4 +206,349 @@ describe("harnesses found while adopting a workspace", () => {
 		await headless(NO_PROVIDERS);
 		expect(connected).toEqual(["kimi", "pi"]);
 	});
+});
+
+const IDENTITY = "# Bob\n";
+const MANIFEST = [
+	"name: Original",
+	"network:",
+	"  mode: tailscale",
+	"capabilities:",
+	"  memory:",
+	"    autoInject: false",
+	"  secrets:",
+	"    enabled: true",
+	"  identity:",
+	"    mode: managed",
+	"embedding:",
+	"  provider: native",
+	"memory:",
+	"  pipelineV2:",
+	"    enabled: false",
+	"",
+].join("\n");
+
+const branches = {
+	fresh: () => {},
+	adopt: () => writeFileSync(join(workspace, "IDENTITY.md"), IDENTITY),
+	installed: () => {
+		writeFileSync(join(workspace, "agent.yaml"), MANIFEST);
+		mkdirSync(join(workspace, "memory"));
+		writeFileSync(join(workspace, "memory", "memories.db"), "");
+	},
+} satisfies Record<string, () => void>;
+type Branch = keyof typeof branches;
+
+function files(): Record<string, string> {
+	const found: Record<string, string> = {};
+	for (const entry of readdirSync(root, { recursive: true, withFileTypes: true }))
+		if (entry.isFile())
+			found[join(entry.parentPath, entry.name)] = readFileSync(join(entry.parentPath, entry.name), "utf8");
+	return found;
+}
+const manifest = (): Record<string, unknown> => parseSimpleYaml(readFileSync(join(workspace, "agent.yaml"), "utf8"));
+const shownErrors = (): string => spyOn(console, "error").mock.calls.flat().map(String).join("\n");
+
+async function refusal(run: () => Promise<void>): Promise<string> {
+	const before = files();
+	await expect(run()).rejects.toThrow("exit 1");
+	expect(files()).toEqual(before);
+	expect({ connected, started }).toEqual({ connected: [], started: [] });
+	return shownErrors();
+}
+
+describe("one plan for every branch", () => {
+	const everywhere: readonly Branch[] = ["fresh", "adopt", "installed"];
+	const cases: readonly {
+		readonly options: () => SetupWizardOptions;
+		readonly flag: string;
+		readonly on: readonly Branch[];
+		readonly applied: () => void;
+	}[] = [
+		{
+			options: () => ({ name: "Changed" }),
+			flag: "--name",
+			on: ["fresh", "adopt"],
+			applied: () => expect(manifest().agent).toMatchObject({ name: "Changed" }),
+		},
+		{
+			options: () => ({ description: "Changed" }),
+			flag: "--description",
+			on: ["fresh", "adopt"],
+			applied: () => expect(manifest().agent).toMatchObject({ description: "Changed" }),
+		},
+		{
+			options: () => ({ networkMode: "tailscale" }),
+			flag: "--network-mode",
+			on: ["fresh", "adopt"],
+			applied: () => expect(manifest().network).toEqual({ mode: "tailscale" }),
+		},
+		{
+			options: () => ({ remoteUrl: "https://signet.example.com" }),
+			flag: "--remote-url",
+			on: ["fresh", "adopt"],
+			applied: () => {
+				expect(manifest().daemon).toEqual({ url: "https://signet.example.com" });
+				expect(started).toEqual([]);
+			},
+		},
+		{
+			options: () => ({ harness: ["codex, pi"] }),
+			flag: "--harness",
+			on: everywhere,
+			applied: () => expect(connected).toEqual(["codex", "pi"]),
+		},
+		{
+			options: () => ({ embeddingProvider: "openai", embeddingModel: "text-embedding-3-large" }),
+			flag: "--embedding-provider, --embedding-model",
+			on: ["fresh", "adopt"],
+			applied: () =>
+				expect(manifest().embedding).toEqual({
+					provider: "openai",
+					model: "text-embedding-3-large",
+					dimensions: 3072,
+				}),
+		},
+		{
+			options: () => ({
+				extractionProvider: "openai-compatible",
+				extractionModel: "local-model",
+				extractionEndpoint: "http://127.0.0.1:9/v1",
+			}),
+			flag: "--extraction-provider, --extraction-model, --extraction-endpoint",
+			on: ["fresh", "adopt"],
+			applied: () =>
+				expect(manifest().inference).toMatchObject({
+					targets: {
+						background: { endpoint: "http://127.0.0.1:9/v1", models: { default: { model: "local-model" } } },
+					},
+				}),
+		},
+		{
+			options: () => ({
+				extractionProvider: "ollama",
+				aggregateRecallProvider: "openai-compatible",
+				aggregateRecallModel: "recall-model",
+				aggregateRecallEndpoint: "http://127.0.0.1:9/v1",
+			}),
+			flag: "--aggregate-recall-provider, --aggregate-recall-model, --aggregate-recall-endpoint",
+			on: ["fresh"],
+			applied: () =>
+				expect(manifest().inference).toMatchObject({
+					targets: {
+						aggregation: { endpoint: "http://127.0.0.1:9/v1", models: { default: { model: "recall-model" } } },
+					},
+				}),
+		},
+		{
+			options: () => ({ identityMode: "off" }),
+			flag: "--identity-mode",
+			on: everywhere,
+			applied: () => expect(manifest().capabilities).toMatchObject({ identity: { mode: "off" } }),
+		},
+		{
+			options: () => ({ identityPreset: "hermes" }),
+			flag: "--identity-preset",
+			on: ["fresh", "adopt"],
+			applied: () => expect(manifest().identity).toMatchObject({ preset: "hermes" }),
+		},
+		{
+			options: () => ({ disableSignetSecrets: true }),
+			flag: "--disable-signet-secrets",
+			on: everywhere,
+			applied: () => expect(manifest().capabilities).toMatchObject({ secrets: { enabled: false } }),
+		},
+		{
+			options: () => ({ enableDreaming: true }),
+			flag: "--enable-dreaming",
+			on: everywhere,
+			applied: () =>
+				expect(manifest().memory).toMatchObject({ dreaming: { enabled: true }, pipelineV2: { enabled: true } }),
+		},
+		{
+			options: () => ({ agent: ["researcher:group:docs"] }),
+			flag: "--agent",
+			on: ["fresh"],
+			applied: () => expect(readFileSync(join(workspace, "agent.yaml"), "utf8")).toContain("name: researcher"),
+		},
+		{
+			options: () => ({ obsidianSource: [`${root}::vault`] }),
+			flag: "--obsidian-source",
+			on: ["fresh"],
+			applied: () => expect(readFileSync(join(workspace, "sources.json"), "utf8")).toContain(root),
+		},
+		{
+			options: () => ({ harness: ["openclaw"], openclawRuntimePath: "legacy" }),
+			flag: "--openclaw-runtime-path",
+			on: ["fresh"],
+			applied: () => expect(connected).toEqual(["openclaw"]),
+		},
+		{
+			options: () => ({ deploymentType: "vps" }),
+			flag: "--deployment-type",
+			on: ["fresh", "adopt"],
+			applied: () => expect(existsSync(join(workspace, "agent.yaml"))).toBe(true),
+		},
+		{
+			options: () => ({ publicUrl: "https://signet.example.com" }),
+			flag: "--public-url",
+			on: [],
+			applied: () => {},
+		},
+	];
+
+	for (const branch of everywhere) {
+		for (const { options, flag, on, applied } of cases) {
+			const accepted = on.includes(branch);
+			it(`${branch}: ${accepted ? "applies" : "refuses"} ${flag}`, async () => {
+				branches[branch]();
+				const defaults = branch === "installed" ? {} : NO_PROVIDERS;
+				const run = () => headless({ ...defaults, ...options() });
+				if (!accepted) {
+					expect(await refusal(run)).toContain(`${flag}.`);
+					return;
+				}
+				await run();
+				applied();
+			});
+		}
+	}
+
+	const invalid: Readonly<Record<string, SetupWizardOptions>> = {
+		"--path": { path: " " },
+		"--name": { name: "" },
+		"--description": { description: " " },
+		"--deployment-type": { deploymentType: "cloud" },
+		"--network-mode": { networkMode: "bogus" },
+		"--remote-url": { remoteUrl: "" },
+		"--harness": { harness: ["ghost"] },
+		"--openclaw-runtime-path": { harness: ["openclaw"], openclawRuntimePath: "bogus" },
+		"--configure-openclaw-workspace": { configureOpenclawWorkspace: true },
+		"--embedding-provider": { embeddingProvider: "bogus" },
+		"--embedding-model": { embeddingProvider: "openai", embeddingModel: "" },
+		"--extraction-provider": { extractionProvider: "bogus" },
+		"--extraction-model": { extractionModel: "" },
+		"--extraction-endpoint": { extractionProvider: "openai-compatible", extractionEndpoint: "ftp://bogus" },
+		"--aggregate-recall-provider": { aggregateRecallProvider: "bogus" },
+		"--aggregate-recall-model": { aggregateRecallProvider: "ollama", aggregateRecallModel: "" },
+		"--aggregate-recall-endpoint": {
+			aggregateRecallProvider: "openai-compatible",
+			aggregateRecallModel: "m",
+			aggregateRecallEndpoint: "bogus",
+		},
+		"--identity-mode": { identityMode: "bogus" },
+		"--identity-preset": { identityPreset: "bogus" },
+		"--agent": { agent: ["researcher:bogus"] },
+		"--obsidian-source": { obsidianSource: ["/no/such/vault"] },
+		"--with-graphiq": { withGraphiq: true, disableGraphiq: true },
+	};
+	for (const branch of everywhere) {
+		for (const [flag, options] of Object.entries(invalid)) {
+			it(`${branch}: names an invalid ${flag} before writing`, async () => {
+				branches[branch]();
+				expect(await refusal(() => headless(options))).toContain(flag);
+			});
+		}
+	}
+
+	it.each([
+		[
+			"a custom OpenAI embedding model",
+			{ embeddingProvider: "openai", embeddingModel: "custom-x" },
+			"text-embedding-3-large",
+		],
+		["a model for the built-in embeddings", { embeddingModel: "custom-x" }, "nomic-embed-text-v1.5"],
+		["a model without an extraction provider", { extractionModel: "custom-x" }, "--extraction-provider"],
+		[
+			"an endpoint the provider ignores",
+			{ extractionProvider: "ollama", extractionEndpoint: "http://a.test" },
+			"openai-compatible",
+		],
+	])("refuses %s on a new and an adopted workspace, dry or real", async (_name, options, hint) => {
+		const base = { embeddingProvider: "native", extractionProvider: "none" };
+		expect(await refusal(() => headless({ ...base, ...options }))).toContain(hint);
+		expect(await refusal(() => headless({ ...base, ...options, dryRun: true }))).toContain(hint);
+		branches.adopt();
+		expect(await refusal(() => headless({ ...base, ...options }))).toContain(hint);
+	});
+
+	it("reports every problem at once", async () => {
+		const shown = await refusal(() => headless({ name: "", networkMode: "bogus", harness: ["ghost"] }));
+		for (const flag of ["--name", "--network-mode", "--harness"]) expect(shown).toContain(flag);
+	});
+
+	it("applies exactly the plan a dry run prints", async () => {
+		const options = { ...NO_PROVIDERS, name: "Agreed", harness: ["pi"], networkMode: "tailscale", skipGit: true };
+		const before = files();
+		const plan = JSON.parse(await planJson({ path: workspace, ...options }));
+		expect(files()).toEqual(before);
+		await headless(options);
+		expect(connected).toEqual(plan.harnesses);
+		expect(manifest()).toMatchObject({
+			agent: { name: plan.agentName, description: plan.agentDescription },
+			network: { mode: plan.networkMode },
+			embedding: { provider: plan.embeddingProvider },
+			capabilities: { identity: { mode: plan.identityMode }, secrets: { enabled: plan.signetSecretsEnabled } },
+		});
+	});
+
+	it("refuses flags beside a plan and names them", async () => {
+		const json = await planJson(NO_PROVIDERS);
+		for (const dryRun of [false, true])
+			expect(await refusal(() => setupWizard({ path: workspace, json, name: "Changed", dryRun }, deps()))).toContain(
+				"--name",
+			);
+	});
+
+	it("refuses personal flags on an organization host", async () => {
+		const before = files();
+		await expect(
+			setupWizard({ host: true, path: workspace, name: "Changed", obsidianSource: [root] }, deps()),
+		).rejects.toMatchObject({
+			code: "invalid_host_options",
+			message: expect.stringContaining("--name, --obsidian-source"),
+		});
+		expect(files()).toEqual(before);
+	});
+});
+
+describe("settings that were not given", () => {
+	it("stay byte for byte on an installed workspace", async () => {
+		branches.installed();
+		await headless({ harness: ["pi"] });
+		expect(readFileSync(join(workspace, "agent.yaml"), "utf8")).toBe(MANIFEST);
+	});
+
+	it("stay when a manifest without a database is adopted", async () => {
+		const inference = {
+			defaultPolicy: "mine",
+			targets: { mine: { executor: "ollama", models: { default: { model: "m" } } } },
+			policies: { mine: { mode: "automatic", defaultTargets: ["mine/default"] } },
+		};
+		const original = {
+			name: "Original",
+			harnesses: ["pi"],
+			network: { mode: "tailscale" },
+			daemon: { url: "https://signet.example.com" },
+			embedding: { provider: "ollama", model: "bge-m3", dimensions: 1024, base_url: "http://box.test:11434" },
+			capabilities: { memory: { autoInject: false }, secrets: { enabled: false }, identity: { mode: "passthrough" } },
+			inference,
+		};
+		writeFileSync(join(workspace, "agent.yaml"), formatYaml(original));
+		await headless({ description: "New" });
+		expect(manifest()).toMatchObject({ ...original, agent: { description: "New" } });
+		expect(started).toEqual([]);
+	});
+
+	it("are not guessed from a manifest that cannot be read", async () => {
+		writeFileSync(join(workspace, "agent.yaml"), "name: [broken\n");
+		expect(await refusal(() => headless({ harness: ["pi"] }))).toContain("agent.yaml");
+	});
+});
+
+it("recreates a missing manifest around an existing database without prompts", async () => {
+	mkdirSync(join(workspace, "memory"));
+	writeFileSync(join(workspace, "memory", "memories.db"), "");
+	await headless({ ...NO_PROVIDERS, name: "Recovered" });
+	expect(manifest()).toMatchObject({ agent: { name: "Recovered" }, memory: { database: "memory/memories.db" } });
 });
