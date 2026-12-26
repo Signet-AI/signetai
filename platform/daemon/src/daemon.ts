@@ -158,6 +158,7 @@ import { DbOwnedImportAdmissionLedger } from "./sources/imports/admission-ledger
 import { admitImport, documentOutcome } from "./sources/imports/inbox";
 import { createManualInboxAdmission } from "./sources/imports/manual-inbox-admission";
 import {
+	INTEGRITY_SWEEP_CHECKPOINT_KEY,
 	MIGRATION_VERIFY_FAILED_STATUS,
 	MIGRATION_VERIFY_PARKED_STATUS,
 	nextIncrementalIntegrityRetryDelay,
@@ -3159,7 +3160,7 @@ async function main() {
 				let nextDelayMs: number | null = null;
 				const result = await runIncrementalDatabaseIntegrityCheck({
 					owner,
-					checkpointKey: "database.quick-check",
+					checkpointKey: INTEGRITY_SWEEP_CHECKPOINT_KEY,
 					tablesPerRun: INCREMENTAL_INTEGRITY_TABLES_PER_RUN,
 					runBudgetMs: INCREMENTAL_INTEGRITY_RUN_BUDGET_MS,
 					ownerDeadlineMs: INCREMENTAL_INTEGRITY_OWNER_DEADLINE_MS,

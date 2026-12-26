@@ -16,7 +16,7 @@ Maintenance reads run behind a fence on the database and WAL file handles. Once 
 
 A row chunk keeps the rows it read before the deadline. Row chunks and index pages that run out of time or work are halved, then doubled after a slice that used less than half of its whole budget. A single row, or the smallest index page, that cannot finish in 16 attempts is recorded as unverified, so the sweep still reaches the end. The checkpoint stores the size each stall was counted at, so a stall at a larger size never counts against the smallest one.
 
-An attempt counts only if queue wait took at most 10% of the granted deadline; load on the owner must not degrade a healthy table. The owner worker measures that wait and writes `queueWaitMs` over any caller value. Callers send only the deadline they grant.
+An attempt counts only if queue wait took at most 10% of the granted deadline; load on the owner must not degrade a healthy table. The owner worker measures that wait and passes it beside the payload, as `admission` in the call envelope. It is not part of the payload because the payload is the replay identity: the same request must return its first result whatever the queue delay was.
 
 The sweep repairs telemetry indexes one per slice: the slice that finds the damage only records it, each later slice runs one `REINDEX` with its audit event, and a last slice checks the table again. A `REINDEX` that does not fit rolls back and is retried under the same 16-attempt limit, then skipped, and the last check reports the table as failed. Only `PRAGMA integrity_check` clears the recorded damage, whatever the table's size by then. If that check does not fit a slice in 16 attempts, index probes run instead; they cannot see `CHECK` or `NOT NULL` damage, so the table is reported as unverified at best.
 
@@ -24,7 +24,11 @@ A failed `PRAGMA integrity_check` on any table that can switch to index probes i
 
 There is one finding per table and at most 64 in all. When the list is full, further tables share one `(other tables)` entry that only a full check clears.
 
-The sweep alone cannot clear a finding whose table has outgrown a slice, or any finding after a schema change. The way out is an operator check: `POST /api/repair/integrity-check` (`integrity.fullCheck`) or a passing `signet repair migration-verify`. Each runs the full `PRAGMA integrity_check` in one owner job with a deadline sized to the database. If the whole database passes, the same job deletes every sweep checkpoint that holds a finding or a failure count, and a new sweep starts from nothing. Deleting the checkpoint keeps its counts, cursor, and findings from disagreeing. If the check fails or does not finish, nothing is cleared, even for a table that is now fixed.
+The sweep alone cannot clear a finding whose table has outgrown a slice, or any finding after a schema change. The way out is an operator check: `POST /api/repair/integrity-check` (`integrity.fullCheck`) or a passing `signet repair migration-verify`. Each runs the full `PRAGMA integrity_check` in one owner job with a deadline sized to the database. If the whole database passes, the same job deletes every sweep checkpoint that holds a finding, a failure count, or incomplete coverage, and a new sweep starts from nothing. An index or row that never fits a slice is listed again by that sweep. Deleting the checkpoint keeps its counts, cursor, and findings from disagreeing. If the check fails or does not finish, nothing is cleared, even for a table that is now fixed.
+
+Trap: the owner can commit that deletion after the caller gave up on the reply. The daemon therefore also starts a sweep when the reply is lost. If nothing was committed, the extra sweep only repeats work.
+
+The sweep checkpoint key is versioned (`INTEGRITY_SWEEP_CHECKPOINT_KEY`). Builds before it use `database.quick-check`, would read a finding as an ordinary cursor, and would overwrite it. After a downgrade, the older build sweeps under its own key and leaves the findings alone; after the next upgrade, the sweep resumes with them. The current build never reads the old key, so the first sweep after an upgrade starts from the beginning. Change the key again whenever an older build could misread the checkpoint.
 
 The sweep does not split the check across slices, because `PRAGMA integrity_check` cannot resume. A sliced imitation would cover less than the check that found the damage.
 
@@ -35,6 +39,8 @@ Why: a slice that outlives the owner's hard deadline retires the owner, and ever
 Trap: SQLite's progress handler does not bound `PRAGMA integrity_check`. It counts B-tree pages, not the overflow pages behind them, so one row with a long overflow chain is read to the end without a callback. `sqlite3_interrupt` is polled at the same points.
 
 Trap: the fence is not installed inside a write transaction, except around the integrity `PRAGMA`, because a failed read there can roll the transaction back. A fenced connection refuses every statement that SQLite does not report as read-only. That covers `BEGIN IMMEDIATE` and any `PRAGMA journal_mode`, even a query: leaving WAL frees the file handle that the fence must restore. Read the journal mode before opening a maintenance budget.
+
+Trap: a new connection has no WAL file handle until its first read, so a fence installed before that read would miss the WAL. Opening a fenced scope outside a transaction therefore reads the database header first. SQLite then keeps the WAL open until the connection closes or its journal mode changes, and the fence refuses the latter. That first read is not fenced, so recovering a WAL left by a crash is not bounded by the slice.
 
 Owner: `platform/core/crates/signet-core-sqlite/src/read_fence.rs`, `platform/core/crates/signet-core/src/integrity_ops.rs`, `platform/daemon/src/db/owner/db-owner-worker.ts`.
 

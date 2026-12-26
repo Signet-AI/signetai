@@ -17,7 +17,7 @@ import type { DbAccessor, ReadAdmissionOptions, ReadDb, WriteDb } from "../../db
 import { resetPressureState } from "../../telemetry/pressure/system-pressure";
 import { encodeRepairCursor } from "../../db/maintenance/repair-cursor";
 import { registerRepairRoutes } from "./repair-routes";
-import { createDbOwnerClient, DbOwnerDiedError, type DbOwnerClient } from "../../db/owner/client";
+import { createDbOwnerClient, DbOwnerDeadlineError, DbOwnerDiedError, type DbOwnerClient } from "../../db/owner/client";
 import { registerParkedMigrationReverify } from "../../db/integrity/migration-verify";
 import { registerDaemonLifecycle } from "../../runtime/shutdown/lifecycle";
 
@@ -330,6 +330,48 @@ describe("POST /api/repair/integrity-check", () => {
 		expect(passed.clearedFindings).toEqual(["zzzz_bounded"]);
 		expect(resweeps).toBe(1);
 	}, 120_000);
+
+	it.each(["integrity-check", "rebuild-indexes"])(
+		"restarts the sweep when %s loses the owner's reply",
+		async (route) => {
+			await run("CREATE TABLE zzzz_bounded(value INTEGER CHECK(value<5))");
+			await run("PRAGMA ignore_check_constraints=ON");
+			await run("INSERT INTO zzzz_bounded VALUES(9)");
+			await run("PRAGMA ignore_check_constraints=OFF");
+			expect(await sweep()).toMatchObject({ failedTables: 1 });
+			await run("DELETE FROM zzzz_bounded WHERE value=9");
+			const connected = owner;
+			owner = new Proxy(connected, {
+				get(target, property) {
+					if (property === "submit")
+						return (
+							request: Parameters<DbOwnerClient["submit"]>[0],
+							options: Parameters<DbOwnerClient["submit"]>[1],
+						) => {
+							const handle = target.submit(request, options);
+							return {
+								...handle,
+								result: handle.result.then(() => {
+									throw new DbOwnerDeadlineError(handle.job.id);
+								}),
+							};
+						};
+					const value = Reflect.get(target, property, target);
+					return typeof value === "function" ? value.bind(target) : value;
+				},
+			});
+			register();
+			const response = await makeApp({ getDbAccessor: () => makeAccessor(reader) }).request(`/api/repair/${route}`, {
+				method: "POST",
+			});
+			owner = connected;
+			expect(response.status).toBe(503);
+			expect(await response.json()).toMatchObject({ reason: "unavailable" });
+			expect(resweeps).toBe(1);
+			expect(await sweep()).toMatchObject({ status: "complete", failedTables: 0 });
+		},
+		120_000,
+	);
 
 	it("reports the check without clearing findings before the owner can write", async () => {
 		await owner.close();
