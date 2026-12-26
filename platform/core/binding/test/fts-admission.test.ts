@@ -2266,3 +2266,26 @@ test("a failed repair is settled only by a later job of the same scope", () => {
 		raw.close();
 	}
 });
+
+test("a job on another target does not move a point read's marker", () => {
+	const { raw } = sessionFixture();
+	try {
+		const look = (memoryId: string) => {
+			const answer = isolationCall(coreHandle(raw), "classification.read", {
+				reader: reader("alice"),
+				read: { op: "settled", memoryId, messages: false },
+			});
+			if (answer.op !== "settled") throw new Error(answer.op);
+			return answer.result.marker;
+		};
+		raw.exec(seedShared);
+		const unrelated = look("N1");
+		const target = look("S3");
+		runJob(raw, stageClassification(raw, "cls_shared", sessionTarget), "alice");
+		drainAdmission(raw);
+		expect(look("N1")).toBe(unrelated);
+		expect(look("S3")).not.toBe(target);
+	} finally {
+		raw.close();
+	}
+});

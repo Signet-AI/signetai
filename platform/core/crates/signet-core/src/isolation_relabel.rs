@@ -234,12 +234,14 @@ pub fn relabel_marker(
         return Ok(String::new());
     };
     let reach = reach_filter(&reader.requested_reach, query.messages);
+    let target = visible_target(reader, query)?;
     let mut args = audience.args.clone();
     args.extend(reach.args.iter().cloned());
+    args.extend(target.args.iter().cloned());
     let rows = tx.query(
         &format!(
-            "SELECT CASE WHEN count(*)>0 THEN json_array(count(j.started_at),count(j.finished_at),max(j.started_at),max(j.finished_at)) END marker FROM org_jobs j WHERE {KINDS} AND (j.started_at IS NOT NULL OR j.finished_at IS NOT NULL) AND {} AND {}",
-            audience.sql, reach.sql
+            "SELECT CASE WHEN count(*)>0 THEN json_array(count(j.started_at),count(j.finished_at),max(j.started_at),max(j.finished_at)) END marker FROM org_jobs j WHERE {KINDS} AND (j.started_at IS NOT NULL OR j.finished_at IS NOT NULL) AND {} AND {} AND {}",
+            audience.sql, reach.sql, target.sql
         ),
         Params::Positional(&args),
     )?;
