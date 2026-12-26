@@ -8,6 +8,8 @@ import type { createDaemonClient } from "../lib/daemon.js";
 import { cliTransport } from "../lib/organization-target.js";
 import { SignetError } from "../../../../libs/sdk/src/index.js";
 
+const EXPORT_DEADLINE_MS = 130_000;
+
 export async function exportOrganizationData(
 	fetchStream: ReturnType<typeof createDaemonClient>["fetchDaemonStream"],
 	options: { output?: string; author?: string; all?: boolean; maxBytes?: string },
@@ -24,7 +26,7 @@ export async function exportOrganizationData(
 		.max(1024 * 1024 * 1024)
 		.parse(options.maxBytes ?? 64 * 1024 * 1024);
 	const controller = new AbortController(),
-		timer = setTimeout(() => controller.abort(), 120_000);
+		timer = setTimeout(() => controller.abort(), EXPORT_DEADLINE_MS);
 	const interrupt = () => controller.abort();
 	process.once("SIGINT", interrupt);
 	const temporary = options.output ? `${options.output}.partial-${randomUUID()}` : null;
@@ -38,11 +40,20 @@ export async function exportOrganizationData(
 			file = await open(temporary, "wx", 0o600);
 			created = true;
 		}
-		const response = await fetchStream(`/api/org/export?${query}`, { signal: controller.signal, timeout: 120_000 });
+		const response = await fetchStream(`/api/org/export?${query}`, {
+			signal: controller.signal,
+			timeout: EXPORT_DEADLINE_MS,
+		});
 		if (!response.ok || !response.response.body)
 			throw new SignetError("Organization export stream is unavailable", "export_unavailable");
 		reader = response.response.body.getReader();
 		const decoder = new TextDecoder("utf-8", { fatal: true });
+		const received = new Map([
+			["memories", 0],
+			["session_transcripts", 0],
+			["memory_artifacts", 0],
+		]);
+		let complete = false;
 		const consume = async (line: string) => {
 			if (!line.trim()) return;
 			let parsed: unknown;
@@ -51,14 +62,26 @@ export async function exportOrganizationData(
 			} catch {
 				throw new SignetError("Invalid export record", "invalid_export");
 			}
-			const row = z.object({ kind: z.string(), reason: z.unknown().optional() }).passthrough().parse(parsed);
+			const row = z
+				.object({
+					kind: z.string(),
+					reason: z.unknown().optional(),
+					counts: z.record(z.string(), z.number()).optional(),
+				})
+				.passthrough()
+				.parse(parsed);
 			if (row.kind === "error")
 				throw new SignetError(
 					"The instance did not finish the export",
 					typeof row.reason === "string" ? row.reason : "export_failed",
 				);
-			if (!["memories", "session_transcripts", "memory_artifacts"].includes(row.kind))
-				throw new SignetError("Unknown export record kind", "invalid_export");
+			const count = received.get(row.kind);
+			if (row.kind === "complete") {
+				if ([...received].some(([kind, rows]) => row.counts?.[kind] !== rows))
+					throw new SignetError("The export is missing records the instance sent", "export_truncated");
+				complete = true;
+			} else if (count === undefined || complete) throw new SignetError("Unknown export record", "invalid_export");
+			else received.set(row.kind, count + 1);
 			const output = `${line}\n`;
 			if (file) await file.writeFile(output);
 			else if (!process.stdout.write(output)) await once(process.stdout, "drain", { signal: controller.signal });
@@ -82,6 +105,11 @@ export async function exportOrganizationData(
 		}
 		buffer += decoder.decode();
 		if (buffer.trim()) throw new SignetError("Export ended with an incomplete record", "export_truncated");
+		if (!complete)
+			throw new SignetError(
+				"The instance did not confirm that the export is complete. Try again, export one author at a time with --author, or update the instance",
+				"export_truncated",
+			);
 		if (file && temporary && options.output) {
 			await file.sync();
 			await file.close();

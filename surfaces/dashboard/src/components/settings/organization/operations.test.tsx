@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ChangePasswordGroup, DiagnosticsGroup, ExportGroup, PASSWORD_RESET_COMMAND } from "./operations";
+import { ChangePasswordGroup, DiagnosticsGroup, PASSWORD_RESET_COMMAND } from "./operations";
 
 describe("organization operations in Settings", () => {
 	test("password change sits beside the host-only reset command", () => {
@@ -26,9 +26,5 @@ describe("organization operations in Settings", () => {
 		);
 		expect(supervised).toContain("Asks systemd to restart the daemon.");
 		expect(supervised).toContain("Preview only");
-	});
-
-	test("export downloads the same stream as signet org export", () => {
-		expect(renderToStaticMarkup(createElement(ExportGroup))).toContain('href="/api/org/export?all=1"');
 	});
 });

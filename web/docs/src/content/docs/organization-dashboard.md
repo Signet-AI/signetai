@@ -64,7 +64,7 @@ Offboarding and bulk key revocation run as tracked jobs. If tracking stops respo
 - **Transcript capture:** **Stuck sessions** (sessions with many live turns that were not captured) and **Quarantined captures**. Stuck sessions also appear under **Needs attention** on Home.
 - **Server tasks:** which host features are allowed remotely, and the command to change that on the server.
 - **Diagnostics:** **Run check** (database and server status), **Maintenance job** (preview by default), and **Restart** when a supported service manager runs the daemon.
-- **Export:** **Download** the organization evidence you can read as NDJSON. Material outside your classification audiences is left out. For a large organization, [export by author from the CLI](/organization/administration/#export-organization-evidence).
+- **Export:** **Download** the organization evidence you can read as NDJSON. Material outside your classification audiences is left out. Nothing is saved if the export does not finish within two minutes. For a large organization, [export by author from the CLI](/organization/administration/#export-organization-evidence).
 
 ## Reading shared memory
 

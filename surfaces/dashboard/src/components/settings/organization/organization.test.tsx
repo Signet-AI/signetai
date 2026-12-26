@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { installDashboardDomGlobals } from "@/test/dom-globals";
@@ -317,6 +317,42 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		expect(text).toContain("Because they are an administrator");
 		expect(text).toContain("Can read");
 		expect(text).toContain("No classifications you can see.");
+	});
+
+	test("the export download saves a file only when the stream says it is complete", async () => {
+		const { ExportGroup } = await import("./operations");
+		const row = '{"kind":"memories","id":"memory-1"}\n';
+		const complete = '{"kind":"complete","counts":{"memories":1,"session_transcripts":0,"memory_artifacts":0}}\n';
+		const requests = globalThis.fetch;
+		const saved: Blob[] = [];
+		const createObjectURL = spyOn(URL, "createObjectURL").mockImplementation((file) => {
+			if (file instanceof Blob) saved.push(file);
+			return "blob:export";
+		});
+		let body = "";
+		globalThis.fetch = Object.assign(async () => new Response(body), { preconnect: requests.preconnect });
+		try {
+			const element = await render(<ExportGroup />);
+			for (body of [
+				row,
+				`${row}{"kind":"error","error":"Export failed","reason":"export_timeout"}\n`,
+				`${row}{"kind":"complete",`,
+				row + complete.trimEnd(),
+				row + row + complete,
+				row + complete + row,
+			]) {
+				await act(async () => button("Download")?.click());
+				expect(element.querySelector('[role="alert"]')?.textContent).toContain("nothing was saved");
+			}
+			expect(saved).toEqual([]);
+			body = row + complete;
+			await act(async () => button("Download")?.click());
+			expect(element.querySelector('[role="alert"]')).toBeNull();
+			expect(await saved[0]?.text()).toBe(body);
+		} finally {
+			globalThis.fetch = requests;
+			createObjectURL.mockRestore();
+		}
 	});
 
 	test("offboarding impact and the role matrix use plain labels and no inputs", async () => {

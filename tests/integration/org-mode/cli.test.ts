@@ -212,6 +212,7 @@ test("CLI organization admin flow uses the real isolated daemon", async () => {
 		expect(exported.exported).toBe(true);
 		const exportedText = await readFile(exportedPath, "utf8");
 		expect(exportedText).toContain("Operator backfill proof");
+		expect(JSON.parse(exportedText.trimEnd().split("\n").at(-1) ?? "").kind).toBe("complete");
 		expect(
 			(
 				await cli(

@@ -672,7 +672,10 @@ describe("organization memory read routes", () => {
 		expect((await request("/api/org/export?author=bob")).status).toBe(403);
 		const self = await request("/api/org/export?author=alice");
 		expect(self.status).toBe(200);
-		expect(self.body).toBe("");
+		expect(JSON.parse(self.body)).toEqual({
+			kind: "complete",
+			counts: { memories: 0, session_transcripts: 0, memory_artifacts: 0 },
+		});
 	});
 });
 
@@ -788,6 +791,80 @@ test("A15 byte pages bound transcript export replies independently of row count"
 		db.prepare("DELETE FROM session_transcripts WHERE session_key LIKE 'a15-byte-%'").run(),
 	);
 });
+test("an export ends with its record counts, or with an error when its time runs out", async () => {
+	const records = async (): Promise<{ kind: string; counts?: Record<string, number>; reason?: string }[]> => {
+		const response = await request("/api/org/export?author=bob", "bob");
+		expect(response.status).toBe(200);
+		return response.body.split("\n").flatMap((line) => (line ? [JSON.parse(line)] : []));
+	};
+	const finished = await records();
+	const rows = finished.slice(0, -1);
+	const count = (kind: string) => rows.filter((row) => row.kind === kind).length;
+	expect(rows.length).toBeGreaterThan(0);
+	expect(finished.at(-1)).toEqual({
+		kind: "complete",
+		counts: {
+			memories: count("memories"),
+			session_transcripts: count("session_transcripts"),
+			memory_artifacts: count("memory_artifacts"),
+		},
+	});
+
+	const timeout = AbortSignal.timeout.bind(AbortSignal);
+	const expired = AbortSignal.abort(new DOMException("The operation timed out.", "TimeoutError"));
+	const deadline = spyOn(AbortSignal, "timeout").mockImplementation((ms) => (ms === 120_000 ? expired : timeout(ms)));
+	try {
+		expect(await records()).toEqual([
+			expect.objectContaining({ kind: "error", error: "Export failed", reason: "export_timeout" }),
+		]);
+	} finally {
+		deadline.mockRestore();
+	}
+});
+test.each(["deadline", "disconnect"])(
+	"a paused export reader ends at its %s and stops the owner reads",
+	async (end) => {
+		getDbAccessor().withWriteTx((db) => {
+			const at = new Date().toISOString();
+			const add = db.prepare(
+				"INSERT INTO session_transcripts(session_key,agent_id,content,harness,created_at,updated_at,speaker_user_id) VALUES (?,'beta',?,'paused-export',?,?,'bob')",
+			);
+			for (let index = 0; index < 2; index++) add.run(`paused-${index}`, "paused export ".repeat(700_000), at, at);
+		});
+		const timeout = AbortSignal.timeout.bind(AbortSignal);
+		const expiry = new AbortController();
+		const deadline = spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+			ms === 120_000 ? expiry.signal : timeout(ms),
+		);
+		const submit = spyOn(await getDbOwnerForAccessor(getDbAccessor()), "submit");
+		const exportReads = () => submit.mock.calls.filter(([request]) => request.kind === "content_read").length;
+		try {
+			const response = await app.request("http://localhost/api/org/export?author=bob", {
+				headers: { "x-test-user": "bob" },
+			});
+			const reader = response.body?.getReader();
+			if (!reader) throw new Error("Export body missing");
+			let partial = "";
+			while (!partial.includes("paused export")) partial += new TextDecoder().decode((await reader.read()).value);
+			expect(partial.endsWith("\n")).toBe(false);
+			await Bun.sleep(50);
+			const before = exportReads();
+			if (end === "disconnect") await reader.cancel();
+			else {
+				expiry.abort(new DOMException("The operation timed out.", "TimeoutError"));
+				await expect(reader.read()).rejects.toThrow("timed out");
+			}
+			await Bun.sleep(50);
+			expect(exportReads()).toBe(before);
+		} finally {
+			submit.mockRestore();
+			deadline.mockRestore();
+			getDbAccessor().withWriteTx((db) =>
+				db.prepare("DELETE FROM session_transcripts WHERE harness='paused-export'").run(),
+			);
+		}
+	},
+);
 test("A15 export failures after headers terminate with an error record", async () => {
 	const response = await app.request("http://localhost/api/org/export?author=bob", {
 		headers: { "x-test-user": "bob" },
