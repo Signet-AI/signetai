@@ -606,24 +606,46 @@ impl Instance {
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
                 let recorded = signet_core::executor::run_read(&mut self.conn, |tx| {
-                    signet_core::executor::replay::<IntegrityFullCheckResponse>(
-                        tx,
-                        self.epoch,
-                        &request.request_id,
-                        op,
-                        fingerprint,
-                        &request.now,
-                    )
-                })?;
+                    tx.with_maintenance_budget(&request.budget, |tx| {
+                        signet_core::executor::replay::<IntegrityFullCheckResponse>(
+                            tx,
+                            self.epoch,
+                            &request.request_id,
+                            op,
+                            fingerprint,
+                            &request.now,
+                        )
+                    })
+                });
+                let recorded = match recorded {
+                    Err(error) if signet_core::integrity_ops::damaged(&error) => None,
+                    recorded => recorded?,
+                };
                 if let Some(response) = recorded {
                     return serde_json::to_value(response)
                         .map_err(|e| signet_core::Error::Invalid(e.to_string()));
                 }
-                let check = signet_core::executor::run_read(&mut self.conn, |tx| {
+                let mut scan = None;
+                let read = signet_core::executor::run_read(&mut self.conn, |tx| {
                     tx.with_maintenance_budget(&request.budget, |tx| {
-                        signet_core::integrity_ops::full_check_scan(tx, &request)
+                        scan = Some(signet_core::integrity_ops::full_check_scan(tx, &request)?);
+                        Ok(())
                     })
-                })?;
+                });
+                let check = match (read, scan) {
+                    (Ok(()), Some(check)) => check,
+                    (Err(error), Some(check))
+                        if !check.ok && signet_core::integrity_ops::damaged(&error) =>
+                    {
+                        check
+                    }
+                    (Err(error), _) => return Err(error),
+                    (Ok(()), None) => {
+                        return Err(signet_core::Error::Invalid(
+                            "Integrity check returned no result".into(),
+                        ));
+                    }
+                };
                 let response = if check.ok && matches!(check.phase, IntegrityPhase::Complete) {
                     signet_core::executor::run_write(
                         &mut self.conn,
