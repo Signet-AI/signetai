@@ -3,6 +3,7 @@ use crate::{Error, Params, Result, Rows, Value, executor::Tx};
 const STATE_SEPARATOR: char = '\u{1f}';
 const MAX_FINDINGS: usize = 16;
 const MAX_STALLS: u32 = 16;
+const OTHER_TABLES: &str = "(other tables)";
 pub(crate) const MIN_INDEX_PAGE: u32 = 64;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -16,8 +17,25 @@ pub(crate) struct IntegrityFinding {
 }
 
 impl IntegrityFinding {
+    pub(crate) fn overflow(messages: Vec<String>) -> Self {
+        Self {
+            table: OTHER_TABLES.into(),
+            rootpage: 0,
+            schema_version: 0,
+            messages,
+        }
+    }
+
+    pub(crate) fn is_overflow(&self) -> bool {
+        self.rootpage == 0 && self.table == OTHER_TABLES
+    }
+
+    pub(crate) fn names(&self, table: &str) -> bool {
+        self.rootpage != 0 && self.table == table
+    }
+
     pub(crate) fn clearable_by(&self, table: &str, rootpage: i64, schema_version: i64) -> bool {
-        self.table == table && self.rootpage == rootpage && self.schema_version == schema_version
+        self.names(table) && self.rootpage == rootpage && self.schema_version == schema_version
     }
 }
 
