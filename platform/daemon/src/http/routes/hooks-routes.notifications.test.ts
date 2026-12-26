@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Hono } from "hono";
+import { readPendingResponse } from "../../db/integrity/read-pending";
+import { recheckRelabelRead } from "../../recall/scope/relabel-gate";
 import { legacyPrincipal, localPrincipal } from "../../auth/principal";
 import { closeCrossAgentFixture, createAgentMessage } from "../../agents/cross-agent/__tests__/cross-agent-fixture";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id";
@@ -33,6 +35,8 @@ beforeEach(async () => {
 		c.set("author", { userId: null, credential: claims ? `token:${claims.sub}` : "local" });
 		await next();
 	});
+	app.use("*", recheckRelabelRead);
+	app.onError((error, c) => readPendingResponse(error, c) ?? c.text(error.message, 500));
 	registerHooksRoutes(app);
 });
 
@@ -59,7 +63,45 @@ async function post(path: string, body: Readonly<Record<string, unknown>>): Prom
 	});
 }
 
+async function relabelJob(sender: string, status: "running" | "complete"): Promise<void> {
+	const at = new Date().toISOString();
+	await dbOwnerBatch(
+		[
+			ownerStatement("INSERT OR IGNORE INTO classifications(id,name) VALUES('cls_messages','Messages')"),
+			ownerStatement(
+				"INSERT OR REPLACE INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES('job_relabel','classify',?,?,?,?)",
+				[
+					status,
+					JSON.stringify({ op: "enqueue", id: "cls_messages", target: { kind: "agent", id: sender, agentId: sender } }),
+					at,
+					at,
+				],
+			),
+		],
+		{ operation: "test.relabel-job" },
+	);
+}
+
 describe("cross-agent notification routes", () => {
+	it("keeps messages behind the relabel barrier until the sender's job completes", async () => {
+		await createAgentMessage({ fromAgentId: "alpha", toAgentId: "default", content: "relabeled-secret" });
+		const inbox = () => app.request("/api/cross-agent/messages?agent_id=default");
+		const notify = async () =>
+			(
+				await post("/api/hooks/notifications", { harness: "codex", hook: "user-prompt-submit", agentId: "default" })
+			).text();
+		expect(await notify()).toContain("relabeled-secret");
+		await relabelJob("alpha", "running");
+		const blocked = await inbox();
+		expect(blocked.status).toBe(503);
+		expect(await blocked.json()).toMatchObject({ reason: "classification_pending" });
+		expect(await notify()).not.toContain("relabeled-secret");
+		await relabelJob("unrelated", "running");
+		expect((await inbox()).status).toBe(200);
+		expect(await notify()).toContain("relabeled-secret");
+		await relabelJob("alpha", "complete");
+		expect((await inbox()).status).toBe(200);
+	});
 	it("lists other agents' messages only in operator scope", async () => {
 		await createAgentMessage({ fromAgentId: "alpha", toAgentId: "beta", content: "private" });
 		const normal = await app.request("/api/cross-agent/messages?agent_id=default");

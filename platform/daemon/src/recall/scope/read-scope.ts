@@ -83,12 +83,20 @@ export function scopeReader(scope: ReadScope): ReaderInput {
 }
 export type RelabelCode = "classification_pending" | "classification_failed";
 
-export async function relabelMarker(reader: ReaderInput, memoryId: string | null = null): Promise<string> {
+export interface RelabelRead {
+	readonly memoryId?: string | null;
+	readonly messages?: boolean;
+}
+
+export async function relabelMarker(reader: ReaderInput, read: RelabelRead = {}): Promise<string> {
 	if (!hasDbAccessor()) return "";
 	const { classificationCall } = await import("../../memory/classifications/classifications");
 	const answer = await classificationCall({
 		op: "classification.read",
-		payload: { reader, read: { op: "settled", memoryId, messages: false } },
+		payload: {
+			reader,
+			read: { op: "settled", memoryId: read.memoryId ?? null, messages: read.messages ?? false },
+		},
 	});
 	if (answer.op !== "settled") throw new Error("classification_response_mismatch");
 	return answer.result.marker;
@@ -100,12 +108,15 @@ export function relabelCode(error: unknown): RelabelCode | undefined {
 	return error.message === "classification_failed" ? "classification_failed" : undefined;
 }
 
-export async function watchRelabel(scope: ReadScope): Promise<() => Promise<RelabelCode | undefined>> {
+export async function watchRelabel(
+	scope: ReadScope,
+	read: RelabelRead = {},
+): Promise<() => Promise<RelabelCode | undefined>> {
 	if (!scope.source || !("reader" in scope.source)) return async () => undefined;
 	const reader = scopeReader(scope);
 	const look = async () => {
 		try {
-			return { marker: await relabelMarker(reader), code: undefined };
+			return { marker: await relabelMarker(reader, read), code: undefined };
 		} catch (error) {
 			const code = relabelCode(error);
 			if (!code) throw error;

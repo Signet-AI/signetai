@@ -2,11 +2,11 @@ import type { ReaderInput } from "@signet/core-binding";
 import type { Context, MiddlewareHandler } from "hono";
 import { organizationReadRequest } from "../../auth/agent-access";
 import { readPendingResponse } from "../../db/integrity/read-pending";
-import { relabelMarker } from "./read-scope";
+import { type ReadScope, type RelabelRead, relabelMarker, scopeReader, watchRelabel } from "./read-scope";
 
 declare module "hono" {
 	interface ContextVariableMap {
-		relabelRead: { readonly reader: ReaderInput; readonly memoryId: string | null; readonly marker: string };
+		relabelRead: { readonly reader: ReaderInput; readonly read: RelabelRead; readonly marker: string };
 	}
 }
 
@@ -14,7 +14,26 @@ export async function gateRelabelRead(c: Context, reader: ReaderInput): Promise<
 	if (!organizationReadRequest(c.req.method, c.req.path)) return;
 	const memoryId = /^(?:\/api)?\/memory\/([^/]+)$/.exec(c.req.path)?.[1];
 	const point = memoryId && !["search", "recall"].includes(memoryId) ? decodeURIComponent(memoryId) : null;
-	c.set("relabelRead", { reader, memoryId: point, marker: await relabelMarker(reader, point) });
+	const read = { memoryId: point };
+	c.set("relabelRead", { reader, read, marker: await relabelMarker(reader, read) });
+}
+
+function messageScope(scope: ReadScope, agentId: string | undefined): ReadScope {
+	return agentId ? { ...scope, reach: { kind: "own", agentId } } : scope;
+}
+
+export async function gateMessageRead(c: Context, scope: ReadScope, agentId: string | undefined): Promise<void> {
+	if (!scope.source || !("reader" in scope.source)) return;
+	const reader = scopeReader(messageScope(scope, agentId));
+	const read = { messages: true };
+	c.set("relabelRead", { reader, read, marker: await relabelMarker(reader, read) });
+}
+
+export async function watchMessages(scope: ReadScope, agentId: string): Promise<() => Promise<boolean>> {
+	const own = messageScope(scope, agentId);
+	const messages = await watchRelabel(own, { messages: true });
+	const memory = await watchRelabel(own);
+	return async () => Boolean((await messages()) ?? (await memory()));
 }
 
 export const recheckRelabelRead: MiddlewareHandler = async (c, next) => {
@@ -22,7 +41,7 @@ export const recheckRelabelRead: MiddlewareHandler = async (c, next) => {
 	const read = c.get("relabelRead");
 	if (!read || !c.res.ok) return;
 	try {
-		if ((await relabelMarker(read.reader, read.memoryId)) !== read.marker) throw new Error("classification_pending");
+		if ((await relabelMarker(read.reader, read.read)) !== read.marker) throw new Error("classification_pending");
 	} catch (error) {
 		const pending = readPendingResponse(error, c);
 		if (!pending) throw error;

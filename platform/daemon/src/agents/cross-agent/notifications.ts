@@ -21,6 +21,7 @@ export interface BoardActivityNotice {
 }
 
 export interface CollectCrossAgentNotificationsInput {
+	readonly withholdMessages?: boolean;
 	readonly readScope: ReadScope;
 	readonly harness: string;
 	readonly hook: string;
@@ -201,16 +202,18 @@ export function collectCrossAgentNotifications(
 	if (!isNotificationCompatibleHook(input.harness, input.hook)) return null;
 
 	const limit = clampLimit(input.limit);
-	const page = listAgentMessagePage({
-		readScope: input.readScope,
-		agentId: input.agentId,
-		sessionKey: input.sessionKey,
-		includeBroadcast: true,
-		includeSent: false,
-		unreadOnly: true,
-		order: "asc",
-		limit,
-	});
+	const page = input.withholdMessages
+		? { items: [], unreadCount: 0, hasMore: false }
+		: listAgentMessagePage({
+				readScope: input.readScope,
+				agentId: input.agentId,
+				sessionKey: input.sessionKey,
+				includeBroadcast: true,
+				includeSent: false,
+				unreadOnly: true,
+				order: "asc",
+				limit,
+			});
 	const boardNotices = input.boardNotices ?? [];
 	if (page.items.length === 0 && boardNotices.length === 0) return null;
 
