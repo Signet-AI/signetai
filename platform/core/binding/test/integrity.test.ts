@@ -2752,6 +2752,126 @@ describe("Rust integrity operation owner", () => {
 		60_000,
 	);
 
+	function ownerFixture(options: Readonly<{ retirementPath?: string }> = {}): CoreHandle {
+		const root = fixture();
+		const handle = open(root.connection().filename, {
+			networkFilesystem: false,
+			now,
+			lock: "external",
+			joinEpoch: root.epoch,
+			bindToParent: process.ppid,
+			maintenance: true,
+			...options,
+		});
+		resources.unshift({ root: `${root.connection().filename}.owner`, handle });
+		return handle;
+	}
+
+	it("runs fenced scans on the daemon owner's file wrapper and still ends them at the deadline", () => {
+		const handle = ownerFixture();
+		const db = handle.connection();
+		const step = mutation<IntegrityStepResponse>(handle, "integrity.step", "owner-step", {
+			checkpointKey: "owner.step",
+			scope,
+			limits: budget,
+		});
+		expect(step.phase).toBe("running");
+		expect(check(handle, "full").ok).toBe(true);
+		expect(operatorCheck(handle).check.ok).toBe(true);
+		db.exec("CREATE TABLE zzzz_overflow(body); INSERT INTO zzzz_overflow VALUES(randomblob(134217728))");
+		const scan = (deadlineMs: number) =>
+			handle.call<IntegrityCheckResponse>("integrity.check", {
+				principal,
+				mode: "table",
+				table: "zzzz_overflow",
+				budget: { ...budget, deadlineMs },
+			});
+		let started = performance.now();
+		expect(scan(budget.deadlineMs).ok).toBe(true);
+		const unbounded = performance.now() - started;
+		started = performance.now();
+		expect(() => scan(Math.max(1, Math.floor(unbounded / 8)))).toThrow("deadline");
+		expect(performance.now() - started).toBeLessThan(unbounded / 2);
+		db.exec("INSERT INTO zzzz_overflow VALUES(1); PRAGMA wal_checkpoint(TRUNCATE)");
+		expect(db.query("SELECT count(*) n FROM zzzz_overflow").get()).toEqual({ n: 2 });
+	}, 60_000);
+
+	it.each(["integrity.fullCheck", "integrity.checkpointResolveParked", "integrity.step"])(
+		"refuses the %s commit when the owner retires while it waits for the write lock",
+		async (op) => {
+			const directory = mkdtempSync(join(tmpdir(), "integrity-retire-"));
+			const retirementPath = join(directory, "retired");
+			const handle = ownerFixture({ retirementPath });
+			const key = parkedCheckpoint(handle);
+			const holder = Bun.spawn(
+				[
+					process.execPath,
+					"-e",
+					`const { Database } = require("bun:sqlite");
+					const db = new Database(process.argv[1]);
+					db.exec("BEGIN IMMEDIATE");
+					console.log("locked");
+					await Bun.sleep(1500);
+					await Bun.write(process.argv[2], "");
+					db.exec("ROLLBACK");`,
+					handle.connection().filename,
+					retirementPath,
+				],
+				{ stdout: "pipe", stderr: "inherit" },
+			);
+			try {
+				expect(new TextDecoder().decode((await holder.stdout.getReader().read()).value)).toContain("locked");
+				const started = performance.now();
+				expect(() =>
+					mutation(handle, op, "retiring", {
+						...(op === "integrity.step"
+							? { checkpointKey: "retiring", scope, limits: { ...budget, deadlineMs: 5_000 } }
+							: { ...operatorRequest, budget: { ...operatorRequest.budget, deadlineMs: 20_000 } }),
+						...(op.endsWith("Parked") ? { checkpointKey: key } : {}),
+					}),
+				).toThrow(expect.objectContaining({ code: "DB_OWNER_RETIRING" }));
+				expect(performance.now() - started).toBeGreaterThan(500);
+				expect(await holder.exited).toBe(0);
+				expect(checkpointStatus(handle, key)).toBe("degraded:integrity-unverified");
+				expect(handle.connection().query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 0 });
+				expect(
+					handle.connection().query("SELECT count(*) n FROM core_request_results WHERE request_id='retiring'").get(),
+				).toEqual({ n: 0 });
+			} finally {
+				holder.kill();
+				await holder.exited;
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+		60_000,
+	);
+
+	it("never reports a deadline for a check that committed", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec("PRAGMA synchronous=FULL");
+		const stored = (id: string) =>
+			db.query("SELECT count(*) n FROM core_request_results WHERE request_id=?").get<{ n: number }>(id)?.n;
+		operatorCheck(handle);
+		const started = performance.now();
+		operatorCheck(handle);
+		const whole = Math.ceil(performance.now() - started);
+		const outcomes = new Set<string>();
+		for (let i = 0; i < 400; i++) {
+			const id = `edge-${i}`;
+			const waitedMs = 30_000 - Math.max(2, Math.floor((whole * (50 + (i % 100))) / 100));
+			let failure = "";
+			try {
+				mutation(handle, "integrity.fullCheck", id, operatorRequest, { grantedMs: 30_000, waitedMs });
+			} catch (error) {
+				failure = String(error);
+			}
+			outcomes.add(failure === "" ? "committed" : "failed");
+			expect({ id, failure, stored: stored(id) }).toEqual({ id, failure, stored: failure === "" ? 1 : 0 });
+		}
+		expect([...outcomes].sort()).toEqual(["committed", "failed"]);
+	}, 120_000);
+
 	it("restarts a sweep that ended with only incomplete coverage when a full check passes", () => {
 		const { handle, attempt } = wideIndexFixture();
 		const units = workBudgetThatPauses(attempt, { index: 7, chunk: 64 }, workBudgets);
