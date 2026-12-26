@@ -65,7 +65,8 @@ From the dashboard, choose **Classify…** on a memory, session, source, or agen
 Applying or removing a classification starts a tracked job that continues after a daemon restart.
 
 - Matching material hides as soon as the job is accepted, before it finishes.
-- People who can read the affected material get `classification_pending` (HTTP `503`, with `Retry-After`) instead of search results, lists, or records for that agent until every label is written. They never see a half-updated set. People outside the audience see no change in how their reads behave while a classification is applied.
+- People who can read the material a job is relabeling get `classification_pending` (HTTP `503`, with `Retry-After`) from reads that could include it, until every label is written. This covers search, lists, records, agent messages, and Dreaming reads. A read of one memory outside the job's target still works.
+- People outside the audience never get this answer. While a classification is removed or a cancellation undoes it, the affected material stays hidden from them until the job finishes.
 - Automatic context injection skips memory during that time and says why in `warnings`. Prompts and transcripts are still recorded.
 - If the job fails, the restriction stays in place. Retry the classification, or have a compliance officer remove it.
 - A job that fails partway answers `classification_failed` instead. A compliance officer runs `signet classification cancel <job-id>`: a failed removal is retried, and a failed application is undone. If the item no longer exists, the job is closed at once. `signet org jobs` lists failed jobs.

@@ -72,12 +72,23 @@ re-exposing unmoved evidence. It no longer holds the agent’s queue.
 ## Label pages are not atomic, so reads wait
 
 Relabeling runs in deadline-bound pages, so between publication and the last page
-the rows of one job carry mixed labels. `require_relabel_settled` in
-`isolation_scope.rs` refuses reads for that window. Core search and content reads
-call it themselves. Daemon reads that run their own SQL do not inherit it: they
-must resolve their scope through `resolveRouteReadScope` or
-`resolvePrincipalReadScope`, or call `gateRelabelRead`. Write paths and internal
-reads must stay outside the barrier, or evidence capture stops while a job runs.
+the rows of one job carry mixed labels. `isolation_relabel.rs` refuses reads in
+that window, but only for readers entitled to the job's label. Everyone else must
+get the same answer as before, so removals and cancellations keep their rows in
+the in-flight label set (`read_scope.rs`) until they finish. Refusing an outsider
+instead would reveal the job.
+
+Core search and content reads call the check themselves. Daemon reads that run
+their own SQL do not inherit it: they must resolve their scope through
+`resolveRouteReadScope` or `resolvePrincipalReadScope`, or call
+`gateRelabelRead`, `gateMessageRead`, or `watchRelabel`. A response assembled
+from several reads must compare the marker after its last read, because a whole
+job can run between two of them. Write paths must stay outside the barrier, or
+evidence capture stops while a job runs.
+
+The persisted FTS triggers embed the in-flight job predicate, so changing it
+changes schema SQL. The frozen-schema parity driver maps the current predicate
+back to the reference one.
 
 ## Keyword admission is journaled by schema triggers
 
