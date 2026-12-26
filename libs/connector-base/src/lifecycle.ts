@@ -7,7 +7,13 @@ import { join, resolve } from "node:path";
 import { ConnectorRegistry, type ConnectorEntry } from "@signet/sdk/node";
 import { resolveSignetDaemonUrl } from "@signet/core";
 import { atomicWriteText } from "./files";
-import { type IdentityProjection, type IdentitySources, removeGeneratedFile, writeIdentity } from "./identity";
+import {
+	type IdentityProjection,
+	type IdentitySources,
+	isGeneratedElsewhere,
+	removeGeneratedFile,
+	writeIdentity,
+} from "./identity";
 import type { BaseConnector, InstallResult, UninstallResult } from "./index";
 import { type PendingRevoke, PendingRevokes } from "./revocations";
 
@@ -75,7 +81,8 @@ export async function refreshIdentity(
 	return connector.exclusive(async () => {
 		if (!connector.isConnected()) return "not-installed";
 		const ledger = connector.openLedger();
-		if (!ledger.ownedBy(workspace)) return "not-installed";
+		const owned = ledger.exists ? ledger.ownedBy(workspace) : !isGeneratedElsewhere(workspace, target);
+		if (!owned) return "not-installed";
 		if (sources === null) {
 			const removed = ledger.exists ? ledger.remove(target) : removeGeneratedFile(target);
 			return removed ? "removed" : "unchanged";

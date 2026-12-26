@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { IdentityName, IdentitySources } from "@signet/connector-base";
 import { identityModeManagesFiles } from "@signet/core";
-import { configuredIdentityMode } from "../../config/workspace-settings";
+import { configuredHarnesses, configuredIdentityMode } from "../../config/workspace-settings";
 import { logger } from "../../runtime/logging/logger";
 import { createHarnessConnector } from "../install/registry";
 
@@ -61,7 +61,8 @@ export async function projectHarnessIdentities(
 	const failed: string[] = [];
 	const report = { source: managed ? "read" : "unmanaged", written, removed, userOwned, failed, omitted } as const;
 	if (managed && sources === null) return { ...report, source: "missing" };
-	for (const harness of await readConnectedHarnesses()) {
+	const harnesses = new Set([...(await readConnectedHarnesses()), ...configuredHarnesses(workspace)]);
+	for (const harness of harnesses) {
 		let target: string | null = null;
 		try {
 			const connector = await createHarnessConnector(harness);

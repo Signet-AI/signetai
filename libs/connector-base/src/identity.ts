@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { redactCredentials, stripSignetBlock } from "@signet/core";
+import { basename, dirname, join, resolve } from "node:path";
+import { expandHome, redactCredentials, stripSignetBlock } from "@signet/core";
+import { userHome } from "./agent-dir";
+import { canonical } from "./files";
 import type { InstallLedger } from "./ledger";
 import { removeFile } from "./transaction";
 
@@ -24,6 +26,24 @@ export function isSignetGeneratedFile(raw: string): boolean {
 			(/^#\s+Auto-generated\s+from\s+/.test(line) && /^#\s+Source:\s+/.test(nextLine ?? ""))
 		);
 	});
+}
+
+function generatingWorkspace(raw: string): string | null {
+	const lines = raw.split("\n");
+	const first = lines.findIndex((line) => /^#\s+Auto-generated\s+from\s/i.test(line));
+	const source =
+		/^#\s+Source:\s+(.+?)\s*$/.exec(lines[first + 1] ?? "")?.[1] ??
+		/\sfrom\s+(.+?)\s+by\s+Signet/i.exec(lines[first] ?? "")?.[1];
+	if (source === undefined) return null;
+	const path = expandHome(source, userHome(process.env));
+	return basename(path) === "AGENTS.md" ? dirname(path) : path;
+}
+
+export function isGeneratedElsewhere(workspace: string, target: string): boolean {
+	const raw = readText(target);
+	if (raw === null || !isSignetGeneratedFile(raw)) return false;
+	const source = generatingWorkspace(raw);
+	return source === null || canonical(resolve(source)) !== canonical(resolve(workspace));
 }
 
 function renderIdentity(workspace: string, sources: IdentitySources, footer = ""): string {
