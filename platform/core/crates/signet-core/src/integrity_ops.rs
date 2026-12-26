@@ -349,6 +349,10 @@ fn restart_unhealthy_sweeps(tx: &mut Tx<'_>) -> Result<SweepRestart> {
     Ok(restart)
 }
 
+pub fn damaged(error: &Error) -> bool {
+    matches!(error, Error::Sqlite { code, .. } if matches!(code & 0xff, 11 | 26))
+}
+
 pub fn full_check_scan(
     tx: &mut Tx<'_>,
     request: &IntegrityFullCheckRequest,
@@ -375,7 +379,7 @@ pub fn full_check_commit(
     check: &IntegrityCheckResponse,
 ) -> Result<IntegrityFullCheckResponse> {
     let restart = restart_unhealthy_sweeps(tx)?;
-    if restart.restarted {
+    if !restart.cleared_findings.is_empty() {
         let audit_id = format!("integrity:{}", request.request_id);
         let detail = serde_json::json!({ "tables": restart.cleared_findings, "reason": request.reason, "schemaVersion": check.schema_version });
         tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,?,'database.integrity_findings.clear','database','integrity_findings','ok',?)", Params::Positional(&[audit_id.as_str().into(), request.now.as_str().into(), request.actor.as_str().into(), detail.to_string().into()]))?;

@@ -349,13 +349,12 @@ impl Sqlite {
         fenced: bool,
     ) -> Result<()> {
         budget.validate_check(&signet_core::maintenance_contract::IntegrityCheckMode::Full)?;
+        let started = std::time::Instant::now();
         if fenced
             && unsafe { rusqlite::ffi::sqlite3_txn_state(self.db.handle(), c"main".as_ptr()) }
                 == rusqlite::ffi::SQLITE_TXN_NONE
         {
-            self.db
-                .query_row("PRAGMA schema_version", [], |_| Ok(()))
-                .map_err(sqlite_error)?;
+            self.read_header_within(budget.deadline_ms)?;
         }
         let mut admitted = budget.clone();
         let page_limit = if index_page_scope() {
@@ -381,7 +380,7 @@ impl Sqlite {
             None
         };
         let scope = std::sync::Arc::new(MaintenanceScope {
-            started: std::time::Instant::now(),
+            started,
             fenced,
             budget: admitted,
             work: std::sync::atomic::AtomicU64::new(0),
@@ -395,6 +394,38 @@ impl Sqlite {
         }
         self.fence_reads();
         Ok(())
+    }
+
+    fn read_header_within(&self, deadline_ms: u64) -> Result<()> {
+        let configured = self
+            .db
+            .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u32>(0))
+            .map_err(sqlite_error)?;
+        let configured = std::time::Duration::from_millis(configured.into());
+        let deadline = self
+            .budgets
+            .iter()
+            .map(|scope| {
+                std::time::Duration::from_millis(scope.budget.deadline_ms)
+                    .saturating_sub(scope.started.elapsed())
+            })
+            .fold(std::time::Duration::from_millis(deadline_ms), Ord::min);
+        self.db
+            .busy_timeout(configured.min(deadline))
+            .map_err(sqlite_error)?;
+        let read = self
+            .db
+            .query_row("PRAGMA schema_version", [], |_| Ok(()))
+            .map_err(sqlite_error);
+        self.db.busy_timeout(configured).map_err(sqlite_error)?;
+        match read {
+            Err(Error::Sqlite { code, .. })
+                if deadline < configured && code & 0xff == rusqlite::ffi::SQLITE_BUSY =>
+            {
+                Err(Error::Deadline)
+            }
+            read => read,
+        }
     }
 
     fn fence_reads(&mut self) {
@@ -997,6 +1028,13 @@ impl Connection for Sqlite {
                 }
                 messages.push(message.to_owned());
                 Ok(true)
+            })
+            .map_err(|error| match error {
+                Error::Sqlite { code, message } if !messages.is_empty() => Error::Sqlite {
+                    code,
+                    message: format!("{}; {message}", messages.join("; ")),
+                },
+                error => error,
             })?;
             if self.budgets.iter().any(|scope| scope.expired()) {
                 return Err(Error::Deadline);

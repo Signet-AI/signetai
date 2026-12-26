@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
 	MAINTENANCE_CAPS,
 	open,
+	openConnection,
 	type CoreHandle,
 	type IntegrityCheckResponse,
 	type IntegrityCheckpointGetResponse,
@@ -2544,6 +2545,88 @@ describe("Rust integrity operation owner", () => {
 		expect(operatorCheck(handle, "fresh").check.ok).toBe(true);
 	}, 60_000);
 
+	it.each(["with receipts", "empty"])(
+		"reports a corrupt receipt index from a full check (%s)",
+		(rows) => {
+			const handle = fixture();
+			const db = handle.connection();
+			violateCheck(handle, "zzzz_bounded");
+			const key = "receipts.corrupt";
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
+			if (rows === "empty") db.exec("DELETE FROM core_request_results WHERE op<>''");
+			const page = db
+				.query("SELECT rootpage FROM sqlite_schema WHERE name='sqlite_autoindex_core_request_results_1'")
+				.get<{ rootpage: number }>()?.rootpage;
+			const size = db.query("PRAGMA page_size").get<{ page_size: number }>()?.page_size;
+			if (page === undefined || size === undefined) throw new Error("Missing receipt index");
+			db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory");
+			const file = openSync(db.filename, "r+");
+			try {
+				writeSync(file, Buffer.alloc(size, 0x5a), 0, size, (page - 1) * size);
+			} finally {
+				closeSync(file);
+			}
+			const { check: report, ...outcome } = operatorCheck(handle);
+			expect(report).toMatchObject({ ok: false, phase: "complete" });
+			expect(report.messages.join(" ")).toContain("btreeInitPage() returns error code 11");
+			expect(outcome).toEqual({ clearedFindings: [], sweepRestarted: false });
+			expect(carriedFindings(handle, key)).toHaveLength(1);
+		},
+		60_000,
+	);
+
+	it("keeps findings when a passing full check cannot write its receipt", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		violateCheck(handle, "zzzz_bounded");
+		const key = "receipts.unwritable";
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
+		db.exec("DELETE FROM zzzz_bounded WHERE value=9");
+		db.exec(
+			"CREATE TEMP TRIGGER deny_receipt BEFORE INSERT ON main.core_request_results BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END",
+		);
+		expect(() => operatorCheck(handle)).toThrow("receipt unavailable");
+		expect(carriedFindings(handle, key)).toHaveLength(1);
+		expect(db.query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 0 });
+		db.exec("DROP TRIGGER deny_receipt");
+		expect(operatorCheck(handle).clearedFindings).toEqual(["zzzz_bounded"]);
+		expect(db.query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 1 });
+	}, 60_000);
+
+	it.each(["integrity.check", "integrity.fullCheck", "integrity.step"])(
+		"counts a wait for another connection's lock against the %s deadline",
+		(op) => {
+			const handle = fixture();
+			handle.connection().exec("PRAGMA journal_mode=DELETE");
+			const holder = openConnection(handle.connection().filename, {
+				repair: true,
+				networkFilesystem: false,
+				lock: "external",
+				now,
+			});
+			const limits = { ...budget, deadlineMs: 200 };
+			const payloads: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+				"integrity.check": { mode: "table", table: "telemetry_events", budget: limits },
+				"integrity.fullCheck": { ...operatorRequest, budget: limits },
+				"integrity.step": { checkpointKey: "locked", scope, limits },
+			};
+			try {
+				holder.exec("BEGIN EXCLUSIVE");
+				const started = performance.now();
+				expect(() =>
+					op === "integrity.check"
+						? handle.call(op, { principal, ...payloads[op] })
+						: mutation(handle, op, "locked", payloads[op] ?? {}),
+				).toThrow("deadline");
+				expect(performance.now() - started).toBeLessThan(2_500);
+				expect(handle.connection().query("PRAGMA busy_timeout").get()).toEqual({ timeout: 5_000 });
+			} finally {
+				holder.close();
+			}
+		},
+		30_000,
+	);
+
 	it("restarts a sweep that ended with only incomplete coverage when a full check passes", () => {
 		const { handle, attempt } = wideIndexFixture();
 		const units = workBudgetThatPauses(attempt, { index: 7, chunk: 64 }, workBudgets);
@@ -2555,6 +2638,7 @@ describe("Rust integrity operation owner", () => {
 		expect(last).toMatchObject({ status: "degraded:integrity-unverified", failedTables: 0 });
 		expect(carriedFindings(handle, key)).toEqual([]);
 		expect(operatorCheck(handle)).toMatchObject({ check: { ok: true }, clearedFindings: [], sweepRestarted: true });
+		expect(handle.connection().query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 0 });
 		expect(
 			handle.call<IntegrityCheckpointGetResponse>("integrity.checkpointGet", { principal, checkpointKey: key })
 				.checkpoint ?? null,
