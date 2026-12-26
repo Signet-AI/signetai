@@ -2233,7 +2233,13 @@ describe("Rust integrity operation owner", () => {
 		120_000,
 	);
 
-	function carriedFindings(handle: CoreHandle, key: string): readonly { readonly table: string }[] {
+	interface CarriedFinding {
+		readonly table: string;
+		readonly rootpage: number;
+		readonly messages: readonly string[];
+	}
+
+	function carriedFindings(handle: CoreHandle, key: string): readonly CarriedFinding[] {
 		const stored = handle
 			.connection()
 			.query("SELECT object_cursor c FROM db_integrity_checkpoints WHERE checkpoint_key=?")
@@ -2305,6 +2311,42 @@ describe("Rust integrity operation owner", () => {
 		expect(operatorCheck(handle).clearedFindings).toEqual(["(other tables)"]);
 		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
 	}, 120_000);
+
+	it.each(["a listed", "an unlisted", "a healthy"])(
+		"keeps the overflow entry apart from %s table with the same name",
+		(state) => {
+			const handle = fixture();
+			const db = handle.connection();
+			const key = "table.sentinel";
+			const name = "(other tables)";
+			const tables = Array.from({ length: 70 }, (_, i) => `zzzz_many_${String(i).padStart(2, "0")}`);
+			const entries = () => carriedFindings(handle, key).map(({ table, rootpage }) => ({ table, real: rootpage > 0 }));
+			const overflow = () => carriedFindings(handle, key).find(({ rootpage }) => rootpage === 0)?.messages;
+			const real = (names: readonly string[]) => names.map((table) => ({ table, real: true }));
+			for (const table of tables) violateCheck(handle, table);
+			if (state === "a listed") violateCheck(handle, `"${name}"`);
+			if (state === "a healthy") db.exec(`CREATE TABLE "${name}"(value INTEGER CHECK(value<5))`);
+			const listed = state === "a listed" ? [name, ...tables.slice(0, 62)] : tables.slice(0, 63);
+			const expected = [...real(listed), { table: name, real: false }];
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: state === "a listed" ? 71 : 70 });
+			expect(entries()).toEqual(expected);
+			const lost = overflow();
+			expect(lost).toEqual([`CHECK constraint failed in ${tables[state === "a listed" ? 62 : 63]}`]);
+			if (state === "an unlisted") violateCheck(handle, `"${name}"`);
+			sweepOnce(handle, key, "zzzz", {});
+			expect(entries()).toEqual(expected);
+			expect(overflow()).toEqual(lost);
+
+			for (const table of [...tables, `"${name}"`]) db.exec(`UPDATE ${table} SET value=1`);
+			const { last } = sweepOnce(handle, key, "zzzz", {});
+			expect(last).toMatchObject({ status: "degraded:integrity-unverified", failedTables: 0 });
+			expect(last.checkpoint.unverifiedIndexes).toContain(name);
+			expect(entries()).toContainEqual({ table: name, real: false });
+			expect(operatorCheck(handle).clearedFindings).toContain(name);
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
+		},
+		120_000,
+	);
 
 	it("restarts the sweep when an operator check clears a table it already counted as failed", () => {
 		const handle = fixture();
