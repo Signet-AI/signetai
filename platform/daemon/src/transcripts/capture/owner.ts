@@ -91,6 +91,24 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 		`SELECT id, status, source_sha256, source_size_bytes, source_mtime_ms, completed_at, ended_at FROM transcript_capture_jobs WHERE agent_id = ? AND source_identity = ? ORDER BY created_at ASC LIMIT 1`,
 	).get(input.agentId, sourceIdentity);
 	resolvedId = scalarString(existing?.id) ?? id;
+	const empty = !source && input.transcript.trim().length === 0 && !rawTranscript?.trim();
+	const canonicalAvailable = empty && Boolean(stored?.content);
+	if (empty && existing?.id && ["pending", "processing", "failed", "quarantined"].includes(existing.status)) {
+		if (input.endedAt === null || existing.ended_at !== null) return resolvedId;
+		const queuedBytes = existingInlineBytes(db, input.agentId, null);
+		db.prepare(
+			`UPDATE transcript_capture_jobs
+		 SET ended_at = ?,
+		     status = CASE WHEN status = 'quarantined' THEN 'quarantined' ELSE 'pending' END,
+		     attempts = CASE WHEN status = 'quarantined' THEN attempts ELSE 0 END,
+		     updated_at = ?
+		 WHERE id = ?`,
+		).run(input.endedAt, createdAt, resolvedId);
+		if (existingInlineBytes(db, input.agentId, null) > Math.max(queuedBytes, MAX_INLINE_CAPTURE_TOTAL_BYTES))
+			throw new TranscriptCaptureBacklogFullError(MAX_INLINE_CAPTURE_TOTAL_BYTES);
+		return resolvedId;
+	}
+	if (empty && !canonicalAvailable) return null;
 	const sameGeneration =
 		Boolean(existing?.id) &&
 		existing?.status !== "dead" &&
@@ -101,8 +119,6 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 			: existing?.source_sha256 === sourceSha256);
 	if (sameGeneration) return resolvedId;
 
-	const canonicalAvailable =
-		!source && input.transcript.trim().length === 0 && !rawTranscript?.trim() && Boolean(stored?.content);
 	const storedTranscript = source || canonicalAvailable ? "" : input.transcript;
 	const storedRaw = source || canonicalAvailable ? null : rawTranscript;
 	const payloadBytes = inlineBytes(storedTranscript, storedRaw);
