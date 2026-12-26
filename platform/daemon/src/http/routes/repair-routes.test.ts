@@ -3,6 +3,7 @@ import { maintenanceOwnerRequest } from "../../db/maintenance/core-operation";
 import { runIncrementalDatabaseIntegrityCheck } from "../../db/integrity/incremental";
 import {
 	getDatabaseIntegrityStatus,
+	publishDatabaseIntegrityStatus,
 	resetGlobalIntegrityLatch,
 	updateDatabaseIntegrityStatus,
 } from "../../db/integrity/integrity";
@@ -464,29 +465,49 @@ describe("POST /api/repair/integrity-check", () => {
 		expect(getDatabaseIntegrityStatus().state).toBe("healthy");
 	}, 120_000);
 
-	it("drops the corrupt verdict once a full check passes", async () => {
-		resetGlobalIntegrityLatch();
-		updateDatabaseIntegrityStatus({
-			checkpointKey: key,
-			phase: "complete",
-			checkedObjects: 1,
-			skippedObjects: 0,
-			failedObjects: 1,
-			remainingObjects: 0,
-			lastObject: null,
-			databasePagesObserved: 0,
-			databaseBytesObserved: 0,
-			elapsedMs: 1,
-			ownerQueueAdmissionMs: 0,
-			ownerExecutionMs: 1,
-			cancellationReason: null,
-			degradationReason: null,
-		});
-		expect(getDatabaseIntegrityStatus().state).toBe("corrupt");
-		expect(await check()).toMatchObject({ ok: true });
-		await runIncrementalDatabaseIntegrityCheck({ owner, checkpointKey: key, tablesPerRun: 1 });
-		expect(getDatabaseIntegrityStatus().state).toBe("unknown");
-	}, 60_000);
+	it.each([
+		{ sweep: "corrupt", global: null, after: "unknown" },
+		{ sweep: "degraded", global: null, after: "unknown" },
+		{ sweep: "corrupt", global: "healthy", after: "healthy" },
+		{ sweep: "corrupt", global: "corrupt", after: "corrupt" },
+	] as const)(
+		"publishes $after as soon as a full check passes after a $sweep sweep (global: $global)",
+		async ({ sweep: verdict, global, after }) => {
+			resetGlobalIntegrityLatch();
+			if (global !== null) publishDatabaseIntegrityStatus(global, global === "corrupt" ? ["global damage"] : []);
+			updateDatabaseIntegrityStatus({
+				checkpointKey: key,
+				phase: verdict === "degraded" ? "degraded" : "complete",
+				checkedObjects: 1,
+				skippedObjects: 0,
+				failedObjects: verdict === "corrupt" ? 1 : 0,
+				remainingObjects: 0,
+				lastObject: null,
+				databasePagesObserved: 0,
+				databaseBytesObserved: 0,
+				elapsedMs: 1,
+				ownerQueueAdmissionMs: 0,
+				ownerExecutionMs: 1,
+				cancellationReason: null,
+				degradationReason: verdict === "degraded" ? "degraded:integrity-unverified" : null,
+			});
+			try {
+				expect(getDatabaseIntegrityStatus().state).toBe(verdict);
+				expect(await check()).toMatchObject({ ok: true });
+				expect(getDatabaseIntegrityStatus()).toMatchObject({
+					state: after,
+					phase: "complete",
+					integrity: after === "corrupt" ? "global damage" : null,
+					incrementalProgress: null,
+				});
+				await runIncrementalDatabaseIntegrityCheck({ owner, checkpointKey: key, tablesPerRun: 1 });
+				expect(getDatabaseIntegrityStatus().state).toBe(after);
+			} finally {
+				resetGlobalIntegrityLatch();
+			}
+		},
+		60_000,
+	);
 
 	it("reports the check without clearing findings before the owner can write", async () => {
 		await owner.close();
