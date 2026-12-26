@@ -1745,6 +1745,7 @@ function readPaths(db: object, agentId = "alice"): Record<string, string> {
 		}),
 		continuity: content({ op: "continuity", latest: false, project: null, limit: 5 }),
 		timeline: content({ op: "timeline", tzOffsetMin: 0, now: new Date().toISOString() }),
+		projection: content({ op: "projection_rows", query: {} }),
 		settled: outcome(() =>
 			isolationCall(coreHandle(db), "classification.read", {
 				reader: as(),
@@ -1758,7 +1759,16 @@ function contentRead(db: object, as: ReaderInput, read: ContentRead) {
 	return isolationCall(coreHandle(db), "content.read", { reader: as, read });
 }
 
-const readPathNames = ["keyword", "vector", "hybrid", "list", "continuity", "timeline", "settled"] as const;
+const readPathNames = [
+	"keyword",
+	"vector",
+	"hybrid",
+	"list",
+	"continuity",
+	"timeline",
+	"projection",
+	"settled",
+] as const;
 const everyPath = (answer: string) => Object.fromEntries(readPathNames.map((path) => [path, answer]));
 
 function relabelFixture(path = ":memory:") {

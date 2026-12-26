@@ -108,6 +108,30 @@ export function relabelCode(error: unknown): RelabelCode | undefined {
 	return error.message === "classification_failed" ? "classification_failed" : undefined;
 }
 
+export async function watchAgentRelabel(
+	agentId: string,
+	caller?: ReadScope,
+): Promise<() => Promise<RelabelCode | undefined>> {
+	const reach = { kind: "own" as const, agentId };
+	const scope: ReadScope =
+		caller?.source && "reader" in caller.source
+			? { ...caller, reach }
+			: {
+					reach,
+					compartments: [],
+					projects: null,
+					source: {
+						reader: {
+							principal: { kind: "local" },
+							requestedReach: reach,
+							projects: null,
+							now: new Date().toISOString(),
+						},
+					},
+				};
+	return watchRelabel(scope);
+}
+
 export async function watchRelabel(
 	scope: ReadScope,
 	read: RelabelRead = {},
