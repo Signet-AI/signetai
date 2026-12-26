@@ -187,7 +187,7 @@ Repairs the memory job queue. Every subcommand only previews until you pass `--a
 |---|---|---|---|
 | `--apply` | all | off | Make the change. Without it, the command previews. |
 | `--ids <list>` | all | | Comma-separated job IDs. |
-| `--tables <list>` | all | `memory` | `memory`, or `capture` (`requeue` only) for quarantined captures. |
+| `--tables <list>` | all | `memory` | `memory`, or `capture` (`requeue` only) for dead and quarantined captures. |
 | `--older-than <duration>` | all | none for `requeue`, `30d` for `cancel`, `90d` for `prune` | Age, such as `7d`, `12h`, `30m`, or `60000ms`. |
 | `--error-pattern <pattern>` | `requeue`, `cancel` | | Match the error text. |
 | `--max-batch <n>` | `requeue`, `prune` | `50` for `requeue`, `1000` for `prune`; `20` against an organization | Most rows to change. |

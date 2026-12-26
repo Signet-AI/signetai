@@ -19,7 +19,9 @@ signet secret has OPENAI_API_KEY
 signet secret delete OPENAI_API_KEY
 ```
 
-These work whether or not the daemon is running. You can also add and delete secrets in the dashboard under **Settings → Secrets**.
+These work whether or not the daemon is running. While a daemon owns the workspace, `put` and `delete` go through it. If that daemon cannot be reached or serves another workspace, the command fails without changing the store: set `SIGNET_DAEMON_URL` to the right daemon, or stop it to work offline. With `--org` or another remote target, secret commands never touch the local store.
+
+You can also add and delete secrets in the dashboard under **Settings → Secrets**.
 
 To use a stored key for embeddings, reference it in `agent.yaml`:
 

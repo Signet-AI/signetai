@@ -143,6 +143,14 @@ Signet stores the OAuth credential in its encrypted secret store and refreshes i
 `anthropic`, `openrouter`, remote `openai-compatible`, and OAuth-backed targets need a credential.
 Without one the target is blocked with `missing credential`.
 
+A ChatGPT account signed in through `openai-codex` may not offer every model in the catalog.
+`signet route doctor` warns when the account does not list a target's model, but the list alone
+never blocks a target. When the provider rejects a model at request time, Signet blocks that target
+for 15 minutes, and doctor shows the provider's message. The block ends sooner when the
+daemon accepts a new configuration, when you sign in or out of that provider, or, for an account
+with a `credentialRef`, when you change any stored secret. Refreshing the status does not end it. An API key read from an environment variable changes only when the daemon
+restarts.
+
 ### inference.targets
 
 | Field | Required | Default | Meaning |
@@ -400,6 +408,6 @@ has no direct replacement. See [Upgrading](/upgrading/).
 Every option is in [`signet route`](/cli/operations/#signet-route).
 
 - `signet route list` shows policies, workload bindings, targets, and their health.
-- `signet route doctor` lists unavailable targets with the reason.
+- `signet route doctor` lists unavailable targets with the reason, including models the provider rejected. It warns about models the signed-in account does not list and targets whose last request in the past hour failed.
 - `signet route explain <prompt>` dry-runs a decision and shows each candidate's reasons and blocks.
 - `signet route pin <targetRef>` pins an agent and task class to a target.
