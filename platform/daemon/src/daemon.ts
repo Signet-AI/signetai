@@ -16,7 +16,6 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFil
 import { opendir, readFile as readFileAsync, stat as statAsync } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Worker } from "node:worker_threads";
 import {
 	type AgentDefinition,
 	buildArchitectureDoc,
@@ -135,11 +134,7 @@ import { initFeatureFlags } from "./config/feature-flags";
 import { writeFileIfChangedAsync } from "./sources/providers/filesystem/file-sync";
 import { completeFtsStartupRecovery } from "./db/integrity/fts-startup-recovery";
 import { stopHarnessHealth } from "./harness/health/health";
-import {
-	getSynthesisWorker as getSynthesisRenderWorker,
-	setSynthesisWorker as setSynthesisRenderWorker,
-	sweepStaleSessions,
-} from "./http/hooks/hooks";
+import { sweepStaleSessions } from "./http/hooks/hooks";
 import { closeSignetHttpServer, createSignetHttpServer } from "./http/server/server";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
 import {
@@ -334,7 +329,6 @@ import {
 	trackSourceLifecycleWrite,
 } from "./telemetry/search/source-lifecycle";
 import { observeStartupRecoveryCompletion, runStartupRecovery } from "./db/integrity/startup-recovery";
-import { isReadyResponse } from "./workers/synthesis/protocol";
 import {
 	getPressureRecoveryOutcome,
 	getSystemPressure,
@@ -2073,16 +2067,6 @@ async function cleanup() {
 	await stopGitSyncTimer({ shutdown: true });
 	stopUpdateTimer();
 
-	const renderWorker = getSynthesisRenderWorker();
-	if (renderWorker !== null) {
-		setSynthesisRenderWorker(null);
-		await renderWorker.terminate().catch((e) => {
-			logger.debug("daemon", "render worker terminate failed", {
-				error: e instanceof Error ? e.message : String(e),
-			});
-		});
-	}
-
 	await recallDbOwner?.close();
 	recallDbOwner = null;
 	await closeDbOwner();
@@ -2546,76 +2530,6 @@ async function main() {
 				),
 			),
 		);
-	}
-
-	const { extensionPath } = getVectorRuntimeStatus();
-	const bundled = join(__dirname, "synthesis-render-worker.js");
-	const workerPath = existsSync(bundled)
-		? bundled
-		: (resolveEmbeddedWorkerPath("synthesis-render-worker") ??
-			join(__dirname, "workers/synthesis/synthesis-render-worker.ts"));
-	let synthWorker: Worker | null = null;
-	if (!migrationIntegrityWritesBlocked) {
-		try {
-			synthWorker = new Worker(workerPath);
-		} catch (err) {
-			logger.warn(
-				"daemon",
-				"synthesis worker creation failed — using sync rendering",
-				err instanceof Error ? err : undefined,
-			);
-		}
-	} else {
-		logger.warn("startup-recovery", "Skipping synthesis worker initialization because database writes are fail-closed");
-	}
-	let synthWorkerReady = false;
-	if (synthWorker) {
-		const w = synthWorker;
-		w.postMessage({ type: "init", dbPath: MEMORY_DB, vecExtensionPath: extensionPath ?? "" });
-		await new Promise<void>((res, rej) => {
-			const timer = setTimeout(() => {
-				rej(new Error("synthesis worker init timeout"));
-			}, 10_000);
-			const onErr = (err: unknown): void => {
-				clearTimeout(timer);
-				rej(err instanceof Error ? err : new Error(String(err)));
-			};
-			const onExit = (code: number): void => {
-				clearTimeout(timer);
-				rej(new Error(`worker exited during init (code=${code})`));
-			};
-			w.on("error", onErr);
-			w.on("exit", onExit);
-			w.once("message", (msg: unknown) => {
-				clearTimeout(timer);
-				w.removeListener("error", onErr);
-				w.removeListener("exit", onExit);
-				if (isReadyResponse(msg)) {
-					synthWorkerReady = true;
-					res();
-				} else {
-					rej(new Error("unexpected init response"));
-				}
-			});
-		}).catch((err) => {
-			logger.warn("daemon", "synthesis worker failed", err instanceof Error ? err : undefined);
-			w.terminate().catch((e) => {
-				logger.debug("daemon", "synthesis worker terminate failed", {
-					error: e instanceof Error ? e.message : String(e),
-				});
-			});
-		});
-	}
-	if (synthWorker && synthWorkerReady) {
-		setSynthesisRenderWorker(synthWorker);
-		synthWorker.on("error", (err) => {
-			logger.error("daemon", "synthesis worker error", err);
-			setSynthesisRenderWorker(null);
-		});
-		synthWorker.on("exit", (code) => {
-			logger.warn("daemon", `synthesis worker exited with code ${code}`);
-			setSynthesisRenderWorker(null);
-		});
 	}
 
 	if (!migrationIntegrityWritesBlocked) await syncAgentRoster(AGENTS_DIR);

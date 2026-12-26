@@ -12,7 +12,6 @@ import type { TokenClaims } from "../../auth";
 import { resetCrossAgentStateForTest, upsertAgentPresence } from "../../agents/cross-agent/messages";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { dbOwnerBatch, ownerStatement } from "../../db/owner/runtime";
-import { getSynthesisWorker } from "../hooks/hooks";
 
 const previousSignetPath = process.env.SIGNET_PATH;
 const suiteDir = mkdtempSync(join(tmpdir(), "signet-notification-routes-suite-"));
@@ -127,7 +126,6 @@ describe("cross-agent notification routes", () => {
 		});
 		expect(readFileSync(memoryPath, "utf8")).toBe(before);
 		expect(existsSync(join(dir, "agents", "default", "MEMORY.md"))).toBe(false);
-		expect(getSynthesisWorker()).toBeNull();
 	});
 
 	it("injects unread messages at a compatible hook and suppresses them after explicit acknowledgement", async () => {

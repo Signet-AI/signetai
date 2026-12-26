@@ -152,7 +152,6 @@ parentPort.postMessage({ type: "worker-thread-smoke", pid: process.pid, threadId
 );
 
 const workerEntries = [
-	["synthesis-render-worker", "platform/daemon/src/workers/synthesis/synthesis-render-worker.ts"],
 	["database-integrity-worker", "platform/daemon/src/db/integrity/database-integrity-worker.ts"],
 	["db-owner-worker", "platform/daemon/src/db/owner/db-owner-worker.ts"],
 	["native-memory-source-worker", "platform/daemon/src/sources/providers/native-memory/native-memory-source-worker.ts"],

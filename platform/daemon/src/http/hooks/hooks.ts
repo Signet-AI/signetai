@@ -72,9 +72,7 @@ import { recordMemorySearchTelemetry } from "../../telemetry/search/memory-searc
 import {
 	type SynthesisRequest,
 	type SynthesisResponse,
-	getSynthesisWorker,
 	handleSynthesisRequest,
-	setSynthesisWorker,
 	writeMemoryMd,
 } from "../../workers/synthesis/request";
 import { recordFeedbackTelemetry } from "../../ontology/proposals/aspect-feedback";
@@ -2545,5 +2543,5 @@ export function normalizeSessionTranscript(harness: string, raw: string): string
 
 export { normalizeCodexTranscript, normalizeJsonConversationTranscript };
 
-export { getSynthesisWorker, handleSynthesisRequest, setSynthesisWorker, writeMemoryMd };
+export { handleSynthesisRequest, writeMemoryMd };
 export type { SynthesisRequest, SynthesisResponse };
