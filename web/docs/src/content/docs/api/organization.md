@@ -392,8 +392,11 @@ Exports contributions as NDJSON (`application/x-ndjson`). Needs `recall`.
 Each line has `kind` (`memories`, `session_transcripts`, or
 `memory_artifacts`) and public fields, including `authorUserId`. Credentials
 in content are redacted. Documents and content you cannot read are left out.
-If the export fails partway, the last line is `{"kind":"error"}`; treat the
-file as incomplete. Errors: `400` without `author` or `all`, `403 not_owner`.
+The last line is `{"kind":"complete","counts":{...}}` with the number of lines
+of each kind. If the export fails partway or runs longer than two minutes, the
+last line is `{"kind":"error","reason":"..."}` instead (`export_timeout` for the
+time limit). If it stops inside a record, the connection breaks without a last
+line. Treat a file without the `complete` line as incomplete. Errors: `400` without `author` or `all`, `403 not_owner`.
 
 ### POST /api/result-attribution
 

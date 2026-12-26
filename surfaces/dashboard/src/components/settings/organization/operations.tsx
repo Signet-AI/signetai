@@ -1,10 +1,12 @@
 import { type FormEvent, useState } from "react";
 import { StatusLabel } from "@/components/dashboard/heading";
 import { SettingRow, SettingsGroup } from "@/components/settings/controls";
+import { ErrorLine } from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
 import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Field, Input, NativeSelect } from "@/components/ui/field";
+import { downloadOrganizationExport } from "@/lib/organization-export";
 import { sendJSON } from "./shared";
 
 export const PASSWORD_RESET_COMMAND = "signet org password reset";
@@ -273,18 +275,24 @@ export function DiagnosticsGroup({ capabilities }: { readonly capabilities: Capa
 }
 
 export function ExportGroup() {
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const download = async () => {
+		setBusy(true);
+		setError(await downloadOrganizationExport());
+		setBusy(false);
+	};
 	return (
 		<SettingsGroup title="Export">
 			<SettingRow
 				title="Export the organization's evidence"
 				desc="Every memory, transcript and artifact as newline-delimited JSON, the same stream signet org export writes."
 			>
-				<Button asChild size="compact" variant="outline">
-					<a href="/api/org/export?all=1" download="signet-organization-export.ndjson">
-						Download
-					</a>
+				<Button size="compact" variant="outline" disabled={busy} onClick={() => void download()}>
+					{busy ? "Preparing…" : "Download"}
 				</Button>
 			</SettingRow>
+			<ErrorLine error={error} />
 		</SettingsGroup>
 	);
 }

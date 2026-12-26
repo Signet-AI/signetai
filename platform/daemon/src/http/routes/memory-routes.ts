@@ -1,10 +1,5 @@
 import { rethrowCoreIsolationError } from "../../auth/write-destination";
-import {
-	type AuthoredExportRow,
-	type DocumentRow,
-	type ScopeFingerprint,
-	type ForgetCandidatesQuery,
-} from "@signet/core-binding";
+import type { AuthoredExportRow, DocumentRow, ScopeFingerprint, ForgetCandidatesQuery } from "@signet/core-binding";
 import { resolveHome as resolveCodexHome } from "@signet/connector-codex/home";
 import { auditOrgExport } from "../../auth/organization-admin";
 import { encodeExportRecord } from "../../embeddings/vectors/projection-worker-client";
@@ -16,7 +11,6 @@ import { join } from "node:path";
 import { type AgentRosterReadPolicy, applyRecallScoreThreshold, redactCredentials } from "@signet/core";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { ftsRepairPendingResponse } from "../../db/integrity/fts-read-status";
-import { stream } from "hono/streaming";
 import { ensureAgentRegistered, getAgentScope, resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { resolveHookReadScope, resolvePrincipalReadScope } from "../hooks/read-scope";
 import {
@@ -48,6 +42,7 @@ import { hybridRecallResponseThroughDbOwner, hybridRecallThroughDbOwner } from "
 import { dbOwnerQuery, dbOwnerRedactedQuery } from "../../db/owner/runtime";
 import { contentRead, type ContentReadAnswer } from "../../recall/scope/content-read";
 import { readScopeSql, scopeReader, type ReadScope } from "../../recall/scope/read-scope";
+import { exportBody, type ExportRecords } from "./org-export-ending";
 import { resolveRouteReadScope } from "./read-scope";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import { buildEmbeddingHealth } from "../../embeddings/index/health";
@@ -1188,67 +1183,64 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		await auditOrgExport(principal, author ?? null, all);
 		c.header("Content-Type", "application/x-ndjson");
 		c.header("Cache-Control", "no-store");
-		const exportSignal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(120_000)]);
-		return stream(c, async (output) => {
-			try {
-				const reader = scopeReader(resolved.scope);
-				let fingerprint: ScopeFingerprint | null = null;
-				for (const table of ["memories", "session_transcripts", "memory_artifacts"] as const) {
-					let cursor = 0;
-					while (!exportSignal.aborted) {
-						const page: ContentReadAnswer<"export"> = await contentRead(
-							reader,
-							{ op: "export", table, author, cursor, limit: 100, expectedScopeFingerprint: fingerprint },
-							exportSignal,
-						);
-						fingerprint = page.result.scopeFingerprint;
-						const rows = page.result.rows;
-						for (const exported of rows) {
-							const row = exportRecord(exported);
-							if (exported.exportContentBytes === null) {
-								await output.write(
-									`${JSON.stringify({ kind: table, ...row, ...(typeof exported.content === "string" ? { content: redactCredentials(exported.content) } : {}) })}\n`,
-								);
-								continue;
-							}
-							const parts: Uint8Array[] = [];
-							for (let offset = 0; offset < exported.exportContentBytes; offset += 1024 * 1024) {
-								exportSignal.throwIfAborted();
-								const part = await contentRead(
-									reader,
-									{
-										op: "export_content",
-										table,
-										author,
-										row: exported.exportCursor,
-										offset,
-										length: Math.min(1024 * 1024, exported.exportContentBytes - offset),
-										expectedBytes: exported.exportContentBytes,
-										expectedUpdatedAt: exported.updatedAt,
-										expectedScopeFingerprint: page.result.scopeFingerprint,
-									},
-									exportSignal,
-								);
-								if (part.result.contentHex === null) throw new Error("Export row changed during streaming");
-								parts.push(Buffer.from(part.result.contentHex, "hex"));
-							}
-							const encoded = await encodeExportRecord({ kind: table, ...row }, parts, exportSignal);
-							for (let offset = 0; offset < encoded.length; offset += 65536)
-								await output.write(encoded.subarray(offset, offset + 65536));
+		const deadline = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(120_000)]);
+		const records = async function* (exportSignal: AbortSignal): ExportRecords {
+			const reader = scopeReader(resolved.scope);
+			let fingerprint: ScopeFingerprint | null = null;
+			const counts = { memories: 0, session_transcripts: 0, memory_artifacts: 0 };
+			for (const table of ["memories", "session_transcripts", "memory_artifacts"] as const) {
+				let cursor = 0;
+				for (;;) {
+					exportSignal.throwIfAborted();
+					const page: ContentReadAnswer<"export"> = await contentRead(
+						reader,
+						{ op: "export", table, author, cursor, limit: 100, expectedScopeFingerprint: fingerprint },
+						exportSignal,
+					);
+					fingerprint = page.result.scopeFingerprint;
+					const rows = page.result.rows;
+					counts[table] += rows.length;
+					for (const exported of rows) {
+						const row = exportRecord(exported);
+						if (exported.exportContentBytes === null) {
+							yield `${JSON.stringify({ kind: table, ...row, ...(typeof exported.content === "string" ? { content: redactCredentials(exported.content) } : {}) })}\n`;
+							continue;
 						}
-
-						if (rows.length === 0) break;
-						const next = rows.at(-1)?.exportCursor;
-						if (next === undefined || next <= cursor) throw new Error("Invalid export cursor");
-						cursor = next;
+						const parts: Uint8Array[] = [];
+						for (let offset = 0; offset < exported.exportContentBytes; offset += 1024 * 1024) {
+							exportSignal.throwIfAborted();
+							const part = await contentRead(
+								reader,
+								{
+									op: "export_content",
+									table,
+									author,
+									row: exported.exportCursor,
+									offset,
+									length: Math.min(1024 * 1024, exported.exportContentBytes - offset),
+									expectedBytes: exported.exportContentBytes,
+									expectedUpdatedAt: exported.updatedAt,
+									expectedScopeFingerprint: page.result.scopeFingerprint,
+								},
+								exportSignal,
+							);
+							if (part.result.contentHex === null) throw new Error("Export row changed during streaming");
+							parts.push(Buffer.from(part.result.contentHex, "hex"));
+						}
+						const encoded = await encodeExportRecord({ kind: table, ...row }, parts, exportSignal);
+						for (let offset = 0; offset < encoded.length; offset += 65536)
+							yield encoded.subarray(offset, offset + 65536);
 					}
+
+					if (rows.length === 0) break;
+					const next = rows.at(-1)?.exportCursor;
+					if (next === undefined || next <= cursor) throw new Error("Invalid export cursor");
+					cursor = next;
 				}
-			} catch (error) {
-				await output.write(
-					`${JSON.stringify({ kind: "error", error: "Export failed", reason: error instanceof Error && "code" in error ? error.code : "export_failed" })}\n`,
-				);
 			}
-		});
+			return counts;
+		};
+		return c.body(exportBody(deadline, records));
 	});
 	app.get("/api/memories", async (c) => {
 		try {

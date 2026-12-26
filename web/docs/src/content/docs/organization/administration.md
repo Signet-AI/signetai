@@ -150,9 +150,10 @@ The output is NDJSON evidence, not a workspace bundle. It has no embeddings, ide
 
 - The default size limit is 64 MiB. `--max-bytes` raises it to at most 1 GiB.
 - An export can run for two minutes. For a large organization, export one author at a time with `--author`.
+- The last line of a finished export is `{"kind":"complete","counts":{…}}`, with the number of records of each kind. The CLI fails when the instance does not send that line, for example because the time ran out. With `--output`, it then leaves no file. If you redirect the output instead, check the exit status: the file can be incomplete. Upgrade the instance and the CLI together: older instances do not send the line, and older CLIs refuse it.
 - `--output` never replaces an existing file.
 
-Administrators can also download the export from **Settings → Instance health → Export → Download**.
+Administrators can also download the export from **Settings → Instance health → Export → Download**. The browser saves a file only when the export is complete.
 
 ## Import evidence
 
