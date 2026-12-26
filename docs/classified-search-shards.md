@@ -91,7 +91,8 @@ temporary admission triggers carry that arm only while a removal or cancellation
 is unsettled. A transition that makes one unsettled must call
 `sync_removal_writers_in_tx` in the same transaction
 (`isolation_classifications/jobs.rs`), or outsiders see relabeled rows early. A
-stale removal arm only costs time.
+stale removal arm only costs time. Temporary writers are not told of the change:
+they rebuild because reinstalling the persisted triggers moves `schema_version`.
 
 ## Keyword admission is journaled by schema triggers
 
