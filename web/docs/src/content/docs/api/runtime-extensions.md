@@ -158,13 +158,13 @@ Pass `fullName` as `source` to `POST /api/skills/install`.
 
 ### GET /api/skills/search
 
-Search the bundled Signet skills, skills.sh, and ClawHub.
+Search the bundled Signet skills, skills.sh, and the 500 most downloaded ClawHub skills.
 
 | Query | Required | Description |
 |---|---|---|
 | `q` | yes | Search text. |
 
-**Response:** `{ "results": [BrowseResult] }`, same item shape as
+**Response:** `{ "results": [BrowseResult], "unavailable": [string] }`. `unavailable` names the registries that did not answer in full; their results may be incomplete or come from an older cached copy. `results` has the same item shape as
 `GET /api/skills/browse`. `400` if `q` is missing.
 
 ### GET /api/skills/analytics
@@ -213,7 +213,8 @@ Install a skill.
 **Response:** `{ "success": true, "name": "...", "output": "..." }`.
 
 **Errors:** `400` for invalid JSON, a missing `name`, or an invalid `name`.
-`500` with `{ "success": false, "error" }` if the install fails or times out.
+`500` with `{ "success": false, "error" }` if the install fails or times out,
+or if a ClawHub skill has the name of a skill that is already installed.
 
 ### DELETE /api/skills/:name
 

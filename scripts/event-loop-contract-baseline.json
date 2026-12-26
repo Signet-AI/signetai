@@ -132,63 +132,63 @@
     },
     {
       "path": "daemon.ts",
-      "line": 1272,
+      "line": 1273,
       "api": "existsSync",
       "source": "if (!existsSync(memoryDir)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2081,
+      "line": 2082,
       "api": "existsSync",
       "source": "if (existsSync(PID_FILE)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2083,
+      "line": 2084,
       "api": "unlinkSync",
       "source": "unlinkSync(PID_FILE);",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2265,
+      "line": 2266,
       "api": "mkdirSync",
       "source": "mkdirSync(LOG_DIR, { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2266,
+      "line": 2267,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(MEMORY_DB), { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 2540,
+      "line": 2541,
       "api": "writeFileSync",
       "source": "writeFileSync(PID_FILE, process.pid.toString());",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3213,
+      "line": 3214,
       "api": "existsSync",
       "source": "if (existsSync(healthStampPath)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3214,
+      "line": 3215,
       "api": "readFileSync",
       "source": "const prev = JSON.parse(readFileSync(healthStampPath, \"utf-8\"));",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3217,
+      "line": 3218,
       "api": "writeFileSync",
       "source": "writeFileSync(",
       "category": "hot-path"
@@ -697,119 +697,119 @@
     },
     {
       "path": "db/owner/client.ts",
-      "line": 266,
+      "line": 267,
       "api": "readdirSync",
       "source": "entries = readdirSync(directory);",
       "category": "hot-path"
     },
     {
       "path": "db/owner/client.ts",
-      "line": 274,
+      "line": 275,
       "api": "statSync",
       "source": "if (statSync(path).mtimeMs < cutoff) unlinkSync(path);",
       "category": "hot-path"
     },
     {
       "path": "db/owner/client.ts",
-      "line": 274,
+      "line": 275,
       "api": "unlinkSync",
       "source": "if (statSync(path).mtimeMs < cutoff) unlinkSync(path);",
       "category": "hot-path"
     },
     {
       "path": "db/owner/client.ts",
-      "line": 298,
+      "line": 299,
       "api": "existsSync",
       "source": "return [existsSync(bundled) ? bundled : join(directory, \"db-owner-worker.ts\")];",
       "category": "hot-path"
     },
     {
       "path": "db/owner/client.ts",
-      "line": 305,
+      "line": 306,
       "api": "readFileSync",
       "source": "const status = readFileSync(`/proc/${owner.pid}/status`, \"utf8\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/client.ts",
-      "line": 368,
+      "line": 369,
       "api": "unlinkSync",
       "source": "unlinkSync(path);",
       "category": "hot-path"
     },
     {
       "path": "db/owner/client.ts",
-      "line": 375,
+      "line": 376,
       "api": "appendFileSync",
       "source": "appendFileSync(cancellationRegistryPath, `${jobId}\\n`);",
       "category": "hot-path"
     },
     {
       "path": "db/owner/client.ts",
-      "line": 1363,
+      "line": 1365,
       "api": "appendFileSync",
       "source": "appendFileSync(retirementPath, \"\", { mode: 0o600 });",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 194,
+      "line": 180,
       "api": "readFileSync",
       "source": "return readFileSync(cancellationRegistryPath, \"utf8\").includes(`${jobId}\\n`);",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 404,
+      "line": 390,
       "api": "writeFileSync",
       "source": "writeFileSync(startupStarted, \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 406,
+      "line": 392,
       "api": "existsSync",
       "source": "while (!existsSync(startupRelease)) Atomics.wait(signal, 0, 0, 5);",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 450,
+      "line": 436,
       "api": "writeFileSync",
       "source": "if (commitMarker !== undefined) writeFileSync(commitMarker, commitPauseMs > 0 ? \"waiting\\n\" : \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 458,
+      "line": 444,
       "api": "writeFileSync",
       "source": "writeFileSync(commitMarker, \"completed\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 465,
+      "line": 451,
       "api": "existsSync",
       "source": "existsSync(commitResultGate)",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 467,
+      "line": 453,
       "api": "rmSync",
       "source": "rmSync(commitResultGate, { force: true });",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 469,
+      "line": 455,
       "api": "writeFileSync",
       "source": "if (commitMarker !== undefined) writeFileSync(commitMarker, \"result-wait\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1401,
+      "line": 1387,
       "api": "withReadDbAsync",
       "source": "const embedding = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -817,28 +817,28 @@
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1447,
+      "line": 1433,
       "api": "writeFileSync",
       "source": "writeFileSync(startedMarker, \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1448,
+      "line": 1434,
       "api": "existsSync",
       "source": "while (!existsSync(releaseMarker)) await new Promise((resolve) => setTimeout(resolve, 5));",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1593,
+      "line": 1579,
       "api": "existsSync",
       "source": "return staleEpoch || (retirementPath !== undefined && existsSync(retirementPath));",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 2125,
+      "line": 2111,
       "api": "writeFileSync",
       "source": "if (activeFile) writeFileSync(activeFile, `${Date.now()}\\n`);",
       "category": "hot-path"
@@ -1633,140 +1633,126 @@
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 229,
+      "line": 230,
       "api": "existsSync",
       "source": "if (!existsSync(getSkillsDir())) return [];",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 231,
+      "line": 232,
       "api": "readdirSync",
       "source": "return readdirSync(getSkillsDir(), { withFileTypes: true })",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 235,
+      "line": 236,
       "api": "existsSync",
       "source": "if (!existsSync(skillMdPath)) return [];",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 237,
+      "line": 238,
       "api": "readFileSync",
       "source": "const content = readFileSync(skillMdPath, \"utf-8\");",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 368,
+      "line": 373,
       "api": "existsSync",
       "source": "if (process.env.SIGNET_SKILLS_SOURCE && existsSync(process.env.SIGNET_SKILLS_SOURCE)) {",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 372,
+      "line": 377,
       "api": "existsSync",
       "source": "if (existsSync(devPath)) return devPath;",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 374,
+      "line": 379,
       "api": "existsSync",
       "source": "if (existsSync(distPath)) return distPath;",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 376,
+      "line": 381,
       "api": "existsSync",
       "source": "if (existsSync(distPath2)) return distPath2;",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 382,
+      "line": 387,
       "api": "existsSync",
       "source": "if (!sourceDir || !existsSync(sourceDir)) return [];",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 386,
+      "line": 391,
       "api": "readdirSync",
       "source": "return readdirSync(sourceDir, { withFileTypes: true })",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 390,
+      "line": 395,
       "api": "existsSync",
       "source": "if (!existsSync(skillMdPath)) return [];",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 392,
+      "line": 397,
       "api": "readFileSync",
       "source": "const content = readFileSync(skillMdPath, \"utf-8\");",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 505,
+      "line": 510,
       "api": "existsSync",
       "source": "if (!existsSync(skillMd)) {",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 508,
+      "line": 513,
       "api": "lstatSync",
       "source": "if (!lstatSync(skillMd).isFile()) {",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 516,
+      "line": 521,
       "api": "readdirSync",
       "source": "for (const entry of readdirSync(dir, { withFileTypes: true })) {",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 631,
+      "line": 636,
       "api": "mkdirSync",
       "source": "mkdirSync(target, { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 636,
+      "line": 641,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(target), { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 710,
-      "api": "rmSync",
-      "source": "rmSync(stagingDir, { recursive: true, force: true });",
-      "category": "hot-path"
-    },
-    {
-      "path": "http/routes/skills.ts",
-      "line": 711,
-      "api": "rmSync",
-      "source": "rmSync(backupDir, { recursive: true, force: true });",
-      "category": "hot-path"
-    },
-    {
-      "path": "http/routes/skills.ts",
-      "line": 713,
+      "line": 708,
       "api": "existsSync",
       "source": "if (existsSync(targetDir)) {",
       "category": "hot-path"
@@ -1775,117 +1761,75 @@
       "path": "http/routes/skills.ts",
       "line": 714,
       "api": "renameSync",
-      "source": "renameSync(targetDir, backupDir);",
-      "category": "hot-path"
-    },
-    {
-      "path": "http/routes/skills.ts",
-      "line": 717,
-      "api": "renameSync",
       "source": "renameSync(stagingDir, targetDir);",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 718,
-      "api": "rmSync",
-      "source": "rmSync(backupDir, { recursive: true, force: true });",
-      "category": "hot-path"
-    },
-    {
-      "path": "http/routes/skills.ts",
-      "line": 720,
+      "line": 716,
       "api": "rmSync",
       "source": "rmSync(stagingDir, { recursive: true, force: true });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 721,
-      "api": "existsSync",
-      "source": "if (movedTarget && existsSync(backupDir) && !existsSync(targetDir)) {",
-      "category": "hot-path"
-    },
-    {
-      "path": "http/routes/skills.ts",
-      "line": 721,
-      "api": "existsSync",
-      "source": "if (movedTarget && existsSync(backupDir) && !existsSync(targetDir)) {",
-      "category": "hot-path"
-    },
-    {
-      "path": "http/routes/skills.ts",
-      "line": 722,
-      "api": "renameSync",
-      "source": "renameSync(backupDir, targetDir);",
-      "category": "hot-path"
-    },
-    {
-      "path": "http/routes/skills.ts",
-      "line": 724,
-      "api": "rmSync",
-      "source": "rmSync(backupDir, { recursive: true, force: true });",
-      "category": "hot-path"
-    },
-    {
-      "path": "http/routes/skills.ts",
-      "line": 754,
+      "line": 746,
       "api": "mkdirSync",
       "source": "mkdirSync(extractDir, { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 765,
+      "line": 757,
       "api": "mkdirSync",
       "source": "mkdirSync(getSkillsDir(), { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 778,
+      "line": 770,
       "api": "rmSync",
       "source": "rmSync(tempRoot, { recursive: true, force: true });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 982,
+      "line": 977,
       "api": "existsSync",
       "source": "if (existsSync(skillMdPath)) {",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 984,
+      "line": 979,
       "api": "readFileSync",
       "source": "const content = readFileSync(skillMdPath, \"utf-8\");",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 1000,
+      "line": 995,
       "api": "existsSync",
       "source": "if (existsSync(signetSkillPath)) {",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 1002,
+      "line": 997,
       "api": "readFileSync",
       "source": "const content = readFileSync(signetSkillPath, \"utf-8\");",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 1148,
+      "line": 1143,
       "api": "existsSync",
       "source": "if (!existsSync(skillDir)) {",
       "category": "hot-path"
     },
     {
       "path": "http/routes/skills.ts",
-      "line": 1154,
+      "line": 1149,
       "api": "rmSync",
       "source": "rmSync(skillDir, { recursive: true, force: true });",
       "category": "hot-path"

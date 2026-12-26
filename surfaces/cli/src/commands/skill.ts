@@ -5,6 +5,7 @@ import { getSkillsRunnerCommand, resolvePrimaryPackageManager } from "@signet/co
 import chalk from "chalk";
 import type { Command } from "commander";
 import ora from "ora";
+import type { DaemonFetchResult } from "../lib/daemon.js";
 
 interface SkillMeta {
 	name: string;
@@ -19,6 +20,10 @@ interface SkillDeps {
 	readonly AGENTS_DIR: string;
 	readonly SKILLS_DIR: string;
 	readonly fetchFromDaemon: <T>(path: string, opts?: RequestInit & { timeout?: number }) => Promise<T | null>;
+	readonly fetchDaemonResult: <T>(
+		path: string,
+		opts?: RequestInit & { timeout?: number },
+	) => Promise<DaemonFetchResult<T>>;
 	readonly isDaemonRunning: () => Promise<boolean>;
 }
 
@@ -55,35 +60,20 @@ function listLocalSkills(root: string): Array<SkillMeta & { dirName: string }> {
 		});
 }
 
-async function searchRegistry(
-	query: string,
-): Promise<[Array<{ name: string; description: string; url: string }>, boolean]> {
-	try {
-		const q = encodeURIComponent(`${query} topic:agent-skill OR filename:SKILL.md in:path`);
-		const res = await fetch(`https://api.github.com/search/repositories?q=${q}&sort=stars&per_page=10`, {
-			headers: {
-				Accept: "application/vnd.github.v3+json",
-				"User-Agent": "signet-cli",
-			},
-			signal: AbortSignal.timeout(8000),
-		});
-		if (res.status === 403 || res.status === 429) return [[], true];
-		if (!res.ok) return [[], false];
-		const data = (await res.json()) as {
-			items?: Array<{ name: string; description: string | null; html_url: string }>;
-		};
-		return [
-			(data.items ?? []).map((item) => ({
-				name: item.name,
-				description: item.description ?? "",
-				url: item.html_url,
-			})),
-			false,
-		];
-	} catch {
-		return [[], false];
-	}
+interface CatalogSearch {
+	readonly results: ReadonlyArray<{
+		readonly name: string;
+		readonly fullName: string;
+		readonly provider: "signet" | "skills.sh" | "clawhub";
+		readonly description: string;
+		readonly installed: boolean;
+	}>;
+	readonly unavailable?: readonly string[];
 }
+
+const CATALOG_SEARCH_TIMEOUT_MS = 15_000;
+const INSTALL_TIMEOUT_MS = 75_000;
+const REPOSITORY_SKILL_ID = /^[\w-]+\/[\w.-]+@[\w\-./]+$/;
 
 export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 	const skillCmd = program.command("skill").description("Manage agent skills");
@@ -113,21 +103,33 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 
 	skillCmd
 		.command("install <name>")
-		.description("Install a skill from skills.sh registry (e.g. browser-use or owner/repo)")
+		.description("Install a skill by name, owner/repo, or an id from skill search")
 		.action(async (name: string) => {
 			const spinner = ora(`Installing ${chalk.cyan(name)}...`).start();
 			if (await deps.isDaemonRunning()) {
-				const result = await deps.fetchFromDaemon<{ success: boolean; error?: string }>("/api/skills/install", {
+				const result = await deps.fetchDaemonResult<{ success: boolean }>("/api/skills/install", {
 					method: "POST",
+					timeout: INSTALL_TIMEOUT_MS,
 					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ name }),
+					body: JSON.stringify(
+						name.includes("@") ? { name: name.slice(name.lastIndexOf("@") + 1), source: name } : { name },
+					),
 				});
-				if (result?.success) {
-					spinner.succeed(`Installed ${chalk.cyan(name)} to ${deps.SKILLS_DIR}/${name}/`);
+				if (result.ok) {
+					spinner.succeed(`Installed ${chalk.cyan(name)} to ${deps.SKILLS_DIR}`);
 					return;
 				}
 				spinner.fail(`Failed to install ${name}`);
-				if (result?.error) console.error(chalk.dim(`  ${result.error}`));
+				if (result.ok === false && result.reason === "timeout") {
+					console.error(
+						chalk.dim("  The daemon did not answer in time and may still finish. Check: signet skill list"),
+					);
+					return;
+				}
+				if (result.ok === false && result.error) {
+					console.error(chalk.dim(`  ${result.error}`));
+					return;
+				}
 				console.log(chalk.dim("\n  Tip: provide full GitHub path: signet skill install owner/repo"));
 				return;
 			}
@@ -200,7 +202,7 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 
 	skillCmd
 		.command("search <query>")
-		.description("Search skills.sh registry for skills")
+		.description("Search the skills catalog: bundled Signet skills, skills.sh and ClawHub")
 		.action(async (query: string) => {
 			const local = listLocalSkills(deps.SKILLS_DIR).filter((skill) => {
 				const q = query.toLowerCase();
@@ -211,10 +213,11 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 				);
 			});
 
-			const spinner = ora(`Searching registry for "${query}"...`).start();
-			const [remote, limited] = await searchRegistry(query);
+			const spinner = ora(`Searching the skills catalog for "${query}"...`).start();
+			const catalog = await deps.fetchFromDaemon<CatalogSearch>(`/api/skills/search?q=${encodeURIComponent(query)}`, {
+				timeout: CATALOG_SEARCH_TIMEOUT_MS,
+			});
 			spinner.stop();
-			const installed = new Set(listLocalSkills(deps.SKILLS_DIR).map((skill) => skill.dirName));
 
 			if (local.length > 0) {
 				console.log(chalk.bold(`  Installed matching "${query}":\n`));
@@ -225,29 +228,37 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 				console.log();
 			}
 
-			if (remote.length > 0) {
-				console.log(chalk.bold("  Available on GitHub:\n"));
-				for (const skill of remote) {
-					const mark = installed.has(skill.name) ? chalk.green("✓ ") : "  ";
+			if (!catalog) {
+				console.log(chalk.yellow("  The skills catalog is not reachable. Check the daemon with `signet status`."));
+				return;
+			}
+
+			if (catalog.results.length > 0) {
+				console.log(chalk.bold("  Skills catalog:\n"));
+				let installable = false;
+				for (const skill of catalog.results) {
+					const mark = skill.installed ? chalk.green("✓ ") : "  ";
 					const desc = skill.description ? chalk.dim(` — ${skill.description}`) : "";
+					const id = skill.provider === "signet" ? `${skill.fullName}@${skill.name}` : skill.fullName;
 					console.log(`  ${mark}${chalk.cyan(skill.name)}${desc}`);
-					console.log(`       ${chalk.dim(skill.url)}`);
+					const offered = skill.provider !== "skills.sh" || REPOSITORY_SKILL_ID.test(id);
+					installable ||= offered;
+					console.log(`       ${chalk.dim(offered ? id : `${id} (not installable with signet skill install)`)}`);
 				}
 				console.log();
-				console.log(chalk.dim("  Install with: signet skill install <owner/repo>"));
-				return;
+				if (installable) console.log(chalk.dim("  Install with: signet skill install <id>"));
 			}
 
-			if (limited) {
-				console.log(chalk.yellow(`  Registry search rate-limited. Browse at ${chalk.cyan("https://skills.sh")}`));
-				return;
+			const unavailable = catalog.unavailable ?? [];
+			if (unavailable.length > 0) {
+				console.log(
+					chalk.yellow(
+						`  Partial result: ${unavailable.join(" and ")} could not be reached; results may be incomplete or out of date`,
+					),
+				);
+			} else if (catalog.results.length === 0) {
+				console.log(chalk.dim(`  No skills in the catalog match "${query}"`));
 			}
-
-			if (local.length === 0) {
-				console.log(chalk.dim(`  No skills found for "${query}"`));
-				console.log(chalk.dim("  Browse all skills at https://skills.sh"));
-			}
-			console.log();
 		});
 
 	skillCmd

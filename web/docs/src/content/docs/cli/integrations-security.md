@@ -214,7 +214,7 @@ Manages the agent [skills](/skills/) in the workspace's `skills/` directory.
 | `signet skill list` | List installed skills. |
 | `signet skill install <name>` | Install a skill, for example `browser-use` or `owner/repo`. |
 | `signet skill uninstall <name>` | Remove a skill. `remove` is an alias. |
-| `signet skill search <query>` | Search for skills. |
+| `signet skill search <query>` | Search the running daemon's skills catalog (bundled Signet skills, skills.sh, and the 500 most downloaded ClawHub skills). Pass a result's id to `signet skill install`. A skills.sh result that is not from an `owner/repo` source is listed as not installable. |
 | `signet skill show <name>` | Print an installed skill's `SKILL.md`. |
 
 ## `signet git`
@@ -278,7 +278,7 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 
 `add github`, `add notion`, and `add discord` need the daemon to index the source. If it is not running, the CLI only saves the settings; start the daemon and run the same command again.
 
-Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again, because options with a default go back to it when you leave them out.
+Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again, because options with a default go back to it when you leave them out. The exceptions are `--resource-type` and `--doc-path`, which keep their current values until you pass new ones.
 
 `add obsidian` options: `--name <name>`, and `--exclude <glob>` (repeatable; dot-folders and Obsidian internals are already skipped).
 
@@ -288,7 +288,7 @@ Running `add` again for the same source updates it. For GitHub and Discord, pass
 |---|---|---|
 | `--repo <owner/repo>` | | Required. Repository, or `owner/*`. Repeatable. |
 | `--token-ref <secret>` | | Secret that holds a GitHub token. |
-| `--resource-type <type>` | `issues`, `pulls`, `docs`; `discussions` with a token | `issues`, `pulls`, `discussions`, or `docs`. Repeatable. |
+| `--resource-type <type>` | New source: `issues`, `pulls`, `docs`; `discussions` with a token | `issues`, `pulls`, `discussions`, or `docs`. Repeatable. |
 | `--state <state>` | `all` | `open`, `closed`, or `all`. |
 | `--label <label>` | | Only these labels. Repeatable. |
 | `--doc-path <path>` | | Markdown paths or globs. Repeatable. |
