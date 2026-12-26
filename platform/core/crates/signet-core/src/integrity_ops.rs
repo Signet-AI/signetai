@@ -229,6 +229,7 @@ pub const MIGRATION_VERIFY_CHECKPOINT_PREFIX: &str = "database.migration-verify:
 pub fn checkpoint_resolve_parked(
     tx: &mut Tx<'_>,
     request: &IntegrityCheckpointResolveParkedRequest,
+    window: &JobWindow,
 ) -> Result<IntegrityCheckpointResolveParkedResponse> {
     request.principal.require_workspace()?;
     key(&request.checkpoint_key)?;
@@ -253,60 +254,61 @@ pub fn checkpoint_resolve_parked(
         )));
     }
     let schema_version = tx.schema_version()?;
-    let (ok, checked, messages) =
-        match tx.integrity_check(&IntegrityCheckMode::Full, None, &request.budget) {
-            Ok(result) if matches!(result.phase, IntegrityPhase::Complete) => {
-                (result.ok, result.checked, result.messages)
-            }
-            Ok(result) => {
-                return Ok(IntegrityCheckpointResolveParkedResponse {
-                    checkpoint: cp,
-                    audit_id: None,
-                    messages: result.messages,
-                    checked: result.checked,
-                    cleared_findings: Vec::new(),
-                    sweep_restarted: false,
-                });
-            }
-            Err(error @ (Error::Deadline | Error::LimitExceeded(_))) => {
-                return Ok(IntegrityCheckpointResolveParkedResponse {
-                    checkpoint: cp,
-                    audit_id: None,
-                    messages: vec![error.to_string()],
-                    checked: 0,
-                    cleared_findings: Vec::new(),
-                    sweep_restarted: false,
-                });
-            }
-            Err(Error::Sqlite { code, message }) if matches!(code & 0xff, 11 | 26) => {
-                (false, 1, vec![message])
-            }
-            Err(error) => return Err(error),
-        };
-    tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
-        cp.status = if ok {
-            IntegrityCheckpointStatus::Complete
-        } else {
-            IntegrityCheckpointStatus::FailedIntegrityUnverified
-        };
-        persist(tx, &mut cp, &request.now)?;
-        let restart = if ok {
-            restart_unhealthy_sweeps(tx)?
-        } else {
-            SweepRestart::default()
-        };
-        let to = status_text(&cp.status)?;
-        let audit_id = format!("integrity:{}", request.request_id);
-        let detail = serde_json::json!({ "from": from, "to": to, "reason": request.reason, "schemaVersion": schema_version, "checked": checked, "findings": if ok { 0 } else { messages.len() }, "clearedFindings": restart.cleared_findings });
-        tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,?,'database.migration_verify.resolve_parked','database',?,'ok',?)", Params::Positional(&[audit_id.as_str().into(),request.now.as_str().into(),request.actor.as_str().into(),request.checkpoint_key.as_str().into(),detail.to_string().into()]))?;
-        Ok(IntegrityCheckpointResolveParkedResponse {
-            checkpoint: cp.clone(),
-            audit_id: Some(audit_id),
-            messages: messages.clone(),
-            checked,
-            cleared_findings: restart.cleared_findings,
-            sweep_restarted: restart.restarted,
-        })
+    let (ok, checked, messages) = match tx.integrity_check(
+        &IntegrityCheckMode::Full,
+        None,
+        &window.scan(&request.budget)?,
+    ) {
+        Ok(result) if matches!(result.phase, IntegrityPhase::Complete) => {
+            (result.ok, result.checked, result.messages)
+        }
+        Ok(result) => {
+            return Ok(IntegrityCheckpointResolveParkedResponse {
+                checkpoint: cp,
+                audit_id: None,
+                messages: result.messages,
+                checked: result.checked,
+                cleared_findings: Vec::new(),
+                sweep_restarted: false,
+            });
+        }
+        Err(error @ (Error::Deadline | Error::LimitExceeded(_))) => {
+            return Ok(IntegrityCheckpointResolveParkedResponse {
+                checkpoint: cp,
+                audit_id: None,
+                messages: vec![error.to_string()],
+                checked: 0,
+                cleared_findings: Vec::new(),
+                sweep_restarted: false,
+            });
+        }
+        Err(Error::Sqlite { code, message }) if matches!(code & 0xff, 11 | 26) => {
+            (false, 1, vec![message])
+        }
+        Err(error) => return Err(error),
+    };
+    cp.status = if ok {
+        IntegrityCheckpointStatus::Complete
+    } else {
+        IntegrityCheckpointStatus::FailedIntegrityUnverified
+    };
+    persist(tx, &mut cp, &request.now)?;
+    let restart = if ok {
+        restart_unhealthy_sweeps(tx)?
+    } else {
+        SweepRestart::default()
+    };
+    let to = status_text(&cp.status)?;
+    let audit_id = format!("integrity:{}", request.request_id);
+    let detail = serde_json::json!({ "from": from, "to": to, "reason": request.reason, "schemaVersion": schema_version, "checked": checked, "findings": if ok { 0 } else { messages.len() }, "clearedFindings": restart.cleared_findings });
+    tx.execute("INSERT INTO audit_events(id,at,actor_user_id,action,target_kind,target_id,outcome,detail_json) VALUES(?,?,?,'database.migration_verify.resolve_parked','database',?,'ok',?)", Params::Positional(&[audit_id.as_str().into(),request.now.as_str().into(),request.actor.as_str().into(),request.checkpoint_key.as_str().into(),detail.to_string().into()]))?;
+    Ok(IntegrityCheckpointResolveParkedResponse {
+        checkpoint: cp.clone(),
+        audit_id: Some(audit_id),
+        messages: messages.clone(),
+        checked,
+        cleared_findings: restart.cleared_findings,
+        sweep_restarted: restart.restarted,
     })
 }
 
@@ -355,11 +357,11 @@ pub fn damaged(error: &Error) -> bool {
 
 pub fn full_check_scan(
     tx: &mut Tx<'_>,
-    request: &IntegrityFullCheckRequest,
+    budget: &MaintenanceBudget,
 ) -> Result<IntegrityCheckResponse> {
     let schema_version = u32::try_from(tx.schema_version()?)
         .map_err(|_| Error::Invalid("Invalid schema version".into()))?;
-    match tx.integrity_check(&IntegrityCheckMode::Full, None, &request.budget) {
+    match tx.integrity_check(&IntegrityCheckMode::Full, None, budget) {
         Err(Error::Sqlite { code, message }) if matches!(code & 0xff, 11 | 26) => {
             Ok(IntegrityCheckResponse {
                 ok: false,
@@ -641,6 +643,48 @@ fn checkpoint_row(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Rows> {
         "SELECT * FROM db_integrity_checkpoints WHERE checkpoint_key=?",
         Params::Positional(&[checkpoint_key.into()]),
     )
+}
+
+const MAX_COMMIT_RESERVE_MS: u64 = 5_000;
+
+pub struct JobWindow {
+    started: std::time::Instant,
+    total_ms: u64,
+}
+
+impl JobWindow {
+    pub fn open(budget: &MaintenanceBudget, admission: Option<&OwnerAdmission>) -> Result<Self> {
+        Ok(Self {
+            started: std::time::Instant::now(),
+            total_ms: admission
+                .map_or(Ok(budget.deadline_ms), OwnerAdmission::remaining_ms)?
+                .min(MAX_FULL_CHECK_DEADLINE_MS),
+        })
+    }
+
+    fn left_ms(&self, reserve_ms: u64) -> Result<u64> {
+        let elapsed = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.total_ms
+            .checked_sub(elapsed.saturating_add(reserve_ms))
+            .filter(|left| *left > 0)
+            .ok_or(Error::Deadline)
+    }
+
+    pub fn scan(&self, budget: &MaintenanceBudget) -> Result<MaintenanceBudget> {
+        let reserve_ms = (self.total_ms / 8).clamp(1, MAX_COMMIT_RESERVE_MS);
+        Ok(MaintenanceBudget {
+            deadline_ms: budget.deadline_ms.min(self.left_ms(reserve_ms)?),
+            ..budget.clone()
+        })
+    }
+
+    pub fn job(&self) -> Result<MaintenanceBudget> {
+        Ok(MaintenanceBudget {
+            deadline_ms: self.left_ms(0)?,
+            max_work_units: MAX_FULL_CHECK_WORK_UNITS,
+            ..MaintenanceBudget::default()
+        })
+    }
 }
 
 pub struct IntegritySlice {

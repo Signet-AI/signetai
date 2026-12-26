@@ -11,6 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, OnceLock, atomic::AtomicBool};
+use std::time::Duration;
 
 const NESTED_SCOPE_RESERVE: u64 = 4;
 
@@ -396,36 +397,61 @@ impl Sqlite {
         Ok(())
     }
 
-    fn read_header_within(&self, deadline_ms: u64) -> Result<()> {
+    fn remaining(&self) -> Option<Duration> {
+        self.budgets
+            .iter()
+            .map(|scope| {
+                Duration::from_millis(scope.budget.deadline_ms)
+                    .saturating_sub(scope.started.elapsed())
+            })
+            .min()
+    }
+
+    fn read_header_within(&mut self, deadline_ms: u64) -> Result<()> {
+        let deadline = Duration::from_millis(deadline_ms);
+        self.waiting_at_most(
+            self.remaining().map_or(deadline, |left| left.min(deadline)),
+            |conn| {
+                conn.db
+                    .query_row("PRAGMA schema_version", [], |_| Ok(()))
+                    .map_err(sqlite_error)
+            },
+        )
+    }
+
+    fn waiting_at_most<T>(
+        &mut self,
+        limit: Duration,
+        run: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        if limit.is_zero() {
+            return Err(Error::Deadline);
+        }
         let configured = self
             .db
             .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u32>(0))
             .map_err(sqlite_error)?;
-        let configured = std::time::Duration::from_millis(configured.into());
-        let deadline = self
-            .budgets
-            .iter()
-            .map(|scope| {
-                std::time::Duration::from_millis(scope.budget.deadline_ms)
-                    .saturating_sub(scope.started.elapsed())
-            })
-            .fold(std::time::Duration::from_millis(deadline_ms), Ord::min);
+        let configured = Duration::from_millis(configured.into());
         self.db
-            .busy_timeout(configured.min(deadline))
+            .busy_timeout(configured.min(limit))
             .map_err(sqlite_error)?;
-        let read = self
-            .db
-            .query_row("PRAGMA schema_version", [], |_| Ok(()))
-            .map_err(sqlite_error);
+        let result = run(self);
         self.db.busy_timeout(configured).map_err(sqlite_error)?;
-        match read {
+        match result {
             Err(Error::Sqlite { code, .. })
-                if deadline < configured && code & 0xff == rusqlite::ffi::SQLITE_BUSY =>
+                if limit < configured && code & 0xff == rusqlite::ffi::SQLITE_BUSY =>
             {
                 Err(Error::Deadline)
             }
-            read => read,
+            result => result,
         }
+    }
+
+    pub fn begin_job_budget(
+        &mut self,
+        budget: &signet_core::maintenance_contract::MaintenanceBudget,
+    ) -> Result<()> {
+        self.begin_budget(budget, false)
     }
 
     fn fence_reads(&mut self) {
@@ -1075,6 +1101,13 @@ impl Connection for Sqlite {
         self.fence_reads();
         self.install_progress_handler()?;
         scope.check()
+    }
+
+    fn transition(&mut self, sql: &str) -> Result<()> {
+        match self.remaining() {
+            Some(left) => self.waiting_at_most(left, |conn| conn.execute_batch(sql)),
+            None => self.execute_batch(sql),
+        }
     }
 
     fn has_maintenance_headroom(&self) -> bool {

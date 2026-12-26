@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { migrate, openConnection, type IntegrityStepResponse, type MaintenanceCommand } from "@signet/core-binding";
 import { afterAll, beforeAll, afterEach, describe, expect, it } from "bun:test";
 import { closeSync, copyFileSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
@@ -618,6 +619,51 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		},
 		30_000,
 	);
+
+	it("keeps the owner alive when a queued full check cannot write", async () => {
+		const database = makeDatabase();
+		await database.owner.initialize(database.directory);
+		const holder = new Database(database.path);
+		try {
+			holder.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
+			const before = database.owner.health();
+			const blocker = database.owner.submit(
+				{ kind: "sleep", durationMs: 1_000 },
+				{ operation: "test.queue-blocker", lane: "maintenance", deadlineMs: 5_000 },
+			);
+			const queued = database.owner.submit(
+				{
+					kind: "integrity",
+					command: {
+						op: "integrity.fullCheck",
+						payload: {
+							requestId: "queued",
+							now: new Date().toISOString(),
+							principal: { kind: "workspaceMaintenance", operatorId: "test", local: true },
+							actor: "operator",
+							reason: "queued",
+							budget: { maxRows: 100_000, maxBytes: 1_073_741_824, maxWorkUnits: 100_000, deadlineMs: 2_000 },
+						},
+					},
+				},
+				{ operation: "integrity.fullCheck", lane: "maintenance", deadlineMs: 2_000 },
+			);
+			const failed = queued.result.then(
+				() => "resolved",
+				() => "rejected",
+			);
+			const behind = database.owner.submit(
+				{ kind: "sleep", durationMs: 1 },
+				{ operation: "test.foreground", lane: "maintenance", deadlineMs: 20_000 },
+			);
+			await blocker.result;
+			expect(await failed).toBe("rejected");
+			await behind.result;
+			expect(database.owner.health()).toMatchObject({ pid: before.pid, generation: before.generation });
+		} finally {
+			holder.close();
+		}
+	}, 30_000);
 
 	it("keeps findings when an older build sweeps under its own checkpoint key", async () => {
 		const database = makeDatabase();

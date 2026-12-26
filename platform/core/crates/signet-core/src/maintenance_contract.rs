@@ -694,7 +694,7 @@ pub struct OwnerAdmission {
 }
 
 impl OwnerAdmission {
-    fn remaining_ms(&self) -> crate::Result<u64> {
+    pub(crate) fn remaining_ms(&self) -> crate::Result<u64> {
         self.granted_ms
             .checked_sub(self.waited_ms)
             .filter(|remaining| *remaining > 0)

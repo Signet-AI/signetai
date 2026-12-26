@@ -166,6 +166,10 @@ pub trait Connection {
         ))
     }
 
+    fn transition(&mut self, sql: &str) -> Result<()> {
+        self.execute_batch(sql)
+    }
+
     fn has_maintenance_headroom(&self) -> bool {
         false
     }
