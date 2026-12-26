@@ -1,4 +1,3 @@
-import { createDaemonClient } from "../lib/daemon.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { OpenClawConnector } from "@signet/connector-openclaw";
@@ -18,10 +17,9 @@ import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js"
 import chalk from "chalk";
 import ora from "ora";
 import { daemonAccessLines } from "../lib/network.js";
-import { openDashboardWithDesktopFallback, openUrlWithFallback } from "../lib/open-url.js";
-import { isDesktopWorkspacePath } from "../lib/workspace.js";
 
 import { installGraphiqPlugin } from "./graphiq.js";
+import { openSetupDashboard } from "./setup-dashboard.js";
 import {
 	applyAggregateRecallRoute,
 	applySetupInferenceRoute,
@@ -425,14 +423,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 			console.log(chalk.dim("  ✓ Changes committed to git"));
 		}
 
-		if (context.openDashboard) {
-			const url = `${createDaemonClient(deps.DEFAULT_PORT, context.basePath).url}/#setup/personal`;
-			if (!remoteDaemon && isDesktopWorkspacePath(context.basePath)) {
-				await openDashboardWithDesktopFallback(url, "setup");
-			} else {
-				await openUrlWithFallback(url);
-			}
-		}
+		if (context.openDashboard) await openSetupDashboard(context.basePath, plan.daemonUrl, "setup", deps);
 		if (failedHarnesses.length)
 			throw new Error(
 				`Workspace saved, but these agent integrations failed: ${failedHarnesses.join(", ")}. Run signet connect <harness> for each, then signet setup.`,

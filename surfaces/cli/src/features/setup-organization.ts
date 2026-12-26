@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { normalizePublicUrl, parseSimpleYaml, PUBLIC_URL_RULE, resolveWorkspaceLayout } from "@signet/core";
 import { SignetTransport, SignetError } from "../../../../libs/sdk/src/index.js";
 import { readKeyFile } from "../../../../libs/sdk/src/node.js";
+import { unsupportedFlags } from "./setup-flags.js";
 import { runDashboardSetupBootstrap } from "./setup-fresh.js";
 import type { SetupDeps, SetupWizardOptions } from "./setup-types.js";
 import { resolveDaemonNetwork } from "../lib/network.js";
@@ -15,15 +16,10 @@ export async function setupOrganizationHost(
 	const origin = resolveHostOrigin(options.port, process.env, deps.DEFAULT_PORT);
 	const publicUrl = normalizePublicUrl(options.publicUrl ?? origin);
 	if (!publicUrl) throw new SignetError(PUBLIC_URL_RULE, "invalid_public_url");
-	if (
-		options.harness?.length ||
-		options.file ||
-		options.json ||
-		options.embeddingProvider ||
-		options.extractionProvider
-	)
+	const refused = unsupportedFlags(options, "host");
+	if (refused.length > 0)
 		throw new SignetError(
-			"Configure organization providers after claiming the instance; do not pass personal-workspace setup options",
+			`These flags are not supported with --host: ${refused.join(", ")}. Configure providers and harnesses after claiming the instance`,
 			"invalid_host_options",
 		);
 	const basePath = deps.normalizeAgentPath(options.path ?? deps.AGENTS_DIR);

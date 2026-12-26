@@ -62,13 +62,13 @@ With no options in a terminal, setup asks whether to set up Signet for yourself,
 
 | Option | Meaning |
 |---|---|
-| `--join <url>` | Sign in to an organization instead of creating a workspace. Runs `signet login --url <url>`. Cannot be combined with `--path` or `--harness`; connect harnesses after you sign in. |
+| `--join <url>` | Sign in to an organization instead of creating a workspace. Runs `signet login --url <url>`. Accepts only `--device-code` and `--non-interactive` next to it; connect harnesses after you sign in. |
 | `--host` | Create an organization instance on this machine. |
 | `--port <port>` | Port for the organization daemon. Requires `--host`. |
 | `--public-url <url>` | Public URL for `--host`. Setup checks it. |
 | `--device-code` | Print the sign-in URL instead of opening a browser. |
 
-`--join` and `--host` cannot be combined. See [Set up an organization](/organization/setup/).
+`--join` and `--host` cannot be combined. `--host` also accepts `--path`, `--dry-run`, and the workspace protection options. See [Set up an organization](/organization/setup/).
 
 ### Plan options
 
@@ -78,9 +78,11 @@ With no options in a terminal, setup asks whether to set up Signet for yourself,
 | `--file <path>` | Apply a setup plan from a JSON file. |
 | `--json <plan>` | Apply an inline JSON setup plan. |
 | `--schema` | Print the JSON Schema for setup plans and exit. |
-| `--dry-run` | Print the resolved plan, or the `--host` settings, as JSON without applying it. It does not apply to `--join`, which still signs in. |
+| `--dry-run` | Print the resolved plan, or the `--host` settings, as JSON without applying it. |
 
 A plan is for a fresh setup. Reconfigure an existing workspace in the dashboard or with `--non-interactive`.
+
+Setup refuses a flag that is empty, not valid, or not supported for the workspace it finds. It names the flag and changes nothing. See [Existing workspaces](/getting-started/setup/#existing-workspaces).
 
 ### Identity, location, and harness options
 
@@ -95,8 +97,8 @@ A plan is for a fresh setup. Reconfigure an existing workspace in the dashboard 
 | `--network-mode <mode>` | `localhost` or `tailscale`. |
 | `--remote-url <url>` | Use a daemon on another machine instead of starting one. |
 | `--deployment-type <type>` | `local`, `vps`, or `server`. Changes inferred defaults only. |
-| `--openclaw-runtime-path <mode>` | `plugin` or `legacy`. |
-| `--configure-openclaw-workspace` | Update discovered OpenClaw configs to use this workspace. |
+| `--openclaw-runtime-path <mode>` | `plugin` or `legacy`. Requires `--harness openclaw`. |
+| `--configure-openclaw-workspace` | Update discovered OpenClaw configs to use this workspace. Requires `--harness openclaw`. |
 
 Harness names: `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, `oh-my-pi`, `pi`, `hermes-agent`, `gemini`, `muse-code`.
 
@@ -105,7 +107,7 @@ Harness names: `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, 
 | Option | Meaning |
 |---|---|
 | `--embedding-provider <provider>` | `native`, `llama-cpp`, `ollama`, `openai`, or `none`. |
-| `--embedding-model <model>` | Embedding model. |
+| `--embedding-model <model>` | Embedding model. `native` has one model; `openai` accepts `text-embedding-3-small` or `text-embedding-3-large`. |
 | `--extraction-provider <provider>` | `acpx`, `claude-code`, `codex`, `llama-cpp`, `ollama`, `opencode`, `openrouter`, `openai-compatible`, or `none`. |
 | `--extraction-model <model>` | Extraction model. |
 | `--extraction-endpoint <url>` | Endpoint for `openai-compatible`. |

@@ -4,49 +4,10 @@ import {
 	EXTRACTION_PROVIDER_CHOICES,
 	SETUP_HARNESS_CHOICES,
 } from "../features/setup-shared.js";
+import type { SetupWizardOptions } from "../features/setup-types.js";
 import chalk from "chalk";
 import type { Command } from "commander";
 import { withJson, withPath } from "./shared.js";
-
-interface SetupOptions {
-	join?: string;
-	host?: boolean;
-	port?: string;
-	publicUrl?: string;
-	deviceCode?: boolean;
-	path?: string;
-	nonInteractive?: boolean;
-	name?: string;
-	description?: string;
-	deploymentType?: string;
-	networkMode?: string;
-	harness?: string[];
-	embeddingProvider?: string;
-	embeddingModel?: string;
-	extractionProvider?: string;
-	extractionModel?: string;
-	extractionEndpoint?: string;
-	aggregateRecallProvider?: string;
-	aggregateRecallModel?: string;
-	aggregateRecallEndpoint?: string;
-	openclawRuntimePath?: string;
-	configureOpenclawWorkspace?: boolean;
-	openDashboard?: boolean;
-	skipGit?: boolean;
-	allowUnprotectedWorkspace?: boolean;
-	createLocalBackup?: boolean;
-	disableSignetSecrets?: boolean;
-	withGraphiq?: boolean;
-	disableGraphiq?: boolean;
-	schema?: boolean;
-	file?: string;
-	json?: string;
-	dryRun?: boolean;
-	enableDreaming?: boolean;
-	agent?: string[];
-	remoteUrl?: string;
-	obsidianSource?: string[];
-}
 
 interface PathOptions {
 	path?: string;
@@ -66,15 +27,18 @@ interface InstallOptions {
 }
 
 interface AppDeps {
-	readonly collectListOption: (value: string, previous: string[]) => string[];
 	readonly configureAgent: () => Promise<void>;
 	readonly installNative: (options: InstallOptions) => Promise<void>;
 	readonly launchDashboard: (options: PathOptions) => Promise<void>;
 	readonly migrateSchema: (options: PathOptions) => Promise<void>;
-	readonly setupWizard: (options: SetupOptions) => Promise<void>;
+	readonly setupWizard: (options: SetupWizardOptions) => Promise<void>;
 	readonly showDoctor: (options: StatusOptions) => Promise<void>;
 	readonly showStatus: (options: StatusOptions) => Promise<void>;
 	readonly syncTemplates: () => Promise<void>;
+}
+
+function collectValue(value: string, previous: string[]): string[] {
+	return [...previous, value];
 }
 
 export function registerAppCommands(program: Command, deps: AppDeps): void {
@@ -114,7 +78,7 @@ export function registerAppCommands(program: Command, deps: AppDeps): void {
 		.option(
 			"--harness <harness>",
 			`Harness to configure (repeatable or comma-separated: ${SETUP_HARNESS_CHOICES.join(", ")})`,
-			deps.collectListOption,
+			collectValue,
 			[],
 		)
 		.option(
@@ -164,13 +128,13 @@ export function registerAppCommands(program: Command, deps: AppDeps): void {
 		.option(
 			"--obsidian-source <path[::name]>",
 			"Connect an Obsidian vault source (repeatable). Optionally name it with path::name",
-			deps.collectListOption,
+			collectValue,
 			[],
 		)
 		.option(
 			"--agent <name:policy[:group]>",
 			"Add a named agent to the roster (repeatable). policy: isolated|shared|group",
-			deps.collectListOption,
+			collectValue,
 			[],
 		)
 		.option(
@@ -178,18 +142,19 @@ export function registerAppCommands(program: Command, deps: AppDeps): void {
 			"Identity preset for startup/special prompt files (minimal, hermes, openclaw, custom)",
 		)
 		.option("--identity-mode <mode>", "Identity management mode in non-interactive mode (managed, off)")
-		.action(async (input: SetupOptions, command: Command) => {
+		.action(async (input: SetupWizardOptions, command: Command) => {
 			const supplied = Object.values(command.optsWithGlobals()).some(
 				(value) => value !== undefined && value !== false && (!Array.isArray(value) || value.length > 0),
 			);
-			const options: SetupOptions =
+			const options: SetupWizardOptions =
 				!supplied && process.stdin.isTTY ? { ...input, ...(await chooseSetupEntry()) } : input;
-			if (options.join && options.host) throw new Error("Choose --join or --host, not both");
-			if (options.port !== undefined && !options.host)
-				throw new Error("--port requires --host; --join does not launch a daemon");
-			if (options.join) {
-				if (options.path || options.harness?.length)
-					throw new Error("Join does not create local workspace files; connect harnesses after signing in");
+			if (options.join !== undefined) {
+				const { unsupportedFlags } = await import("../features/setup-flags.js");
+				const refused = unsupportedFlags(options, "join");
+				if (refused.length > 0)
+					throw new Error(
+						`These flags are not supported with --join: ${refused.join(", ")}. Join signs in and creates no local workspace; connect harnesses after signing in.`,
+					);
 				await program.parseAsync(
 					[
 						"login",

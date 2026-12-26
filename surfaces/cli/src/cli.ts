@@ -245,15 +245,6 @@ function signetLogo() {
 `;
 }
 
-function collectListOption(value: string, previous: string[]): string[] {
-	const parts = value
-		.split(",")
-		.map((part) => part.trim())
-		.filter((part) => part.length > 0);
-
-	return [...previous, ...parts];
-}
-
 function normalizeStringValue(value: unknown): string | null {
 	if (typeof value !== "string") {
 		return null;
@@ -284,21 +275,6 @@ function extractPathOption(value: unknown): string | null {
 	return null;
 }
 
-function normalizeChoice<T extends string>(value: unknown, allowed: readonly T[]): T | null {
-	const normalized = normalizeStringValue(value);
-	if (!normalized) {
-		return null;
-	}
-
-	for (const candidate of allowed) {
-		if (candidate === normalized) {
-			return candidate;
-		}
-	}
-
-	return null;
-}
-
 function parseNumericValue(value: unknown): number | null {
 	if (typeof value === "number" && Number.isFinite(value)) {
 		return value;
@@ -319,15 +295,6 @@ function parseIntegerValue(value: unknown): number | null {
 	}
 
 	return Number.isInteger(parsed) ? parsed : Math.trunc(parsed);
-}
-
-function parseSearchBalanceValue(value: unknown): number | null {
-	const parsed = parseNumericValue(value);
-	if (parsed === null || parsed < 0 || parsed > 1) {
-		return null;
-	}
-
-	return parsed;
 }
 
 function normalizeAgentPath(pathValue: string): string {
@@ -657,10 +624,6 @@ const setupDeps: import("./features/setup-types.js").SetupDeps = {
 	isGitRepo,
 	launchDashboard: (options) => showTargetDashboard(options),
 	normalizeAgentPath,
-	normalizeChoice,
-	normalizeStringValue,
-	parseIntegerValue,
-	parseSearchBalanceValue,
 	showStatus: (statusOptions) => showStatus(statusOptions, healthDeps),
 	signetLogo,
 	signetBanner: () => signetBanner({ version: VERSION }),
@@ -671,7 +634,6 @@ const setupDeps: import("./features/setup-types.js").SetupDeps = {
 };
 
 registerAppCommands(program, {
-	collectListOption,
 	configureAgent: () => setupWizard({}, setupDeps),
 	installNative: async (options) => {
 		const result = installNativeBinary(options);

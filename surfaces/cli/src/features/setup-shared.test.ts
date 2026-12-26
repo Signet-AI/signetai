@@ -3,12 +3,9 @@ import { describe, expect, it } from "bun:test";
 import {
 	DEPLOYMENT_TYPE_CHOICES,
 	SETUP_HARNESS_CHOICES,
-	defaultEmbeddingProviderForDeployment,
 	defaultExtractionProviderForDeployment,
 	detectExtractionProviderFromAvailable,
 	getDeploymentExtractionGuidance,
-	normalizeHarnessList,
-	resolveSetupExtractionProvider,
 } from "./setup-shared.js";
 
 describe("setup deployment defaults", () => {
@@ -20,20 +17,6 @@ describe("setup deployment defaults", () => {
 		expect(SETUP_HARNESS_CHOICES).toContain("kimi");
 		expect(SETUP_HARNESS_CHOICES).toContain("hermes-agent");
 		expect(SETUP_HARNESS_CHOICES).toContain("forge");
-		expect(
-			normalizeHarnessList(["forge,hermes-agent,claude-code"], {
-				normalizeChoice: (value, allowed) => {
-					const s = String(value);
-					return (allowed as readonly string[]).includes(s) ? (s as (typeof allowed)[number]) : null;
-				},
-			}),
-		).toEqual(["forge", "hermes-agent", "claude-code"]);
-	});
-
-	it("defaults embedding provider to native across deployment types", () => {
-		expect(defaultEmbeddingProviderForDeployment("local")).toBe("native");
-		expect(defaultEmbeddingProviderForDeployment("vps")).toBe("native");
-		expect(defaultEmbeddingProviderForDeployment("server")).toBe("native");
 	});
 
 	it("prefers non-local extraction defaults on vps based on ACPX availability and legacy harness detection", () => {
@@ -76,43 +59,5 @@ describe("setup deployment defaults", () => {
 		expect(getDeploymentExtractionGuidance("local").length).toBeGreaterThan(0);
 		expect(getDeploymentExtractionGuidance("vps").join(" ").includes("VPS")).toBe(true);
 		expect(getDeploymentExtractionGuidance("server").join(" ").includes("Dedicated")).toBe(true);
-	});
-
-	it("preserves existing configured providers on migration paths", () => {
-		expect(
-			resolveSetupExtractionProvider({
-				deploymentType: "vps",
-				requestedProvider: null,
-				providerFromConfig: "ollama",
-				preserveExisting: true,
-				detectedProvider: "none",
-			}),
-		).toBe("ollama");
-	});
-
-	it("lets explicit provider flags override preserved migration config", () => {
-		expect(
-			resolveSetupExtractionProvider({
-				deploymentType: "vps",
-				requestedProvider: "codex",
-				providerFromConfig: "ollama",
-				preserveExisting: true,
-				detectedProvider: "none",
-			}),
-		).toBe("codex");
-	});
-
-	it("applies deployment defaults only when not preserving existing config", () => {
-		expect(
-			resolveSetupExtractionProvider({
-				deploymentType: "vps",
-				requestedProvider: null,
-				providerFromConfig: "ollama",
-				preserveExisting: false,
-				detectedProvider: "none",
-				availableProviders: ["claude-code"],
-				preferredHarnesses: [],
-			}),
-		).toBe("claude-code");
 	});
 });

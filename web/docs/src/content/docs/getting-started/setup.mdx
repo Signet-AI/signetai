@@ -131,6 +131,8 @@ signet setup --non-interactive \
 
 This creates the workspace, connects Claude Code, starts the daemon, and prepares the built-in embedding model. If the model is not ready, setup still finishes and prints a warning.
 
+Setup checks every flag before it writes anything. If a value is empty or not valid, or a flag has no effect on this kind of workspace, setup names it, exits `1`, and changes nothing.
+
 To see the resolved configuration without changing anything, add `--dry-run`. For every flag and accepted value, run `signet setup --help` or see [`signet setup`](/cli/getting-started/#signet-setup).
 
 ### Defaults
@@ -204,11 +206,13 @@ signet setup --path ~/signet-workspace --file plan.json
 
 `--json '<plan>'` takes the plan inline. `signet setup --schema` prints the JSON Schema. An incomplete plan exits `1` and lists each invalid field.
 
+Put every setting in the plan. Next to `--file` or `--json`, setup accepts only `--path`, `--skip-git`, `--dry-run`, `--open-dashboard`, and the workspace protection options.
+
 Applying a plan to an existing workspace, or running a flags-based `--dry-run` against one, exits `1` and changes nothing.
 
 ### Existing workspaces
 
-On a workspace that already has a database, `signet setup --non-interactive` applies only these flags:
+On a workspace that already has `agent.yaml` and a database, `signet setup --non-interactive` applies only these flags:
 
 - `--harness`, to connect more harnesses
 - `--identity-mode`
@@ -217,9 +221,11 @@ On a workspace that already has a database, `signet setup --non-interactive` app
 - `--create-local-backup` and `--allow-unprotected-workspace`
 - `--open-dashboard`
 
-Any other flag, including `--dry-run`, exits with an error that names it, and nothing changes. Change other settings in the dashboard or in [`agent.yaml`](/configuration/).
+`--path` and `--skip-git` are also accepted. Settings you do not pass stay as they are. Any other flag, including `--dry-run`, exits with an error that names it, and nothing changes. Change other settings in the dashboard or in [`agent.yaml`](/configuration/).
 
-On a directory that has identity files or `agent.yaml` but no database, setup works in place. It creates or updates `agent.yaml`, adds missing workspace files, and can connect harnesses it finds on this machine.
+On a directory that has identity files, `agent.yaml`, or a database, but not both of the last two, setup works in place. It creates or updates `agent.yaml` and adds missing workspace files. It also accepts the name, description, identity preset, network, remote, deployment type, embedding, and extraction options.
+
+Without `--harness`, it connects the harnesses it finds on this machine and the ones `agent.yaml` lists. With `--harness`, it connects only those.
 
 1. Stop any daemon that uses the directory, and back up the files you need to keep unchanged.
 2. Run setup.

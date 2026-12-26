@@ -74,13 +74,6 @@ describe("setup recovery", () => {
 				isGitRepo: () => true,
 				launchDashboard: async () => {},
 				normalizeAgentPath: (path) => path,
-				normalizeChoice: <T extends string>(value: unknown, allowed: readonly T[]) => {
-					const normalized = String(value);
-					return allowed.includes(normalized as T) ? (normalized as T) : null;
-				},
-				normalizeStringValue: (value) => (typeof value === "string" ? value : null),
-				parseIntegerValue: () => null,
-				parseSearchBalanceValue: () => null,
 				showStatus: async () => {},
 				signetLogo: () => "",
 				signetBanner: () => "",

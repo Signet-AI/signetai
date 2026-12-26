@@ -42,13 +42,6 @@ function stubDeps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 		isGitRepo: mock(() => false),
 		launchDashboard: mock(async () => {}),
 		normalizeAgentPath: mock((p: string) => p),
-		normalizeChoice: mock(<T extends string>(value: unknown, allowed: readonly T[]) => {
-			const s = String(value);
-			return (allowed as readonly string[]).includes(s) ? (s as T) : null;
-		}),
-		normalizeStringValue: mock((v: unknown) => (typeof v === "string" ? v : null)),
-		parseIntegerValue: mock(() => null),
-		parseSearchBalanceValue: mock(() => null),
 		showStatus: mock(async () => {}),
 		signetLogo: mock(() => ""),
 		startDaemon: mock(async () => true),

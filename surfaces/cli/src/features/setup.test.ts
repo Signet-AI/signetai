@@ -58,6 +58,11 @@ function fakeDetection(basePath = "/tmp/agents"): SetupDetection {
 	};
 }
 
+function installedDetection(basePath: string): SetupDetection {
+	writeFileSync(join(basePath, "agent.yaml"), "version: 1\n");
+	return { ...fakeDetection(basePath), agentYaml: true };
+}
+
 function stubDeps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 	return {
 		AGENTS_DIR: "/tmp/agents",
@@ -74,13 +79,6 @@ function stubDeps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 		isGitRepo: mock(() => false),
 		launchDashboard: mock(async () => {}),
 		normalizeAgentPath: mock((p: string) => p),
-		normalizeChoice: mock(<T extends string>(value: unknown, allowed: readonly T[]) => {
-			const s = String(value);
-			return (allowed as readonly string[]).includes(s) ? (s as T) : null;
-		}),
-		normalizeStringValue: mock((v: unknown) => (typeof v === "string" ? v : null)),
-		parseIntegerValue: mock(() => null),
-		parseSearchBalanceValue: mock(() => null),
 		showStatus: mock(async () => {}),
 		signetLogo: mock(() => ""),
 		signetBanner: mock(() => ""),
@@ -142,7 +140,7 @@ describe("setupWizard non-interactive harness hooks", () => {
 			AGENTS_DIR: basePath,
 			configureHarnessHooks,
 			normalizeAgentPath: mock((p: string) => p),
-			detectExistingSetup: mock(() => fakeDetection(basePath)),
+			detectExistingSetup: mock(() => installedDetection(basePath)),
 		});
 
 		await setupWizard({ nonInteractive: true, harness: ["pi", "claude-code"] }, deps);
@@ -168,7 +166,7 @@ describe("setupWizard non-interactive harness hooks", () => {
 				AGENTS_DIR: basePath,
 				configureHarnessHooks,
 				normalizeAgentPath: mock((p: string) => p),
-				detectExistingSetup: mock(() => fakeDetection(basePath)),
+				detectExistingSetup: mock(() => installedDetection(basePath)),
 			});
 
 			await setupWizard({ nonInteractive: true, harness: ["pi"] }, deps);
@@ -199,7 +197,7 @@ describe("setupWizard non-interactive harness hooks", () => {
 				AGENTS_DIR: basePath,
 				configureHarnessHooks,
 				normalizeAgentPath: mock((p: string) => p),
-				detectExistingSetup: mock(() => fakeDetection(basePath)),
+				detectExistingSetup: mock(() => installedDetection(basePath)),
 			});
 
 			await setupWizard({ nonInteractive: true, harness: ["pi", "claude-code"] }, deps);
@@ -228,7 +226,7 @@ describe("setupWizard non-interactive harness hooks", () => {
 			AGENTS_DIR: basePath,
 			configureHarnessHooks,
 			normalizeAgentPath: mock((p: string) => p),
-			detectExistingSetup: mock(() => fakeDetection(basePath)),
+			detectExistingSetup: mock(() => installedDetection(basePath)),
 		});
 
 		await setupWizard({ nonInteractive: true }, deps);
@@ -357,7 +355,7 @@ memory:
 		const deps = stubDeps({
 			AGENTS_DIR: basePath,
 			normalizeAgentPath: mock((p: string) => p),
-			detectExistingSetup: mock(() => fakeDetection(basePath)),
+			detectExistingSetup: mock(() => installedDetection(basePath)),
 		});
 
 		await setupWizard({ nonInteractive: true, disableSignetSecrets: true }, deps);
@@ -381,7 +379,7 @@ memory:
 		const deps = stubDeps({
 			AGENTS_DIR: basePath,
 			normalizeAgentPath: mock((p: string) => p),
-			detectExistingSetup: mock(() => fakeDetection(basePath)),
+			detectExistingSetup: mock(() => installedDetection(basePath)),
 		});
 
 		await setupWizard({ nonInteractive: true, disableGraphiq: true }, deps);
@@ -976,11 +974,11 @@ memory:
 			label: "repeatable and boolean",
 			flags: {
 				agent: ["researcher:isolated"],
-				obsidianSource: ["/vault"],
-				configureOpenclawWorkspace: true,
+				obsidianSource: [tmpdir()],
+				identityPreset: "minimal",
 				dryRun: true,
 			},
-			names: "--agent, --obsidian-source, --configure-openclaw-workspace, --dry-run",
+			names: "--agent, --obsidian-source, --identity-preset, --dry-run",
 		},
 	])("refuses $label flags on an existing installation without changing it", async ({ flags, names }) => {
 		root = mkdtempSync(join(tmpdir(), "setup-ni-existing-flags-"));
@@ -1039,7 +1037,6 @@ memory:
 			{
 				path: basePath,
 				nonInteractive: true,
-				deploymentType: "vps",
 				harness: ["pi"],
 				agent: [],
 				obsidianSource: [],
