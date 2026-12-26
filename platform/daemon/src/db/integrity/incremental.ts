@@ -76,7 +76,9 @@ function bounded(value: number | undefined, fallback: number, maximum: number): 
 	if (!Number.isFinite(value) || value < 1) throw new RangeError("integrity budget must be positive");
 	return Math.min(maximum, Math.floor(value));
 }
-function checkpointKey(value = "database.quick-check"): string {
+export const INTEGRITY_SWEEP_CHECKPOINT_KEY = "database.quick-check.v2";
+
+function checkpointKey(value = INTEGRITY_SWEEP_CHECKPOINT_KEY): string {
 	if (!/^[A-Za-z0-9._:-]{1,200}$/.test(value)) throw new RangeError("invalid integrity checkpoint key");
 	return value;
 }

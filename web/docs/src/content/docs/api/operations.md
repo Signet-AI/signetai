@@ -979,11 +979,12 @@ run `quick_check`. Takes no body.
 
 If the whole database passes, `clearedFindings` lists the tables that failed an
 earlier background check, and the daemon starts a new background check to update
-`databaseIntegrity`. If anything fails, nothing is cleared.
+`databaseIntegrity`. It also starts one if the last check was incomplete. If
+anything fails, nothing is cleared.
 
 | Status | Meaning |
 |---|---|
-| `503` | `reason: "unavailable"`. The check did not finish or could not start; try again. |
+| `503` | `reason: "unavailable"`. The check could not start, or its result did not arrive in time; try again. A check that passed may already have cleared earlier findings. If the check was sent to the database, the daemon starts a new background check. |
 | `409` | `reason: "in_progress"`. Another manual integrity check or migration verification is running. |
 
 While the check runs, other database work waits, up to 15 minutes on a large
@@ -994,8 +995,9 @@ database. For routine checks, read `databaseIntegrity` in
 
 Run the integrity check above, a full-text index check with repair, and a re-embed
 pass of up to 200 memories missing embeddings, across all agents. Takes no
-body. If the integrity check cannot run, the request fails with the same `503`
-or `409` and changes nothing.
+body. If the integrity check returns `503` or `409`, the request fails the same
+way, and the full-text index and embeddings are not touched. As above, a `503`
+can come after the check passed and cleared earlier findings.
 
 **Response** (`200`, also when a step finds a problem)
 
