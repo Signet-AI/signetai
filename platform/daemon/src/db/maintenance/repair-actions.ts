@@ -3239,15 +3239,18 @@ export async function rebuildDerivedIndexes(
 	embeddingCfg: EmbeddingConfig,
 ): Promise<RebuildIndexesResult> {
 	const integrity = await integrityCheck(accessor);
+	if (!integrity.ok) {
+		return {
+			integrity,
+			fts: { repaired: false, message: "not checked: the database failed its integrity check" },
+			embeddings: { reembedded: 0, totalMissing: 0, crossAgentHashConflicts: 0 },
+			summary: `blocked: integrity check found ${integrity.messages.length} issue(s); back up the database and run a verified repair before rebuilding indexes`,
+		};
+	}
 	const ftsResult = await checkFtsConsistency(accessor, cfg, ctx, limiter, true);
 	const reembedResult = await reembedAllMissingMemoriesBatch(accessor, embeddingFn, embeddingCfg, 200);
 
-	const parts: string[] = [];
-	if (!integrity.ok) {
-		parts.push(`integrity: ${integrity.messages.length} issue(s)`);
-	} else {
-		parts.push("integrity: ok");
-	}
+	const parts: string[] = ["integrity: ok"];
 	if (ftsResult.affected > 0) {
 		parts.push("FTS: repaired");
 	} else {
