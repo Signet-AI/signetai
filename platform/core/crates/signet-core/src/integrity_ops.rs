@@ -6,12 +6,27 @@ use crate::{
 };
 
 const TABLE: &str = "db_integrity_checkpoints";
-const COVERAGE_PREFIX: char = '\0';
-const FINDINGS_PREFIX: char = '\u{1}';
+const ENVELOPE_PREFIX: char = '\0';
+const ENVELOPE_VERSION: u32 = 2;
 const MAX_FINDING_MESSAGES: usize = 16;
 const MAX_CARRIED_FINDINGS: usize = 64;
 const TELEMETRY_CURSOR: &str = "\u{ffff}:telemetry_integrity";
 const CATALOG: &str = "SELECT name, type, sql, rootpage, name || ':' || type AS cursor FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name <> 'db_integrity_checkpoints' AND NOT (type = 'table' AND name = 'telemetry_events') AND type IN ('table','index','view','trigger')";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SweepEnvelope {
+    version: u32,
+    cursor: String,
+    unverified: Vec<String>,
+    findings: Vec<IntegrityFinding>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum StoredEnvelope {
+    Coverage(String, Vec<String>),
+    Sweep(SweepEnvelope),
+}
 
 fn stage(error: Error, name: &str) -> Error {
     match error {
@@ -79,18 +94,18 @@ fn read(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Option<IntegrityCheckpo
     let status = serde_json::from_value(serde_json::Value::String(text(&rows, "status")?))
         .map_err(|e| Error::Invalid(e.to_string()))?;
     let stored_cursor = text(&rows, "object_cursor")?;
-    let invalid = |error: serde_json::Error| {
-        Error::Invalid(format!("Invalid integrity sweep checkpoint: {error}"))
+    let (object_cursor, unverified_indexes, needs_integrity_check) = match stored_cursor
+        .strip_prefix(ENVELOPE_PREFIX)
+    {
+        None => (stored_cursor, Vec::new(), Vec::new()),
+        Some(encoded) => match serde_json::from_str(encoded) {
+            Ok(StoredEnvelope::Coverage(cursor, unverified)) => (cursor, unverified, Vec::new()),
+            Ok(StoredEnvelope::Sweep(sweep)) if sweep.version == ENVELOPE_VERSION => {
+                (sweep.cursor, sweep.unverified, sweep.findings)
+            }
+            _ => return Err(Error::Invalid("Invalid integrity sweep checkpoint".into())),
+        },
     };
-    let (object_cursor, unverified_indexes, needs_integrity_check) =
-        if let Some(encoded) = stored_cursor.strip_prefix(FINDINGS_PREFIX) {
-            serde_json::from_str(encoded).map_err(invalid)?
-        } else if let Some(encoded) = stored_cursor.strip_prefix(COVERAGE_PREFIX) {
-            let (cursor, unverified) = serde_json::from_str(encoded).map_err(invalid)?;
-            (cursor, unverified, Vec::new())
-        } else {
-            (stored_cursor, Vec::new(), Vec::new())
-        };
     Ok(Some(IntegrityCheckpoint {
         checkpoint_key: checkpoint_key.into(),
         cursor: text(&rows, "cursor")?,
@@ -134,20 +149,17 @@ fn persist(tx: &mut Tx<'_>, cp: &mut IntegrityCheckpoint, now: &str) -> Result<(
             .map(Value::from)
             .map_err(|_| Error::Invalid("Checkpoint counter overflow".into()))
     };
-    let object_cursor = if !cp.needs_integrity_check.is_empty() {
-        let encoded = serde_json::to_string(&(
-            cp.object_cursor.as_str(),
-            &cp.unverified_indexes,
-            &cp.needs_integrity_check,
-        ))
-        .map_err(|error| Error::Invalid(error.to_string()))?;
-        std::borrow::Cow::Owned(format!("{FINDINGS_PREFIX}{encoded}"))
-    } else if cp.unverified_indexes.is_empty() {
+    let object_cursor = if cp.needs_integrity_check.is_empty() && cp.unverified_indexes.is_empty() {
         std::borrow::Cow::Borrowed(cp.object_cursor.as_str())
     } else {
-        let encoded = serde_json::to_string(&(cp.object_cursor.as_str(), &cp.unverified_indexes))
-            .map_err(|error| Error::Invalid(error.to_string()))?;
-        std::borrow::Cow::Owned(format!("{COVERAGE_PREFIX}{encoded}"))
+        let encoded = serde_json::to_string(&SweepEnvelope {
+            version: ENVELOPE_VERSION,
+            cursor: cp.object_cursor.clone(),
+            unverified: cp.unverified_indexes.clone(),
+            findings: cp.needs_integrity_check.clone(),
+        })
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+        std::borrow::Cow::Owned(format!("{ENVELOPE_PREFIX}{encoded}"))
     };
     tx.execute("UPDATE db_integrity_checkpoints SET cursor=?, checked_tables=?, failed_tables=?, skipped_objects=?, scanned_objects=?, object_cursor=?, object_rowid=CAST(? AS INTEGER), pages_checked=?, bytes_checked=?, attempt_count=?, schema_version=?, status=?, updated_at=? WHERE checkpoint_key=?", Params::Positional(&[
         cp.cursor.as_str().into(), n(cp.checked_tables)?, n(cp.failed_tables)?, n(cp.skipped_tables)?, n(cp.scanned_tables)?, object_cursor.as_ref().into(), Value::from(cp.object_rowid.as_deref()), n(cp.pages_checked)?, n(cp.bytes_checked)?, i64::from(cp.attempt_count).into(), cp.schema_version.into(), status_text(&cp.status)?.into(), now.into(), cp.checkpoint_key.as_str().into()
@@ -323,8 +335,8 @@ fn restart_unhealthy_sweeps(tx: &mut Tx<'_>) -> Result<SweepRestart> {
         return Ok(restart);
     }
     let rows = tx.query(
-        "SELECT checkpoint_key FROM db_integrity_checkpoints WHERE failed_tables>0 OR status='degraded:integrity-unverified' OR substr(object_cursor,1,1)=? ORDER BY checkpoint_key",
-        Params::Positional(&[FINDINGS_PREFIX.to_string().as_str().into()]),
+        "SELECT checkpoint_key FROM db_integrity_checkpoints WHERE failed_tables>0 OR status='degraded:integrity-unverified' OR substr(CAST(object_cursor AS BLOB),1,1)=x'00' ORDER BY checkpoint_key",
+        Params::None,
     )?;
     for i in 0..rows.len() {
         let key = rows
@@ -1279,6 +1291,16 @@ pub fn step_scan(
                         .map(|finding| finding.table.clone()),
                 );
             }
+            if chunkable && !full_check && (failed || prior_repair.is_some()) {
+                let known = prior_repair.iter().flat_map(|repair| &repair.messages);
+                let mut kept: Vec<String> = Vec::new();
+                for message in known.chain(messages.iter().filter(|_| failed)) {
+                    if !kept.contains(message) {
+                        kept.push(message.clone());
+                    }
+                }
+                record_finding(&mut cp, finding(&kept));
+            }
             if full_check && chunkable {
                 if failed {
                     record_finding(&mut cp, finding(&messages));
@@ -1290,7 +1312,6 @@ pub fn step_scan(
             }
             if let Some(repair) = prior_repair {
                 if !full_check {
-                    record_finding(&mut cp, finding(&repair.messages));
                     messages.extend(repair.messages);
                 }
                 if !failed && !repair.carried {

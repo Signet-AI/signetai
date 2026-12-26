@@ -2244,8 +2244,100 @@ describe("Rust integrity operation owner", () => {
 			.connection()
 			.query("SELECT object_cursor c FROM db_integrity_checkpoints WHERE checkpoint_key=?")
 			.get<{ c: string }>(key)?.c;
-		return stored?.startsWith("\u0001") ? JSON.parse(stored.slice(1))[2] : [];
+		return stored?.startsWith("\0") ? JSON.parse(stored.slice(1)).findings : [];
 	}
+
+	const mismatchedIndex = `CREATE INDEX zzzz_probe_i ON zzzz_probe(a);
+		PRAGMA writable_schema=ON;
+		UPDATE sqlite_schema SET sql='CREATE INDEX zzzz_probe_i ON zzzz_probe(b)' WHERE name='zzzz_probe_i';
+		PRAGMA writable_schema=RESET`;
+
+	it("carries a failed probe of a large table until a full check passes", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(`CREATE TABLE zzzz_probe(a, b CHECK(b<1000));
+		PRAGMA ignore_check_constraints=ON;
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO zzzz_probe SELECT i,i+100 FROM n;
+		UPDATE zzzz_probe SET b=5000 WHERE a=7;
+		PRAGMA ignore_check_constraints=OFF;
+		${mismatchedIndex}`);
+		const key = "table.probe";
+		const payload = { largeTableRows: 10 };
+		const first = sweepOnce(handle, key, "zzzz", payload);
+		expect(first.last).toMatchObject({ failedTables: 1 });
+		expect(first.messages).not.toContain("CHECK constraint failed");
+		expect(carriedFindings(handle, key)).toMatchObject([{ table: "zzzz_probe" }]);
+
+		db.exec("REINDEX zzzz_probe_i");
+		const second = sweepOnce(handle, key, "zzzz", payload);
+		expect(second.last).toMatchObject({ failedTables: 1 });
+		expect(second.messages).toContain("CHECK constraint failed in zzzz_probe");
+
+		db.exec("UPDATE zzzz_probe SET b=1 WHERE a=7");
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(healthySweep);
+		expect(carriedFindings(handle, key)).toEqual([]);
+	});
+
+	it("adds a failed probe to the finding it resumed instead of replacing it", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(`CREATE TABLE zzzz_probe(a, b CHECK(b<1000000));
+		PRAGMA ignore_check_constraints=ON; INSERT INTO zzzz_probe VALUES(0,5000000); PRAGMA ignore_check_constraints=OFF`);
+		const key = "table.probe-merge";
+		const tight = { largeTableRows: 1_000, limits: { ...budget, maxWorkUnits: 6_000 } };
+		expect(sweepOnce(handle, key, "zzzz", tight).last).toMatchObject({ failedTables: 1 });
+		const [before] = carriedFindings(handle, key);
+		expect(before?.messages).toEqual(["CHECK constraint failed in zzzz_probe"]);
+		db.exec(`PRAGMA synchronous=OFF;
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<240000) INSERT INTO zzzz_probe SELECT i,i FROM n;
+		${mismatchedIndex}`);
+		let probed = false;
+		const second = sweepOnce(handle, key, "zzzz", tight, (step) => {
+			probed ||= step.checkpoint.objectCursor.includes('"chunked":true');
+		});
+		expect(probed).toBe(true);
+		expect(second.last).toMatchObject({ failedTables: 1 });
+		const [after, ...others] = carriedFindings(handle, key);
+		expect(others).toEqual([]);
+		expect(after?.rootpage).toBe(before?.rootpage ?? 0);
+		expect(after?.messages[0]).toBe("CHECK constraint failed in zzzz_probe");
+		expect(after?.messages.slice(1).join(" ")).toContain("zzzz_probe_i");
+	}, 120_000);
+
+	it.each(["healthy", "damaged"])("sweeps a %s table whose name starts with a control character", (state) => {
+		const handle = fixture();
+		const db = handle.connection();
+		const name = "\u0001probe";
+		db.exec(`CREATE TABLE "${name}"(a, b); CREATE INDEX control_i ON "${name}"(a);
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200) INSERT INTO "${name}" SELECT i,i+1000 FROM n`);
+		if (state === "damaged")
+			db.exec(`PRAGMA writable_schema=ON;
+			UPDATE sqlite_schema SET sql=replace(sql,'(a)','(b)') WHERE name='control_i';
+			PRAGMA writable_schema=RESET`);
+		const key = "table.control";
+		const cursors = new Set<string>();
+		const { last } = sweepOnce(handle, key, "", { largeTableRows: 10, scanChunkRows: 20 }, (step) => {
+			if (step.checkpoint.objectCursor.startsWith(name)) cursors.add(step.checkpoint.objectCursor);
+		});
+		expect(cursors.size).toBeGreaterThan(2);
+		if (state === "healthy") expect(last).toMatchObject(healthySweep);
+		else {
+			expect(last).toMatchObject({ failedTables: 1 });
+			expect(carriedFindings(handle, key).map(({ table }) => table)).toEqual([name]);
+		}
+	});
+
+	it("resets a sweep checkpoint an older build stored when a full check passes", () => {
+		const handle = fixture();
+		const key = "database.quick-check";
+		handle
+			.connection()
+			.prepare(
+				"INSERT INTO db_integrity_checkpoints(checkpoint_key,object_cursor,status,updated_at) VALUES(?,?,'degraded:integrity-unverified','before')",
+			)
+			.run(key, `\0${JSON.stringify(["", ["zzzz.old_index"]])}`);
+		expect(operatorCheck(handle)).toMatchObject({ check: { ok: true }, clearedFindings: [], sweepRestarted: true });
+	});
 
 	it("keeps a finding when a new table reuses the damaged table's name and root page", () => {
 		const handle = fixture();
