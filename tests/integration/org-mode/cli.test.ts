@@ -147,19 +147,39 @@ test("CLI organization admin flow uses the real isolated daemon", async () => {
 		);
 		expect(sso.oidc.issuer).toBe("https://idp.example");
 		expect(JSON.stringify(sso)).not.toContain("isolated-sso-secret");
-		const referenced = await cli([
+		const mapped = { ...sso.oidc, allowedDomains: ["dashboard.example"], groupMap: { engineering: fixture.engId } };
+		success(
+			await request(daemon.origin, "/api/org/settings", admin.credential, "PATCH", { oidc: mapped }),
+			"dashboard SSO settings",
+		);
+		const setSso = [
 			"auth",
 			"sso",
 			"set",
 			"--issuer",
 			"https://idp.example",
 			"--client-id",
-			"isolated-client",
+			"rotated-client",
 			"--client-secret-ref",
 			sso.oidc.clientSecretRef,
 			"--json",
-		]);
-		expect(referenced.oidc.clientSecretRef).toBe(sso.oidc.clientSecretRef);
+		];
+		expect((await cli(setSso)).oidc).toEqual({ ...mapped, clientId: "rotated-client" });
+		expect((await cli([...setSso, "--allowed-domain", "a.example", "--allowed-domain", "b.example"])).oidc).toEqual({
+			...mapped,
+			clientId: "rotated-client",
+			allowedDomains: ["a.example", "b.example"],
+		});
+		const setDomains = setSso.filter((arg) => arg !== "--client-secret-ref" && arg !== sso.oidc.clientSecretRef);
+		expect((await cli([...setDomains, "--allowed-domain", "c.example"])).oidc).toEqual({
+			...mapped,
+			clientId: "rotated-client",
+			allowedDomains: ["c.example"],
+		});
+		const otherIssuer = setDomains.map((arg) => (arg === "https://idp.example" ? "https://other.example" : arg));
+		await cli(otherIssuer, text(admin.credential.bearer), 1);
+		const kept = success(await request(daemon.origin, "/api/org/settings", admin.credential), "SSO settings");
+		expect(kept.oidc.issuer).toBe("https://idp.example");
 
 		const importPath = join(daemon.root, "cli-import.md");
 		await writeFile(importPath, "# CLI source evidence\nCLI import classified marker.");

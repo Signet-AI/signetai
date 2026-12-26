@@ -1439,6 +1439,60 @@ describe("organization HTTP flows", () => {
 		expect(await (await call("/api/org/settings")).json()).toEqual(before);
 	});
 
+	test("an SSO update is refused when the settings changed while the secret was read", async () => {
+		await claim();
+		const secrets = await import("../secrets/secrets");
+		const issuer = "https://idp.example";
+		const oidc = { issuer, clientId: "first", clientSecretRef: "SSO_FIRST", allowedDomains: ["acme.test"] };
+		const stored = async () => (await (await call("/api/org/settings")).json()).oidc;
+		expect((await call("/api/org/settings", "PATCH", { oidc })).status).toBe(200);
+		const read = spyOn(secrets, "getSecret").mockResolvedValue("fixture-secret");
+		try {
+			for (const change of [
+				{ allowedDomains: [] },
+				{ clientSecretRef: "SSO_ROTATED" },
+				{ issuer: "https://other.example", clientSecretRef: "SSO_OTHER" },
+			]) {
+				const changed = { ...(await stored()), ...change };
+				read.mockImplementationOnce(async () => {
+					expect((await call("/api/org/settings", "PATCH", { oidc: changed })).status).toBe(200);
+					return "fixture-secret";
+				});
+				const res = await call("/api/org/sso", "POST", { issuer, clientId: "second" });
+				expect(res.status).toBe(409);
+				expect((await res.json()).reason).toBe("settings_changed");
+				expect(await stored()).toEqual(changed);
+			}
+		} finally {
+			read.mockRestore();
+		}
+	});
+
+	test("a new SSO issuer needs its own client secret", async () => {
+		await claim();
+		const secrets = await import("../secrets/secrets");
+		const oidc = {
+			issuer: "https://idp.example",
+			clientId: "first",
+			clientSecretRef: "SIGNET_OIDC_CLIENT_SECRET",
+			allowedDomains: ["acme.test"],
+		};
+		const stored = async () => (await (await call("/api/org/settings")).json()).oidc;
+		const read = spyOn(secrets, "getSecret").mockResolvedValue("fixture-secret");
+		try {
+			const { clientSecretRef, allowedDomains, ...first } = oidc;
+			expect((await call("/api/org/sso", "POST", { ...first, allowedDomains })).status).toBe(200);
+			expect(await stored()).toEqual(oidc);
+			const next = { issuer: "https://other.example", clientId: "second" };
+			expect((await call("/api/org/sso", "POST", next)).status).toBe(400);
+			expect(await stored()).toEqual(oidc);
+			expect((await call("/api/org/sso", "POST", { ...next, clientSecretRef })).status).toBe(200);
+			expect(await stored()).toEqual({ ...oidc, ...next });
+		} finally {
+			read.mockRestore();
+		}
+	});
+
 	test("agent purge is an audited owner job and refuses narrowed credentials", async () => {
 		await claim();
 		const alice = await member("purge-alice");

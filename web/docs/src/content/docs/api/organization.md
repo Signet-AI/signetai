@@ -408,7 +408,7 @@ compliance officer. Missing and unreadable IDs look the same.
 |---|---|---|---|
 | GET | `/api/org/settings` | Admin | Policy and OIDC settings. Never returns client secrets. |
 | PATCH | `/api/org/settings` | Admin | Name, agent model, self-service, login policy, lifetimes, legacy key deadline, retention, public URL, and OIDC. |
-| POST | `/api/org/sso` | Unrestricted admin session | Issuer, client ID, and exactly one of `clientSecretRef` or `clientSecret`. Never returns the secret. |
+| POST | `/api/org/sso` | Unrestricted admin session | Issuer, client ID, and at most one of `clientSecretRef` or `clientSecret`. Without either, the reference already set for this issuer stays, and a first setup uses `SIGNET_OIDC_CLIENT_SECRET`. Changing the issuer requires one of them. Answers `409 settings_changed` if the SSO settings changed during the request. Optional `allowedDomains`, `scopes`, `groupClaim`, and `groupMap` keep their value when omitted; `PATCH /api/org/settings` replaces `oidc` as a whole. Never returns the secret. |
 
 `publicUrl` must be an `https://` origin, or `http://` on a loopback host, with
 no credentials, path, query, or fragment (`400 invalid_public_url`). A stored

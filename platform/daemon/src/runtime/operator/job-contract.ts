@@ -53,7 +53,13 @@ export type OperatorRequest =
 			readonly subjectAgentId?: string;
 	  }
 	| import("../../workspace/organization-upgrade-contract").UpgradeRequest
-	| { readonly op: "settings"; readonly actor: OperatorActor; readonly input: unknown; readonly runtimeId?: string }
+	| {
+			readonly op: "settings";
+			readonly actor: OperatorActor;
+			readonly input: unknown;
+			readonly expectedOidc?: unknown;
+			readonly runtimeId?: string;
+	  }
 	| {
 			readonly op: "agent-purge";
 			readonly stage: "create" | "next" | "finish" | "fail" | "read";

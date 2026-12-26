@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import { coreCall, userVisibility } from "@signet/core-binding";
 import { rollbackActiveTransaction, TransactionRollbackError, transactionActive } from "@signet/core";
-import { settingsSchema, settingsColumns } from "../../auth/organization-settings-contract";
+import { oidcSchema, settingsSchema, settingsColumns } from "../../auth/organization-settings-contract";
 import {
 	publicUrlChangeSql,
 	sessionLimitsSchema,
@@ -732,6 +733,9 @@ function operation(db: WriteDb, request: OperatorRequest): unknown {
 		const data = settingsSchema.parse(request.input);
 		const current = prepareTypedStatement<StoredOrganizationRow>(db, "SELECT * FROM organization WHERE id=1").get();
 		if (!current) deny("not_found");
+		const stored = current.oidc_json ? oidcSchema.parse(JSON.parse(current.oidc_json)) : null;
+		if (request.expectedOidc !== undefined && !isDeepStrictEqual(request.expectedOidc, stored))
+			deny("settings_changed");
 		const nextOidc = data.oidc === undefined ? current.oidc_json : data.oidc;
 		if (
 			((data.passwordLogin ?? Boolean(current.password_login)) === false ||
