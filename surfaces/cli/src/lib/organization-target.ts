@@ -292,10 +292,12 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 			throw new SignetError("Browser opening is disabled by --non-interactive", "non_interactive");
 		const configUrl =
 			top.name() === "status" || top.name() === "doctor" ? attempt(() => readDaemonUrlConfig(basePath)) : undefined;
-		selected = await resolveCliTarget(
-			{ ...options, url: options.join ?? options.url },
-			{ ...deps, configUrl: deps.configUrl ?? configUrl },
-		);
+		const localSetup =
+			top.name() === "setup" && options.nonInteractive && !options.join && !options.org && !options.url;
+		selected = await resolveCliTarget(localSetup ? { local: true } : { ...options, url: options.join ?? options.url }, {
+			...deps,
+			configUrl: deps.configUrl ?? configUrl,
+		});
 		if (
 			selected.remote &&
 			!options.org &&
