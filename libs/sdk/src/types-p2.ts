@@ -391,13 +391,14 @@ export interface EmbeddingGapsResponse {
 }
 
 export interface DedupStatsResponse {
-	readonly total: number;
-	readonly duplicates: number;
-	readonly candidates: number;
+	readonly exactClusters: number;
+	readonly exactExcess: number;
+	readonly totalActive: number;
 }
 
 export interface DeduplicateResponse extends RepairActionResponse {
-	readonly duplicatesRemoved: number;
+	/** Present when the request covers one agent. */
+	readonly clusters?: number;
 }
 
 export interface AgentPresenceContext {
