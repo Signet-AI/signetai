@@ -159,8 +159,11 @@ export class DbOwnerMigrationStalledError extends DbOwnerError {
 }
 
 export class DbOwnerRetiredError extends DbOwnerError {
-	constructor(jobId: string) {
-		super("owner_retired", `DB owner generation retired after job ${jobId} exceeded its hard deadline`);
+	constructor(job: Pick<DbOwnerJob, "id" | "operation" | "lane" | "enqueuedAt">, startedAt: number) {
+		super(
+			"owner_retired",
+			`DB owner generation retired after job ${job.id} exceeded its hard deadline (${job.operation}, ${job.lane} lane, waited ${startedAt - job.enqueuedAt} ms, ran ${dbOwnerWallClockNow() - startedAt} ms)`,
+		);
 		this.name = "DbOwnerRetiredError";
 	}
 }
@@ -230,6 +233,7 @@ interface PendingJob<Result> {
 	timer: ReturnType<typeof setTimeout>;
 	readonly expire: () => void;
 	progressSequence: number;
+	startedAt: number;
 	migrationsComplete: boolean;
 	readonly resolveMetrics: (value: DbOwnerJobMetrics | undefined) => void;
 	settled: boolean;
@@ -626,14 +630,15 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		livenessTimer.unref();
 	}
 
-	function armHardDeadline(owner: ChildProcess, jobId: string, deadlineAt: number): void {
+	function armHardDeadline(owner: ChildProcess, entry: PendingJob<unknown>, deadlineAt: number): void {
+		const jobId = entry.job.id;
 		const previous = hardDeadlineTimers.get(jobId);
 		if (previous !== undefined) clearTimeout(previous);
 		const timer = setTimeout(
 			() => {
 				if (closed || child !== owner || !hardDeadlineTimers.has(jobId)) return;
 				const reinitialize = initialization === "ready";
-				retireOwner(new DbOwnerRetiredError(jobId), owner, "failed", true);
+				retireOwner(new DbOwnerRetiredError(entry.job, entry.startedAt), owner, "failed", true);
 				initialization = "not_started";
 				const replacement = (async () => {
 					await start();
@@ -689,7 +694,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			const entry = pending.get(event.jobId);
 			if (entry !== undefined) {
 				activeJobId = event.jobId;
-				armHardDeadline(owner, event.jobId, entry.job.deadlineAt);
+				entry.startedAt = dbOwnerWallClockNow();
+				armHardDeadline(owner, entry, entry.job.deadlineAt);
 			}
 			return;
 		}
@@ -743,7 +749,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			initialization = "running";
 			clearTimeout(entry.timer);
 			entry.timer = setTimeout(entry.expire, 60_000);
-			armHardDeadline(owner, event.jobId, dbOwnerWallClockNow() + 60_000);
+			armHardDeadline(owner, entry, dbOwnerWallClockNow() + 60_000);
 			return;
 		}
 		if (event.type === "fatal") {
@@ -1150,6 +1156,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			pendingJob = {
 				expire,
 				progressSequence: 0,
+				startedAt: now,
 				migrationsComplete: false,
 				job,
 				resolve,
