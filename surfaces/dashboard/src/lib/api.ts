@@ -124,7 +124,11 @@ function describeForbidden(reason: string): string {
 	return reason;
 }
 
-export async function getJSONResult<T>(path: string, init?: RequestInit): Promise<ApiReadResult<T>> {
+export async function getJSONResult<T>(
+	path: string,
+	init?: RequestInit,
+	ownsErrorField = false,
+): Promise<ApiReadResult<T>> {
 	try {
 		const res = await dashboardFetch(`${API_BASE}${path}`, {
 			...init,
@@ -132,7 +136,7 @@ export async function getJSONResult<T>(path: string, init?: RequestInit): Promis
 		});
 		const body = (await res.json().catch(() => null)) as { error?: unknown; details?: unknown } | T | null;
 		const errorBody = typeof body === "object" && body !== null && "error" in body && body.error != null;
-		if (!res.ok || errorBody) {
+		if (!res.ok || (errorBody && !ownsErrorField)) {
 			const reason =
 				typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
 					? body.error
