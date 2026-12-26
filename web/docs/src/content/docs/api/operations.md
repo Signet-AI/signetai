@@ -867,6 +867,9 @@ too.
 60 seconds and returns `partial` while sessions remain, including unfinished
 purges. Repeat it to continue.
 
+Transcript bytes with no usable owner are kept. A live run reports them in
+`details.retainedUnattributed` and in its message.
+
 ### POST /api/repair/prune-chunk-groups
 
 Delete one agent's unpinned entities of type `chunk_group`.

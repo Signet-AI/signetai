@@ -246,6 +246,21 @@ describe("background agent sessions", () => {
 		]);
 	});
 
+	it("reports transcript bytes a purge kept because they name no owner", async () => {
+		const own = join(workspace, ".daemon", "acpx-background");
+		await capture("agent-a", "first", claude("first", own, "private first"), own);
+		const torn = '{"content":"torn';
+		appendFileSync(canonicalTranscriptPath(workspace, "claude-code"), `${torn}\n`);
+
+		expect(await repair({ dryRun: false })).toMatchObject({
+			affected: 1,
+			success: true,
+			message: expect.stringContaining(`${torn.length + 1} transcript byte(s) without an owner kept`),
+			details: { retainedUnattributed: { units: 1, bytes: torn.length + 1, filesTotal: 1 } },
+		});
+		expect(readFileSync(canonicalTranscriptPath(workspace, "claude-code"), "utf8")).toBe(`${torn}\n`);
+	});
+
 	it("counts a purge until it is finished and keeps a session that moved to another project meanwhile", async () => {
 		const own = join(workspace, ".daemon", "acpx-background");
 		for (const session of ["first", "second"])
