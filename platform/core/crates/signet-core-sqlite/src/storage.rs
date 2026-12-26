@@ -349,6 +349,14 @@ impl Sqlite {
         fenced: bool,
     ) -> Result<()> {
         budget.validate_check(&signet_core::maintenance_contract::IntegrityCheckMode::Full)?;
+        if fenced
+            && unsafe { rusqlite::ffi::sqlite3_txn_state(self.db.handle(), c"main".as_ptr()) }
+                == rusqlite::ffi::SQLITE_TXN_NONE
+        {
+            self.db
+                .query_row("PRAGMA schema_version", [], |_| Ok(()))
+                .map_err(sqlite_error)?;
+        }
         let mut admitted = budget.clone();
         let page_limit = if index_page_scope() {
             for parent in &self.budgets {

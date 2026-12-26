@@ -683,30 +683,33 @@ pub struct IntegrityStepRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub expected_schema_version: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
-    pub queue_wait_ms: Option<u32>,
 }
 
-impl IntegrityStepRequest {
-    pub fn slice_limits(&self) -> crate::Result<MaintenanceBudget> {
-        self.limits.validate()?;
-        let deadline_ms = self
-            .limits
-            .deadline_ms
-            .checked_sub(u64::from(self.queue_wait_ms.unwrap_or(0)))
-            .filter(|deadline| *deadline > 0)
-            .ok_or_else(|| {
-                crate::Error::Invalid("Queue wait consumes the integrity slice deadline".into())
-            })?;
-        Ok(MaintenanceBudget {
-            deadline_ms,
-            ..self.limits.clone()
-        })
-    }
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OwnerAdmission {
+    pub granted_ms: u32,
+    pub waited_ms: u32,
+}
 
-    pub fn full_slice(&self) -> bool {
-        u64::from(self.queue_wait_ms.unwrap_or(0)) * 10 <= self.limits.deadline_ms
+impl OwnerAdmission {
+    fn remaining_ms(&self) -> crate::Result<u64> {
+        self.granted_ms
+            .checked_sub(self.waited_ms)
+            .filter(|remaining| *remaining > 0)
+            .map(u64::from)
+            .ok_or(crate::Error::Deadline)
+    }
+}
+
+impl MaintenanceBudget {
+    pub fn admitted(&self, admission: Option<&OwnerAdmission>) -> crate::Result<Self> {
+        let remaining = admission.map_or(Ok(self.deadline_ms), OwnerAdmission::remaining_ms)?;
+        Ok(Self {
+            deadline_ms: self.deadline_ms.min(remaining),
+            ..self.clone()
+        })
     }
 }
 
