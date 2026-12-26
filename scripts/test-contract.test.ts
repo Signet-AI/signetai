@@ -133,6 +133,7 @@ test("hermetic environment", () => {
 				USERPROFILE: "/host/user-profile",
 				HOMEDRIVE: "C:",
 				HOMEPATH: "\\host\\home",
+				DBUS_SESSION_BUS_ADDRESS: "unix:path=/host/bus",
 				SIGNET_PATH: "/host/agents",
 				SIGNET_DAEMON_URL: "http://host.example:3850",
 				SIGNET_AGENT_WORKSPACE: "/host/workspace",

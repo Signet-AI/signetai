@@ -16,6 +16,7 @@ import { parseArgs } from "node:util";
 import recordedSeconds from "./test-timings.json";
 
 export const CLEARED_ENV_KEYS = [
+	"DBUS_SESSION_BUS_ADDRESS",
 	"SIGNET_PATH",
 	"SIGNET_WORKSPACE",
 	"SIGNET_DAEMON_URL",
