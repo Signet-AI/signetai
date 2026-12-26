@@ -70,7 +70,7 @@ Vector search excludes deleted, superseded, stale, and out-of-scope memories bef
 
 ## Database Schema
 
-The core opens the database in WAL mode on local filesystems and in rollback-journal mode on network filesystems. Migrations are numbered Rust files in `platform/core/crates/signet-core/src/migrations/`. They run in order and are recorded in `schema_migrations`. Each one commits atomically; after an interruption, restart repeats only the version that did not commit. The latest migration is `v203_projection_cursor_generation.rs`. A vector index rebuild in progress when you upgrade to this version starts over once; it does not lose stored data.
+The core opens the database in WAL mode on local filesystems and in rollback-journal mode on network filesystems. Migrations are numbered Rust files in `platform/core/crates/signet-core/src/migrations/`. They run in order and are recorded in `schema_migrations`. Each one commits atomically; after an interruption, restart repeats only the version that did not commit. The latest migration is `v205_dreaming_attention_write_id.rs`. A vector index rebuild in progress when you upgrade to version 203 or later starts over once; it does not lose stored data.
 
 A schema change needs a new numbered migration. A database normally skips versions it has recorded, so editing an existing migration does not deliver schema changes to existing workspaces. A pull request that touches a migration must fill in the template's migration notes. New SQL outside migrations belongs in the owner modules listed in `scripts/sql-owners.json`.
 
@@ -103,7 +103,7 @@ Classification is part of the schema. New evidence inherits its agent, session, 
 Dreaming keeps its state in tables, not logs:
 
 - **`dreaming_state`**: per-agent and per-compartment cursor, failure count, and last pass.
-- **`dreaming_passes`** and **`dreaming_tool_calls`**: each pass with its mode, status, usage, evidence window, and runbook, and its ordered tool calls.
+- **`dreaming_passes`** and **`dreaming_tool_calls`**: each pass with its mode, status, usage, billed cost, inference targets, evidence window, and runbook, and its ordered tool calls.
 - **`dreaming_attention`**: hygiene, review, evidence-retry, and surprisal work.
 - **`dreaming_evidence_exclusions`** and **`dreaming_evidence_reviews`**: evidence a pass rejected or deferred, and reviewed outcomes.
 - **`ontology_proposals`** and the provenance tables: structured mutation proposals and whether they were applied.

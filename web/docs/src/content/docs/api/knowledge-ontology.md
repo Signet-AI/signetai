@@ -883,10 +883,20 @@ when there is none or the backlog is too large to measure exactly.
 Each pass has `agentId`, `id`, `mode`, `status`, `startedAt`, `completedAt`,
 token counters (`tokensConsumed`, `tokensInput`, `tokensOutput`,
 `tokensCacheRead`, `tokensCacheWrite`, `tokensPeakContext`, `tokensCost`),
-mutation counters (`mutationsApplied`, `mutationsSkipped`,
-`mutationsFailed`), `summary`, `error`, `policyHash`, and `policySource`
-(`default` or `custom`). `tokensConsumed` is `null` when the inference target
-reported no total.
+`inferenceTargets`, mutation counters (`mutationsApplied`,
+`mutationsSkipped`, `mutationsFailed`), `summary`, `error`, `policyHash`, and
+`policySource` (`default` or `custom`). Token counters sum every inference
+attempt, including failed ones, and are `null` when no attempt reported usage.
+`tokensCost` is what the pass was billed: `0` for subscription accounts and
+local targets, and `null` when a metered attempt reported no cost. Older passes
+keep the cost they were recorded with, which for subscription accounts was a
+list-price estimate.
+
+`inferenceTargets` lists each attempt in order with `targetRef`, `account`,
+`kind`, `ok`, `tokens`, and its billed `cost`. It is `null` for passes recorded
+before version 204 and for passes that ended before calling a model. An attempt
+with `running: true` was in flight when usage was last recorded; on a pass that
+is no longer running, it was interrupted.
 
 `config.policies` holds the policy text each pass type uses, and
 `config.defaultPolicies` the built-in text. `config.policyProblems` maps each

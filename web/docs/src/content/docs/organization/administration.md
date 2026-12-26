@@ -116,7 +116,7 @@ signet embed backfill --dry-run --wait
 ```
 
 - Queue commands preview by default. Add `--apply` to make changes.
-- `--tables capture` retries quarantined transcript captures for the selected agent.
+- `--tables capture` retries dead and quarantined transcript captures for the selected agent.
 - Queue changes and backfills need the `admin` role. `signet embed audit` needs `diagnostics`.
 - Pass `--agent <id>` to choose the agent. Otherwise backfill uses your default write agent.
 - `signet embed backfill --model-mismatch` and `--all` are server only. Add `--local`.
@@ -193,6 +193,8 @@ You need the `admin` role without an agent or project restriction. The purge ref
 | `purge_requires_archive` | The agent is not archived. |
 | `protected_agent` | The agent is the organization agent. |
 | `purge_limit` | The agent has more than 1,000 rows of data. |
+
+Transcript bytes that name no owner cannot be attributed to the agent, so the purge keeps them. The finished job, `signet agent purge --wait`, and user purge jobs report them as `retainedUnattributed`, with totals and up to 100 files.
 
 If the job reports `failed` or `incomplete`, inspect it with `signet org jobs <job-id>`, fix the cause, and run the purge again.
 

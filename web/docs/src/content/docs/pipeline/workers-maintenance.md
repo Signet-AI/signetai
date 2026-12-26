@@ -56,7 +56,7 @@ If you change to a model with different dimensions, the daemon recreates the vec
 
 | Command | Use it to |
 |-----|----------|
-| `signet repair queue requeue` | Retry dead jobs after you fix the cause. Add `--tables capture` for quarantined transcript captures. |
+| `signet repair queue requeue` | Retry dead jobs after you fix the cause. Add `--tables capture` for dead and quarantined transcript captures. |
 | `signet repair queue cancel` | Retire old dead or completed jobs but keep their rows. |
 | `signet repair queue prune` | Archive and delete old dead, cancelled, or completed jobs. |
 
