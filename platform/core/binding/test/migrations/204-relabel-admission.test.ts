@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createMigrationDb } from "./fixture.ts";
+import { createMigrationDb, migrationAt } from "./fixture.ts";
 
 const now = "2026-12-20T00:00:00.000Z";
 
@@ -62,6 +62,29 @@ test("a removal still running at upgrade keeps its rows matched by the new trigg
 		expect(triggers(db).find((trigger) => trigger.name === "fts_admission_memories_fts_au")?.sql).toContain(
 			"classify-cancelling",
 		);
+	} finally {
+		db.close();
+	}
+});
+
+test("scoped rows of two agents survive the upgrade and running it twice changes nothing", () => {
+	const db = databaseBeforeUpgrade();
+	const up = migrationAt(204);
+	const rows = () => db.prepare("SELECT id, agent_id, visibility, project, content FROM memories ORDER BY id").all();
+	const schema = () => db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name").all();
+	try {
+		const insert = db.prepare(
+			"INSERT INTO memories (id, content, agent_id, visibility, project, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		);
+		insert.run("alice-row", "alice evidence", "alice", "private", "/alice", now, now);
+		insert.run("bob-row", "bob evidence", "bob", "global", "/bob", now, now);
+		const before = rows();
+		expect(before).toHaveLength(2);
+		up(db);
+		const once = schema();
+		up(db);
+		expect(rows()).toEqual(before);
+		expect(schema()).toEqual(once);
 	} finally {
 		db.close();
 	}
