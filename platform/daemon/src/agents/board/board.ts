@@ -792,9 +792,8 @@ async function insertBoardThread(input: CreateBoardThreadInput, relabelMarker: s
 					`INSERT INTO board_threads (
 					id, topic_slug, title, author_agent_id, author_session_key, author_harness,
 					status, pinned, source_message_id, post_count, created_at, updated_at, last_post_at
-				) SELECT ?, ?, ?, ?, ?, ?, 'open', 0, ?, 1, ?, ?, ?${
-					relabelMarker ? " WHERE (SELECT CAST(COALESCE(MAX(seq), 0) AS TEXT) FROM org_job_events) = ?" : ""
-				}`,
+				) SELECT ?, ?, ?, ?, ?, ?, 'open', 0, ?, 1, ?, ?, ?
+				WHERE ? = '' OR CAST(COALESCE((SELECT MAX(seq) FROM org_job_events), 0) AS TEXT) = ?`,
 					[
 						threadId,
 						topic,
@@ -806,7 +805,8 @@ async function insertBoardThread(input: CreateBoardThreadInput, relabelMarker: s
 						now,
 						now,
 						now,
-						...(relabelMarker ? [relabelMarker] : []),
+						relabelMarker,
+						relabelMarker,
 					],
 				),
 				requireChanges: true,

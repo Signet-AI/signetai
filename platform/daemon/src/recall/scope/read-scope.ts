@@ -140,7 +140,8 @@ export async function watchAgentRelabel(agentId: string, caller?: ReadScope): Pr
 }
 
 export async function watchRelabel(scope: ReadScope, read: RelabelRead = {}): Promise<RelabelWatch> {
-	if (!scope.source || !("reader" in scope.source)) return { held: undefined, marker: "", changed: async () => undefined };
+	if (!scope.source || !("reader" in scope.source))
+		return { held: undefined, marker: "", changed: async () => undefined };
 	const reader = scopeReader(scope);
 	const look = async (since: string | null) => {
 		try {

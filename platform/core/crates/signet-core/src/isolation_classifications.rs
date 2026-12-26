@@ -18,7 +18,6 @@ use crate::executor::Tx;
 use crate::isolation_authorization::{
     Authority, AuthorityKind, require_agent_in_tx, require_principal_in_tx,
 };
-use crate::isolation_contract::ClassificationRelabelMarker;
 use crate::isolation_contract::{
     AllCompartments, ClassificationDefinition, ClassificationImportRequest,
     ClassificationImportResponse, ClassificationMutateRequest, ClassificationMutateResponse,
