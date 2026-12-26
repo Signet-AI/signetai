@@ -124,7 +124,7 @@ function sqliteErrorCode(error: unknown): SqliteErrorCode | undefined {
 }
 
 function isSqliteCorruptionCode(code: SqliteErrorCode): boolean {
-	if (typeof code === "number") return code === 11 || code === 26;
+	if (typeof code === "number") return (code & 0xff) === 11 || (code & 0xff) === 26;
 	const normalized = code.toUpperCase();
 	return (
 		normalized === "11" ||
@@ -133,6 +133,16 @@ function isSqliteCorruptionCode(code: SqliteErrorCode): boolean {
 		normalized === "SQLITE_NOTADB"
 	);
 }
+
+function isCorruptionError(error: unknown): boolean {
+	const code = sqliteErrorCode(error);
+	if (code !== undefined) return isSqliteCorruptionCode(code);
+	const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+	return ["database disk image is malformed", "file is not a database", "database disk image malformed"].some(
+		(signature) => message.includes(signature),
+	);
+}
+
 export async function runMigrationIntegrityVerify(options: MigrationVerifyOptions): Promise<MigrationVerifyResult> {
 	const attemptDeadlineMs = options.attemptDeadlineMs ?? MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS;
 	const startedAt = Date.now();
@@ -169,17 +179,9 @@ export async function runMigrationIntegrityVerify(options: MigrationVerifyOption
 		return result;
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		const normalizedMessage = message.toLowerCase();
 		const isDeadline = message.includes("exceeded its deadline") || message.includes("DB_OWNER_DEADLINE");
-		const code = sqliteErrorCode(error);
-		const isRecognizedCorruption =
-			code === undefined
-				? ["database disk image is malformed", "file is not a database", "database disk image malformed"].some(
-						(signature) => normalizedMessage.includes(signature),
-					)
-				: isSqliteCorruptionCode(code);
 		const result: MigrationVerifyResult = {
-			phase: isDeadline || !isRecognizedCorruption ? "incomplete" : "failed",
+			phase: isDeadline || !isCorruptionError(error) ? "incomplete" : "failed",
 			admitted,
 			messages: [message],
 			elapsedMs: Date.now() - startedAt,
@@ -240,9 +242,11 @@ export function migrationVerifyCheckpointKey(backupPath: string): string {
 function ownerCheckpointStore(owner: DbOwnerClient, backupPath: string): MigrationVerifyCheckpointStore {
 	const checkpointKey = migrationVerifyCheckpointKey(backupPath);
 	return {
-		read: () => readMigrationVerifyCheckpoint(owner, checkpointKey, 5_000),
-		incrementIncompleteAttempt: () => incrementMigrationVerifyAttempt(owner, checkpointKey, 5_000),
-		markTerminal: (status) => markMigrationVerifyTerminal(owner, status, checkpointKey, 5_000),
+		read: () => readMigrationVerifyCheckpoint(owner, checkpointKey, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS),
+		incrementIncompleteAttempt: () =>
+			incrementMigrationVerifyAttempt(owner, checkpointKey, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS),
+		markTerminal: (status) =>
+			markMigrationVerifyTerminal(owner, status, checkpointKey, MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS),
 	};
 }
 
@@ -300,6 +304,23 @@ export function createMigrationVerifySetupRetry(
 export async function runMigrationIntegrityVerifyGate(
 	options: MigrationVerifyGateOptions,
 ): Promise<MigrationVerifyGateResult> {
+	const startedAt = Date.now();
+	try {
+		return await verifyMigrationIntegrity(options);
+	} catch (error) {
+		if (!isCorruptionError(error)) throw error;
+		await recordMigrationVerifyFailure(options, async () => {}, {
+			phase: "failed",
+			admitted: false,
+			messages: [error instanceof Error ? error.message : String(error)],
+			elapsedMs: Date.now() - startedAt,
+			attemptDeadlineMs: MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS,
+		});
+		return { phase: "failed", attemptCount: 0, admitted: false, scheduled: false };
+	}
+}
+
+async function verifyMigrationIntegrity(options: MigrationVerifyGateOptions): Promise<MigrationVerifyGateResult> {
 	const store = options.checkpointStore ?? ownerCheckpointStore(options.owner, options.backupPath);
 	const checkpoint = await store.read();
 	if (checkpoint.status === MIGRATION_VERIFY_PARKED_STATUS || checkpoint.status === MIGRATION_VERIFY_FAILED_STATUS) {
@@ -430,6 +451,7 @@ async function recordMigrationVerifyFailure(
 		result.messages.length,
 		effects.log,
 	);
+	effects.armWriteBlock?.();
 	let persistenceError: unknown;
 	try {
 		await recordFailed();
@@ -440,7 +462,6 @@ async function recordMigrationVerifyFailure(
 			status: MIGRATION_VERIFY_FAILED_STATUS,
 		});
 	}
-	effects.armWriteBlock?.();
 	if (persistenceError !== undefined) throw persistenceError;
 	effects.log?.("Global integrity check FAILED; rollback backup retained", {
 		messages: result.messages,

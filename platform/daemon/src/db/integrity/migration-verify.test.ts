@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { migrate, openConnection } from "@signet/core-binding";
-import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readRetainedMigrationVerifyStatus } from "./migration-startup";
@@ -102,17 +102,18 @@ describe("migration integrity verify gate", () => {
 		expect(progress[0]?.phase).toBe("failed");
 	});
 
-	test("returns a failed result for a novel message with SQLITE_CORRUPT", async () => {
-		const failure = Object.assign(new Error("malformed database schema (novel variant)"), { code: "SQLITE_CORRUPT" });
-		const failingOwner = {
-			submit: () => ({ result: Promise.reject(failure), metrics: Promise.resolve(undefined), job: {} }),
-		} as unknown as DbOwnerClient;
+	for (const code of [{ code: "SQLITE_CORRUPT" }, { code: "SQLITE_CORRUPT_VTAB", sqliteCode: 267 }])
+		test(`returns a failed result for a novel message with ${code.code}`, async () => {
+			const failure = Object.assign(new Error("malformed database schema (novel variant)"), code);
+			const failingOwner = {
+				submit: () => ({ result: Promise.reject(failure), metrics: Promise.resolve(undefined), job: {} }),
+			} as unknown as DbOwnerClient;
 
-		await expect(runMigrationIntegrityVerify({ owner: failingOwner })).resolves.toMatchObject({
-			phase: "failed",
-			messages: ["malformed database schema (novel variant)"],
+			await expect(runMigrationIntegrityVerify({ owner: failingOwner })).resolves.toMatchObject({
+				phase: "failed",
+				messages: ["malformed database schema (novel variant)"],
+			});
 		});
-	});
 
 	test("treats non-ok integrity rows as corruption", async () => {
 		const corruptOwner = {
@@ -256,6 +257,46 @@ describe("migration integrity verify gate", () => {
 		expect(calls).toBe(3);
 		expect(warnings).toEqual([1, 2]);
 		expect(giveUps).toEqual([3]);
+	});
+
+	test("blocks writes when the real owner finds the checkpoint table corrupt", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "migration-verify-corrupt-"));
+		const path = join(directory, "memory.db");
+		const now = new Date().toISOString();
+		migrate(path, { networkFilesystem: false, now });
+		const database = openConnection(path, { repair: true, networkFilesystem: false, lock: "external", now });
+		const roots = database
+			.prepare("SELECT rootpage FROM sqlite_master WHERE tbl_name='db_integrity_checkpoints' AND rootpage>0")
+			.all();
+		database.close();
+		const bytes = readFileSync(path);
+		const pageSize = bytes.readUInt16BE(16) === 1 ? 65536 : bytes.readUInt16BE(16);
+		for (const row of roots) bytes.fill(0xff, (Number(row.rootpage) - 1) * pageSize, Number(row.rootpage) * pageSize);
+		writeFileSync(path, bytes);
+		const backupPath = `${path}.bak-v151-1234`;
+		const states: string[] = [];
+		let blocked = false;
+		const realOwner = createDbOwnerClient({ dbPath: path });
+		try {
+			const result = await runMigrationIntegrityVerifyGate({
+				owner: realOwner,
+				backupPath,
+				pruneBackup: () => {
+					throw new Error("A corrupt database must keep its rollback backup");
+				},
+				armWriteBlock: () => {
+					blocked = true;
+				},
+				publishStatus: (state) => states.push(state),
+			});
+			expect(result).toMatchObject({ phase: "failed", scheduled: false });
+			expect(blocked).toBe(true);
+			expect(states.at(-1)).toBe("corrupt");
+			expect(readMigrationVerifySidecarStatus(backupPath)).toBe(MIGRATION_VERIFY_FAILED_STATUS);
+		} finally {
+			await realOwner.close();
+			rmSync(directory, { recursive: true, force: true });
+		}
 	});
 
 	test("prunes the rollback backup only after a pass result", async () => {
@@ -480,11 +521,12 @@ describe("migration integrity verify gate", () => {
 					events.push(`publish-${state}`);
 					publications.push(state);
 				},
+				armWriteBlock: () => events.push("block-writes"),
 				log: (message) => logs.push(message),
 			}),
 		).rejects.toThrow("checkpoint owner rejected");
 
-		expect(events).toEqual(["publish-degraded", "publish-corrupt", "mark-terminal"]);
+		expect(events).toEqual(["publish-degraded", "publish-corrupt", "block-writes", "mark-terminal"]);
 		expect(publications).toEqual(["degraded", "corrupt"]);
 		expect(logs).toContain("Global integrity check failed; terminal checkpoint persistence rejected");
 	});

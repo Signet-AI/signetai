@@ -99,6 +99,26 @@ test("real daemon retires runaway owners, recovers reads and rolls back partial 
 	}
 }, 65000);
 
+test("real daemon keeps accepting writes when a busy owner delays migration verification", async () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-busy-verify-"));
+	const fixture = await launchFixture(root, "busy-verification-daemon.ts", 170000);
+	try {
+		expect(await fixture.exit, fixture.output()).toBe(0);
+		const line = fixture
+			.output()
+			.split("\n")
+			.find((line) => line.startsWith("BUSY_VERIFICATION_RESULT "));
+		expect(line, fixture.output()).toBeDefined();
+		expect(JSON.parse(line?.slice("BUSY_VERIFICATION_RESULT ".length) ?? "{}")).toMatchObject({
+			write: { status: 200 },
+			backups: 0,
+		});
+		expect(fixture.output()).not.toContain("confirmed corruption");
+	} finally {
+		await fixture.close();
+	}
+}, 175000);
+
 const startupHealth = z.object({
 	status: z.string(),
 	pid: z.number(),
