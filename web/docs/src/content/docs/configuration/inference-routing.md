@@ -54,7 +54,7 @@ inference:
       account: anthropic-api
       models:
         default:
-          model: claude-sonnet-5-5
+          model: claude-sonnet-5-6
           reasoning: medium
           toolUse: true
           streaming: true
