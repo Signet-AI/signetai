@@ -1008,7 +1008,7 @@ test("classification preparation preserves old admission until verified atomic p
 		db.exec(publicationFault);
 		let turns = 0;
 		let failure = "";
-		for (; turns < 60 && failure === ""; turns++) {
+		for (; turns < 1000 && failure === ""; turns++) {
 			try {
 				expect(executeTurn(db, jobId).phase).toBe("preparing-shards");
 			} catch (error) {

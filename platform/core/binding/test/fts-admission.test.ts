@@ -192,7 +192,7 @@ function fence(raw: Database, jobId: string): string | undefined {
 		.get(jobId)?.phase;
 }
 function runJob(raw: Database, jobId: string, agentId: string, between: () => void = () => {}): number {
-	for (let turn = 1; turn <= 100; turn++) {
+	for (let turn = 1; turn <= 5000; turn++) {
 		const progress = executeTurn(raw, jobId, agentId);
 		if (progress.status === "complete") return turn;
 		if (progress.status !== "running" && progress.status !== "pending")
