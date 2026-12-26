@@ -40,6 +40,7 @@ These commands print "Daemon is not running" to stderr and exit `5`, so a script
 - `signet knowledge`, every subcommand
 - `signet ontology`, every subcommand except `config`
 - `signet api-key create`, `list`, and `revoke`
+- `signet sources list --json`, `import`, `imports`, `snapshot`, and `remove`
 
 Other commands that need the daemon exit `1` when it is down, including `signet session`, `signet dream`, `signet route` (except `pin` and `unpin`, which work offline), `signet repair queue`, `signet bypass`, and `signet export transcripts`.
 

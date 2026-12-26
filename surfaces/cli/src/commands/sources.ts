@@ -20,7 +20,12 @@ import {
 	listSources,
 	removeConfiguredSource,
 } from "../features/sources.js";
-import type { DaemonApiCall, DaemonFetchResult, DaemonStreamResult } from "../lib/daemon.js";
+import {
+	type DaemonApiCall,
+	type DaemonFetchResult,
+	type DaemonStreamResult,
+	daemonNotRunning,
+} from "../lib/daemon.js";
 
 export interface RegisterSourcesCommandsDeps extends SourcesDeps {
 	readonly secretApiCall?: DaemonApiCall;
@@ -221,6 +226,7 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 		.action(async (jobId: string, fileId: string, file: string, options: { agent: string }) => {
 			const result = await uploadTranscriptFile(deps, options.agent, jobId, fileId, file);
 			if (!result.ok) {
+				if (result.reason === "offline") throw daemonNotRunning();
 				console.error(result.error ?? result.reason);
 				process.exitCode = 1;
 				return;
@@ -256,6 +262,7 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 			if (cliTarget()?.remote) {
 				if (!deps.secretApiCall) throw new Error("Source reads require the daemon client");
 				const result = await deps.secretApiCall("GET", "/api/sources");
+				if (result.unreachable) throw daemonNotRunning();
 				if (!result.ok) throw new Error("Source read failed");
 				if (options.json) {
 					console.log(JSON.stringify(result.data, null, 2));
@@ -277,6 +284,7 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 			if (options.json) {
 				if (!deps.secretApiCall) throw new Error("Source JSON requires the daemon public view");
 				const result = await deps.secretApiCall("GET", "/api/sources");
+				if (result.unreachable) throw daemonNotRunning();
 				if (!result.ok) throw new Error("Source read failed");
 				console.log(JSON.stringify(result.data, null, 2));
 				return;
@@ -328,6 +336,7 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 								undefined,
 								30_000,
 							);
+							if (result?.unreachable) throw daemonNotRunning();
 							if (!result?.ok) return { ok: false, error: errorFromDaemonData(result?.data) };
 							const data = result.data as { artifacts?: unknown[]; skipped?: { localDiscordArtifacts?: number } };
 							return {
@@ -361,6 +370,7 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 									sourceSnapshot,
 									60_000,
 								);
+								if (result?.unreachable) throw daemonNotRunning();
 								if (!result?.ok) return { ok: false, error: errorFromDaemonData(result?.data) };
 								const data = result.data as {
 									imported?: unknown;

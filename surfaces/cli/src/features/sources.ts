@@ -15,7 +15,12 @@ import {
 } from "@signet/core";
 import chalk from "chalk";
 
-import type { DaemonFetchResult, DaemonStreamResult } from "../lib/daemon.js";
+import {
+	type DaemonFetchFailure,
+	type DaemonFetchResult,
+	type DaemonStreamResult,
+	daemonNotRunning,
+} from "../lib/daemon.js";
 
 export interface SourceImportDeps {
 	readonly createDaemonImport?: (body: unknown) => Promise<DaemonFetchResult<SourceImportCreateResponse>>;
@@ -50,7 +55,7 @@ export async function importTranscriptFiles(
 	}
 	const descriptors = files.map((name) => ({ id: randomUUID(), name }));
 	const created = await deps.createDaemonImport({ schemaId: "signet-export", files: descriptors });
-	if (!created.ok) return failImport(created.error ?? "could not create import job");
+	if (!created.ok) return failImportRequest(created, "could not create import job");
 	const jobId = created.data.jobId ?? created.data.id;
 	if (!jobId) return failImport("daemon returned no import job id");
 	printImportOutput({ ...created.data, id: jobId, jobId }, options.json);
@@ -62,6 +67,7 @@ export async function importTranscriptFiles(
 			console.error(
 				`Import job ${jobId} remains inspectable; upload failed for ${file}: ${uploaded.error ?? uploaded.reason}`,
 			);
+			if (uploaded.reason === "offline") throw daemonNotRunning();
 			process.exitCode = 1;
 			return;
 		}
@@ -70,7 +76,7 @@ export async function importTranscriptFiles(
 		`/api/sources/imports/${encodeURIComponent(jobId)}/start`,
 		{ method: "POST" },
 	);
-	if (!started.ok) return failImport(started.error ?? "could not start import job");
+	if (!started.ok) return failImportRequest(started, "could not start import job");
 	printImportOutput({ ...started.data, id: jobId, jobId }, options.json);
 }
 
@@ -88,7 +94,7 @@ export async function controlTranscriptImport(
 	if (options.watch && action === "status") {
 		for (let attempt = 0; attempt < 120; attempt += 1) {
 			const result = await deps.fetchDaemonImport<SourceImportStatusResponse>(path);
-			if (!result.ok) return failImport(result.error ?? "status request failed");
+			if (!result.ok) return failImportRequest(result, "status request failed");
 			printImportOutput({ ...result.data, id: jobId, jobId }, options.json);
 			const state = result.data.job.state;
 			if (state === "completed" || state === "completed_with_rejections" || state === "cancelled" || state === "failed")
@@ -101,7 +107,7 @@ export async function controlTranscriptImport(
 		path,
 		action === "status" || action === "list" ? undefined : { method: "POST" },
 	);
-	if (!result.ok) return failImport(result.error ?? "import request failed");
+	if (!result.ok) return failImportRequest(result, "import request failed");
 	printImportOutput({ ...result.data, ...(jobId ? { id: jobId, jobId } : {}) }, options.json);
 }
 
@@ -113,6 +119,13 @@ function printImportOutput(value: unknown, json = false): void {
 				? `Import job ${(value as { jobId?: string }).jobId}`
 				: JSON.stringify(value),
 		);
+}
+function failImportRequest(
+	failure: { readonly reason: DaemonFetchFailure; readonly error?: string },
+	fallback: string,
+): void {
+	if (failure.reason === "offline") throw daemonNotRunning();
+	failImport(failure.error ?? fallback);
 }
 function failImport(message: string): void {
 	console.error(chalk.red(`✗ ${message}`));
@@ -428,7 +441,7 @@ export async function listSources(deps: SourcesDeps): Promise<void> {
 export async function removeConfiguredSource(sourceId: string, deps: SourcesDeps): Promise<void> {
 	const result = await deps.removeSourceFromDaemon?.(sourceId);
 	if (result?.ok !== true) {
-		process.exitCode = 1;
+		process.exitCode = result?.reason === "offline" ? 5 : 1;
 		if (result && result.reason !== "offline") {
 			console.error(chalk.red(`✗ ${result.error ?? `Daemon removal failed (${result.status ?? result.reason})`}`));
 			return;
