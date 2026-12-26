@@ -2001,6 +2001,17 @@
         {
           "additionalProperties": false,
           "properties": {
+            "memoryId": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "messages": {
+              "default": false,
+              "type": "boolean"
+            },
             "op": {
               "const": "settled",
               "type": "string"
@@ -2171,7 +2182,7 @@
               "type": "string"
             },
             "result": {
-              "type": "boolean"
+              "$ref": "#/components/schemas/ClassificationRelabelMarker"
             }
           },
           "required": [
@@ -2381,6 +2392,18 @@
         "jobs"
       ],
       "title": "ClassificationRecoveryPage",
+      "type": "object"
+    },
+    "ClassificationRelabelMarker": {
+      "properties": {
+        "marker": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "marker"
+      ],
+      "title": "ClassificationRelabelMarker",
       "type": "object"
     },
     "ClassificationTarget": {
@@ -7600,7 +7623,8 @@
         "compartment_mismatch",
         "person_identity_immutable",
         "project_scope_unsupported",
-        "classification_pending"
+        "classification_pending",
+        "classification_failed"
       ],
       "title": "IsolationErrorCode",
       "type": "string"

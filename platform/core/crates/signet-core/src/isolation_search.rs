@@ -12,7 +12,8 @@ use crate::isolation_contract::{
     SearchKeywordResponse, SearchResult, SearchSource, SearchVectorRequest, SearchVectorResponse,
 };
 use crate::isolation_index_profile::{ActiveIndex, active_index_in_tx};
-use crate::isolation_scope::{Compartments, ReadScope, resolve_settled_reader_in_tx};
+use crate::isolation_relabel::resolve_settled_reader_in_tx;
+use crate::isolation_scope::{Compartments, ReadScope};
 use crate::isolation_shards::{
     PartitionFilter, VectorPartitions, admitted_fts_partitions, admitted_vector_partitions,
     fts_admission_reach, fts_base_name, physical_shard_tables,

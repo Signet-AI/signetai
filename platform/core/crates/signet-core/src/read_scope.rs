@@ -108,7 +108,7 @@ fn matching_classification_jobs_sql(
         format!("{job_agent}={agent}")
     };
     let applicable = if cache_failed {
-        format!("{j}.kind='classify' AND {j}.status IN ('pending','running','failed')")
+        caching_classification_sql(j)
     } else {
         active_classification_sql(j)
     };
@@ -117,9 +117,9 @@ fn matching_classification_jobs_sql(
         |p| format!("({applicable} OR ({j}.id={p} AND {j}.kind='classify-preparing'))"),
     );
     let kinds = if preparing.is_some() {
-        "('classify','classify-preparing')"
+        "('classify','unclassify','classify-cancelling','classify-preparing')"
     } else {
-        "('classify')"
+        "('classify','unclassify','classify-cancelling')"
     };
     let targets = [
         ("agent", String::new(), agent.as_str()),
@@ -147,21 +147,39 @@ fn matching_classification_jobs_sql(
     Ok(matching)
 }
 
-fn active_classification_sql(j: &str) -> String {
+fn removing_classification_sql(j: &str) -> String {
     format!(
-        "{j}.kind='classify' AND {j}.status IN ('pending','running','failed') AND ({j}.status!='failed' OR EXISTS(SELECT 1 FROM classification_assignments a WHERE a.agent_id={} AND a.target_kind={} AND a.target_id={} AND a.classification_id={}))",
+        "(({j}.kind='unclassify' AND {}=1) OR ({j}.kind='classify-cancelling' AND {j}.started_at IS NOT NULL)) AND {j}.status IN ('running','failed')",
+        job_value(j, "previousAssignment")
+    )
+}
+
+pub fn caching_classification_sql(j: &str) -> String {
+    format!(
+        "(({j}.kind='classify' AND {j}.status IN ('pending','running','failed')) OR ({}))",
+        removing_classification_sql(j)
+    )
+}
+
+fn active_classification_sql(j: &str) -> String {
+    let same = ["target.kind", "target.agentId", "target.id", "id"]
+        .map(|key| format!("{}={}", job_value("_later_job", key), job_value(j, key)))
+        .join(" AND ");
+    format!(
+        "(({j}.kind='classify' AND {j}.status IN ('pending','running','failed') AND ({j}.status!='failed' OR EXISTS(SELECT 1 FROM classification_assignments a WHERE a.agent_id={} AND a.target_kind={} AND a.target_id={} AND a.classification_id={}))) OR ({} AND ({j}.status!='failed' OR NOT EXISTS(SELECT 1 FROM org_jobs _later_job WHERE _later_job.kind IN ('classify','unclassify') AND _later_job.status='complete' AND _later_job.rowid>{j}.rowid AND {same}))))",
         job_value(j, "target.agentId"),
         job_value(j, "target.kind"),
         job_value(j, "target.id"),
-        job_value(j, "id")
+        job_value(j, "id"),
+        removing_classification_sql(j)
     )
 }
 
 fn classification_kinds(preparing: Option<&str>) -> &'static str {
     if preparing.is_some_and(|s| !s.is_empty()) {
-        "('classify','classify-preparing')"
+        "('classify','unclassify','classify-cancelling','classify-preparing')"
     } else {
-        "('classify')"
+        "('classify','unclassify','classify-cancelling')"
     }
 }
 
@@ -257,9 +275,10 @@ pub struct ScopePredicate {
 
 fn read_labels_sql(alias: &str) -> Result<String> {
     let row = identifier(alias)?;
+    let matching =
+        matching_classification_jobs_sql(row, &ClassificationColumns::default(), None, false)?;
     Ok(format!(
-        "SELECT classification_id AS label FROM compartment_members WHERE compartment_id={row}.compartment_id UNION SELECT value FROM json_each({})",
-        in_flight_classification_labels_sql(row, &ClassificationColumns::default(), None)?
+        "SELECT classification_id AS label FROM compartment_members WHERE compartment_id={row}.compartment_id UNION SELECT matching.classification_id FROM ({matching}) matching JOIN org_jobs applying ON applying.id=matching.job_id AND applying.kind='classify'"
     ))
 }
 

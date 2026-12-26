@@ -84,7 +84,7 @@ export function scopeReader(scope: ReadScope): ReaderInput {
 export async function assertRelabelSettled(reader: ReaderInput): Promise<void> {
 	if (!hasDbAccessor()) return;
 	const { classificationCall } = await import("../../memory/classifications/classifications");
-	await classificationCall({ op: "classification.read", payload: { reader, read: { op: "settled" } } });
+	await classificationCall({ op: "classification.read", payload: { reader, read: { op: "settled", messages: false } } });
 }
 export async function relabelPending(scope: ReadScope): Promise<boolean> {
 	if (!scope.source || !("reader" in scope.source)) return false;

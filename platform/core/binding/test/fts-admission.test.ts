@@ -1746,7 +1746,10 @@ function readPaths(db: object, agentId = "alice"): Record<string, string> {
 		continuity: content({ op: "continuity", latest: false, project: null, limit: 5 }),
 		timeline: content({ op: "timeline", tzOffsetMin: 0, now: new Date().toISOString() }),
 		settled: outcome(() =>
-			isolationCall(coreHandle(db), "classification.read", { reader: as(), read: { op: "settled" } }),
+			isolationCall(coreHandle(db), "classification.read", {
+				reader: as(),
+				read: { op: "settled", memoryId: null, messages: false },
+			}),
 		),
 	};
 }
@@ -1869,7 +1872,7 @@ test("a failed job keeps the barrier until another job settles the same label", 
 			officerJob(raw, jobId, "record-error");
 		}
 		expect(status(raw, jobId)).toBe("failed");
-		expect(readPaths(raw)).toEqual(everyPath("classification_pending"));
+		expect(readPaths(raw)).toEqual(everyPath("classification_failed"));
 		raw.exec("DROP TRIGGER fail_label");
 		runJob(raw, stageClassification(raw, "cls_shared", agentTarget), "alice");
 		drainAdmission(raw);
@@ -1924,3 +1927,227 @@ function admit(raw: Database, jobId: string): void {
 	for (let turn = 0; turn < 100 && preparing(raw, jobId); turn++) executeTurn(raw, jobId, "alice");
 	expect(preparing(raw, jobId)).toBe(false);
 }
+
+const matrixNow = "2026-12-10T00:00:00.000Z";
+const sessionTarget: ClassificationTarget = { kind: "session", id: "sess", agentId: "alice" };
+
+function answers(db: object, as: ReaderInput): Record<string, unknown> {
+	const attempt = (work: () => unknown): unknown => {
+		try {
+			return work();
+		} catch (error) {
+			return error instanceof Error && "code" in error ? `error ${String(error.code)}` : String(error);
+		}
+	};
+	const content = (read: ContentRead) => attempt(() => contentRead(db, { ...as, now: matrixNow }, read));
+	return {
+		keyword: attempt(() =>
+			isolationCall(coreHandle(db), "search.keyword", { reader: as, query: "filler", filters: {}, limit: 20 }),
+		),
+		list: content({
+			op: "memory_list",
+			limit: 20,
+			offset: 0,
+			type: null,
+			author: null,
+			team: null,
+			classification: null,
+		}),
+		page: content({
+			op: "memory_list",
+			limit: 2,
+			offset: 2,
+			type: null,
+			author: null,
+			team: null,
+			classification: null,
+		}),
+		continuity: content({ op: "continuity", latest: false, project: null, limit: 5 }),
+		timeline: content({ op: "timeline", tzOffsetMin: 0, now: matrixNow }),
+		settled: attempt(() =>
+			isolationCall(coreHandle(db), "classification.read", {
+				reader: as,
+				read: { op: "settled", memoryId: null, messages: false },
+			}),
+		),
+	};
+}
+
+function sessionFixture() {
+	const opened = fixture();
+	opened.db
+		.prepare(
+			"INSERT INTO session_transcripts(session_key,content,agent_id,created_at) VALUES('sess','filler evidence','alice','2026-12-09')",
+		)
+		.run();
+	for (const [id, source] of [
+		["S1", "sess"],
+		["N1", null],
+		["S2", "sess"],
+		["N2", null],
+		["S3", "sess"],
+	] as const)
+		opened.db
+			.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility,source_id,created_at,updated_at) VALUES(?,?,'alice','private',?,'2026-12-09','2026-12-09')",
+			)
+			.run(id, `filler note ${id}`, source);
+	opened.db
+		.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('B1','filler bob','bob','private','2026-12-09','2026-12-09')",
+		)
+		.run();
+	drainAdmission(opened.raw);
+	return opened;
+}
+
+function during(raw: Database, jobId: string, done: string, observe: () => void): number {
+	let observed = 0;
+	for (let turn = 0; turn < 200 && status(raw, jobId) !== done; turn++) {
+		executeTurn(raw, jobId, "alice");
+		if (status(raw, jobId) === done) break;
+		observe();
+		observed++;
+	}
+	expect(status(raw, jobId)).toBe(done);
+	return observed;
+}
+
+function settledView(raw: Database, as: ReaderInput): Record<string, unknown> {
+	drainAdmission(raw);
+	return answers(raw, as);
+}
+
+test("an outsider's answers never change while a label is applied, reversed or removed", () => {
+	const { raw } = sessionFixture();
+	try {
+		const outsider = reader("alice");
+		const bob = reader("bob");
+		const original = answers(raw, outsider);
+		const unrelated = answers(raw, bob);
+		expect(JSON.stringify(original)).toContain("S1");
+		raw.exec(seedShared);
+		const cancelled = stageClassification(raw, "cls_hidden", sessionTarget);
+		raw.exec(slowLabelRow);
+		admit(raw, cancelled);
+		const hidden = answers(raw, outsider);
+		expect(JSON.stringify(hidden.list)).not.toContain("S1");
+		expect(answers(raw, bob)).toEqual(unrelated);
+		officerJob(raw, cancelled, "cancel");
+		expect(
+			during(raw, cancelled, "cancelled", () => {
+				expect(answers(raw, outsider)).toEqual(hidden);
+				expect(answers(raw, bob)).toEqual(unrelated);
+			}),
+		).toBeGreaterThan(1);
+		expect(settledView(raw, outsider)).toEqual(original);
+		const apply = stageClassification(raw, "cls_hidden", sessionTarget);
+		for (let turn = 0; turn < 100 && preparing(raw, apply); turn++) {
+			expect([original, hidden]).toContainEqual(answers(raw, outsider));
+			executeTurn(raw, apply, "alice");
+		}
+		during(raw, apply, "complete", () => expect(answers(raw, outsider)).toEqual(hidden));
+		expect(settledView(raw, outsider)).toEqual(hidden);
+		const removal = stageRemoval(raw, sessionTarget);
+		expect(
+			during(raw, removal, "complete", () => {
+				expect(answers(raw, outsider)).toEqual(hidden);
+				expect(answers(raw, bob)).toEqual(unrelated);
+			}),
+		).toBeGreaterThan(1);
+		expect(settledView(raw, outsider)).toEqual(original);
+	} finally {
+		raw.close();
+	}
+});
+
+test("an entitled reader waits only for reads that can touch the job's target", () => {
+	const { raw } = sessionFixture();
+	try {
+		const insider = reader("alice");
+		const point = (memoryId: string) =>
+			outcome(() =>
+				isolationCall(coreHandle(raw), "classification.read", {
+					reader: insider,
+					read: { op: "settled", memoryId, messages: false },
+				}),
+			);
+		const jobId = stageClassification(raw, "cls_shared", sessionTarget);
+		raw.exec(slowLabelRow);
+		admit(raw, jobId);
+		expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_pending");
+		expect(point("S3")).toBe("classification_pending");
+		expect(point("N1")).toBe("served");
+		expect(outcome(() => keywordSearch(raw, "filler", 5, "bob"))).toBe("served");
+		expect(
+			outcome(() =>
+				contentRead(raw, reader("alice", ["elsewhere"]), {
+					op: "memory_list",
+					limit: 5,
+					offset: 0,
+					type: null,
+					author: null,
+					team: null,
+					classification: null,
+				}),
+			),
+		).toBe("served");
+	} finally {
+		raw.close();
+	}
+});
+
+test("the relabel marker moves when a job starts and finishes between two looks", () => {
+	const { raw } = sessionFixture();
+	try {
+		const look = (agentId: string) => {
+			const answer = isolationCall(coreHandle(raw), "classification.read", {
+				reader: reader(agentId),
+				read: { op: "settled", memoryId: null, messages: false },
+			});
+			if (answer.op !== "settled") throw new Error(answer.op);
+			return answer.result.marker;
+		};
+		raw.exec(seedShared);
+		const before = look("alice");
+		const unrelated = look("bob");
+		runJob(raw, stageClassification(raw, "cls_shared", sessionTarget), "alice");
+		drainAdmission(raw);
+		expect(look("alice")).not.toBe(before);
+		expect(look("bob")).toBe(unrelated);
+		const applied = look("alice");
+		runJob(raw, stageClassification(raw, "cls_hidden", sessionTarget), "alice");
+		drainAdmission(raw);
+		expect(look("alice")).toBe(applied);
+	} finally {
+		raw.close();
+	}
+});
+
+test("paged recompute and supersede repair count as relabeling for entitled readers only", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(`${seedShared}; DELETE FROM classification_audience WHERE principal_id='alice-user'`);
+		const job = raw.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES(?,?,'running',?,'2026-12-09','2026-12-09')",
+		);
+		for (const [id, kind, params] of [
+			["job_recompute", "recompute", '{"agentId":"alice"}'],
+			["job_repair", "supersede-audience-repair", "{}"],
+			["job_restore", "supersede-restore", '{"target":{"kind":"agent","id":"alice","agentId":"alice"}}'],
+		] as const) {
+			const outsider = answers(raw, reader("alice"));
+			job.run(id, kind, params);
+			expect(answers(raw, reader("alice"))).toEqual(outsider);
+			raw.exec("INSERT OR IGNORE INTO classification_audience VALUES('cls_shared','user','alice-user')");
+			expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_pending");
+			raw.prepare("UPDATE org_jobs SET status='failed' WHERE id=?").run(id);
+			expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_failed");
+			raw.prepare("UPDATE org_jobs SET status='complete' WHERE id=?").run(id);
+			expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("served");
+			raw.exec("DELETE FROM classification_audience WHERE principal_id='alice-user'");
+		}
+	} finally {
+		raw.close();
+	}
+});

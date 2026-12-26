@@ -18,6 +18,7 @@ use crate::executor::Tx;
 use crate::isolation_authorization::{
     Authority, AuthorityKind, require_agent_in_tx, require_principal_in_tx,
 };
+use crate::isolation_contract::ClassificationRelabelMarker;
 use crate::isolation_contract::{
     AllCompartments, ClassificationDefinition, ClassificationImportRequest,
     ClassificationImportResponse, ClassificationMutateRequest, ClassificationMutateResponse,
@@ -26,7 +27,8 @@ use crate::isolation_contract::{
     ClassificationTextUpdate, ClassificationVisibility, CompartmentSet, IdRow, IsolationErrorCode,
     IsolationPermission, IsolationPrincipal, IsolationRequest, IsolationRole, SupersedeOutcome,
 };
-use crate::isolation_scope::{Compartments, require_relabel_settled, resolve_scope_in_tx};
+use crate::isolation_relabel::{RelabelQuery, relabel_marker};
+use crate::isolation_scope::{Compartments, resolve_scope_in_tx};
 use crate::{Result, Value};
 
 fn compartment_set(compartments: &Compartments) -> CompartmentSet {
@@ -286,10 +288,18 @@ pub fn classification_read(
         ClassificationRead::Readable => {
             ClassificationReadResponse::Readable(compartment_set(&store.readable(&authority)?))
         }
-        ClassificationRead::Settled => {
+        ClassificationRead::Settled {
+            memory_id,
+            messages,
+        } => {
             resolve_scope_in_tx(store.tx, &authority, &request.reader)?;
-            require_relabel_settled(store.tx, &authority, &request.reader.requested_reach)?;
-            ClassificationReadResponse::Settled(true)
+            let query = RelabelQuery {
+                memory_id: memory_id.as_deref(),
+                messages: *messages,
+            };
+            ClassificationReadResponse::Settled(ClassificationRelabelMarker {
+                marker: relabel_marker(store.tx, &authority, &request.reader, query)?,
+            })
         }
         ClassificationRead::Visibility => {
             ClassificationReadResponse::Visibility(match authority.kind() {

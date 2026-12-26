@@ -291,7 +291,8 @@ fn verify_row(
     id: &str,
 ) -> Result<()> {
     let applicable = format!(
-        "SELECT id FROM org_jobs WHERE (kind='classify' AND status IN ('pending','running','failed')) OR (kind='classify-preparing' AND id=(SELECT job_id FROM vector_shard_repairs WHERE projection='{base}'))"
+        "SELECT id FROM org_jobs WHERE {} OR (kind='classify-preparing' AND id=(SELECT job_id FROM vector_shard_repairs WHERE projection='{base}'))",
+        crate::read_scope::caching_classification_sql("org_jobs")
     );
     let admission = |alias: &str| {
         format!(

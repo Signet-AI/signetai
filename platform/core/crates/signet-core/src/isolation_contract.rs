@@ -131,6 +131,7 @@ pub enum IsolationErrorCode {
     PersonIdentityImmutable,
     ProjectScopeUnsupported,
     ClassificationPending,
+    ClassificationFailed,
 }
 
 impl IsolationErrorCode {
@@ -161,6 +162,7 @@ impl IsolationErrorCode {
             Self::PersonIdentityImmutable => "person_identity_immutable",
             Self::ProjectScopeUnsupported => "project_scope_unsupported",
             Self::ClassificationPending => "classification_pending",
+            Self::ClassificationFailed => "classification_failed",
         }
     }
 }
@@ -2264,7 +2266,14 @@ pub struct ClassificationPrincipalRef {
 pub enum ClassificationRead {
     Readable,
     Visibility,
-    Settled,
+    #[serde(rename_all = "camelCase")]
+    Settled {
+        #[serde(default)]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+        memory_id: Option<String>,
+        #[serde(default)]
+        messages: bool,
+    },
     #[serde(rename_all = "camelCase")]
     List {
         include_principals: bool,
@@ -2311,6 +2320,13 @@ pub enum AllCompartments {
 pub enum CompartmentSet {
     All(AllCompartments),
     Ids(Vec<i64>),
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ClassificationRelabelMarker {
+    pub marker: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2393,7 +2409,7 @@ pub struct ClassificationItemsPage {
 pub enum ClassificationReadResponse {
     Readable(CompartmentSet),
     Visibility(ClassificationVisibility),
-    Settled(bool),
+    Settled(ClassificationRelabelMarker),
     List(Vec<ClassificationDefinition>),
     Get(ClassificationDefinition),
     Preview(ClassificationPreview),

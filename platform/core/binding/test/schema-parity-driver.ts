@@ -41,6 +41,26 @@ const artifactFreshness = {
 		"OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.ended_at IS NULL))",
 	reference: "OLD.content IS NOT NEW.content OR OLD.is_deleted IS NOT NEW.is_deleted",
 } as const;
+const admissionJobs = {
+	kinds: { current: "kind IN ('classify','unclassify','classify-cancelling')", reference: "kind IN ('classify')" },
+	predicate: (job: string) => {
+		const previous = `json_extract(CASE WHEN json_valid(${job}.params_json) THEN ${job}.params_json ELSE '{}' END,'$.previousAssignment')`;
+		const reference = `${job}.kind='classify' AND ${job}.status IN ('pending','running','failed')`;
+		return {
+			current: `((${reference}) OR (((${job}.kind='unclassify' AND ${previous}=1) OR (${job}.kind='classify-cancelling' AND ${job}.started_at IS NOT NULL)) AND ${job}.status IN ('running','failed')))`,
+			reference,
+		};
+	},
+} as const;
+function referenceAdmission(sql: string): string {
+	return ["_signet_classification_job", "__signet_classification_job"].reduce(
+		(text, job) => {
+			const { current, reference } = admissionJobs.predicate(job);
+			return text.replaceAll(current, reference);
+		},
+		sql.replaceAll(admissionJobs.kinds.current, admissionJobs.kinds.reference),
+	);
+}
 export function referenceCatalog(actual: Catalog): Catalog {
 	const data =
 		actual.data === undefined
@@ -83,6 +103,8 @@ export function referenceCatalog(actual: Catalog): Catalog {
 						...object,
 						sql: object.sql?.replace(artifactFreshness.current, artifactFreshness.reference) ?? null,
 					};
+				if (object.type === "trigger" && object.name.startsWith("fts_admission_"))
+					return { ...object, sql: object.sql === null ? null : referenceAdmission(object.sql) };
 				const added = object.type === "table" ? addedColumns.get(object.name) : undefined;
 				return added ? { ...object, sql: object.sql?.replace(added.sql, "") ?? null } : object;
 			}),
