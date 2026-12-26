@@ -192,14 +192,18 @@ export function updateDatabaseIntegrityStatus(
 					: operationalFailure
 						? "incremental integrity check unavailable"
 						: null;
-	incrementalIntegrityState = state;
-	incrementalVerdictAt = Date.now();
-	incrementalIntegrityMessage = incrementalIntegrity;
-	incrementalQuickCheck = failed
-		? { ok: false, messages: errors.length > 0 ? errors : ["incremental integrity check failed"] }
-		: progress.phase === "complete"
-			? { ok: true, messages: boundedScanCoverage(progress.scannedObjects ?? 0) }
-			: UNKNOWN_CHECK;
+	const sweepEnded = progress.phase === "complete" || progress.phase === "degraded";
+	const corruptionUnrechecked = incrementalIntegrityState === "corrupt" && progress.failedObjects === 0 && !sweepEnded;
+	if (!corruptionUnrechecked) {
+		incrementalIntegrityState = state;
+		incrementalVerdictAt = Date.now();
+		incrementalIntegrityMessage = incrementalIntegrity;
+		incrementalQuickCheck = failed
+			? { ok: false, messages: errors.length > 0 ? errors : ["incremental integrity check failed"] }
+			: progress.phase === "complete"
+				? { ok: true, messages: boundedScanCoverage(progress.scannedObjects ?? 0) }
+				: UNKNOWN_CHECK;
+	}
 	latestStatus = {
 		...latestStatus,
 		...integrityVerdict(),
@@ -212,15 +216,17 @@ export function updateDatabaseIntegrityStatus(
 		incrementalProgress: progress,
 	};
 }
-export function degradedIntegritySweepBefore(verifiedAt: number): DatabaseIntegrityProgress | null {
-	return incrementalIntegrityState === "degraded" && incrementalVerdictAt < verifiedAt
+const FAILED_SWEEP_STATES: ReadonlySet<DatabaseIntegrityState> = new Set(["degraded", "corrupt"]);
+
+export function integritySweepBefore(verifiedAt: number): DatabaseIntegrityProgress | null {
+	return FAILED_SWEEP_STATES.has(incrementalIntegrityState) && incrementalVerdictAt < verifiedAt
 		? latestStatus.incrementalProgress
 		: null;
 }
 
-export function invalidateDegradedIntegritySweep(previous: DatabaseIntegrityProgress | null): void {
-	if (previous === null || latestStatus.incrementalProgress !== previous || incrementalIntegrityState !== "degraded")
-		return;
+export function discardIntegritySweepVerdict(previous: DatabaseIntegrityProgress | null): void {
+	if (previous === null || latestStatus.incrementalProgress !== previous) return;
+	if (!FAILED_SWEEP_STATES.has(incrementalIntegrityState)) return;
 	incrementalIntegrityState = "unknown";
 	incrementalIntegrityMessage = null;
 	incrementalQuickCheck = UNKNOWN_CHECK;

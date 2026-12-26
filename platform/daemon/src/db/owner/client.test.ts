@@ -1676,6 +1676,23 @@ describe("DB owner client", () => {
 		}
 	});
 
+	test("reports whether a failed job was ever dispatched", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		const query = { kind: "query", statement: { sql: "SELECT 1 ok", result: "get", readonly: true } } as const;
+		const early = client.submit(query, { operation: "test.early", lane: "read", deadlineMs: 1 });
+		await expect(early.result).rejects.toBeInstanceOf(DbOwnerDeadlineError);
+		expect(early.dispatched?.()).toBe(false);
+		await client.initialize();
+		const late = client.submit(
+			{ kind: "sleep", durationMs: 400 },
+			{ operation: "test.late", lane: "maintenance", deadlineMs: 100 },
+		);
+		await expect(late.result).rejects.toBeInstanceOf(DbOwnerDeadlineError);
+		expect(late.dispatched?.()).toBe(true);
+	});
+
 	test("interactive reads drain a principal burst before queued maintenance", async () => {
 		const database = makeDb();
 		directory = database.directory;
