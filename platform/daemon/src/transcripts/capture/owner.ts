@@ -103,6 +103,22 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 
 	const canonicalAvailable =
 		!source && input.transcript.trim().length === 0 && !rawTranscript?.trim() && Boolean(stored?.content);
+	if (
+		canonicalAvailable &&
+		existing?.id &&
+		["pending", "processing", "failed", "quarantined"].includes(existing.status)
+	) {
+		if (input.endedAt === null || existing.ended_at !== null) return resolvedId;
+		db.prepare(
+			`UPDATE transcript_capture_jobs
+		 SET ended_at = ?,
+		     status = CASE WHEN status = 'quarantined' THEN 'quarantined' ELSE 'pending' END,
+		     attempts = CASE WHEN status = 'quarantined' THEN attempts ELSE 0 END,
+		     updated_at = ?
+		 WHERE id = ?`,
+		).run(input.endedAt, createdAt, resolvedId);
+		return resolvedId;
+	}
 	const storedTranscript = source || canonicalAvailable ? "" : input.transcript;
 	const storedRaw = source || canonicalAvailable ? null : rawTranscript;
 	const payloadBytes = inlineBytes(storedTranscript, storedRaw);

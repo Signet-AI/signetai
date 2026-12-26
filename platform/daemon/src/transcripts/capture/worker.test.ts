@@ -2182,6 +2182,63 @@ describe("transcript capture worker", () => {
 		).toEqual({ attempts: 0 });
 	}, 60_000);
 
+	it.each(["pending", "processing", "failed", "quarantined"])(
+		"a close without a transcript keeps the last turn of a %s capture",
+		async (status) => {
+			const accessor = getDbAccessor();
+			const job = {
+				agentId: "agent-a",
+				harness: "openclaw",
+				sessionKey: "closing",
+				sessionId: "closing",
+				project: null,
+				transcriptPath: null,
+				basePath: dir,
+				workspaceRoots: [dir],
+				capturedAt: "2026-06-20T10:00:00.000Z",
+			};
+			const first = "User: first question\nAssistant: first answer";
+			const last = `${first}\nUser: last question\nAssistant: last answer`;
+			await enqueueTranscriptCaptureJob(accessor, { ...job, transcript: first, endedAt: null });
+			expect(await runTranscriptCaptureOnce(accessor, dir)).toBe(true);
+			const id = await enqueueTranscriptCaptureJob(accessor, { ...job, transcript: last, endedAt: null });
+			const endedAt = "2026-06-20T10:05:00.000Z";
+			await accessor.withWriteTxAsync((db) => {
+				db.prepare("UPDATE transcript_capture_jobs SET status = ?, attempts = max_attempts WHERE id = ?").run(
+					status,
+					id,
+				);
+			});
+			expect(await enqueueTranscriptCaptureJob(accessor, { ...job, transcript: "", endedAt })).toBe(id);
+			const queued = accessor.withReadDb((db) =>
+				db.prepare("SELECT status, transcript, ended_at FROM transcript_capture_jobs WHERE id = ?").get(id),
+			);
+			expect(queued).toEqual({
+				status: status === "quarantined" ? "quarantined" : "pending",
+				transcript: last,
+				ended_at: endedAt,
+			});
+			if (status === "quarantined") return;
+			await accessor.withWriteTxAsync((db) => {
+				db.prepare("UPDATE transcript_capture_jobs SET attempts = 1 WHERE id = ?").run(id);
+			});
+			for (const again of [endedAt, "2026-06-20T10:06:00.000Z", null])
+				await enqueueTranscriptCaptureJob(accessor, { ...job, transcript: "", endedAt: again });
+			expect(
+				accessor.withReadDb((db) =>
+					db.prepare("SELECT attempts, transcript, ended_at FROM transcript_capture_jobs WHERE id = ?").get(id),
+				),
+			).toEqual({ attempts: 1, transcript: last, ended_at: endedAt });
+			expect(await runTranscriptCaptureOnce(accessor, dir)).toBe(true);
+			const stored = accessor.withReadDb((db) =>
+				db
+					.prepare("SELECT content, updated_at, completed_at FROM session_transcripts WHERE session_key = ?")
+					.get("closing"),
+			);
+			expect(stored).toEqual({ content: last, updated_at: endedAt, completed_at: job.capturedAt });
+		},
+	);
+
 	it("captures a job queued while the worker is finishing its last empty check", async () => {
 		const base = getDbAccessor();
 		let hold = false;
