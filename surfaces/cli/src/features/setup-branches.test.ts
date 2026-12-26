@@ -87,7 +87,6 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 		gitAddAndCommit,
 		gitInit,
 		importFromGitHub: async () => {},
-		isDaemonRunning: async () => false,
 		isGitRepo,
 		launchDashboard: async () => {},
 		normalizeAgentPath: (path) => path,
@@ -652,4 +651,31 @@ describe("a daemon on the workspace being adopted", () => {
 			release();
 		}
 	});
+});
+
+describe("a daemon that does not start", () => {
+	const failing = { startDaemon: async () => false };
+	const runs: Readonly<Record<string, () => Promise<void>>> = {
+		fresh: () => headless({ ...NO_PROVIDERS, harness: ["pi"] }, failing),
+		adopt: () => {
+			branches.adopt();
+			return headless({ ...NO_PROVIDERS, harness: ["pi"] }, failing);
+		},
+		installed: () => {
+			branches.installed();
+			return headless({ harness: ["pi"] }, failing);
+		},
+	};
+	for (const [name, run] of Object.entries(runs)) {
+		it(`${name}: fails and says what is set up and what is not`, async () => {
+			const error = await run().then(
+				() => "",
+				(reason: unknown) => String(reason),
+			);
+			expect(`${error}\n${shownErrors()}`).toContain(
+				`The workspace at ${workspace} is set up and connected to pi, but its daemon is not running.`,
+			);
+			expect(existsSync(join(workspace, "agent.yaml"))).toBe(true);
+		});
+	}
 });

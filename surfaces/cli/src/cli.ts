@@ -620,7 +620,6 @@ const setupDeps: import("./features/setup-types.js").SetupDeps = {
 			gitAddAndCommit,
 			isGitRepo,
 		}),
-	isDaemonRunning,
 	isGitRepo,
 	launchDashboard: (options) => showTargetDashboard(options),
 	normalizeAgentPath,

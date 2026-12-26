@@ -14,7 +14,6 @@ import {
 	WORKSPACE_LAYOUT_V2,
 } from "@signet/core";
 import chalk from "chalk";
-import ora from "ora";
 import { createDaemonClient } from "../lib/daemon.js";
 import { openDashboardWithDesktopFallback, openUrlWithFallback } from "../lib/open-url.js";
 import type { SetupDetection } from "../lib/setup-detection.js";
@@ -26,7 +25,7 @@ import {
 	inferExtractionProvider,
 	probeExtractionEnvironment,
 } from "./setup-compile.js";
-import { openSetupDashboard } from "./setup-dashboard.js";
+import { openSetupDashboard, startSetupDaemon } from "./setup-dashboard.js";
 import { decodeSetupFlags, refuseUnsupportedFlags, type SetupFlags, unsupportedFlags } from "./setup-flags.js";
 import { runDashboardSetupBootstrap, runFreshSetup } from "./setup-fresh.js";
 import { enableDreamingInConfig, runExistingSetupWizard } from "./setup-migrate.js";
@@ -338,19 +337,20 @@ async function applyInstalledFlags(
 			} catch {}
 		}
 	}
+	const connected: string[] = [];
 	for (const harness of flags.harnesses ?? []) {
 		try {
 			await deps.configureHarnessHooks(harness, basePath);
+			connected.push(harness);
 		} catch (error) {
 			console.warn(chalk.yellow(`  ⚠ Could not configure ${harness}: ${readErr(error)}`));
 		}
 	}
 
 	const remoteUrl = readString(readRecord(config.daemon).url);
-	if (!remoteUrl && !(await deps.isDaemonRunning())) {
-		const spinner = ora("Starting daemon...").start();
-		if (await deps.startDaemon(basePath)) spinner.succeed("Daemon started");
-		else spinner.fail("Failed to start daemon");
+	if (!remoteUrl) {
+		await startSetupDaemon(basePath, connected, deps);
+		console.log(chalk.green("  ● Daemon running"));
 	}
 	if (flags.openDashboard) await openSetupDashboard(basePath, remoteUrl, "dashboard", deps);
 	printSetupProtectionSummary(protection);

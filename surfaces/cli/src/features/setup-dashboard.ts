@@ -3,6 +3,18 @@ import { openDashboardWithDesktopFallback, openUrlWithFallback } from "../lib/op
 import { isDesktopWorkspacePath } from "../lib/workspace.js";
 import type { SetupDeps } from "./setup-types.js";
 
+export async function startSetupDaemon(
+	basePath: string,
+	connected: readonly string[],
+	deps: Pick<SetupDeps, "startDaemon">,
+): Promise<void> {
+	if (await deps.startDaemon(basePath)) return;
+	const harnesses = connected.length > 0 ? ` and connected to ${connected.join(", ")}` : "";
+	throw new Error(
+		`Could not start Signet. The workspace at ${basePath} is set up${harnesses}, but its daemon is not running. Run signet doctor, then signet daemon start --path ${basePath}.`,
+	);
+}
+
 export async function openSetupDashboard(
 	basePath: string,
 	remoteUrl: string | null | undefined,

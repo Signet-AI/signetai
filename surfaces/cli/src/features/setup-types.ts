@@ -61,7 +61,6 @@ export interface SetupDeps {
 	readonly getTemplatesDir: () => string;
 	readonly gitInit: (dir: string) => Promise<boolean>;
 	readonly importFromGitHub: (basePath: string) => Promise<void>;
-	readonly isDaemonRunning: () => Promise<boolean>;
 	readonly isGitRepo: (dir: string) => boolean;
 	readonly launchDashboard: (options: { path?: string }) => Promise<void>;
 	readonly normalizeAgentPath: (pathValue: string) => string;

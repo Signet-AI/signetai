@@ -75,7 +75,6 @@ function stubDeps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 		getTemplatesDir: mock(() => "/tmp/templates"),
 		gitInit: mock(async () => false),
 		importFromGitHub: mock(async () => {}),
-		isDaemonRunning: mock(async () => true),
 		isGitRepo: mock(() => false),
 		launchDashboard: mock(async () => {}),
 		normalizeAgentPath: mock((p: string) => p),
@@ -995,7 +994,6 @@ memory:
 			AGENTS_DIR: basePath,
 			configureHarnessHooks,
 			detectExistingSetup,
-			isDaemonRunning: mock(async () => false),
 			startDaemon,
 		});
 		const exitSpy = spyOn(process, "exit").mockImplementation((code) => {
