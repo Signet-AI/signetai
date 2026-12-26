@@ -1281,7 +1281,7 @@
     },
     {
       "path": "harness/install/registry.ts",
-      "line": 196,
+      "line": 205,
       "api": "existsSync",
       "source": "detected = connector.isDetected?.() ?? (configPath !== null && existsSync(configPath));",
       "category": "hot-path"
@@ -1521,7 +1521,7 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 146,
+      "line": 141,
       "api": "withReadDbAsync",
       "source": "embedding: await getDbAccessor().withReadDbAsync(async (db) => resolveActiveEmbeddingConfig(db, cfg.embedding), {",
       "category": "hot-path",
@@ -1529,21 +1529,21 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 271,
+      "line": 266,
       "api": "mkdirSync",
       "source": "mkdirSync(dir, { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 287,
+      "line": 282,
       "api": "writeFileSync",
       "source": "writeFileSync(path, noteContent, { encoding: \"utf-8\", flag: \"wx\" });",
       "category": "hot-path"
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 3871,
+      "line": 3863,
       "api": "withReadDbAsync",
       "source": "const index = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -1551,7 +1551,7 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 3888,
+      "line": 3880,
       "api": "withReadDbAsync",
       "source": "const report = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
