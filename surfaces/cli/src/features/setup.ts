@@ -59,7 +59,6 @@ import {
 	failNonInteractiveSetup,
 	failSetupValidation,
 	findUnknownHarnessValues,
-	formatDetectionSummary,
 	getEmbeddingDimensions,
 	hasExistingAgentState,
 	hasExistingInteractiveSetupState,
@@ -630,22 +629,11 @@ async function applyFlagSetup(options: SetupWizardOptions, deps: SetupDeps): Pro
 
 		const resolvedIdentityMode = configuredIdentityMode ?? existingSetupIdentityMode;
 		if (resolvedIdentityMode !== "managed" && existingIdentityMode === "managed") {
-			const h = existing.harnesses;
-			const detectedIds = new Set<string>();
-			if (h.claudeCode) detectedIds.add("claude-code");
-			if (h.openclaw) detectedIds.add("openclaw");
-			if (h.opencode) detectedIds.add("opencode");
-			if (h.forge) detectedIds.add("forge");
-			if (h.codex) detectedIds.add("codex");
-			if (h.kimi) detectedIds.add("kimi");
-			if (h.museCode) detectedIds.add("muse-code");
-			if (h.ohMyPi) detectedIds.add("oh-my-pi");
-			if (h.pi) detectedIds.add("pi");
-			if (h.hermesAgent) detectedIds.add("hermes-agent");
-			if (h.gemini) detectedIds.add("gemini");
-			const configured = deps.loadConfiguredHarnesses?.(basePath) ?? [];
-			for (const id of configured) detectedIds.add(id);
-			for (const harness of detectedIds) {
+			const affected = new Set([
+				...(await deps.detectedHarnesses()),
+				...(deps.loadConfiguredHarnesses?.(basePath) ?? []),
+			]);
+			for (const harness of affected) {
 				try {
 					await deps.configureHarnessHooks(harness, basePath);
 				} catch {}
@@ -694,8 +682,6 @@ async function applyFlagSetup(options: SetupWizardOptions, deps: SetupDeps): Pro
 			),
 		);
 		console.log(chalk.dim(`    ${basePath}`));
-		console.log();
-		console.log(formatDetectionSummary(existing));
 		console.log();
 
 		console.log(chalk.bold("  Signet will:"));

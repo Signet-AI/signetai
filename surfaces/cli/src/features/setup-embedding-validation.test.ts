@@ -8,16 +8,6 @@ import { validateOllamaModelNonInteractive } from "./setup-providers.js";
 import type { SetupDeps } from "./setup-types.js";
 import { setupWizard } from "./setup.js";
 
-const NO_HARNESSES = {
-	claudeCode: false,
-	openclaw: false,
-	opencode: false,
-	codex: false,
-	ohMyPi: false,
-	pi: false,
-	hermesAgent: false,
-};
-
 const ORIGINAL_HOME = process.env.HOME;
 
 function freshDetection(basePath = "/tmp/agents"): SetupDetection {
@@ -33,7 +23,6 @@ function freshDetection(basePath = "/tmp/agents"): SetupDetection {
 		memoryLogCount: 0,
 		hasClawdhub: false,
 		hasClaudeSkills: false,
-		harnesses: { ...NO_HARNESSES },
 	};
 }
 
@@ -43,6 +32,7 @@ function stubDeps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 		DEFAULT_PORT: 4100,
 		configureHarnessHooks: mock(async () => {}),
 		copyDirRecursive: mock(() => {}),
+		detectedHarnesses: async () => [],
 		detectExistingSetup: mock(() => freshDetection()),
 		gitAddAndCommit: mock(async () => false),
 		getTemplatesDir: mock(() => "/tmp/templates"),

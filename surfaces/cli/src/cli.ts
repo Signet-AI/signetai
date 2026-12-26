@@ -11,7 +11,11 @@ import {
 	recordConnection,
 	resolveSignetCliCommand,
 } from "@signet/connector-base";
-import { SUPPORTED_HARNESSES, createHarnessConnector } from "../../../platform/daemon/src/harness/install/registry.js";
+import {
+	SUPPORTED_HARNESSES,
+	createHarnessConnector,
+	detectHarnesses,
+} from "../../../platform/daemon/src/harness/install/registry.js";
 
 import { OpenClawConnector, ensureOpenClawPluginPackage } from "@signet/connector-openclaw";
 import {
@@ -158,14 +162,6 @@ function getSkillsSourceDir() {
 
 function listConnectedHarnesses(): Promise<readonly string[]> {
 	return connectedHarnesses(SUPPORTED_HARNESSES, (harness) => createHarnessConnector(harness, { version: VERSION }));
-}
-
-async function listDetectedHarnesses(): Promise<readonly string[]> {
-	const detected: string[] = [];
-	for (const harness of SUPPORTED_HARNESSES) {
-		if ((await createHarnessConnector(harness, { version: VERSION }))?.isDetected()) detected.push(harness);
-	}
-	return detected;
 }
 
 async function configureHarnessHooks(
@@ -595,7 +591,7 @@ const runSyncTemplates = (basePath = AGENTS_DIR): Promise<void> => {
 		agentsDir: basePath,
 		configureHarnessHooks,
 		connectedHarnesses: listConnectedHarnesses,
-		detectedHarnesses: listDetectedHarnesses,
+		detectedHarnesses: detectHarnesses,
 		getSkillsSourceDir,
 		getTemplatesDir,
 		signetLogo,
@@ -645,6 +641,7 @@ const setupDeps: import("./features/setup-types.js").SetupDeps = {
 	DEFAULT_PORT,
 	configureHarnessHooks,
 	copyDirRecursive,
+	detectedHarnesses: detectHarnesses,
 	detectExistingSetup,
 	getSkillsSourceDir,
 	getTemplatesDir,

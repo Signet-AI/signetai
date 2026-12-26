@@ -79,6 +79,9 @@ export class PiConnector extends BaseConnector {
 	getConfigPaths(): readonly string[] {
 		return this.getManagedCandidatePaths();
 	}
+	isDetected(): boolean {
+		return hasPiSetup();
+	}
 
 	async install(basePath: string): Promise<InstallResult> {
 		const auth = await resolveInstallApiKey();

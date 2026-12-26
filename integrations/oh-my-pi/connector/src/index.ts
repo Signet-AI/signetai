@@ -16,6 +16,7 @@ import {
 	resolveSignetWorkspacePath,
 } from "@signet/connector-base";
 import {
+	hasOhMyPiSetup,
 	clearConfiguredOhMyPiAgentDir,
 	getOhMyPiConfigPath,
 	listOhMyPiAgentDirCandidates,
@@ -86,6 +87,9 @@ export class OhMyPiConnector extends BaseConnector {
 			...this.getManagedCandidatePaths(OH_MY_PI_MANAGED_FILENAME),
 			...this.getManagedCandidatePaths(OH_MY_PI_LEGACY_MANAGED_FILENAME),
 		];
+	}
+	isDetected(): boolean {
+		return hasOhMyPiSetup();
 	}
 
 	async install(basePath: string): Promise<InstallResult> {

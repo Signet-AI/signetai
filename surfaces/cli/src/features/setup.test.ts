@@ -15,25 +15,11 @@ import {
 import { detectExistingSetup, type SetupDetection } from "../lib/setup-detection.js";
 import { defaultBackupRoot, getSnapshotProtection } from "../lib/workspace-protection.js";
 import * as openUrl from "../lib/open-url.js";
-import { detectedHarnessesForExistingSetup, runExistingSetupWizard } from "./setup-migrate.js";
+import { runExistingSetupWizard } from "./setup-migrate.js";
 import { readSetupCorePluginEnabled } from "./setup-plugins.js";
 import { runDashboardSetupBootstrap } from "./setup-fresh.js";
 import type { SetupDeps, SetupWizardOptions } from "./setup-types.js";
 import { setupWizard } from "./setup.js";
-
-const NO_HARNESSES = {
-	claudeCode: false,
-	openclaw: false,
-	opencode: false,
-	forge: false,
-	codex: false,
-	kimi: false,
-	museCode: false,
-	ohMyPi: false,
-	pi: false,
-	hermesAgent: false,
-	gemini: false,
-};
 
 const originalTestEnv = { ...process.env };
 let testHome = "";
@@ -69,7 +55,6 @@ function fakeDetection(basePath = "/tmp/agents"): SetupDetection {
 		memoryLogCount: 0,
 		hasClawdhub: false,
 		hasClaudeSkills: false,
-		harnesses: { ...NO_HARNESSES },
 	};
 }
 
@@ -79,6 +64,7 @@ function stubDeps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 		DEFAULT_PORT: 4100,
 		configureHarnessHooks: mock(async () => {}),
 		copyDirRecursive: mock(() => {}),
+		detectedHarnesses: async () => [],
 		detectExistingSetup: mock(() => fakeDetection()),
 		gitAddAndCommit: mock(async () => false),
 		getTemplatesDir: mock(() => "/tmp/templates"),
@@ -736,33 +722,6 @@ memory:
 		expect(agentYaml).toContain("model: qwen3:4b");
 	});
 
-	it("includes Hermes in migration harnesses when detected in ~/.hermes", () => {
-		root = mkdtempSync(join(tmpdir(), "setup-migrate-hermes-default-"));
-		const basePath = join(root, "agents");
-		mkdirSync(basePath, { recursive: true });
-		mkdirSync(join(root, ".hermes", "plugins", "memory"), { recursive: true });
-		process.env.HOME = root;
-		delete process.env.HERMES_REPO;
-		delete process.env.HERMES_HOME;
-
-		const detection = detectExistingSetup(basePath);
-		expect(detection.harnesses.hermesAgent).toBe(true);
-		expect(detectedHarnessesForExistingSetup(detection, [])).toContain("hermes-agent");
-	});
-
-	it("includes ForgeCode in migration harnesses when detected in ~/.forge", () => {
-		root = mkdtempSync(join(tmpdir(), "setup-migrate-forge-default-"));
-		const basePath = join(root, "agents");
-		mkdirSync(basePath, { recursive: true });
-		mkdirSync(join(root, ".forge"), { recursive: true });
-		writeFileSync(join(root, ".forge", ".mcp.json"), "{}\n");
-		process.env.HOME = root;
-
-		const detection = detectExistingSetup(basePath);
-		expect(detection.harnesses.forge).toBe(true);
-		expect(detectedHarnessesForExistingSetup(detection, [])).toContain("forge");
-	});
-
 	it("writes minimal identity preset without a dreaming special file", async () => {
 		root = mkdtempSync(join(tmpdir(), "setup-ni-minimal-identity-"));
 		const basePath = join(root, "agents");
@@ -1156,8 +1115,8 @@ memory:
 				...fakeDetection(basePath),
 				agentYaml: true,
 				memoryDb: true,
-				harnesses: { ...NO_HARNESSES, forge: true, opencode: true },
 			})),
+			detectedHarnesses: async () => ["forge"],
 			loadConfiguredHarnesses: mock(() => ["opencode"]),
 		});
 

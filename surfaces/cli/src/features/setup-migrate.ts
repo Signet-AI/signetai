@@ -38,7 +38,9 @@ import { enforceSetupProtection, printSetupProtectionSummary, refreshSnapshotPro
 import {
 	type EmbeddingProviderChoice,
 	type ExtractionProviderChoice,
+	formatDetectionSummary,
 	getEmbeddingDimensions,
+	normalizeHarnessList,
 	readErr,
 	readHarnesses,
 	readRecord,
@@ -156,24 +158,6 @@ export function enableDreamingInConfig(existingConfig: Record<string, unknown>):
 	};
 }
 
-export function detectedHarnessesForExistingSetup(
-	detection: SetupDetection,
-	configuredHarnessList: readonly string[],
-): string[] {
-	const detected: string[] = [];
-	if (detection.harnesses.claudeCode) detected.push("claude-code");
-	if (detection.harnesses.openclaw) detected.push("openclaw");
-	if (detection.harnesses.opencode) detected.push("opencode");
-	if (detection.harnesses.forge || configuredHarnessList.includes("forge")) detected.push("forge");
-	if (detection.harnesses.codex) detected.push("codex");
-	if (detection.harnesses.museCode) detected.push("muse-code");
-	if (detection.harnesses.hermesAgent) detected.push("hermes-agent");
-	if (detection.harnesses.gemini) detected.push("gemini");
-	if (detection.harnesses.ohMyPi || configuredHarnessList.includes("oh-my-pi")) detected.push("oh-my-pi");
-	if (detection.harnesses.pi || configuredHarnessList.includes("pi")) detected.push("pi");
-	return detected;
-}
-
 export async function runExistingSetupWizard(
 	basePath: string,
 	detection: SetupDetection,
@@ -198,6 +182,12 @@ export async function runExistingSetupWizard(
 		identityMode?: IdentityMode;
 	},
 ): Promise<void> {
+	const detectedHarnesses = await deps.detectedHarnesses();
+	const harnesses = [
+		...new Set([...detectedHarnesses, ...normalizeHarnessList(readHarnesses(existingConfig.harnesses), deps)]),
+	];
+	console.log(formatDetectionSummary(detection, detectedHarnesses));
+	console.log();
 	const spinner = ora("Setting up Signet for existing workspace...").start();
 	const signetSecretsEnabled = options?.signetSecretsEnabled ?? true;
 	const graphiqEnabled = options?.graphiqEnabled ?? false;
@@ -245,8 +235,6 @@ export async function runExistingSetupWizard(
 			} catch {}
 		}
 
-		const configuredHarnessList = readHarnesses(existingConfig.harnesses);
-		const detectedHarnesses = detectedHarnessesForExistingSetup(detection, configuredHarnessList);
 		const packageManager = resolvePrimaryPackageManager({ agentsDir: basePath, env: process.env });
 		const existingAgent = readRecord(existingConfig.agent);
 
@@ -269,7 +257,7 @@ export async function runExistingSetupWizard(
 			network: {
 				mode: readNetworkMode(existingConfig),
 			},
-			harnesses: detectedHarnesses,
+			harnesses,
 			install: {
 				primary_package_manager: packageManager.family,
 				source: packageManager.source,
@@ -321,13 +309,13 @@ export async function runExistingSetupWizard(
 			const model =
 				options.extractionModel ||
 				(options.extractionProvider === "acpx"
-					? defaultAcpxModel(detectedHarnesses, options.availableExtractionProviders)
+					? defaultAcpxModel(harnesses, options.availableExtractionProviders)
 					: defaultExtractionModel(options.extractionProvider));
 			memory.pipelineV2 = buildSetupPipeline(options.extractionProvider, options.dreamingEnabled === true);
 			const inference = buildSetupInference(
 				options.extractionProvider,
 				model,
-				detectedHarnesses,
+				harnesses,
 				options.availableExtractionProviders,
 				options.acpxBin,
 				options.extractionEndpoint,
@@ -476,7 +464,7 @@ export async function runExistingSetupWizard(
 		try {
 			skillsResult = await unifySkills(basePath, {
 				registries: [
-					detection.harnesses.opencode
+					detectedHarnesses.includes("opencode")
 						? { path: join(homedir(), ".config", "opencode", "skills"), harness: "opencode", symlink: true }
 						: null,
 				].filter((entry): entry is { path: string; harness: string; symlink: boolean } => entry !== null),
@@ -487,7 +475,7 @@ export async function runExistingSetupWizard(
 
 		spinner.text = "Configuring harness connectors...";
 		const configuredHarnesses: string[] = [];
-		for (const harness of detectedHarnesses) {
+		for (const harness of harnesses) {
 			try {
 				await deps.configureHarnessHooks(harness, basePath);
 				configuredHarnesses.push(harness);
