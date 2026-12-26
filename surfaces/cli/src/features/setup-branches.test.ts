@@ -15,12 +15,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { formatYaml, parseSimpleYaml } from "@signet/core";
+import { formatYaml, parseSimpleYaml, resolveWorkspaceLayout } from "@signet/core";
 import {
 	SUPPORTED_HARNESSES,
 	type HarnessId,
 	detectHarnesses,
 } from "../../../../platform/daemon/src/harness/install/registry.js";
+import {
+	acquireSingleInstanceLock,
+	releaseSingleInstanceLock,
+} from "../../../../platform/daemon/src/runtime/service/single-instance-lock.js";
 import { gitAddAndCommit, gitInit, isGitRepo } from "../lib/git.js";
 import { detectExistingSetup } from "../lib/setup-detection.js";
 import { runDashboardSetupBootstrap } from "./setup-fresh.js";
@@ -591,4 +595,61 @@ describe("--skip-git", () => {
 			await runs[name](false);
 			expect(Number(git("rev-list", "--count", "HEAD"))).toBeGreaterThan(0);
 		});
+});
+
+describe("a daemon on the workspace being adopted", () => {
+	function holdLock(path: string): () => void {
+		const lock = acquireSingleInstanceLock(join(resolveWorkspaceLayout(path).runtime, "daemon.lock"));
+		if (!lock) throw new Error("could not take the daemon lock");
+		return () => releaseSingleInstanceLock(lock);
+	}
+	const states: Readonly<Record<string, () => void>> = {
+		"identity files": branches.adopt,
+		"agent.yaml only": () => writeFileSync(join(workspace, "agent.yaml"), MANIFEST),
+		"a database only": () => {
+			mkdirSync(join(workspace, "memory"));
+			writeFileSync(join(workspace, "memory", "memories.db"), "");
+		},
+	};
+	for (const [name, prepare] of Object.entries(states)) {
+		it(`stops setup before it changes ${name}`, async () => {
+			prepare();
+			execFileSync("git", ["init", "-q", workspace]);
+			const release = holdLock(workspace);
+			try {
+				expect(await refusal(() => headless(NO_PROVIDERS))).toContain("signet daemon stop");
+			} finally {
+				release();
+			}
+			await headless(NO_PROVIDERS);
+			expect(started).toEqual([workspace]);
+		});
+	}
+
+	it("stops interactive setup too", async () => {
+		states["a database only"]();
+		const release = holdLock(workspace);
+		const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+		Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+		try {
+			expect(await refusal(() => setupWizard({ path: workspace }, deps()))).toContain("signet daemon stop");
+		} finally {
+			release();
+			if (tty) Object.defineProperty(process.stdin, "isTTY", tty);
+			else Reflect.deleteProperty(process.stdin, "isTTY");
+		}
+	});
+
+	it("does not stop setup when it serves another workspace", async () => {
+		const other = join(root, "other");
+		mkdirSync(other);
+		branches.adopt();
+		const release = holdLock(other);
+		try {
+			await headless(NO_PROVIDERS);
+			expect(started).toEqual([workspace]);
+		} finally {
+			release();
+		}
+	});
 });

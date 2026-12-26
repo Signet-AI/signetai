@@ -40,6 +40,14 @@ export function offlineCoreOptions(
 	};
 }
 
+export function isWorkspaceInUse(workspace: string): boolean {
+	const path = join(resolveWorkspaceLayout(workspace).runtime, "daemon.lock");
+	if (!existsSync(path)) return false;
+	const lock = acquireSingleInstanceLock(path, { writeMetadata: false, create: false });
+	if (lock) releaseSingleInstanceLock(lock);
+	return lock === null;
+}
+
 function checkPrincipal<K extends MaintenanceOperation>(
 	options: OfflineCoreHostOptions,
 	payload: MaintenanceRequests[K],

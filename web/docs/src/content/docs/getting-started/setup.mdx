@@ -227,7 +227,7 @@ On a directory that has identity files, `agent.yaml`, or a database, but not bot
 
 Without `--harness`, it connects the harnesses it finds on this machine and the ones `agent.yaml` lists. With `--harness`, it connects only those.
 
-1. Stop any daemon that uses the directory, and back up the files you need to keep unchanged.
+1. Stop any daemon that uses the directory with `signet daemon stop --path <dir>`. While one runs, setup refuses and changes nothing. Back up the files you need to keep unchanged.
 2. Run setup.
 3. Run `signet connect <harness>` for any other harness you want to use.
 

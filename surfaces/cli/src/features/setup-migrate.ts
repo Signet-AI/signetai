@@ -16,7 +16,7 @@ import {
 	resolveWorkspaceLayout,
 	unifySkills,
 } from "@signet/core";
-import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
+import { isWorkspaceInUse, offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
 import type { ImportResult } from "../lib/import-log.js";
 import { readNetworkMode } from "@signet/core";
 import chalk from "chalk";
@@ -189,6 +189,11 @@ export async function runExistingSetupWizard(
 	flags: SetupFlags = {},
 	environment: ExtractionEnvironment = { availableProviders: [] },
 ): Promise<void> {
+	if (isWorkspaceInUse(basePath))
+		failSetupValidation(
+			`A Signet daemon is using ${basePath}, and setup must open its database.`,
+			`Nothing was changed. Run signet daemon stop --path ${basePath}, then run setup again.`,
+		);
 	const identityMode = flags.identityMode ?? resolveIdentityModeFromConfig(existingConfig);
 	if (flags.identityPreset && identityMode !== "managed")
 		failSetupValidation("--identity-preset requires --identity-mode managed.", "Nothing was changed.");
