@@ -1,6 +1,6 @@
 import { readPointerMiddleware } from "../../recall/scope/pointers";
 import type { Hono } from "hono";
-import { resolveAgentId } from "../../agents/identity/agent-id.js";
+import { resolveAgentId, resolveDaemonAgentId } from "../../agents/identity/agent-id.js";
 import { requirePermission, requirePermissionWithRateLimit } from "../../auth";
 
 import {
@@ -236,7 +236,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		if (requested !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(requested))
 			return c.json({ error: "Invalid agent identity" }, 400);
 		if (!requested && authConfig.mode !== "local") return c.json({ error: "Explicit agent identity is required" }, 400);
-		const agent = resolveScopedAgentId(c, requested, "default");
+		const agent = resolveScopedAgentId(c, requested, resolveDaemonAgentId());
 		const project = resolveScopedProject(c, c.req.query("project"));
 		if (agent.error || project.error) return c.json({ error: "Transcript not found" }, 404);
 		const key = normalizeSessionKey(c.req.param("key"));
@@ -321,7 +321,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 	});
 
 	app.post("/api/sessions/:key{(?!summaries$)[^/]+}/bypass", async (c) => {
-		const scopedAgent = resolveScopedAgentId(c, c.req.query("agent_id"), "default");
+		const scopedAgent = resolveScopedAgentId(c, c.req.query("agent_id"), resolveDaemonAgentId());
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const key = normalizeSessionKey(c.req.param("key"));
 		const sessions = listLiveSessions(scopedAgent.agentId);
@@ -354,7 +354,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 	});
 
 	app.post("/api/sessions/:key{(?!summaries$)[^/]+}/renew", async (c) => {
-		const scopedAgent = resolveScopedAgentId(c, c.req.query("agent_id"), "default");
+		const scopedAgent = resolveScopedAgentId(c, c.req.query("agent_id"), resolveDaemonAgentId());
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const key = normalizeSessionKey(c.req.param("key"));
 		const session = listLiveSessions(scopedAgent.agentId).find((s) => s.key === key);

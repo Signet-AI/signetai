@@ -33,6 +33,10 @@ function writeAuthConfig(mode: "local" | "team" | "hybrid"): void {
 
 function teamApp(): Hono {
 	if (!state.authSecret) throw new Error("expected auth secret in team mode");
+	return sessionApp();
+}
+
+function sessionApp(): Hono {
 	const app = new appFactory();
 	app.use("*", createAuthMiddleware(state.authConfig, state.authSecret));
 	app.use("*", async (c, next) => {
@@ -1674,5 +1678,49 @@ describe("session control permissions in team mode", () => {
 			headers: bearer("readonly"),
 		});
 		expect(list.status).toBe(200);
+	});
+});
+
+describe("session control on a local daemon configured for another agent", () => {
+	const previousAgentId = process.env.SIGNET_AGENT_ID;
+
+	beforeAll(() => {
+		process.env.SIGNET_AGENT_ID = "agent-a";
+		writeAuthConfig("local");
+		state.reloadAuthState(agentsDir);
+	});
+
+	afterAll(() => {
+		if (previousAgentId === undefined) Reflect.deleteProperty(process.env, "SIGNET_AGENT_ID");
+		else process.env.SIGNET_AGENT_ID = previousAgentId;
+		writeAuthConfig("team");
+		state.reloadAuthState(agentsDir);
+	});
+
+	const request = (path: string, init: RequestInit): Promise<Response> =>
+		Promise.resolve(
+			sessionApp().request(`http://localhost/api/sessions/${path}`, {
+				headers: { "content-type": "application/json" },
+				...init,
+			}),
+		);
+
+	it("bypasses the configured agent's session when the request names no agent", async () => {
+		const res = await request("sess-a/bypass", { method: "POST", body: JSON.stringify({ enabled: true }) });
+		expect(res.status).toBe(200);
+		expect(tracker.isSessionBypassed("sess-a", "agent-a")).toBe(true);
+	});
+
+	it("renews the configured agent's session when the request names no agent", async () => {
+		tracker.claimSession("sess-a", "plugin", "agent-a");
+		const res = await request("sess-a/renew", { method: "POST" });
+		expect(res.status).toBe(200);
+	});
+
+	it("deletes the configured agent's transcript when the request names no agent", async () => {
+		await seed("local-delete", "User: local evidence");
+		const res = await request("local-delete/transcript", { method: "DELETE" });
+		expect(res.status).toBe(200);
+		expect(await res.json()).toMatchObject({ counts: { transcripts: 1 } });
 	});
 });
