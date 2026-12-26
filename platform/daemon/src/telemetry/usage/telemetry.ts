@@ -792,8 +792,9 @@ export function createTelemetryCollector(
 					 WHERE source = 'daemon' AND sent_to_posthog = 0) AS count,
 					(SELECT MIN(timestamp) FROM telemetry_events
 					 WHERE source = 'daemon' AND sent_to_posthog = 0) AS oldestTimestamp,
-					(SELECT MAX(timestamp) FROM telemetry_events
-					 WHERE source = 'daemon' AND event <> 'telemetry.health') AS lastTimestamp`,
+					(SELECT timestamp FROM telemetry_events
+					 WHERE +source = 'daemon' AND event <> 'telemetry.health'
+					 ORDER BY timestamp DESC LIMIT 1) AS lastTimestamp`,
 				[],
 				{ operation: "telemetry.queue.refresh", deadlineMs: 5_000, estimatedWorkUnits: 3 },
 			);
