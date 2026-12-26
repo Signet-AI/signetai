@@ -2239,3 +2239,30 @@ test("cancel retries a failed recompute", () => {
 		raw.close();
 	}
 });
+
+test("a failed repair is settled only by a later job of the same scope", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(seedShared);
+		const job = raw.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES(?,?,?,?,'2026-12-09','2026-12-09')",
+		);
+		const search = () => outcome(() => keywordSearch(raw, "filler", 5));
+		for (const [kind, own, other] of [
+			["recompute", '{"agentId":"alice"}', '{"agentId":"bob"}'],
+			[
+				"supersede-restore",
+				'{"since":"a","target":{"kind":"agent","id":"alice","agentId":"alice"}}',
+				'{"since":"b","target":{"kind":"agent","id":"alice","agentId":"alice"}}',
+			],
+		] as const) {
+			job.run(`${kind}_failed`, kind, "failed", own);
+			job.run(`${kind}_other`, kind, "complete", other);
+			expect(search()).toBe("classification_failed");
+			job.run(`${kind}_again`, kind, "complete", own);
+			expect(search()).toBe("served");
+		}
+	} finally {
+		raw.close();
+	}
+});

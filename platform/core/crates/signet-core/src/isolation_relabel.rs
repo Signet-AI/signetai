@@ -151,7 +151,7 @@ fn settled_later() -> String {
         .map(|path| format!("{}={}", field("done", path), field("j", path)))
         .join(" AND ");
     format!(
-        "CASE WHEN {LABELING} THEN EXISTS(SELECT 1 FROM org_jobs done WHERE done.kind IN ('classify','unclassify') AND done.status='complete' AND done.rowid>j.rowid AND {same}) ELSE EXISTS(SELECT 1 FROM org_jobs done WHERE done.kind=j.kind AND done.status='complete' AND done.rowid>j.rowid) END"
+        "CASE WHEN {LABELING} THEN EXISTS(SELECT 1 FROM org_jobs done WHERE done.kind IN ('classify','unclassify') AND done.status='complete' AND done.rowid>j.rowid AND {same}) ELSE EXISTS(SELECT 1 FROM org_jobs done WHERE done.kind=j.kind AND done.status='complete' AND done.rowid>j.rowid AND done.params_json IS j.params_json) END"
     )
 }
 
