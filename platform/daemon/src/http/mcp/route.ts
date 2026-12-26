@@ -71,6 +71,10 @@ function resolveMcpWorkloadAgentId(c: Context): Result<string> {
 
 export function mountMcpRoute(app: Hono): void {
 	app.all("/mcp", async (c) => {
+		if (c.req.method !== "POST") {
+			c.header("Allow", "POST");
+			return c.json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null }, 405);
+		}
 		const release = await mcpAdmission.acquire(admissionKey(c), c.req.raw.signal);
 		if (typeof release !== "function" || c.req.raw.signal.aborted) {
 			if (typeof release === "function") release();
@@ -156,9 +160,6 @@ export function mountMcpRoute(app: Hono): void {
 }
 
 async function parseMcpJsonBody(c: Context): Promise<unknown | Response | undefined> {
-	if (c.req.method !== "POST") {
-		return undefined;
-	}
 	if (!c.req.raw.headers.get("content-type")?.includes("application/json")) {
 		return undefined;
 	}
