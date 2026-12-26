@@ -1,6 +1,6 @@
 import "../../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connectHarness, disconnectHarness, recordConnection } from "@signet/connector-base";
@@ -70,6 +70,82 @@ describe("projectHarnessIdentities", () => {
 		expect(existsSync(join(home, ".gemini", "GEMINI.md"))).toBe(false);
 		expect(readFileSync(join(home, ".config", "opencode", "AGENTS.md"), "utf-8")).toBe("# mine\n");
 		expect(report.userOwned).toEqual([join(home, ".config", "opencode", "AGENTS.md")]);
+	});
+
+	test.each([
+		["listed in agent.yaml", "harnesses: [opencode]\n", true],
+		["not listed there", "", false],
+	])("an install from before the connection list, %s: refreshed %p", async (_name, listed, refreshed) => {
+		await connect("opencode");
+		rmSync(join(home, ".config", "signet"), { recursive: true });
+		writeFileSync(join(workspace, "agent.yaml"), `name: test\nidentity:\n  mode: managed\n${listed}`);
+		writeFileSync(join(workspace, "AGENTS.md"), "# edited instructions\n");
+
+		await projectHarnessIdentities(workspace, notGenerated);
+
+		const content = readFileSync(join(home, ".config", "opencode", "AGENTS.md"), "utf-8");
+		expect(content.includes("# edited instructions")).toBe(refreshed);
+	});
+
+	test.each(["managed", "off"])(
+		"an install without a record that another workspace made is left alone in %s mode",
+		async (mode) => {
+			await connect("opencode");
+			rmSync(join(home, ".config", "signet"), { recursive: true });
+			const target = join(home, ".config", "opencode", "AGENTS.md");
+			const before = readFileSync(target, "utf-8");
+			const other = join(root, "other-workspace");
+			mkdirSync(other);
+			writeFileSync(join(other, "agent.yaml"), `harnesses: [opencode]\nidentity:\n  mode: ${mode}\n`);
+			writeFileSync(join(other, "AGENTS.md"), "# other instructions\n");
+
+			const report = await projectHarnessIdentities(other, notGenerated);
+
+			expect(report).toMatchObject({ written: [], removed: [], failed: [] });
+			expect(readFileSync(target, "utf-8")).toBe(before);
+		},
+	);
+
+	describe.each([
+		["a file and its source", "# Auto-generated from {agents}\n# Source: {agents}\n"],
+		["the workspace folder", "# Auto-generated from ~/.agents/ identity files\n# Source: {workspace}\n"],
+		["the home folder", "# AUTO-GENERATED from ~/.agents/AGENTS.md by Signet\n"],
+		["a title above", "# AGENTS.md\n# =====\n# AUTO-GENERATED from {agents} by Signet\n"],
+	])("an older header that names %s", (_name, header) => {
+		test.each(["managed", "off"])("belongs only to its own workspace in %s mode", async (mode) => {
+			await connect("opencode");
+			rmSync(join(home, ".config", "signet"), { recursive: true });
+			const target = join(home, ".config", "opencode", "AGENTS.md");
+			const own = join(root, "own workspace");
+			const other = join(root, "other-workspace");
+			symlinkSync(own, join(home, ".agents"));
+			for (const path of [own, other]) {
+				mkdirSync(path);
+				writeFileSync(join(path, "agent.yaml"), `harnesses: [opencode]\nidentity:\n  mode: ${mode}\n`);
+				writeFileSync(join(path, "AGENTS.md"), "# instructions\n");
+			}
+			const old = `${header.replaceAll("{agents}", join(own, "AGENTS.md")).replaceAll("{workspace}", own)}\n# old\n`;
+			writeFileSync(target, old);
+
+			await projectHarnessIdentities(other, notGenerated);
+			expect(readFileSync(target, "utf-8")).toBe(old);
+
+			const report = await projectHarnessIdentities(own, notGenerated);
+			expect(mode === "managed" ? report.written : report.removed).toEqual([target]);
+		});
+	});
+
+	test("a disconnected harness that is still listed in agent.yaml gets no identity file", async () => {
+		await connect("opencode");
+		const opencode = await createHarnessConnector("opencode");
+		if (!opencode) throw new Error("missing opencode");
+		await disconnectHarness(opencode, workspace);
+		rmSync(join(home, ".config", "signet"), { recursive: true });
+		writeFileSync(join(workspace, "agent.yaml"), "name: test\nharnesses: [opencode]\nidentity:\n  mode: managed\n");
+
+		await projectHarnessIdentities(workspace, notGenerated);
+
+		expect(existsSync(join(home, ".config", "opencode", "AGENTS.md"))).toBe(false);
 	});
 
 	test("a refreshed identity file is still Signet's to remove on disconnect", async () => {

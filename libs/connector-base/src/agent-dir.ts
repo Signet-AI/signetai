@@ -31,7 +31,7 @@ function readTrimmed(env: NodeJS.ProcessEnv, name: string): string | null {
 	return trimmed.length > 0 ? trimmed : null;
 }
 
-function userHome(env: NodeJS.ProcessEnv): string {
+export function userHome(env: NodeJS.ProcessEnv): string {
 	return env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
 }
 
