@@ -31,11 +31,12 @@ async function render(job: { kind: string; status: string }) {
 	await act(async () => Bun.sleep(0));
 	const button = () =>
 		[...host.querySelectorAll("button")].find((item) => /^(Cancel|Retry) job$/.test(item.textContent ?? ""));
+	const text = (selector: string) => host.querySelector(selector)?.textContent ?? "";
 	const unmount = async () => {
 		await act(async () => root.unmount());
 		host.remove();
 	};
-	return { posts, button, unmount };
+	return { posts, button, text, unmount };
 }
 
 test("a running classification job can be cancelled through the job API", async () => {
@@ -49,6 +50,10 @@ test("a running classification job can be cancelled through the job API", async 
 test("a failed removal offers a retry and tracks it again", async () => {
 	const view = await render({ kind: "unclassify", status: "failed" });
 	expect(view.button()?.textContent).toBe("Retry job");
+	expect(view.text('[role="alert"]')).toBe(
+		"The classification was not fully removed, so access is still limited. Retry job continues the removal.",
+	);
+	expect(view.text(".font-mono")).toBe("Job reference: job_1 · classification_failed");
 	await act(async () => view.button()?.click());
 	await act(async () => Bun.sleep(0));
 	expect(view.posts).toEqual(["/api/classifications/jobs/job_1/cancel"]);

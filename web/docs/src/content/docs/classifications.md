@@ -69,7 +69,7 @@ Applying or removing a classification starts a tracked job that continues after 
 - People outside the audience never get this answer. While a classification is removed or a cancellation undoes it, the affected material stays hidden from them until the job finishes.
 - Automatic context injection skips memory during that time and says why in `warnings`. Prompts and transcripts are still recorded.
 - If the job fails, the restriction stays in place. Retry the classification, or have a compliance officer remove it.
-- A job that fails partway answers `classification_failed` instead. A compliance officer runs `signet classification cancel <job-id>`: a failed removal is retried, and a failed application is undone. If the item no longer exists, the job is closed at once. `signet org jobs` lists failed jobs. In the dashboard, the tracked job shown after you apply a classification has **Cancel job** and **Retry job** buttons for the same operation.
+- A job that fails partway answers `classification_failed` instead. A compliance officer runs `signet classification cancel <job-id>`: a failed removal is retried, and a failed application is undone. If the item no longer exists, the job is closed at once. `signet classification jobs` lists unfinished and failed jobs. In the dashboard, **Settings → Classifications → Jobs** shows the same list with **Cancel job** and **Retry job** buttons, and so does the tracked job shown after you apply a classification. Administrators see everyone's jobs; other people see the jobs they started.
 
 ### Superseded memories
 

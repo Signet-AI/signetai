@@ -85,6 +85,6 @@ If Signet reports a classification conflict for a duplicate, pick matching label
 
 ## Classifications
 
-Compliance officers manage classifications in **Settings → Classifications**: create, edit, archive, set the audience and appliers, view items (with **Previous page** and **Next page**), and purge a departed author's material.
+Compliance officers manage classifications in **Settings → Classifications**: create, edit, archive, set the audience and appliers, view items (with **Previous page** and **Next page**), and purge a departed author's material. **Jobs** lists unfinished and failed classification jobs, with **Cancel job** and **Retry job**.
 
 **Classify…** appears on memories, sessions, sources, and agents. It previews the readable impact, then applies the classification as a tracked job. See [Classifications](/classifications/).

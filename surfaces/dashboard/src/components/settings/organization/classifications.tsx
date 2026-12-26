@@ -25,6 +25,7 @@ import { Field, Input, NativeSelect, SearchField } from "@/components/ui/field";
 import type { ClassificationPrincipal, OrganizationClassification, OrganizationGroup } from "@/lib/organization";
 import { useCan, useWhoami } from "@/lib/session";
 import { usePanelQuery } from "@/lib/use-panel-query";
+import { ClassificationJobs } from "./classification-jobs";
 import { PersonPicker } from "./person-picker";
 import { OrgQuery, sendJSON, QueryPanel } from "./shared";
 
@@ -44,16 +45,24 @@ function principalName(principal: ClassificationPrincipal): string {
 
 export function ClassificationsPage({ title, description }: { readonly title: string; readonly description: string }) {
 	const whoami = useWhoami();
+	const canClassify = useCan("classify");
 	return (
 		<>
 			<SettingsHeader title={title} description={description} />
 			<OrgQuery<readonly OrganizationClassification[]> path="/api/classifications">
 				{(data, refresh) => (
-					<ClassificationsContent
-						classifications={data}
-						canManage={whoami?.user.compliance ?? false}
-						refresh={refresh}
-					/>
+					<>
+						<ClassificationsContent
+							classifications={data}
+							canManage={whoami?.user.compliance ?? false}
+							refresh={refresh}
+						/>
+						<ClassificationJobs
+							classifications={data}
+							canManage={canClassify && (whoami?.user.compliance ?? false)}
+							seesAll={whoami?.user.role === "admin"}
+						/>
+					</>
 				)}
 			</OrgQuery>
 		</>

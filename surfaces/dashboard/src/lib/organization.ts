@@ -110,6 +110,12 @@ export interface OrganizationJob {
 	readonly progress_json: string | null;
 	readonly error: string | null;
 }
+export interface ClassificationJob extends OrganizationJob {
+	readonly created_at: string;
+	readonly classification_id: string | null;
+	readonly target_kind: string | null;
+	readonly target_id: string | null;
+}
 export interface ClassificationPrincipal {
 	readonly displayName?: string;
 	readonly kind: "user" | "group";
