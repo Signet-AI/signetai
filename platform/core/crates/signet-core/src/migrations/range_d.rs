@@ -50,4 +50,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(super::v203_projection_cursor_generation::ARTIFACTS),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 204,
+        name: "Relabel admission triggers",
+        up: super::v204_relabel_admission::up,
+        artifacts: Some(super::v204_relabel_admission::ARTIFACTS),
+        foreign_keys_off: false,
+    },
 ];
