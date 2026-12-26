@@ -81,18 +81,41 @@ export function scopeReader(scope: ReadScope): ReaderInput {
 		projects: scope.projects === null ? null : [...scope.projects],
 	};
 }
-export async function assertRelabelSettled(reader: ReaderInput): Promise<void> {
-	if (!hasDbAccessor()) return;
+export type RelabelCode = "classification_pending" | "classification_failed";
+
+export async function relabelMarker(reader: ReaderInput, memoryId: string | null = null): Promise<string> {
+	if (!hasDbAccessor()) return "";
 	const { classificationCall } = await import("../../memory/classifications/classifications");
-	await classificationCall({ op: "classification.read", payload: { reader, read: { op: "settled", messages: false } } });
+	const answer = await classificationCall({
+		op: "classification.read",
+		payload: { reader, read: { op: "settled", memoryId, messages: false } },
+	});
+	if (answer.op !== "settled") throw new Error("classification_response_mismatch");
+	return answer.result.marker;
 }
-export async function relabelPending(scope: ReadScope): Promise<boolean> {
-	if (!scope.source || !("reader" in scope.source)) return false;
-	try {
-		await assertRelabelSettled(scopeReader(scope));
-		return false;
-	} catch (error) {
-		if (error instanceof Error && error.message === "classification_pending") return true;
-		throw error;
-	}
+
+export function relabelCode(error: unknown): RelabelCode | undefined {
+	if (!(error instanceof Error)) return undefined;
+	if (error.message === "classification_pending") return "classification_pending";
+	return error.message === "classification_failed" ? "classification_failed" : undefined;
+}
+
+export async function watchRelabel(scope: ReadScope): Promise<() => Promise<RelabelCode | undefined>> {
+	if (!scope.source || !("reader" in scope.source)) return async () => undefined;
+	const reader = scopeReader(scope);
+	const look = async () => {
+		try {
+			return { marker: await relabelMarker(reader), code: undefined };
+		} catch (error) {
+			const code = relabelCode(error);
+			if (!code) throw error;
+			return { marker: "", code };
+		}
+	};
+	const first = await look();
+	return async () => {
+		if (first.code) return first.code;
+		const now = await look();
+		return now.code ?? (now.marker === first.marker ? undefined : "classification_pending");
+	};
 }

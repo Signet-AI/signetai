@@ -187,4 +187,10 @@ describe("memory read routes while classification labels are changing", () => {
 		expect(response.status).toBe(503);
 		expect(await response.json()).toMatchObject({ reason: "classification_pending" });
 	});
+
+	it("discards a response when a job starts and finishes while it is being built", async () => {
+		const response = await recall(app(principals.localPrincipal(), () => relabelJob("complete")));
+		expect(response.status).toBe(503);
+		expect(await response.json()).toMatchObject({ reason: "classification_pending" });
+	});
 });

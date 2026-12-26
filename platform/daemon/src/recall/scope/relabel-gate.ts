@@ -2,26 +2,27 @@ import type { ReaderInput } from "@signet/core-binding";
 import type { Context, MiddlewareHandler } from "hono";
 import { organizationReadRequest } from "../../auth/agent-access";
 import { readPendingResponse } from "../../db/integrity/read-pending";
-import { assertRelabelSettled } from "./read-scope";
+import { relabelMarker } from "./read-scope";
 
 declare module "hono" {
 	interface ContextVariableMap {
-		relabelReader: ReaderInput;
+		relabelRead: { readonly reader: ReaderInput; readonly memoryId: string | null; readonly marker: string };
 	}
 }
 
 export async function gateRelabelRead(c: Context, reader: ReaderInput): Promise<void> {
 	if (!organizationReadRequest(c.req.method, c.req.path)) return;
-	await assertRelabelSettled(reader);
-	c.set("relabelReader", reader);
+	const memoryId = /^(?:\/api)?\/memory\/([^/]+)$/.exec(c.req.path)?.[1];
+	const point = memoryId && !["search", "recall"].includes(memoryId) ? decodeURIComponent(memoryId) : null;
+	c.set("relabelRead", { reader, memoryId: point, marker: await relabelMarker(reader, point) });
 }
 
 export const recheckRelabelRead: MiddlewareHandler = async (c, next) => {
 	await next();
-	const reader = c.get("relabelReader");
-	if (!reader || !c.res.ok) return;
+	const read = c.get("relabelRead");
+	if (!read || !c.res.ok) return;
 	try {
-		await assertRelabelSettled(reader);
+		if ((await relabelMarker(read.reader, read.memoryId)) !== read.marker) throw new Error("classification_pending");
 	} catch (error) {
 		const pending = readPendingResponse(error, c);
 		if (!pending) throw error;
