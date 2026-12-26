@@ -122,9 +122,11 @@ signet daemon logs --follow --category memory
 |---|---|---|
 | `-n, --lines <n>` | `50` | Number of lines. |
 | `-f, --follow` | off | Keep printing new lines. |
-| `-l, --level <level>` | all | `debug`, `info`, `warn`, or `error`. |
+| `-l, --level <level>` | all | `debug`, `info`, `warn`, or `error`, and anything more severe. |
 | `-c, --category <category>` | all | For example `daemon`, `api`, `memory`, `sync`, `git`, or `watcher`. |
 | `--json` | off | JSON output. Organization targets only; NDJSON with `--follow`. |
+
+With the daemon stopped, the command searches the newest 16 MiB of the log files. It says when the result is partial.
 
 ## `signet route`
 
