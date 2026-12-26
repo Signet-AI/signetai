@@ -55,9 +55,10 @@ def turn_reply_text(messages, final):
             text = "\n".join(part["text"].strip() for part in parts if isinstance(part, dict) and part.get("type") == "text" and (part.get("text") or "").strip())
             if text:
                 texts.append(text)
-    if texts[-1:] != [final.strip()]:
-        texts.append(final.strip())
-    return "\n".join(texts)
+    final = final.strip()
+    if texts and f"{final}\n\n".startswith(f"{texts[-1]}\n\n"):
+        texts.pop()
+    return "\n".join([*texts, final])
 
 
 def final_session_reason(reason):
