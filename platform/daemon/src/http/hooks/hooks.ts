@@ -1124,7 +1124,7 @@ export async function handleSessionStart(
 			});
 		}
 	}
-	const held = await relabeled();
+	const held = await relabeled.changed();
 	if (held) {
 		sessionContinuity = renderSessionContinuity([], sessionContinuityOptions);
 		recoverySection = "";
@@ -1439,7 +1439,7 @@ ${guidelines}
 			typeof config.memoryLimit === "number" && Number.isFinite(config.memoryLimit) ? config.memoryLimit : 5;
 		const memoryLimit = Math.max(0, Math.min(50, Math.trunc(configuredLimit)));
 		const recentMemories = await getRecentMemories(memoryLimit, 0.9, scope);
-		if (recentMemories.length > 0 && !(await relabeled())) {
+		if (recentMemories.length > 0 && !(await relabeled.changed())) {
 			summaryPrompt += "\nRecent memories for reference:\n";
 			for (const mem of recentMemories) {
 				summaryPrompt += `- ${mem.content}\n`;
@@ -1447,7 +1447,7 @@ ${guidelines}
 		}
 	}
 
-	const held = await relabeled();
+	const held = await relabeled.changed();
 	if (held) summaryPrompt += `\n${relabelNotice(held)}\n`;
 
 	logger.info("hooks", "Pre-compaction prompt generated", {
@@ -1886,7 +1886,7 @@ async function submitUserPrompt(
 			promptHandledAtMs: providerStartTime,
 		});
 		const recall = providerResult.context;
-		const held = await relabeled();
+		const held = await relabeled.changed();
 		if (held) throw new Error(held);
 		const claimed =
 			recall.results.length > 0

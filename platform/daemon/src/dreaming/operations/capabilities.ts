@@ -266,10 +266,9 @@ function behindRelabelBarrier(
 		...target,
 		async invoke(input) {
 			const relabeled = await watchAgentRelabel(agentId, caller);
-			const before = await relabeled();
-			if (before) return { tool: target.id, ok: false, error: before };
+			if (relabeled.held) return { tool: target.id, ok: false, error: relabeled.held };
 			const result = await target.invoke(input);
-			const after = target.readOnly ? await relabeled() : undefined;
+			const after = target.readOnly ? await relabeled.changed() : undefined;
 			return after ? { tool: target.id, ok: false, error: after } : result;
 		},
 	};

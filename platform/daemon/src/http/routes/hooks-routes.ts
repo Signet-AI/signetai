@@ -427,9 +427,9 @@ async function boardNoticesForHook(context: HookNotificationContext): Promise<re
 async function visibleNotifications(
 	input: Parameters<typeof collectCrossAgentNotifications>[0],
 ): Promise<ReturnType<typeof collectCrossAgentNotifications>> {
-	const held = await watchMessages(input.readScope, input.agentId);
-	const notifications = (await held()) ? null : collectCrossAgentNotifications(input);
-	return (await held()) || notifications === null
+	const watch = await watchMessages(input.readScope, input.agentId);
+	const notifications = watch.held ? null : collectCrossAgentNotifications(input);
+	return notifications === null || (await watch.changed())
 		? collectCrossAgentNotifications({ ...input, withholdMessages: true })
 		: notifications;
 }
@@ -871,7 +871,7 @@ function registerDirectMessageWake(app: Hono): void {
 
 		try {
 			const held = await watchMessages(await messageReadScope(c), scopedAgent.agentId);
-			if (await held()) return c.json({ wake: false, reason: "timeout", retryAfterMs: 30_000 });
+			if (held.held) return c.json({ wake: false, reason: "timeout", retryAfterMs: 30_000 });
 			const result = await waitForDirectMessageWake({
 				readScope: () => messageReadScope(c),
 				agentId: scopedAgent.agentId,
@@ -889,7 +889,7 @@ function registerDirectMessageWake(app: Hono): void {
 				});
 				return c.json({ wake: false, reason: "aborted" });
 			}
-			if (result.wake && (await held())) {
+			if (result.wake && (await held.changed())) {
 				await releaseWakeClaimsWithRetry({
 					agentId: scopedAgent.agentId,
 					sessionKey,
@@ -2059,7 +2059,7 @@ function registerCrossAgentMessages(app: Hono): void {
 		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, { context: "sessionKey" });
 		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
 
-		if (await (await watchMessages(await messageReadScope(c), scopedAgent.agentId))())
+		if ((await watchMessages(await messageReadScope(c), scopedAgent.agentId)).held)
 			throw new Error("classification_pending");
 
 		try {
@@ -2095,7 +2095,7 @@ function registerCrossAgentMessages(app: Hono): void {
 		);
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 
-		if (await (await watchMessages(await messageReadScope(c), scopedAgent.agentId))())
+		if ((await watchMessages(await messageReadScope(c), scopedAgent.agentId)).held)
 			throw new Error("classification_pending");
 
 		try {
@@ -2275,8 +2275,7 @@ function registerCrossAgentStream(app: Hono): void {
 			return c.json({ error: "Failed to resolve presence visibility" }, 500);
 		}
 		const streamReadScope = await messageReadScope(c);
-		const streamHeld = await watchMessages(streamReadScope, agentId);
-		const snapshotHeld = await streamHeld();
+		const snapshotHeld = (await watchMessages(streamReadScope, agentId)).held;
 		let presenceQueue: Promise<void> = Promise.resolve();
 		const enforced = shouldEnforceAuthScope(c);
 		const snapshotPresence = (
@@ -2338,8 +2337,7 @@ function registerCrossAgentStream(app: Hono): void {
 							.then(async () => {
 								if (producer.isClosed) return;
 								const readScope = await messageReadScope(c);
-								const held = await watchMessages(readScope, agentId);
-								if (await held()) return;
+								if ((await watchMessages(readScope, agentId)).held) return;
 								const page = listAgentMessagePage({
 									readScope,
 									agentId,

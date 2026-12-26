@@ -1857,7 +1857,7 @@ async function executeDreamingAgentPass(
 	);
 	if (excluded) throw new Error("org_policy");
 	for (const scope of new Set([agentId, ...scopes])) {
-		const held = await (await watchAgentRelabel(scope))();
+		const { held } = await watchAgentRelabel(scope);
 		if (held) throw new Error(held);
 	}
 	for (const scope of scopes) invalidateDreamingEpisodicTokenBacklog(scope);

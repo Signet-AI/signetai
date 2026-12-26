@@ -2,7 +2,14 @@ import type { ReaderInput } from "@signet/core-binding";
 import type { Context, MiddlewareHandler } from "hono";
 import { organizationReadRequest } from "../../auth/agent-access";
 import { readPendingResponse } from "../../db/integrity/read-pending";
-import { type ReadScope, type RelabelRead, relabelMarker, scopeReader, watchRelabel } from "./read-scope";
+import {
+	type ReadScope,
+	type RelabelRead,
+	type RelabelWatch,
+	relabelMarker,
+	scopeReader,
+	watchRelabel,
+} from "./read-scope";
 
 declare module "hono" {
 	interface ContextVariableMap {
@@ -29,11 +36,14 @@ export async function gateMessageRead(c: Context, scope: ReadScope, agentId: str
 	c.set("relabelRead", { reader, read, marker: await relabelMarker(reader, read) });
 }
 
-export async function watchMessages(scope: ReadScope, agentId: string): Promise<() => Promise<boolean>> {
+export async function watchMessages(scope: ReadScope, agentId: string): Promise<RelabelWatch> {
 	const own = messageScope(scope, agentId);
 	const messages = await watchRelabel(own, { messages: true });
 	const memory = await watchRelabel(own);
-	return async () => Boolean((await messages()) ?? (await memory()));
+	return {
+		held: messages.held ?? memory.held,
+		changed: async () => (await messages.changed()) ?? (await memory.changed()),
+	};
 }
 
 export const recheckRelabelRead: MiddlewareHandler = async (c, next) => {

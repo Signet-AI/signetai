@@ -108,10 +108,12 @@ export function relabelCode(error: unknown): RelabelCode | undefined {
 	return error.message === "classification_failed" ? "classification_failed" : undefined;
 }
 
-export async function watchAgentRelabel(
-	agentId: string,
-	caller?: ReadScope,
-): Promise<() => Promise<RelabelCode | undefined>> {
+export interface RelabelWatch {
+	readonly held: RelabelCode | undefined;
+	changed(): Promise<RelabelCode | undefined>;
+}
+
+export async function watchAgentRelabel(agentId: string, caller?: ReadScope): Promise<RelabelWatch> {
 	const reach = { kind: "own" as const, agentId };
 	const scope: ReadScope =
 		caller?.source && "reader" in caller.source
@@ -132,11 +134,8 @@ export async function watchAgentRelabel(
 	return watchRelabel(scope);
 }
 
-export async function watchRelabel(
-	scope: ReadScope,
-	read: RelabelRead = {},
-): Promise<() => Promise<RelabelCode | undefined>> {
-	if (!scope.source || !("reader" in scope.source)) return async () => undefined;
+export async function watchRelabel(scope: ReadScope, read: RelabelRead = {}): Promise<RelabelWatch> {
+	if (!scope.source || !("reader" in scope.source)) return { held: undefined, changed: async () => undefined };
 	const reader = scopeReader(scope);
 	const look = async () => {
 		try {
@@ -148,9 +147,12 @@ export async function watchRelabel(
 		}
 	};
 	const first = await look();
-	return async () => {
-		if (first.code) return first.code;
-		const now = await look();
-		return now.code ?? (now.marker === first.marker ? undefined : "classification_pending");
+	return {
+		held: first.code,
+		async changed() {
+			if (first.code) return first.code;
+			const now = await look();
+			return now.code ?? (now.marker === first.marker ? undefined : "classification_pending");
+		},
 	};
 }
