@@ -5,9 +5,7 @@ const now = "2026-12-20T00:00:00.000Z";
 
 function triggers(db: ReturnType<typeof createMigrationDb>): { name: string; sql: string }[] {
 	return db
-		.prepare(
-			"SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'fts_admission_*' ORDER BY name",
-		)
+		.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'fts_admission_*' ORDER BY name")
 		.all() as { name: string; sql: string }[];
 }
 

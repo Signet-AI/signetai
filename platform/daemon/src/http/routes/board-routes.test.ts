@@ -411,7 +411,11 @@ async function relabelJob(sender: string, status: "running" | "complete"): Promi
 
 describe("board relabel barrier", () => {
 	it("holds promoted message content until the sender's job completes", async () => {
-		const message = await createAgentMessage({ fromAgentId: "alpha", toAgentId: "default", content: "promoted-secret" });
+		const message = await createAgentMessage({
+			fromAgentId: "alpha",
+			toAgentId: "default",
+			content: "promoted-secret",
+		});
 		const created = await send("POST", "/api/board/threads", {
 			agentId: "default",
 			topic: "notes",
