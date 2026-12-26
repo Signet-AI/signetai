@@ -325,6 +325,7 @@ Definitions are visible to their audience. Compliance officers with the
 | POST | `/api/classifications/:id/preview` | Anyone who can act as the target agent | `{ target }`. Returns `{ evidence, derived }` counts you can read. |
 | POST | `/api/classifications/:id/apply` | Target owner or `classify` | `{ target }`. Returns `202 { jobId }`. |
 | POST | `/api/classifications/:id/remove` | `classify` | `{ target }`. Returns `202 { jobId }`. |
+| GET | `/api/classifications/jobs` | Job creator or admin, with no project restriction | Queued, running, and failed jobs, newest first: `{ jobs, nextCursor }`. `limit` is 1 to 100 (default 50). Admins see every job; other people see jobs they started. Agent-bound credentials see only jobs for their agent. The removal that undoes a cancelled job is not listed separately. |
 | POST | `/api/classifications/jobs/:jobId/cancel` | `classify`, with no project restriction | Agent-bound credentials can cancel only jobs for their agent. On a failed job this retries a removal, undoes a partial application, or closes a job whose target is gone. Returns `202 { jobId, status }`, or `200` with `?wait=1`. |
 | GET | `/api/classifications/:id/items` | Member | `{ items, nextCursor }`, up to 100 assignments you can read. |
 | POST | `/api/classifications/:id/purge-author` | Compliance with `classify`, in the audience | `{ userId, dryRun? }` for a deactivated author. Previews counts by default. Running it returns `202 { jobId }`. Preview and purge cover only material the caller can read; if other material remains, the job finishes `incomplete`. |
@@ -547,7 +548,7 @@ undoes its changes.
 | GET | `/api/org/audit` | `audit` | Actor, action, target, and time filters, plus `cursor` and `limit`. Returns `{ events, nextCursor }`. |
 | GET | `/api/org/audit/export` | `audit` | NDJSON. A range that is too large returns `400 export_limit`; narrow it. |
 | GET | `/api/org/jobs` | Admin | Optional `kind`. |
-| GET | `/api/org/jobs/:id` | Job creator or admin, with exceptions below | Progress and final status. For classification jobs, `progress_json` holds only `{ "done": boolean }`. |
+| GET | `/api/org/jobs/:id` | Job creator or admin, with exceptions below | Progress and final status. For classification jobs, `progress_json` holds only `{ "done": boolean }`, plus `"cancelling": true` while a cancellation is being carried out. |
 
 Job read exceptions. Each returns `404`:
 

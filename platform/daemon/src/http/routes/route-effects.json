@@ -286,6 +286,7 @@
 		"GET /api/auth/sso/callback": "records",
 		"GET /api/auth/sso/start": "records",
 		"GET /api/auth/whoami": "records",
+		"GET /api/classifications/jobs": "records",
 		"GET /api/org/access/:userId": "records",
 		"GET /api/org/access/:userId/agents/:agentId": "records",
 		"GET /api/org/agents/:id/access": "records",
