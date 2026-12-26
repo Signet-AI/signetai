@@ -35,7 +35,7 @@ import { withSetupPrompt } from "./setup-terminal.js";
 import { installGitignore } from "./sync.js";
 import type { SetupDeps } from "./setup-types.js";
 
-function assertNoExistingWorkspaceDatabase(basePath: string): void {
+export function assertNoExistingWorkspaceDatabase(basePath: string): void {
 	const existingDatabase =
 		findExistingWorkspaceDatabase(basePath) ?? resolveWorkspaceLayoutAs(basePath, WORKSPACE_LAYOUT_V2).database;
 	if (existsSync(existingDatabase)) {
@@ -110,16 +110,6 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 	let graphiqInstalled = false;
 
 	try {
-		if (context.nonInteractive && !context.allowUnprotectedWorkspace && !context.createLocalBackup) {
-			await enforceSetupProtection({
-				basePath: context.basePath,
-				nonInteractive: true,
-				allowUnprotectedWorkspace: false,
-				createLocalBackup: false,
-				assumeOpenClawLinked: plan.configureOpenClawWs && context.openclawConfigCount > 0,
-			});
-		}
-
 		const templatesDir = deps.getTemplatesDir();
 		mkdirSync(context.basePath, { recursive: true });
 		const workspaceLayout = createFreshWorkspaceV2(context.basePath);
@@ -313,10 +303,10 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		let protection = await withSetupPrompt(spinner, () =>
 			enforceSetupProtection({
 				basePath: context.basePath,
-				nonInteractive: context.nonInteractive,
+				nonInteractive: true,
 				allowUnprotectedWorkspace: context.allowUnprotectedWorkspace,
 				createLocalBackup: context.createLocalBackup,
-				assumeOpenClawLinked: plan.configureOpenClawWs && context.openclawConfigCount > 0,
+				assumeOpenClawLinked: plan.configureOpenClawWs,
 			}),
 		);
 

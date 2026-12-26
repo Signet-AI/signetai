@@ -7,6 +7,7 @@ import {
 	NETWORK_MODES,
 	type NetworkMode,
 } from "@signet/core";
+import { SignetError } from "../../../../libs/sdk/src/index.js";
 import { validateName } from "../commands/agent.js";
 import { aggregateRecallProviderIds } from "./setup-inference-connect.js";
 import { type SetupPlan, isBareDaemonOrigin } from "./setup-plan.js";
@@ -81,9 +82,11 @@ const ACCEPTED = {
 		"createLocalBackup",
 	],
 	join: ["join", "deviceCode", "nonInteractive"],
+	schema: ["schema", "nonInteractive"],
 } satisfies Record<string, readonly (keyof SetupWizardOptions)[]>;
 
 const TARGET_FLAGS: readonly string[] = ["local", "org", "url", "socket"];
+const WITHOUT_TARGET: readonly string[] = ["join", "host", "schema"];
 
 export type SetupBranch = keyof typeof ACCEPTED;
 
@@ -94,11 +97,15 @@ export function unsupportedFlags(options: SetupWizardOptions, branch: SetupBranc
 			if (key === "json" && value === true) return false;
 			return value !== undefined && value !== false && !(Array.isArray(value) && value.length === 0);
 		})
-		.filter(([key]) => !accepted.includes(key) && !TARGET_FLAGS.includes(key))
+		.filter(([key]) => !accepted.includes(key) && (WITHOUT_TARGET.includes(branch) || !TARGET_FLAGS.includes(key)))
 		.map(([key]) => `--${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`);
 }
 
 const REFUSALS = {
+	reopen: [
+		"when setup opens an existing workspace",
+		"Nothing was changed. Use --non-interactive to apply supported flags, or run signet setup without flags to open its settings.",
+	],
 	installed: [
 		"on an existing installation",
 		"Nothing was changed. Run signet setup to change the agent name or providers in the dashboard, or set daemon.url in agent.yaml to use a remote daemon.",
@@ -109,17 +116,24 @@ const REFUSALS = {
 	],
 	fresh: ["for a personal workspace", "Nothing was changed. They belong to --host or --join."],
 	plan: ["with --file or --json", "Nothing was changed. Put these settings in the setup plan."],
+	schema: ["with --schema", "It only prints the schema of the setup plan."],
+	host: ["with --host", "Configure providers and harnesses after claiming the instance."],
+	join: ["with --join", "Join signs in and creates no local workspace; connect harnesses after signing in."],
 } satisfies Partial<Record<SetupBranch, readonly [string, string]>>;
 
 export function refuseUnsupportedFlags(options: SetupWizardOptions, branch: keyof typeof REFUSALS): void {
 	const flags = unsupportedFlags(options, branch);
 	if (flags.length === 0) return;
 	const [where, hint] = REFUSALS[branch];
-	failSetupValidation(`These flags are not supported ${where}: ${flags.join(", ")}.`, hint);
+	const message = `These flags are not supported ${where}: ${flags.join(", ")}.`;
+	if (branch === "host" || branch === "join") throw new SignetError(`${message} ${hint}`, `invalid_${branch}_options`);
+	failSetupValidation(message, hint);
 }
 
 export interface SetupFlags {
 	readonly path?: string;
+	readonly port?: string;
+	readonly publicUrl?: string;
 	readonly nonInteractive?: boolean;
 	readonly dryRun?: boolean;
 	readonly openDashboard?: boolean;
@@ -218,6 +232,8 @@ export function decodeSetupFlags(options: SetupWizardOptions): SetupFlags {
 	});
 	const flags: SetupFlags = {
 		path: text("--path", options.path),
+		port: text("--port", options.port),
+		publicUrl: text("--public-url", options.publicUrl),
 		nonInteractive: options.nonInteractive,
 		dryRun: options.dryRun,
 		openDashboard: options.openDashboard,
@@ -273,6 +289,14 @@ export function decodeSetupFlags(options: SetupWizardOptions): SetupFlags {
 		problems.push("--identity-preset has no effect with --identity-mode off.");
 	if (flags.aggregateRecallEndpoint && flags.aggregateRecallProvider !== "openai-compatible")
 		problems.push("--aggregate-recall-endpoint requires --aggregate-recall-provider openai-compatible.");
+	const needsExtraction = [
+		flags.extractionModel && "--extraction-model",
+		flags.aggregateRecallProvider && "--aggregate-recall-provider",
+	].filter(Boolean);
+	if (needsExtraction.length > 0 && (!flags.extractionProvider || flags.extractionProvider === "none"))
+		problems.push(`${needsExtraction.join(" and ")} requires an --extraction-provider other than none.`);
+	if (flags.extractionEndpoint && flags.extractionProvider !== "openai-compatible")
+		problems.push("--extraction-endpoint requires --extraction-provider openai-compatible.");
 	const openclaw = [
 		flags.openclawRuntimePath && "--openclaw-runtime-path",
 		flags.configureOpenclawWorkspace && "--configure-openclaw-workspace",

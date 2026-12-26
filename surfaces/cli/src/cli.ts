@@ -20,7 +20,6 @@ import {
 import { OpenClawConnector, ensureOpenClawPluginPackage } from "@signet/connector-openclaw";
 import {
 	expandHome,
-	loadConfiguredHarnesses,
 	LOOPBACK_HOST,
 	preflightWorkspace,
 	readStaticIdentity,
@@ -607,6 +606,7 @@ const setupDeps: import("./features/setup-types.js").SetupDeps = {
 	AGENTS_DIR,
 	DEFAULT_PORT,
 	configureHarnessHooks,
+	connectedHarnesses: listConnectedHarnesses,
 	copyDirRecursive,
 	detectedHarnesses: detectHarnesses,
 	detectExistingSetup,
@@ -614,22 +614,13 @@ const setupDeps: import("./features/setup-types.js").SetupDeps = {
 	getTemplatesDir,
 	gitAddAndCommit,
 	gitInit,
-	importFromGitHub: async (basePath) =>
-		(await import("./features/import.js")).importFromGitHub(basePath, {
-			copyDirRecursive,
-			gitAddAndCommit,
-			isGitRepo,
-		}),
 	isGitRepo,
-	launchDashboard: (options) => showTargetDashboard(options),
 	normalizeAgentPath,
-	showStatus: (statusOptions) => showStatus(statusOptions, healthDeps),
 	signetLogo,
 	signetBanner: () => signetBanner({ version: VERSION }),
 	startDaemon,
 	syncBuiltinSkills,
 	syncNativeEmbeddingModel,
-	loadConfiguredHarnesses,
 };
 
 registerAppCommands(program, {

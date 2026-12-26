@@ -149,12 +149,8 @@ export function registerAppCommands(program: Command, deps: AppDeps): void {
 			const options: SetupWizardOptions =
 				!supplied && process.stdin.isTTY ? { ...input, ...(await chooseSetupEntry()) } : input;
 			if (options.join !== undefined) {
-				const { unsupportedFlags } = await import("../features/setup-flags.js");
-				const refused = unsupportedFlags(options, "join");
-				if (refused.length > 0)
-					throw new Error(
-						`These flags are not supported with --join: ${refused.join(", ")}. Join signs in and creates no local workspace; connect harnesses after signing in.`,
-					);
+				const { refuseUnsupportedFlags } = await import("../features/setup-flags.js");
+				refuseUnsupportedFlags(options, "join");
 				await program.parseAsync(
 					[
 						"login",

@@ -15,17 +15,23 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { connectedHarnesses } from "@signet/connector-base";
+import { Command } from "commander";
 import { formatYaml, parseSimpleYaml, resolveWorkspaceLayout } from "@signet/core";
 import {
 	SUPPORTED_HARNESSES,
 	type HarnessId,
+	createHarnessConnector,
 	detectHarnesses,
 } from "../../../../platform/daemon/src/harness/install/registry.js";
 import {
 	acquireSingleInstanceLock,
 	releaseSingleInstanceLock,
 } from "../../../../platform/daemon/src/runtime/service/single-instance-lock.js";
+import { registerAppCommands } from "../commands/app.js";
 import { gitAddAndCommit, gitInit, isGitRepo } from "../lib/git.js";
+import * as openUrl from "../lib/open-url.js";
+import { registerOrganizationTarget } from "../lib/organization-target.js";
 import { detectExistingSetup } from "../lib/setup-detection.js";
 import { runDashboardSetupBootstrap } from "./setup-fresh.js";
 import type { SetupDeps, SetupWizardOptions } from "./setup-types.js";
@@ -55,6 +61,7 @@ beforeEach(() => {
 		HERMES_HOME: join(root, ".hermes"),
 		GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
 		GIT_CONFIG_NOSYSTEM: "1",
+		SIGNET_TELEMETRY_OPTOUT: "1",
 		PATH: join(root, "bin"),
 	});
 	writeFileSync(join(root, "gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n");
@@ -79,6 +86,7 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 		configureHarnessHooks: async (harness) => {
 			connected.push(harness);
 		},
+		connectedHarnesses: () => connectedHarnesses(SUPPORTED_HARNESSES, (id) => createHarnessConnector(id, {})),
 		copyDirRecursive: () => {},
 		detectedHarnesses: detectHarnesses,
 		detectExistingSetup,
@@ -86,11 +94,8 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 		getTemplatesDir: () => join(import.meta.dir, "../../templates"),
 		gitAddAndCommit,
 		gitInit,
-		importFromGitHub: async () => {},
 		isGitRepo,
-		launchDashboard: async () => {},
 		normalizeAgentPath: (path) => path,
-		showStatus: async () => {},
 		signetLogo: () => "",
 		signetBanner: () => "",
 		startDaemon: async (path = "") => {
@@ -103,6 +108,17 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 	};
 }
 
+async function interactive(run: () => Promise<void>): Promise<void> {
+	const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+	Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+	try {
+		await run();
+	} finally {
+		if (tty) Object.defineProperty(process.stdin, "isTTY", tty);
+		else Reflect.deleteProperty(process.stdin, "isTTY");
+	}
+}
+
 const NO_PROVIDERS = { embeddingProvider: "none", extractionProvider: "none" };
 
 function headless(options: SetupWizardOptions = {}, overrides?: Partial<SetupDeps>): Promise<void> {
@@ -110,13 +126,10 @@ function headless(options: SetupWizardOptions = {}, overrides?: Partial<SetupDep
 }
 
 async function planJson(options: SetupWizardOptions = {}): Promise<string> {
-	const write = spyOn(process.stdout, "write").mockImplementation(() => true);
-	try {
-		await setupWizard({ path: join(root, "elsewhere"), nonInteractive: true, dryRun: true, ...options }, deps());
-		return String(write.mock.calls[0]?.[0]);
-	} finally {
-		write.mockRestore();
-	}
+	const log = spyOn(console, "log");
+	const before = log.mock.calls.length;
+	await setupWizard({ path: join(root, "elsewhere"), nonInteractive: true, dryRun: true, ...options }, deps());
+	return String(log.mock.calls[before]?.[0]);
 }
 
 describe("a .gitignore the user already has", () => {
@@ -167,25 +180,26 @@ describe("a .gitignore the user already has", () => {
 	}
 });
 
+const homes: Record<HarnessId, string> = {
+	"claude-code": ".claude/settings.json",
+	codex: ".codex/config.toml",
+	"hermes-agent": ".hermes/config.yaml",
+	opencode: ".config/opencode/opencode.json",
+	openclaw: ".openclaw/openclaw.json",
+	gemini: ".gemini/settings.json",
+	pi: ".pi/agent/settings.json",
+	"oh-my-pi": ".omp/agent/settings.json",
+	kimi: ".kimi/config.toml",
+	"muse-code": ".config/muse/settings.json",
+	forge: ".forge/.mcp.json",
+};
+function install(harness: HarnessId): void {
+	const path = join(root, homes[harness]);
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, "{}\n");
+}
+
 describe("harnesses found while adopting a workspace", () => {
-	const homes: Record<HarnessId, string> = {
-		"claude-code": ".claude/settings.json",
-		codex: ".codex/config.toml",
-		"hermes-agent": ".hermes/config.yaml",
-		opencode: ".config/opencode/opencode.json",
-		openclaw: ".openclaw/openclaw.json",
-		gemini: ".gemini/settings.json",
-		pi: ".pi/agent/settings.json",
-		"oh-my-pi": ".omp/agent/settings.json",
-		kimi: ".kimi/config.toml",
-		"muse-code": ".config/muse/settings.json",
-		forge: ".forge/.mcp.json",
-	};
-	function install(harness: HarnessId): void {
-		const path = join(root, homes[harness]);
-		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, "{}\n");
-	}
 	const shown = (): string =>
 		spyOn(console, "log")
 			.mock.calls.flat()
@@ -255,10 +269,14 @@ const shownErrors = (): string => spyOn(console, "error").mock.calls.flat().map(
 
 async function refusal(run: () => Promise<void>): Promise<string> {
 	const before = files();
-	await expect(run()).rejects.toThrow("exit 1");
+	const error = await run().then(
+		() => "",
+		(reason: unknown) => String(reason),
+	);
+	expect(error).not.toBe("");
 	expect(files()).toEqual(before);
 	expect({ connected, started }).toEqual({ connected: [], started: [] });
-	return shownErrors();
+	return `${error}\n${shownErrors()}`;
 }
 
 describe("one plan for every branch", () => {
@@ -456,6 +474,7 @@ describe("one plan for every branch", () => {
 	}
 
 	it.each([
+		["a model without embeddings", { embeddingProvider: "none", embeddingModel: "custom-x" }, "--embedding-model"],
 		[
 			"a custom OpenAI embedding model",
 			{ embeddingProvider: "openai", embeddingModel: "custom-x" },
@@ -473,7 +492,8 @@ describe("one plan for every branch", () => {
 		expect(await refusal(() => headless({ ...base, ...options }))).toContain(hint);
 		expect(await refusal(() => headless({ ...base, ...options, dryRun: true }))).toContain(hint);
 		branches.adopt();
-		expect(await refusal(() => headless({ ...base, ...options }))).toContain(hint);
+		for (const dryRun of [false, true])
+			expect(await refusal(() => headless({ ...base, ...options, dryRun }))).toContain(hint);
 	});
 
 	it("reports every problem at once", async () => {
@@ -493,6 +513,33 @@ describe("one plan for every branch", () => {
 			network: { mode: plan.networkMode },
 			embedding: { provider: plan.embeddingProvider },
 			capabilities: { identity: { mode: plan.identityMode }, secrets: { enabled: plan.signetSecretsEnabled } },
+		});
+	});
+
+	it("refuses a dry run for an adopted directory and changes nothing", async () => {
+		branches.adopt();
+		const before = files();
+		expect(await refusal(() => headless({ embeddingModel: "replacement", dryRun: true }))).toContain("--dry-run");
+		expect(files()).toEqual(before);
+	});
+
+	it("a dry run finds providers without running them", async () => {
+		symlinkSync(Bun.which("which", { PATH: originalEnv.PATH }) ?? "which", join(root, "bin", "which"));
+		for (const name of ["claude", "bunx"])
+			writeFileSync(join(root, "bin", name), '#!/bin/sh\necho ran > "$HOME/probed"\n', { mode: 0o755 });
+		const before = files();
+		expect(await planJson({ path: workspace, embeddingProvider: "none", harness: ["claude-code"] })).toContain("acpx");
+		expect(files()).toEqual(before);
+	});
+
+	it("points a readable OpenClaw config at the workspace", async () => {
+		process.env.TMPDIR = join(root, "tmp");
+		mkdirSync(process.env.TMPDIR);
+		install("openclaw");
+		const options = { ...NO_PROVIDERS, harness: ["openclaw"], configureOpenclawWorkspace: true };
+		await headless({ ...options, allowUnprotectedWorkspace: true });
+		expect(JSON.parse(readFileSync(join(root, homes.openclaw), "utf8"))).toEqual({
+			agents: { defaults: { workspace } },
 		});
 	});
 
@@ -516,7 +563,177 @@ describe("one plan for every branch", () => {
 	});
 });
 
+describe("a dry run and a real run refuse the same workspace", () => {
+	const configureOpenclaw = { ...NO_PROVIDERS, harness: ["openclaw"], configureOpenclawWorkspace: true };
+	const openclaw = (): void => {
+		install("openclaw");
+		writeFileSync(join(root, homes.openclaw), JSON.stringify({ agents: { defaults: { workspace, model: "test" } } }));
+	};
+	const cases: readonly [string, () => void, () => Promise<SetupWizardOptions>, string][] = [
+		[
+			"a plan on an installed workspace",
+			branches.installed,
+			async () => ({ json: await planJson(NO_PROVIDERS) }),
+			"existing Signet installation",
+		],
+		["an organization on a personal workspace", branches.installed, async () => ({ host: true }), "org convert"],
+		["flags on an unprotected OpenClaw workspace", openclaw, async () => NO_PROVIDERS, "--create-local-backup"],
+		[
+			"a plan on an unprotected OpenClaw workspace",
+			openclaw,
+			async () => ({ json: await planJson(NO_PROVIDERS) }),
+			"--create-local-backup",
+		],
+		[
+			"an OpenClaw change without an OpenClaw config",
+			() => {},
+			async () => configureOpenclaw,
+			"--configure-openclaw-workspace",
+		],
+		[
+			"an OpenClaw change with a config that cannot be read",
+			() => {
+				install("openclaw");
+				writeFileSync(join(root, homes.openclaw), "{ not json");
+			},
+			async () => ({ ...configureOpenclaw, allowUnprotectedWorkspace: true }),
+			"--configure-openclaw-workspace",
+		],
+		[
+			"an OpenClaw change to a temporary directory",
+			openclaw,
+			async () => ({ ...configureOpenclaw, allowUnprotectedWorkspace: true }),
+			"temp directory",
+		],
+	];
+	for (const [name, prepare, options, message] of cases) {
+		it(name, async () => {
+			prepare();
+			const given = await options();
+			for (const dryRun of [true, false])
+				expect(
+					await refusal(() => setupWizard({ path: workspace, nonInteractive: true, ...given, dryRun }, deps())),
+				).toContain(message);
+		});
+	}
+});
+
+describe("setup that uses no daemon target", () => {
+	function run(...args: string[]): Promise<unknown> {
+		const program = new Command().exitOverride();
+		registerOrganizationTarget(program, {
+			env: { HOME: root, SIGNET_DAEMON_URL: "https://acme.example", SIGNET_API_KEY_FILE: join(root, "missing-key") },
+		});
+		const unused = async (): Promise<void> => {};
+		registerAppCommands(program, {
+			configureAgent: unused,
+			installNative: unused,
+			launchDashboard: unused,
+			migrateSchema: unused,
+			setupWizard: (options) => setupWizard(options, deps()),
+			showDoctor: unused,
+			showStatus: unused,
+			syncTemplates: unused,
+		});
+		return program.parseAsync(["setup", ...args], { from: "user" });
+	}
+
+	for (const args of [["--schema"], ["--host", "--dry-run"]]) {
+		it(`${args.join(" ")} runs without the configured credential`, async () => {
+			const before = files();
+			await run(...args);
+			expect(files()).toEqual(before);
+		});
+	}
+
+	it.each([
+		[["--join", "https://acme.example", "--non-interactive", "--dry-run"], "--dry-run"],
+		[["--schema", "--network-mode", "bogus"], "--network-mode"],
+		[["--schema", "--url", "https://acme.example"], "--url"],
+		[["--host", "--org"], "--org"],
+	])("%p is refused by name", async (args, flag) => {
+		expect(await refusal(async () => void (await run(...args)))).toContain(`: ${flag}.`);
+	});
+});
+
+describe("interactive setup for a remote daemon", () => {
+	for (const openDashboard of [false, true]) {
+		it(`finishes ${openDashboard ? "and opens the remote dashboard" : "without a daemon or a dashboard"}`, async () => {
+			const open = spyOn(openUrl, "openUrlWithFallback").mockResolvedValue(undefined);
+			try {
+				await interactive(() =>
+					setupWizard({ path: workspace, remoteUrl: "http://127.0.0.1:1", ...NO_PROVIDERS, openDashboard }, deps()),
+				);
+				expect(manifest().daemon).toEqual({ url: "http://127.0.0.1:1" });
+				expect(started).toEqual([]);
+				const opened: [string][] = openDashboard ? [["http://127.0.0.1:1/#setup/personal"]] : [];
+				expect(open.mock.calls).toEqual(opened);
+			} finally {
+				open.mockRestore();
+			}
+		});
+	}
+});
+
+describe("--identity-mode off on an installed workspace", () => {
+	it("leaves a harness alone that was never connected", async () => {
+		branches.installed();
+		install("opencode");
+		const before = files();
+		await headless({ identityMode: "off" });
+		expect(connected).toEqual([]);
+		const opencode = (all: Record<string, string>) => Object.entries(all).filter(([path]) => path.includes("opencode"));
+		expect(opencode(files())).toEqual(opencode(before));
+	});
+
+	it("refreshes connected and configured harnesses", async () => {
+		branches.installed();
+		writeFileSync(join(workspace, "agent.yaml"), `${MANIFEST}harnesses:\n  - pi\n`);
+		await headless({ identityMode: "off" }, { connectedHarnesses: async () => ["codex"] });
+		expect(connected).toEqual(["codex", "pi"]);
+	});
+});
+
 describe("settings that were not given", () => {
+	const EMBEDDING = { provider: "ollama", model: "bge-m3", dimensions: 1024, base_url: "http://box.test:11434" };
+	const MEMORY = {
+		dreaming: { enabled: true },
+		pipelineV2: { enabled: false, extractionProvider: "ollama", writeGate: { threshold: 0.4 } },
+	};
+	const adopted: readonly [string, SetupWizardOptions, Record<string, unknown>][] = [
+		["the same embedding provider", { embeddingProvider: "ollama" }, { embedding: EMBEDDING, memory: MEMORY }],
+		["the same embedding model", { embeddingModel: "bge-m3" }, { embedding: EMBEDDING, memory: MEMORY }],
+		[
+			"a new embedding model",
+			{ embeddingModel: "replacement" },
+			{ embedding: { ...EMBEDDING, model: "replacement", dimensions: 768 }, memory: MEMORY },
+		],
+		[
+			"another embedding provider",
+			{ embeddingProvider: "openai" },
+			{ embedding: { provider: "openai", model: "text-embedding-3-small", dimensions: 1536 }, memory: MEMORY },
+		],
+		["no embeddings", { embeddingProvider: "none" }, { embedding: { provider: "none" }, memory: MEMORY }],
+		[
+			"an extraction provider",
+			{ extractionProvider: "none" },
+			{ embedding: EMBEDDING, memory: { ...MEMORY, pipelineV2: { enabled: false, writeGate: { threshold: 0.4 } } } },
+		],
+		[
+			"Dreaming",
+			{ enableDreaming: true },
+			{ embedding: EMBEDDING, memory: { ...MEMORY, pipelineV2: { ...MEMORY.pipelineV2, enabled: true } } },
+		],
+	];
+	for (const [name, options, expected] of adopted) {
+		it(`stay when an adopted manifest gets ${name}`, async () => {
+			writeFileSync(join(workspace, "agent.yaml"), formatYaml({ embedding: EMBEDDING, memory: MEMORY }));
+			await headless(options);
+			const { embedding, memory } = manifest();
+			expect({ embedding, memory }).toEqual(expected);
+		});
+	}
+
 	it("stay byte for byte on an installed workspace", async () => {
 		branches.installed();
 		await headless({ harness: ["pi"] });
@@ -628,14 +845,24 @@ describe("a daemon on the workspace being adopted", () => {
 	it("stops interactive setup too", async () => {
 		states["a database only"]();
 		const release = holdLock(workspace);
-		const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
-		Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
 		try {
-			expect(await refusal(() => setupWizard({ path: workspace }, deps()))).toContain("signet daemon stop");
+			expect(await refusal(() => interactive(() => setupWizard({ path: workspace }, deps())))).toContain(
+				"signet daemon stop",
+			);
 		} finally {
 			release();
-			if (tty) Object.defineProperty(process.stdin, "isTTY", tty);
-			else Reflect.deleteProperty(process.stdin, "isTTY");
+		}
+	});
+
+	it("is found before setup runs any other program", async () => {
+		branches.adopt();
+		for (const name of ["claude", "codex", "opencode", "ollama", "bunx"])
+			writeFileSync(join(root, "bin", name), '#!/bin/sh\necho ran > "$HOME/probed"\n', { mode: 0o755 });
+		const release = holdLock(workspace);
+		try {
+			expect(await refusal(() => headless())).toContain("signet daemon stop");
+		} finally {
+			release();
 		}
 	});
 

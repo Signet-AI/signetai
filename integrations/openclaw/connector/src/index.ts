@@ -518,7 +518,10 @@ export class OpenClawConnector extends BaseConnector {
 	getConfigPaths(): readonly string[] {
 		return this.getConfigCandidates();
 	}
-	private validateWorkspacePath(p: string): void {
+	hasUsableConfig(): boolean {
+		return this.getDiscoveredConfigPaths().some((path) => readShape(path) !== undefined);
+	}
+	validateWorkspacePath(p: string): void {
 		const resolved = resolve(expandHome(p, this.getHomeDir()));
 		const tmp = tmpdir();
 		if (resolved.startsWith(tmp)) {

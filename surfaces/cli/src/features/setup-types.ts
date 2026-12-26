@@ -54,17 +54,15 @@ export interface SetupDeps {
 			openclawRuntimePath?: OpenClawRuntimeChoice;
 		},
 	) => Promise<void>;
+	readonly connectedHarnesses: () => Promise<readonly string[]>;
 	readonly copyDirRecursive: (src: string, dest: string) => void;
 	readonly detectedHarnesses: () => Promise<readonly HarnessChoice[]>;
 	readonly detectExistingSetup: (basePath: string) => SetupDetection;
 	readonly gitAddAndCommit: (dir: string, message: string) => Promise<boolean>;
 	readonly getTemplatesDir: () => string;
 	readonly gitInit: (dir: string) => Promise<boolean>;
-	readonly importFromGitHub: (basePath: string) => Promise<void>;
 	readonly isGitRepo: (dir: string) => boolean;
-	readonly launchDashboard: (options: { path?: string }) => Promise<void>;
 	readonly normalizeAgentPath: (pathValue: string) => string;
-	readonly showStatus: (options: { path?: string; json?: boolean }) => Promise<void>;
 	readonly signetLogo: () => string;
 	readonly signetBanner: () => string;
 	readonly startDaemon: typeof import("../lib/runtime.js").startDaemon;
@@ -76,5 +74,4 @@ export interface SetupDeps {
 	readonly syncNativeEmbeddingModel: (
 		basePath: string,
 	) => Promise<{ readonly status: "updated" | "current" | "skipped" | "error"; readonly message: string }>;
-	readonly loadConfiguredHarnesses?: (basePath: string) => readonly string[];
 }
