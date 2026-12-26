@@ -547,6 +547,7 @@ async function resolveDbOwnerClient(
 	if (current !== undefined) {
 		const health = current.owner.health();
 		if (health.staleEpoch) return prepare(current.owner);
+		if (current.identity === dbPath) current.identity = identity;
 		if (startup === undefined) {
 			if (current.identity !== identity) throw new DbOwnerDiedError("DB owner database was replaced");
 			return prepare(current.owner);
