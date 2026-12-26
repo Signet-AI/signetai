@@ -493,7 +493,9 @@ pub fn classification_mutate(
         } => ClassificationMutateResponse::Enqueue(store.enqueue(&caller, id, target, *remove)?),
         M::Execute { job_id, .. } => ClassificationMutateResponse::Execute(store.execute(job_id)?),
         M::Cancel { job_id, .. } => {
-            ClassificationMutateResponse::Cancel(store.cancel_job(&caller, job_id)?)
+            let progress = store.cancel_job(&caller, job_id)?;
+            crate::isolation_shards::sync_removal_writers_in_tx(store.tx)?;
+            ClassificationMutateResponse::Cancel(progress)
         }
         M::RecordError { job_id, error, .. } => {
             ClassificationMutateResponse::RecordError(store.record_error(job_id, error)?)

@@ -331,6 +331,11 @@ pub fn fts_source_ready(conn: &mut dyn Connection, base: &str) -> Result<bool> {
     Ok(true)
 }
 
+pub fn removals_pending(conn: &mut dyn Connection) -> Result<bool> {
+    Ok(columns(conn, "org_jobs")?.contains("params_json")
+        && !query(conn, &crate::read_scope::removals_pending_sql(), &[])?.is_empty())
+}
+
 pub fn fts_admission_rows_sql(
     conn: &mut dyn Connection,
     base: &str,
@@ -349,6 +354,7 @@ pub fn fts_admission_rows_sql(
         fields.clone()
     };
     let preparing_job = (job != "NULL").then_some(job);
+    let removals = !jobs_idle && removals_pending(conn)?;
     let own = in_flight_classification_jobs_sql(
         "r",
         &ClassificationColumns {
@@ -374,6 +380,7 @@ pub fn fts_admission_rows_sql(
             ..Default::default()
         },
         preparing_job,
+        removals,
     )?;
     let jobs = if jobs_idle
         || !columns(conn, "org_jobs")?.contains("params_json")
@@ -386,7 +393,8 @@ pub fn fts_admission_rows_sql(
             in_flight_classification_jobs_sql(
                 "m",
                 &ClassificationColumns::default(),
-                preparing_job
+                preparing_job,
+                removals
             )?
         )
     } else {
@@ -881,6 +889,7 @@ pub fn vector_admission_rows_sql(
     store: &str,
     wanted: &str,
     preparing_base: Option<&str>,
+    removals: bool,
 ) -> Result<String> {
     use crate::read_scope::{ClassificationColumns, in_flight_classification_jobs_sql};
     vector_builder_store(store)?;
@@ -889,7 +898,7 @@ pub fn vector_admission_rows_sql(
     }
     let job = preparing_base.map(|_| "_vector_build.job_id");
     let memory_labels =
-        in_flight_classification_jobs_sql("m", &ClassificationColumns::default(), job)?;
+        in_flight_classification_jobs_sql("m", &ClassificationColumns::default(), job, removals)?;
     let embedding_labels = in_flight_classification_jobs_sql(
         "e",
         &ClassificationColumns {
@@ -899,6 +908,7 @@ pub fn vector_admission_rows_sql(
             ..Default::default()
         },
         job,
+        removals,
     )?;
     let preparation = preparing_base.map_or_else(String::new, |base| {
         format!(" JOIN vector_shard_repairs _vector_build ON _vector_build.projection='{base}'")
@@ -937,6 +947,7 @@ pub struct VectorAdmissionMove<'a> {
     pub preparing: bool,
     pub fallback_table: &'a str,
     pub vector_bytes: Option<i64>,
+    pub removals: bool,
 }
 
 pub fn vector_admission_move_sql(input: &VectorAdmissionMove<'_>) -> Result<String> {
@@ -949,12 +960,17 @@ pub fn vector_admission_move_sql(input: &VectorAdmissionMove<'_>) -> Result<Stri
         preparing,
         fallback_table,
         vector_bytes,
+        removals,
     } = input;
     vector_builder_base(base)?;
     vector_builder_identifier(table)?;
     vector_builder_identifier(fallback_table)?;
-    let rows =
-        vector_admission_rows_sql(store, wanted, if *preparing { Some(base) } else { None })?;
+    let rows = vector_admission_rows_sql(
+        store,
+        wanted,
+        if *preparing { Some(base) } else { None },
+        *removals,
+    )?;
     let fingerprint = admission_fingerprint("r");
     let live = format!(
         "SELECT m.generation FROM vector_shard_members m JOIN vector_shard_keys k ON k.id=m.partition_id WHERE m.projection='{base}' AND m.embedding_id={wanted} AND k.retired_generation IS NULL AND k.generation<=(SELECT active_generation FROM vector_shard_repairs WHERE projection='{base}')"
@@ -1014,7 +1030,7 @@ pub fn reset_vector_admission_projection(conn: &mut dyn Connection, base: &str) 
     )
 }
 fn vector_journal_sql(base: &str, store: &str, wanted: &str) -> Result<String> {
-    let rows = vector_admission_rows_sql(store, wanted, Some(base))?;
+    let rows = vector_admission_rows_sql(store, wanted, Some(base), false)?;
     Ok(format!(
         r###"INSERT OR IGNORE INTO vector_shard_repair_partitions SELECT b.projection,b.building_generation,m.partition_id FROM vector_shard_repairs b JOIN org_jobs j ON j.id=b.job_id JOIN {store} candidate ON candidate.id={wanted} AND candidate.agent_id=json_extract(j.params_json,'$.target.agentId') JOIN vector_shard_members m ON m.projection=b.projection AND m.embedding_id=candidate.id JOIN vector_shard_keys k ON k.id=m.partition_id AND k.retired_generation IS NULL AND k.generation<=b.active_generation WHERE b.projection='{base}' AND b.building_generation IS NOT NULL AND EXISTS(SELECT 1 FROM ({rows}) r,json_each(r.in_flight_jobs) labels WHERE labels.value=b.job_id);
 		UPDATE vector_shard_repairs SET phase=CASE WHEN phase='pending' THEN phase ELSE 'copying' END,cursor=CASE WHEN phase='pending' THEN cursor ELSE '' END WHERE projection='{base}' AND job_id IS NOT NULL AND changes()>0;
@@ -1040,6 +1056,7 @@ fn vector_dimensions(definition: &str) -> Result<Option<String>> {
 }
 
 fn vector_writer_version(conn: &mut dyn Connection, state: &Rows) -> Result<String> {
+    let removals = removals_pending(conn)?;
     let schema = query(conn, "PRAGMA schema_version", &[])?
         .first("schema_version")
         .and_then(Value::as_i64)
@@ -1054,7 +1071,8 @@ fn vector_writer_version(conn: &mut dyn Connection, state: &Rows) -> Result<Stri
         state.first("phase").and_then(Value::as_str),
         state.first("active_slot").and_then(Value::as_i64),
         state.first("active_generation").and_then(Value::as_i64),
-        state.first("building_generation").and_then(Value::as_i64)
+        state.first("building_generation").and_then(Value::as_i64),
+        removals
     ])
     .to_string())
 }
@@ -1194,6 +1212,7 @@ pub fn prepare_vector_admission_writer(
         .map_err(|e| Error::Invalid(e.to_string()))?;
     let movement = if available {
         vector_admission_move_sql(&VectorAdmissionMove {
+            removals: removals_pending(conn)?,
             base,
             store,
             table: &table,

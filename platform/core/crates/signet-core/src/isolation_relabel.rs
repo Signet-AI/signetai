@@ -169,19 +169,27 @@ fn blocked(tx: &mut Tx<'_>, status: &str, filters: &[&Filter]) -> Result<bool> {
     Ok(!tx.query(&sql, Params::Positional(&args))?.is_empty())
 }
 
-fn applies(tx: &mut Tx<'_>) -> Result<bool> {
+fn has_table(tx: &mut Tx<'_>) -> Result<bool> {
     Ok(!tx
         .query(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_jobs'",
             Params::Positional(&[]),
         )?
-        .is_empty()
+        .is_empty())
+}
+
+fn any_job(tx: &mut Tx<'_>, state: &str) -> Result<bool> {
+    Ok(has_table(tx)?
         && !tx
             .query(
-                &format!("SELECT 1 FROM org_jobs j WHERE {KINDS} LIMIT 1"),
+                &format!("SELECT 1 FROM org_jobs j WHERE {state}{KINDS} LIMIT 1"),
                 Params::Positional(&[]),
             )?
             .is_empty())
+}
+
+fn unsettled(tx: &mut Tx<'_>) -> Result<bool> {
+    any_job(tx, "(j.status='running' OR j.status='failed') AND ")
 }
 
 pub fn require_relabel_settled(
@@ -190,7 +198,7 @@ pub fn require_relabel_settled(
     reader: &ReaderInput,
     query: RelabelQuery<'_>,
 ) -> Result<()> {
-    if !applies(tx)? {
+    if !unsettled(tx)? {
         return Ok(());
     }
     let Some(audience) = audience(authority) else {
@@ -219,7 +227,7 @@ pub fn relabel_marker(
     query: RelabelQuery<'_>,
 ) -> Result<String> {
     require_relabel_settled(tx, authority, reader, query)?;
-    if !applies(tx)? {
+    if !any_job(tx, "")? {
         return Ok(String::new());
     }
     let Some(audience) = audience(authority) else {
@@ -244,11 +252,13 @@ pub fn relabel_marker(
 
 pub fn resolve_settled_reader_in_tx(tx: &mut Tx<'_>, reader: &ReaderInput) -> Result<ReadScope> {
     let scope = resolve_reader_in_tx(tx, reader)?;
-    let authority = crate::isolation_authorization::require_principal_in_tx(
-        tx,
-        &reader.principal,
-        Some(&reader.now),
-    )?;
-    require_relabel_settled(tx, &authority, reader, RelabelQuery::default())?;
+    if unsettled(tx)? {
+        let authority = crate::isolation_authorization::require_principal_in_tx(
+            tx,
+            &reader.principal,
+            Some(&reader.now),
+        )?;
+        require_relabel_settled(tx, &authority, reader, RelabelQuery::default())?;
+    }
     Ok(scope)
 }

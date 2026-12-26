@@ -12,6 +12,7 @@ use crate::isolation_contract::{
 };
 use crate::isolation_shards::{
     FencePhase, JobFence, cancel_fence_in_tx, prepare_fence_in_tx, publish_fence_in_tx,
+    sync_removal_writers_in_tx,
 };
 use crate::{Error, Result, Value};
 
@@ -289,6 +290,7 @@ impl Store<'_, '_> {
             "UPDATE org_jobs SET status='cancelled',finished_at=?,error=NULL WHERE id=?",
             &[now.into(), job_id.into()],
         )?;
+        sync_removal_writers_in_tx(self.tx)?;
         Ok(progress(
             job_id,
             ClassificationJobStatus::Cancelled,
@@ -372,6 +374,9 @@ impl Store<'_, '_> {
             "UPDATE org_jobs SET status='running',started_at=?,progress_json=? WHERE id=?",
             &[now.into(), json(&Cursor::START)?.into(), job_id.into()],
         )?;
+        if request.remove {
+            sync_removal_writers_in_tx(self.tx)?;
+        }
         self.audit(
             &request.actor,
             if request.remove {
@@ -554,6 +559,9 @@ impl Store<'_, '_> {
                 job_id.into(),
             ],
         )?;
+        if done && request.remove {
+            sync_removal_writers_in_tx(self.tx)?;
+        }
         Ok(progress(
             job_id,
             if done {

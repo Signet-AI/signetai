@@ -987,13 +987,28 @@ pub fn bridge(tx: &mut Tx<'_>, op: &str, payload: &serde_json::Value) -> Result<
     }
 }
 
-const VECTOR_WRITER_FINGERPRINT: &str = "SELECT (SELECT schema_version FROM pragma_schema_version)||'/'||(SELECT json_group_array(json_array(projection,store,phase,active_slot,active_generation,building_generation,job_id,source_root)) FROM vector_shard_repairs)||'/'||(SELECT coalesce(group_concat(name),'') FROM sqlite_temp_master WHERE type='trigger') AS fingerprint";
+const VECTOR_WRITER_FINGERPRINT: &str = "SELECT (SELECT schema_version FROM pragma_schema_version)||'/'||(SELECT json_group_array(json_array(projection,store,phase,active_slot,active_generation,building_generation,job_id,source_root)) FROM vector_shard_repairs)||'/'||(SELECT coalesce(group_concat(name),'') FROM sqlite_temp_master WHERE type='trigger')||'/'||(SELECT count(*) FROM org_jobs WHERE (status='running' OR status='failed') AND (kind='unclassify' OR kind='classify-cancelling')) AS fingerprint";
 
 fn vector_writer_fingerprint(tx: &mut Tx<'_>) -> Result<Value> {
     query(tx, VECTOR_WRITER_FINGERPRINT, &[])?
         .first("fingerprint")
         .cloned()
         .ok_or_else(|| Error::Invalid("vector_writer_fingerprint_missing".into()))
+}
+
+pub(crate) fn sync_removal_writers_in_tx(tx: &mut Tx<'_>) -> Result<()> {
+    let pending = tx.removals_pending()?;
+    let installed = query(
+        tx,
+        "SELECT instr(sql,'classify-cancelling')>0 removing FROM sqlite_master WHERE type='trigger' AND name='fts_admission_memories_fts_au'",
+        &[],
+    )?
+    .first("removing")
+    .and_then(Value::as_i64);
+    if installed.is_some_and(|removing| (removing != 0) != pending) {
+        tx.prepare_fts_writer()?;
+    }
+    bind_vector_writers_in_tx(tx)
 }
 
 pub fn bind_vector_writers_in_tx(tx: &mut Tx<'_>) -> Result<()> {

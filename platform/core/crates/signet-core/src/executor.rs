@@ -212,6 +212,10 @@ impl Tx<'_> {
         crate::migrations::backfill_evidence_citations(self.conn)
     }
 
+    pub(crate) fn removals_pending(&mut self) -> Result<bool> {
+        crate::compartments::removals_pending(self.conn)
+    }
+
     pub(crate) fn prepare_vector_writer(&mut self, base: &str, store: &str) -> Result<bool> {
         crate::compartments::prepare_vector_admission_writer(self.conn, base, store, true)
     }

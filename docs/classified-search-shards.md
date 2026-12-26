@@ -86,9 +86,12 @@ from several reads must compare the marker after its last read, because a whole
 job can run between two of them. Write paths must stay outside the barrier, or
 evidence capture stops while a job runs.
 
-The persisted FTS triggers embed the in-flight job predicate, so changing it
-changes schema SQL. The frozen-schema parity driver maps the current predicate
-back to the reference one.
+Matching rows against removals costs every admitted row, so persisted and
+temporary admission triggers carry that arm only while a removal or cancellation
+is unsettled. A transition that makes one unsettled must call
+`sync_removal_writers_in_tx` in the same transaction
+(`isolation_classifications/jobs.rs`), or outsiders see relabeled rows early. A
+stale removal arm only costs time.
 
 ## Keyword admission is journaled by schema triggers
 

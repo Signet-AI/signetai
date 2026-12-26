@@ -254,7 +254,8 @@ fn move_row(
         &[base.into(), generation.into(), id.into()],
     )?;
     if member.is_empty() {
-        let rows = compartments::vector_admission_rows_sql(store, "?", Some(base))?;
+        let rows =
+            compartments::vector_admission_rows_sql(store, "?", Some(base), movement.removals)?;
         if !query(
             tx,
             &format!(
@@ -289,6 +290,7 @@ fn verify_row(
     generation: i64,
     dims: u32,
     id: &str,
+    removals: bool,
 ) -> Result<()> {
     let applicable = format!(
         "SELECT id FROM org_jobs WHERE {} OR (kind='classify-preparing' AND id=(SELECT job_id FROM vector_shard_repairs WHERE projection='{base}'))",
@@ -299,7 +301,7 @@ fn verify_row(
             "json_array({alias}.agent_id,{alias}.visibility,{alias}.project,{alias}.compartment_id,{alias}.embedding_compartment_id,json((SELECT json_group_array(value) FROM (SELECT value FROM json_each({alias}.in_flight_jobs) WHERE value IN ({applicable}) ORDER BY value))),{alias}.recall_kind)"
         )
     };
-    let rows = compartments::vector_admission_rows_sql(store, "?", Some(base))?;
+    let rows = compartments::vector_admission_rows_sql(store, "?", Some(base), removals)?;
     let expected = query(
         tx,
         &format!(
@@ -511,13 +513,18 @@ pub(crate) fn repair_kernel(
     let mut bytes = 0_u64;
     let mut processed = 0_u64;
     let mut last = cursor;
+    let removals = tx.removals_pending()?;
     for index in 0..page.len() {
         let id = page
             .value(index, "id")
             .and_then(Value::as_str)
             .ok_or_else(|| Error::Invalid("Invalid vector cursor".into()))?;
-        let admission =
-            compartments::vector_admission_rows_sql(store, "_budget_embedding.id", Some(base))?;
+        let admission = compartments::vector_admission_rows_sql(
+            store,
+            "_budget_embedding.id",
+            Some(base),
+            removals,
+        )?;
         let size = query(
             tx,
             &format!(
@@ -539,6 +546,7 @@ pub(crate) fn repair_kernel(
             move_row(
                 tx,
                 &compartments::VectorAdmissionMove {
+                    removals,
                     base,
                     store,
                     table: &target,
@@ -551,7 +559,7 @@ pub(crate) fn repair_kernel(
                 id,
             )?;
         } else {
-            verify_row(tx, base, store, &target, generation, dims, id)?;
+            verify_row(tx, base, store, &target, generation, dims, id, removals)?;
         }
         if replay_dirty {
             run(
@@ -791,6 +799,7 @@ fn ids(rows: &Rows, field: &str) -> Result<Vec<String>> {
 }
 
 struct JobRepair<'a> {
+    removals: bool,
     base: &'a str,
     store: &'a str,
     job: &'a str,
@@ -803,8 +812,12 @@ struct JobRepair<'a> {
 
 impl JobRepair<'_> {
     fn enroll(&self, tx: &mut Tx<'_>, id: &str) -> Result<()> {
-        let rows =
-            compartments::vector_admission_rows_sql(self.store, "candidate.id", Some(self.base))?;
+        let rows = compartments::vector_admission_rows_sql(
+            self.store,
+            "candidate.id",
+            Some(self.base),
+            self.removals,
+        )?;
         let parts = query(
             tx,
             &format!(
@@ -851,6 +864,7 @@ impl JobRepair<'_> {
 
     fn movement(&self) -> compartments::VectorAdmissionMove<'_> {
         compartments::VectorAdmissionMove {
+            removals: self.removals,
             base: self.base,
             store: self.store,
             table: &self.table,
@@ -943,7 +957,9 @@ pub(crate) fn step_job(
         "CREATE TEMP TABLE IF NOT EXISTS _vector_admission_wanted(id TEXT PRIMARY KEY)",
         &[],
     )?;
+    let removals = tx.removals_pending()?;
     let repair = JobRepair {
+        removals,
         base,
         store,
         job: &job,
@@ -1036,7 +1052,16 @@ pub(crate) fn step_job(
         if copying {
             repair.relocate(tx, id)?;
         } else {
-            verify_row(tx, base, store, &repair.table, generation, dims, id)?;
+            verify_row(
+                tx,
+                base,
+                store,
+                &repair.table,
+                generation,
+                dims,
+                id,
+                repair.removals,
+            )?;
         }
         last = id;
         processed += 1;

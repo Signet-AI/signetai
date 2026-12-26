@@ -233,11 +233,15 @@ fn hidden_agent(tx: &mut Tx<'_>, authority: &Authority, agent_id: &str) -> Resul
         "SELECT 1 FROM classification_assignments ca WHERE ca.target_kind='agent' AND ca.target_id=? AND NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=ca.classification_id AND {AUDIENCE})"
     );
     if table_exists(tx, "org_jobs")? {
-        sql.push_str(&format!(
-            " UNION ALL SELECT 1 FROM org_jobs j WHERE {} AND json_extract(j.params_json,'$.target.kind')='agent' AND json_extract(j.params_json,'$.target.agentId')=?",
-            crate::read_scope::in_flight_classification_sql("j")?
-        ));
-        args.extend([user.into(), user.into(), agent_id.into()]);
+        for predicate in [
+            crate::read_scope::in_flight_classification_sql("j")?,
+            crate::read_scope::in_flight_removal_sql("j")?,
+        ] {
+            sql.push_str(&format!(
+                " UNION ALL SELECT 1 FROM org_jobs j WHERE {predicate} AND json_extract(j.params_json,'$.target.kind')='agent' AND json_extract(j.params_json,'$.target.agentId')=?"
+            ));
+            args.extend([user.into(), user.into(), agent_id.into()]);
+        }
     }
     Ok(!rows(tx, &format!("{sql} LIMIT 1"), &args)?.is_empty())
 }
@@ -358,15 +362,21 @@ fn in_flight(tx: &mut Tx<'_>, user_id: &str) -> Result<bool> {
     if !table_exists(tx, "org_jobs")? {
         return Ok(false);
     }
-    Ok(!rows(
-        tx,
-        &format!(
-            "SELECT 1 FROM org_jobs j WHERE {} LIMIT 1",
-            crate::read_scope::in_flight_classification_sql("j")?
-        ),
-        &[user_id.into(), user_id.into()],
-    )?
-    .is_empty())
+    for predicate in [
+        crate::read_scope::in_flight_classification_sql("j")?,
+        crate::read_scope::in_flight_removal_sql("j")?,
+    ] {
+        if !rows(
+            tx,
+            &format!("SELECT 1 FROM org_jobs j WHERE {predicate} LIMIT 1"),
+            &[user_id.into(), user_id.into()],
+        )?
+        .is_empty()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn resolve_scope_in_tx(
