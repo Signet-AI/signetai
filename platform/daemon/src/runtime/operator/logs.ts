@@ -64,7 +64,9 @@ logger.on("log", (entry: LogEntry) => {
 	if (!entry.subject && (!systemCategories.has(entry.category) || entry.data !== undefined)) return;
 	const key = entry.subject ? JSON.stringify([entry.subject.agentId, entry.subject.compartmentId]) : "system";
 	const bucket = recent.get(key) ?? [];
-	if (!recent.has(key) && recent.size >= 1024) return;
+	recent.delete(key);
+	const oldest = recent.keys().next().value;
+	if (oldest !== undefined && recent.size >= 1024) recent.delete(oldest);
 	bucket.push({ ...view(entry), ...(entry.subject ? { subject: entry.subject } : {}) });
 	if (bucket.length > 500) bucket.shift();
 	recent.set(key, bucket);
