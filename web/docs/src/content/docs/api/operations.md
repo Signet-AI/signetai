@@ -990,6 +990,10 @@ body.
 }
 ```
 
+If the integrity check fails, `integrity.ok` is `false`, `summary` starts with
+`blocked:`, and nothing is checked or written after it. Back up the database
+and repair it before you run this again.
+
 Read `fts.message` for the full-text result. `embeddings.totalMissing` covers
 only this batch; use
 [`GET /api/repair/embedding-gaps`](#get-apirepairembedding-gaps) for one
