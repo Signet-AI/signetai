@@ -2015,6 +2015,13 @@
             "op": {
               "const": "settled",
               "type": "string"
+            },
+            "since": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -2396,12 +2403,16 @@
     },
     "ClassificationRelabelMarker": {
       "properties": {
+        "changed": {
+          "type": "boolean"
+        },
         "marker": {
           "type": "string"
         }
       },
       "required": [
-        "marker"
+        "marker",
+        "changed"
       ],
       "title": "ClassificationRelabelMarker",
       "type": "object"
