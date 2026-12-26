@@ -417,4 +417,30 @@ describe("hook injection read scope", () => {
 		expect(await start(user("usr_bob"), "route-bob")).not.toContain("HRSECRET");
 		expect(await start(user("usr_alice"), "route-alice")).toContain("HRSECRET");
 	});
+
+	it("injects no memory and says why while classification labels are changing", async () => {
+		write(
+			`INSERT INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES('job_relabel','classify','running','{"op":"enqueue","id":"cls_hr","target":{"kind":"agent","id":"default","agentId":"default"}}',?,?)`,
+			at(0),
+			at(0),
+		);
+		try {
+			const started = await sessionStart("start-relabel", inside());
+			expect(started).toContain("classification_pending");
+			expect(started).not.toContain("HRSECRET");
+			const prompted = await prompt("prompt-relabel", "Tell me about Atlas", inside());
+			expect(prompted.warnings?.join(" ")).toContain("classification_pending");
+			expect(prompted.memoryCount).toBe(0);
+			expect(prompted.inject).not.toContain("HRSECRET");
+			const compacted = await handlePreCompaction(
+				{ author: { userId: null, credential: "local" }, harness: "codex", sessionKey: "compact-relabel" },
+				inside(),
+				[],
+			);
+			expect(compacted.summaryPrompt).toContain("classification_pending");
+			expect(compacted.summaryPrompt).not.toContain("Recent memories");
+		} finally {
+			write("DELETE FROM org_jobs WHERE id='job_relabel'");
+		}
+	});
 });

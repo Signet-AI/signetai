@@ -1,6 +1,6 @@
 import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import type { ReadScope } from "../../recall/scope/read-scope";
-import { ftsRepairPendingResponse } from "../../db/integrity/fts-read-status";
+import { readPendingResponse } from "../../db/integrity/read-pending";
 import { principalMessageReadScope } from "../../auth/message-read-scope";
 import {
 	getHookUploadForSessionEnd,
@@ -1502,7 +1502,7 @@ function registerRecall(app: Hono): void {
 				rethrowCoreIsolationError(e);
 				logger.error("hooks", "Recall hook failed", e as Error);
 				c.header("x-signet-operation-cause", normalizePipelineCause(e));
-				return ftsRepairPendingResponse(e, c) ?? c.json({ error: "Hook execution failed" }, 500);
+				return readPendingResponse(e, c) ?? c.json({ error: "Hook execution failed" }, 500);
 			}
 		});
 	});

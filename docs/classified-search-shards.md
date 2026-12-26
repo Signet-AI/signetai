@@ -69,6 +69,16 @@ unmoved rows. A job that exhausts its batch retries after applying an assignment
 restriction until the classification is retried or removed, rather than
 re-exposing unmoved evidence. It no longer holds the agent’s queue.
 
+## Label pages are not atomic, so reads wait
+
+Relabeling runs in deadline-bound pages, so between publication and the last page
+the rows of one job carry mixed labels. `require_relabel_settled` in
+`isolation_scope.rs` refuses reads for that window. Core search and content reads
+call it themselves. Daemon reads that run their own SQL do not inherit it: they
+must resolve their scope through `resolveRouteReadScope` or
+`resolvePrincipalReadScope`, or call `gateRelabelRead`. Write paths and internal
+reads must stay outside the barrier, or evidence capture stops while a job runs.
+
 ## Keyword admission is journaled by schema triggers
 
 Keyword admission partitions are journaled by triggers

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { dreamingCompartments, type ReaderInput, type ScopeSource } from "@signet/core-binding";
 import { isolationPrincipal, type Principal } from "../../auth/principal";
+import { hasDbAccessor } from "../../db/owner/accessor";
 export const readVisibilitySchema = z.object({
 	organizationMode: z.boolean().optional(),
 	compartments: z.union([z.literal("all"), z.array(z.number().int().positive())]),
@@ -79,4 +80,19 @@ export function scopeReader(scope: ReadScope): ReaderInput {
 		requestedReach: scope.reach,
 		projects: scope.projects === null ? null : [...scope.projects],
 	};
+}
+export async function assertRelabelSettled(reader: ReaderInput): Promise<void> {
+	if (!hasDbAccessor()) return;
+	const { classificationCall } = await import("../../memory/classifications/classifications");
+	await classificationCall({ op: "classification.read", payload: { reader, read: { op: "settled" } } });
+}
+export async function relabelPending(scope: ReadScope): Promise<boolean> {
+	if (!scope.source || !("reader" in scope.source)) return false;
+	try {
+		await assertRelabelSettled(scopeReader(scope));
+		return false;
+	} catch (error) {
+		if (error instanceof Error && error.message === "classification_pending") return true;
+		throw error;
+	}
 }

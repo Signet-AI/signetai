@@ -651,7 +651,10 @@ show as is. A bypassed session adds `bypassed: true`; an internal call adds
 **Errors:** `400` missing fields, invalid `aggregateBudget` (`small`,
 `medium`, `large`), or invalid `time`; `403`; `409` runtime-path conflict;
 `503` with `reason: "fts_shard_repair_pending"`, `retryable: true`, and
-`Retry-After: 1` while the keyword index is being repaired.
+`Retry-After: 1` while the keyword index is being repaired; `503` with
+`reason: "classification_pending"` while classification labels are changing.
+Session start, prompt submit, and pre-compaction answer `200` instead, inject
+no memory, and name `classification_pending` in the response.
 
 ### POST /api/hooks/pre-compaction
 

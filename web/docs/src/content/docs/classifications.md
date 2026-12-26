@@ -65,7 +65,10 @@ From the dashboard, choose **Classify…** on a memory, session, source, or agen
 Applying or removing a classification starts a tracked job that continues after a daemon restart.
 
 - Matching material hides as soon as the job is accepted, before it finishes.
+- People who can read the affected material get `classification_pending` (HTTP `503`, with `Retry-After`) instead of search results, lists, or records for that agent until every label is written. They never see a half-updated set. People outside the audience see no change in how their reads behave while a classification is applied.
+- Automatic context injection skips memory during that time and says why in `warnings`. Prompts and transcripts are still recorded.
 - If the job fails, the restriction stays in place. Retry the classification, or have a compliance officer remove it.
+- A job that fails partway keeps reads of that agent pending until the retry or removal finishes.
 
 ### Superseded memories
 

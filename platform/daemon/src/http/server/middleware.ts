@@ -6,12 +6,13 @@ import { isIP } from "node:net";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
-import { ftsRepairPendingResponse } from "../../db/integrity/fts-read-status";
+import { readPendingResponse } from "../../db/integrity/read-pending";
 import { cors } from "hono/cors";
 import { isAuthOpenPath } from "../../auth";
 import { organizationReadRequest } from "../../auth/agent-access";
 import { createIdentityMiddleware, failure } from "../../auth/identity-middleware";
 import { classifyCoreIsolationError } from "../../auth/write-destination";
+import { recheckRelabelRead } from "../../recall/scope/relabel-gate";
 import { bufferReadAudit } from "../../auth/organization-runtime";
 import { logger } from "../../runtime/logging/logger";
 import { hostRouteGuard } from "./host-route-guard";
@@ -39,7 +40,7 @@ function isForeignBrowserWrite(c: Context): boolean {
 
 export function registerGlobalMiddleware(app: Hono): void {
 	app.onError((error, context) => {
-		const pending = ftsRepairPendingResponse(error, context);
+		const pending = readPendingResponse(error, context);
 		if (pending) return pending;
 		if (isDbOwnerUnavailable(error)) {
 			context.header("Retry-After", "1");
@@ -55,6 +56,7 @@ export function registerGlobalMiddleware(app: Hono): void {
 		return context.text("Internal Server Error", 500);
 	});
 	app.use("*", ownerRequestProfiling(process.env.SIGNET_DB_PROFILE === "1"));
+	app.use("*", recheckRelabelRead);
 	app.use(
 		"*",
 		cors({

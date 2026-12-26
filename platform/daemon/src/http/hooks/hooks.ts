@@ -29,6 +29,7 @@ import {
 	readScopeSql,
 } from "@signet/core";
 import { emitLifecycleProvider } from "@signet/lifecycle-proof";
+import { relabelPending } from "../../recall/scope/read-scope";
 import { CLIENT_TRANSCRIPT_MAX_BYTES, readClientTranscriptFile } from "../../transcripts/capture/client-file";
 import { ensureAgentRegistered, getAgentScope, resolveAgentId } from "../../agents/identity/agent-id";
 import { applyTokenBudget, selectWithEstimatedTokenBudget } from "../../recall/context/budget";
@@ -756,6 +757,15 @@ export async function handleSessionStart(
 			warnings: warnings?.length ? warnings : undefined,
 		});
 	}
+	if (await relabelPending(scope))
+		return attachPromptContext({
+			identity: { name: "Agent" },
+			memories: [],
+			stableSystemPrompt,
+			dynamicContext: RELABEL_NOTICE,
+			inject: `${stableSystemPrompt}\n${RELABEL_NOTICE}`,
+			warnings: [RELABEL_NOTICE],
+		});
 	pruneSessionEndTelemetry();
 	clearSessionEndTelemetry({
 		agentId,
@@ -1419,7 +1429,8 @@ ${guidelines}
 
 `;
 
-	if (config.includeRecentMemories !== false) {
+	if (await relabelPending(scope)) summaryPrompt += `\n${RELABEL_NOTICE}\n`;
+	else if (config.includeRecentMemories !== false) {
 		const configuredLimit =
 			typeof config.memoryLimit === "number" && Number.isFinite(config.memoryLimit) ? config.memoryLimit : 5;
 		const memoryLimit = Math.max(0, Math.min(50, Math.trunc(configuredLimit)));
@@ -1801,6 +1812,7 @@ async function submitUserPrompt(
 			() => controller.abort(new Error("Prompt-submit recall exceeded its deadline")),
 			timeoutMs,
 		);
+		if (await relabelPending(promptScope)) throw new Error("classification_pending");
 		const readScope = promptScope;
 		const providerOutcome = recallPromptEntityContext(deps, {
 			userMessage,
@@ -1867,6 +1879,7 @@ async function submitUserPrompt(
 			promptHandledAtMs: providerStartTime,
 		});
 		const recall = providerResult.context;
+		if (await relabelPending(promptScope)) throw new Error("classification_pending");
 		const claimed =
 			recall.results.length > 0
 				? await claimRecallItemsAsync({
@@ -1989,10 +2002,16 @@ async function submitUserPrompt(
 			inject: "",
 			memoryCount: 0,
 			engine: "provider-error",
-			warnings: [...(warnings ?? []), "Prompt recall unavailable"],
+			warnings: [
+				...(warnings ?? []),
+				e instanceof Error && e.message === "classification_pending" ? RELABEL_NOTICE : "Prompt recall unavailable",
+			],
 		};
 	}
 }
+
+const RELABEL_NOTICE =
+	"classification_pending: Signet is relabeling this agent's memory, so no memory was injected. Retry shortly.";
 
 const PROMPT_RECALL_SURFACE = "api.hooks.user-prompt-submit";
 

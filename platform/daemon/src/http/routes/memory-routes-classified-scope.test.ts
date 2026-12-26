@@ -1,11 +1,13 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compartmentFor } from "@signet/core";
 import { Hono } from "hono";
 import type { Principal } from "../../auth/principal";
+import { readPendingResponse } from "../../db/integrity/read-pending";
+import { recheckRelabelRead } from "../../recall/scope/relabel-gate";
 
 const previousSignetPath = process.env.SIGNET_PATH;
 const NOW = "2026-11-20T10:00:00.000Z";
@@ -25,13 +27,20 @@ function legacyReader(): Principal {
 	});
 }
 
-function app(principal: Principal): Hono {
+function app(principal: Principal, duringRecall: () => void = () => {}): Hono {
 	const hono = new Hono();
 	hono.use("*", async (c, next) => {
 		c.set("principal", principal);
 		await next();
 	});
-	routes.registerMemoryRoutes(hono, { fetchEmbedding: async () => null });
+	hono.use("*", recheckRelabelRead);
+	hono.onError((error, c) => readPendingResponse(error, c) ?? c.text(error.message, 500));
+	routes.registerMemoryRoutes(hono, {
+		fetchEmbedding: async () => {
+			duringRecall();
+			return null;
+		},
+	});
 	return hono;
 }
 
@@ -109,5 +118,73 @@ describe("memory read routes resolve the caller's classification scope", () => {
 		expect((await ids(hono, "/api/memories?agentId=default")).ids).toEqual(["hr-note", "public-note"]);
 		expect((await ids(hono, "/api/memories?agentId=all")).ids).toEqual(["hr-note", "public-note"]);
 		expect((await hono.request("http://localhost/api/memory/hr-note?agentId=default")).status).toBe(200);
+	});
+});
+
+function relabelJob(status: "running" | "complete", agentId = "default"): void {
+	db.getDbAccessor().withWriteTx((write) => {
+		write
+			.prepare(
+				"INSERT OR REPLACE INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES('job_relabel','classify',?,?,?,?)",
+			)
+			.run(
+				status,
+				JSON.stringify({ op: "enqueue", id: "cls_hr", target: { kind: "agent", id: agentId, agentId } }),
+				NOW,
+				NOW,
+			);
+	});
+}
+
+function recall(hono: Hono) {
+	return hono.request("http://localhost/api/memory/recall", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ query: "quarterly", agentId: "default" }),
+	});
+}
+
+const reads = [
+	"/memory/search?q=quarterly&agentId=default",
+	"/api/memories?agentId=default",
+	"/api/memory/hr-note?agentId=default",
+];
+
+describe("memory read routes while classification labels are changing", () => {
+	afterEach(() => {
+		db.getDbAccessor().withWriteTx((write) => {
+			write.prepare("DELETE FROM org_jobs WHERE id='job_relabel'").run();
+		});
+	});
+
+	it("answers every entitled read with a retryable classification_pending", async () => {
+		const hono = app(principals.localPrincipal());
+		relabelJob("running");
+		for (const response of [
+			...(await Promise.all(reads.map((path) => hono.request(`http://localhost${path}`)))),
+			await recall(hono),
+		]) {
+			expect(response.status).toBe(503);
+			expect(response.headers.get("retry-after")).toBe("1");
+			expect(await response.json()).toMatchObject({ reason: "classification_pending", retryable: true });
+		}
+		relabelJob("complete");
+		for (const path of reads) expect((await hono.request(`http://localhost${path}`)).status).toBe(200);
+		expect((await recall(hono)).status).toBe(200);
+	});
+
+	it("leaves a credential outside every audience and another agent's job unaffected", async () => {
+		relabelJob("running");
+		const outsider = app(legacyReader());
+		expect(await ids(outsider, "/api/memories?agentId=default")).toEqual({ status: 200, ids: [] });
+		expect((await outsider.request("http://localhost/api/memory/hr-note?agentId=default")).status).toBe(404);
+		relabelJob("running", "someone-else");
+		expect((await ids(app(principals.localPrincipal()), "/api/memories?agentId=default")).status).toBe(200);
+	});
+
+	it("discards a response when a job is admitted while it is being built", async () => {
+		const response = await recall(app(principals.localPrincipal(), () => relabelJob("running")));
+		expect(response.status).toBe(503);
+		expect(await response.json()).toMatchObject({ reason: "classification_pending" });
 	});
 });
