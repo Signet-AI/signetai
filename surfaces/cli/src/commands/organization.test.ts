@@ -107,8 +107,9 @@ test("classification definition commands keep audience principals explicit", asy
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(request) {
+			const url = new URL(request.url);
 			calls.push({
-				path: new URL(request.url).pathname,
+				path: `${url.pathname}${url.search}`,
 				method: request.method,
 				body: request.method === "GET" ? null : await request.json(),
 			});
@@ -120,6 +121,8 @@ test("classification definition commands keep audience principals explicit", asy
 			["classification", "create", "HR", "--audience", "group:grp_hr", "user:usr_carol"],
 			["classification", "audience", "cls_hr", "--audience", "group:grp_hr"],
 			["classification", "list"],
+			["classification", "jobs"],
+			["classification", "jobs", "--limit", "20", "--cursor", "next"],
 			["classification", "cancel", "job_1"],
 			["org", "agents", "list"],
 		]) {
@@ -144,6 +147,8 @@ test("classification definition commands keep audience principals explicit", asy
 			},
 			{ path: "/api/classifications/cls_hr/audience", method: "PUT", body: [{ kind: "group", id: "grp_hr" }] },
 			{ path: "/api/classifications", method: "GET", body: null },
+			{ path: "/api/classifications/jobs", method: "GET", body: null },
+			{ path: "/api/classifications/jobs?limit=20&cursor=next", method: "GET", body: null },
 			{ path: "/api/classifications/jobs/job_1/cancel", method: "POST", body: {} },
 			{ path: "/api/agents", method: "GET", body: null },
 		]);

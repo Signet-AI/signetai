@@ -257,6 +257,7 @@ const remoteCommands = new Set([
 	"classification list",
 	"classification create",
 	"classification audience",
+	"classification jobs",
 	"classification cancel",
 	"classify",
 ]);

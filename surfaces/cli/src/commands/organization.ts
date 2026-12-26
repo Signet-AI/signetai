@@ -31,6 +31,8 @@ interface Options {
 	export?: boolean;
 	user?: string;
 	kind?: string;
+	limit?: string;
+	cursor?: string;
 	revision?: string;
 	plan?: string;
 	name?: string;
@@ -415,6 +417,17 @@ export function registerOrganizationCommands(program: Command, deps: Organizatio
 			run((transport, opts, args) =>
 				transport.request("PUT", `/api/classifications/${encoded(args)}/audience`, { body: audience(opts.audience) }),
 			),
+		);
+	standard(classification.command("jobs").description("List unfinished and failed classification jobs"))
+		.option("--limit <count>", "Jobs per page, 1 to 100")
+		.option("--cursor <cursor>", "Continue from nextCursor")
+		.action(
+			run((transport, opts) => {
+				const query = new URLSearchParams();
+				if (opts.limit) query.set("limit", opts.limit);
+				if (opts.cursor) query.set("cursor", opts.cursor);
+				return transport.get(`/api/classifications/jobs${query.size ? `?${query}` : ""}`);
+			}),
 		);
 	standard(classification.command("cancel <job>").description("Cancel a job, or retry or undo a failed one")).action(
 		run((transport, _opts, args) => transport.post(`/api/classifications/jobs/${encoded(args)}/cancel`, {})),
