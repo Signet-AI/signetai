@@ -45,7 +45,11 @@ describe("isRetryableWritePressure", () => {
 
 	it("leaves other failures alone so they still surface as errors", () => {
 		expect(isRetryableWritePressure(new DbOwnerDeadlineError("job-1"))).toBe(true);
-		expect(isRetryableWritePressure(new DbOwnerRetiredError("job-1"))).toBe(true);
+		expect(
+			isRetryableWritePressure(
+				new DbOwnerRetiredError({ id: "job-1", operation: "test.job", lane: "write", enqueuedAt: 0 }, 0),
+			),
+		).toBe(true);
 		expect(isRetryableWritePressure(new Error("UNIQUE constraint failed: agents.id"))).toBe(false);
 		expect(isRetryableWritePressure("queue full")).toBe(false);
 	});

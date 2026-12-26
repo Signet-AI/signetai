@@ -1900,6 +1900,34 @@ describe("DB owner client", () => {
 		expect(rows).toEqual([{ id: "m1" }]);
 	});
 
+	test("names the stuck operation to jobs that lose their owner", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
+		const stuck = client.submit(
+			{
+				kind: "query",
+				statement: {
+					sql: "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT SUM(x) FROM n",
+					result: "get",
+					readonly: true,
+				},
+			},
+			{ operation: "test.stuck-read", lane: "read", deadlineMs: 100 },
+		);
+		const expired = rejected(stuck.result);
+		const waiting = client.submit(
+			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
+			{ operation: "test.waiting-write", lane: "write", deadlineMs: 10_000 },
+		);
+		const error = await rejected(waiting.result);
+		expect(await expired).toBeInstanceOf(DbOwnerDeadlineError);
+		expect(error).toMatchObject({ code: "owner_retired" });
+		expect(String(error)).toContain(`job ${stuck.job.id} exceeded its hard deadline (test.stuck-read, read lane, `);
+		expect(String(error)).toMatch(/waited \d+ ms, ran \d+ ms\)$/);
+	});
+
 	test("redispatches a never-dispatched write across hard retirement", async () => {
 		const database = makeDb();
 		directory = database.directory;
