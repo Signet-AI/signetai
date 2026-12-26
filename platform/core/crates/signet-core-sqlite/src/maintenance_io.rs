@@ -70,6 +70,8 @@ pub(crate) fn open(path: &str, flags: OpenFlags) -> Result<rusqlite::Connection>
         let vfs = Box::into_raw(Box::new(sqlite3_vfs {
             pNext: ptr::null_mut(),
             zName: c"signet-owner".as_ptr(),
+            szOsFile: methods_offset(original) as c_int
+                + size_of::<*mut OwnerFileMethods>() as c_int,
             xOpen: Some(open_file),
             ..*original
         }));
@@ -95,6 +97,17 @@ struct OwnerFileMethods {
     original: *const sqlite3_io_methods,
 }
 
+unsafe fn methods_offset(vfs: *const sqlite3_vfs) -> usize {
+    unsafe { (*vfs).szOsFile as usize }.next_multiple_of(align_of::<*mut OwnerFileMethods>())
+}
+
+unsafe fn owner_methods(file: *mut sqlite3_file) -> *mut *mut OwnerFileMethods {
+    unsafe {
+        file.byte_add(methods_offset(DEFAULT_VFS.load(Relaxed)))
+            .cast()
+    }
+}
+
 unsafe extern "C" fn open_file(
     _: *mut sqlite3_vfs,
     name: sqlite3_filename,
@@ -113,7 +126,7 @@ unsafe extern "C" fn open_file(
             && !original.is_null()
             && flags & (SQLITE_OPEN_MAIN_DB | SQLITE_OPEN_WAL) != 0
         {
-            (*file).pMethods = Box::into_raw(Box::new(OwnerFileMethods {
+            let methods = Box::into_raw(Box::new(OwnerFileMethods {
                 methods: sqlite3_io_methods {
                     xClose: Some(close_file),
                     xWrite: Some(write_file),
@@ -121,8 +134,9 @@ unsafe extern "C" fn open_file(
                     ..*original
                 },
                 original,
-            }))
-            .cast();
+            }));
+            owner_methods(file).write(methods);
+            (*file).pMethods = methods.cast();
         }
         code
     }
@@ -130,7 +144,7 @@ unsafe extern "C" fn open_file(
 
 unsafe extern "C" fn close_file(file: *mut sqlite3_file) -> c_int {
     unsafe {
-        let methods = Box::from_raw((*file).pMethods.cast_mut().cast::<OwnerFileMethods>());
+        let methods = Box::from_raw(owner_methods(file).read());
         (*file).pMethods = methods.original;
         (*methods.original)
             .xClose
@@ -148,7 +162,7 @@ unsafe extern "C" fn write_file(
         return SQLITE_IOERR_WRITE;
     }
     unsafe {
-        let original = (*(*file).pMethods.cast::<OwnerFileMethods>()).original;
+        let original = (*owner_methods(file).read()).original;
         (*original)
             .xWrite
             .map_or(SQLITE_IOERR_WRITE, |write| write(file, data, len, offset))
@@ -160,7 +174,7 @@ unsafe extern "C" fn file_control(file: *mut sqlite3_file, op: c_int, arg: *mut 
         return SQLITE_IOERR_WRITE;
     }
     unsafe {
-        let original = (*(*file).pMethods.cast::<OwnerFileMethods>()).original;
+        let original = (*owner_methods(file).read()).original;
         (*original)
             .xFileControl
             .map_or(SQLITE_NOTFOUND, |control| control(file, op, arg))
