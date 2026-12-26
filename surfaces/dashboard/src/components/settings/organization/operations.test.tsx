@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ChangePasswordGroup, DiagnosticsGroup, PASSWORD_RESET_COMMAND } from "./operations";
+import { ChangePasswordGroup, DiagnosticsGroup, PASSWORD_RESET_COMMAND, ExportGroup } from "./operations";
 
 describe("organization operations in Settings", () => {
 	test("password change sits beside the host-only reset command", () => {
@@ -26,5 +26,9 @@ describe("organization operations in Settings", () => {
 		);
 		expect(supervised).toContain("Asks systemd to restart the daemon.");
 		expect(supervised).toContain("Preview only");
+	});
+
+	test("export names the CLI command that writes the same stream", () => {
+		expect(renderToStaticMarkup(createElement(ExportGroup))).toContain("signet export --org --all");
 	});
 });

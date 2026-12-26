@@ -1,4 +1,4 @@
-import { Command } from "commander";
+import type { Command } from "commander";
 import chalk from "chalk";
 
 const CDP_DEFAULT_PORT = 9222;
@@ -775,7 +775,7 @@ async function cmdTask(task: string, opts: { port: number; passive: boolean }): 
 		const body = bodyResult?.value ?? "";
 
 		console.log(chalk.bold(`\n  Task: ${task}`));
-		console.log(chalk.dim(`  Mode: ${opts.passive ? "passive (observe only)" : "active (agent drives)"}`));
+		console.log(chalk.dim(`  Mode: ${opts.passive ? "passive" : "active"}`));
 		console.log();
 		console.log(chalk.cyan("  Current Context:"));
 		console.log(chalk.dim(`    URL:   ${url}`));
@@ -785,22 +785,7 @@ async function cmdTask(task: string, opts: { port: number; passive: boolean }): 
 		}
 		console.log();
 
-		if (opts.passive) {
-			console.log(
-				chalk.yellow(
-					"  --passive mode: context captured. Agent observation only.\n" +
-						"  (LLM-driven task execution requires --active and Phase 3 integration.)",
-				),
-			);
-		} else {
-			console.log(
-				chalk.yellow(
-					"  --active mode: CDP bridge ready.\n" +
-						"  Full LLM-driven task execution lands in Phase 3 (event bus integration).\n" +
-						"  For now: context is captured and available for agent use.",
-				),
-			);
-		}
+		console.log(chalk.yellow("  Context captured. No agent runs the task."));
 		emitEvent("browser.extract", {
 			data: { task, title, url, bodyPreview: body.slice(0, 500), mode: opts.passive ? "passive" : "active" },
 			source: url,
@@ -815,15 +800,15 @@ async function cmdTask(task: string, opts: { port: number; passive: boolean }): 
 export function registerBrowseCommand(program: Command): void {
 	const browseCmd = program
 		.command("browse")
-		.description("CDP browser bridge — pilot, observe, and extract from Chrome")
+		.description("CDP browser bridge — navigate, observe, and extract from Chrome")
 		.option("-p, --port <port>", "Chrome CDP debug port", String(CDP_DEFAULT_PORT))
-		.option("--passive", "Observe only — never click or navigate (default)", false)
-		.option("--active", "Agent drives — allows navigation and interaction", false)
+		.option("--passive", "Observe only — never navigate (default)", false)
+		.option("--active", "Allow navigation", false)
 		.addHelpText(
 			"after",
 			`
 Examples:
-  signet browse "find cheapest flight to NYC"   # agent pilots (active mode)
+  signet browse "find cheapest flight to NYC"   # capture the current page for a task
   signet browse navigate https://example.com    # direct navigation
   signet browse extract "all pricing tiers"     # structured pull from current tab
   signet browse watch                           # stream page events to stdout
@@ -871,7 +856,7 @@ Examples:
 			}
 		});
 	browseCmd
-		.argument("[task]", "Natural language task for the agent to execute in Chrome")
+		.argument("[task]", "Task to record with a capture of the current page; nothing runs it")
 		.action(async (task: string | undefined) => {
 			if (!task) {
 				browseCmd.help();
