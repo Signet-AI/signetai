@@ -174,7 +174,7 @@ async function uploadTranscriptFile(
 	}
 }
 
-function collect(value: string, previous: string[]): string[] {
+function collect(value: string, previous: string[] = []): string[] {
 	return [...previous, value];
 }
 
@@ -400,11 +400,15 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 		.requiredOption("--repo <owner/repo>", "GitHub repo pattern (repeatable, supports owner/*)", collect, [])
 		.option("--token-ref <secret>", "Signet secret name or external secret reference for a GitHub token")
 		.option("--name <name>", "Display name for the GitHub source")
-		.option("--resource-type <type>", "Resource type: issues, pulls, discussions, docs (repeatable)", collect, [])
+		.option(
+			"--resource-type <type>",
+			"Resource type: issues, pulls, discussions, docs (repeatable; default for a new source: issues, pulls, docs, and discussions with a token)",
+			collect,
+		)
 		.option("--state <state>", "Resource state: open, closed, or all", "all")
 		.option("--no-include-comments", "Skip issue, PR, and discussion comments")
 		.option("--label <label>", "Label filter (repeatable)", collect, [])
-		.option("--doc-path <path>", "Markdown doc path or glob (repeatable)", collect, [])
+		.option("--doc-path <path>", "Markdown doc path or glob (repeatable)", collect)
 		.option("--max-items <count>", "Maximum items per repo per resource class")
 		.action((options) =>
 			addGitHubSourceFromCli(options, {
