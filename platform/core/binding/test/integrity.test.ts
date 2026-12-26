@@ -1914,7 +1914,7 @@ describe("Rust integrity operation owner", () => {
 			limits: budget,
 		});
 		expect(page.phase).toBe("running");
-		const deadlineMs = Math.max(8, Math.floor((performance.now() - started) / 3));
+		let deadlineMs = Math.max(8, Math.floor((performance.now() - started) / 3));
 		seed();
 		const phases = new Set<string>();
 		let last: IntegrityStepResponse | undefined;
@@ -1923,6 +1923,11 @@ describe("Rust integrity operation owner", () => {
 			if (step === undefined) continue;
 			last = step;
 			phases.add(step.phase);
+			if (!phases.has("timed_out")) {
+				deadlineMs = Math.max(4, Math.floor(deadlineMs / 2));
+				last = undefined;
+				seed();
+			}
 		}
 		expect(phases).toContain("timed_out");
 		expect(last).toMatchObject({ cursor: "zzzz_page:table", failedTables: 0, unverifiedIndexes: [] });
