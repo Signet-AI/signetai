@@ -1161,15 +1161,20 @@ function countQuarantinedCapturesInDb(db: WriteDb, input: CaptureCountInput): nu
 		).get(agentId, agentId, ...readable.args)?.count ?? 0
 	);
 }
-function countWaitingCapturesInDb(db: WriteDb, input: CaptureCountInput & { readonly olderThan: string }): number {
+export function waitingCapturesStatement(input: CaptureCountInput & { readonly olderThan: string }): {
+	readonly sql: string;
+	readonly args: unknown[];
+} {
 	const { agentId, olderThan } = input;
 	const readable = captureScopeSql(input.readScope, input.author);
-	return (
-		prepareTypedStatement<{ count: number }>(
-			db,
-			`SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE (status IN ('processing', 'deferred') OR (status IN ('pending', 'failed') AND attempts < max_attempts)) AND created_at < ? AND NOT (${LIVE_INDEX_RANGE_SQL}) AND (? IS NULL OR agent_id = ?)${readable.sql}`,
-		).get(olderThan, agentId, agentId, ...readable.args)?.count ?? 0
-	);
+	return {
+		sql: `SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE (status IN ('processing', 'deferred') OR (status IN ('pending', 'failed') AND attempts < max_attempts)) AND created_at < ? AND NOT (${LIVE_INDEX_RANGE_SQL}) AND (? IS NULL OR agent_id = ?)${readable.sql}`,
+		args: [olderThan, agentId, agentId, ...readable.args],
+	};
+}
+function countWaitingCapturesInDb(db: WriteDb, input: CaptureCountInput & { readonly olderThan: string }): number {
+	const statement = waitingCapturesStatement(input);
+	return prepareTypedStatement<{ count: number }>(db, statement.sql).get(...statement.args)?.count ?? 0;
 }
 export interface QuarantinedCaptureFilter {
 	readonly dryRun: boolean;
