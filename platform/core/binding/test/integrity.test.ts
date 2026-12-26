@@ -2627,6 +2627,84 @@ describe("Rust integrity operation owner", () => {
 		30_000,
 	);
 
+	it.each(["integrity.fullCheck", "integrity.checkpointResolveParked", "integrity.step", "integrity.telemetryRepair"])(
+		"ends the %s commit with the admitted owner job",
+		(op) => {
+			const handle = fixture();
+			const key = parkedCheckpoint(handle);
+			const holder = openConnection(handle.connection().filename, {
+				joinEpoch: handle.epoch,
+				repair: false,
+				networkFilesystem: false,
+				lock: "external",
+				now,
+			});
+			const manual = { actor: "operator", reason: "queued", budget: fullBudget() };
+			const payloads: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+				"integrity.fullCheck": manual,
+				"integrity.checkpointResolveParked": { ...manual, checkpointKey: key },
+				"integrity.step": { checkpointKey: "queued", scope, limits: budget },
+				"integrity.telemetryRepair": {
+					actor: "operator",
+					reason: "queued",
+					expectedCheck: check(handle, "table", "telemetry_events"),
+					expectedSchemaVersion: check(handle, "table", "telemetry_events").schemaVersion,
+				},
+			};
+			try {
+				holder.exec("BEGIN IMMEDIATE");
+				const started = performance.now();
+				expect(() =>
+					mutation(handle, op, "queued", payloads[op] ?? {}, { grantedMs: 30_000, waitedMs: 29_000 }),
+				).toThrow("deadline");
+				expect(performance.now() - started).toBeLessThan(3_000);
+				holder.exec("ROLLBACK");
+				expect(checkpointStatus(handle, key)).toBe("degraded:integrity-unverified");
+				expect(
+					handle.connection().query("SELECT count(*) n FROM core_request_results WHERE request_id='queued'").get(),
+				).toEqual({ n: 0 });
+				expect(handle.connection().query("PRAGMA busy_timeout").get()).toEqual({ timeout: 5_000 });
+			} finally {
+				holder.close();
+			}
+		},
+		30_000,
+	);
+
+	it.each(["integrity.fullCheck", "integrity.checkpointResolveParked"])(
+		"leaves the commit reserve when the %s scan reaches its cap",
+		(op) => {
+			const handle = fixture();
+			const key = parkedCheckpoint(handle);
+			handle.connection().exec(`CREATE TABLE zzzz_slow(value INTEGER CHECK(instr(zeroblob(100000+value),x'01')=0));
+				PRAGMA ignore_check_constraints=ON;
+				INSERT INTO zzzz_slow WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<200000) SELECT v FROM n;
+				PRAGMA ignore_check_constraints=OFF`);
+			const remainingMs = 3_200;
+			const run = () =>
+				mutation<{ messages: string[] }>(
+					handle,
+					op,
+					"capped",
+					{
+						actor: "operator",
+						reason: "queued",
+						budget: fullBudget(),
+						...(op.endsWith("Parked") ? { checkpointKey: key } : {}),
+					},
+					{ grantedMs: 30_000, waitedMs: 30_000 - remainingMs },
+				);
+			const started = performance.now();
+			if (op.endsWith("Parked")) expect(run().messages).toEqual(["Core operation deadline exceeded"]);
+			else expect(run).toThrow("deadline");
+			const elapsed = performance.now() - started;
+			expect(elapsed).toBeGreaterThan(remainingMs / 2);
+			expect(elapsed).toBeLessThan(remainingMs);
+			expect(checkpointStatus(handle, key)).toBe("degraded:integrity-unverified");
+		},
+		60_000,
+	);
+
 	it("restarts a sweep that ended with only incomplete coverage when a full check passes", () => {
 		const { handle, attempt } = wideIndexFixture();
 		const units = workBudgetThatPauses(attempt, { index: 7, chunk: 64 }, workBudgets);
