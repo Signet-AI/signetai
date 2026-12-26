@@ -267,7 +267,7 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 |---|---|
 | `signet sources list [--json]` | List sources. |
 | `signet sources add obsidian <path>` | Index an Obsidian vault. |
-| `signet sources add github --repo <owner/repo> --resource-type <type>` | Index GitHub issues, pull requests, discussions, and docs. Both options are required. |
+| `signet sources add github --repo <owner/repo>` | Index GitHub issues, pull requests, discussions, and docs. `--repo` is required. |
 | `signet sources add notion --token-ref <secret>` | Index Notion pages shared with an integration. `--token-ref` is required. |
 | `signet sources add discord` | Index Discord servers, or the local Discord Desktop cache. |
 | `signet sources remove <sourceId>` | Disconnect a source and delete its data. `disconnect` is an alias. Run it while the daemon is up. See [Removing a source](/sources/#removing-a-source). |
@@ -288,7 +288,7 @@ Running `add` again for the same source updates it. For GitHub and Discord, pass
 |---|---|---|
 | `--repo <owner/repo>` | | Required. Repository, or `owner/*`. Repeatable. |
 | `--token-ref <secret>` | | Secret that holds a GitHub token. |
-| `--resource-type <type>` | | Required. `issues`, `pulls`, `discussions`, or `docs`. Repeatable. |
+| `--resource-type <type>` | `issues`, `pulls`, `docs`; `discussions` with a token | `issues`, `pulls`, `discussions`, or `docs`. Repeatable. |
 | `--state <state>` | `all` | `open`, `closed`, or `all`. |
 | `--label <label>` | | Only these labels. Repeatable. |
 | `--doc-path <path>` | | Markdown paths or globs. Repeatable. |
