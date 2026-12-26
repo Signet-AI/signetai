@@ -89,6 +89,7 @@ export interface DbOwnerMaintenanceOptions {
 	readonly onOwnerJobSettled?: () => void | Promise<void>;
 	readonly waitForOwnerCompletionOnDeadline?: boolean;
 	readonly onOwnerJobAdmissionFailure?: (error: unknown) => void;
+	readonly onDispatchedFailure?: () => void;
 	readonly admission?: "wait" | "reject";
 }
 
@@ -157,6 +158,7 @@ export async function runOwnerJob<Result>(
 			if (error instanceof DbOwnerDeadlineError && options.waitForOwnerCompletionOnDeadline === true) {
 				await handle.metrics?.catch(() => {});
 			}
+			if (handle.dispatched?.() !== false) options.onDispatchedFailure?.();
 			throw error;
 		}
 		const metrics = await handle.metrics;

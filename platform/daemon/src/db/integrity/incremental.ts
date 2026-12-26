@@ -336,7 +336,7 @@ export function parkedResolutionPayload(
 export async function resolveParkedMigrationVerify(
 	owner: DbOwnerClient,
 	key: string,
-	request: ParkedMigrationResolution & { readonly signal?: AbortSignal },
+	request: ParkedMigrationResolution & Pick<DbOwnerMaintenanceOptions, "signal" | "onDispatchedFailure">,
 ): Promise<IntegrityCheckpointResolveParkedResponse> {
 	return await runOwnerJob<IntegrityCheckpointResolveParkedResponse>(
 		owner,
@@ -351,6 +351,7 @@ export async function resolveParkedMigrationVerify(
 			estimatedWorkUnits: 64,
 			admission: "reject",
 			signal: request.signal,
+			onDispatchedFailure: request.onDispatchedFailure,
 			waitForOwnerCompletionOnDeadline: true,
 		},
 	);
