@@ -219,6 +219,23 @@ impl Instance {
         }
     }
 
+    fn in_job<R>(
+        &mut self,
+        budget: &signet_core::maintenance_contract::MaintenanceBudget,
+        f: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
+        self.conn.inner_mut().begin_job_budget(budget)?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        let cleanup = self.conn.end_maintenance_budget();
+        match result {
+            Ok(result) => {
+                cleanup?;
+                result
+            }
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
     pub fn maintenance_call(
         &mut self,
         op: &str,
@@ -449,19 +466,17 @@ impl Instance {
                 let mut commit =
                     |budget: MaintenanceBudget,
                      scan: Option<&signet_core::integrity_ops::StepScan>| {
-                        signet_core::executor::run_write(
-                            &mut self.conn,
-                            self.epoch,
-                            Some(&request.request_id),
-                            op,
-                            fingerprint,
-                            &request.now,
-                            |tx| {
-                                tx.with_maintenance_budget(&budget, |tx| {
-                                    signet_core::integrity_ops::step_commit(tx, &request, scan)
-                                })
-                            },
-                        )
+                        self.in_job(&budget, |instance| {
+                            signet_core::executor::run_write(
+                                &mut instance.conn,
+                                instance.epoch,
+                                Some(&request.request_id),
+                                op,
+                                fingerprint,
+                                &request.now,
+                                |tx| signet_core::integrity_ops::step_commit(tx, &request, scan),
+                            )
+                        })
                     };
                 let budget = if scan.as_ref().is_some_and(|scan| scan.repairs()) {
                     within(left.saturating_sub(reserve))
@@ -557,7 +572,7 @@ impl Instance {
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "integrity.checkpointResolveParked" => {
-                let mut request: IntegrityCheckpointResolveParkedRequest =
+                let request: IntegrityCheckpointResolveParkedRequest =
                     serde_json::from_value(payload)
                         .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
                 if request.request_id.trim().is_empty()
@@ -569,25 +584,33 @@ impl Instance {
                 }
                 request.principal.require_workspace()?;
                 request.budget.validate_check(&IntegrityCheckMode::Full)?;
-                request.budget = request.budget.admitted(admission)?;
+                let window =
+                    signet_core::integrity_ops::JobWindow::open(&request.budget, admission)?;
                 time::OffsetDateTime::parse(
                     &request.now,
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                serde_json::to_value(signet_core::executor::run_write(
-                    &mut self.conn,
-                    self.epoch,
-                    Some(&request.request_id),
-                    op,
-                    fingerprint,
-                    &request.now,
-                    |tx| signet_core::integrity_ops::checkpoint_resolve_parked(tx, &request),
-                )?)
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                let response = self.in_job(&window.job()?, |instance| {
+                    signet_core::executor::run_write(
+                        &mut instance.conn,
+                        instance.epoch,
+                        Some(&request.request_id),
+                        op,
+                        fingerprint,
+                        &request.now,
+                        |tx| {
+                            signet_core::integrity_ops::checkpoint_resolve_parked(
+                                tx, &request, &window,
+                            )
+                        },
+                    )
+                })?;
+                serde_json::to_value(response)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "integrity.fullCheck" => {
-                let mut request: IntegrityFullCheckRequest = serde_json::from_value(payload)
+                let request: IntegrityFullCheckRequest = serde_json::from_value(payload)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
                 if request.request_id.trim().is_empty()
                     || envelope_id != Some(request.request_id.as_str())
@@ -598,15 +621,17 @@ impl Instance {
                 }
                 request.principal.require_workspace()?;
                 request.budget.validate_check(&IntegrityCheckMode::Full)?;
-                request.budget = request.budget.admitted(admission)?;
+                let window =
+                    signet_core::integrity_ops::JobWindow::open(&request.budget, admission)?;
                 signet_core::integrity_ops::attributed(&request.actor, &request.reason)?;
                 time::OffsetDateTime::parse(
                     &request.now,
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                let budget = window.scan(&request.budget)?;
                 let recorded = signet_core::executor::run_read(&mut self.conn, |tx| {
-                    tx.with_maintenance_budget(&request.budget, |tx| {
+                    tx.with_maintenance_budget(&budget, |tx| {
                         signet_core::executor::replay::<IntegrityFullCheckResponse>(
                             tx,
                             self.epoch,
@@ -625,10 +650,11 @@ impl Instance {
                     return serde_json::to_value(response)
                         .map_err(|e| signet_core::Error::Invalid(e.to_string()));
                 }
+                let budget = window.scan(&request.budget)?;
                 let mut scan = None;
                 let read = signet_core::executor::run_read(&mut self.conn, |tx| {
-                    tx.with_maintenance_budget(&request.budget, |tx| {
-                        scan = Some(signet_core::integrity_ops::full_check_scan(tx, &request)?);
+                    tx.with_maintenance_budget(&budget, |tx| {
+                        scan = Some(signet_core::integrity_ops::full_check_scan(tx, &budget)?);
                         Ok(())
                     })
                 });
@@ -647,19 +673,19 @@ impl Instance {
                     }
                 };
                 let response = if check.ok && matches!(check.phase, IntegrityPhase::Complete) {
-                    signet_core::executor::run_write(
-                        &mut self.conn,
-                        self.epoch,
-                        Some(&request.request_id),
-                        op,
-                        fingerprint,
-                        &request.now,
-                        |tx| {
-                            tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
+                    self.in_job(&window.job()?, |instance| {
+                        signet_core::executor::run_write(
+                            &mut instance.conn,
+                            instance.epoch,
+                            Some(&request.request_id),
+                            op,
+                            fingerprint,
+                            &request.now,
+                            |tx| {
                                 signet_core::integrity_ops::full_check_commit(tx, &request, &check)
-                            })
-                        },
-                    )?
+                            },
+                        )
+                    })?
                 } else {
                     IntegrityFullCheckResponse {
                         check,
@@ -686,20 +712,20 @@ impl Instance {
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                serde_json::to_value(signet_core::executor::run_write(
-                    &mut self.conn,
-                    self.epoch,
-                    Some(&request.request_id),
-                    op,
-                    fingerprint,
-                    &request.now,
-                    |tx| {
-                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
-                            signet_core::integrity_ops::telemetry_repair(tx, &request)
-                        })
-                    },
-                )?)
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                let budget = MaintenanceBudget::default().admitted(admission)?;
+                let response = self.in_job(&budget, |instance| {
+                    signet_core::executor::run_write(
+                        &mut instance.conn,
+                        instance.epoch,
+                        Some(&request.request_id),
+                        op,
+                        fingerprint,
+                        &request.now,
+                        |tx| signet_core::integrity_ops::telemetry_repair(tx, &request),
+                    )
+                })?;
+                serde_json::to_value(response)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "recovery.startupStep" => {
                 let request: RecoveryStartupStepRequest = serde_json::from_value(payload)

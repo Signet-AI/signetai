@@ -267,7 +267,7 @@ pub(crate) fn transaction<R>(
         return Err(Error::Invalid("invalid core transaction state".into()));
     }
     if !continuation {
-        conn.execute_batch(if mode == TransactionMode::Read {
+        conn.transition(if mode == TransactionMode::Read {
             "BEGIN"
         } else {
             "BEGIN IMMEDIATE"
@@ -280,7 +280,7 @@ pub(crate) fn transaction<R>(
     let result = f(tx.conn).and_then(|value| {
         match mode {
             TransactionMode::ImportOpen | TransactionMode::ImportChunk => {}
-            _ => tx.conn.execute_batch("COMMIT")?,
+            _ => tx.conn.transition("COMMIT")?,
         }
         Ok(value)
     });

@@ -38,6 +38,8 @@ The sweep does not split the check across slices, because `PRAGMA integrity_chec
 
 Trap: a read-only connection cannot run this check. SQLite drops `CHECK` constraints when it parses the schema of a database opened read-only, so `PRAGMA integrity_check` there reports `ok` on a table that violates one. Run it on the owner's writable connection.
 
+The operator full check and the parked verification follow the same rule. `JobWindow` fixes one end time from what queue wait left of the owner job. The scan stops an eighth earlier, at most 5 seconds, to leave time for the write. The write's budget covers the wait for the write lock and the `COMMIT`, not only the statements between them: a budget around the statements alone let a lock wait run `busy_timeout` past the hard deadline.
+
 Why: a slice that outlives the owner's hard deadline retires the owner, and every queued foreground job fails with it.
 
 Trap: SQLite's progress handler does not bound `PRAGMA integrity_check`. It counts B-tree pages, not the overflow pages behind them, so one row with a long overflow chain is read to the end without a callback. `sqlite3_interrupt` is polled at the same points.
