@@ -339,6 +339,40 @@ async function seedRankedFacts(): Promise<void> {
 	});
 }
 
+async function seedLargeGraph(): Promise<void> {
+	await runWriteTxAsync(getDbAccessor(), (db) => {
+		db.exec(`
+			WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 5999)
+			INSERT INTO memories (id, content, agent_id, created_at, updated_at)
+			SELECT 'memory-' || i, 'evidence ' || i, 'default', '2026-09-23', '2026-09-23' FROM n;
+			WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 249)
+			INSERT INTO entities
+			 (id, name, canonical_name, entity_type, agent_id, pinned, source_kind, source_id, source_path, created_at, updated_at)
+			SELECT 'entity-' || i, 'entity ' || i, 'entity ' || i, 'source_document', 'default', 1,
+			       'memory', 'memory-' || i, 'note-' || i, '2026-09-23', '2026-09-23' FROM n;
+			INSERT INTO entity_aspects
+			 (id, entity_id, agent_id, name, canonical_name, weight, created_at, updated_at)
+			SELECT 'aspect-' || id, id, 'default', 'details', 'details', 1, created_at, updated_at FROM entities;
+			WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 5999)
+			INSERT INTO entity_attributes
+			 (id, aspect_id, agent_id, kind, content, normalized_content, confidence, importance, status,
+			  source_kind, source_id, source_path, source_root, proposal_evidence, created_at, updated_at)
+			SELECT 'fact-' || i, 'aspect-entity-' || (i % 250), 'default', 'attribute', 'fact ' || i, 'fact ' || i, 1, 1, 'active',
+			       'memory', 'memory-' || (i % 250), 'note-' || (i % 250), 'dreaming',
+			       json_array(
+			         json_object('kind', 'memory', 'id', 'memory-' || i),
+			         json_object('reference', 'memory:memory-' || i),
+			         json_object('memory_id', CASE i WHEN 0 THEN 'missing' ELSE 'memory-' || i END)
+			       ), '2026-09-23', '2026-09-23' FROM n;
+			WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 999)
+			INSERT INTO entity_dependencies
+			 (id, source_entity_id, target_entity_id, agent_id, dependency_type, strength, proposal_evidence, created_at, updated_at)
+			SELECT 'link-' || i, 'entity-' || (i % 250), 'entity-' || ((i + 1) % 250), 'default', 'type-' || (i / 250), 1,
+			       json_array(json_object('kind', 'memory', 'id', 'memory-' || i)), '2026-09-23', '2026-09-23' FROM n;
+		`);
+	});
+}
+
 describe("GET /api/knowledge/constellation bounds", () => {
 	let dir = "";
 
@@ -393,6 +427,36 @@ describe("GET /api/knowledge/constellation bounds", () => {
 			truncated: { entities: false, aspects: false, attributes: false, dependencies: false, assertions: false },
 		});
 		expect((await read("max_attributes_per_aspect=3&max_attributes=abc")).truncated.attributes).toBe(false);
+	});
+
+	test("loads a large evidence-backed graph within the owner deadline", async () => {
+		await seedLargeGraph();
+		const app = new Hono();
+		registerKnowledgeRoutes(app);
+		const response = await app.request(
+			"/api/knowledge/constellation?agent_id=default&limit=300&max_attributes_per_aspect=250&max_attributes=6000&dependency_limit=1200",
+		);
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as {
+			entities: Array<{ aspects: Array<{ attributes: Array<{ id: string; proposalEvidenceCount: number }> }> }>;
+			dependencies: unknown[];
+		};
+		const facts = body.entities.flatMap((entity) => entity.aspects.flatMap((aspect) => aspect.attributes));
+		expect([body.entities.length, facts.length, body.dependencies.length]).toEqual([250, 6000, 1000]);
+		expect(facts.filter((fact) => fact.proposalEvidenceCount !== 3)).toMatchObject([
+			{ id: "fact-0", proposalEvidenceCount: 2 },
+		]);
+	}, 60_000);
+
+	test("loads the rest of the graph when one fact is too large to send and reports it as omitted", async () => {
+		await seedRankedFacts();
+		await runWriteTxAsync(getDbAccessor(), (db) => {
+			db.exec("UPDATE entity_attributes SET content = printf('%.*c', 1100000, 'x') WHERE id = 'fact-a2'");
+		});
+		expect(await read("max_attributes_per_aspect=3&max_attributes=6")).toMatchObject({
+			facts: ["aspect-a:fact-a1,fact-a3", "aspect-b:fact-b1,fact-b2,fact-b3"],
+			truncated: { entities: false, aspects: false, attributes: true, dependencies: false, assertions: false },
+		});
 	});
 
 	test("returns each node's created and updated time as ISO UTC", async () => {
