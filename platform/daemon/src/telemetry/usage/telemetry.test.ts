@@ -949,6 +949,50 @@ describe("telemetry collector", () => {
 		).toBe(2);
 	});
 
+	it("finds the last daemon event without reading every daemon event", async () => {
+		getDbAccessor().withWriteTx((db) => {
+			const insert = db.prepare(
+				"INSERT INTO telemetry_events (id, event, timestamp, properties, sent_to_posthog, created_at, source) VALUES (?, ?, ?, '{}', 1, ?, ?)",
+			);
+			for (const [event, timestamp, source] of [
+				["daemon.heartbeat", "2026-01-01T00:00:00.000Z", "daemon"],
+				["daemon.heartbeat", "2026-01-02T00:00:00.000Z", "daemon"],
+				["telemetry.health", "2026-01-03T00:00:00.000Z", "daemon"],
+				["cli.command", "2026-01-04T00:00:00.000Z", "cli"],
+			])
+				insert.run(timestamp, event, timestamp, timestamp, source);
+		});
+		const base = await getDbOwner(join(dir, "memory", "memories.db"));
+		const { promise, resolve } = Promise.withResolvers<string>();
+		const owner = new Proxy(base, {
+			get(target, property, receiver) {
+				if (property !== "submit") return Reflect.get(target, property, receiver);
+				return <Result>(
+					request: Parameters<DbOwnerClient["submit"]>[0],
+					options: Parameters<DbOwnerClient["submit"]>[1],
+				) => {
+					if (request.kind === "query" && options.operation === "telemetry.queue.refresh")
+						resolve(request.statement.sql);
+					return target.submit<Result>(request, options);
+				};
+			},
+		});
+		const collector = createTelemetryCollector(getDbAccessor(), TELEMETRY_CONFIG, "0.0.0-test", { owner });
+		const sql = await promise;
+		const { row, plan } = getDbAccessor().withReadDb((db) => ({
+			row: db.prepare(sql).get(),
+			plan: db
+				.prepare<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
+				.all()
+				.map((step) => step.detail),
+		}));
+		await collector.discardPending?.();
+
+		expect(row).toMatchObject({ lastTimestamp: "2026-01-02T00:00:00.000Z" });
+		expect(plan).toContain("SCAN telemetry_events USING INDEX idx_telemetry_events_timestamp");
+		expect(plan.filter((step) => step.endsWith("(source=?)") || step.includes("TEMP B-TREE"))).toEqual([]);
+	});
+
 	it("retains old unsent events during retention pruning", async () => {
 		const old = new Date(Date.now() - 91 * 24 * 60 * 60 * 1000).toISOString();
 		getDbAccessor().withWriteTx((w) => {
