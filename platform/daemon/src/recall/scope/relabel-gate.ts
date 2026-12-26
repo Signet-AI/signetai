@@ -22,7 +22,7 @@ export async function gateRelabelRead(c: Context, reader: ReaderInput): Promise<
 	const memoryId = /^(?:\/api)?\/memory\/([^/]+)$/.exec(c.req.path)?.[1];
 	const point = memoryId && !["search", "recall"].includes(memoryId) ? decodeURIComponent(memoryId) : null;
 	const read = { memoryId: point };
-	c.set("relabelRead", { reader, read, marker: await relabelMarker(reader, read) });
+	c.set("relabelRead", { reader, read, marker: (await relabelMarker(reader, read)).marker });
 }
 
 function messageScope(scope: ReadScope, agentId: string | undefined): ReadScope {
@@ -33,7 +33,7 @@ export async function gateMessageRead(c: Context, scope: ReadScope, agentId: str
 	if (!scope.source || !("reader" in scope.source)) return;
 	const reader = scopeReader(messageScope(scope, agentId));
 	const read = { messages: true };
-	c.set("relabelRead", { reader, read, marker: await relabelMarker(reader, read) });
+	c.set("relabelRead", { reader, read, marker: (await relabelMarker(reader, read)).marker });
 }
 
 export async function watchMessages(scope: ReadScope, agentId: string): Promise<RelabelWatch> {
@@ -42,6 +42,7 @@ export async function watchMessages(scope: ReadScope, agentId: string): Promise<
 	const memory = await watchRelabel(own);
 	return {
 		held: messages.held ?? memory.held,
+		marker: messages.marker,
 		changed: async () => (await messages.changed()) ?? (await memory.changed()),
 	};
 }
@@ -51,7 +52,7 @@ export const recheckRelabelRead: MiddlewareHandler = async (c, next) => {
 	const read = c.get("relabelRead");
 	if (!read || !c.res.ok) return;
 	try {
-		if ((await relabelMarker(read.reader, read.read)) !== read.marker) throw new Error("classification_pending");
+		if ((await relabelMarker(read.reader, read.read, read.marker)).changed) throw new Error("classification_pending");
 	} catch (error) {
 		const pending = readPendingResponse(error, c);
 		if (!pending) throw error;

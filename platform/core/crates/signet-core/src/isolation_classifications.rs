@@ -266,15 +266,20 @@ pub fn classification_read(
         ClassificationRead::Settled {
             memory_id,
             messages,
+            since,
         } => {
             resolve_scope_in_tx(store.tx, &authority, &request.reader)?;
             let query = RelabelQuery {
                 memory_id: memory_id.as_deref(),
                 messages: *messages,
             };
-            ClassificationReadResponse::Settled(ClassificationRelabelMarker {
-                marker: relabel_marker(store.tx, &authority, &request.reader, query)?,
-            })
+            ClassificationReadResponse::Settled(relabel_marker(
+                store.tx,
+                &authority,
+                &request.reader,
+                query,
+                since.as_deref(),
+            )?)
         }
         ClassificationRead::Visibility => {
             ClassificationReadResponse::Visibility(match authority.kind() {

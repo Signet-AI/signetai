@@ -1974,12 +1974,13 @@ function answers(db: object, as: ReaderInput): Record<string, unknown> {
 		}),
 		continuity: content({ op: "continuity", latest: false, project: null, limit: 5 }),
 		timeline: content({ op: "timeline", tzOffsetMin: 0, now: matrixNow }),
-		settled: attempt(() =>
-			isolationCall(coreHandle(db), "classification.read", {
+		settled: attempt(() => {
+			const answer = isolationCall(coreHandle(db), "classification.read", {
 				reader: as,
-				read: { op: "settled", memoryId: null, messages: false },
-			}),
-		),
+				read: { op: "settled", memoryId: null, messages: false, since: "0" },
+			});
+			return answer.op === "settled" ? answer.result.changed : answer.op;
+		}),
 	};
 }
 
@@ -2107,28 +2108,31 @@ test("an entitled reader waits only for reads that can touch the job's target", 
 	}
 });
 
-test("the relabel marker moves when a job starts and finishes between two looks", () => {
+function settledLook(raw: Database, agentId: string, memoryId: string | null, since: string | null = null) {
+	const answer = isolationCall(coreHandle(raw), "classification.read", {
+		reader: reader(agentId),
+		read: { op: "settled", memoryId, messages: false, since },
+	});
+	if (answer.op !== "settled") throw new Error(answer.op);
+	return answer.result;
+}
+
+test("the relabel marker reports a job that starts and finishes between two looks", () => {
 	const { raw } = sessionFixture();
 	try {
-		const look = (agentId: string) => {
-			const answer = isolationCall(coreHandle(raw), "classification.read", {
-				reader: reader(agentId),
-				read: { op: "settled", memoryId: null, messages: false },
-			});
-			if (answer.op !== "settled") throw new Error(answer.op);
-			return answer.result.marker;
-		};
 		raw.exec(seedShared);
-		const before = look("alice");
-		const unrelated = look("bob");
+		const before = settledLook(raw, "alice", null).marker;
+		const unrelated = settledLook(raw, "bob", null).marker;
+		expect(settledLook(raw, "alice", null, before).changed).toBe(false);
 		runJob(raw, stageClassification(raw, "cls_shared", sessionTarget), "alice");
 		drainAdmission(raw);
-		expect(look("alice")).not.toBe(before);
-		expect(look("bob")).toBe(unrelated);
-		const applied = look("alice");
+		expect(settledLook(raw, "alice", null, before).changed).toBe(true);
+		expect(settledLook(raw, "bob", null, unrelated).changed).toBe(false);
+		const applied = settledLook(raw, "alice", null).marker;
+		expect(settledLook(raw, "alice", null, applied).changed).toBe(false);
 		runJob(raw, stageClassification(raw, "cls_hidden", sessionTarget), "alice");
 		drainAdmission(raw);
-		expect(look("alice")).toBe(applied);
+		expect(settledLook(raw, "alice", null, applied).changed).toBe(false);
 	} finally {
 		raw.close();
 	}
@@ -2267,24 +2271,16 @@ test("a failed repair is settled only by a later job of the same scope", () => {
 	}
 });
 
-test("a job on another target does not move a point read's marker", () => {
+test("a job on another target does not change a point read", () => {
 	const { raw } = sessionFixture();
 	try {
-		const look = (memoryId: string) => {
-			const answer = isolationCall(coreHandle(raw), "classification.read", {
-				reader: reader("alice"),
-				read: { op: "settled", memoryId, messages: false },
-			});
-			if (answer.op !== "settled") throw new Error(answer.op);
-			return answer.result.marker;
-		};
 		raw.exec(seedShared);
-		const unrelated = look("N1");
-		const target = look("S3");
+		const unrelated = settledLook(raw, "alice", "N1").marker;
+		const target = settledLook(raw, "alice", "S3").marker;
 		runJob(raw, stageClassification(raw, "cls_shared", sessionTarget), "alice");
 		drainAdmission(raw);
-		expect(look("N1")).toBe(unrelated);
-		expect(look("S3")).not.toBe(target);
+		expect(settledLook(raw, "alice", "N1", unrelated).changed).toBe(false);
+		expect(settledLook(raw, "alice", "S3", target).changed).toBe(true);
 	} finally {
 		raw.close();
 	}

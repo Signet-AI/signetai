@@ -83,7 +83,10 @@ their own SQL do not inherit it: they must resolve their scope through
 `resolveRouteReadScope` or `resolvePrincipalReadScope`, or call
 `gateRelabelRead`, `gateMessageRead`, or `watchRelabel`. A response assembled
 from several reads must compare the marker after its last read, because a whole
-job can run between two of them. Write paths must stay outside the barrier, or
+job can run between two of them. The marker is the latest `org_job_events`
+sequence, written by triggers on `org_jobs`; comparing it examines only later
+events, with the same target filter as the pending check, so its cost does not
+grow with job history. Write paths must stay outside the barrier, or
 evidence capture stops while a job runs.
 
 Matching rows against removals costs every admitted row, so persisted and

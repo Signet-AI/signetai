@@ -75,7 +75,7 @@ export function referenceCatalog(actual: Catalog): Catalog {
 				(object) =>
 					!owned.has(object.name) &&
 					!owned.has(object.tbl_name) &&
-					!(object.type === "trigger" && object.name.startsWith("authority_version_")),
+					!(object.type === "trigger" && /^(authority_version|org_job_events)_/.test(object.name)),
 			)
 			.map((object) => {
 				if (object.name === "memory_artifacts_head_freshness_au")

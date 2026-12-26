@@ -88,18 +88,22 @@ export interface RelabelRead {
 	readonly messages?: boolean;
 }
 
-export async function relabelMarker(reader: ReaderInput, read: RelabelRead = {}): Promise<string> {
-	if (!hasDbAccessor()) return "";
+export async function relabelMarker(
+	reader: ReaderInput,
+	read: RelabelRead = {},
+	since: string | null = null,
+): Promise<{ readonly marker: string; readonly changed: boolean }> {
+	if (!hasDbAccessor()) return { marker: "", changed: false };
 	const { classificationCall } = await import("../../memory/classifications/classifications");
 	const answer = await classificationCall({
 		op: "classification.read",
 		payload: {
 			reader,
-			read: { op: "settled", memoryId: read.memoryId ?? null, messages: read.messages ?? false },
+			read: { op: "settled", memoryId: read.memoryId ?? null, messages: read.messages ?? false, since },
 		},
 	});
 	if (answer.op !== "settled") throw new Error("classification_response_mismatch");
-	return answer.result.marker;
+	return answer.result;
 }
 
 export function relabelCode(error: unknown): RelabelCode | undefined {
@@ -110,6 +114,7 @@ export function relabelCode(error: unknown): RelabelCode | undefined {
 
 export interface RelabelWatch {
 	readonly held: RelabelCode | undefined;
+	readonly marker: string;
 	changed(): Promise<RelabelCode | undefined>;
 }
 
@@ -135,24 +140,25 @@ export async function watchAgentRelabel(agentId: string, caller?: ReadScope): Pr
 }
 
 export async function watchRelabel(scope: ReadScope, read: RelabelRead = {}): Promise<RelabelWatch> {
-	if (!scope.source || !("reader" in scope.source)) return { held: undefined, changed: async () => undefined };
+	if (!scope.source || !("reader" in scope.source)) return { held: undefined, marker: "", changed: async () => undefined };
 	const reader = scopeReader(scope);
-	const look = async () => {
+	const look = async (since: string | null) => {
 		try {
-			return { marker: await relabelMarker(reader, read), code: undefined };
+			return { ...(await relabelMarker(reader, read, since)), code: undefined };
 		} catch (error) {
 			const code = relabelCode(error);
 			if (!code) throw error;
-			return { marker: "", code };
+			return { marker: "", changed: false, code };
 		}
 	};
-	const first = await look();
+	const first = await look(null);
 	return {
 		held: first.code,
+		marker: first.marker,
 		async changed() {
 			if (first.code) return first.code;
-			const now = await look();
-			return now.code ?? (now.marker === first.marker ? undefined : "classification_pending");
+			const now = await look(first.marker);
+			return now.code ?? (now.changed ? "classification_pending" : undefined);
 		},
 	};
 }

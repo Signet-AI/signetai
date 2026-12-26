@@ -2273,6 +2273,9 @@ pub enum ClassificationRead {
         memory_id: Option<String>,
         #[serde(default)]
         messages: bool,
+        #[serde(default)]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+        since: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     List {
@@ -2327,6 +2330,7 @@ pub enum CompartmentSet {
 #[serde(rename_all = "camelCase")]
 pub struct ClassificationRelabelMarker {
     pub marker: String,
+    pub changed: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

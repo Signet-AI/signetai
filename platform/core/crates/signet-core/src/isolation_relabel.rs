@@ -1,6 +1,8 @@
 use crate::executor::Tx;
 use crate::isolation_authorization::Authority;
-use crate::isolation_contract::{IsolationErrorCode, ReaderInput, RequestedReach};
+use crate::isolation_contract::{
+    ClassificationRelabelMarker, IsolationErrorCode, ReaderInput, RequestedReach,
+};
 use crate::isolation_scope::{ReadScope, resolve_reader_in_tx};
 use crate::{Error, Params, Result, Value};
 
@@ -169,27 +171,15 @@ fn blocked(tx: &mut Tx<'_>, status: &str, filters: &[&Filter]) -> Result<bool> {
     Ok(!tx.query(&sql, Params::Positional(&args))?.is_empty())
 }
 
-fn has_table(tx: &mut Tx<'_>) -> Result<bool> {
+fn unsettled(tx: &mut Tx<'_>) -> Result<bool> {
     Ok(!tx
         .query(
-            "SELECT 1 FROM pragma_table_info('org_jobs') LIMIT 1",
+            &format!(
+                "SELECT 1 FROM org_jobs j WHERE (j.status='running' OR j.status='failed') AND {KINDS} LIMIT 1"
+            ),
             Params::Positional(&[]),
         )?
         .is_empty())
-}
-
-fn any_job(tx: &mut Tx<'_>, state: &str) -> Result<bool> {
-    Ok(has_table(tx)?
-        && !tx
-            .query(
-                &format!("SELECT 1 FROM org_jobs j WHERE {state}{KINDS} LIMIT 1"),
-                Params::Positional(&[]),
-            )?
-            .is_empty())
-}
-
-fn unsettled(tx: &mut Tx<'_>) -> Result<bool> {
-    any_job(tx, "(j.status='running' OR j.status='failed') AND ")
 }
 
 pub fn require_relabel_settled(
@@ -225,31 +215,53 @@ pub fn relabel_marker(
     authority: &Authority,
     reader: &ReaderInput,
     query: RelabelQuery<'_>,
-) -> Result<String> {
+    since: Option<&str>,
+) -> Result<ClassificationRelabelMarker> {
     require_relabel_settled(tx, authority, reader, query)?;
-    if !any_job(tx, "")? {
-        return Ok(String::new());
-    }
-    let Some(audience) = audience(authority) else {
-        return Ok(String::new());
-    };
-    let reach = reach_filter(&reader.requested_reach, query.messages);
-    let target = visible_target(reader, query)?;
-    let mut args = audience.args.clone();
-    args.extend(reach.args.iter().cloned());
-    args.extend(target.args.iter().cloned());
-    let rows = tx.query(
-        &format!(
-            "SELECT CASE WHEN count(*)>0 THEN json_array(count(j.started_at),count(j.finished_at),max(j.started_at),max(j.finished_at)) END marker FROM org_jobs j WHERE {KINDS} AND (j.started_at IS NOT NULL OR j.finished_at IS NOT NULL) AND {} AND {} AND {}",
-            audience.sql, reach.sql, target.sql
-        ),
-        Params::Positional(&args),
-    )?;
-    Ok(rows
+    let marker = tx
+        .query(
+            "SELECT CAST(COALESCE(MAX(seq),0) AS TEXT) marker FROM org_job_events",
+            Params::Positional(&[]),
+        )?
         .first("marker")
         .and_then(Value::as_str)
         .unwrap_or_default()
-        .to_owned())
+        .to_owned();
+    let changed = match since {
+        Some(since) if since != marker => changed_since(tx, authority, reader, query, since)?,
+        _ => false,
+    };
+    Ok(ClassificationRelabelMarker { marker, changed })
+}
+
+fn changed_since(
+    tx: &mut Tx<'_>,
+    authority: &Authority,
+    reader: &ReaderInput,
+    query: RelabelQuery<'_>,
+    since: &str,
+) -> Result<bool> {
+    let since: i64 = since
+        .parse()
+        .map_err(|_| Error::Invalid("invalid_relabel_marker".into()))?;
+    let Some(audience) = audience(authority) else {
+        return Ok(false);
+    };
+    let reach = reach_filter(&reader.requested_reach, query.messages);
+    let target = visible_target(reader, query)?;
+    let mut args: Vec<Value> = vec![since.into()];
+    for filter in [&audience, &reach, &target] {
+        args.extend(filter.args.iter().cloned());
+    }
+    Ok(!tx
+        .query(
+            &format!(
+                "SELECT 1 FROM org_job_events e CROSS JOIN org_jobs j ON j.id=e.job_id WHERE e.seq>? AND {KINDS} AND {} AND {} AND {} LIMIT 1",
+                audience.sql, reach.sql, target.sql
+            ),
+            Params::Positional(&args),
+        )?
+        .is_empty())
 }
 
 pub fn resolve_settled_reader_in_tx(tx: &mut Tx<'_>, reader: &ReaderInput) -> Result<ReadScope> {
