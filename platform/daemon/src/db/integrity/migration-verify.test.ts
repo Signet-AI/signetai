@@ -331,6 +331,54 @@ describe("migration integrity verify gate", () => {
 		]);
 	});
 
+	test.each([
+		{ damage: "only the sweep", global: false, after: { state: "healthy", integrity: null, repairGuidance: null } },
+		{ damage: "the whole database", global: true, after: { state: "corrupt", integrity: "global damage" } },
+	])("publishes the right verdict after a pass when $damage was corrupt", async ({ global, after }) => {
+		const progress = {
+			checkpointKey: "database.quick-check",
+			phase: "complete",
+			checkedObjects: 1,
+			skippedObjects: 0,
+			failedObjects: 1,
+			remainingObjects: 0,
+			lastObject: null,
+			databasePagesObserved: 0,
+			databaseBytesObserved: 0,
+			elapsedMs: 1,
+			ownerQueueAdmissionMs: 0,
+			ownerExecutionMs: 1,
+			cancellationReason: null,
+			degradationReason: null,
+		} as const;
+		resetGlobalIntegrityLatch();
+		try {
+			publishDatabaseIntegrityStatus("degraded", ["degraded:integrity-unverified"], undefined, "parked guidance");
+			if (global) publishDatabaseIntegrityStatus("corrupt", ["global damage"]);
+			updateDatabaseIntegrityStatus(progress);
+			expect(getDatabaseIntegrityStatus().state).toBe("corrupt");
+			let resets = 0;
+			const result = await runMigrationIntegrityVerifyGate({
+				owner,
+				backupPath: "/tmp/memories.db.bak-v151-1234",
+				checkpointStore: fakeStore().store,
+				runAttempt: async () => attempt("pass"),
+				pruneBackup: () => {},
+				resetGlobalLatch: () => {
+					resets++;
+					resetGlobalIntegrityLatch();
+				},
+				publishStatus: (state, messages) => publishDatabaseIntegrityStatus(state, messages),
+			});
+			expect(result.phase).toBe("pass");
+			expect(getDatabaseIntegrityStatus()).toMatchObject(after);
+			expect(resets).toBe(global ? 0 : 1);
+		} finally {
+			resetGlobalIntegrityLatch();
+			updateDatabaseIntegrityStatus({ ...progress, failedObjects: 0 });
+		}
+	});
+
 	test("records the pass checkpoint before rollback pruning", async () => {
 		const { store, state } = fakeStore();
 		const logs: Array<{ message: string; details: Record<string, unknown> | undefined }> = [];
