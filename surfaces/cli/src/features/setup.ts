@@ -419,7 +419,7 @@ async function applyFreshFlags(
 	const environment = await probeExtractionEnvironment();
 	const plan = compileFreshPlan(flags, environment, {
 		plugins: resolveCorePlugins(basePath, flags),
-		gitEnabled: deps.isGitRepo(basePath) || !flags.skipGit,
+		gitEnabled: !flags.skipGit,
 	});
 	if (flags.dryRun) {
 		process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);

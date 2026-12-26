@@ -148,7 +148,7 @@ Headless defaults differ from dashboard onboarding. Set these explicitly in scri
 | Inference | Detected | See [Inference provider](#inference-provider). |
 | Dreaming | On | Waits for a working inference route. To turn it off, use a [setup plan](#setup-plans) with `"dreamingEnabled": false`. |
 | Network mode | `localhost` | |
-| Git | On | Creates a repository and commits the setup. With `--skip-git`, setup does not create one. |
+| Git | On | Creates a repository and commits the setup. With `--skip-git`, setup creates no repository and makes no commits, even in a directory that already has one. |
 
 If OpenClaw uses the workspace and the workspace has no Git `origin`, setup stops until you choose a protection option. `--create-local-backup` saves a snapshot outside the workspace. `--allow-unprotected-workspace` continues without one.
 

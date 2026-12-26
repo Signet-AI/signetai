@@ -43,6 +43,15 @@ function assertNoExistingWorkspaceDatabase(basePath: string): void {
 	}
 }
 
+export async function ensureGitRepo(
+	basePath: string,
+	deps: Pick<SetupDeps, "isGitRepo" | "gitInit">,
+): Promise<boolean> {
+	if (deps.isGitRepo(basePath) || (await deps.gitInit(basePath))) return true;
+	console.warn(chalk.yellow("\n  ⚠ Could not initialize git"));
+	return false;
+}
+
 export async function runDashboardSetupBootstrap(
 	basePath: string,
 	options: {
@@ -116,12 +125,8 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		const workspaceLayout = createFreshWorkspaceV2(context.basePath);
 		installGitignore(templatesDir, context.basePath);
 
-		if (plan.gitEnabled && !deps.isGitRepo(context.basePath)) {
-			spinner.text = "Initializing git...";
-			await deps.gitInit(context.basePath);
-		}
-
-		if (plan.gitEnabled && context.existingAgentsDir) {
+		const gitEnabled = plan.gitEnabled && (await ensureGitRepo(context.basePath, deps));
+		if (gitEnabled && context.existingAgentsDir) {
 			spinner.text = "Creating backup commit...";
 			const date = new Date().toISOString().split("T")[0];
 			await deps.gitAddAndCommit(context.basePath, `${date}_pre-signet-backup`);
@@ -138,7 +143,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 
 		spinner.text = "Installing built-in skills...";
 		deps.syncBuiltinSkills(deps.getSkillsSourceDir(), context.basePath);
-		if (plan.gitEnabled) {
+		if (gitEnabled) {
 			const { initializeSkillsRepository } = await import("../lib/git.js");
 			await initializeSkillsRepository(context.basePath);
 		}
@@ -342,7 +347,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		}
 
 		let committed = false;
-		if (plan.gitEnabled) {
+		if (gitEnabled) {
 			const date = new Date().toISOString().split("T")[0];
 			committed = await deps.gitAddAndCommit(context.basePath, `${date}_signet-setup`);
 		}
