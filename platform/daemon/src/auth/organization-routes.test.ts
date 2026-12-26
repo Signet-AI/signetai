@@ -2085,6 +2085,36 @@ describe("organization HTTP flows", () => {
 		expect(new TextDecoder().decode((await reader.read()).value)).toContain('"category":"system"');
 		expect((await reader.read()).done).toBe(true);
 	});
+	test("organization logs evict the least recently written agent instead of dropping new ones", async () => {
+		const { registerMiscRoutes } = await import("../http/routes/misc-routes");
+		const { logger } = await import("../runtime/logging/logger");
+		const { withLogSubject } = await import("../runtime/logging/subject");
+		registerMiscRoutes(app);
+		await claim();
+		const bob = await member("log-bob");
+		const own = (await (await call("/api/auth/whoami")).json()).agents.defaultWrite;
+		const write = (category: "memory" | "hooks", agentId: string, compartmentId: number | null = null) =>
+			withLogSubject({ agentId, compartmentId }, () => logger.info(category, "bucket probe"));
+		const others = (batch: string) => {
+			for (let index = 0; index < 1000; index++) write("hooks", `${batch}-${index}`);
+		};
+		const visible = async (category: string) => (await (await call(`/api/logs?category=${category}`)).json()).count;
+		others("first");
+		others("second");
+		const before = await visible("memory");
+		write("memory", own);
+		expect(await visible("memory")).toBe(before + 1);
+		others("third");
+		write("memory", own);
+		write("hooks", own, 999);
+		write("hooks", bob.agentId);
+		others("fourth");
+		expect(await visible("memory")).toBe(before + 2);
+		expect(await visible("hooks")).toBe(0);
+		others("fifth");
+		others("sixth");
+		expect(await visible("memory")).toBe(0);
+	});
 	test("log snapshot and stream audit opens coalesce per principal per minute", async () => {
 		const { registerMiscRoutes } = await import("../http/routes/misc-routes");
 		registerMiscRoutes(app);
