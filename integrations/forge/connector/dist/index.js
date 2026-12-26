@@ -10,8 +10,8 @@ var __esm = (fn, res, err) => () => {
   return res;
 };
 
-// ../../../platform/core/dist/index-9dw13de7.js
-import { createRequire as createRequire3 } from "node:module";
+// ../../../platform/core/dist/index-d83bkkhq.js
+import { createRequire as createRequire2 } from "node:module";
 var __defProp, __commonJS = (cb, mod) => () => (mod || cb((mod = { exports: {} }).exports, mod), mod.exports), __exportCjs2 = (target, getters, setters) => {
   for (var name in getters)
     __defProp(target, name, {
@@ -21,15 +21,15 @@ var __defProp, __commonJS = (cb, mod) => () => (mod || cb((mod = { exports: {} }
       configurable: true
     });
 }, __require2;
-var init_index_9dw13de72 = __esm(() => {
+var init_index_d83bkkhq2 = __esm(() => {
   __defProp = Object.defineProperty;
-  __require2 = /* @__PURE__ */ createRequire3(import.meta.url);
+  __require2 = /* @__PURE__ */ createRequire2(import.meta.url);
 });
 
 // src/index.ts
-import { existsSync, readFileSync } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { join as join3, resolve as resolve5 } from "node:path";
+import { existsSync as existsSync2, readFileSync as readFileSync3 } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { join as join5, resolve as resolve5 } from "node:path";
 
 // ../../../libs/connector-base/dist/index.js
 import { createRequire } from "node:module";
@@ -48,22 +48,22 @@ import {
   mkdir,
   open,
   readdir,
+  realpath,
   rename as renameNative,
   rm as rmNative,
   stat as stat2,
   lstat
 } from "node:fs/promises";
 import { createHash, randomUUID as randomUUID2 } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { stat } from "node:fs/promises";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir as homedir2 } from "node:os";
-import { join as join4, resolve as resolve2 } from "node:path";
-import { createRequire as createRequire2 } from "node:module";
+import { join as join4 } from "node:path";
 import { homedir as homedir22, platform } from "node:os";
-import { basename, dirname as dirname3, resolve as resolve32 } from "node:path";
+import { basename as basename2, dirname as dirname3, resolve as resolve3 } from "node:path";
 import { homedir as homedir32 } from "node:os";
 import { randomBytes } from "node:crypto";
 import {
@@ -84,33 +84,33 @@ import {
   writeFileSync,
   writeSync as writeSync2
 } from "node:fs";
-import { basename as basename2, dirname as dirname4, join as join6, resolve as resolve4 } from "node:path";
+import { basename as basename3, dirname as dirname4, join as join6, resolve as resolve4 } from "node:path";
 import { statSync as statSync2 } from "node:fs";
-import { readFileSync as readFileSync4 } from "node:fs";
-import { join as join7 } from "node:path";
+import { readFileSync as readFileSync5 } from "node:fs";
+import { basename as basename4, dirname as dirname7, join as join8, resolve as resolve6 } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   chmodSync as chmodSync2,
-  mkdirSync as mkdirSync2,
-  readFileSync as readFileSync3,
+  mkdirSync as mkdirSync3,
+  readFileSync as readFileSync4,
   readdirSync,
   readlinkSync as readlinkSync2,
-  rmSync as rmSync3,
+  rmSync as rmSync4,
   rmdirSync,
   symlinkSync,
   unlinkSync
 } from "node:fs";
-import { dirname as dirname5 } from "node:path";
-import { existsSync as existsSync3, lstatSync as lstatSync2, readdirSync as readdirSync2, readlinkSync as readlinkSync3, statSync as statSync4 } from "node:fs";
-import { basename as basename3, dirname as dirname6, join as join10, resolve as resolve6 } from "node:path";
-import { existsSync as existsSync4, statSync as statSync5 } from "node:fs";
-import { dirname as dirname7, isAbsolute, join as join11, parse, win32 } from "node:path";
+import { dirname as dirname6 } from "node:path";
+import { existsSync as existsSync4, lstatSync as lstatSync2, readdirSync as readdirSync2, readlinkSync as readlinkSync3, statSync as statSync4 } from "node:fs";
+import { basename as basename5, dirname as dirname8, join as join11, resolve as resolve8 } from "node:path";
+import { existsSync as existsSync5, statSync as statSync5 } from "node:fs";
+import { dirname as dirname9, isAbsolute, join as join12, parse, win32 } from "node:path";
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { createHash as createHash5 } from "node:crypto";
 import {
   chmodSync as chmodSync3,
-  mkdirSync as mkdirSync3,
-  readFileSync as readFileSync6,
+  mkdirSync as mkdirSync4,
+  readFileSync as readFileSync7,
   readdirSync as readdirSync3,
   readlinkSync as readlinkSync4,
   rmdirSync as rmdirSync2,
@@ -118,11 +118,11 @@ import {
   symlinkSync as symlinkSync2,
   unlinkSync as unlinkSync2
 } from "node:fs";
-import { basename as basename4, dirname as dirname8, join as join12, resolve as resolve7 } from "node:path";
+import { basename as basename6, dirname as dirname10, join as join13, resolve as resolve9 } from "node:path";
 import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
-import { join as join13 } from "node:path";
-import { existsSync as existsSync5, readFileSync as readFileSync7, realpathSync as realpathSync2, renameSync as renameSync3, statSync as statSync7, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname as dirname9, isAbsolute as isAbsolute2, join as join14, relative, sep } from "node:path";
+import { join as join14 } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync8, realpathSync as realpathSync2, renameSync as renameSync3, statSync as statSync7, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { delimiter, dirname as dirname11, isAbsolute as isAbsolute2, join as join15, relative, sep } from "node:path";
 var __esm2 = (fn, res, err) => () => {
   if (fn)
     try {
@@ -146,7 +146,7 @@ var __exportCjs = (target, getters, setters) => {
     });
 };
 var __require;
-var init_index_9dw13de7 = __esm2(() => {
+var init_index_d83bkkhq = __esm2(() => {
   __defProp2 = Object.defineProperty;
   __require = /* @__PURE__ */ createRequire(import.meta.url);
 });
@@ -504,7 +504,7 @@ class SignetTransport2 {
           if (this.config.cookieAuth)
             this.learnCsrfCookie(response);
           retryAfterMs = response.status === 429 || response.status === 503 ? retryAfterDelay(response.headers.get("retry-after")) : 0;
-          const parsed = await abortable2(parseResponseBody(response), scope.signal);
+          const parsed = await abortable2(parseResponseBody2(response), scope.signal);
           if (!response.ok)
             throw apiError2(response.status, parsed);
           return parsed;
@@ -545,7 +545,7 @@ class SignetTransport2 {
     return this.request("DELETE", path, { ...control, query });
   }
 }
-async function parseResponseBody(response) {
+async function parseResponseBody2(response) {
   if (response.status === 204 || response.status === 205)
     return;
   const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
@@ -611,6 +611,9 @@ function attempt22(fn) {
 }
 
 class UnsafeAclError extends Error {
+}
+
+class AclChangedError extends Error {
 }
 var cache = new Map;
 async function fingerprint(path) {
@@ -742,7 +745,7 @@ async function windowsAcl(path, directory, write, allowSymlink = false) {
   }
   await verify(path, directory, false, allowSymlink);
   if (before !== await fingerprint(path))
-    throw new Error("Private state changed during ACL verification");
+    throw new AclChangedError("Private state changed during ACL verification");
   cache.set(key, before);
   if (cache.size > 512) {
     const first = cache.keys().next().value;
@@ -952,6 +955,16 @@ async function privateDirectory(path) {
   await protect(path, true);
 }
 async function readPrivate(path, maxBytes = 1024 * 1024, allowSymlink = false) {
+  for (let retries = 3;; retries--) {
+    try {
+      return await readPrivateOnce(path, maxBytes, allowSymlink);
+    } catch (error) {
+      if (!(error instanceof PrivateFileChangedError) || retries === 0)
+        throw error;
+    }
+  }
+}
+async function readPrivateOnce(path, maxBytes, allowSymlink) {
   let handle;
   try {
     if (!allowSymlink)
@@ -983,6 +996,8 @@ async function readPrivate(path, maxBytes = 1024 * 1024, allowSymlink = false) {
       } catch (error) {
         if (error instanceof UnsafeAclError)
           throw new PrivateFileError("Unsafe permissions on credential file", { cause: error });
+        if (error instanceof AclChangedError)
+          throw new PrivateFileChangedError("Credential changed while verifying permissions", { cause: error });
         throw error;
       }
       if (!allowSymlink && (await lstat(path)).isSymbolicLink())
@@ -1000,13 +1015,12 @@ async function readPrivate(path, maxBytes = 1024 * 1024, allowSymlink = false) {
     await handle.close();
   }
 }
-async function atomicPrivateWrite(path, value, durable = true) {
-  await privateDirectory(dirname(path));
+async function replaceFile(path, value, durable, protectTemporary) {
   const temporary = `${path}.${randomUUID2()}.tmp`;
   const handle = await open(temporary, "wx", 384);
   try {
     await rememberDirectoryMutation(dirname(path));
-    await protect(temporary, false);
+    await protectTemporary(temporary);
     await handle.writeFile(value, "utf8");
     if (durable)
       await handle.sync();
@@ -1018,18 +1032,20 @@ async function atomicPrivateWrite(path, value, durable = true) {
     await rm(temporary, { force: true }, false);
   }
 }
+async function atomicPrivateWrite(path, value, durable = true) {
+  await privateDirectory(dirname(path));
+  await replaceFile(path, value, durable, (temporary) => protect(temporary, false));
+}
 
 class PrivateFileError extends Error {
 }
 
 class PrivateFileChangedError extends Error {
 }
-async function lockText(path, retries = 3) {
+async function lockText(path) {
   try {
     return await readPrivate(path, 4096);
   } catch (error) {
-    if (error instanceof PrivateFileChangedError && retries > 0)
-      return lockText(path, retries - 1);
     if (!(error instanceof PrivateFileError))
       throw error;
     await rm(path, { force: true, recursive: true });
@@ -1110,7 +1126,7 @@ function parseRememberResponse(value) {
       deduped: "deduped" in value && value.deduped === true
     };
   }
-  const id = "id" in value ? value.id : ("memoryId" in value) ? value.memoryId : undefined;
+  const id = "id" in value ? value.id : "memoryId" in value ? value.memoryId : undefined;
   if (typeof id !== "string" || id.length === 0)
     throw new Error("Invalid remember response: missing memory ID");
   return {
@@ -1968,7 +1984,7 @@ function redactCredentials2(text, replacement = REDACTED_CREDENTIAL2) {
   }
   return out + text.slice(cursor);
 }
-init_index_9dw13de7();
+init_index_d83bkkhq();
 var require_identity = __commonJS2(function(exports) {
   var ALIAS = Symbol.for("yaml.alias");
   var DOC = Symbol.for("yaml.document");
@@ -2676,7 +2692,7 @@ var require_createNode = __commonJS2(function(exports) {
           ref.node = node;
         return node;
       }
-      tagObj = value instanceof Map ? schema[identity.MAP] : (Symbol.iterator in Object(value)) ? schema[identity.SEQ] : schema[identity.MAP];
+      tagObj = value instanceof Map ? schema[identity.MAP] : Symbol.iterator in Object(value) ? schema[identity.SEQ] : schema[identity.MAP];
     }
     if (onTagObj) {
       onTagObj(tagObj);
@@ -6991,7 +7007,7 @@ var require_cst_scalar = __commonJS2(function(exports) {
   exports.setScalarValue = setScalarValue;
 });
 var require_cst_stringify = __commonJS2(function(exports) {
-  var stringify = (cst) => ("type" in cst) ? stringifyToken(cst) : stringifyItem(cst);
+  var stringify = (cst) => "type" in cst ? stringifyToken(cst) : stringifyItem(cst);
   function stringifyToken(token) {
     switch (token.type) {
       case "block-scalar": {
@@ -7111,7 +7127,7 @@ var require_cst = __commonJS2(function(exports) {
   var DOCUMENT = "\x02";
   var FLOW_END = "\x18";
   var SCALAR = "\x1F";
-  var isCollection = (token) => !!token && ("items" in token);
+  var isCollection = (token) => !!token && "items" in token;
   var isScalar = (token) => !!token && (token.type === "scalar" || token.type === "single-quoted-scalar" || token.type === "double-quoted-scalar" || token.type === "block-scalar");
   function prettyToken(token) {
     switch (token) {
@@ -8770,7 +8786,6 @@ var require_public_api = __commonJS2(function(exports) {
   exports.parseDocument = parseDocument;
   exports.stringify = stringify;
 });
-var NETWORK_FILESYSTEM_TYPES = new Set(["afpfs", "nfs", "smbfs", "webdav"]);
 var exports_dist = {};
 __exportCjs(exports_dist, {
   Composer: () => $Composer,
@@ -8833,6 +8848,7 @@ __exportCjs(exports_dist, {
   visit: (value) => $visit = value,
   visitAsync: (value) => $visitAsync = value
 });
+var NETWORK_FILESYSTEM_TYPES = new Set(["afpfs", "nfs", "smbfs", "webdav"]);
 var composer = require_composer();
 var Document = require_Document();
 var Schema = require_Schema();
@@ -8971,18 +8987,6 @@ var RECEIPT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 var ORDER = new Map(PROTECTION_COMPONENT_IDS.map((id, index) => [id, index]));
 var BLOCKING = new Set(["missing", "stale", "degraded"]);
 var DAEMON_READINESS_STALL_MS = 10 * 60000;
-var REACH_KINDS = new Set(["all", "own", "shared", "group"]);
-var shardSchemas = new WeakMap;
-var cachedStatements = new WeakMap;
-var ftsCompilers = new WeakMap;
-var ftsStatements = new WeakMap;
-var RETAINED_BINDING_BYTES = 64 * 1024;
-var ftsSynchronizedConnections = new WeakSet;
-var native = null;
-try {
-  const esmRequire = createRequire2(import.meta.url);
-  native = esmRequire("@signet/native");
-} catch {}
 var PROMPT_ENTITY_MAX_TEXT_BYTES = 256;
 var PROMPT_ENTITY_ELIGIBLE = `COALESCE(e.status, 'active') = 'active'
 		   AND LOWER(e.entity_type) IN ('person', 'project')
@@ -8990,17 +8994,18 @@ var PROMPT_ENTITY_ELIGIBLE = `COALESCE(e.status, 'active') = 'active'
 		   AND TYPEOF(e.name) = 'text'
 		   AND LENGTH(CAST(e.id AS BLOB)) <= ${PROMPT_ENTITY_MAX_TEXT_BYTES}
 		   AND LENGTH(CAST(e.name AS BLOB)) <= ${PROMPT_ENTITY_MAX_TEXT_BYTES}`;
+var REACH_KINDS = new Set(["all", "own", "shared", "group"]);
 var DEFAULT_DISCORD_DESKTOP_CACHE_PATH = defaultDiscordDesktopCachePath();
 var DEFAULT_GITHUB_RESOURCE_TYPES = ["issues", "pulls", "discussions", "docs"];
 var VALID_GITHUB_RESOURCE_TYPES = new Set(DEFAULT_GITHUB_RESOURCE_TYPES);
 function defaultDiscordDesktopCachePath() {
   switch (platform()) {
     case "darwin":
-      return resolve32(homedir22(), "Library", "Application Support", "discord");
+      return resolve3(homedir22(), "Library", "Application Support", "discord");
     case "win32":
-      return resolve32(process.env.APPDATA || resolve32(homedir22(), "AppData", "Roaming"), "discord");
+      return resolve3(process.env.APPDATA || resolve3(homedir22(), "AppData", "Roaming"), "discord");
     default:
-      return resolve32(process.env.XDG_CONFIG_HOME || resolve32(homedir22(), ".config"), "discord");
+      return resolve3(process.env.XDG_CONFIG_HOME || resolve3(homedir22(), ".config"), "discord");
   }
 }
 var IDENTITY_FILES = {
@@ -9072,6 +9077,8 @@ var ROUTING_OPENROUTER_QUANTIZATIONS = new Set([
   "fp4"
 ]);
 var LOCAL_THINKING_EXECUTORS = new Set(["openai-compatible", "llama-cpp", "ollama"]);
+var RETAINED_BINDING_BYTES = 64 * 1024;
+var ftsSynchronizedConnections = new WeakMap;
 function isJsonObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -9113,7 +9120,7 @@ function canonical(path, hops = 40) {
   const parent = dirname4(path);
   if (parent === path)
     return path;
-  const here = join6(canonical(parent, hops), basename2(path));
+  const here = join6(canonical(parent, hops), basename3(path));
   const target = attempt(() => readlinkSync(here));
   return target === undefined ? here : canonical(resolve4(dirname4(here), target), hops - 1);
 }
@@ -9139,7 +9146,7 @@ function snapshot(path) {
   const current = lstat2(path);
   return {
     path,
-    bytes: current?.isFile() ? readFileSync3(path) : null,
+    bytes: current?.isFile() ? readFileSync4(path) : null,
     mode: Number(current?.mode ?? 0) & 511,
     link: current?.isSymbolicLink() ? readlinkSync2(path) : null,
     existed: current !== undefined
@@ -9148,7 +9155,7 @@ function snapshot(path) {
 function save(undo, path) {
   if (undo.has(path))
     return;
-  const parent = dirname5(path);
+  const parent = dirname6(path);
   if (parent !== path && lstat2(parent) === undefined)
     save(undo, parent);
   const item = snapshot(path);
@@ -9186,19 +9193,19 @@ function restore(item) {
   if (item.link !== null) {
     if (current?.isSymbolicLink() && readlinkSync2(item.path) === item.link)
       return;
-    rmSync3(item.path, { force: true });
+    rmSync4(item.path, { force: true });
     symlinkSync(item.link, item.path, process.platform === "win32" ? "junction" : "dir");
     return;
   }
   if (item.bytes === null) {
     if (current === undefined)
-      mkdirSync2(item.path);
+      mkdirSync3(item.path);
     return;
   }
   if (current?.isSymbolicLink())
     unlinkSync(item.path);
-  if (!current?.isFile() || !readFileSync3(item.path).equals(item.bytes)) {
-    mkdirSync2(dirname5(item.path), { recursive: true });
+  if (!current?.isFile() || !readFileSync4(item.path).equals(item.bytes)) {
+    mkdirSync3(dirname6(item.path), { recursive: true });
     atomicWriteText(item.path, item.bytes, item.mode);
   } else if ((Number(current.mode) & 511) !== item.mode)
     chmodSync2(item.path, item.mode);
@@ -9242,7 +9249,7 @@ function isSignetGeneratedFile(raw) {
 }
 function renderIdentity(workspace, sources, footer = "") {
   const safe = (path) => path.replace(/[\n\r]/g, "");
-  const source = safe(join7(workspace, "AGENTS.md"));
+  const source = safe(join8(workspace, "AGENTS.md"));
   const extras = sources.files.map(({ name, content }) => ({ name, content: content.trim() })).filter(({ content }) => content.length > 0).map(({ name, content }) => `
 ## ${name.replace(".md", "")}
 
@@ -9256,7 +9263,7 @@ ${stripSignetBlock(sources.agents)}${extras}${footer}`;
 }
 function readText(path) {
   try {
-    return readFileSync4(path, "utf-8");
+    return readFileSync5(path, "utf-8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT")
       return null;
@@ -9264,13 +9271,13 @@ function readText(path) {
   }
 }
 function readIdentitySources(workspace) {
-  const agents = readText(join7(workspace, "AGENTS.md"));
+  const agents = readText(join8(workspace, "AGENTS.md"));
   if (agents === null)
     return null;
   return {
     agents,
     files: IDENTITY_FILES2.flatMap((name) => {
-      const content = readText(join7(workspace, name));
+      const content = readText(join8(workspace, name));
       return content === null ? [] : [{ name, content }];
     })
   };
@@ -9295,10 +9302,10 @@ function removeGeneratedFile(path) {
   return true;
 }
 function workspace(dir) {
-  return existsSync3(join10(dir, "agent.yaml"));
+  return existsSync4(join11(dir, "agent.yaml"));
 }
 function skills(dir) {
-  return basename3(dir) === "skills" && workspace(dirname6(dir));
+  return basename5(dir) === "skills" && workspace(dirname8(dir));
 }
 function directory(path) {
   return statSync4(path, { throwIfNoEntry: false })?.isDirectory() === true;
@@ -9320,11 +9327,11 @@ function entries(dir) {
 function prune(dir, owned) {
   const removed = [];
   for (const name of entries(dir)) {
-    const path = join10(dir, name);
+    const path = join11(dir, name);
     if (!lstatSync2(path, { throwIfNoEntry: false })?.isSymbolicLink())
       continue;
-    const target = resolve6(dir, readlinkSync3(path));
-    if (basename3(target) !== name || !owned(dirname6(target)) || existsSync3(target) && !directory(target))
+    const target = resolve8(dir, readlinkSync3(path));
+    if (basename5(target) !== name || !owned(dirname8(target)) || existsSync4(target) && !directory(target))
       continue;
     removeFile(path);
     removed.push(path);
@@ -9332,7 +9339,7 @@ function prune(dir, owned) {
   return removed;
 }
 function removeSkillLinks(home) {
-  const inner = join10(home, "skills");
+  const inner = join11(home, "skills");
   const real = lstatSync2(inner, { throwIfNoEntry: false })?.isDirectory() === true;
   return [...prune(home, workspace), ...real ? prune(inner, skills) : []];
 }
@@ -9447,18 +9454,18 @@ function mcpFromCli(launcher) {
 function discover(mcp, runtime) {
   const roots = [readManagedTrimmedEnv("SIGNET_WRAPPER_DIR"), readManagedTrimmedEnv("SIGNET_DIR")].filter((root) => Boolean(root));
   const entries = [
-    ...roots.map((root) => join11(root, "bin", "signet.js")),
+    ...roots.map((root) => join12(root, "bin", "signet.js")),
     process.argv[1],
-    join11(dirname7(process.execPath), "..", "bin", "signet.js")
+    join12(dirname9(process.execPath), "..", "bin", "signet.js")
   ];
   const entry = entries.find((path) => path && win32.basename(path) === "signet.js" && isExistingFile(path));
-  const script = entry ? mcp ? join11(dirname7(entry), "..", "dist", "mcp-stdio.js") : entry : undefined;
+  const script = entry ? mcp ? join12(dirname9(entry), "..", "dist", "mcp-stdio.js") : entry : undefined;
   const host = runtime ?? (/^(?:node|bun)(?:\.exe)?$/i.test(win32.basename(process.execPath)) ? process.execPath : undefined);
   if (host && script && isExistingFile(script))
     return { command: host, args: [script] };
   const name = process.platform === "win32" ? "signet.exe" : "signet";
   const candidates = [
-    ...roots.flatMap((root) => [join11(root, "native", name), join11(root, "bin", name)]),
+    ...roots.flatMap((root) => [join12(root, "native", name), join12(root, "bin", name)]),
     process.execPath
   ];
   const native = candidates.find((path) => /^signet(?:\.exe)?$/i.test(win32.basename(path)) && isExistingFile(path));
@@ -9479,7 +9486,7 @@ function launcherPathStatus(path) {
   }
   const root = parse(path).root;
   const segments = path.slice(root.length).split(/[\\/]/).filter(Boolean);
-  return isAbsolute(path) && segments.length >= 2 && existsSync4(join11(root, ...segments.slice(0, 2))) ? "missing" : "unverified";
+  return isAbsolute(path) && segments.length >= 2 && existsSync5(join12(root, ...segments.slice(0, 2))) ? "missing" : "unverified";
 }
 function reuseLauncher(existing, mcp, runtime) {
   if (!existing)
@@ -9516,7 +9523,7 @@ function readBytes(path) {
     return null;
   if (statSync6(path).isDirectory())
     throw new Error(`Cannot read ${path}: it is a folder`);
-  return readFileSync6(path);
+  return readFileSync7(path);
 }
 function present(real) {
   try {
@@ -9528,7 +9535,7 @@ function present(real) {
   }
 }
 function location(kind, path) {
-  return kind === "file" ? canonical(path) : join12(canonical(dirname8(path)), basename4(path));
+  return kind === "file" ? canonical(path) : join13(canonical(dirname10(path)), basename6(path));
 }
 function parseEntry(value) {
   if (isJsonObject(value) && typeof value.path === "string" && typeof value.real === "string") {
@@ -9544,16 +9551,16 @@ function parseEntry(value) {
 }
 function privateWrite(path, content) {
   capture(path);
-  mkdirSync3(dirname8(path), { recursive: true, mode: 448 });
+  mkdirSync4(dirname10(path), { recursive: true, mode: 448 });
   atomicWriteText(path, content, 384);
 }
 function removeBytecode(dir) {
-  const cache = join12(dir, "__pycache__");
+  const cache = join13(dir, "__pycache__");
   if (!lstat2(cache)?.isDirectory())
     return;
   for (const entry of readdirSync3(cache, { withFileTypes: true }))
     if (entry.isFile() && entry.name.endsWith(".pyc"))
-      removeFile(join12(cache, entry.name));
+      removeFile(join13(cache, entry.name));
   if (readdirSync3(cache).length === 0)
     rmdirSync2(cache);
 }
@@ -9571,10 +9578,10 @@ class InstallLedger {
   backups;
   constructor(install, clean = (_path, text) => text) {
     this.clean = clean;
-    this.dir = join12(configDirectory(), "connector-installs", install);
-    this.file = join12(this.dir, "ledger.json");
-    this.backups = join12(this.dir, "backups");
-    for (const folder of [dirname8(this.dir), this.dir, this.backups])
+    this.dir = join13(configDirectory(), "connector-installs", install);
+    this.file = join13(this.dir, "ledger.json");
+    this.backups = join13(this.dir, "backups");
+    for (const folder of [dirname10(this.dir), this.dir, this.backups])
       if (lstat2(folder) && !statSync6(folder).isDirectory())
         throw new Error(`Cannot read the connector install ledger: ${folder} is not a folder`);
     const raw = readBytes(this.file);
@@ -9597,7 +9604,7 @@ class InstallLedger {
       if (entry.kind !== "file" || entry.prior === null)
         continue;
       const backup = this.backupPath(entry.real, entry.prior);
-      if (!lstat2(backup)?.isFile() || digest2(readFileSync6(backup)) !== entry.prior)
+      if (!lstat2(backup)?.isFile() || digest2(readFileSync7(backup)) !== entry.prior)
         throw this.unusable(backup);
     }
   }
@@ -9605,7 +9612,7 @@ class InstallLedger {
     return new Error(`Cannot use the connector install record: ${file} is missing or damaged. Nothing was changed. Move ${this.dir} away, then try again; Signet then treats this harness as installed without a record`);
   }
   static id(harness, home) {
-    return `${harness}.${digest2(Buffer.from(canonical(resolve7(home)))).slice(0, 16)}`;
+    return `${harness}.${digest2(Buffer.from(canonical(resolve9(home)))).slice(0, 16)}`;
   }
   get workspace() {
     return this.owner;
@@ -9617,7 +9624,7 @@ class InstallLedger {
     return this.recorded;
   }
   ownedBy(workspace) {
-    return this.owner === null || canonical(resolve7(this.owner)) === canonical(resolve7(workspace));
+    return this.owner === null || canonical(resolve9(this.owner)) === canonical(resolve9(workspace));
   }
   enter(workspace) {
     if (!this.ownedBy(workspace)) {
@@ -9634,7 +9641,7 @@ class InstallLedger {
     const current = readBytes(real);
     const entry = this.fileEntry(path, real, current);
     capture(real);
-    this.directory(dirname8(real));
+    this.directory(dirname10(real));
     this.record({ ...entry, hashes: [...new Set([...entry.hashes, digest2(bytes)])] });
     const changed = !current?.equals(bytes);
     if (changed)
@@ -9673,7 +9680,7 @@ class InstallLedger {
       this.record({ kind: "link", path, real, target });
       unlinkSync2(real);
     } else {
-      this.directory(dirname8(real));
+      this.directory(dirname10(real));
       this.record({ kind: "link", path, real, target });
     }
     symlinkSync2(target, real, process.platform === "win32" ? "junction" : "dir");
@@ -9694,14 +9701,14 @@ class InstallLedger {
       throw error;
     }
     for (const entry of this.entries)
-      if (entry.kind === "link" && dirname8(entry.path) === target && !names.includes(basename4(entry.path)))
+      if (entry.kind === "link" && dirname10(entry.path) === target && !names.includes(basename6(entry.path)))
         this.remove(entry.path);
     const conflicts = [];
     for (const name of names) {
-      const skill = join12(source, name);
+      const skill = join13(source, name);
       if (!statSync6(skill, { throwIfNoEntry: false })?.isDirectory())
         continue;
-      const link = join12(target, name);
+      const link = join13(target, name);
       if (this.link(skill, link) === "conflict")
         conflicts.push(link);
     }
@@ -9727,7 +9734,7 @@ class InstallLedger {
     this.persist();
     for (const backup of backups(true))
       removeFile(backup);
-    const older = lstat2(this.backups) !== undefined && readdirSync3(this.backups).some((name) => !needed.includes(join12(this.backups, name)));
+    const older = lstat2(this.backups) !== undefined && readdirSync3(this.backups).some((name) => !needed.includes(join13(this.backups, name)));
     return {
       removed: paths("removed"),
       restored: paths("restored", "cleaned"),
@@ -9764,7 +9771,7 @@ class InstallLedger {
     }
   }
   undoFile(entry) {
-    const current = readFileSync6(entry.real);
+    const current = readFileSync7(entry.real);
     const hash = digest2(current);
     if (hash === entry.prior)
       return "original";
@@ -9798,14 +9805,14 @@ class InstallLedger {
     return entry.prior === null ? null : readBytes(this.backupPath(entry.real, entry.prior));
   }
   backupPath(real, hash) {
-    return join12(this.backups, `${digest2(Buffer.from(real)).slice(0, 16)}.${hash}`);
+    return join13(this.backups, `${digest2(Buffer.from(real)).slice(0, 16)}.${hash}`);
   }
   directory(real) {
     if (lstat2(real))
       return;
-    this.directory(dirname8(real));
+    this.directory(dirname10(real));
     this.record({ kind: "dir", path: real, real });
-    mkdirSync3(real, { recursive: true });
+    mkdirSync4(real, { recursive: true });
   }
   find(real) {
     return this.entries.find((entry) => entry.real === real);
@@ -9855,7 +9862,7 @@ function holding(install, run) {
 async function exclusive(install, run, wait = AbortSignal.timeout(WAIT_MS)) {
   if (held.getStore()?.has(install))
     return run();
-  const lock = join13(configDirectory(), "connector-locks", `install-${install}.lock`);
+  const lock = join14(configDirectory(), "connector-locks", `install-${install}.lock`);
   return withFileLock(lock, () => holding(install, run), wait);
 }
 function isSignetMcpServer(value) {
@@ -9907,22 +9914,22 @@ class BaseConnector {
     return stripSignetBlock(content);
   }
   stripLegacySignetBlock(basePath) {
-    const agentsPath = join14(basePath, "AGENTS.md");
-    if (!existsSync5(agentsPath))
+    const agentsPath = join15(basePath, "AGENTS.md");
+    if (!existsSync6(agentsPath))
       return null;
-    const raw = readFileSync7(agentsPath, "utf-8");
+    const raw = readFileSync8(agentsPath, "utf-8");
     const cleaned = stripSignetBlock(raw);
     if (cleaned === raw)
       return null;
     const root = realpathSync2(basePath);
-    const parent = realpathSync2(dirname9(agentsPath));
-    const rel = relative(root, join14(parent, "AGENTS.md"));
+    const parent = realpathSync2(dirname11(agentsPath));
+    const rel = relative(root, join15(parent, "AGENTS.md"));
     if (rel.startsWith("..") || isAbsolute2(rel)) {
       throw new Error(`Target path escapes validated root: ${agentsPath}`);
     }
-    const tmp = join14(basePath, `.${randomBytes2(6).toString("hex")}.tmp`);
+    const tmp = join15(basePath, `.${randomBytes2(6).toString("hex")}.tmp`);
     try {
-      writeFileSync2(tmp, cleaned, "utf-8");
+      writeFileSync3(tmp, cleaned, "utf-8");
       renameSync3(tmp, agentsPath);
     } catch (err) {
       try {
@@ -9933,7 +9940,7 @@ class BaseConnector {
     return agentsPath;
   }
   installHome() {
-    return dirname9(this.getConfigPath());
+    return dirname11(this.getConfigPath());
   }
   installId() {
     return InstallLedger.id(this.harnessId, this.installHome());
@@ -9956,9 +9963,9 @@ class BaseConnector {
   cleanConfigs() {
     const unreadable = [];
     const cleaned = Object.entries(this.configCleaners()).flatMap(([path, clean]) => {
-      if (!existsSync5(path))
+      if (!existsSync6(path))
         return [];
-      const text = readFileSync7(path, "utf-8");
+      const text = readFileSync8(path, "utf-8");
       if (!/signet/i.test(text))
         return [];
       const next = clean(text, "");
@@ -9981,10 +9988,10 @@ class BaseConnector {
     return holding(this.installId(), run);
   }
   transact(basePath, run) {
-    return this.exclusive(() => transaction([...this.getInstallPaths(), join14(expandHome2(basePath), "AGENTS.md")], run));
+    return this.exclusive(() => transaction([...this.getInstallPaths(), join15(expandHome2(basePath), "AGENTS.md")], run));
   }
   linkWorkspaceSkills(ledger, basePath, home) {
-    return ledger.linkSkills(join14(basePath, "skills"), join14(home, "skills")).map((path) => `Skipped skill link ${path}: the path exists and Signet does not own it`);
+    return ledger.linkSkills(join15(basePath, "skills"), join15(home, "skills")).map((path) => `Skipped skill link ${path}: the path exists and Signet does not own it`);
   }
   unlinkWorkspaceSkills(home) {
     return removeSkillLinks(home);
@@ -10017,7 +10024,7 @@ class BaseConnector {
     return (!ledger.exists || ledger.workspace !== null) && this.isInstalled();
   }
   isDetected() {
-    return existsSync5(this.getConfigPath());
+    return existsSync6(this.getConfigPath());
   }
   async inspectHealth() {
     try {
@@ -10087,9 +10094,9 @@ function buildSignetRuntimeEnv(opts = {}) {
   return env;
 }
 
-// ../../../platform/core/dist/index-5rv3dw9g.js
+// ../../../platform/core/dist/index-npeyr9v5.js
 import { homedir as homedir3 } from "node:os";
-import { join as join2, resolve as resolve3 } from "node:path";
+import { join as join2 } from "node:path";
 function expandHome22(p, home = homedir3()) {
   if (p === "~")
     return home;
@@ -10099,13 +10106,130 @@ function expandHome22(p, home = homedir3()) {
 }
 var DEFAULT_REPLAY_WINDOW_MS22 = 5 * 60 * 1000;
 
+// ../../../platform/core/dist/index-xt411dyp.js
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync
+} from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { dirname as dirname2, join as join3, resolve as resolve2 } from "node:path";
+var WORKSPACE_ENV_KEYS2 = ["SIGNET_PATH", "SIGNET_WORKSPACE"];
+var DEFAULT_AGENTS_DIRNAME = ".agents";
+function normalizeWorkspacePath2(pathValue, home = homedir4()) {
+  return resolve2(expandHome22(pathValue.trim(), home));
+}
+function readTrimmedEnv(env, name) {
+  const value = env[name];
+  if (typeof value !== "string")
+    return;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+function readConfigHome(env, home) {
+  const raw = env.XDG_CONFIG_HOME;
+  if (typeof raw !== "string")
+    return join3(home, ".config");
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? normalizeWorkspacePath2(trimmed, home) : join3(home, ".config");
+}
+function isExistingDirectory(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function getWorkspaceConfigPath2(env = process.env, home = homedir4()) {
+  return join3(readConfigHome(env, home), "signet", "workspace.json");
+}
+function readConfiguredWorkspacePath2(env = process.env, home = homedir4(), options = {}) {
+  const strict = options.strict ?? true;
+  const configPath = getWorkspaceConfigPath2(env, home);
+  if (!existsSync(configPath))
+    return null;
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(configPath, "utf-8"));
+  } catch (err) {
+    if (!strict)
+      return null;
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid Signet workspace config at ${configPath}: ${detail}`);
+  }
+  if (!isRecord2(raw) || !("workspace" in raw)) {
+    if (!strict)
+      return null;
+    throw new Error(`Invalid Signet workspace config at ${configPath}: missing workspace`);
+  }
+  const workspace = raw.workspace;
+  if (typeof workspace !== "string" || workspace.trim().length === 0) {
+    if (!strict)
+      return null;
+    throw new Error(`Invalid Signet workspace config at ${configPath}: workspace must be a non-empty string`);
+  }
+  return normalizeWorkspacePath2(workspace, home);
+}
+function resolveWorkspacePath2(options = {}) {
+  const env = options.env ?? process.env;
+  const home = options.home ?? homedir4();
+  const strict = options.strict ?? true;
+  const requireExistingEnvPath = options.requireExistingEnvPath ?? false;
+  const configPath = getWorkspaceConfigPath2(env, home);
+  const envPath = resolveEnvWorkspace(env, home, requireExistingEnvPath);
+  const configValue = readConfiguredWorkspacePath2(env, home, { strict: envPath ? false : strict });
+  if (envPath) {
+    return {
+      path: envPath,
+      source: "env",
+      configPath,
+      configuredPath: configValue
+    };
+  }
+  if (configValue) {
+    return {
+      path: configValue,
+      source: "config",
+      configPath,
+      configuredPath: configValue
+    };
+  }
+  return {
+    path: join3(home, DEFAULT_AGENTS_DIRNAME),
+    source: "default",
+    configPath,
+    configuredPath: configValue
+  };
+}
+function resolveEnvWorkspace(env, home, requireExisting) {
+  for (const key of WORKSPACE_ENV_KEYS2) {
+    const raw = readTrimmedEnv(env, key);
+    if (!raw)
+      continue;
+    const normalized = normalizeWorkspacePath2(raw, home);
+    if (!requireExisting || isExistingDirectory(normalized))
+      return normalized;
+    console.warn(`[signet] ${key}="${raw}" does not point to an existing workspace directory; using the default workspace resolution instead.`);
+  }
+  return null;
+}
+
 // ../../../platform/core/dist/index.js
-init_index_9dw13de72();
-import { createRequire as createRequire4 } from "node:module";
+init_index_d83bkkhq2();
 import { homedir as homedir23, platform as platform2 } from "node:os";
-import { basename as basename5, dirname as dirname32, resolve as resolve33 } from "node:path";
-import { existsSync as existsSync8, readFileSync as readFileSync8, statSync as statSync52 } from "node:fs";
-import { join as join8 } from "node:path";
+import { basename as basename7, dirname as dirname32, resolve as resolve32 } from "node:path";
+import { existsSync as existsSync7, readFileSync as readFileSync82, statSync as statSync52 } from "node:fs";
+import { join as join7 } from "node:path";
 import { homedir as homedir33 } from "node:os";
 var require_identity2 = __commonJS(function(exports) {
   var ALIAS = Symbol.for("yaml.alias");
@@ -10814,7 +10938,7 @@ var require_createNode2 = __commonJS(function(exports) {
           ref.node = node;
         return node;
       }
-      tagObj = value instanceof Map ? schema[identity.MAP] : (Symbol.iterator in Object(value)) ? schema[identity.SEQ] : schema[identity.MAP];
+      tagObj = value instanceof Map ? schema[identity.MAP] : Symbol.iterator in Object(value) ? schema[identity.SEQ] : schema[identity.MAP];
     }
     if (onTagObj) {
       onTagObj(tagObj);
@@ -15129,7 +15253,7 @@ var require_cst_scalar2 = __commonJS(function(exports) {
   exports.setScalarValue = setScalarValue;
 });
 var require_cst_stringify2 = __commonJS(function(exports) {
-  var stringify = (cst) => ("type" in cst) ? stringifyToken(cst) : stringifyItem(cst);
+  var stringify = (cst) => "type" in cst ? stringifyToken(cst) : stringifyItem(cst);
   function stringifyToken(token) {
     switch (token.type) {
       case "block-scalar": {
@@ -15249,7 +15373,7 @@ var require_cst2 = __commonJS(function(exports) {
   var DOCUMENT = "\x02";
   var FLOW_END = "\x18";
   var SCALAR = "\x1F";
-  var isCollection = (token) => !!token && ("items" in token);
+  var isCollection = (token) => !!token && "items" in token;
   var isScalar = (token) => !!token && (token.type === "scalar" || token.type === "single-quoted-scalar" || token.type === "double-quoted-scalar" || token.type === "block-scalar");
   function prettyToken(token) {
     switch (token) {
@@ -16908,7 +17032,6 @@ var require_public_api2 = __commonJS(function(exports) {
   exports.parseDocument = parseDocument;
   exports.stringify = stringify;
 });
-var NETWORK_FILESYSTEM_TYPES2 = new Set(["afpfs", "nfs", "smbfs", "webdav"]);
 var exports_dist2 = {};
 __exportCjs2(exports_dist2, {
   Composer: () => $Composer2,
@@ -16971,6 +17094,7 @@ __exportCjs2(exports_dist2, {
   visit: (value) => $visit2 = value,
   visitAsync: (value) => $visitAsync2 = value
 });
+var NETWORK_FILESYSTEM_TYPES2 = new Set(["afpfs", "nfs", "smbfs", "webdav"]);
 var composer2 = require_composer2();
 var Document2 = require_Document2();
 var Schema2 = require_Schema2();
@@ -17117,18 +17241,6 @@ function parseSimpleYaml(text) {
   }
 }
 var DAEMON_READINESS_STALL_MS2 = 10 * 60000;
-var REACH_KINDS2 = new Set(["all", "own", "shared", "group"]);
-var shardSchemas2 = new WeakMap;
-var cachedStatements2 = new WeakMap;
-var ftsCompilers2 = new WeakMap;
-var ftsStatements2 = new WeakMap;
-var RETAINED_BINDING_BYTES2 = 64 * 1024;
-var ftsSynchronizedConnections2 = new WeakSet;
-var native2 = null;
-try {
-  const esmRequire = createRequire4(import.meta.url);
-  native2 = esmRequire("@signet/native");
-} catch {}
 var PROMPT_ENTITY_MAX_TEXT_BYTES2 = 256;
 var PROMPT_ENTITY_ELIGIBLE2 = `COALESCE(e.status, 'active') = 'active'
 		   AND LOWER(e.entity_type) IN ('person', 'project')
@@ -17136,17 +17248,18 @@ var PROMPT_ENTITY_ELIGIBLE2 = `COALESCE(e.status, 'active') = 'active'
 		   AND TYPEOF(e.name) = 'text'
 		   AND LENGTH(CAST(e.id AS BLOB)) <= ${PROMPT_ENTITY_MAX_TEXT_BYTES2}
 		   AND LENGTH(CAST(e.name AS BLOB)) <= ${PROMPT_ENTITY_MAX_TEXT_BYTES2}`;
+var REACH_KINDS2 = new Set(["all", "own", "shared", "group"]);
 var DEFAULT_DISCORD_DESKTOP_CACHE_PATH2 = defaultDiscordDesktopCachePath2();
 var DEFAULT_GITHUB_RESOURCE_TYPES2 = ["issues", "pulls", "discussions", "docs"];
 var VALID_GITHUB_RESOURCE_TYPES2 = new Set(DEFAULT_GITHUB_RESOURCE_TYPES2);
 function defaultDiscordDesktopCachePath2() {
   switch (platform2()) {
     case "darwin":
-      return resolve33(homedir23(), "Library", "Application Support", "discord");
+      return resolve32(homedir23(), "Library", "Application Support", "discord");
     case "win32":
-      return resolve33(process.env.APPDATA || resolve33(homedir23(), "AppData", "Roaming"), "discord");
+      return resolve32(process.env.APPDATA || resolve32(homedir23(), "AppData", "Roaming"), "discord");
     default:
-      return resolve33(process.env.XDG_CONFIG_HOME || resolve33(homedir23(), ".config"), "discord");
+      return resolve32(process.env.XDG_CONFIG_HOME || resolve32(homedir23(), ".config"), "discord");
   }
 }
 var IDENTITY_MODES = ["managed", "off"];
@@ -17241,7 +17354,7 @@ function hasValidIdentity(basePath) {
   if (mode !== "managed")
     return true;
   for (const path of resolveRequiredIdentityPaths(basePath)) {
-    if (!existsSync8(join8(basePath, path))) {
+    if (!existsSync7(join7(basePath, path))) {
       return false;
     }
   }
@@ -17249,11 +17362,11 @@ function hasValidIdentity(basePath) {
 }
 function resolveRequiredIdentityPaths(basePath) {
   const legacyRequired = () => REQUIRED_IDENTITY_KEYS2.map((key) => IDENTITY_FILES3[key].path);
-  const agentYaml = join8(basePath, "agent.yaml");
-  if (!existsSync8(agentYaml))
+  const agentYaml = join7(basePath, "agent.yaml");
+  if (!existsSync7(agentYaml))
     return legacyRequired();
   try {
-    const config = parseSimpleYaml(readFileSync8(agentYaml, "utf-8"));
+    const config = parseSimpleYaml(readFileSync82(agentYaml, "utf-8"));
     const identity = readRecord(readRecord(config).identity);
     const configured = readIdentityEntryList(readRecord(identity.startup).load);
     if (configured.length > 0)
@@ -17295,15 +17408,18 @@ function resolveIdentityModeFromConfig(config) {
     return "off";
   return "managed";
 }
-function loadIdentityMode(agentsDir) {
-  const agentYaml = join8(agentsDir, "agent.yaml");
-  if (!existsSync8(agentYaml))
-    return "managed";
+function readAgentConfig(agentsDir) {
+  const agentYaml = join7(agentsDir, "agent.yaml");
+  if (!existsSync7(agentYaml))
+    return null;
   try {
-    return resolveIdentityModeFromConfig(parseSimpleYaml(readFileSync8(agentYaml, "utf-8")));
+    return readRecord(parseSimpleYaml(readFileSync82(agentYaml, "utf-8")));
   } catch {
-    return "managed";
+    return {};
   }
+}
+function loadIdentityMode(agentsDir) {
+  return resolveIdentityModeFromConfig(readAgentConfig(agentsDir));
 }
 function readIdentityEntry(value) {
   if (typeof value === "string") {
@@ -17337,6 +17453,8 @@ var ROUTING_OPENROUTER_QUANTIZATIONS2 = new Set([
   "fp4"
 ]);
 var LOCAL_THINKING_EXECUTORS2 = new Set(["openai-compatible", "llama-cpp", "ollama"]);
+var RETAINED_BINDING_BYTES2 = 64 * 1024;
+var ftsSynchronizedConnections2 = new WeakMap;
 
 // src/index.ts
 var SIGNET_FORGE_MARKER = "Managed by Signet (@signet/connector-forge)";
@@ -17344,18 +17462,18 @@ function resolveHome(env = process.env) {
   const configured = env.FORGE_CONFIG?.trim();
   if (configured)
     return resolve5(expandHome22(configured));
-  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir4();
-  const legacyPath = join3(home, "forge");
-  return existsSync(legacyPath) ? legacyPath : join3(home, ".forge");
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir5();
+  const legacyPath = join5(home, "forge");
+  return existsSync2(legacyPath) ? legacyPath : join5(home, ".forge");
 }
 function getHomeDir() {
   const home = readTrimmedEnv2("HOME");
-  return home ?? homedir4();
+  return home ?? homedir5();
 }
 function readJsonObject(path) {
-  if (!existsSync(path))
+  if (!existsSync2(path))
     return {};
-  const parsed = JSON.parse(readFileSync(path, "utf-8"));
+  const parsed = JSON.parse(readFileSync3(path, "utf-8"));
   if (!isJsonObject(parsed)) {
     throw new Error("Forge MCP config must be a top-level object");
   }
@@ -17395,12 +17513,15 @@ class ForgeConnector extends BaseConnector {
   getConfigPaths() {
     return [this.getConfigPath(), this.identityTarget()];
   }
+  isDetected() {
+    return super.isDetected() || existsSync2(join5(resolveHome(), ".forge.toml"));
+  }
   async install(basePath) {
     resolveSignetMcpCommand();
     const auth = await resolveInstallApiKey();
     const filesWritten = [];
     const configsPatched = [];
-    const expandedBasePath = expandHome22(basePath || join3(getHomeDir(), ".agents"));
+    const expandedBasePath = expandHome22(basePath || resolveWorkspacePath2().path);
     const identityMode = loadIdentityMode(expandedBasePath);
     if (!hasValidIdentity(expandedBasePath)) {
       return {
@@ -17470,7 +17591,7 @@ class ForgeConnector extends BaseConnector {
     const filesRemoved = this.unlinkWorkspaceSkills(this.getForgeHome());
     if (removeGeneratedFile(agentsPath))
       filesRemoved.push(agentsPath);
-    else if (existsSync(agentsPath) && readFileSync(agentsPath, "utf-8").includes(SIGNET_FORGE_MARKER)) {
+    else if (existsSync2(agentsPath) && readFileSync3(agentsPath, "utf-8").includes(SIGNET_FORGE_MARKER)) {
       removeFile(agentsPath);
       filesRemoved.push(agentsPath);
     }
@@ -17486,20 +17607,20 @@ class ForgeConnector extends BaseConnector {
   }
   static isHarnessInstalled() {
     const home = getHomeDir();
-    return existsSync(readTrimmedEnv2("FORGE_CONFIG") ?? "") || existsSync(join3(home, "forge", ".mcp.json")) || existsSync(join3(home, ".forge", ".mcp.json")) || existsSync(join3(home, "forge")) || existsSync(join3(home, ".forge"));
+    return existsSync2(readTrimmedEnv2("FORGE_CONFIG") ?? "") || existsSync2(join5(home, "forge", ".mcp.json")) || existsSync2(join5(home, ".forge", ".mcp.json")) || existsSync2(join5(home, "forge")) || existsSync2(join5(home, ".forge"));
   }
   identityTarget() {
-    return join3(this.getForgeHome(), "AGENTS.md");
+    return join5(this.getForgeHome(), "AGENTS.md");
   }
   getMcpConfigPath() {
-    return join3(this.getForgeHome(), ".mcp.json");
+    return join5(this.getForgeHome(), ".mcp.json");
   }
 }
 var forgeConnector = new ForgeConnector;
-var src_default = ForgeConnector;
+var index_default = ForgeConnector;
 export {
   ForgeConnector,
-  src_default as default,
+  index_default as default,
   forgeConnector,
   resolveHome
 };
