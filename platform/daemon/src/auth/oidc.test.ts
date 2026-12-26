@@ -8,11 +8,13 @@ import { closeDbAccessor } from "../db/owner/accessor";
 import { oidcCallback, oidcStart } from "./oidc";
 import {
 	claimOrganization,
+	digest,
 	ensureSetupToken,
 	organizationQuery,
 	organizationWrite,
 	statement,
 } from "./organization-store";
+import { generateSecret } from "./tokens";
 
 let dir = "";
 beforeEach(async () => {
@@ -162,6 +164,86 @@ describe("OIDC identity", () => {
 			await expect(
 				oidcCallback({ state: rejected.state, code: "code", cookieState: rejected.state }, "http://signet.test"),
 			).rejects.toThrow();
+		} finally {
+			await server.stop(true);
+		}
+	});
+	test("listed domains apply to everyone, and an empty list admits linked and invited people only", async () => {
+		const { privateKey, publicKey } = await generateKeyPair("RS256");
+		const jwk = await exportJWK(publicKey);
+		let issuer = "";
+		let nonce = "";
+		let person = { email: "", email_verified: true, sub: "" };
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			async fetch(req) {
+				const path = new URL(req.url).pathname;
+				if (path === "/jwks") return Response.json({ keys: [{ ...jwk, kid: "test-key", alg: "RS256", use: "sig" }] });
+				if (path === "/token")
+					return Response.json({
+						id_token: await new SignJWT({ ...person, nonce })
+							.setProtectedHeader({ alg: "RS256", kid: "test-key" })
+							.setIssuer(issuer)
+							.setAudience("client")
+							.setIssuedAt()
+							.setExpirationTime("5m")
+							.sign(privateKey),
+					});
+				return Response.json({
+					issuer,
+					authorization_endpoint: `${issuer}/authorize`,
+					token_endpoint: `${issuer}/token`,
+					jwks_uri: `${issuer}/jwks`,
+				});
+			},
+		});
+		issuer = `http://127.0.0.1:${server.port}`;
+		const allow = (...allowedDomains: string[]) =>
+			organizationWrite([
+				statement("UPDATE organization SET oidc_json = ?", [
+					JSON.stringify({ issuer, clientId: "client", allowedDomains }),
+				]),
+			]);
+		const signIn = async (email: string, options: { verified?: boolean; invite?: string } = {}) => {
+			person = { email, email_verified: options.verified ?? true, sub: email };
+			const start = await oidcStart("http://signet.test", options.invite);
+			nonce = new URL(start.url).searchParams.get("nonce") ?? "";
+			return oidcCallback({ state: start.state, code: "code", cookieState: start.state }, "http://signet.test");
+		};
+		const invite = async (email: string) => {
+			const token = generateSecret().toString("hex");
+			await organizationWrite([
+				statement(
+					"INSERT INTO user_invites(id,email,role,group_ids_json,token_hash,created_at,expires_at) VALUES(?,?,'member','[]',?,'2026-01-01T00:00:00.000Z','2999-01-01T00:00:00.000Z')",
+					[`inv_${token.slice(0, 8)}`, email, digest(token)],
+				),
+			]);
+			return token;
+		};
+		const users = async () =>
+			(await organizationQuery<{ n: number }>(statement("SELECT count(*) AS n FROM users", [], "get"))).n;
+		try {
+			const denied = (attempt: Promise<unknown>) =>
+				expect(attempt).rejects.toMatchObject({ status: 403, reason: "org_policy" });
+			await allow();
+			await denied(signIn("stranger@acme.test"));
+			await allow("acme.test");
+			await denied(signIn("stranger@other.test"));
+			await denied(signIn("stranger@acme.test", { verified: false }));
+			const addressed = await invite("invited@acme.test");
+			await denied(signIn("stranger@acme.test", { invite: addressed }));
+			await denied(signIn("invited@acme.test", { invite: addressed, verified: false }));
+			await allow();
+			expect(await users()).toBe(1);
+
+			const invited = await signIn("invited@acme.test", { invite: addressed });
+			expect((await signIn("invited@acme.test")).user.id).toBe(invited.user.id);
+			await allow("other.test");
+			await denied(signIn("invited@acme.test"));
+			await denied(signIn("late@acme.test", { invite: await invite("late@acme.test") }));
+			await signIn("joiner@Other.test");
+			expect(await users()).toBe(3);
 		} finally {
 			await server.stop(true);
 		}

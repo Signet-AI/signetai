@@ -825,7 +825,7 @@ accepted, not when it finishes; poll `signet_org_job` for the result.
 | Tool | Parameters | Purpose | Who can call |
 |------|------------|---------|--------------|
 | `signet_org_settings` | `action: "get"`, or `action: "set"` with any of `name`, `passwordLogin`, `requireSso` (booleans), `sessionTtlSeconds`, `connectorKeyTtlSeconds`, `auditRetentionDays` | Read or change the name, sign-in policy, session lifetimes, and audit retention | Admin, for both read and change |
-| `signet_org_sso_set` | `issuer` (URL), `clientId`, `clientSecretRef` (Secrets reference); all required | Set up SSO | Unrestricted admin session |
+| `signet_org_sso_set` | `issuer` (URL) and `clientId`, both required; `clientSecretRef` (Secrets reference; omit to keep the current one for the same issuer); `allowedDomains` (list; omit to keep the current one) | Set up SSO | Unrestricted admin session |
 | `signet_org_email_status` | none | Whether email is set up, and how many messages are queued or failed | Admin |
 | `signet_org_invite_link` | `inviteId` (required) | A newly generated copyable link for a pending invitation | Admin |
 | `signet_org_invite_resend` | `inviteId` (required) | Queue a new invitation email and return a separately generated copyable link. Needs configured email and a public URL | Admin |

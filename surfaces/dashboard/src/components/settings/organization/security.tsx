@@ -151,7 +151,10 @@ function SecurityContent({
 				<SettingRow title="Group claim" desc="The ID token claim that lists a person's groups.">
 					<SettingInput label="Group claim" value={groupClaim} onChange={setGroupClaim} />
 				</SettingRow>
-				<SettingRow title="Allowed email domains" desc="Comma-separated. Leave empty to allow any domain.">
+				<SettingRow
+					title="Allowed email domains"
+					desc="Comma-separated. Only these domains can sign in, and their people can join without an invitation. Leave empty to admit only linked accounts and invited people."
+				>
 					<SettingInput label="Allowed email domains" value={domains} onChange={setDomains} placeholder="example.com" />
 				</SettingRow>
 				<div className="flex flex-col gap-2 pt-2">

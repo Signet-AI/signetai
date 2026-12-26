@@ -217,13 +217,13 @@ Signet supports OIDC. Set the [public URL](/organization/setup/#run-behind-a-rev
 
 1. Register `<public URL>/api/auth/sso/callback` as a redirect URI with your identity provider.
 2. Store the client secret in Signet Secrets on the instance.
-3. In **Settings → Security**, fill in **Single sign-on (OIDC)**: the issuer, the client ID, the secret's name, and at least one allowed email domain. Optionally add a group claim and a group-to-team map.
+3. In **Settings → Security**, fill in **Single sign-on (OIDC)**: the issuer, the client ID, the secret's name, and the allowed email domains, if you want to limit sign-in to them and let their people join without an invitation. Optionally add a group claim and a group-to-team map.
 
-From the CLI, either name a stored secret or pipe the secret in. Then set the allowed email domains in **Settings → Security**.
+From the CLI, either name a stored secret or pipe the secret in. `--allowed-domain` is repeatable; settings you do not pass keep their value. When you change the issuer, pass the new provider's secret as well.
 
 ```bash
 signet auth sso set --issuer https://idp.example.com --client-id signet \
-  --client-secret-ref SIGNET_OIDC_CLIENT_SECRET
+  --client-secret-ref SIGNET_OIDC_CLIENT_SECRET --allowed-domain example.com
 op read op://vault/signet-oidc/secret | \
   signet auth sso set --issuer https://idp.example.com --client-id signet --client-secret-stdin
 ```
@@ -232,7 +232,9 @@ The secret name refers to the instance's secret store, not your machine's. Repla
 
 How sign-in behaves:
 
-- A person with a verified email address in an allowed domain can join on first sign-in.
+- Every sign-in needs an email address the provider has verified.
+- With allowed domains set, everyone needs an address in one of them, including linked accounts and invited people. A new person with such an address can join on first sign-in.
+- With no allowed domains, only linked accounts and invited people get in.
 - Accounts are linked by issuer and subject. An existing account with the same email is not linked automatically; that sign-in is refused.
 - Mapped provider groups sync at each sign-in. The provider is the source of truth for the memberships it manages, including team owners. Memberships you added by hand stay. **Everyone** is never synced.
 
@@ -288,6 +290,10 @@ To set how long audit events are kept, see [`signet org settings`](/cli/organiza
 
 Some commands on this page, such as `signet org invites`, `signet org email`, and `signet auth password`, run only on the instance host. From another device, use the dashboard ([#2405](https://github.com/Signet-AI/signetai/issues/2405)).
 
-### Every SSO sign-in is refused
+### New people cannot sign in with SSO
 
-The list of allowed email domains is empty. Add your domain in **Settings → Security**. Do this again after each `signet auth sso set`, which clears the list ([#2401](https://github.com/Signet-AI/signetai/issues/2401)).
+The message names the reason:
+
+- "Your identity provider has not verified your email address": verify the address there. Domains and invitations do not help.
+- "Your email domain is not allowed": add the domain in **Settings → Security**.
+- "No account is linked to this sign-in; ask an administrator for an invitation": invite the person. If they already have an account, an invitation cannot link it ([#2676](https://github.com/Signet-AI/signetai/issues/2676)). They can still use their password, if they have one and password sign-in is on.
