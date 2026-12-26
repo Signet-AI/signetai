@@ -665,6 +665,41 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		}
 	}, 30_000);
 
+	it("stays corrupt after a failed probe of a large table until a full check passes", async () => {
+		resetGlobalIntegrityLatch();
+		const database = makeDatabase();
+		const db = testDatabase(database.path);
+		db.exec(`CREATE TABLE zzzz_probe(a, b CHECK(b<1000));
+		PRAGMA ignore_check_constraints=ON;
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO zzzz_probe SELECT i,i+100 FROM n;
+		UPDATE zzzz_probe SET b=5000 WHERE a=7;
+		PRAGMA ignore_check_constraints=OFF;
+		CREATE INDEX zzzz_probe_i ON zzzz_probe(a);
+		PRAGMA writable_schema=ON;
+		UPDATE sqlite_schema SET sql='CREATE INDEX zzzz_probe_i ON zzzz_probe(b)' WHERE name='zzzz_probe_i';
+		PRAGMA writable_schema=RESET`);
+		db.close();
+		await database.owner.initialize(database.directory);
+		const sweep = { owner: database.owner, tablesPerRun: 64, maxWorkUnits: 64, largeTableRows: 10 };
+		const change = (sql: string) => {
+			const connection = testDatabase(database.path);
+			connection.exec(sql);
+			connection.close();
+		};
+		try {
+			expect((await completeSweep(sweep)).failedObjects).toBe(1);
+			expect(getDatabaseIntegrityStatus().state).toBe("corrupt");
+			change("REINDEX zzzz_probe_i");
+			expect((await completeSweep(sweep)).errors.join(" ")).toContain("CHECK constraint failed in zzzz_probe");
+			expect(getDatabaseIntegrityStatus().state).toBe("corrupt");
+			change("UPDATE zzzz_probe SET b=1 WHERE a=7");
+			expect(await completeSweep(sweep)).toMatchObject({ phase: "complete", failedObjects: 0 });
+			expect(getDatabaseIntegrityStatus().state).not.toBe("corrupt");
+		} finally {
+			resetGlobalIntegrityLatch();
+		}
+	}, 120_000);
+
 	it("keeps findings when an older build sweeps under its own checkpoint key", async () => {
 		const database = makeDatabase();
 		const db = testDatabase(database.path);
