@@ -242,6 +242,7 @@ test("every registered command is explicitly remote-capable or refuses before it
 		"classification list",
 		"classification create",
 		"classification audience",
+		"classification cancel",
 		"classify",
 	]);
 	for (const path of paths) {

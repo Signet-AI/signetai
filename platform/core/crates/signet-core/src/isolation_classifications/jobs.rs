@@ -792,6 +792,40 @@ impl Store<'_, '_> {
         })
     }
 
+    pub fn authorize_cancel(&mut self, caller: &Caller<'_>, job_id: &str) -> Result<()> {
+        let actor = &caller.actor;
+        compliance(actor)?;
+        if actor.allowed_projects.is_some() {
+            return Err(denied(IsolationErrorCode::Permission));
+        }
+        let job = self
+            .one(
+                "SELECT kind,status,params_json FROM org_jobs WHERE id=? AND (kind IN('classify','classify-preparing','classify-cancelling') OR (kind IN ('unclassify','recompute','supersede-audience-repair','supersede-restore') AND status='failed')) AND (? IS NULL OR COALESCE(json_extract(params_json,'$.target.agentId'),json_extract(params_json,'$.agentId'))=?)",
+                &[job_id.into(), actor.bound_agent_id.clone().into(), actor.bound_agent_id.clone().into()],
+            )?
+            .ok_or_else(|| denied(IsolationErrorCode::NotFound))?;
+        if matches!(
+            text(&job, "kind"),
+            Some("recompute" | "supersede-audience-repair" | "supersede-restore")
+        ) {
+            return Ok(());
+        }
+        let request = Enqueued::parse(text(&job, "params_json"))
+            .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
+        if text(&job, "status") == Some("failed") && !self.target_exists(&request.target)? {
+            self.definition(&request.id, actor)?;
+            return Ok(());
+        }
+        self.authorize(
+            &request.target,
+            &request.id,
+            actor,
+            Some(caller),
+            true,
+            false,
+        )
+    }
+
     pub fn cancel_job(
         &mut self,
         caller: &Caller<'_>,
@@ -802,14 +836,23 @@ impl Store<'_, '_> {
         if actor.allowed_projects.is_some() {
             return Err(denied(IsolationErrorCode::Permission));
         }
+        if let Some(progress) = self.retry_repair(actor, job_id)? {
+            return Ok(progress);
+        }
         let job = self
             .one(
-                "SELECT * FROM org_jobs WHERE id=? AND kind IN('classify','classify-preparing','classify-cancelling') AND (? IS NULL OR json_extract(params_json,'$.target.agentId')=?)",
+                "SELECT * FROM org_jobs WHERE id=? AND (kind IN('classify','classify-preparing','classify-cancelling') OR (kind='unclassify' AND status='failed')) AND (? IS NULL OR json_extract(params_json,'$.target.agentId')=?)",
                 &[job_id.into(), actor.bound_agent_id.clone().into(), actor.bound_agent_id.clone().into()],
             )?
             .ok_or_else(|| denied(IsolationErrorCode::NotFound))?;
         let request = Enqueued::parse(text(&job, "params_json"))
             .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
+        let kind = text(&job, "kind").unwrap_or_default().to_owned();
+        let job_status = text(&job, "status").map(str::to_owned);
+        let failed = job_status.as_deref() == Some("failed");
+        if failed && !self.target_exists(&request.target)? {
+            return self.abandon(actor, job_id, &request);
+        }
         self.authorize(
             &request.target,
             &request.id,
@@ -818,34 +861,9 @@ impl Store<'_, '_> {
             true,
             false,
         )?;
-        let kind = text(&job, "kind").unwrap_or_default().to_owned();
-        let job_status = text(&job, "status").map(str::to_owned);
-        let cancelling = text(&job, "progress_json")
-            .and_then(|p| serde_json::from_str::<Cancelling>(p).ok())
-            .is_some_and(|p| p.cancelling);
-        if kind == "classify-cancelling" || cancelling {
-            if job_status.as_deref() != Some("failed")
-                || self.supersede_restore_status(job_id)?.as_deref() != Some("failed")
-            {
-                return Ok(progress(job_id, status(job_status.as_deref())?, None, None));
-            }
-            for (state, id) in [
-                ("pending", restore_job_id(job_id)),
-                ("running", job_id.to_owned()),
-            ] {
-                self.run(
-                    "UPDATE org_jobs SET status=?,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
-                    &[state.into(), id.into()],
-                )?;
-            }
-            self.audit(
-                actor,
-                "classification.cancel",
-                Some(&request.target),
-                &request.id,
-                &serde_json::json!({ "jobId": job_id, "retry": true }),
-                "ok",
-            )?;
+        if failed && kind == "unclassify" {
+            self.resume(job_id, &request)?;
+            self.audit_cancel(actor, job_id, &request, true)?;
             return Ok(progress(
                 job_id,
                 ClassificationJobStatus::Running,
@@ -853,9 +871,45 @@ impl Store<'_, '_> {
                 None,
             ));
         }
-        if !matches!(job_status.as_deref(), Some("pending" | "running"))
-            && !(kind == "classify-preparing" && job_status.as_deref() == Some("failed"))
-        {
+        let cancelling = text(&job, "progress_json")
+            .and_then(|p| serde_json::from_str::<Cancelling>(p).ok())
+            .is_some_and(|p| p.cancelling);
+        if kind == "classify-cancelling" || cancelling {
+            if !failed {
+                return Ok(progress(job_id, status(job_status.as_deref())?, None, None));
+            }
+            if self.supersede_restore_status(job_id)?.as_deref() == Some("failed") {
+                self.run(
+                    "UPDATE org_jobs SET status='pending',error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
+                    &[restore_job_id(job_id).into()],
+                )?;
+            }
+            if let Some(reversal) = text(&job, "progress_json")
+                .and_then(|p| serde_json::from_str::<Cancelling>(p).ok())
+                .and_then(|p| p.reversal)
+                && self.job_status(&reversal)?.as_deref() == Some("failed")
+            {
+                self.run(
+                    "UPDATE org_jobs SET status=CASE WHEN started_at IS NULL THEN 'pending' ELSE 'running' END,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
+                    &[reversal.into()],
+                )?;
+            }
+            self.resume(job_id, &request)?;
+            self.audit_cancel(actor, job_id, &request, true)?;
+            return Ok(progress(
+                job_id,
+                ClassificationJobStatus::Running,
+                None,
+                None,
+            ));
+        }
+        if !matches!(
+            job_status.as_deref(),
+            Some("pending" | "running" | "failed")
+        ) {
+            return Err(denied(IsolationErrorCode::JobNotPending));
+        }
+        if failed && self.queued_behind_running(job_id, &request)? {
             return Err(denied(IsolationErrorCode::JobNotPending));
         }
         let mut reversal = None;
@@ -881,7 +935,7 @@ impl Store<'_, '_> {
             }
         }
         self.run(
-            "UPDATE org_jobs SET kind=?,status='running',progress_json=?,error=NULL WHERE id=?",
+            "UPDATE org_jobs SET kind=?,status='running',progress_json=?,error=NULL,finished_at=NULL WHERE id=?",
             &[
                 if reversal.is_some() {
                     "classify"
@@ -914,6 +968,112 @@ impl Store<'_, '_> {
             None,
             None,
         ))
+    }
+
+    fn audit_cancel(
+        &mut self,
+        actor: &Actor,
+        job_id: &str,
+        request: &Enqueued,
+        retry: bool,
+    ) -> Result<()> {
+        self.audit(
+            actor,
+            "classification.cancel",
+            Some(&request.target),
+            &request.id,
+            &serde_json::json!({ "jobId": job_id, "retry": retry }),
+            "ok",
+        )
+    }
+
+    fn resume(&mut self, job_id: &str, request: &Enqueued) -> Result<()> {
+        if self.queued_behind_running(job_id, request)? {
+            return Err(denied(IsolationErrorCode::JobNotPending));
+        }
+        self.run(
+            "UPDATE org_jobs SET status=CASE WHEN started_at IS NULL THEN 'pending' ELSE 'running' END,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
+            &[job_id.into()],
+        )?;
+        Ok(())
+    }
+
+    fn target_exists(&mut self, target: &ClassificationTarget) -> Result<bool> {
+        if target.kind == ClassificationTargetKind::Agent {
+            return self.exists(
+                "SELECT 1 FROM agents WHERE id=?",
+                &[target.agent_id.as_str().into()],
+            );
+        }
+        for (table, key) in super::graph::target_relations(target.kind) {
+            if self.exists(
+                &format!("SELECT 1 FROM {table} WHERE agent_id=? AND {key}=? LIMIT 1"),
+                &[target.agent_id.as_str().into(), target.id.as_str().into()],
+            )? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn abandon(
+        &mut self,
+        actor: &Actor,
+        job_id: &str,
+        request: &Enqueued,
+    ) -> Result<ClassificationJobProgress> {
+        self.definition(&request.id, actor)?;
+        if !request.remove {
+            self.change_assignment(&Enqueued {
+                remove: true,
+                ..request.clone()
+            })?;
+        }
+        let now = self.now.clone();
+        self.run(
+            "UPDATE org_jobs SET status='cancelled',finished_at=?,error=NULL WHERE id=?",
+            &[now.into(), job_id.into()],
+        )?;
+        self.audit_cancel(actor, job_id, request, false)?;
+        Ok(progress(
+            job_id,
+            ClassificationJobStatus::Cancelled,
+            None,
+            None,
+        ))
+    }
+
+    fn retry_repair(
+        &mut self,
+        actor: &Actor,
+        job_id: &str,
+    ) -> Result<Option<ClassificationJobProgress>> {
+        let Some(job) = self.one(
+            "SELECT kind FROM org_jobs WHERE id=? AND status='failed' AND kind IN ('recompute','supersede-audience-repair','supersede-restore') AND (? IS NULL OR json_extract(params_json,'$.agentId')=?)",
+            &[
+                job_id.into(),
+                actor.bound_agent_id.clone().into(),
+                actor.bound_agent_id.clone().into(),
+            ],
+        )?
+        else {
+            return Ok(None);
+        };
+        let state = if text(&job, "kind") == Some("recompute") {
+            "running"
+        } else {
+            "pending"
+        };
+        self.run(
+            "UPDATE org_jobs SET status=?,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
+            &[state.into(), job_id.into()],
+        )?;
+        Ok(Some(progress(
+            job_id,
+            ClassificationJobStatus::Running,
+            None,
+            None,
+        )))
     }
 
     pub fn rebuild(

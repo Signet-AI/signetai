@@ -257,6 +257,7 @@ const remoteCommands = new Set([
 	"classification list",
 	"classification create",
 	"classification audience",
+	"classification cancel",
 	"classify",
 ]);
 export function registerOrganizationTarget(program: Command, deps: ResolveTargetOptions = {}): void {

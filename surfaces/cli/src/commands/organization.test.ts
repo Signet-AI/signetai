@@ -120,6 +120,7 @@ test("classification definition commands keep audience principals explicit", asy
 			["classification", "create", "HR", "--audience", "group:grp_hr", "user:usr_carol"],
 			["classification", "audience", "cls_hr", "--audience", "group:grp_hr"],
 			["classification", "list"],
+			["classification", "cancel", "job_1"],
 			["org", "agents", "list"],
 		]) {
 			const program = new Command();
@@ -143,6 +144,7 @@ test("classification definition commands keep audience principals explicit", asy
 			},
 			{ path: "/api/classifications/cls_hr/audience", method: "PUT", body: [{ kind: "group", id: "grp_hr" }] },
 			{ path: "/api/classifications", method: "GET", body: null },
+			{ path: "/api/classifications/jobs/job_1/cancel", method: "POST", body: {} },
 			{ path: "/api/agents", method: "GET", body: null },
 		]);
 	} finally {

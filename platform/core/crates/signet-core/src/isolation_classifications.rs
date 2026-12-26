@@ -157,32 +157,7 @@ fn check_mutation(
         M::Enqueue {
             id, target, remove, ..
         } => store.authorize(target, id, &caller.actor, Some(caller), *remove, false),
-        M::Cancel { job_id, .. } => {
-            compliance(&caller.actor)?;
-            if caller.actor.allowed_projects.is_some() {
-                return Err(denied(IsolationErrorCode::Permission));
-            }
-            let job = store
-                .one(
-                    "SELECT params_json FROM org_jobs WHERE id=? AND kind IN('classify','classify-preparing','classify-cancelling') AND (? IS NULL OR json_extract(params_json,'$.target.agentId')=?)",
-                    &[
-                        job_id.as_str().into(),
-                        caller.actor.bound_agent_id.clone().into(),
-                        caller.actor.bound_agent_id.clone().into(),
-                    ],
-                )?
-                .ok_or_else(|| denied(IsolationErrorCode::NotFound))?;
-            let enqueued = jobs::Enqueued::parse(text(&job, "params_json"))
-                .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
-            store.authorize(
-                &enqueued.target,
-                &enqueued.id,
-                &caller.actor,
-                Some(caller),
-                true,
-                false,
-            )
-        }
+        M::Cancel { job_id, .. } => store.authorize_cancel(caller, job_id),
         M::Execute { job_id, .. } | M::RecordError { job_id, .. } => {
             require_job_principal(caller.authority, job_id)
         }

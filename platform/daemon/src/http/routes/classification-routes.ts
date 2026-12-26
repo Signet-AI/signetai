@@ -155,7 +155,12 @@ export function registerClassificationRoutes(parent: Hono, options: Classificati
 		const receipt = await cancel();
 		if (c.req.query("wait") === "1") {
 			await executeClassificationJob(receipt.jobId, null, call);
-			return reply(await cancel());
+			try {
+				return reply(await cancel());
+			} catch (error) {
+				if (!(error instanceof Error) || error.message !== "job_not_pending") throw error;
+				return reply({ ...receipt, status: "complete" });
+			}
 		}
 		void attemptAsync(() => executeClassificationJob(receipt.jobId, null, call));
 		return reply(receipt, 202);

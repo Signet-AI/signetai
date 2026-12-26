@@ -68,7 +68,7 @@ Applying or removing a classification starts a tracked job that continues after 
 - People who can read the affected material get `classification_pending` (HTTP `503`, with `Retry-After`) instead of search results, lists, or records for that agent until every label is written. They never see a half-updated set. People outside the audience see no change in how their reads behave while a classification is applied.
 - Automatic context injection skips memory during that time and says why in `warnings`. Prompts and transcripts are still recorded.
 - If the job fails, the restriction stays in place. Retry the classification, or have a compliance officer remove it.
-- A job that fails partway keeps reads of that agent pending until the retry or removal finishes.
+- A job that fails partway answers `classification_failed` instead. A compliance officer runs `signet classification cancel <job-id>`: a failed removal is retried, and a failed application is undone. If the item no longer exists, the job is closed at once. `signet org jobs` lists failed jobs.
 
 ### Superseded memories
 

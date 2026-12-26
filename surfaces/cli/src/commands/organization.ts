@@ -416,6 +416,9 @@ export function registerOrganizationCommands(program: Command, deps: Organizatio
 				transport.request("PUT", `/api/classifications/${encoded(args)}/audience`, { body: audience(opts.audience) }),
 			),
 		);
+	standard(classification.command("cancel <job>").description("Cancel a job, or retry or undo a failed one")).action(
+		run((transport, _opts, args) => transport.post(`/api/classifications/jobs/${encoded(args)}/cancel`, {})),
+	);
 	standard(program.command("classify <target>"))
 		.requiredOption("--as <classification>", "Classification name or ID")
 		.option("--agent <id>", "Target agent ID")

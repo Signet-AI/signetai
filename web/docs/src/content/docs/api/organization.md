@@ -325,7 +325,7 @@ Definitions are visible to their audience. Compliance officers with the
 | POST | `/api/classifications/:id/preview` | Anyone who can act as the target agent | `{ target }`. Returns `{ evidence, derived }` counts you can read. |
 | POST | `/api/classifications/:id/apply` | Target owner or `classify` | `{ target }`. Returns `202 { jobId }`. |
 | POST | `/api/classifications/:id/remove` | `classify` | `{ target }`. Returns `202 { jobId }`. |
-| POST | `/api/classifications/jobs/:jobId/cancel` | `classify`, with no project restriction | Agent-bound credentials can cancel only jobs for their agent. Returns `202 { jobId, status }`, or `200` with `?wait=1`. |
+| POST | `/api/classifications/jobs/:jobId/cancel` | `classify`, with no project restriction | Agent-bound credentials can cancel only jobs for their agent. On a failed job this retries a removal, undoes a partial application, or closes a job whose target is gone. Returns `202 { jobId, status }`, or `200` with `?wait=1`. |
 | GET | `/api/classifications/:id/items` | Member | `{ items, nextCursor }`, up to 100 assignments you can read. |
 | POST | `/api/classifications/:id/purge-author` | Compliance with `classify`, in the audience | `{ userId, dryRun? }` for a deactivated author. Previews counts by default. Running it returns `202 { jobId }`. Preview and purge cover only material the caller can read; if other material remains, the job finishes `incomplete`. |
 

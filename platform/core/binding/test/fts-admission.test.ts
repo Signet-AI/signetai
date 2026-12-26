@@ -2151,3 +2151,81 @@ test("paged recompute and supersede repair count as relabeling for entitled read
 		raw.close();
 	}
 });
+
+function failMidJob(raw: Database, jobId: string): void {
+	raw.exec(
+		`${slowLabelRow.replace("slow_label", "IF NOT EXISTS slow_label")}; CREATE TEMP TRIGGER fail_label BEFORE UPDATE OF compartment_id ON memories WHEN old.id='S2' BEGIN SELECT RAISE(ABORT,'label_failed'); END`,
+	);
+	admit(raw, jobId);
+	for (let turn = 0; turn < 40 && status(raw, jobId) !== "failed"; turn++)
+		if (outcome(() => executeTurn(raw, jobId, "alice")) !== "served") officerJob(raw, jobId, "record-error");
+	expect(status(raw, jobId)).toBe("failed");
+	raw.exec("DROP TRIGGER fail_label");
+}
+
+function recover(raw: Database, jobId: string, done: string): void {
+	officerJob(raw, jobId, "cancel");
+	for (let turn = 0; turn < 200 && status(raw, jobId) !== done; turn++) executeTurn(raw, jobId, "alice");
+	expect(status(raw, jobId)).toBe(done);
+	drainAdmission(raw);
+}
+
+function assignments(raw: Database): unknown {
+	return raw.query("SELECT target_id,classification_id FROM classification_assignments").all();
+}
+
+test("cancel is a way out of every failed label job", () => {
+	const { raw } = sessionFixture();
+	try {
+		const search = () => outcome(() => keywordSearch(raw, "filler", 5));
+		const apply = stageClassification(raw, "cls_shared", sessionTarget);
+		failMidJob(raw, apply);
+		expect(search()).toBe("classification_failed");
+		recover(raw, apply, "cancelled");
+		expect(search()).toBe("served");
+		expect(assignments(raw)).toEqual([]);
+		expect(labeled(raw)).toBe(0);
+		runJob(raw, stageClassification(raw, "cls_shared", sessionTarget), "alice");
+		drainAdmission(raw);
+		const removal = stageRemoval(raw, sessionTarget, "cls_shared");
+		failMidJob(raw, removal);
+		expect(search()).toBe("classification_failed");
+		recover(raw, removal, "complete");
+		expect(search()).toBe("served");
+		expect(labeled(raw)).toBe(0);
+	} finally {
+		raw.close();
+	}
+});
+
+test("a failed job whose target was purged cancels without a fence", () => {
+	const { raw } = sessionFixture();
+	try {
+		const jobs = [stageClassification(raw, "cls_shared", sessionTarget)];
+		failMidJob(raw, jobs[0]);
+		raw.exec("DELETE FROM memories WHERE source_id='sess'; DELETE FROM session_transcripts WHERE session_key='sess'");
+		drainAdmission(raw);
+		expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("served");
+		recover(raw, jobs[0], "cancelled");
+		expect(assignments(raw)).toEqual([]);
+	} finally {
+		raw.close();
+	}
+});
+
+test("cancel retries a failed recompute", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(seedShared);
+		raw.exec(
+			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('job_recompute','recompute','failed','{\"agentId\":\"alice\"}','2026-12-09')",
+		);
+		expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_failed");
+		officerJob(raw, "job_recompute", "cancel");
+		expect(status(raw, "job_recompute")).toBe("running");
+		executeTurn(raw, "job_recompute", "alice");
+		expect(status(raw, "job_recompute")).toBe("complete");
+	} finally {
+		raw.close();
+	}
+});

@@ -354,7 +354,7 @@ Every error body has an `error` string.
 | 429 | `rate limit exceeded` | The `recallLlm` bucket is empty. Wait for `Retry-After`. |
 | 503 | `Recall unavailable while database integrity is unresolved` | The database is blocked pending repair. See `repairGuidance`. |
 | 503 | `Recall failed` | A required provider is down, such as the LLM reranker. |
-| 503 | `classification_pending`, `fts_shard_repair_pending`, `STALE_EPOCH` | See [How recall runs](#how-recall-runs). |
+| 503 | `classification_pending`, `classification_failed`, `fts_shard_repair_pending`, `STALE_EPOCH` | See [How recall runs](#how-recall-runs). |
 | 500 | `Recall failed` | Any other failure, including a missed deadline. |
 
 ### Behavior
