@@ -1074,6 +1074,7 @@ export async function startTranscriptCaptureWorker(
 				clearTimeout(timer);
 				timer = null;
 			}
+			if (running) rerun = true;
 			runInOwner(launch);
 		},
 		wakeIn(delayMs: number): void {
