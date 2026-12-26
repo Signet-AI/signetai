@@ -291,7 +291,7 @@ pub fn checkpoint_resolve_parked(
         };
         persist(tx, &mut cp, &request.now)?;
         let restart = if ok {
-            restart_failed_sweeps(tx)?
+            restart_unhealthy_sweeps(tx)?
         } else {
             SweepRestart::default()
         };
@@ -316,13 +316,13 @@ struct SweepRestart {
     restarted: bool,
 }
 
-fn restart_failed_sweeps(tx: &mut Tx<'_>) -> Result<SweepRestart> {
+fn restart_unhealthy_sweeps(tx: &mut Tx<'_>) -> Result<SweepRestart> {
     let mut restart = SweepRestart::default();
     if !table_exists(tx, TABLE)? {
         return Ok(restart);
     }
     let rows = tx.query(
-        "SELECT checkpoint_key FROM db_integrity_checkpoints WHERE failed_tables>0 OR substr(object_cursor,1,1)=? ORDER BY checkpoint_key",
+        "SELECT checkpoint_key FROM db_integrity_checkpoints WHERE failed_tables>0 OR status='degraded:integrity-unverified' OR substr(object_cursor,1,1)=? ORDER BY checkpoint_key",
         Params::Positional(&[FINDINGS_PREFIX.to_string().as_str().into()]),
     )?;
     for i in 0..rows.len() {
@@ -374,7 +374,7 @@ pub fn full_check_commit(
     request: &IntegrityFullCheckRequest,
     check: &IntegrityCheckResponse,
 ) -> Result<IntegrityFullCheckResponse> {
-    let restart = restart_failed_sweeps(tx)?;
+    let restart = restart_unhealthy_sweeps(tx)?;
     if restart.restarted {
         let audit_id = format!("integrity:{}", request.request_id);
         let detail = serde_json::json!({ "tables": restart.cleared_findings, "reason": request.reason, "schemaVersion": check.schema_version });
@@ -639,7 +639,30 @@ fn checkpoint_row(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Rows> {
     )
 }
 
-pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Option<StepScan>> {
+pub struct IntegritySlice {
+    pub limits: MaintenanceBudget,
+    full: bool,
+}
+
+impl IntegritySlice {
+    pub fn admit(limits: &MaintenanceBudget, admission: Option<&OwnerAdmission>) -> Result<Self> {
+        limits.validate()?;
+        let admitted = limits.admitted(admission)?;
+        let granted = admission.map_or(limits.deadline_ms, |admission| {
+            limits.deadline_ms.min(admission.granted_ms.into())
+        });
+        Ok(Self {
+            full: (granted - admitted.deadline_ms) * 10 <= granted,
+            limits: admitted,
+        })
+    }
+}
+
+pub fn step_scan(
+    tx: &mut Tx<'_>,
+    request: &IntegrityStepRequest,
+    slice: &IntegritySlice,
+) -> Result<Option<StepScan>> {
     request.principal.require_workspace()?;
     request.scope.validate()?;
     match (&request.scope, &request.principal) {
@@ -663,7 +686,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
             ));
         }
     }
-    let limits = request.slice_limits()?;
+    let limits = slice.limits.clone();
     let large_table_rows = request.large_table_rows.unwrap_or(100_000);
     let scan_chunk_rows = request.scan_chunk_rows.unwrap_or(20_000);
     if large_table_rows == 0
@@ -773,7 +796,7 @@ pub fn step_scan(tx: &mut Tx<'_>, request: &IntegrityStepRequest) -> Result<Opti
     let mut unverified_indexes: Vec<String> = Vec::new();
     let mut reindexed = None;
     let mut full_check = false;
-    let full_slice = request.full_slice();
+    let full_slice = slice.full;
     if !rows.is_empty() {
         let name = text(&rows, "name")?;
         let kind = text(&rows, "type")?;

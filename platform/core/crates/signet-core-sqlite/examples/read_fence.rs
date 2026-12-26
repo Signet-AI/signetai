@@ -1,6 +1,7 @@
 use signet_core::maintenance_contract::MaintenanceBudget;
 use signet_core::{Connection, Error, Params, Result};
 use signet_core_sqlite::Sqlite;
+use std::time::Instant;
 
 fn report(name: &str, result: Result<()>) {
     println!(
@@ -65,5 +66,33 @@ fn main() -> Result<()> {
     conn.execute_batch("COMMIT")?;
     let stored = conn.query("SELECT value FROM probe ORDER BY value", Params::None)?;
     println!("stored: {:?}", stored.rows);
+    cold_wal(&format!("{path}.wal-only"))
+}
+
+fn cold_wal(path: &str) -> Result<()> {
+    let mut writer = Sqlite::open(path, false, true, true, false)?;
+    writer.execute_batch(
+        "PRAGMA page_size=512; PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA synchronous=OFF;
+        CREATE TABLE overflow(body); INSERT INTO overflow VALUES(randomblob(134217728))",
+    )?;
+    let read = "SELECT length(CAST(body AS TEXT)) FROM overflow";
+    let started = Instant::now();
+    Sqlite::open(path, false, true, false, false)?.query(read, Params::None)?;
+    let unbounded = started.elapsed();
+    let mut cold = Sqlite::open(path, false, true, false, false)?;
+    let started = Instant::now();
+    cold.begin_maintenance_budget(&MaintenanceBudget {
+        deadline_ms: u64::try_from(unbounded.as_millis() / 8)
+            .unwrap_or(u64::MAX)
+            .max(1),
+        ..MaintenanceBudget::default()
+    })?;
+    let stopped = cold.query(read, Params::None).is_err();
+    let elapsed = started.elapsed();
+    eprintln!("cold wal: {elapsed:?} of {unbounded:?}");
+    println!(
+        "cold wal stopped at its deadline: {}",
+        stopped && elapsed < unbounded / 2
+    );
     Ok(())
 }
