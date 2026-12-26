@@ -26,7 +26,7 @@ import type { SetupDetection } from "../lib/setup-detection.js";
 
 import { installGraphiqPlugin } from "./graphiq.js";
 import { type ExtractionEnvironment, resolveEmbedding, resolveExtraction } from "./setup-compile.js";
-import { openSetupDashboard } from "./setup-dashboard.js";
+import { openSetupDashboard, startSetupDaemon } from "./setup-dashboard.js";
 import type { SetupFlags } from "./setup-flags.js";
 import { ensureGitRepo } from "./setup-fresh.js";
 import { applySetupInferenceRoute, buildSetupInference, buildSetupPipeline } from "./setup-pipeline.js";
@@ -468,8 +468,10 @@ export async function runExistingSetupWizard(
 			committed = await deps.gitAddAndCommit(basePath, `${date}_signet-setup`);
 		}
 
-		if (!remoteUrl) spinner.text = "Starting daemon...";
-		const daemonStarted = !remoteUrl && (await deps.startDaemon(basePath));
+		if (!remoteUrl) {
+			spinner.text = "Starting daemon...";
+			await startSetupDaemon(basePath, connectedHarnesses, deps);
+		}
 
 		spinner.succeed(chalk.green("Signet setup complete!"));
 		console.log();
@@ -514,12 +516,10 @@ export async function runExistingSetupWizard(
 			}
 		}
 
+		console.log();
 		if (remoteUrl) {
-			console.log();
 			console.log(chalk.green(`  Remote daemon configured (not verified): ${remoteUrl}`));
-		}
-		if (daemonStarted) {
-			console.log();
+		} else {
 			console.log(chalk.green("  ● Daemon running"));
 			for (const line of daemonAccessLines(deps.DEFAULT_PORT, readNetworkMode(requested))) {
 				console.log(chalk.dim(`    ${line}`));

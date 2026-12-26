@@ -19,7 +19,7 @@ import ora from "ora";
 import { daemonAccessLines } from "../lib/network.js";
 
 import { installGraphiqPlugin } from "./graphiq.js";
-import { openSetupDashboard } from "./setup-dashboard.js";
+import { openSetupDashboard, startSetupDaemon } from "./setup-dashboard.js";
 import {
 	applyAggregateRecallRoute,
 	applySetupInferenceRoute,
@@ -353,17 +353,12 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		}
 
 		const remoteDaemon = Boolean(plan.daemonUrl);
-		let daemonStarted: boolean;
-		if (remoteDaemon) {
-			daemonStarted = true;
-		} else {
+		if (!remoteDaemon) {
 			spinner.text = "Starting daemon...";
-			daemonStarted = await deps.startDaemon(context.basePath);
-			if (!daemonStarted)
-				throw new Error("Could not start Signet. Your workspace was saved; run signet doctor, then retry setup.");
+			await startSetupDaemon(context.basePath, configuredHarnesses, deps);
 		}
 
-		if (!remoteDaemon && daemonStarted && plan.embeddingProvider === "native") {
+		if (!remoteDaemon && plan.embeddingProvider === "native") {
 			spinner.text = "Warming native embedding model...";
 			const nativeResult = await deps.syncNativeEmbeddingModel(context.basePath);
 			if (nativeResult.status === "error") {
@@ -411,15 +406,13 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 			}
 		}
 
-		if (daemonStarted) {
-			console.log();
-			if (remoteDaemon) {
-				console.log(chalk.green(`  Remote daemon configured (not verified): ${plan.daemonUrl}`));
-			} else {
-				console.log(chalk.green("  ● Daemon running"));
-				for (const line of daemonAccessLines(deps.DEFAULT_PORT, plan.networkMode)) {
-					console.log(chalk.dim(`    ${line}`));
-				}
+		console.log();
+		if (remoteDaemon) {
+			console.log(chalk.green(`  Remote daemon configured (not verified): ${plan.daemonUrl}`));
+		} else {
+			console.log(chalk.green("  ● Daemon running"));
+			for (const line of daemonAccessLines(deps.DEFAULT_PORT, plan.networkMode)) {
+				console.log(chalk.dim(`    ${line}`));
 			}
 		}
 

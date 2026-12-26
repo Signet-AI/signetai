@@ -44,7 +44,7 @@ describe("setup recovery", () => {
 			db.prepare("INSERT INTO recovery_marker VALUES (?)").run("preserve-me");
 			db.close();
 
-			const startDaemon = mock(async () => false);
+			const startDaemon = mock(async () => true);
 			const detection = {
 				basePath,
 				agentsDir: true,
@@ -70,7 +70,6 @@ describe("setup recovery", () => {
 				gitAddAndCommit: async () => false,
 				gitInit: async () => false,
 				importFromGitHub: async () => {},
-				isDaemonRunning: async () => false,
 				isGitRepo: () => true,
 				launchDashboard: async () => {},
 				normalizeAgentPath: (path) => path,

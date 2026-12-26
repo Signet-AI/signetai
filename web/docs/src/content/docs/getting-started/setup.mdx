@@ -286,7 +286,7 @@ Good to know:
 |---|---|
 | `signet setup is interactive and requires a TTY.` | Use an interactive terminal or [headless setup](#headless-setup). |
 | `Another workspace is running at this address.` | Stop that daemon, or select its workspace, before you continue. |
-| `Could not start Signet.` or `Signet is not ready` | Run `signet doctor`. Setup keeps the workspace. |
+| `Could not start Signet.` or `Signet is not ready` | Setup keeps the workspace and exits `1`. Run `signet doctor`, then `signet daemon start`. |
 | `Workspace saved, but these agent integrations failed` | Run `signet connect <harness>` for each one, then `signet setup`. |
 | `Could not load the daemon or provider catalog.` | Check `signet status`, then select **Retry**. |
 
