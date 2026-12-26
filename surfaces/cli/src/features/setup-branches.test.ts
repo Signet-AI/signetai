@@ -1,5 +1,6 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { execFileSync } from "node:child_process";
 import {
 	existsSync,
 	lstatSync,
@@ -551,4 +552,43 @@ it("recreates a missing manifest around an existing database without prompts", a
 	writeFileSync(join(workspace, "memory", "memories.db"), "");
 	await headless({ ...NO_PROVIDERS, name: "Recovered" });
 	expect(manifest()).toMatchObject({ agent: { name: "Recovered" }, memory: { database: "memory/memories.db" } });
+});
+
+describe("--skip-git", () => {
+	const git = (...args: string[]): string =>
+		execFileSync("git", ["-C", workspace, ...args], { encoding: "utf8" }).trim();
+	const runs: Readonly<Record<string, (skipGit: boolean) => Promise<void>>> = {
+		fresh: (skipGit) => headless({ ...NO_PROVIDERS, skipGit }),
+		plan: async (skipGit) => setupWizard({ path: workspace, json: await planJson(NO_PROVIDERS), skipGit }, deps()),
+		adopt: (skipGit) => {
+			branches.adopt();
+			return headless({ ...NO_PROVIDERS, skipGit });
+		},
+		installed: (skipGit) => {
+			branches.installed();
+			return headless({ harness: ["pi"], skipGit });
+		},
+	};
+	for (const [name, run] of Object.entries(runs)) {
+		it(`${name}: makes no repository and no commit`, async () => {
+			await run(true);
+			expect(existsSync(join(workspace, ".git"))).toBe(false);
+			expect(existsSync(join(workspace, "skills", ".git"))).toBe(false);
+		});
+		it(`${name}: leaves an existing repository alone`, async () => {
+			writeFileSync(join(workspace, "notes.md"), "mine\n");
+			git("init", "-q");
+			git("add", "notes.md");
+			git("commit", "-qm", "mine");
+			const head = git("rev-parse", "HEAD");
+			await run(true);
+			expect(git("rev-parse", "HEAD")).toBe(head);
+			expect(git("diff", "--cached", "--name-only")).toBe("");
+		});
+	}
+	for (const name of ["fresh", "plan", "adopt"])
+		it(`${name}: commits without it`, async () => {
+			await runs[name](false);
+			expect(Number(git("rev-list", "--count", "HEAD"))).toBeGreaterThan(0);
+		});
 });

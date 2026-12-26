@@ -28,6 +28,7 @@ import { installGraphiqPlugin } from "./graphiq.js";
 import { type ExtractionEnvironment, resolveEmbedding, resolveExtraction } from "./setup-compile.js";
 import { openSetupDashboard } from "./setup-dashboard.js";
 import type { SetupFlags } from "./setup-flags.js";
+import { ensureGitRepo } from "./setup-fresh.js";
 import { applySetupInferenceRoute, buildSetupInference, buildSetupPipeline } from "./setup-pipeline.js";
 import { resolveCorePlugins, writeSetupCorePluginRegistry } from "./setup-plugins.js";
 import { enforceSetupProtection, printSetupProtectionSummary, refreshSnapshotProtection } from "./setup-protection.js";
@@ -449,15 +450,7 @@ export async function runExistingSetupWizard(
 
 		installGitignore(templatesDir, basePath);
 
-		let gitEnabled = false;
-		if (flags.skipGit !== true) {
-			if (!deps.isGitRepo(basePath)) {
-				spinner.text = "Initializing git...";
-				gitEnabled = await deps.gitInit(basePath);
-			} else {
-				gitEnabled = true;
-			}
-		}
+		const gitEnabled = !flags.skipGit && (await ensureGitRepo(basePath, deps));
 
 		if (protection.state === "snapshot") {
 			spinner.text = "Refreshing workspace snapshot...";
@@ -465,7 +458,7 @@ export async function runExistingSetupWizard(
 		}
 
 		let committed = false;
-		if (flags.skipGit !== true && gitEnabled) {
+		if (gitEnabled) {
 			const date = new Date().toISOString().split("T")[0];
 			committed = await deps.gitAddAndCommit(basePath, `${date}_signet-setup`);
 		}
