@@ -966,6 +966,14 @@ function addOperationOptions(cmd: Command): Command {
 		.option("--evidence-file <path>", "JSON evidence file, array or single object");
 }
 
+function proposalWriteRequested(options: { readonly dryRun?: boolean; readonly writeProposals?: boolean }): boolean {
+	if (options.writeProposals && options.dryRun) {
+		console.error(chalk.red("--dry-run and --write-proposals cannot be used together"));
+		process.exit(1);
+	}
+	return options.writeProposals === true;
+}
+
 function operationBody(
 	operation: string,
 	payload: Record<string, unknown>,
@@ -1391,8 +1399,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.description("Extract candidate ontology proposals from a transcript or artifact")
 		.requiredOption("--from <source>", "Source ref, e.g. transcript:<id>, artifact:<path>, or source:<path>")
 		.option("--write-proposals", "Persist extracted candidates as pending proposals for explicit review")
-		.option("--write-assertions", "Persist extracted epistemic assertions")
-		.option("--dry-run", "Preview candidates without writing", true)
+		.option("--dry-run", "Preview candidates without writing (the default)")
 		.option("--use-provider", "Use the configured memory extraction inference workload")
 		.option("--provider-timeout-ms <n>", "Provider extraction timeout in milliseconds", Number.parseInt)
 		.option("--provider-max-tokens <n>", "Provider extraction response token budget", Number.parseInt)
@@ -1401,6 +1408,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.option("--created-by <name>", "Audit creator", "ontology-extract")
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
+			const writeProposals = proposalWriteRequested(options);
 			await deps.requireDaemon();
 			const data = await apiPost(
 				deps,
@@ -1408,8 +1416,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 				{
 					agent_id: options.agent,
 					from: options.from,
-					write_proposals: options.writeProposals === true,
-					...(options.writeAssertions === true ? { write_assertions: true } : {}),
+					write_proposals: writeProposals,
 					use_provider: options.useProvider === true,
 					provider_timeout_ms: options.providerTimeoutMs,
 					provider_max_tokens: options.providerMaxTokens,
@@ -1427,7 +1434,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.description("Consolidate pending ontology proposals into higher-confidence proposals")
 		.option("--proposals <status>", "Proposal status to consolidate", "pending")
 		.option("--write-proposals", "Persist consolidated candidates as pending proposals for explicit review")
-		.option("--dry-run", "Preview consolidated candidates without writing", true)
+		.option("--dry-run", "Preview consolidated candidates without writing (the default)")
 		.option("--use-provider", "Use the configured memory extraction inference workload")
 		.option("--provider-timeout-ms <n>", "Provider consolidation timeout in milliseconds", Number.parseInt)
 		.option("--provider-max-tokens <n>", "Provider consolidation response token budget", Number.parseInt)
@@ -1436,6 +1443,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.option("--created-by <name>", "Audit creator", "ontology-consolidate")
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
+			const writeProposals = proposalWriteRequested(options);
 			await deps.requireDaemon();
 			const data = await apiPost(
 				deps,
@@ -1443,7 +1451,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 				{
 					agent_id: options.agent,
 					status: options.proposals,
-					write_proposals: options.writeProposals === true,
+					write_proposals: writeProposals,
 					use_provider: options.useProvider === true,
 					provider_timeout_ms: options.providerTimeoutMs,
 					provider_max_tokens: options.providerMaxTokens,
@@ -2055,10 +2063,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 		.option("--created-by <name>", "Audit creator", "ontology-repair")
 		.option("--json", "Output as JSON")
 		.action(async (options) => {
-			if (options.writeProposals && options.dryRun) {
-				console.error(chalk.red("--dry-run and --write-proposals cannot be used together"));
-				process.exit(1);
-			}
+			const writeProposals = proposalWriteRequested(options);
 			if (!options.duplicates) {
 				console.error(chalk.red("Only --duplicates repair is implemented in this slice"));
 				process.exit(1);
@@ -2071,7 +2076,7 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 				agent_id: options.agent,
 				created_by: options.createdBy,
 				limit: options.limit,
-				write_proposals: options.writeProposals === true,
+				write_proposals: writeProposals,
 			});
 			if (options.json) console.log(JSON.stringify(data, null, 2));
 			else printDuplicateRepairs(data);

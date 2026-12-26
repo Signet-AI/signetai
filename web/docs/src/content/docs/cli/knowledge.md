@@ -131,7 +131,7 @@ Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--so
 | `signet ontology extract --from <source>` | Find candidate changes in `transcript:<id>`, `artifact:<path>`, or `source:<path>`. |
 | `signet ontology consolidate` | Combine pending proposals into fewer, higher-confidence ones. `--proposals` picks the status to read (default `pending`). |
 
-Both only preview (`--dry-run`) unless you pass `--write-proposals`, which saves the results as pending proposals. Extraction creates proposals only. `--use-provider` uses the configured extraction model, limited by `--provider-timeout-ms` and `--provider-max-tokens`. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
+Both only preview (`--dry-run`) unless you pass `--write-proposals`, which saves the results as pending proposals. The two cannot be combined. Extraction creates proposals only. `--use-provider` uses the configured extraction model, limited by `--provider-timeout-ms` and `--provider-max-tokens`. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
 
 ### Assertions
 
