@@ -10,7 +10,6 @@ const COVERAGE_PREFIX: char = '\0';
 const FINDINGS_PREFIX: char = '\u{1}';
 const MAX_FINDING_MESSAGES: usize = 16;
 const MAX_CARRIED_FINDINGS: usize = 64;
-const OTHER_TABLES: &str = "(other tables)";
 const TELEMETRY_CURSOR: &str = "\u{ffff}:telemetry_integrity";
 const CATALOG: &str = "SELECT name, type, sql, rootpage, name || ':' || type AS cursor FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name <> 'db_integrity_checkpoints' AND NOT (type = 'table' AND name = 'telemetry_events') AND type IN ('table','index','view','trigger')";
 
@@ -429,18 +428,13 @@ fn record_finding(cp: &mut IntegrityCheckpoint, finding: IntegrityFinding) {
     let findings = &mut cp.needs_integrity_check;
     if let Some(known) = findings
         .iter_mut()
-        .find(|known| known.table == finding.table)
+        .find(|known| known.names(&finding.table))
     {
         known.messages = finding.messages;
     } else if findings.len() + 1 < MAX_CARRIED_FINDINGS {
         findings.push(finding);
-    } else if findings.iter().all(|known| known.table != OTHER_TABLES) {
-        findings.push(IntegrityFinding {
-            table: OTHER_TABLES.into(),
-            rootpage: 0,
-            schema_version: 0,
-            messages: finding.messages,
-        });
+    } else if !findings.iter().any(IntegrityFinding::is_overflow) {
+        findings.push(IntegrityFinding::overflow(finding.messages));
     }
 }
 
@@ -878,7 +872,7 @@ pub fn step_scan(
         let resumed = ChunkState::decode(&cp.object_cursor, &cursor).or_else(|| {
             cp.needs_integrity_check
                 .iter()
-                .find(|finding| chunkable && finding.table == name)
+                .find(|finding| chunkable && finding.names(&name))
                 .map(|finding| {
                     ChunkState::repairing(Some(IndexRepair {
                         messages: finding.messages.clone(),
@@ -1278,6 +1272,12 @@ pub fn step_scan(
             let listed = cp.unverified_indexes.len();
             if chunkable {
                 cp.unverified_indexes.retain(|entry| *entry != name);
+                cp.unverified_indexes.extend(
+                    cp.needs_integrity_check
+                        .iter()
+                        .filter(|finding| finding.is_overflow() && finding.table == name)
+                        .map(|finding| finding.table.clone()),
+                );
             }
             if full_check && chunkable {
                 if failed {
@@ -1302,7 +1302,7 @@ pub fn step_scan(
                 && cp
                     .needs_integrity_check
                     .iter()
-                    .any(|finding| finding.table == name)
+                    .any(|finding| finding.names(&name))
             {
                 unverified_indexes.push(name.clone());
             }
