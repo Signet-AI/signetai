@@ -213,7 +213,11 @@ impl Tx<'_> {
     }
 
     pub(crate) fn removals_pending(&mut self) -> Result<bool> {
-        crate::compartments::removals_pending(self.conn)
+        Ok(!self
+            .conn
+            .query(&crate::read_scope::removals_pending_sql(), Params::None)?
+            .rows
+            .is_empty())
     }
 
     pub(crate) fn prepare_vector_writer(&mut self, base: &str, store: &str) -> Result<bool> {

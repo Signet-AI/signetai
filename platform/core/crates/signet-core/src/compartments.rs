@@ -1056,7 +1056,6 @@ fn vector_dimensions(definition: &str) -> Result<Option<String>> {
 }
 
 fn vector_writer_version(conn: &mut dyn Connection, state: &Rows) -> Result<String> {
-    let removals = removals_pending(conn)?;
     let schema = query(conn, "PRAGMA schema_version", &[])?
         .first("schema_version")
         .and_then(Value::as_i64)
@@ -1071,8 +1070,7 @@ fn vector_writer_version(conn: &mut dyn Connection, state: &Rows) -> Result<Stri
         state.first("phase").and_then(Value::as_str),
         state.first("active_slot").and_then(Value::as_i64),
         state.first("active_generation").and_then(Value::as_i64),
-        state.first("building_generation").and_then(Value::as_i64),
-        removals
+        state.first("building_generation").and_then(Value::as_i64)
     ])
     .to_string())
 }
