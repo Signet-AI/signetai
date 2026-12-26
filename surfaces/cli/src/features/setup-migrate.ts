@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { confirm } from "../lib/prompts.js";
@@ -45,6 +45,7 @@ import {
 	readString,
 } from "./setup-shared.js";
 import { withSetupPrompt } from "./setup-terminal.js";
+import { installGitignore } from "./sync.js";
 import type { SetupDeps } from "./setup-types.js";
 
 const RETIRED_PIPELINE_KEYS = [
@@ -495,11 +496,7 @@ export async function runExistingSetupWizard(
 			}
 		}
 
-		const gitignoreSrc = join(templatesDir, "gitignore.template");
-		const gitignoreDest = join(basePath, ".gitignore");
-		if (existsSync(gitignoreSrc) && !existsSync(gitignoreDest)) {
-			copyFileSync(gitignoreSrc, gitignoreDest);
-		}
+		installGitignore(templatesDir, basePath);
 
 		let gitEnabled = false;
 		if (options?.skipGit !== true) {
