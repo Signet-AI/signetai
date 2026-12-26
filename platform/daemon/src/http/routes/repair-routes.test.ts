@@ -1,5 +1,11 @@
 import { type Connection as Database, type IntegrityStepResponse, migrate, openConnection } from "@signet/core-binding";
 import { maintenanceOwnerRequest } from "../../db/maintenance/core-operation";
+import { runIncrementalDatabaseIntegrityCheck } from "../../db/integrity/incremental";
+import {
+	getDatabaseIntegrityStatus,
+	resetGlobalIntegrityLatch,
+	updateDatabaseIntegrityStatus,
+} from "../../db/integrity/integrity";
 import { ownerRun, runOwnerJob } from "../../db/maintenance/maintenance";
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -17,7 +23,13 @@ import type { DbAccessor, ReadAdmissionOptions, ReadDb, WriteDb } from "../../db
 import { resetPressureState } from "../../telemetry/pressure/system-pressure";
 import { encodeRepairCursor } from "../../db/maintenance/repair-cursor";
 import { registerRepairRoutes } from "./repair-routes";
-import { createDbOwnerClient, DbOwnerDeadlineError, DbOwnerDiedError, type DbOwnerClient } from "../../db/owner/client";
+import {
+	createDbOwnerClient,
+	DbOwnerAdmissionError,
+	DbOwnerDeadlineError,
+	DbOwnerDiedError,
+	type DbOwnerClient,
+} from "../../db/owner/client";
 import { registerParkedMigrationReverify } from "../../db/integrity/migration-verify";
 import { registerDaemonLifecycle } from "../../runtime/shutdown/lifecycle";
 
@@ -331,47 +343,150 @@ describe("POST /api/repair/integrity-check", () => {
 		expect(resweeps).toBe(1);
 	}, 120_000);
 
+	type Submit = DbOwnerClient["submit"];
+
+	function interceptSubmit(intercept: (submit: Submit) => Submit): DbOwnerClient {
+		const connected = owner;
+		owner = new Proxy(connected, {
+			get(target, property) {
+				if (property === "submit") return intercept(target.submit.bind(target));
+				const value = Reflect.get(target, property, target);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
+		register();
+		return connected;
+	}
+
+	function loseReplies(): DbOwnerClient {
+		return interceptSubmit((submit) => (request, options) => {
+			const handle = submit<never>(request, options);
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					throw new DbOwnerDeadlineError(handle.job.id);
+				}),
+			};
+		});
+	}
+
+	async function repair(route: string): Promise<void> {
+		const response = await makeApp({ getDbAccessor: () => makeAccessor(reader) }).request(`/api/repair/${route}`, {
+			method: "POST",
+		});
+		expect(response.status).toBe(503);
+		expect(await response.json()).toMatchObject({ reason: "unavailable" });
+	}
+
+	async function damage(): Promise<void> {
+		await run("CREATE TABLE zzzz_bounded(value INTEGER CHECK(value<5))");
+		await run("PRAGMA ignore_check_constraints=ON");
+		await run("INSERT INTO zzzz_bounded VALUES(9)");
+		await run("PRAGMA ignore_check_constraints=OFF");
+	}
+
 	it.each(["integrity-check", "rebuild-indexes"])(
 		"restarts the sweep when %s loses the owner's reply",
 		async (route) => {
-			await run("CREATE TABLE zzzz_bounded(value INTEGER CHECK(value<5))");
-			await run("PRAGMA ignore_check_constraints=ON");
-			await run("INSERT INTO zzzz_bounded VALUES(9)");
-			await run("PRAGMA ignore_check_constraints=OFF");
+			await damage();
 			expect(await sweep()).toMatchObject({ failedTables: 1 });
 			await run("DELETE FROM zzzz_bounded WHERE value=9");
-			const connected = owner;
-			owner = new Proxy(connected, {
-				get(target, property) {
-					if (property === "submit")
-						return (
-							request: Parameters<DbOwnerClient["submit"]>[0],
-							options: Parameters<DbOwnerClient["submit"]>[1],
-						) => {
-							const handle = target.submit(request, options);
-							return {
-								...handle,
-								result: handle.result.then(() => {
-									throw new DbOwnerDeadlineError(handle.job.id);
-								}),
-							};
-						};
-					const value = Reflect.get(target, property, target);
-					return typeof value === "function" ? value.bind(target) : value;
-				},
-			});
-			register();
-			const response = await makeApp({ getDbAccessor: () => makeAccessor(reader) }).request(`/api/repair/${route}`, {
-				method: "POST",
-			});
+			const connected = loseReplies();
+			await repair(route);
 			owner = connected;
-			expect(response.status).toBe(503);
-			expect(await response.json()).toMatchObject({ reason: "unavailable" });
 			expect(resweeps).toBe(1);
 			expect(await sweep()).toMatchObject({ status: "complete", failedTables: 0 });
 		},
 		120_000,
 	);
+
+	it.each(["rejected at admission", "expired before dispatch"])(
+		"schedules no sweep when the check is %s",
+		async (failure) => {
+			const connected = interceptSubmit((submit) => (request, options) => {
+				if (failure === "rejected at admission") throw new DbOwnerAdmissionError("DB_OWNER_QUEUE_FULL", "full");
+				const handle = submit<never>(request, options);
+				return {
+					...handle,
+					dispatched: () => false,
+					result: handle.result.then(() => {
+						throw new DbOwnerDeadlineError(handle.job.id);
+					}),
+				};
+			});
+			await repair("integrity-check");
+			owner = connected;
+			expect(resweeps).toBe(0);
+		},
+		60_000,
+	);
+
+	it("keeps the corrupt verdict until a sweep restarted by a lost reply ends", async () => {
+		const batch = () =>
+			runIncrementalDatabaseIntegrityCheck({
+				owner,
+				checkpointKey: key,
+				tablesPerRun: 1,
+				runBudgetMs: 60_000,
+				ownerDeadlineMs: 5_000,
+			});
+		const finish = async (): Promise<void> => {
+			await batch();
+			await run("UPDATE db_integrity_checkpoints SET cursor='zzzz' WHERE checkpoint_key=?", [key]);
+			for (let i = 0; i < 200; i++) if ((await batch()).phase === "complete") return;
+			throw new Error("Integrity sweep did not finish");
+		};
+		resetGlobalIntegrityLatch();
+		await damage();
+		await finish();
+		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "corrupt", quickCheck: { ok: false } });
+
+		let connected = loseReplies();
+		await repair("integrity-check");
+		owner = connected;
+		expect(resweeps).toBe(1);
+		await batch();
+		expect(getDatabaseIntegrityStatus()).toMatchObject({
+			state: "corrupt",
+			quickCheck: { ok: false },
+			incrementalProgress: { phase: "running", failedObjects: 0 },
+		});
+		await finish();
+		expect(getDatabaseIntegrityStatus().state).toBe("corrupt");
+
+		await run("DELETE FROM zzzz_bounded WHERE value=9");
+		connected = loseReplies();
+		await repair("integrity-check");
+		owner = connected;
+		await batch();
+		expect(getDatabaseIntegrityStatus().state).toBe("corrupt");
+		await finish();
+		expect(getDatabaseIntegrityStatus().state).toBe("healthy");
+	}, 120_000);
+
+	it("drops the corrupt verdict once a full check passes", async () => {
+		resetGlobalIntegrityLatch();
+		updateDatabaseIntegrityStatus({
+			checkpointKey: key,
+			phase: "complete",
+			checkedObjects: 1,
+			skippedObjects: 0,
+			failedObjects: 1,
+			remainingObjects: 0,
+			lastObject: null,
+			databasePagesObserved: 0,
+			databaseBytesObserved: 0,
+			elapsedMs: 1,
+			ownerQueueAdmissionMs: 0,
+			ownerExecutionMs: 1,
+			cancellationReason: null,
+			degradationReason: null,
+		});
+		expect(getDatabaseIntegrityStatus().state).toBe("corrupt");
+		expect(await check()).toMatchObject({ ok: true });
+		await runIncrementalDatabaseIntegrityCheck({ owner, checkpointKey: key, tablesPerRun: 1 });
+		expect(getDatabaseIntegrityStatus().state).toBe("unknown");
+	}, 60_000);
 
 	it("reports the check without clearing findings before the owner can write", async () => {
 		await owner.close();

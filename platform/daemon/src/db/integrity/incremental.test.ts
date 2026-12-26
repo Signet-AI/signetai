@@ -1064,8 +1064,17 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		resetGlobalIntegrityLatch();
 		updateDatabaseIntegrityStatus(progress("complete", 1), ["row 7 missing from index"]);
 		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "corrupt", quickCheck: { ok: false } });
-		updateDatabaseIntegrityStatus(progress("running"));
 		publishDatabaseIntegrityStatus("healthy");
+		for (const phase of ["running", "timed_out"] as const) {
+			updateDatabaseIntegrityStatus(progress(phase));
+			expect(getDatabaseIntegrityStatus()).toMatchObject({
+				state: "corrupt",
+				integrity: "row 7 missing from index",
+				quickCheck: { ok: false },
+				incrementalProgress: { phase },
+			});
+		}
+		updateDatabaseIntegrityStatus(progress("complete"));
 		const status = getDatabaseIntegrityStatus();
 		expect(status.state).toBe("healthy");
 		expect(status.quickCheck).toEqual({ ok: true, messages: [] });
@@ -1113,6 +1122,7 @@ describe("incremental database integrity maintenance (#1683)", () => {
 
 	it("reports an operational timeout without repair guidance", () => {
 		resetGlobalIntegrityLatch();
+		updateDatabaseIntegrityStatus(progress("complete"));
 		updateDatabaseIntegrityStatus(progress("timed_out"));
 		expect(getDatabaseIntegrityStatus()).toMatchObject({ state: "unavailable", repairGuidance: null });
 		expect(getDatabaseIntegrityStatus().quickCheck.ok).toBe(false);

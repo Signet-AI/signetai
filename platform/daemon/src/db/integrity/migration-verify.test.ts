@@ -937,6 +937,38 @@ describe("manual verification of a parked migration checkpoint", () => {
 		expect(resweeps).toBe(1);
 	}, 60_000);
 
+	test("schedules no sweep when the owner refuses a resolution at admission", async () => {
+		const fixture = parkedFixture();
+		await registerFixture(fixture);
+		let resweeps = 0;
+		registerParkedMigrationReverify({
+			owner: new Proxy(fixture.owner, {
+				get(target, property) {
+					if (property === "submit")
+						return (
+							request: Parameters<DbOwnerClient["submit"]>[0],
+							options: Parameters<DbOwnerClient["submit"]>[1],
+						) => {
+							if (request.kind === "integrity" && request.command.op === "integrity.checkpointResolveParked")
+								throw new DbOwnerAdmissionError("DB_OWNER_QUEUE_FULL", "full");
+							return target.submit(request, options);
+						};
+					const value = Reflect.get(target, property, target);
+					return typeof value === "function" ? value.bind(target) : value;
+				},
+			}),
+			pendingBackupPath: () => pendingMigrationBackupPath(fixture.dbPath),
+			databaseSizeBytes: async () => statSync(fixture.dbPath).size,
+			pruneBackup: () => {},
+			resweep: () => {
+				resweeps++;
+			},
+		});
+		const result = await reverifyParkedMigration({ actor: "operator", reason: "refused" });
+		expect(result).toMatchObject({ status: "incomplete", messages: ["full"] });
+		expect(resweeps).toBe(0);
+	}, 60_000);
+
 	test("records a real integrity failure as terminal failed and keeps the backup", async () => {
 		const fixture = parkedFixture({ corruptIndex: true });
 		await registerFixture(fixture);

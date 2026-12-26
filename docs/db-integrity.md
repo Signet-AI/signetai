@@ -26,7 +26,11 @@ There is one finding per table and at most 64 in all. When the list is full, fur
 
 The sweep alone cannot clear a finding whose table has outgrown a slice, or any finding after a schema change. The way out is an operator check: `POST /api/repair/integrity-check` (`integrity.fullCheck`) or a passing `signet repair migration-verify`. Each runs the full `PRAGMA integrity_check` in one owner job with a deadline sized to the database. If the whole database passes, the same job deletes every sweep checkpoint that holds a finding, a failure count, or incomplete coverage, and a new sweep starts from nothing. An index or row that never fits a slice is listed again by that sweep. Deleting the checkpoint keeps its counts, cursor, and findings from disagreeing. If the check fails or does not finish, nothing is cleared, even for a table that is now fixed.
 
-Trap: the owner can commit that deletion after the caller gave up on the reply. The daemon therefore also starts a sweep when the reply is lost. If nothing was committed, the extra sweep only repeats work.
+Trap: the owner can commit that deletion after the caller gave up on the reply. The daemon therefore also starts a sweep when a check that was sent to the owner fails or loses its reply. If nothing was committed, the extra sweep only repeats work. A check that never reached the owner starts none.
+
+A new sweep starts with a failure count of zero, which is not evidence that the damage is gone. `/health` therefore keeps a corrupt verdict until the new sweep ends or a full check passes.
+
+Trap: the check reads its replay receipt first, and that table can be the damaged one. A corrupt receipt lookup counts as no receipt, so the check still runs and reports the damage. After SQLite reports corruption inside a transaction, its `COMMIT` fails too, so the lookup and the scan use separate transactions.
 
 The sweep checkpoint key is versioned (`INTEGRITY_SWEEP_CHECKPOINT_KEY`). Builds before it use `database.quick-check`, would read a finding as an ordinary cursor, and would overwrite it. After a downgrade, the older build sweeps under its own key and leaves the findings alone; after the next upgrade, the sweep resumes with them. The current build never reads the old key, so the first sweep after an upgrade starts from the beginning. Change the key again whenever an older build could misread the checkpoint.
 
@@ -40,7 +44,7 @@ Trap: SQLite's progress handler does not bound `PRAGMA integrity_check`. It coun
 
 Trap: the fence is not installed inside a write transaction, except around the integrity `PRAGMA`, because a failed read there can roll the transaction back. A fenced connection refuses every statement that SQLite does not report as read-only. That covers `BEGIN IMMEDIATE` and any `PRAGMA journal_mode`, even a query: leaving WAL frees the file handle that the fence must restore. Read the journal mode before opening a maintenance budget.
 
-Trap: a new connection has no WAL file handle until its first read, so a fence installed before that read would miss the WAL. Opening a fenced scope outside a transaction therefore reads the database header first. SQLite then keeps the WAL open until the connection closes or its journal mode changes, and the fence refuses the latter. That first read is not fenced, so recovering a WAL left by a crash is not bounded by the slice.
+Trap: a new connection has no WAL file handle until its first read, so a fence installed before that read would miss the WAL. Opening a fenced scope outside a transaction therefore reads the database header first. SQLite then keeps the WAL open until the connection closes or its journal mode changes, and the fence refuses the latter. That read counts against the deadline, and it waits for another connection's lock no longer than the deadline. It is not fenced, so recovering a WAL left by a crash is not bounded by the slice.
 
 Owner: `platform/core/crates/signet-core-sqlite/src/read_fence.rs`, `platform/core/crates/signet-core/src/integrity_ops.rs`, `platform/daemon/src/db/owner/db-owner-worker.ts`.
 
