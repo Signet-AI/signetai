@@ -22,6 +22,7 @@ import {
 	readMcpLauncher,
 	cliFromMcp,
 	mcpFromCli,
+	isCommandOnPath,
 	isJsonObject,
 	type ResolvedCommand,
 	valueAfter,
@@ -279,6 +280,9 @@ export class KimiConnector extends BaseConnector {
 	}
 	getConfigPaths(): readonly string[] {
 		return [this.getConfigPath(), this.getMcpJsonPath()];
+	}
+	isDetected(): boolean {
+		return super.isDetected() || isCommandOnPath("kimi");
 	}
 
 	protected getMcpJsonPath(): string {

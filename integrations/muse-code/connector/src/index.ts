@@ -10,6 +10,7 @@ import {
 	type CleanConfig,
 	isSignetMcpServer,
 	restoreMcpServer,
+	isCommandOnPath,
 	isJsonObject,
 	keepSignetApiKeyFilePrivate,
 	readTrimmedEnv,
@@ -288,7 +289,7 @@ export class MuseCodeConnector extends BaseConnector {
 	}
 
 	isDetected(): boolean {
-		return existsSync(this.getConfigDir()) || existsSync(this.getDataDir());
+		return existsSync(this.getConfigDir()) || existsSync(this.getDataDir()) || isCommandOnPath("muse");
 	}
 
 	async install(basePath: string): Promise<InstallResult> {

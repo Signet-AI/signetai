@@ -1,5 +1,5 @@
 import type { SetupDetection } from "../lib/setup-detection.js";
-import type { OpenClawRuntimeChoice } from "./setup-shared.js";
+import type { HarnessChoice, OpenClawRuntimeChoice } from "./setup-shared.js";
 
 export interface SetupWizardOptions {
 	host?: boolean;
@@ -54,6 +54,7 @@ export interface SetupDeps {
 		},
 	) => Promise<void>;
 	readonly copyDirRecursive: (src: string, dest: string) => void;
+	readonly detectedHarnesses: () => Promise<readonly HarnessChoice[]>;
 	readonly detectExistingSetup: (basePath: string) => SetupDetection;
 	readonly gitAddAndCommit: (dir: string, message: string) => Promise<boolean>;
 	readonly getTemplatesDir: () => string;

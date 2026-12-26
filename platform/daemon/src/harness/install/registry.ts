@@ -35,7 +35,16 @@ export const HARNESS_INSTALLERS = {
 	forge: async () => new (await import("@signet/connector-forge")).ForgeConnector(),
 } satisfies Readonly<Record<string, HarnessConnectorLoader>>;
 
-export const SUPPORTED_HARNESSES = Object.keys(HARNESS_INSTALLERS);
+export type HarnessId = keyof typeof HARNESS_INSTALLERS;
+export const SUPPORTED_HARNESSES: readonly HarnessId[] = Object.keys(HARNESS_INSTALLERS).filter(
+	(id): id is HarnessId => id in HARNESS_INSTALLERS,
+);
+
+export async function detectHarnesses(): Promise<readonly HarnessId[]> {
+	const detected: HarnessId[] = [];
+	for (const id of SUPPORTED_HARNESSES) if ((await HARNESS_INSTALLERS[id]({})).isDetected()) detected.push(id);
+	return detected;
+}
 
 export interface HarnessConnectorHealth {
 	status: ConnectorHealthStatus;

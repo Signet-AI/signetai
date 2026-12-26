@@ -6,20 +6,10 @@ import {
 	WORKSPACE_LAYOUT_V2,
 } from "@signet/core";
 import type { SetupDetection } from "../lib/setup-detection.js";
+import { type HarnessId, SUPPORTED_HARNESSES } from "../../../../platform/daemon/src/harness/install/registry.js";
 import chalk from "chalk";
 
-export type HarnessChoice =
-	| "claude-code"
-	| "opencode"
-	| "forge"
-	| "openclaw"
-	| "oh-my-pi"
-	| "pi"
-	| "codex"
-	| "kimi"
-	| "muse-code"
-	| "hermes-agent"
-	| "gemini";
+export type HarnessChoice = HarnessId;
 export type EmbeddingProviderChoice = "native" | "llama-cpp" | "ollama" | "openai" | "none";
 export type ExtractionProviderChoice =
 	| "acpx"
@@ -43,19 +33,7 @@ export interface ResolveSetupExtractionProviderOptions {
 	readonly preferredHarnesses?: readonly HarnessChoice[];
 }
 
-export const SETUP_HARNESS_CHOICES: readonly HarnessChoice[] = [
-	"claude-code",
-	"opencode",
-	"forge",
-	"openclaw",
-	"oh-my-pi",
-	"pi",
-	"codex",
-	"kimi",
-	"muse-code",
-	"hermes-agent",
-	"gemini",
-];
+export const SETUP_HARNESS_CHOICES = SUPPORTED_HARNESSES;
 export const EMBEDDING_PROVIDER_CHOICES: readonly EmbeddingProviderChoice[] = [
 	"native",
 	"llama-cpp",
@@ -106,7 +84,7 @@ export function hasExistingIdentityFiles(detection: SetupDetection): boolean {
 	return found.length >= 2;
 }
 
-export function formatDetectionSummary(detection: SetupDetection): string {
+export function formatDetectionSummary(detection: SetupDetection, harnesses: readonly HarnessChoice[]): string {
 	const lines = ["  Found:"];
 	for (const file of detection.identityFiles) {
 		lines.push(`    ✓ ${file}`);
@@ -114,18 +92,6 @@ export function formatDetectionSummary(detection: SetupDetection): string {
 	if (detection.hasMemoryDir) {
 		lines.push(`    ✓ memory/ (${detection.memoryLogCount} daily logs)`);
 	}
-	const harnesses = [];
-	if (detection.harnesses.claudeCode) harnesses.push("Claude Code");
-	if (detection.harnesses.openclaw) harnesses.push("OpenClaw");
-	if (detection.harnesses.opencode) harnesses.push("OpenCode");
-	if (detection.harnesses.forge) harnesses.push("ForgeCode");
-	if (detection.harnesses.ohMyPi) harnesses.push("Oh My Pi");
-	if (detection.harnesses.pi) harnesses.push("Pi");
-	if (detection.harnesses.codex) harnesses.push("Codex");
-	if (detection.harnesses.kimi) harnesses.push("Kimi");
-	if (detection.harnesses.museCode) harnesses.push("Muse Code");
-	if (detection.harnesses.hermesAgent) harnesses.push("Hermes Agent");
-	if (detection.harnesses.gemini) harnesses.push("Gemini");
 	if (harnesses.length > 0) {
 		lines.push(`    ✓ Harnesses: ${harnesses.join(", ")}`);
 	}
