@@ -1,5 +1,5 @@
 import { createDaemonClient } from "../lib/daemon.js";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { OpenClawConnector } from "@signet/connector-openclaw";
 import {
@@ -34,6 +34,7 @@ import { writeSetupCorePluginRegistry } from "./setup-plugins.js";
 import { enforceSetupProtection, printSetupProtectionSummary, refreshSnapshotProtection } from "./setup-protection.js";
 import { readErr, readRecord } from "./setup-shared.js";
 import { withSetupPrompt } from "./setup-terminal.js";
+import { installGitignore } from "./sync.js";
 import type { SetupDeps } from "./setup-types.js";
 
 function assertNoExistingWorkspaceDatabase(basePath: string): void {
@@ -63,9 +64,7 @@ export async function runDashboardSetupBootstrap(
 	});
 	assertNoExistingWorkspaceDatabase(basePath);
 	const workspaceLayout = createFreshWorkspaceV2(basePath);
-	const gitignorePath = join(basePath, ".gitignore");
-	const gitignoreSource = join(deps.getTemplatesDir(), "gitignore.template");
-	if (!existsSync(gitignorePath) && existsSync(gitignoreSource)) copyFileSync(gitignoreSource, gitignorePath);
+	installGitignore(deps.getTemplatesDir(), basePath);
 	if (existsSync(workspaceLayout.database)) {
 		throw new Error(`Refusing to replace an existing database at ${workspaceLayout.database}.`);
 	}
@@ -117,11 +116,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		const templatesDir = deps.getTemplatesDir();
 		mkdirSync(context.basePath, { recursive: true });
 		const workspaceLayout = createFreshWorkspaceV2(context.basePath);
-
-		const gitignoreSource = join(templatesDir, "gitignore.template");
-		if (existsSync(gitignoreSource)) {
-			copyFileSync(gitignoreSource, join(context.basePath, ".gitignore"));
-		}
+		installGitignore(templatesDir, context.basePath);
 
 		if (plan.gitEnabled && !deps.isGitRepo(context.basePath)) {
 			spinner.text = "Initializing git...";
