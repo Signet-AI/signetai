@@ -2182,62 +2182,136 @@ describe("transcript capture worker", () => {
 		).toEqual({ attempts: 0 });
 	}, 60_000);
 
-	it.each(["pending", "processing", "failed", "quarantined"])(
-		"a close without a transcript keeps the last turn of a %s capture",
-		async (status) => {
-			const accessor = getDbAccessor();
-			const job = {
-				agentId: "agent-a",
-				harness: "openclaw",
-				sessionKey: "closing",
-				sessionId: "closing",
-				project: null,
-				transcriptPath: null,
-				basePath: dir,
-				workspaceRoots: [dir],
-				capturedAt: "2026-06-20T10:00:00.000Z",
-			};
-			const first = "User: first question\nAssistant: first answer";
-			const last = `${first}\nUser: last question\nAssistant: last answer`;
-			await enqueueTranscriptCaptureJob(accessor, { ...job, transcript: first, endedAt: null });
-			expect(await runTranscriptCaptureOnce(accessor, dir)).toBe(true);
-			const id = await enqueueTranscriptCaptureJob(accessor, { ...job, transcript: last, endedAt: null });
-			const endedAt = "2026-06-20T10:05:00.000Z";
-			await accessor.withWriteTxAsync((db) => {
+	describe("a close without a transcript", () => {
+		const endedAt = "2026-06-20T10:05:00.000Z";
+		const first = "User: first question\nAssistant: first answer";
+		const last = `${first}\nUser: last question\nAssistant: last answer`;
+		const closing = (transcript: string, ended: string | null = null) => ({
+			agentId: "agent-a",
+			harness: "openclaw",
+			sessionKey: "closing",
+			sessionId: "closing",
+			project: null,
+			transcriptPath: null,
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt: "2026-06-20T10:00:00.000Z",
+			transcript,
+			endedAt: ended,
+		});
+		const row = (id: string | null) =>
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT status, attempts, transcript, ended_at FROM transcript_capture_jobs WHERE id = ?").get(id),
+			);
+		const exhaust = (id: string | null, status: string) =>
+			getDbAccessor().withWriteTxAsync((db) => {
 				db.prepare("UPDATE transcript_capture_jobs SET status = ?, attempts = max_attempts WHERE id = ?").run(
 					status,
 					id,
 				);
 			});
-			expect(await enqueueTranscriptCaptureJob(accessor, { ...job, transcript: "", endedAt })).toBe(id);
-			const queued = accessor.withReadDb((db) =>
-				db.prepare("SELECT status, transcript, ended_at FROM transcript_capture_jobs WHERE id = ?").get(id),
+
+		it.each([
+			{ status: "pending", over: "an earlier transcript", stored: first },
+			{ status: "processing", over: "an earlier transcript", stored: first },
+			{ status: "failed", over: "an earlier transcript", stored: first },
+			{ status: "quarantined", over: "an earlier transcript", stored: first },
+			{ status: "failed", over: "nothing", stored: null },
+			{ status: "failed", over: "the same transcript", stored: last },
+		])("keeps the last turn of a $status capture stored over $over", async ({ status, stored }) => {
+			const accessor = getDbAccessor();
+			if (stored !== null) {
+				await enqueueTranscriptCaptureJob(accessor, closing(stored));
+				expect(await runTranscriptCaptureOnce(accessor, dir)).toBe(true);
+			}
+			const id = await enqueueTranscriptCaptureJob(accessor, closing(last));
+			await exhaust(id, status);
+			if (stored === last)
+				await accessor.withWriteTxAsync((db) => {
+					db.prepare("UPDATE transcript_capture_jobs SET transcript = ? WHERE id = ?").run(last, id);
+				});
+			const exhausted = accessor.withReadDb((db) =>
+				db.prepare("SELECT attempts FROM transcript_capture_jobs WHERE id = ?").get(id),
 			);
-			expect(queued).toEqual({
-				status: status === "quarantined" ? "quarantined" : "pending",
+			expect(await enqueueTranscriptCaptureJob(accessor, closing("", endedAt))).toBe(id);
+			const held = status === "quarantined";
+			expect(row(id)).toEqual({
+				status: held ? "quarantined" : "pending",
+				...(held ? exhausted : { attempts: 0 }),
 				transcript: last,
 				ended_at: endedAt,
 			});
-			if (status === "quarantined") return;
+			if (held) return;
 			await accessor.withWriteTxAsync((db) => {
 				db.prepare("UPDATE transcript_capture_jobs SET attempts = 1 WHERE id = ?").run(id);
 			});
 			for (const again of [endedAt, "2026-06-20T10:06:00.000Z", null])
-				await enqueueTranscriptCaptureJob(accessor, { ...job, transcript: "", endedAt: again });
+				await enqueueTranscriptCaptureJob(accessor, closing("", again));
+			expect(row(id)).toEqual({ status: "pending", attempts: 1, transcript: last, ended_at: endedAt });
+			expect(await runTranscriptCaptureOnce(accessor, dir)).toBe(true);
 			expect(
 				accessor.withReadDb((db) =>
-					db.prepare("SELECT attempts, transcript, ended_at FROM transcript_capture_jobs WHERE id = ?").get(id),
+					db
+						.prepare("SELECT content, updated_at, completed_at FROM session_transcripts WHERE session_key = ?")
+						.get("closing"),
 				),
-			).toEqual({ attempts: 1, transcript: last, ended_at: endedAt });
-			expect(await runTranscriptCaptureOnce(accessor, dir)).toBe(true);
-			const stored = accessor.withReadDb((db) =>
-				db
-					.prepare("SELECT content, updated_at, completed_at FROM session_transcripts WHERE session_key = ?")
-					.get("closing"),
+			).toEqual({
+				content: last,
+				updated_at: stored === last ? closing("").capturedAt : endedAt,
+				completed_at: stored === null ? endedAt : closing("").capturedAt,
+			});
+		});
+
+		it("queues nothing for a session without a transcript or an unfinished capture", async () => {
+			expect(await enqueueTranscriptCaptureJob(getDbAccessor(), closing("", endedAt))).toBeNull();
+			expect(
+				getDbAccessor().withReadDb((db) => db.prepare("SELECT COUNT(*) AS n FROM transcript_capture_jobs").get()),
+			).toEqual({ n: 0 });
+		});
+
+		it("with a full backlog reaches a queued capture and leaves an exhausted one alone", async () => {
+			const accessor = getDbAccessor();
+			const id = await enqueueTranscriptCaptureJob(accessor, closing(last));
+			await accessor.withWriteTxAsync((db) => {
+				db.prepare(
+					`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_id, transcript, source_identity, captured_at, status, created_at, updated_at)
+					 SELECT 'backlog', agent_id, harness, 'backlog', printf('%.*c', ?, 'x'), 'session:backlog', captured_at, 'pending', created_at, updated_at
+					 FROM transcript_capture_jobs WHERE id = ?`,
+				).run(64 * 1024 * 1024, id);
+			});
+			await exhaust(id, "failed");
+			const before = row(id);
+			await expect(enqueueTranscriptCaptureJob(accessor, closing("", endedAt))).rejects.toThrow(
+				"inline transcript capture budget exceeded",
 			);
-			expect(stored).toEqual({ content: last, updated_at: endedAt, completed_at: job.capturedAt });
-		},
-	);
+			expect(row(id)).toEqual(before);
+			await accessor.withWriteTxAsync((db) => {
+				db.prepare("UPDATE transcript_capture_jobs SET status = 'pending', attempts = 0 WHERE id = ?").run(id);
+			});
+			expect(await enqueueTranscriptCaptureJob(accessor, closing("", endedAt))).toBe(id);
+			expect(row(id)).toEqual({ status: "pending", attempts: 0, transcript: last, ended_at: endedAt });
+		});
+
+		it("stops a runner that leased the capture before the close", async () => {
+			const base = getDbAccessor();
+			const id = await enqueueTranscriptCaptureJob(base, closing(last));
+			const accessor: DbAccessor = {
+				...base,
+				async withReadDbAsync(fn, options) {
+					if (options?.siteToken === "db:transcript.capture.current")
+						await base.withWriteTxAsync((db) => {
+							db.prepare("UPDATE transcript_capture_jobs SET ended_at = ? WHERE id = ?").run(endedAt, id);
+						});
+					return await base.withReadDbAsync(fn, options);
+				},
+			};
+			expect(await runTranscriptCaptureOnce(accessor, dir)).toBe(true);
+			expect(row(id)).toMatchObject({ status: "processing", ended_at: endedAt });
+			expect(base.withReadDb((db) => db.prepare("SELECT COUNT(*) AS n FROM session_transcripts").get())).toEqual({
+				n: 0,
+			});
+		});
+	});
 
 	it("captures a job queued while the worker is finishing its last empty check", async () => {
 		const base = getDbAccessor();

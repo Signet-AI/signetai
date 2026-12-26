@@ -255,7 +255,7 @@ export async function enqueueTranscriptCaptureJob(
 				: (stored?.content ?? "");
 	const sourceIdentity = sourceIdentityFor(input, input.upload ? null : (source?.path ?? null));
 	const sourceSha256 = source ? (input.expectedSourceSha256 ?? null) : sha256(inlineTranscript);
-	if (!source && inlineTranscript.trim().length === 0) return null;
+	if (!source && inlineTranscript.trim().length === 0 && input.endedAt === null) return null;
 	const id = transcriptCaptureJobId({ ...input, transcriptPath: input.upload ? null : (source?.path ?? null) });
 	const createdAt = nowIso();
 	const maxAttempts = normalizeMaxAttempts(input.maxAttempts);
@@ -431,12 +431,18 @@ async function currentJobMatches(dbAccessor: DbAccessor, job: TranscriptCaptureJ
 		async (db) => {
 			const row = db
 				.prepare(
-					"SELECT status, source_sha256, source_size_bytes, source_mtime_ms FROM transcript_capture_jobs WHERE id = ? AND lifecycle_token = ?",
+					"SELECT status, source_sha256, source_size_bytes, source_mtime_ms, ended_at FROM transcript_capture_jobs WHERE id = ? AND lifecycle_token = ?",
 				)
 				.get(job.id, job.lifecycleToken) as
-				| { status?: unknown; source_sha256?: unknown; source_size_bytes?: unknown; source_mtime_ms?: unknown }
+				| {
+						status?: unknown;
+						source_sha256?: unknown;
+						source_size_bytes?: unknown;
+						source_mtime_ms?: unknown;
+						ended_at?: unknown;
+				  }
 				| undefined;
-			if (row?.status !== "processing") return false;
+			if (row?.status !== "processing" || scalarString(row.ended_at) !== job.endedAt) return false;
 			if (!job.transcriptPath) return row.source_sha256 === job.sourceSha256;
 			return row.source_size_bytes === job.sourceSizeBytes && row.source_mtime_ms === job.sourceMtimeMs;
 		},
