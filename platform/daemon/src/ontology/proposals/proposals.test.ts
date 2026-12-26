@@ -5128,6 +5128,42 @@ describe("ontology proposals", () => {
 			expect(attributeTime(morningId)).toMatchObject({ status: "superseded", superseded_by: laterId });
 		});
 
+		it.each([
+			{ dated: "newer", newerDate: { valid_from: "2024-05-01" }, olderDate: {} },
+			{ dated: "older", newerDate: {}, olderDate: { valid_from: "2023-01-01" } },
+		])("decides by capture time when only the $dated claim has a date", async ({ newerDate, olderDate }) => {
+			getDbAccessor().withWriteTx((db) => {
+				const source = db.prepare(
+					`INSERT INTO memories
+					 (id, content, type, agent_id, visibility, memory_kind, created_at, updated_at)
+					 VALUES (?, ?, 'fact', 'default', 'global', 'episodic', ?, ?)`,
+				);
+				source.run("older-source", "Boston it is.", "2023-01-10T08:00:00.000Z", "2023-01-10T08:00:00.000Z");
+				source.run("newer-source", "Moved to Denver.", "2024-05-02T08:00:00.000Z", "2024-05-02T08:00:00.000Z");
+			});
+			const file = async (sourceId: string, value: string, date: { readonly valid_from?: string }) =>
+				await applyOntologyOperation(getDbAccessor(), {
+					author: { userId: null, credential: "system" },
+					agentId: "default",
+					actor: "dreaming",
+					operation: "set_claim_value",
+					payload: { ...slot, aspect: "home", claim_key: "city", value, ...date },
+					evidence: [{ source_ref: `memory:${sourceId}`, source_kind: "manual", source_id: sourceId }],
+					sourceKind: "memory",
+					sourceId,
+				});
+			const newer = await file("newer-source", "The user lives in Denver.", newerDate);
+			const older = await file("older-source", "The user lives in Boston.", olderDate);
+			const newerId = newer.result?.attributeId;
+			const olderId = older.result?.attributeId;
+			if (typeof newerId !== "string" || typeof olderId !== "string")
+				throw new Error("attribute ids were not returned");
+
+			expect(older.result?.supersededByNewerEvidence).toBe(newerId);
+			expect(attributeTime(newerId)?.status).toBe("active");
+			expect(attributeTime(olderId)).toMatchObject({ status: "superseded", superseded_by: newerId });
+		});
+
 		it("keeps the newer claim current when an older claim arrives later", async () => {
 			const residence = { ...slot, aspect: "home", claim_key: "city" };
 			const newer = await applyOntologyOperation(getDbAccessor(), {
