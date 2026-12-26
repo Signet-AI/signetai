@@ -417,6 +417,34 @@ test("target precedence is explicit URL then environment then stored login URL",
 	expect((await resolveCliTarget({}, deps)).url).toBe("https://environment.example");
 	expect((await resolveCliTarget({}, { ...deps, env: { HOME: process.env.HOME } })).url).toBe("https://stored.example");
 });
+test.each([
+	["a daemon URL", { SIGNET_DAEMON_URL: "http://127.0.0.1:1" }, undefined],
+	["a remote login", { SIGNET_DAEMON_URL: "https://acme.example", SIGNET_API_KEY: "fixture" }, undefined],
+	["a stored URL", {}, "https://stored.example"],
+])("headless setup stays local and reads no credential despite %s", async (_name, env, configUrl) => {
+	let reads = 0;
+	const program = new Command();
+	registerOrganizationTarget(program, {
+		configUrl,
+		env: { HOME: process.env.HOME, ...env },
+		keyring: {
+			get: async () => {
+				reads++;
+				return { state: "unsupported" as const };
+			},
+			set: keyring.set,
+		},
+	});
+	let local = false;
+	program
+		.command("setup")
+		.option("--non-interactive")
+		.action(() => {
+			local = cliLocalWorkspace();
+		});
+	await program.parseAsync(["setup", "--non-interactive"], { from: "user" });
+	expect({ local, reads }).toEqual({ local: true, reads: 0 });
+});
 test("target overrides conflict and local-only refusal names both sides", async () => {
 	await expect(resolveCliTarget({ local: true, org: true }, { keyring })).rejects.toThrow("cannot be combined");
 	expect(localOnlyMessage("acme")).toBe(
