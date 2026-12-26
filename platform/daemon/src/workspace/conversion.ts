@@ -392,7 +392,7 @@ async function runLabeling(jobId: string, classificationId: string): Promise<voi
 	labelingRuns.add(classificationId);
 	try {
 		const ran = await attemptAsync(async () => {
-			for (const labelJob of await labelingJobIds(classificationId, false))
+			for (const labelJob of await labelingJobIds(classificationId, jobId, false))
 				await executeClassificationJob(labelJob, null);
 			return true;
 		});
@@ -407,7 +407,7 @@ export async function retryLabeling(jobId: string, authMode: string) {
 	const job = fresh(await readConversionJob(jobId), ["cutover", "labeling"]);
 	const classification = job.progress.classificationId;
 	if (!classification) throw new IdentityError(409, "conversion_phase");
-	const rearmed = await rearmLabeling(classification, jobId);
+	const rearmed = await rearmLabeling(classification, jobId, false);
 	void runLabeling(jobId, classification);
 	const view = await conversionStatusView(jobId, authMode);
 	return { ...view, rearmed };
@@ -575,7 +575,7 @@ export async function resumeConversionAfterBoot(agentsDir: string, remote: Remot
 	if (job.progress.phase === "cutover" || job.progress.phase === "labeling") {
 		const classification = job.progress.classificationId;
 		if (!classification) return;
-		if ((await rearmLabeling(classification, job.id)) > 0)
+		if ((await rearmLabeling(classification, job.id, false)) > 0)
 			logger.warn("auth", "Retrying private labeling jobs that failed before this restart", { jobId: job.id });
 		await runLabeling(job.id, classification);
 	}
@@ -686,8 +686,10 @@ async function runRevert(agentsDir: string, jobId: string, remote: RemoteAccessC
 	if (!classification) throw new IdentityError(409, "conversion_phase");
 	const switched = await revertAuthoritySwitched(jobId);
 	if (!switched) {
-		for (const unlabel of await labelingJobIds(classification, true)) await executeClassificationJob(unlabel, null);
-		const remaining = await unlabelingState(classification);
+		await rearmLabeling(classification, jobId, true);
+		for (const unlabel of await labelingJobIds(classification, jobId, true))
+			await executeClassificationJob(unlabel, null);
+		const remaining = await unlabelingState(classification, jobId);
 		if (remaining.pending > 0 || remaining.failed > 0) {
 			await recordConversionError(jobId, "unlabeling_incomplete");
 			throw new IdentityError(503, "conversion_unlabeling", "Removing private labels did not finish; run revert again");

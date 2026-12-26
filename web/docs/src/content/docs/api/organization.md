@@ -100,7 +100,7 @@ been, and labeling is done. Otherwise it returns `409 conversion_has_members` or
 | Status | Reason | Meaning |
 |---|---|---|
 | `503` | `remote_teardown_failed` | Signet could not remove its remote access. Nothing changed. |
-| `503` | `conversion_unlabeling` | Removing private labels did not finish. The mode has not switched. |
+| `503` | `conversion_unlabeling` | Removing private labels did not finish. The mode has not switched. Running revert again retries the removal. |
 | `503` | `revert_incomplete` | Revert did not finish. The message gives the reason. Fix the cause and run revert again. |
 
 A successful revert returns `{ phase, mode, modeApplied, changedFiles }`.

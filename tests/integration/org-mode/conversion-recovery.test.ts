@@ -109,6 +109,52 @@ test("a relocation interrupted midway resumes and revert restores every identity
 	expect(daemon.child).toBeUndefined();
 }, 600_000);
 
+test("revert retries label removal that failed until it succeeds", async () => {
+	const daemon = await personalDaemon();
+	const edit = (sql: string): void => {
+		const db = new Database(resolveWorkspaceLayout(daemon.workspace).database);
+		try {
+			db.exec("PRAGMA busy_timeout = 30000");
+			db.exec(sql);
+		} finally {
+			db.close();
+		}
+	};
+	const removals = (): unknown[] => {
+		const db = new Database(resolveWorkspaceLayout(daemon.workspace).database, { readonly: true });
+		try {
+			return db.query("SELECT DISTINCT status FROM org_jobs WHERE kind='unclassify' ORDER BY status").values().flat();
+		} finally {
+			db.close();
+		}
+	};
+	try {
+		await seedPersonalWorkspace(daemon);
+		const converted = await convert(daemon);
+		expect(converted.code, converted.stderr).toBe(0);
+		const { jobId } = await waitConverted(daemon);
+		edit(
+			"CREATE TRIGGER fail_unlabeling BEFORE UPDATE OF status ON org_jobs WHEN NEW.kind='unclassify' AND NEW.status='complete' BEGIN SELECT RAISE(ABORT,'injected unlabeling failure'); END",
+		);
+		for (const attempt of [1, 2, 3, 4, 5, 6]) {
+			const refused = await socketRequest(daemon, `/api/org/convert/${String(jobId)}/revert`, "POST", {});
+			expect(refused.status, `attempt ${attempt}`).toBe(503);
+			expect(record(refused.body).reason, `attempt ${attempt}`).toBe("revert_incomplete");
+			expect(JSON.stringify(refused.body)).toContain("injected unlabeling failure");
+			expect(JSON.stringify(refused.body)).toContain("run signet org convert --revert again");
+			if (attempt === 5) expect(removals()).toContain("failed");
+		}
+		edit("DROP TRIGGER fail_unlabeling");
+		const reverted = await cli(daemon, ["org", "convert", "--revert", "--json"]);
+		expect(reverted.code, reverted.stderr).toBe(0);
+		expect(removals()).toEqual(["complete"]);
+		const finished = record(record((await socketRequest(daemon, "/api/org/convert")).body).conversion);
+		expect(finished).toMatchObject({ phase: "reverted", mode: "local", error: null });
+	} finally {
+		await daemon.dispose();
+	}
+}, 600_000);
+
 test("revert stays refused after a second user joined and was deactivated", async () => {
 	const daemon = await personalDaemon();
 	try {
