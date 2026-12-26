@@ -1,4 +1,4 @@
-import { migrate, openConnection, type IntegrityStepResponse } from "@signet/core-binding";
+import { migrate, openConnection, type IntegrityStepResponse, type MaintenanceCommand } from "@signet/core-binding";
 import { afterAll, beforeAll, afterEach, describe, expect, it } from "bun:test";
 import { closeSync, copyFileSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -575,30 +575,75 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		expect(steps.at(-1)?.checkpoint.objectCursor).toContain('"over_budget":["zzzz_huge row 1"]');
 	}, 60_000);
 
-	it("measures queue wait itself instead of trusting the caller", async () => {
+	it.each(["integrity.step", "integrity.fullCheck", "integrity.checkpointResolveParked"] as const)(
+		"replays %s after a different queue delay",
+		async (op) => {
+			const database = makeDatabase();
+			const parked = "database.migration-verify:replay.db.bak-v1-1";
+			const db = testDatabase(database.path);
+			db.prepare(
+				"INSERT INTO db_integrity_checkpoints(checkpoint_key,status,attempt_count,schema_version,updated_at) VALUES(?,'degraded:integrity-unverified',8,1,'before')",
+			).run(parked);
+			db.close();
+			await database.owner.initialize(database.directory);
+			const principal = { kind: "workspaceMaintenance", operatorId: "test", local: true } as const;
+			const limits = { maxRows: 100_000, maxBytes: 1024 ** 3, maxWorkUnits: 100_000, deadlineMs: 5_000 };
+			const identity = { requestId: "queued-replay", now: new Date().toISOString(), principal };
+			const operator = { ...identity, actor: "operator", reason: "replay", budget: limits };
+			const command: MaintenanceCommand =
+				op === "integrity.step"
+					? {
+							op,
+							payload: {
+								...identity,
+								checkpointKey: "test.integrity.replay",
+								scope: { kind: "workspaceBackup", principal },
+								limits,
+							},
+						}
+					: op === "integrity.fullCheck"
+						? { op, payload: operator }
+						: { op, payload: { ...operator, checkpointKey: parked } };
+			const submit = () =>
+				database.owner.submit({ kind: "integrity", command }, { operation: op, lane: "maintenance", deadlineMs: 5_000 })
+					.result;
+			const first = await submit();
+			const blocker = database.owner.submit(
+				{ kind: "sleep", durationMs: 700 },
+				{ operation: "test.queue-blocker", lane: "maintenance", deadlineMs: 5_000 },
+			);
+			const replayed = submit();
+			await blocker.result;
+			expect(await replayed).toEqual(first);
+		},
+		30_000,
+	);
+
+	it("keeps findings when an older build sweeps under its own checkpoint key", async () => {
 		const database = makeDatabase();
+		const db = testDatabase(database.path);
+		db.exec(`CREATE TABLE zzzz_bounded(value INTEGER CHECK(value<5));
+		PRAGMA ignore_check_constraints=ON; INSERT INTO zzzz_bounded VALUES(9); PRAGMA ignore_check_constraints=OFF`);
+		db.close();
 		await database.owner.initialize(database.directory);
-		const principal = { kind: "workspaceMaintenance", operatorId: "test", local: true } as const;
-		const step = database.owner.submit<IntegrityStepResponse>(
-			{
-				kind: "integrity",
-				command: {
-					op: "integrity.step",
-					payload: {
-						requestId: "caller-wait",
-						now: new Date().toISOString(),
-						principal,
-						checkpointKey: "test.integrity.caller-wait",
-						scope: { kind: "workspaceBackup", principal },
-						limits: { maxRows: 100_000, maxBytes: 1024 ** 3, maxWorkUnits: 100_000, deadlineMs: 4_000 },
-						queueWaitMs: 4_000,
-					},
-				},
-			},
-			{ operation: "test.caller-wait", lane: "maintenance", deadlineMs: 5_000 },
-		);
-		expect((await step.result).phase).toBe("running");
-	}, 20_000);
+		const sweep = { owner: database.owner, tablesPerRun: 64, maxWorkUnits: 64, largeTableRows: 10 };
+		expect((await completeSweep(sweep)).failedObjects).toBe(1);
+		const older = testDatabase(database.path);
+		older.exec(`INSERT OR IGNORE INTO db_integrity_checkpoints(checkpoint_key,updated_at) VALUES('database.quick-check','older');
+		UPDATE db_integrity_checkpoints SET cursor=char(65535)||':telemetry_integrity',failed_tables=0,object_cursor='',object_rowid=NULL,status='complete',schema_version=(SELECT schema_version FROM pragma_schema_version),updated_at='older' WHERE checkpoint_key='database.quick-check';
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO zzzz_bounded SELECT 1 FROM n`);
+		older.close();
+		const upgraded = await completeSweep(sweep);
+		expect(upgraded.failedObjects).toBe(1);
+		expect(upgraded.errors.join(" ")).toContain("zzzz_bounded");
+		const current = testDatabase(database.path, { readonly: true });
+		expect(
+			current
+				.query("SELECT updated_at FROM db_integrity_checkpoints WHERE checkpoint_key='database.quick-check'")
+				.get(),
+		).toEqual({ updated_at: "older" });
+		current.close();
+	}, 120_000);
 
 	it("enumerates indexes, views, triggers, and runs the targeted telemetry integrity phase", async () => {
 		const database = makeDatabase();

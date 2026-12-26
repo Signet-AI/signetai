@@ -632,6 +632,9 @@ export async function runOperatorIntegrityCheck(
 							reason: cutAtBytes(request.reason.trim(), MAX_REVERIFY_REASON_BYTES) || "manual integrity check",
 							budget,
 						},
+					}).catch((error: unknown) => {
+						runtime.resweep?.();
+						throw error;
 					})
 				: {
 						check: await submit<IntegrityCheckResponse>({
@@ -721,6 +724,7 @@ export async function verifyParkedMigration(
 				auditId = resolved.auditId ?? null;
 				if (resolved.sweepRestarted) runtime.resweep?.();
 			} catch (error) {
+				runtime.resweep?.();
 				const message = error instanceof Error ? error.message : String(error);
 				runtime.log?.("Manual migration verification owner reply failed; checking durable status", {
 					error: message,
