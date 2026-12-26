@@ -426,9 +426,12 @@ async function boardNoticesForHook(context: HookNotificationContext): Promise<re
 
 async function visibleNotifications(
 	input: Parameters<typeof collectCrossAgentNotifications>[0],
+	claimBoard?: () => Promise<readonly BoardActivityNotice[]>,
 ): Promise<ReturnType<typeof collectCrossAgentNotifications>> {
 	const watch = await watchMessages(input.readScope, input.agentId);
-	const notifications = watch.held ? null : collectCrossAgentNotifications(input);
+	const notifications = watch.held
+		? null
+		: collectCrossAgentNotifications({ ...input, boardNotices: await claimBoard?.() });
 	return notifications === null || (await watch.changed())
 		? collectCrossAgentNotifications({ ...input, withholdMessages: true })
 		: notifications;
@@ -451,8 +454,7 @@ async function withCrossAgentNotifications<T extends object>(
 		readonly notifications?: HookNotificationsBlock;
 	}
 > {
-	const boardNotices = await boardNoticesForHook(context);
-	const notifications = await visibleNotifications({ ...context, boardNotices });
+	const notifications = await visibleNotifications(context, () => boardNoticesForHook(context));
 	const inject = notifications ? appendNotificationInject(result.inject, notifications) : (result.inject ?? "");
 	const dynamicContext =
 		result.dynamicContext === undefined

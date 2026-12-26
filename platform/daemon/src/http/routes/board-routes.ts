@@ -22,6 +22,9 @@ import {
 } from "../../agents/board/board";
 import { logger } from "../../runtime/logging/logger";
 import { principalMessageReadScope } from "../../auth/message-read-scope";
+import { readPendingResponse } from "../../db/integrity/read-pending";
+import { watchRelabel } from "../../recall/scope/read-scope";
+import { gateMessageRead } from "../../recall/scope/relabel-gate";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { authConfig, authCrossAgentMessageLimiter } from "./state";
 import {
@@ -100,13 +103,17 @@ async function resolveAuthor(
 			viewer: await resolveBoardViewer(scoped.agentId),
 			author: {
 				principalAuthor: c.get("author"),
-				messageReadScope: await principalMessageReadScope(c.get("principal"), Boolean(c.get("organization"))),
+				messageReadScope: await messageReadScope(c),
 				agentId: scoped.agentId,
 				sessionKey: identity.sessionKey,
 				harness: parseOptionalString(payload?.harness),
 			},
 		},
 	};
+}
+
+function messageReadScope(c: Context): ReturnType<typeof principalMessageReadScope> {
+	return principalMessageReadScope(c.get("principal"), Boolean(c.get("organization")));
 }
 
 function boardErrorResponse(c: Context, error: unknown, action: string): Response {
@@ -144,6 +151,19 @@ export function registerBoardRoutes(app: Hono): void {
 			return;
 		}
 		return requireRateLimit("board-write", authCrossAgentMessageLimiter, authConfig)(c, next);
+	});
+
+	app.use("/api/board/*", async (c, next) => {
+		if (c.req.method === "GET" && c.req.path !== "/api/board/stream") {
+			try {
+				await gateMessageRead(c, await messageReadScope(c), undefined);
+			} catch (error) {
+				const pending = readPendingResponse(error, c);
+				if (!pending) throw error;
+				return pending;
+			}
+		}
+		await next();
 	});
 
 	app.get("/api/board/topics", async (c) => {
@@ -203,6 +223,11 @@ export function registerBoardRoutes(app: Hono): void {
 		if (!resolved.ok) return resolved.response;
 		const tags = parseTags(payload.tags);
 		if (tags === null) return c.json({ error: "tags must be an array of strings" }, 400);
+		if (parseOptionalString(payload.fromMessageId)) {
+			const { held } = await watchRelabel(await messageReadScope(c), { messages: true });
+			const pending = held && readPendingResponse(new Error(held), c);
+			if (pending) return pending;
+		}
 		try {
 			const result = await createBoardThread({
 				viewer: resolved.value.viewer,

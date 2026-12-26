@@ -8,6 +8,7 @@ import { closeCrossAgentFixture, createAgentMessage } from "../../agents/cross-a
 import type { TokenClaims } from "../../auth";
 import { localPrincipal, legacyPrincipal } from "../../auth/principal";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
+import { dbOwnerBatch, ownerStatement } from "../../db/owner/runtime";
 import { resetBoardStateForTest } from "../../agents/board/board";
 import { resetCrossAgentStateForTest, upsertAgentPresence } from "../../agents/cross-agent/messages";
 import { consumeSessionEndWake, resetDirectMessageWakeStateForTest } from "../../agents/cross-agent/wake";
@@ -390,5 +391,69 @@ describe("message board routes", () => {
 			400,
 		);
 		expect((await send("POST", "/api/board/threads", { topic: "ok", title: "x" })).status).toBe(400);
+	});
+});
+
+async function relabelJob(sender: string, status: "running" | "complete"): Promise<void> {
+	const at = new Date().toISOString();
+	const params = { op: "enqueue", id: "cls_board", target: { kind: "agent", id: sender, agentId: sender } };
+	await dbOwnerBatch(
+		[
+			ownerStatement("INSERT OR IGNORE INTO classifications(id,name) VALUES('cls_board','Board')"),
+			ownerStatement(
+				"INSERT OR REPLACE INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES('job_board','classify',?,?,?,?)",
+				[status, JSON.stringify(params), at, at],
+			),
+		],
+		{ operation: "test.relabel-job" },
+	);
+}
+
+describe("board relabel barrier", () => {
+	it("holds promoted message content until the sender's job completes", async () => {
+		const message = await createAgentMessage({ fromAgentId: "alpha", toAgentId: "default", content: "promoted-secret" });
+		const created = await send("POST", "/api/board/threads", {
+			agentId: "default",
+			topic: "notes",
+			title: "promoted-title",
+			fromMessageId: message.id,
+		});
+		expect(created.status).toBe(201);
+		const threadId = ((await created.json()) as { thread: { id: string } }).thread.id;
+		upsertAgentPresence({ agentId: "default", harness: "pi", sessionKey: "other" });
+		const reply = await send("POST", `/api/board/threads/${threadId}/posts`, {
+			agentId: "default",
+			sessionKey: "other",
+			body: "noted",
+		});
+		expect(reply.status).toBe(201);
+		const paths = [
+			"/api/board/topics?agent_id=default",
+			"/api/board/threads?agent_id=default",
+			`/api/board/threads/${threadId}?agent_id=default`,
+		];
+		const reads = async () => Promise.all(paths.map(async (path) => (await send("GET", path)).status));
+		const promote = async () =>
+			(await send("POST", "/api/board/threads", { agentId: "default", topic: "notes", fromMessageId: message.id }))
+				.status;
+		const notify = async () =>
+			(
+				await send("POST", "/api/hooks/user-prompt-submit", {
+					harness: "codex",
+					agentId: "default",
+					userMessage: "any board news?",
+				})
+			).text();
+
+		await relabelJob("alpha", "running");
+		expect(await reads()).toEqual([503, 503, 503]);
+		expect(await (await send("GET", paths[2] ?? "")).json()).toMatchObject({ reason: "classification_pending" });
+		expect(await promote()).toBe(503);
+		expect(await notify()).not.toContain("promoted-title");
+		await relabelJob("unrelated", "running");
+		expect(await reads()).toEqual([200, 200, 200]);
+		await relabelJob("alpha", "complete");
+		expect(await reads()).toEqual([200, 200, 200]);
+		expect(await notify()).toContain("promoted-title");
 	});
 });
