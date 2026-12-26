@@ -4,7 +4,7 @@ import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } fro
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { attempt, resolveWorkspaceLayout, redactCredentials } from "@signet/core";
 import {
 	evidenceCompartmentInTx,
@@ -627,6 +627,11 @@ export function deleteSessionTranscriptInTx(
 	const generation = previous?.generation ?? 1;
 	if (input.generation !== undefined && input.generation !== generation) return { status: "conflict", generation };
 	const scope = [input.agentId, input.sessionKey, generation];
+	const queueFile = (path: string): void => {
+		db.prepare(
+			"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
+		).run(...scope, resolve(basePath, path.split("#")[0] ?? path));
+	};
 	if (previous?.receipt_generation !== generation) {
 		const counts = { transcripts: Number(Boolean(stored)) };
 		db.prepare("DELETE FROM session_extract_cursors WHERE agent_id = ? AND session_key IN (?,?)").run(
@@ -662,9 +667,7 @@ export function deleteSessionTranscriptInTx(
 		for (const path of new Set(
 			storedRows.map((stored) => canonicalTranscriptPath(basePath, stored.harness ?? "unknown")),
 		)) {
-			db.prepare(
-				"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-			).run(...scope, path);
+			queueFile(path);
 			db.prepare(
 				"INSERT OR IGNORE INTO session_transcript_deleted_prefixes (agent_id,session_key,generation,origin,record_count,record_hash) VALUES (?,?,?,?,?,?)",
 			).run(...scope, path, 0, transcriptPrefix([]));
@@ -701,10 +704,7 @@ export function deleteSessionTranscriptInTx(
 				db.prepare(
 					"INSERT OR IGNORE INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES (?,?,?,?,?)",
 				).run(...scope, kind, source.id);
-				if (kind === "artifact")
-					db.prepare(
-						"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-					).run(...scope, source.id.split("#")[0]);
+				if (kind === "artifact") queueFile(source.id);
 			}
 			budget -= sources.length;
 			if (budget === 0) break;
@@ -885,11 +885,7 @@ export function deleteSessionTranscriptInTx(
 			db,
 			"DELETE FROM transcript_capture_jobs WHERE id IN (SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IN (?,?) LIMIT ?) RETURNING audit_path",
 		).all(input.agentId, ...keys, budget);
-		for (const job of jobs)
-			if (job.audit_path)
-				db.prepare(
-					"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-				).run(...scope, job.audit_path);
+		for (const job of jobs) if (job.audit_path) queueFile(job.audit_path);
 		add("captureJobs", jobs.length);
 		budget -= jobs.length;
 		for (const [key, table, column] of [
@@ -913,9 +909,7 @@ export function deleteSessionTranscriptInTx(
 			budget -= items.length;
 		}
 		if (budget > 0) {
-			db.prepare(
-				"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-			).run(...scope, canonicalTranscriptPath(basePath, row.harness ?? "unknown"));
+			queueFile(canonicalTranscriptPath(basePath, row.harness ?? "unknown"));
 			phase = "files";
 		}
 	}
@@ -980,7 +974,13 @@ function retainedUnattributedFiles(
 		.flatMap((file) => {
 			const checkpoint = fileCheckpoint(file.checkpoint);
 			if (!checkpoint) return [];
-			return [{ path: relative(basePath, file.path), units: checkpoint.retained, bytes: checkpoint.retainedBytes }];
+			return [
+				{
+					path: relative(basePath, resolve(basePath, file.path)),
+					units: checkpoint.retained,
+					bytes: checkpoint.retainedBytes,
+				},
+			];
 		});
 }
 
