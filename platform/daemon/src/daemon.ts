@@ -160,7 +160,6 @@ import {
 	MIGRATION_VERIFY_FAILED_STATUS,
 	MIGRATION_VERIFY_PARKED_STATUS,
 	nextIncrementalIntegrityRetryDelay,
-	readMigrationVerifyCheckpoint,
 	runIncrementalDatabaseIntegrityCheck,
 } from "./db/integrity/incremental";
 import { getOrCreateInferenceRouter, type InferenceStatusSummary } from "./inference/router/router.js";
@@ -3003,7 +3002,6 @@ async function main() {
 			let integrityRetryDelayMs = 0;
 			let migrationIntegrityGateActive = false;
 			let integrityGateCompleted = false;
-			let migrationWritersAllowed = Promise.resolve(true);
 			let runIntegritySlice: () => Promise<void>;
 			const scheduleIntegritySlice = (delayMs: number): void => {
 				if (retainedMigrationCorrupt) {
@@ -3058,35 +3056,6 @@ async function main() {
 			};
 			if (migrationBackupPending && migrationBackupPath !== null) {
 				migrationIntegrityGateActive = true;
-				let migrationCheckpoint: Awaited<ReturnType<typeof readMigrationVerifyCheckpoint>> = {
-					attemptCount: 0,
-					status: "running",
-				};
-				try {
-					migrationCheckpoint = await readMigrationVerifyCheckpoint(
-						owner,
-						migrationVerifyCheckpointKey(migrationBackupPath),
-						5_000,
-					);
-				} catch (error) {
-					deferMigrationWriters();
-					migrationWritersAllowed = Promise.resolve(false);
-					logger.error(
-						"startup-recovery",
-						"Migration verification checkpoint read failed; retrying verification with writes blocked",
-						error instanceof Error ? error : undefined,
-					);
-					publishMigrationVerifyStatus("degraded", ["degraded:integrity-unverified"]);
-				}
-				const retainedTerminalCheckpoint =
-					migrationCheckpoint.status === MIGRATION_VERIFY_FAILED_STATUS ||
-					migrationCheckpoint.status === MIGRATION_VERIFY_PARKED_STATUS;
-				let resolveMigrationWriters: ((allowed: boolean) => void) | undefined;
-				if (retainedTerminalCheckpoint) {
-					migrationWritersAllowed = new Promise<boolean>((resolve) => {
-						resolveMigrationWriters = resolve;
-					});
-				}
 				let runMigrationVerifyGate: () => Promise<Awaited<ReturnType<typeof runMigrationIntegrityVerifyGate>>>;
 				const releaseVerifyLatch = (): void => {
 					if (!globalVerifyInFlight) return;
@@ -3151,13 +3120,6 @@ async function main() {
 							logger.warn("startup-recovery", "Migration verification retained the rollback backup; VACUUM deferred", {
 								phase: result.phase,
 							});
-						}
-						if (resolveMigrationWriters !== undefined) {
-							const allowed =
-								result.phase !== "failed" &&
-								!(result.phase === "terminal" && migrationCheckpoint.status === MIGRATION_VERIFY_FAILED_STATUS);
-							resolveMigrationWriters(allowed);
-							resolveMigrationWriters = undefined;
 						}
 						if (result.phase === "incomplete" && result.admitted) void workerSettled.then(releaseVerifyLatch);
 						else releaseVerifyLatch();
@@ -3270,16 +3232,8 @@ async function main() {
 				}
 			} catch {}
 
-			const writersAllowed = await migrationWritersAllowed;
-			if (!writersAllowed) {
-				logger.error(
-					"startup-recovery",
-					"Skipping startup DB writers because migration verification confirmed corruption",
-					undefined,
-					{
-						checkpointStatus: MIGRATION_VERIFY_FAILED_STATUS,
-					},
-				);
+			if (migrationIntegrityWritesBlocked) {
+				logger.warn("startup-recovery", "Skipping startup DB writers because database writes are fail-closed");
 				return;
 			}
 			importExistingMemoryFiles().catch((e) => {
