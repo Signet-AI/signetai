@@ -115,6 +115,7 @@ export interface DbOwnerJobHandle<Result> {
 	readonly job: DbOwnerJob;
 	readonly result: Promise<Result>;
 	readonly metrics?: Promise<DbOwnerJobMetrics | undefined>;
+	readonly dispatched?: () => boolean;
 	readonly cancel: () => void;
 }
 
@@ -1203,6 +1204,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				throw error;
 			}),
 			metrics,
+			dispatched: () => pendingJob !== null && (pendingJob.dispatched || pendingJob.dispatching),
 			cancel: () => cancel(job.id),
 		};
 	}

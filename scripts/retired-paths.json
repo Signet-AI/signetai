@@ -1283,5 +1283,10 @@
 		"path": "platform/daemon/src/workers/synthesis/protocol.ts",
 		"reason": "Only the retired synthesis render worker used this message protocol.",
 		"retiredIn": "2026-12-26"
+	},
+	{
+		"path": "platform/daemon/src/db/integrity/database-integrity-worker.ts",
+		"reason": "Integrity checks run in the DB owner (integrity.step, integrity.fullCheck). The child had no production caller and opened the database read-only, where SQLite ignores CHECK constraints.",
+		"retiredIn": "2026-12-25"
 	}
 ]

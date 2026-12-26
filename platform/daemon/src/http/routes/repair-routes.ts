@@ -8,13 +8,14 @@ import {
 	parkedReverifyOutcome,
 	parkedReverifyRefusal,
 	reverifyParkedMigration,
+	runOperatorIntegrityCheck,
 } from "../../db/integrity/migration-verify";
 import { getDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { getDreamingWorkerAgentIds } from "../../dreaming/passes/worker";
 import { type AuthConfig, requirePermission } from "../../auth";
 import type { ReadDb, WriteDb } from "../../db/owner/accessor";
 import { type DbAccessor, getDbAccessor } from "../../db/owner/accessor.js";
-import { isDbOwnerUnavailable } from "../../db/owner/client";
+import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
 import { fetchEmbedding } from "../../inference/embeddings/fetch.js";
 import { loadMemoryConfig } from "../../config/memory-config.js";
 import { clusterEntities } from "../../ontology/graph/community-detection.js";
@@ -30,7 +31,6 @@ import {
 	getDedupStats,
 	getEmbeddingGapStats,
 	backfillHintBatch,
-	integrityCheck,
 	pruneChunkGroupEntities,
 	pruneGenericEntities,
 	pruneSingletonExtractedEntities,
@@ -65,6 +65,23 @@ function resolveRepairContext(c: Context): RepairContext {
 	const { actor, actorType } = resolveOperationalActor(c);
 	const requestId = c.req.header("x-signet-request-id") ?? crypto.randomUUID();
 	return { reason, actor, actorType, requestId };
+}
+
+const INCOMPLETE_CHECK_CODES: ReadonlySet<string> = new Set(["DB_OWNER_DEADLINE", "DEADLINE", "LIMIT_EXCEEDED"]);
+
+function manualVerificationFailure(c: Context, error: unknown): Response {
+	if (
+		isDbOwnerUnavailable(error) ||
+		(error instanceof DbOwnerError && INCOMPLETE_CHECK_CODES.has(String(error.code))) ||
+		(error instanceof ParkedMigrationReverifyRefused && error.reason === "unavailable")
+	)
+		return respondRepair(c, {
+			error: error.message,
+			reason: "unavailable",
+			outcome: { status: "unavailable", reason: error.message, retryAfterMs: 1000 },
+		});
+	if (!(error instanceof ParkedMigrationReverifyRefused)) throw error;
+	return respondRepair(c, parkedReverifyRefusal(error), error.reason === "no_backup" ? 404 : undefined);
 }
 
 function deadMemoryThresholds(c: Context): { maxConfidence: number; maxAccessDays: number } | null {
@@ -634,24 +651,26 @@ export function registerRepairRoutes(
 				result.status === "failed" ? 422 : undefined,
 			);
 		} catch (error) {
-			if (
-				isDbOwnerUnavailable(error) ||
-				(error instanceof ParkedMigrationReverifyRefused && error.reason === "unavailable")
-			)
-				return respondRepair(c, {
-					error: error.message,
-					reason: "unavailable",
-					outcome: { status: "unavailable", reason: error.message, retryAfterMs: 1000 },
-				});
-			if (!(error instanceof ParkedMigrationReverifyRefused)) throw error;
-			return respondRepair(c, parkedReverifyRefusal(error), error.reason === "no_backup" ? 404 : undefined);
+			return manualVerificationFailure(c, error);
 		}
 	});
 
-	app.get("/api/repair/integrity-check", async (c) => json(c, await integrityCheck(accessor())));
+	app.post("/api/repair/integrity-check", async (c) => {
+		try {
+			return json(c, await runOperatorIntegrityCheck(resolveRepairContext(c)));
+		} catch (error) {
+			return manualVerificationFailure(c, error);
+		}
+	});
 
 	app.post("/api/repair/rebuild-indexes", async (c) => {
 		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		let integrity: Awaited<ReturnType<typeof runOperatorIntegrityCheck>>;
+		try {
+			integrity = await runOperatorIntegrityCheck(resolveRepairContext(c));
+		} catch (error) {
+			return manualVerificationFailure(c, error);
+		}
 		const result = await rebuildDerivedIndexes(
 			accessor(),
 			cfg.pipelineV2,
@@ -659,6 +678,7 @@ export function registerRepairRoutes(
 			repairLimiter,
 			fetchEmbedding,
 			cfg.embedding,
+			integrity,
 		);
 		return json(c, result);
 	});

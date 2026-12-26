@@ -76,7 +76,9 @@ function bounded(value: number | undefined, fallback: number, maximum: number): 
 	if (!Number.isFinite(value) || value < 1) throw new RangeError("integrity budget must be positive");
 	return Math.min(maximum, Math.floor(value));
 }
-function checkpointKey(value = "database.quick-check"): string {
+export const INTEGRITY_SWEEP_CHECKPOINT_KEY = "database.quick-check.v2";
+
+function checkpointKey(value = INTEGRITY_SWEEP_CHECKPOINT_KEY): string {
 	if (!/^[A-Za-z0-9._:-]{1,200}$/.test(value)) throw new RangeError("invalid integrity checkpoint key");
 	return value;
 }
@@ -218,7 +220,7 @@ export async function runIncrementalDatabaseIntegrityCheck(
 				const indexes = cp.unverifiedIndexes;
 				reason =
 					indexes.length > 0
-						? `${result.status}: indexes not verifiable with bounded probes: ${indexes.join(", ")}`
+						? `${result.status}: not verifiable with bounded probes: ${indexes.join(", ")}`
 						: result.status;
 			}
 			await emit();
@@ -311,6 +313,11 @@ export interface ParkedMigrationResolution {
 	readonly deadlineMs: number;
 }
 
+export const committedFullIntegrityBudget = (deadlineMs: number) => ({
+	...fullIntegrityBudget(Math.max(1_000, deadlineMs - PARKED_RESOLUTION_COMMIT_MS)),
+	maxRows: MAINTENANCE_CAPS.maxBudgetRows,
+});
+
 export function parkedResolutionPayload(
 	key: string,
 	resolution: ParkedMigrationResolution,
@@ -322,17 +329,14 @@ export function parkedResolutionPayload(
 		checkpointKey: checkpointKey(key),
 		actor: resolution.actor,
 		reason: resolution.reason,
-		budget: {
-			...fullIntegrityBudget(Math.max(1_000, resolution.deadlineMs - PARKED_RESOLUTION_COMMIT_MS)),
-			maxRows: MAINTENANCE_CAPS.maxBudgetRows,
-		},
+		budget: committedFullIntegrityBudget(resolution.deadlineMs),
 	};
 }
 
 export async function resolveParkedMigrationVerify(
 	owner: DbOwnerClient,
 	key: string,
-	request: ParkedMigrationResolution & { readonly signal?: AbortSignal },
+	request: ParkedMigrationResolution & Pick<DbOwnerMaintenanceOptions, "signal" | "onDispatchedFailure">,
 ): Promise<IntegrityCheckpointResolveParkedResponse> {
 	return await runOwnerJob<IntegrityCheckpointResolveParkedResponse>(
 		owner,
@@ -347,6 +351,7 @@ export async function resolveParkedMigrationVerify(
 			estimatedWorkUnits: 64,
 			admission: "reject",
 			signal: request.signal,
+			onDispatchedFailure: request.onDispatchedFailure,
 			waitForOwnerCompletionOnDeadline: true,
 		},
 	);

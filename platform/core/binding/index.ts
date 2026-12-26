@@ -1,4 +1,4 @@
-import type { MigrateResult } from "./generated/index.ts";
+import type { MigrateResult, OwnerAdmission } from "./generated/index.ts";
 export type * from "./generated/index.ts";
 import { ClassifiedDestinationError } from "./write-principal.ts";
 import { pack } from "msgpackr/pack";
@@ -230,7 +230,7 @@ export class CoreHandle {
 	retireWrites(): void {
 		invoke(() => this.native.retireWrites());
 	}
-	call<T>(op: string, payload: unknown, requestId?: string): T {
+	call<T>(op: string, payload: unknown, requestId?: string, admission?: OwnerAdmission): T {
 		const projection = op === "content.redactPointers" || op === "content.publicResponse";
 		const encoded = projection ? pointerWirePayload(payload) : { payload: wirePayload(payload), escaped: false };
 		const result = decode<T>(
@@ -240,6 +240,7 @@ export class CoreHandle {
 						op,
 						payload: encoded.payload,
 						...(requestId === undefined ? {} : { requestId }),
+						...(admission === undefined ? {} : { admission }),
 						...(encoded.escaped && op === "content.redactPointers" ? { escapedUtf16: true } : {}),
 					}),
 				),

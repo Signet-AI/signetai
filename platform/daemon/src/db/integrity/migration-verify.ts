@@ -15,19 +15,24 @@ import {
 	type ParkedMigrationResolution,
 } from "./incremental";
 import {
-	degradedIntegritySweepBefore,
+	checkStatus,
+	integritySweepBefore,
 	getDatabaseIntegrityStatus,
-	invalidateDegradedIntegritySweep,
+	discardIntegritySweepVerdict,
 	type DatabaseIntegrityProgress,
+	type IntegrityCheckStatus,
 } from "./integrity";
 import { MIGRATION_VERIFY_OPERATOR_COMMAND } from "./migration-verify-command";
 import { runOwnerJob } from "../maintenance/maintenance";
 import { maintenanceOwnerRequest } from "../maintenance/core-operation";
-import { INTEGRITY_PRINCIPAL, fullIntegrityBudget } from "./incremental";
-import type {
-	IntegrityCheckpointResolveParkedResponse,
-	IntegrityCheckResponse,
-	OperationOutcome,
+import { INTEGRITY_PRINCIPAL, committedFullIntegrityBudget, fullIntegrityBudget, integrityBudget } from "./incremental";
+import {
+	MAINTENANCE_CAPS,
+	type IntegrityCheckpointResolveParkedResponse,
+	type IntegrityCheckResponse,
+	type IntegrityFullCheckResponse,
+	type MaintenanceCommand,
+	type OperationOutcome,
 } from "@signet/core-binding";
 
 export const MIGRATION_VERIFY_ATTEMPT_DEADLINE_MS = 300_000;
@@ -433,7 +438,7 @@ async function completeMigrationVerifyPass(
 		});
 		throw error;
 	}
-	invalidateDegradedIntegritySweep(previousSweep);
+	discardIntegritySweepVerdict(previousSweep);
 	if (getDatabaseIntegrityStatus().state !== "corrupt") effects.resetGlobalLatch?.();
 	effects.publishStatus?.("healthy");
 	effects.log?.("Global integrity check passed; rollback backup pruned", { elapsedMs: result.elapsedMs });
@@ -516,6 +521,7 @@ export interface ParkedMigrationVerification {
 	readonly log?: (message: string, details?: Record<string, unknown>) => void;
 	readonly onStart?: () => void;
 	readonly onSettle?: () => void;
+	readonly resweep?: () => void;
 }
 
 export interface ParkedMigrationReverifyRuntime
@@ -552,29 +558,128 @@ export function cancelParkedMigrationReverify(reason = "Daemon is shutting down"
 	parkedReverifyInFlight?.abort(new Error(reason));
 }
 
-export async function reverifyParkedMigration(
-	request: ParkedMigrationReverifyRequest,
-): Promise<ParkedMigrationReverifyResult> {
+async function withManualVerification<Result>(
+	run: (runtime: ParkedMigrationReverifyRuntime, signal: AbortSignal) => Promise<Result>,
+): Promise<Result> {
 	const runtime = parkedReverifyRuntime;
 	if (runtime === null)
 		throw new ParkedMigrationReverifyRefused("unavailable", "Integrity maintenance has not started yet; retry shortly");
 	if (parkedReverifyInFlight !== null)
-		throw new ParkedMigrationReverifyRefused("in_progress", "A manual migration verification is already running");
+		throw new ParkedMigrationReverifyRefused("in_progress", "A manual integrity verification is already running");
 	const controller = new AbortController();
 	parkedReverifyInFlight = controller;
 	try {
-		return await verifyParkedMigration(
+		return await run(runtime, controller.signal);
+	} finally {
+		parkedReverifyInFlight = null;
+	}
+}
+
+export async function reverifyParkedMigration(
+	request: ParkedMigrationReverifyRequest,
+): Promise<ParkedMigrationReverifyResult> {
+	return await withManualVerification((runtime, signal) =>
+		verifyParkedMigration(
 			{
 				...runtime,
 				readCheckpoint: (key) => readMigrationVerifyCheckpoint(runtime.owner, key, 5_000),
 				resolveParked: (key, resolution) =>
-					resolveParkedMigrationVerify(runtime.owner, key, { ...resolution, signal: controller.signal }),
+					resolveParkedMigrationVerify(runtime.owner, key, {
+						...resolution,
+						signal,
+						onDispatchedFailure: runtime.resweep,
+					}),
 			},
 			request,
-		);
-	} finally {
-		parkedReverifyInFlight = null;
-	}
+		),
+	);
+}
+
+export interface OperatorIntegrityCheckResult {
+	readonly ok: boolean;
+	readonly messages: readonly string[];
+	readonly quickCheck: IntegrityCheckStatus;
+	readonly fullCheck: IntegrityCheckStatus;
+	readonly clearedFindings: readonly string[];
+}
+
+const manualActor = (actor: string): string => cutAtBytes(actor.trim(), 200) || "operator";
+
+export async function runOperatorIntegrityCheck(
+	request: ParkedMigrationReverifyRequest,
+): Promise<OperatorIntegrityCheckResult> {
+	return await withManualVerification(async (runtime, signal) => {
+		const { owner } = runtime;
+		runtime.onStart?.();
+		try {
+			const previousSweep = getDatabaseIntegrityStatus().incrementalProgress;
+			const deadlineMs = migrationVerifyAttemptDeadlineMs(await runtime.databaseSizeBytes());
+			const submit = <Response>(
+				command: MaintenanceCommand,
+				jobDeadlineMs = deadlineMs,
+				onDispatchedFailure?: () => void,
+			): Promise<Response> =>
+				runOwnerJob<Response>(owner, maintenanceOwnerRequest(command), command.op, "maintenance", {
+					deadlineMs: jobDeadlineMs,
+					estimatedWorkUnits: 64,
+					admission: "reject",
+					signal,
+					onDispatchedFailure,
+					waitForOwnerCompletionOnDeadline: true,
+				});
+			const principal = INTEGRITY_PRINCIPAL;
+			const budget = committedFullIntegrityBudget(deadlineMs);
+			const { initialization, staleEpoch } = owner.health();
+			const recordable = initialization === "ready" && staleEpoch !== true;
+			const { check, clearedFindings, sweepRestarted } = recordable
+				? await submit<IntegrityFullCheckResponse>(
+						{
+							op: "integrity.fullCheck",
+							payload: {
+								requestId: randomUUID(),
+								now: new Date().toISOString(),
+								principal,
+								actor: manualActor(request.actor),
+								reason: cutAtBytes(request.reason.trim(), MAX_REVERIFY_REASON_BYTES) || "manual integrity check",
+								budget,
+							},
+						},
+						deadlineMs,
+						runtime.resweep,
+					)
+				: {
+						check: await submit<IntegrityCheckResponse>({
+							op: "integrity.check",
+							payload: { principal, mode: "full", budget },
+						}),
+						clearedFindings: [],
+						sweepRestarted: false,
+					};
+			const fullCheck = checkStatus(check);
+			const quickCheck = fullCheck.ok
+				? fullCheck
+				: await submit<IntegrityCheckResponse>(
+						{
+							op: "integrity.check",
+							payload: { principal, mode: "quick", budget: integrityBudget(MAINTENANCE_CAPS.maxDeadlineMs) },
+						},
+						MAINTENANCE_CAPS.maxDeadlineMs,
+					).then(checkStatus, (error: unknown) => ({
+						ok: false,
+						messages: [error instanceof Error ? error.message : String(error)],
+					}));
+			if (fullCheck.ok) discardIntegritySweepVerdict(previousSweep);
+			if (sweepRestarted) runtime.resweep?.();
+			runtime.log?.("Manual database integrity check finished", {
+				ok: fullCheck.ok,
+				problems: fullCheck.messages.length,
+				clearedFindings,
+			});
+			return { ok: fullCheck.ok, messages: fullCheck.messages, quickCheck, fullCheck, clearedFindings };
+		} finally {
+			runtime.onSettle?.();
+		}
+	});
 }
 
 export async function verifyParkedMigration(
@@ -598,7 +703,7 @@ export async function verifyParkedMigration(
 				? "Migration verification is still pending; the daemon verifies it automatically"
 				: `Migration verification is ${checkpoint.status}, not parked`,
 		);
-	const actor = cutAtBytes(request.actor.trim(), 200) || "operator";
+	const actor = manualActor(request.actor);
 	const reason = request.reason.trim() || "manual migration verification";
 	const requestId = randomUUID();
 	const effects: MigrationVerifyOutcomeEffects = {
@@ -616,7 +721,7 @@ export async function verifyParkedMigration(
 	let auditId: string | null = null;
 	let previousSweep =
 		checkpoint.status === "complete" && checkpoint.updatedAt !== undefined
-			? degradedIntegritySweepBefore(Date.parse(checkpoint.updatedAt))
+			? integritySweepBefore(Date.parse(checkpoint.updatedAt))
 			: null;
 	if (checkpoint.status === MIGRATION_VERIFY_PARKED_STATUS) {
 		runtime.onStart?.();
@@ -628,6 +733,7 @@ export async function verifyParkedMigration(
 				status = resolved.checkpoint.status;
 				messages = resolved.messages;
 				auditId = resolved.auditId ?? null;
+				if (resolved.sweepRestarted) runtime.resweep?.();
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				runtime.log?.("Manual migration verification owner reply failed; checking durable status", {

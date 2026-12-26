@@ -2,16 +2,13 @@ import "../../../../../tests/support/connector-safety.js";
 import { migrate, openConnection } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
 	getDatabaseIntegrityStatus,
 	publishDatabaseIntegrityStatus,
 	resetGlobalIntegrityLatch,
 	repairTelemetryIndexes,
-	runDeferredIntegrityCheck,
 	type DatabaseIntegrityProgress,
 	updateDatabaseIntegrityStatus,
 } from "./integrity";
@@ -105,23 +102,6 @@ afterEach(async () => {
 });
 
 describe("telemetry database integrity recovery (#1360)", () => {
-	it("the isolated worker reports only telemetry integrity as telemetryCheck", async () => {
-		const directory = mkdtempSync(join(tmpdir(), "integrity-worker-scope-"));
-		const path = join(directory, "signet.db");
-		try {
-			const db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
-			db.exec(
-				"CREATE TABLE unrelated(a TEXT,b TEXT); INSERT INTO unrelated VALUES('one','two'); CREATE INDEX unrelated_mismatch ON unrelated(a); PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX unrelated_mismatch ON unrelated(b)' WHERE name='unrelated_mismatch'; PRAGMA writable_schema=OFF",
-			);
-			db.close();
-			const result = await runDeferredIntegrityCheck(path, { timeoutMs: 5000 });
-			expect(result.quickCheck.ok).toBe(true);
-			expect(result.telemetryCheck.ok).toBe(true);
-		} finally {
-			rmSync(directory, { recursive: true, force: true });
-		}
-	});
-
 	it("runs quick_check and telemetry verification through the DB owner", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "integrity-owner-"));
 		const dbPath = join(dir, "memory.db");
@@ -312,119 +292,6 @@ describe("telemetry database integrity recovery (#1360)", () => {
 });
 
 describe("deferred database integrity recovery (#1513)", () => {
-	it("keeps confirmed corruption fail-closed after the worker reports it", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-corrupt-"));
-		const workerPath = join(dir, "corrupt-worker.mjs");
-		writeFileSync(
-			workerPath,
-			'process.stdout.write(JSON.stringify({ type: "result", result: { quickCheck: { ok: false, messages: ["database disk image is malformed"] } } }) + "\\n");\n',
-		);
-
-		const result = await runDeferredIntegrityCheck("/tmp/not-used.db", {
-			workerPath,
-			timeoutMs: 1000,
-		});
-
-		expect(result.state).toBe("corrupt");
-		expect(result.phase).toBe("complete");
-		expect(result.quickCheck.messages).toEqual(["database disk image is malformed"]);
-		expect(result.repairGuidance).toContain("back up the database");
-	});
-
-	it("uses the bounded worker for a healthy SQLite database", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-healthy-"));
-		const dbPath = join(dir, "memory.db");
-		const database = openConnection(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
-		database.exec("CREATE TABLE check_me (value TEXT)");
-		database.close();
-
-		const result = await runDeferredIntegrityCheck(dbPath, { timeoutMs: 5000 });
-
-		expect(result.state).toBe("healthy");
-		expect(result.phase).toBe("complete");
-		expect(result.quickCheck.ok).toBe(true);
-	});
-
-	it("routes owner checks through the DB owner without launching the direct-DB child", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-owner-deferred-"));
-		const dbPath = join(dir, "memory.db");
-		migrate(dbPath, { networkFilesystem: false, now: new Date().toISOString() });
-		const database = openConnection(dbPath, { repair: true, networkFilesystem: false, now: new Date().toISOString() });
-		database.exec("CREATE TABLE check_me (value TEXT)");
-		database.close();
-		const owner = createDbOwnerClient({ dbPath });
-		let childStarted = false;
-		try {
-			const result = await runDeferredIntegrityCheck(dbPath, {
-				owner,
-				workerPath: join(dir, "must-not-launch.mjs"),
-				onWorkerStarted: () => {
-					childStarted = true;
-				},
-				timeoutMs: 5_000,
-				ownerTimeoutMs: 5_000,
-			});
-
-			expect(result.state).toBe("healthy");
-			expect(result.ownerState).toBe("ready");
-			expect(childStarted).toBe(false);
-		} finally {
-			await owner.close();
-			await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
-		}
-	});
-
-	it("handles worker construction failures as unavailable", async () => {
-		const result = await runDeferredIntegrityCheck("/tmp/not-used.db", {
-			workerPath: "/tmp/missing-database-integrity-worker.mjs",
-			timeoutMs: 1000,
-		});
-
-		expect(result.state).toBe("unavailable");
-		expect(result.phase).toBe("complete");
-		expect(result.repairGuidance).toContain("back up the database");
-	});
-
-	it("does not pass profiler or inspector env to the integrity child", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-worker-env-"));
-		const markerPath = join(dir, "worker-env.json");
-		const workerPath = join(dir, "env-worker.mjs");
-		writeFileSync(
-			workerPath,
-			[
-				'import { writeFileSync } from "node:fs";',
-				`writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ bunInspect: process.env.BUN_INSPECT, bunOptions: process.env.BUN_OPTIONS, handoff: process.env.SIGNET_INSPECTOR_HANDOFF, public: process.env.SIGNET_INSPECTOR_PUBLIC, proxyPublic: process.env.SIGNET_INSPECTOR_PROXY_PUBLIC, proxyTarget: process.env.SIGNET_INSPECTOR_PROXY_TARGET }));`,
-				'process.stdout.write(JSON.stringify({ type: "result", result: { quickCheck: { ok: true, messages: [] }, telemetryCheck: { ok: true, messages: [] } } }) + "\\n");',
-			].join("\n"),
-		);
-		const keys = [
-			"BUN_INSPECT",
-			"BUN_OPTIONS",
-			"SIGNET_INSPECTOR_HANDOFF",
-			"SIGNET_INSPECTOR_PUBLIC",
-			"SIGNET_INSPECTOR_PROXY_PUBLIC",
-			"SIGNET_INSPECTOR_PROXY_TARGET",
-		] as const;
-		const previous = keys.map((key) => [key, process.env[key]] as const);
-		for (const key of keys) process.env[key] = `test-${key}`;
-		try {
-			const result = await runDeferredIntegrityCheck("/tmp/not-used.db", {
-				workerPath,
-				timeoutMs: 1000,
-			});
-			expect(result.state).toBe("healthy");
-			expect(JSON.parse(readFileSync(markerPath, "utf8"))).toEqual({
-				bunOptions: `--preload=${fileURLToPath(new URL("../../../../../tests/support/block-live-daemon.cjs", import.meta.url))}`,
-			});
-		} finally {
-			for (const [key, value] of previous) {
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
 	it("rejects retired repair runtime and worker overrides", async () => {
 		for (const options of [
 			{ repairRuntimePath: "node" },
@@ -434,58 +301,6 @@ describe("deferred database integrity recovery (#1513)", () => {
 			const retired = { owner: undefined, ...options };
 			await expect(repairTelemetryIndexes(retired)).rejects.toThrow("Repair children are retired; use the DB owner");
 		}
-	});
-
-	it("kills a synchronous scan at the deadline on a large fixture", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-large-"));
-		const dbPath = join(dir, "memory.db");
-		const workerPath = join(dir, "blocking-worker.mjs");
-		const database = openConnection(dbPath, { repair: true, networkFilesystem: false, now: new Date().toISOString() });
-		database.exec("CREATE TABLE large_fixture (value TEXT)");
-		database.exec(
-			"WITH RECURSIVE numbers(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM numbers WHERE value < 250000) INSERT INTO large_fixture SELECT printf('fixture-%06d', value) FROM numbers",
-		);
-		database.close();
-		writeFileSync(
-			workerPath,
-			[
-				'import { Database } from "bun:sqlite";',
-				"const dbPath = process.env.SIGNET_DATABASE_INTEGRITY_DB_PATH;",
-				'if (dbPath === undefined) throw new Error("missing database path");',
-				'process.stdout.write("started\\n");',
-				"const database = new Database(dbPath, { readonly: true });",
-				'while (true) database.prepare("PRAGMA quick_check").all();',
-			].join("\n"),
-		);
-
-		const startedAt = Date.now();
-		let scanStarted = false;
-		const result = await runDeferredIntegrityCheck(dbPath, {
-			workerPath,
-			timeoutMs: 250,
-			onWorkerStarted: () => {
-				scanStarted = true;
-			},
-		});
-
-		expect(scanStarted).toBe(true);
-		expect(result.phase).toBe("timed_out");
-		expect(Date.now() - startedAt).toBeLessThan(1_000);
-		rmSync(dir, { recursive: true, force: true });
-	});
-
-	it("bounds a worker that does not complete and returns actionable guidance", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "integrity-timeout-"));
-		const workerPath = join(dir, "slow-worker.mjs");
-		writeFileSync(workerPath, "setTimeout(() => {}, 1000);\n");
-		const result = await runDeferredIntegrityCheck("/tmp/not-used.db", {
-			workerPath,
-			timeoutMs: 10,
-		});
-
-		expect(result.state).toBe("unavailable");
-		expect(result.phase).toBe("timed_out");
-		expect(result.repairGuidance).toContain("back up the database");
 	});
 
 	it("bounds owner repair at its deadline without corrupting the database", async () => {

@@ -5,12 +5,16 @@ import { join } from "node:path";
 import {
 	MAINTENANCE_CAPS,
 	open,
+	openConnection,
 	type CoreHandle,
 	type IntegrityCheckResponse,
 	type IntegrityCheckpointGetResponse,
 	type IntegrityCheckpointAttemptResponse,
+	type IntegrityCheckpointResolveParkedResponse,
+	type IntegrityFullCheckResponse,
 	type IntegrityStepResponse,
 	type IntegrityTelemetryRepairResponse,
+	type OwnerAdmission,
 } from "../index";
 import { seedIndexFixture } from "./integrity-index-fixture";
 
@@ -39,8 +43,14 @@ function fixture(): CoreHandle {
 function check(handle: CoreHandle, mode: "quick" | "full" | "table" = "quick", table?: string): IntegrityCheckResponse {
 	return handle.call("integrity.check", { principal, mode, ...(table === undefined ? {} : { table }), budget });
 }
-function mutation<T>(handle: CoreHandle, op: string, requestId: string, payload: Readonly<Record<string, unknown>>): T {
-	return handle.call(op, { principal, requestId, now, ...payload }, requestId);
+function mutation<T>(
+	handle: CoreHandle,
+	op: string,
+	requestId: string,
+	payload: Readonly<Record<string, unknown>>,
+	admission?: OwnerAdmission,
+): T {
+	return handle.call(op, { principal, requestId, now, ...payload }, requestId, admission);
 }
 function corrupt(handle: CoreHandle): void {
 	handle
@@ -422,9 +432,12 @@ describe("Rust integrity operation owner", () => {
 		corrupt(handle);
 		const db = handle.connection();
 		db.exec(
-			"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,schema_version,updated_at) VALUES('repair.step',char(65534),(SELECT schema_version FROM pragma_schema_version),'before'); CREATE TRIGGER deny_sweep_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'sweep audit unavailable'); END; UPDATE db_integrity_checkpoints SET schema_version=(SELECT schema_version FROM pragma_schema_version) WHERE checkpoint_key='repair.step'",
+			"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,schema_version,updated_at) VALUES('repair.step',char(65534),(SELECT schema_version FROM pragma_schema_version),'before'); CREATE TEMP TRIGGER deny_sweep_audit BEFORE INSERT ON main.audit_events BEGIN SELECT RAISE(ABORT,'sweep audit unavailable'); END",
 		);
 		const payload = { checkpointKey: "repair.step", scope, limits: budget };
+		const detected = mutation<IntegrityStepResponse>(handle, "integrity.step", "sweep-detect", payload);
+		expect(detected).toMatchObject({ status: "running", hasMore: true, failedTables: 0, messages: [] });
+		expect(db.query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 0 });
 		const before = db.query("SELECT * FROM db_integrity_checkpoints WHERE checkpoint_key='repair.step'").get();
 		expect(() => mutation(handle, "integrity.step", "sweep-repair", payload)).toThrow("sweep audit unavailable");
 		expect(db.query("SELECT * FROM db_integrity_checkpoints WHERE checkpoint_key='repair.step'").get()).toEqual(before);
@@ -432,10 +445,12 @@ describe("Rust integrity operation owner", () => {
 			n: 0,
 		});
 		expect(check(handle, "table", "telemetry_events").ok).toBe(false);
-		db.exec(
-			"DROP TRIGGER deny_sweep_audit; UPDATE db_integrity_checkpoints SET schema_version=(SELECT schema_version FROM pragma_schema_version) WHERE checkpoint_key='repair.step'",
-		);
-		const result = mutation<IntegrityStepResponse>(handle, "integrity.step", "sweep-repair", payload);
+		db.exec("DROP TRIGGER deny_sweep_audit");
+		let result = mutation<IntegrityStepResponse>(handle, "integrity.step", "sweep-repair", payload);
+		expect(mutation(handle, "integrity.step", "sweep-repair", payload)).toEqual(result);
+		expect(db.query("SELECT count(*) n FROM audit_events WHERE id='integrity:sweep-repair'").get()).toEqual({ n: 1 });
+		for (let i = 0; result.hasMore && i < 65; i++)
+			result = mutation<IntegrityStepResponse>(handle, "integrity.step", `sweep-repair-${i}`, payload);
 		expect(result).toMatchObject({
 			status: "complete",
 			failedTables: 0,
@@ -444,8 +459,9 @@ describe("Rust integrity operation owner", () => {
 			reindexed: expect.arrayContaining(["fixture_telemetry_mismatch"]),
 		});
 		expect(check(handle, "table", "telemetry_events").ok).toBe(true);
-		expect(mutation(handle, "integrity.step", "sweep-repair", payload)).toEqual(result);
-		expect(db.query("SELECT count(*) n FROM audit_events WHERE id='integrity:sweep-repair'").get()).toEqual({ n: 1 });
+		expect(
+			db.query("SELECT count(*) n FROM audit_events WHERE action='database.telemetry_indexes.repair'").get(),
+		).toEqual({ n: result.reindexed?.length });
 	});
 
 	it("rolls back repair and its receipt when the structured audit fails", () => {
@@ -1363,13 +1379,16 @@ describe("Rust integrity operation owner", () => {
 			...payload,
 			limits: { ...budget, maxWorkUnits: 550 },
 		});
-		expect(paused).toMatchObject({ phase: "timed_out", unverifiedIndexes: [], checkpoint: { objectCursor } });
+		expect(paused).toMatchObject({ phase: "timed_out", unverifiedIndexes: [] });
+		const frontier = JSON.parse(paused.checkpoint.objectCursor.split("\u001f")[1] ?? "");
+		expect(frontier).toMatchObject({ index: 0, coverage: ["zzzz_parent_i"] });
+		expect(frontier.key).toBeUndefined();
 		const resumed = mutation<IntegrityStepResponse>(handle, "integrity.step", "parent.resume", {
 			...payload,
 			limits: { ...budget, maxWorkUnits: 800 },
 		});
 		expect(resumed).toMatchObject({ phase: "running", unverifiedIndexes: [] });
-		expect(resumed.checkpoint.objectCursor).toContain('"index":0,"key":');
+		expect(resumed.checkpoint.objectCursor).toMatch(/"index":0,.*"key":/);
 	});
 
 	it.each([
@@ -1717,4 +1736,1292 @@ describe("Rust integrity operation owner", () => {
 		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0 });
 		expect(last?.checkpoint.scannedTables).toBe(1);
 	});
+
+	function overflowFixture(
+		rows: number,
+		bytes: number,
+		journal = "DELETE",
+	): { readonly handle: CoreHandle; readonly table: string; readonly unboundedMs: number } {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec("PRAGMA synchronous=OFF; PRAGMA journal_mode=DELETE; PRAGMA page_size=512; VACUUM");
+		db.exec(`PRAGMA journal_mode=${journal}; PRAGMA wal_autocheckpoint=0`);
+		db.exec(`CREATE VIRTUAL TABLE zzzz_fts USING fts5(body UNINDEXED);
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${rows})
+		INSERT INTO zzzz_fts SELECT hex(zeroblob(${bytes / 2})) FROM n`);
+		const table = "zzzz_fts_content";
+		expect(check(handle, "table", table).ok).toBe(true);
+		const started = performance.now();
+		expect(check(handle, "table", table).ok).toBe(true);
+		return { handle, table, unboundedMs: performance.now() - started };
+	}
+
+	it.each(["DELETE", "WAL"])(
+		"stops a table check at its deadline inside %s overflow chains",
+		(journal) => {
+			const { handle, table, unboundedMs } = overflowFixture(32, 4 * 1024 * 1024, journal);
+			const deadlineMs = Math.max(1, Math.floor(unboundedMs / 8));
+			const started = performance.now();
+			expect(() =>
+				handle.call("integrity.check", { principal, mode: "table", table, budget: { ...budget, deadlineMs } }),
+			).toThrow("deadline");
+			expect(performance.now() - started).toBeLessThan(unboundedMs / 2);
+			expect(check(handle, "table", table)).toMatchObject({ ok: true, messages: ["ok"] });
+		},
+		120_000,
+	);
+
+	it("sweeps an overflow-heavy FTS shadow table in slices that each end by their deadline", () => {
+		const { handle, table, unboundedMs } = overflowFixture(32, 4 * 1024 * 1024);
+		const deadlineMs = Math.max(1, Math.floor(unboundedMs / 2));
+		const slices: number[] = [];
+		let started = performance.now();
+		const cursor = `${table}:table`;
+		const { last, failures } = sweepFrom(
+			handle,
+			"overflow.deadline",
+			"zzzz_fts_config:table",
+			{ limits: { ...budget, deadlineMs } },
+			() => {
+				slices.push(performance.now() - started);
+				started = performance.now();
+			},
+			cursor,
+		);
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
+		expect(last?.checkpoint).toMatchObject({ checkedTables: 1, scannedTables: 1, skippedTables: 0 });
+		expect(slices.length).toBeGreaterThan(2);
+		expect(Math.max(...slices)).toBeLessThan(deadlineMs + unboundedMs / 4);
+	}, 120_000);
+
+	it("records a row it can never read within a slice and finishes the table", () => {
+		const { handle, table, unboundedMs } = overflowFixture(1, 128 * 1024 * 1024);
+		const cursor = `${table}:table`;
+		const { last } = sweepFrom(
+			handle,
+			"overflow.stalled",
+			"zzzz_fts_config:table",
+			{ limits: { ...budget, deadlineMs: Math.max(1, Math.floor(unboundedMs / 6)) } },
+			undefined,
+			cursor,
+		);
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [`${table} row 1`] });
+		expect(last?.checkpoint.status).toBe("degraded:integrity-unverified");
+	}, 120_000);
+
+	it("shrinks a row chunk whose index probes exhaust their share until it advances", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		const names = Array.from({ length: 8 }, (_, i) => `zzzz_probe_${i}`);
+		db.exec(`CREATE TABLE zzzz_probe(a,b,c,d); ${names.map((name) => `CREATE INDEX ${name} ON zzzz_probe(a,b,c,d);`).join("")}
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000)
+		INSERT INTO zzzz_probe SELECT i,i,i,i FROM n`);
+		const phases = new Set<string>();
+		const cursor = "zzzz_probe:table";
+		const { last, failures } = sweepFrom(
+			handle,
+			"probe.shrink",
+			"zzzz_probe:",
+			{ largeTableRows: 1, scanChunkRows: 45_000, limits: { ...budget, maxWorkUnits: 4_000 } },
+			(step) => phases.add(step.phase),
+			cursor,
+			cursor,
+		);
+		expect(failures).toEqual([]);
+		expect(phases).toContain("timed_out");
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
+		expect(last?.checkpoint.scannedTables).toBe(1);
+	}, 60_000);
+
+	function seedCheckpoint(handle: CoreHandle, key: string, table: string, state: object, rowid: number | null): void {
+		handle
+			.connection()
+			.prepare(
+				"INSERT OR REPLACE INTO db_integrity_checkpoints(checkpoint_key,cursor,object_cursor,object_rowid,schema_version,updated_at) VALUES(?,?,?,?,(SELECT schema_version FROM pragma_schema_version),'before')",
+			)
+			.run(key, `${table}:`, `${table}:table\u001f${JSON.stringify(state)}`, rowid);
+	}
+
+	it("grows a shrunken row chunk back to its normal size", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		const names = Array.from({ length: 8 }, (_, i) => `zzzz_grow_${i}`);
+		db.exec(`CREATE TABLE zzzz_grow(a,b,c,d); ${names.map((name) => `CREATE INDEX ${name} ON zzzz_grow(a,b,c,d);`).join("")}
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60000)
+		INSERT INTO zzzz_grow SELECT i,i,i,i FROM n`);
+		const key = "probe.grow";
+		const payload = { checkpointKey: key, scope, largeTableRows: 1, scanChunkRows: 45_000 };
+		seedCheckpoint(handle, key, "zzzz_grow", {}, null);
+		for (let i = 0; i < 2; i++)
+			mutation(handle, "integrity.step", `${key}-low-${i}`, { ...payload, limits: { ...budget, maxWorkUnits: 4_000 } });
+		const chunks: number[] = [];
+		let last: IntegrityStepResponse | undefined;
+		for (let i = 0; i < 400 && last?.cursor !== "zzzz_grow:table"; i++) {
+			last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, { ...payload, limits: budget });
+			if (last.scannedRows > 0) chunks.push(last.scannedRows);
+		}
+		expect(chunks[0]).toBeLessThan(5_000);
+		expect(Math.max(...chunks)).toBe(5_000);
+		expect(last).toMatchObject({ cursor: "zzzz_grow:table", failedTables: 0, unverifiedIndexes: [] });
+	}, 120_000);
+
+	function stepUnlessCommitLate(
+		handle: CoreHandle,
+		requestId: string,
+		payload: Readonly<Record<string, unknown>>,
+		admission?: OwnerAdmission,
+	): IntegrityStepResponse | undefined {
+		try {
+			return mutation(handle, "integrity.step", requestId, payload, admission);
+		} catch (error) {
+			if (!String(error).includes("deadline exceeded")) throw error;
+			return undefined;
+		}
+	}
+
+	it("does not count slices the owner queue shortened toward an unverified row", () => {
+		const { handle, table, unboundedMs } = overflowFixture(1, 128 * 1024 * 1024);
+		const key = "overflow.starved";
+		seedCheckpoint(handle, key, table, {}, null);
+		const payload = { checkpointKey: key, scope };
+		const deadlineMs = Math.max(1, Math.floor(unboundedMs / 6));
+		const admission = { grantedMs: budget.deadlineMs, waitedMs: budget.deadlineMs - deadlineMs };
+		for (let i = 0; i < 40; i++) {
+			const starved = stepUnlessCommitLate(handle, `${key}-starved-${i}`, { ...payload, limits: budget }, admission);
+			if (starved === undefined) continue;
+			expect(starved).toMatchObject({ phase: "timed_out", scannedRows: 0 });
+			expect(starved.checkpoint.objectRowid ?? null).toBeNull();
+		}
+		let last: IntegrityStepResponse | undefined;
+		for (let i = 0; i < 5 && last?.cursor !== `${table}:table`; i++)
+			last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, { ...payload, limits: budget });
+		expect(last).toMatchObject({ cursor: `${table}:table`, status: "running", failedTables: 0, unverifiedIndexes: [] });
+	}, 120_000);
+
+	it("shrinks an index page that outlasts its slice instead of giving up on the index", () => {
+		const handle = fixture();
+		handle.connection().exec(`CREATE TABLE zzzz_page(a); CREATE INDEX zzzz_page_i ON zzzz_page(a);
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100000)
+		INSERT INTO zzzz_page SELECT i FROM n`);
+		const key = "page.shrink";
+		const payload = { checkpointKey: key, scope, scanChunkRows: 50_000 };
+		const seed = () => seedCheckpoint(handle, key, "zzzz_page", { index: 0, coverage: ["zzzz_page_i"] }, null);
+		seed();
+		const started = performance.now();
+		const page = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-measure`, {
+			...payload,
+			limits: budget,
+		});
+		expect(page.phase).toBe("running");
+		let deadlineMs = Math.max(8, Math.floor((performance.now() - started) / 3));
+		seed();
+		const phases = new Set<string>();
+		let last: IntegrityStepResponse | undefined;
+		for (let i = 0; i < 400 && last?.cursor !== "zzzz_page:table"; i++) {
+			const step = stepUnlessCommitLate(handle, `${key}-${i}`, { ...payload, limits: { ...budget, deadlineMs } });
+			if (step === undefined) continue;
+			last = step;
+			phases.add(step.phase);
+			if (!phases.has("timed_out")) {
+				deadlineMs = Math.max(4, Math.floor(deadlineMs / 2));
+				last = undefined;
+				seed();
+			}
+		}
+		expect(phases).toContain("timed_out");
+		expect(last).toMatchObject({ cursor: "zzzz_page:table", failedTables: 0, unverifiedIndexes: [] });
+	}, 120_000);
+
+	it("treats a stalled read past the last row as the end of the table", () => {
+		const root = fixture();
+		const columns = Array.from({ length: 900 }, (_, i) => `column_${String(i).padStart(4, "0")}_${"x".repeat(100)}`);
+		root.connection().exec(`CREATE TABLE zzzz_wide(${columns.join(",")}); INSERT INTO zzzz_wide DEFAULT VALUES`);
+		const path = root.connection().filename;
+		const errors = new Set<string>();
+		let finished = 0;
+		for (let deadlineMs = 1; deadlineMs <= 80; deadlineMs++) {
+			const handle = open(path, { networkFilesystem: false, now, lock: "external", joinEpoch: root.epoch });
+			try {
+				const key = `wide.${deadlineMs}`;
+				seedCheckpoint(handle, key, "zzzz_wide", { stall: { size: 1, count: 15 }, coverage: [] }, 1);
+				const step = mutation<IntegrityStepResponse>(handle, "integrity.step", key, {
+					checkpointKey: key,
+					scope,
+					limits: { ...budget, deadlineMs },
+				});
+				expect(step.unverifiedIndexes).toEqual([]);
+				if (step.cursor === "zzzz_wide:table") finished++;
+			} catch (error) {
+				errors.add(error instanceof Error ? error.message : String(error));
+			} finally {
+				handle.close();
+			}
+		}
+		expect([...errors].filter((message) => !message.includes("deadline"))).toEqual([]);
+		expect(finished).toBeGreaterThan(0);
+	}, 60_000);
+
+	it("repairs a large telemetry table one index per slice when check and repair cannot share one", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(
+			"PRAGMA synchronous=OFF; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<90000) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'bulk-'||i,'event-'||(i%17),printf('2026-12-%02dT%05d',1+i%28,i),'{}','fixed' FROM n",
+		);
+		const probe = performance.now();
+		expect(check(handle, "table", "telemetry_events").ok).toBe(true);
+		const deadlineMs = Math.ceil((performance.now() - probe) * 3);
+		corrupt(handle);
+		expect(check(handle, "table", "telemetry_events").ok).toBe(false);
+		const slices: number[] = [];
+		let mark = performance.now();
+		const { last, failures } = sweepFrom(
+			handle,
+			"telemetry.sliced",
+			String.fromCharCode(0xfffe),
+			{ limits: { ...budget, deadlineMs } },
+			() => {
+				slices.push(performance.now() - mark);
+				mark = performance.now();
+			},
+		);
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+		expect(last?.reindexed).toContain("fixture_telemetry_mismatch");
+		expect(Math.max(...slices)).toBeLessThan(deadlineMs * 1.5);
+		expect(check(handle, "table", "telemetry_events").ok).toBe(true);
+	}, 120_000);
+
+	it("stops retrying an index repair that never fits a slice and reports the table", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(
+			"PRAGMA synchronous=OFF; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<90000) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'bulk-'||i,'event-'||(i%17),printf('2026-12-%02dT%05d',1+i%28,i),'{}','fixed' FROM n",
+		);
+		corrupt(handle);
+		const key = "telemetry.unrepairable";
+		const cursor = "\uffff:telemetry_integrity";
+		db.prepare(
+			"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,object_cursor,schema_version,updated_at) VALUES(?,?,?,(SELECT schema_version FROM pragma_schema_version),'before')",
+		).run(
+			key,
+			"\ufffe",
+			`${cursor}\u001f${JSON.stringify({ repair: { messages: ["damaged"], next: "fixture_telemetry_mismatch" } })}`,
+		);
+		const payload = { checkpointKey: key, scope };
+		const starved = { ...budget, maxWorkUnits: 2_000 };
+		for (let i = 0; i < 20; i++)
+			mutation(
+				handle,
+				"integrity.step",
+				`${key}-queued-${i}`,
+				{ ...payload, limits: starved },
+				{ grantedMs: 30_000, waitedMs: 10_000 },
+			);
+		const pending = '"next":"fixture_telemetry_mismatch"';
+		expect(
+			db.query("SELECT object_cursor c FROM db_integrity_checkpoints WHERE checkpoint_key=?").get<{ c: string }>(key)
+				?.c,
+		).toContain(pending);
+		let attempts = 0;
+		let last: IntegrityStepResponse | undefined;
+		while (attempts < 40 && (last === undefined || last.checkpoint.objectCursor.includes(pending)))
+			last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-full-${attempts++}`, {
+				...payload,
+				limits: starved,
+			});
+		expect(attempts).toBe(16);
+		for (let i = 0; i < 70 && last?.hasMore; i++)
+			last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-rest-${i}`, {
+				...payload,
+				limits: budget,
+			});
+		expect(last).toMatchObject({ hasMore: false, failedTables: 1 });
+		expect(last?.messages.join(" ")).toContain("fixture_telemetry_mismatch");
+		expect(
+			db
+				.query(
+					'SELECT count(*) n FROM audit_events WHERE detail_json LIKE \'%"indexes":["fixture_telemetry_mismatch"]%\'',
+				)
+				.get(),
+		).toEqual({ n: 0 });
+	}, 120_000);
+
+	const telemetryCursor = "\uffff:telemetry_integrity";
+	const recheck = "SELECT object_cursor c FROM db_integrity_checkpoints WHERE checkpoint_key=?";
+
+	function violateTelemetryCheck(handle: CoreHandle): void {
+		handle.connection().exec(`ALTER TABLE telemetry_events ADD COLUMN bounded INTEGER CHECK(bounded<5);
+		PRAGMA ignore_check_constraints=ON;
+		INSERT INTO telemetry_events(id,event,timestamp,properties,created_at,bounded) VALUES('bad','event','timestamp','{}','fixed',9);
+		PRAGMA ignore_check_constraints=OFF`);
+		expect(check(handle, "table", "telemetry_events").messages.join(" ")).toContain("CHECK constraint failed");
+	}
+
+	it("keeps a telemetry finding REINDEX cannot fix when the table grows between slices", () => {
+		const handle = fixture();
+		violateTelemetryCheck(handle);
+		const key = "telemetry.growth";
+		const { last, failures } = sweepFrom(handle, key, "\ufffe", { largeTableRows: 1 }, () => {
+			handle
+				.connection()
+				.exec(
+					"INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'row-'||count(*),'event','timestamp','{}','fixed' FROM telemetry_events",
+				);
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({ hasMore: false, failedTables: 1 });
+		expect(last?.messages.join(" ")).toContain("CHECK constraint failed");
+	}, 60_000);
+
+	it("reports a repaired table unverified when the check that found the damage cannot rerun", () => {
+		const handle = fixture();
+		violateTelemetryCheck(handle);
+		const key = "telemetry.chunked";
+		const finding = "CHECK constraint failed in telemetry_events";
+		const { last, failures } = sweepFrom(
+			handle,
+			key,
+			"\ufffe",
+			{},
+			undefined,
+			undefined,
+			`${telemetryCursor}\u001f${JSON.stringify({ repair: { messages: [finding], chunked: true } })}`,
+		);
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({
+			hasMore: false,
+			status: "degraded:integrity-unverified",
+			unverifiedIndexes: ["telemetry_events"],
+			messages: [finding],
+		});
+	}, 60_000);
+
+	it("retries the check after a repair before falling back to index probes", () => {
+		const handle = fixture();
+		violateTelemetryCheck(handle);
+		handle
+			.connection()
+			.exec(
+				"PRAGMA synchronous=OFF; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'bulk-'||i,'event',i,'{}','fixed' FROM n",
+			);
+		const key = "telemetry.recheck";
+		const state = { repair: { messages: ["damaged"], reindexed: ["idx_telemetry_events_event"] } };
+		handle
+			.connection()
+			.prepare(
+				"INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,object_cursor,schema_version,updated_at) VALUES(?,?,?,(SELECT schema_version FROM pragma_schema_version),'before')",
+			)
+			.run(key, "\ufffe", `${telemetryCursor}\u001f${JSON.stringify(state)}`);
+		const payload = { checkpointKey: key, scope };
+		const paused = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-short`, {
+			...payload,
+			limits: { ...budget, maxWorkUnits: 3_000 },
+		});
+		expect(paused.phase).toBe("timed_out");
+		expect(handle.connection().query(recheck).get<{ c: string }>(key)?.c).not.toContain('"chunked":true');
+		const last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-full`, {
+			...payload,
+			limits: budget,
+		});
+		expect(last).toMatchObject({ hasMore: false, failedTables: 1 });
+		expect(last.messages.join(" ")).toContain("CHECK constraint failed");
+	}, 60_000);
+
+	function sweepOnce(
+		handle: CoreHandle,
+		key: string,
+		skipTo: string,
+		payload: Readonly<Record<string, unknown>>,
+		afterStep?: (step: IntegrityStepResponse) => void,
+	): { readonly last: IntegrityStepResponse; readonly messages: string; readonly statuses: ReadonlySet<string> } {
+		const messages: string[] = [];
+		const statuses = new Set<string>();
+		for (let i = 0; i < 5_000; i++) {
+			const last = mutation<IntegrityStepResponse>(handle, "integrity.step", crypto.randomUUID(), {
+				checkpointKey: key,
+				scope,
+				limits: budget,
+				...payload,
+			});
+			messages.push(...last.messages);
+			statuses.add(last.status);
+			afterStep?.(last);
+			if (!last.hasMore) return { last, messages: messages.join(" "), statuses };
+			if (i === 0)
+				handle
+					.connection()
+					.prepare("UPDATE db_integrity_checkpoints SET cursor=? WHERE checkpoint_key=?")
+					.run(skipTo, key);
+		}
+		throw new Error("Integrity sweep did not finish");
+	}
+
+	it("carries an uncleared telemetry finding across sweeps until the check passes", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		violateTelemetryCheck(handle);
+		const key = "telemetry.rollover";
+		const tight = { largeTableRows: 1_000, limits: { ...budget, maxWorkUnits: 6_000 } };
+		let grown = false;
+		const first = sweepOnce(handle, key, "\ufffe", tight, (step) => {
+			if (grown || !step.checkpoint.objectCursor.includes('"repair"')) return;
+			grown = true;
+			db.exec(
+				"PRAGMA synchronous=OFF; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60000) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'bulk-'||i,'event',i,'{}','fixed' FROM n",
+			);
+		});
+		expect(grown).toBe(true);
+		const unverified = {
+			status: "degraded:integrity-unverified",
+			failedTables: 0,
+			checkpoint: { unverifiedIndexes: ["telemetry_events"] },
+		};
+		expect(first.last).toMatchObject(unverified);
+		const second = sweepOnce(handle, key, "\ufffe", tight);
+		expect(second.last).toMatchObject(unverified);
+		expect(second.messages).toContain("CHECK constraint failed");
+		expect([...second.statuses]).toEqual(["degraded:integrity-unverified"]);
+		expect(sweepOnce(handle, key, "\ufffe", { largeTableRows: 1_000 }).last).toMatchObject({ failedTables: 1 });
+		db.exec("DELETE FROM telemetry_events WHERE id='bad'");
+		const healthy = { status: "complete", failedTables: 0, checkpoint: { unverifiedIndexes: [] } };
+		expect(sweepOnce(handle, key, "\ufffe", { largeTableRows: 1_000 }).last).toMatchObject(healthy);
+		expect(sweepOnce(handle, key, "\ufffe", tight).last).toMatchObject(healthy);
+	}, 120_000);
+
+	const operatorRequest = {
+		actor: "operator",
+		reason: "fixed the data",
+		budget: { ...budget, maxWorkUnits: MAINTENANCE_CAPS.maxFullCheckWorkUnits },
+	};
+
+	function operatorCheck(handle: CoreHandle, requestId: string = crypto.randomUUID()): IntegrityFullCheckResponse {
+		return mutation(handle, "integrity.fullCheck", requestId, operatorRequest);
+	}
+
+	function violateCheck(handle: CoreHandle, table: string): void {
+		handle.connection().exec(`CREATE TABLE ${table}(value INTEGER CHECK(value<5));
+		PRAGMA ignore_check_constraints=ON; INSERT INTO ${table} VALUES(9); PRAGMA ignore_check_constraints=OFF`);
+	}
+
+	const healthySweep = { status: "complete", failedTables: 0, checkpoint: { unverifiedIndexes: [] } };
+	const lostTable = {
+		status: "degraded:integrity-unverified",
+		failedTables: 0,
+		checkpoint: { unverifiedIndexes: ["zzzz_bounded"] },
+	};
+
+	it.each(["after a failed operator check", "without an operator check", "with a new table under the old name"])(
+		"keeps a finding when its damaged table is renamed %s",
+		(variant) => {
+			const handle = fixture();
+			const db = handle.connection();
+			violateCheck(handle, "zzzz_bounded");
+			const key = "table.rename";
+			const payload = { largeTableRows: 10 };
+			expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject({ failedTables: 1 });
+			db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO zzzz_bounded SELECT 1 FROM n;
+			ALTER TABLE zzzz_bounded RENAME TO zzzz_renamed`);
+			if (variant === "with a new table under the old name") db.exec("CREATE TABLE zzzz_bounded(value INTEGER)");
+			if (variant !== "without an operator check")
+				expect(operatorCheck(handle)).toMatchObject({ check: { ok: false }, clearedFindings: [] });
+			expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(lostTable);
+			db.exec("DELETE FROM zzzz_renamed WHERE value=9");
+			expect(operatorCheck(handle)).toMatchObject({ check: { ok: true }, clearedFindings: ["zzzz_bounded"] });
+			expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(healthySweep);
+		},
+		120_000,
+	);
+
+	interface CarriedFinding {
+		readonly table: string;
+		readonly rootpage: number;
+		readonly messages: readonly string[];
+	}
+
+	function carriedFindings(handle: CoreHandle, key: string): readonly CarriedFinding[] {
+		const stored = handle
+			.connection()
+			.query("SELECT object_cursor c FROM db_integrity_checkpoints WHERE checkpoint_key=?")
+			.get<{ c: string }>(key)?.c;
+		return stored?.startsWith("\0") ? JSON.parse(stored.slice(1)).findings : [];
+	}
+
+	const mismatchedIndex = `CREATE INDEX zzzz_probe_i ON zzzz_probe(a);
+		PRAGMA writable_schema=ON;
+		UPDATE sqlite_schema SET sql='CREATE INDEX zzzz_probe_i ON zzzz_probe(b)' WHERE name='zzzz_probe_i';
+		PRAGMA writable_schema=RESET`;
+
+	it("carries a failed probe of a large table until a full check passes", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(`CREATE TABLE zzzz_probe(a, b CHECK(b<1000));
+		PRAGMA ignore_check_constraints=ON;
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO zzzz_probe SELECT i,i+100 FROM n;
+		UPDATE zzzz_probe SET b=5000 WHERE a=7;
+		PRAGMA ignore_check_constraints=OFF;
+		${mismatchedIndex}`);
+		const key = "table.probe";
+		const payload = { largeTableRows: 10 };
+		const first = sweepOnce(handle, key, "zzzz", payload);
+		expect(first.last).toMatchObject({ failedTables: 1 });
+		expect(first.messages).not.toContain("CHECK constraint failed");
+		expect(carriedFindings(handle, key)).toMatchObject([{ table: "zzzz_probe" }]);
+
+		db.exec("REINDEX zzzz_probe_i");
+		const second = sweepOnce(handle, key, "zzzz", payload);
+		expect(second.last).toMatchObject({ failedTables: 1 });
+		expect(second.messages).toContain("CHECK constraint failed in zzzz_probe");
+
+		db.exec("UPDATE zzzz_probe SET b=1 WHERE a=7");
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(healthySweep);
+		expect(carriedFindings(handle, key)).toEqual([]);
+	});
+
+	it("adds a failed probe to the finding it resumed instead of replacing it", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(`CREATE TABLE zzzz_probe(a, b CHECK(b<1000000));
+		PRAGMA ignore_check_constraints=ON; INSERT INTO zzzz_probe VALUES(0,5000000); PRAGMA ignore_check_constraints=OFF`);
+		const key = "table.probe-merge";
+		const tight = { largeTableRows: 1_000, limits: { ...budget, maxWorkUnits: 6_000 } };
+		expect(sweepOnce(handle, key, "zzzz", tight).last).toMatchObject({ failedTables: 1 });
+		const [before] = carriedFindings(handle, key);
+		expect(before?.messages).toEqual(["CHECK constraint failed in zzzz_probe"]);
+		db.exec(`PRAGMA synchronous=OFF;
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<240000) INSERT INTO zzzz_probe SELECT i,i FROM n;
+		${mismatchedIndex}`);
+		let probed = false;
+		const second = sweepOnce(handle, key, "zzzz", tight, (step) => {
+			probed ||= step.checkpoint.objectCursor.includes('"chunked":true');
+		});
+		expect(probed).toBe(true);
+		expect(second.last).toMatchObject({ failedTables: 1 });
+		const [after, ...others] = carriedFindings(handle, key);
+		expect(others).toEqual([]);
+		expect(after?.rootpage).toBe(before?.rootpage ?? 0);
+		expect(after?.messages[0]).toBe("CHECK constraint failed in zzzz_probe");
+		expect(after?.messages.slice(1).join(" ")).toContain("zzzz_probe_i");
+	}, 120_000);
+
+	it.each(["healthy", "damaged"])("sweeps a %s table whose name starts with a control character", (state) => {
+		const handle = fixture();
+		const db = handle.connection();
+		const name = "\u0001probe";
+		db.exec(`CREATE TABLE "${name}"(a, b); CREATE INDEX control_i ON "${name}"(a);
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200) INSERT INTO "${name}" SELECT i,i+1000 FROM n`);
+		if (state === "damaged")
+			db.exec(`PRAGMA writable_schema=ON;
+			UPDATE sqlite_schema SET sql=replace(sql,'(a)','(b)') WHERE name='control_i';
+			PRAGMA writable_schema=RESET`);
+		const key = "table.control";
+		const cursors = new Set<string>();
+		const { last } = sweepOnce(handle, key, "", { largeTableRows: 10, scanChunkRows: 20 }, (step) => {
+			if (step.checkpoint.objectCursor.startsWith(name)) cursors.add(step.checkpoint.objectCursor);
+		});
+		expect(cursors.size).toBeGreaterThan(2);
+		if (state === "healthy") expect(last).toMatchObject(healthySweep);
+		else {
+			expect(last).toMatchObject({ failedTables: 1 });
+			expect(carriedFindings(handle, key).map(({ table }) => table)).toEqual([name]);
+		}
+	});
+
+	it("resets a sweep checkpoint an older build stored when a full check passes", () => {
+		const handle = fixture();
+		const key = "database.quick-check";
+		handle
+			.connection()
+			.prepare(
+				"INSERT INTO db_integrity_checkpoints(checkpoint_key,object_cursor,status,updated_at) VALUES(?,?,'degraded:integrity-unverified','before')",
+			)
+			.run(key, `\0${JSON.stringify(["", ["zzzz.old_index"]])}`);
+		expect(operatorCheck(handle)).toMatchObject({ check: { ok: true }, clearedFindings: [], sweepRestarted: true });
+	});
+
+	it("keeps a finding when a new table reuses the damaged table's name and root page", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec("CREATE TABLE zzza_filler(value)");
+		violateCheck(handle, "zzzz_bounded");
+		const rootpage = (table: string) =>
+			db.query("SELECT rootpage p FROM sqlite_schema WHERE name=?").get<{ p: number }>(table)?.p;
+		const damaged = rootpage("zzzz_bounded");
+		const key = "table.reused";
+		const payload = { largeTableRows: 10 };
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject({ failedTables: 1 });
+		db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO zzzz_bounded SELECT 1 FROM n;
+		ALTER TABLE zzzz_bounded RENAME TO zzzz_renamed`);
+		db.exec("DROP TABLE zzza_filler");
+		db.exec("CREATE TABLE zzzz_bounded(value INTEGER)");
+		expect(rootpage("zzzz_bounded")).toBe(damaged);
+		for (let i = 0; i < 2; i++) expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(lostTable);
+		expect(operatorCheck(handle)).toMatchObject({ check: { ok: false }, clearedFindings: [] });
+		db.exec("DELETE FROM zzzz_renamed WHERE value=9");
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(lostTable);
+		expect(operatorCheck(handle).clearedFindings).toEqual(["zzzz_bounded"]);
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(healthySweep);
+	}, 120_000);
+
+	it.each([
+		{ change: "nothing", sql: "", clears: true },
+		{ change: "an unrelated table", sql: "CREATE TABLE zzzz_unrelated(value)", clears: false },
+		{ change: "a vacuum", sql: "VACUUM", clears: false },
+	])(
+		"lets the sweep clear a fixed table only while the schema is unchanged: $change",
+		({ sql, clears }) => {
+			const handle = fixture();
+			const db = handle.connection();
+			violateCheck(handle, "zzzz_bounded");
+			const key = "table.cookie";
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
+			if (sql !== "") db.exec(sql);
+			for (let i = 0; i < 2; i++) expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
+			expect(carriedFindings(handle, key)).toHaveLength(1);
+			db.exec("DELETE FROM zzzz_bounded WHERE value=9");
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(clears ? healthySweep : lostTable);
+			expect(operatorCheck(handle).clearedFindings).toEqual(clears ? [] : ["zzzz_bounded"]);
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
+		},
+		120_000,
+	);
+
+	it("bounds carried findings without forgetting that more tables failed", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		const tables = Array.from({ length: 70 }, (_, i) => `zzzz_many_${String(i).padStart(2, "0")}`);
+		for (const table of tables) violateCheck(handle, table);
+		const key = "table.many";
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 70 });
+		expect(carriedFindings(handle, key).map(({ table }) => table)).toEqual([...tables.slice(0, 63), "(other tables)"]);
+		for (const table of tables) db.exec(`DELETE FROM ${table} WHERE value=9`);
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({
+			status: "degraded:integrity-unverified",
+			failedTables: 0,
+			checkpoint: { unverifiedIndexes: ["(other tables)"] },
+		});
+		expect(operatorCheck(handle).clearedFindings).toEqual(["(other tables)"]);
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
+	}, 120_000);
+
+	it.each(["a listed", "an unlisted", "a healthy"])(
+		"keeps the overflow entry apart from %s table with the same name",
+		(state) => {
+			const handle = fixture();
+			const db = handle.connection();
+			const key = "table.sentinel";
+			const name = "(other tables)";
+			const tables = Array.from({ length: 70 }, (_, i) => `zzzz_many_${String(i).padStart(2, "0")}`);
+			const entries = () => carriedFindings(handle, key).map(({ table, rootpage }) => ({ table, real: rootpage > 0 }));
+			const overflow = () => carriedFindings(handle, key).find(({ rootpage }) => rootpage === 0)?.messages;
+			const real = (names: readonly string[]) => names.map((table) => ({ table, real: true }));
+			for (const table of tables) violateCheck(handle, table);
+			if (state === "a listed") violateCheck(handle, `"${name}"`);
+			if (state === "a healthy") db.exec(`CREATE TABLE "${name}"(value INTEGER CHECK(value<5))`);
+			const listed = state === "a listed" ? [name, ...tables.slice(0, 62)] : tables.slice(0, 63);
+			const expected = [...real(listed), { table: name, real: false }];
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: state === "a listed" ? 71 : 70 });
+			expect(entries()).toEqual(expected);
+			const lost = overflow();
+			expect(lost).toEqual([`CHECK constraint failed in ${tables[state === "a listed" ? 62 : 63]}`]);
+			if (state === "an unlisted") violateCheck(handle, `"${name}"`);
+			sweepOnce(handle, key, "zzzz", {});
+			expect(entries()).toEqual(expected);
+			expect(overflow()).toEqual(lost);
+
+			for (const table of [...tables, `"${name}"`]) db.exec(`UPDATE ${table} SET value=1`);
+			const { last } = sweepOnce(handle, key, "zzzz", {});
+			expect(last).toMatchObject({ status: "degraded:integrity-unverified", failedTables: 0 });
+			expect(last.checkpoint.unverifiedIndexes).toContain(name);
+			expect(entries()).toContainEqual({ table: name, real: false });
+			expect(operatorCheck(handle).clearedFindings).toContain(name);
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
+		},
+		120_000,
+	);
+
+	it("restarts the sweep when an operator check clears a table it already counted as failed", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		violateCheck(handle, "zzzz_bounded");
+		db.exec("CREATE TABLE zzzz_later(value)");
+		const key = "operator.counted";
+		let checked: IntegrityFullCheckResponse | undefined;
+		const { last } = sweepOnce(handle, key, "zzzz", {}, (step) => {
+			if (checked !== undefined || step.failedTables === 0) return;
+			expect(step.hasMore).toBe(true);
+			db.exec("DELETE FROM zzzz_bounded WHERE value=9");
+			checked = operatorCheck(handle);
+		});
+		expect(checked?.clearedFindings).toEqual(["zzzz_bounded"]);
+		expect(last).toMatchObject(healthySweep);
+		expect(operatorCheck(handle)).toMatchObject({ clearedFindings: [], sweepRestarted: false });
+		db.prepare("UPDATE db_integrity_checkpoints SET failed_tables=1 WHERE checkpoint_key=?").run(key);
+		expect(operatorCheck(handle)).toMatchObject({ clearedFindings: [], sweepRestarted: true });
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
+	}, 120_000);
+
+	it("keeps a finding in any table through growth, schema changes and a drop until a full check passes", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		violateCheck(handle, "zzzz_bounded");
+		const key = "table.rollover";
+		const payload = { largeTableRows: 10 };
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject({ failedTables: 1 });
+		db.exec(
+			"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO zzzz_bounded SELECT 1 FROM n",
+		);
+		const second = sweepOnce(handle, key, "zzzz", payload);
+		expect(second.last).toMatchObject({ failedTables: 1 });
+		expect(second.messages).toContain("CHECK constraint failed in zzzz_bounded");
+		db.exec("CREATE TABLE zzzz_unrelated(value)");
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject({ failedTables: 1 });
+		db.exec("DROP TABLE zzzz_bounded");
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(lostTable);
+		expect(operatorCheck(handle).clearedFindings).toEqual(["zzzz_bounded"]);
+		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(healthySweep);
+	}, 120_000);
+
+	it.each(["operator check", "parked migration verification"])(
+		"clears carried findings when a full %s passes",
+		(path) => {
+			const handle = fixture();
+			const db = handle.connection();
+			for (const table of ["zzzz_first", "zzzz_second"]) violateCheck(handle, table);
+			const key = "operator.clear";
+			const parked = "database.migration-verify:clear.db.bak-v1-1";
+			const payload = { largeTableRows: 10 };
+			const verify = () => {
+				db.prepare(
+					"INSERT OR REPLACE INTO db_integrity_checkpoints(checkpoint_key,status,attempt_count,schema_version,updated_at) VALUES(?,'degraded:integrity-unverified',8,1,'before')",
+				).run(parked);
+				return path === "operator check"
+					? operatorCheck(handle)
+					: mutation<IntegrityCheckpointResolveParkedResponse>(
+							handle,
+							"integrity.checkpointResolveParked",
+							crypto.randomUUID(),
+							{ ...operatorRequest, checkpointKey: parked },
+						);
+			};
+			const stored = () =>
+				db.query("SELECT object_cursor c FROM db_integrity_checkpoints WHERE checkpoint_key=?").get<{ c: string }>(key)
+					?.c;
+			const cleared: (readonly string[])[] = [];
+			expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject({ failedTables: 2 });
+			cleared.push(verify().clearedFindings);
+			expect(stored()).toContain("zzzz_first");
+			db.exec("DELETE FROM zzzz_first WHERE value=9");
+			cleared.push(verify().clearedFindings);
+			expect(stored()).toContain("zzzz_second");
+			db.exec("DELETE FROM zzzz_second WHERE value=9");
+			cleared.push(verify().clearedFindings);
+			expect(stored()).toBeUndefined();
+			expect(cleared).toEqual([[], [], ["zzzz_first", "zzzz_second"]]);
+			expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(healthySweep);
+		},
+		120_000,
+	);
+
+	it("restarts the table a sweep was rechecking when an operator check clears it", () => {
+		const handle = fixture();
+		violateTelemetryCheck(handle);
+		const key = "operator.midsweep";
+		let cleared: readonly string[] | undefined;
+		const { last } = sweepOnce(handle, key, "\ufffe", {}, (step) => {
+			if (cleared !== undefined || !step.checkpoint.objectCursor.includes('"repair"')) return;
+			handle.connection().exec("DELETE FROM telemetry_events WHERE id='bad'");
+			cleared = operatorCheck(handle, "midsweep").clearedFindings;
+		});
+		expect(cleared).toEqual(["telemetry_events"]);
+		expect(last).toMatchObject(healthySweep);
+		expect(
+			handle
+				.connection()
+				.query("SELECT actor_user_id actor, detail_json detail FROM audit_events WHERE id='integrity:midsweep'")
+				.get(),
+		).toEqual({ actor: "operator", detail: expect.stringContaining('"tables":["telemetry_events"]') });
+	}, 60_000);
+
+	it("keeps a telemetry finding when a schema change restarts the sweep during its repair", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		violateTelemetryCheck(handle);
+		const key = "telemetry.restart";
+		const payload = { largeTableRows: 10 };
+		let restarted = false;
+		const { last, messages } = sweepOnce(handle, key, "\ufffe", payload, (step) => {
+			if (restarted || !step.checkpoint.objectCursor.includes('"repair"')) return;
+			restarted = true;
+			db.exec(`CREATE TABLE zzzz_unrelated(value);
+			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) SELECT 'bulk-'||i,'event',i,'{}','fixed' FROM n`);
+		});
+		expect(restarted).toBe(true);
+		expect(last).toMatchObject({ failedTables: 1 });
+		expect(messages).toContain("CHECK constraint failed");
+	}, 120_000);
+
+	function wideIndexFixture(): {
+		readonly handle: CoreHandle;
+		readonly attempt: (
+			key: string,
+			maxWorkUnits: number,
+			state?: Readonly<Record<string, unknown>>,
+		) => IntegrityStepResponse;
+	} {
+		const handle = fixture();
+		const names = Array.from({ length: 8 }, (_, i) => `zzzz_work_${i}`);
+		handle
+			.connection()
+			.exec(`CREATE TABLE zzzz_work(a,b,c,d); ${names.map((name) => `CREATE UNIQUE INDEX ${name} ON zzzz_work(a,b,c,d);`).join("")}
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000)
+		INSERT INTO zzzz_work SELECT i,i,i,i FROM n`);
+		let sequence = 0;
+		return {
+			handle,
+			attempt(key, maxWorkUnits, state) {
+				if (state !== undefined) seedCheckpoint(handle, key, "zzzz_work", { coverage: names, ...state }, null);
+				return mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${sequence++}`, {
+					checkpointKey: key,
+					scope,
+					scanChunkRows: 50_000,
+					limits: { ...budget, maxWorkUnits },
+				});
+			},
+		};
+	}
+
+	function workBudgetThatPauses(
+		attempt: ReturnType<typeof wideIndexFixture>["attempt"],
+		state: Readonly<Record<string, unknown>>,
+		candidates: readonly number[],
+	): number {
+		for (const candidate of candidates) {
+			try {
+				if (attempt("work.calibrate", candidate, state).phase === "timed_out") return candidate;
+			} catch (error) {
+				if (!String(error).includes("work budget")) throw error;
+			}
+		}
+		throw new Error("No work budget pauses the index page");
+	}
+
+	const workBudgets = Array.from({ length: 80 }, (_, i) => 500 + i * 25);
+
+	it("shrinks an index page that exhausts its work budget until the index finishes", () => {
+		const { attempt } = wideIndexFixture();
+		const units = workBudgetThatPauses(attempt, { index: 0 }, workBudgets.toReversed());
+		const phases = new Set<string>();
+		let last = attempt("work.shrink", units, { index: 0 });
+		for (let i = 0; i < 1_000 && last.cursor !== "zzzz_work:table"; i++) {
+			phases.add(last.phase);
+			last = attempt("work.shrink", units);
+		}
+		expect(phases).toContain("timed_out");
+		expect(last).toMatchObject({ cursor: "zzzz_work:table", failedTables: 0, unverifiedIndexes: [] });
+	}, 120_000);
+
+	it("records an index whose smallest page never fits the work budget", () => {
+		const { attempt } = wideIndexFixture();
+		const state = { index: 7, chunk: 64 };
+		const units = workBudgetThatPauses(attempt, state, workBudgets);
+		let last = attempt("work.stalled", units, state);
+		let attempts = 1;
+		for (; attempts < 40 && last.cursor !== "zzzz_work:table"; attempts++) last = attempt("work.stalled", units);
+		expect(attempts).toBe(16);
+		expect(last).toMatchObject({ cursor: "zzzz_work:table", unverifiedIndexes: ["zzzz_work.zzzz_work_7"] });
+	}, 60_000);
+
+	it("ignores stalls a legacy checkpoint counted at a larger page", () => {
+		const { attempt } = wideIndexFixture();
+		const smallest = { index: 7, chunk: 64 };
+		const units = workBudgetThatPauses(attempt, smallest, workBudgets);
+		const givenUp = { cursor: "zzzz_work:table", unverifiedIndexes: ["zzzz_work.zzzz_work_7"] };
+		expect(attempt("legacy.current", units, { ...smallest, stall: { size: 64, count: 15 } })).toMatchObject(givenUp);
+		const retried = { phase: "timed_out", cursor: "zzzz_work:", unverifiedIndexes: [] };
+		expect(attempt("legacy.larger", units, { ...smallest, stall: { size: 128, count: 15 } })).toMatchObject(retried);
+		expect(attempt("legacy.stalls", units, { ...smallest, stalls: 15 })).toMatchObject(retried);
+		for (let i = 0; i < 14; i++) expect(attempt("legacy.stalls", units)).toMatchObject(retried);
+		expect(attempt("legacy.stalls", units)).toMatchObject(givenUp);
+	}, 60_000);
+
+	it("takes admission timing outside the payload and rejects a wait that leaves no slice", () => {
+		const handle = fixture();
+		const step = (requestId: string, extra: object, admission?: OwnerAdmission) =>
+			mutation<IntegrityStepResponse>(
+				handle,
+				"integrity.step",
+				requestId,
+				{ checkpointKey: "bounds", scope, limits: { ...budget, deadlineMs: 5_000 }, ...extra },
+				admission,
+			);
+		for (const field of ["nominalDeadlineMs", "queueWaitMs"]) expect(() => step(field, { [field]: 1 })).toThrow(field);
+		for (const waitedMs of [5_000, 30_001, 4_294_967_295])
+			expect(() => step(`wait-${waitedMs}`, {}, { grantedMs: 5_000, waitedMs })).toThrow("deadline");
+		for (const waitedMs of [-1, 0.5, 4_294_967_296])
+			expect(() => step(`malformed-${waitedMs}`, {}, { grantedMs: 5_000, waitedMs })).toThrow();
+		expect(step("wait-ok", {}, { grantedMs: 5_000, waitedMs: 2_500 }).phase).toBe("running");
+	});
+
+	it("replays a passing full check without scanning again, whatever the queue delay", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		const passed = operatorCheck(handle, "replayed");
+		expect(passed.check.ok).toBe(true);
+		violateCheck(handle, "zzzz_later");
+		expect(operatorCheck(handle, "replayed")).toEqual(passed);
+		expect(
+			mutation<IntegrityFullCheckResponse>(handle, "integrity.fullCheck", "replayed", operatorRequest, {
+				grantedMs: 20_000,
+				waitedMs: 5_000,
+			}),
+		).toEqual(passed);
+		expect(() => mutation(handle, "integrity.fullCheck", "replayed", { ...operatorRequest, reason: "other" })).toThrow(
+			"replayed",
+		);
+		expect(operatorCheck(handle, "fresh")).toMatchObject({ check: { ok: false }, clearedFindings: [] });
+		db.exec("DELETE FROM zzzz_later WHERE value=9");
+		expect(operatorCheck(handle, "fresh").check.ok).toBe(true);
+	}, 60_000);
+
+	it.each(["with receipts", "empty"])(
+		"reports a corrupt receipt index from a full check (%s)",
+		(rows) => {
+			const handle = fixture();
+			const db = handle.connection();
+			violateCheck(handle, "zzzz_bounded");
+			const key = "receipts.corrupt";
+			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
+			if (rows === "empty") db.exec("DELETE FROM core_request_results WHERE op<>''");
+			const page = db
+				.query("SELECT rootpage FROM sqlite_schema WHERE name='sqlite_autoindex_core_request_results_1'")
+				.get<{ rootpage: number }>()?.rootpage;
+			const size = db.query("PRAGMA page_size").get<{ page_size: number }>()?.page_size;
+			if (page === undefined || size === undefined) throw new Error("Missing receipt index");
+			db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory");
+			const file = openSync(db.filename, "r+");
+			try {
+				writeSync(file, Buffer.alloc(size, 0x5a), 0, size, (page - 1) * size);
+			} finally {
+				closeSync(file);
+			}
+			const { check: report, ...outcome } = operatorCheck(handle);
+			expect(report).toMatchObject({ ok: false, phase: "complete" });
+			expect(report.messages.join(" ")).toContain("btreeInitPage() returns error code 11");
+			expect(outcome).toEqual({ clearedFindings: [], sweepRestarted: false });
+			expect(carriedFindings(handle, key)).toHaveLength(1);
+		},
+		60_000,
+	);
+
+	it("keeps findings when a passing full check cannot write its receipt", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		violateCheck(handle, "zzzz_bounded");
+		const key = "receipts.unwritable";
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
+		db.exec("DELETE FROM zzzz_bounded WHERE value=9");
+		db.exec(
+			"CREATE TEMP TRIGGER deny_receipt BEFORE INSERT ON main.core_request_results BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END",
+		);
+		expect(() => operatorCheck(handle)).toThrow("receipt unavailable");
+		expect(carriedFindings(handle, key)).toHaveLength(1);
+		expect(db.query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 0 });
+		db.exec("DROP TRIGGER deny_receipt");
+		expect(operatorCheck(handle).clearedFindings).toEqual(["zzzz_bounded"]);
+		expect(db.query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 1 });
+	}, 60_000);
+
+	it.each(["integrity.check", "integrity.fullCheck", "integrity.step"])(
+		"counts a wait for another connection's lock against the %s deadline",
+		(op) => {
+			const handle = fixture();
+			handle.connection().exec("PRAGMA journal_mode=DELETE");
+			const holder = openConnection(handle.connection().filename, {
+				repair: true,
+				networkFilesystem: false,
+				lock: "external",
+				now,
+			});
+			const limits = { ...budget, deadlineMs: 200 };
+			const payloads: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+				"integrity.check": { mode: "table", table: "telemetry_events", budget: limits },
+				"integrity.fullCheck": { ...operatorRequest, budget: limits },
+				"integrity.step": { checkpointKey: "locked", scope, limits },
+			};
+			try {
+				holder.exec("BEGIN EXCLUSIVE");
+				const started = performance.now();
+				expect(() =>
+					op === "integrity.check"
+						? handle.call(op, { principal, ...payloads[op] })
+						: mutation(handle, op, "locked", payloads[op] ?? {}),
+				).toThrow("deadline");
+				expect(performance.now() - started).toBeLessThan(2_500);
+				expect(handle.connection().query("PRAGMA busy_timeout").get()).toEqual({ timeout: 5_000 });
+			} finally {
+				holder.close();
+			}
+		},
+		30_000,
+	);
+
+	it.each(["integrity.fullCheck", "integrity.checkpointResolveParked", "integrity.step", "integrity.telemetryRepair"])(
+		"ends the %s commit with the admitted owner job",
+		(op) => {
+			const handle = fixture();
+			const key = parkedCheckpoint(handle);
+			const holder = openConnection(handle.connection().filename, {
+				joinEpoch: handle.epoch,
+				repair: false,
+				networkFilesystem: false,
+				lock: "external",
+				now,
+			});
+			const manual = { actor: "operator", reason: "queued", budget: fullBudget() };
+			const payloads: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+				"integrity.fullCheck": manual,
+				"integrity.checkpointResolveParked": { ...manual, checkpointKey: key },
+				"integrity.step": { checkpointKey: "queued", scope, limits: budget },
+				"integrity.telemetryRepair": {
+					actor: "operator",
+					reason: "queued",
+					expectedCheck: check(handle, "table", "telemetry_events"),
+					expectedSchemaVersion: check(handle, "table", "telemetry_events").schemaVersion,
+				},
+			};
+			try {
+				holder.exec("BEGIN IMMEDIATE");
+				const started = performance.now();
+				expect(() =>
+					mutation(handle, op, "queued", payloads[op] ?? {}, { grantedMs: 30_000, waitedMs: 29_000 }),
+				).toThrow("deadline");
+				expect(performance.now() - started).toBeLessThan(3_000);
+				holder.exec("ROLLBACK");
+				expect(checkpointStatus(handle, key)).toBe("degraded:integrity-unverified");
+				expect(
+					handle.connection().query("SELECT count(*) n FROM core_request_results WHERE request_id='queued'").get(),
+				).toEqual({ n: 0 });
+				expect(handle.connection().query("PRAGMA busy_timeout").get()).toEqual({ timeout: 5_000 });
+			} finally {
+				holder.close();
+			}
+		},
+		30_000,
+	);
+
+	it.each(["integrity.fullCheck", "integrity.checkpointResolveParked"])(
+		"leaves the commit reserve when the %s scan reaches its cap",
+		(op) => {
+			const handle = fixture();
+			const key = parkedCheckpoint(handle);
+			handle.connection().exec(`CREATE TABLE zzzz_slow(value INTEGER CHECK(instr(zeroblob(100000+value),x'01')=0));
+				PRAGMA ignore_check_constraints=ON;
+				INSERT INTO zzzz_slow WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<200000) SELECT v FROM n;
+				PRAGMA ignore_check_constraints=OFF`);
+			const remainingMs = 3_200;
+			const run = () =>
+				mutation<{ messages: string[] }>(
+					handle,
+					op,
+					"capped",
+					{
+						actor: "operator",
+						reason: "queued",
+						budget: fullBudget(),
+						...(op.endsWith("Parked") ? { checkpointKey: key } : {}),
+					},
+					{ grantedMs: 30_000, waitedMs: 30_000 - remainingMs },
+				);
+			const started = performance.now();
+			if (op.endsWith("Parked")) expect(run().messages).toEqual(["Core operation deadline exceeded"]);
+			else expect(run).toThrow("deadline");
+			const elapsed = performance.now() - started;
+			expect(elapsed).toBeGreaterThan(remainingMs / 2);
+			expect(elapsed).toBeLessThan(remainingMs);
+			expect(checkpointStatus(handle, key)).toBe("degraded:integrity-unverified");
+		},
+		60_000,
+	);
+
+	function ownerFixture(options: Readonly<{ retirementPath?: string }> = {}): CoreHandle {
+		const root = fixture();
+		const handle = open(root.connection().filename, {
+			networkFilesystem: false,
+			now,
+			lock: "external",
+			joinEpoch: root.epoch,
+			bindToParent: process.ppid,
+			maintenance: true,
+			...options,
+		});
+		resources.unshift({ root: `${root.connection().filename}.owner`, handle });
+		return handle;
+	}
+
+	it("runs fenced scans on the daemon owner's file wrapper and still ends them at the deadline", () => {
+		const handle = ownerFixture();
+		const db = handle.connection();
+		const step = mutation<IntegrityStepResponse>(handle, "integrity.step", "owner-step", {
+			checkpointKey: "owner.step",
+			scope,
+			limits: budget,
+		});
+		expect(step.phase).toBe("running");
+		expect(check(handle, "full").ok).toBe(true);
+		expect(operatorCheck(handle).check.ok).toBe(true);
+		db.exec("CREATE TABLE zzzz_overflow(body); INSERT INTO zzzz_overflow VALUES(randomblob(134217728))");
+		const scan = (deadlineMs: number) =>
+			handle.call<IntegrityCheckResponse>("integrity.check", {
+				principal,
+				mode: "table",
+				table: "zzzz_overflow",
+				budget: { ...budget, deadlineMs },
+			});
+		let started = performance.now();
+		expect(scan(budget.deadlineMs).ok).toBe(true);
+		const unbounded = performance.now() - started;
+		started = performance.now();
+		expect(() => scan(Math.max(1, Math.floor(unbounded / 8)))).toThrow("deadline");
+		expect(performance.now() - started).toBeLessThan(unbounded / 2);
+		db.exec("INSERT INTO zzzz_overflow VALUES(1); PRAGMA wal_checkpoint(TRUNCATE)");
+		expect(db.query("SELECT count(*) n FROM zzzz_overflow").get()).toEqual({ n: 2 });
+	}, 60_000);
+
+	it.each(["integrity.fullCheck", "integrity.checkpointResolveParked", "integrity.step"])(
+		"refuses the %s commit when the owner retires while it waits for the write lock",
+		async (op) => {
+			const directory = mkdtempSync(join(tmpdir(), "integrity-retire-"));
+			const retirementPath = join(directory, "retired");
+			const handle = ownerFixture({ retirementPath });
+			const key = parkedCheckpoint(handle);
+			const holder = Bun.spawn(
+				[
+					process.execPath,
+					"-e",
+					`const { Database } = require("bun:sqlite");
+					const db = new Database(process.argv[1]);
+					db.exec("BEGIN IMMEDIATE");
+					console.log("locked");
+					await Bun.sleep(1500);
+					await Bun.write(process.argv[2], "");
+					db.exec("ROLLBACK");`,
+					handle.connection().filename,
+					retirementPath,
+				],
+				{ stdout: "pipe", stderr: "inherit" },
+			);
+			try {
+				expect(new TextDecoder().decode((await holder.stdout.getReader().read()).value)).toContain("locked");
+				const started = performance.now();
+				expect(() =>
+					mutation(handle, op, "retiring", {
+						...(op === "integrity.step"
+							? { checkpointKey: "retiring", scope, limits: { ...budget, deadlineMs: 5_000 } }
+							: { ...operatorRequest, budget: { ...operatorRequest.budget, deadlineMs: 20_000 } }),
+						...(op.endsWith("Parked") ? { checkpointKey: key } : {}),
+					}),
+				).toThrow(expect.objectContaining({ code: "DB_OWNER_RETIRING" }));
+				expect(performance.now() - started).toBeGreaterThan(500);
+				expect(await holder.exited).toBe(0);
+				expect(checkpointStatus(handle, key)).toBe("degraded:integrity-unverified");
+				expect(handle.connection().query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 0 });
+				expect(
+					handle.connection().query("SELECT count(*) n FROM core_request_results WHERE request_id='retiring'").get(),
+				).toEqual({ n: 0 });
+			} finally {
+				holder.kill();
+				await holder.exited;
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+		60_000,
+	);
+
+	it("never reports a deadline for a check that committed", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec("PRAGMA synchronous=FULL");
+		const stored = (id: string) =>
+			db.query("SELECT count(*) n FROM core_request_results WHERE request_id=?").get<{ n: number }>(id)?.n;
+		operatorCheck(handle);
+		const started = performance.now();
+		operatorCheck(handle);
+		const whole = Math.ceil(performance.now() - started);
+		const outcomes = new Set<string>();
+		for (let i = 0; i < 400; i++) {
+			const id = `edge-${i}`;
+			const waitedMs = 30_000 - Math.max(2, Math.floor((whole * (50 + (i % 100))) / 100));
+			let failure = "";
+			try {
+				mutation(handle, "integrity.fullCheck", id, operatorRequest, { grantedMs: 30_000, waitedMs });
+			} catch (error) {
+				failure = String(error);
+			}
+			outcomes.add(failure === "" ? "committed" : "failed");
+			expect({ id, failure, stored: stored(id) }).toEqual({ id, failure, stored: failure === "" ? 1 : 0 });
+		}
+		expect([...outcomes].sort()).toEqual(["committed", "failed"]);
+	}, 120_000);
+
+	it("restarts a sweep that ended with only incomplete coverage when a full check passes", () => {
+		const { handle, attempt } = wideIndexFixture();
+		const units = workBudgetThatPauses(attempt, { index: 7, chunk: 64 }, workBudgets);
+		const key = "coverage.only";
+		expect(attempt(key, units, { index: 7, chunk: 64, stall: { size: 64, count: 15 } })).toMatchObject({
+			unverifiedIndexes: ["zzzz_work.zzzz_work_7"],
+		});
+		const { last } = sweepOnce(handle, key, "\ufffe", {});
+		expect(last).toMatchObject({ status: "degraded:integrity-unverified", failedTables: 0 });
+		expect(carriedFindings(handle, key)).toEqual([]);
+		expect(operatorCheck(handle)).toMatchObject({ check: { ok: true }, clearedFindings: [], sweepRestarted: true });
+		expect(handle.connection().query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 0 });
+		expect(
+			handle.call<IntegrityCheckpointGetResponse>("integrity.checkpointGet", { principal, checkpointKey: key })
+				.checkpoint ?? null,
+		).toBeNull();
+		expect(operatorCheck(handle).sweepRestarted).toBe(false);
+	}, 120_000);
+
+	it.skipIf(process.env.SIGNET_CORE_ASAN === "1")(
+		"fences reads, a WAL first opened by the scope, writes and journal changes",
+		() => {
+			const root = mkdtempSync(join(tmpdir(), "integrity-fence-"));
+			try {
+				const run = Bun.spawnSync(
+					[
+						"cargo",
+						"run",
+						"--locked",
+						"--quiet",
+						"--release",
+						"-p",
+						"signet-core-sqlite",
+						"--example",
+						"read_fence",
+						"--",
+						join(root, "fence.db"),
+					],
+					{ cwd: join(import.meta.dir, "../.."), stdout: "pipe", stderr: "pipe" },
+				);
+				expect(run.exitCode, run.stderr.toString()).toBe(0);
+				const refused = "Write statement refused inside a fenced maintenance read";
+				expect(run.stdout.toString().trim().split("\n")).toEqual([
+					`execute: ${refused}`,
+					`query: ${refused}`,
+					`batch: ${refused}`,
+					`retained: ${refused}`,
+					"read: ok",
+					`begin immediate: ${refused}`,
+					`journal mode: ${refused}`,
+					"write transaction: ok",
+					"stored: [[Integer(5)]]",
+					"cold wal stopped at its deadline: true",
+				]);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+		600_000,
+	);
 });

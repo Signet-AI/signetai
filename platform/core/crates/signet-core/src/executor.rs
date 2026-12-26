@@ -60,6 +60,10 @@ impl Tx<'_> {
         }
     }
 
+    pub(crate) fn has_maintenance_headroom(&self) -> bool {
+        self.conn.has_maintenance_headroom()
+    }
+
     pub fn database_metrics(&mut self) -> Result<(u64, u64)> {
         let mut metric = |name: &str| -> Result<u64> {
             self.conn
@@ -263,7 +267,7 @@ pub(crate) fn transaction<R>(
         return Err(Error::Invalid("invalid core transaction state".into()));
     }
     if !continuation {
-        conn.execute_batch(if mode == TransactionMode::Read {
+        conn.transition(if mode == TransactionMode::Read {
             "BEGIN"
         } else {
             "BEGIN IMMEDIATE"
@@ -276,7 +280,7 @@ pub(crate) fn transaction<R>(
     let result = f(tx.conn).and_then(|value| {
         match mode {
             TransactionMode::ImportOpen | TransactionMode::ImportChunk => {}
-            _ => tx.conn.execute_batch("COMMIT")?,
+            _ => tx.conn.transition("COMMIT")?,
         }
         Ok(value)
     });
@@ -332,12 +336,7 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
             "operation and request id must not be empty".into(),
         ));
     }
-    let timestamp = chrono::DateTime::parse_from_rfc3339(now)
-        .map_err(|e| Error::Invalid(e.to_string()))?
-        .with_timezone(&chrono::Utc);
-    let now = timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let cutoff = (timestamp - chrono::Duration::hours(1))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let (now, cutoff) = receipt_window(now)?;
     let mode = match op {
         "offline.importOpen" => TransactionMode::ImportOpen,
         "offline.importChunk" if !conn.is_autocommit() => TransactionMode::ImportChunk,
@@ -360,30 +359,19 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
                 Params::Positional(&[Value::from(id), Value::from(cutoff.as_str())]),
             )?;
         }
-        if let Some(id) = request_id {
-            let rows = conn.query(
-                "SELECT op, fingerprint, result FROM core_request_results WHERE request_id = ?",
-                Params::Positional(&[Value::from(id)]),
-            )?;
-            if !rows.is_empty() {
-                let stored_op = rows
-                    .first("op")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Error::Invalid("invalid replay operation".into()))?;
-                if stored_op != op
-                    || rows.first("fingerprint").and_then(Value::as_str) != Some(fingerprint)
-                {
-                    return Err(Error::RequestIdConflict {
-                        request_id: id.into(),
-                        stored_op: stored_op.into(),
-                        op: op.into(),
-                    });
-                }
-                let Some(Value::Blob(encoded)) = rows.first("result") else {
-                    return Err(Error::Invalid("invalid replay result".into()));
-                };
-                return rmp_serde::from_slice(encoded).map_err(|e| Error::Invalid(e.to_string()));
-            }
+        if let Some(id) = request_id
+            && let Some(result) = recorded(
+                &mut Tx {
+                    conn,
+                    validity: None,
+                },
+                id,
+                op,
+                fingerprint,
+                &cutoff,
+            )?
+        {
+            return Ok(result);
         }
         let result = f(&mut Tx {
             conn,
@@ -400,6 +388,64 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
         }
         Ok(result)
     })
+}
+
+fn receipt_window(now: &str) -> Result<(String, String)> {
+    let timestamp = chrono::DateTime::parse_from_rfc3339(now)
+        .map_err(|e| Error::Invalid(e.to_string()))?
+        .with_timezone(&chrono::Utc);
+    let text =
+        |at: chrono::DateTime<chrono::Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    Ok((
+        text(timestamp),
+        text(timestamp - chrono::Duration::hours(1)),
+    ))
+}
+
+fn recorded<R: DeserializeOwned>(
+    tx: &mut Tx<'_>,
+    id: &str,
+    op: &str,
+    fingerprint: &str,
+    cutoff: &str,
+) -> Result<Option<R>> {
+    let rows = tx.query(
+        "SELECT op, fingerprint, result FROM core_request_results WHERE request_id = ? AND committed_at > ?",
+        Params::Positional(&[Value::from(id), Value::from(cutoff)]),
+    )?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let stored_op = rows
+        .first("op")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Invalid("invalid replay operation".into()))?;
+    if stored_op != op || rows.first("fingerprint").and_then(Value::as_str) != Some(fingerprint) {
+        return Err(Error::RequestIdConflict {
+            request_id: id.into(),
+            stored_op: stored_op.into(),
+            op: op.into(),
+        });
+    }
+    let Some(Value::Blob(encoded)) = rows.first("result") else {
+        return Err(Error::Invalid("invalid replay result".into()));
+    };
+    rmp_serde::from_slice(encoded)
+        .map(Some)
+        .map_err(|e| Error::Invalid(e.to_string()))
+}
+
+pub fn replay<R: DeserializeOwned>(
+    tx: &mut Tx<'_>,
+    epoch: u64,
+    request_id: &str,
+    op: &str,
+    fingerprint: &str,
+    now: &str,
+) -> Result<Option<R>> {
+    let (_, cutoff) = receipt_window(now)?;
+    crate::ordering::check_epoch(tx.conn, epoch)?;
+    recorded(tx, request_id, op, fingerprint, &cutoff)
 }
 
 pub fn on_connection<R>(

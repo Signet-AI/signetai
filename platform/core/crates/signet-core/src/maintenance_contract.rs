@@ -385,6 +385,8 @@ pub struct IntegrityCheckpoint {
     pub object_cursor: String,
     #[serde(default)]
     pub unverified_indexes: Vec<String>,
+    #[serde(skip)]
+    pub(crate) needs_integrity_check: Vec<crate::integrity_index::IntegrityFinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub object_rowid: Option<String>,
@@ -686,6 +688,34 @@ pub struct IntegrityStepRequest {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OwnerAdmission {
+    pub granted_ms: u32,
+    pub waited_ms: u32,
+}
+
+impl OwnerAdmission {
+    pub(crate) fn remaining_ms(&self) -> crate::Result<u64> {
+        self.granted_ms
+            .checked_sub(self.waited_ms)
+            .filter(|remaining| *remaining > 0)
+            .map(u64::from)
+            .ok_or(crate::Error::Deadline)
+    }
+}
+
+impl MaintenanceBudget {
+    pub fn admitted(&self, admission: Option<&OwnerAdmission>) -> crate::Result<Self> {
+        let remaining = admission.map_or(Ok(self.deadline_ms), OwnerAdmission::remaining_ms)?;
+        Ok(Self {
+            deadline_ms: self.deadline_ms.min(remaining),
+            ..self.clone()
+        })
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IntegrityStepResponse {
     pub checkpoint: IntegrityCheckpoint,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -783,6 +813,29 @@ pub struct IntegrityCheckpointResolveParkedResponse {
     pub audit_id: Option<String>,
     pub messages: Vec<String>,
     pub checked: u64,
+    pub cleared_findings: Vec<String>,
+    pub sweep_restarted: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityFullCheckRequest {
+    pub request_id: String,
+    pub now: String,
+    pub principal: MaintenancePrincipal,
+    pub actor: String,
+    pub reason: String,
+    pub budget: MaintenanceBudget,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IntegrityFullCheckResponse {
+    pub check: IntegrityCheckResponse,
+    pub cleared_findings: Vec<String>,
+    pub sweep_restarted: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

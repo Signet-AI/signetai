@@ -3195,31 +3195,6 @@ export async function forgetDeadMemories(
 	);
 }
 
-export interface IntegrityCheckResult {
-	readonly ok: boolean;
-	readonly messages: readonly string[];
-	readonly quickCheck: IntegrityCheckStatus;
-	readonly fullCheck: IntegrityCheckStatus;
-}
-
-function readIntegrityCheck(db: ReadDb, pragma: "quick_check" | "integrity_check"): IntegrityCheckStatus {
-	const key = pragma === "quick_check" ? "quick_check" : "integrity_check";
-	const rows = db.prepare(`PRAGMA ${pragma}`).all() as ReadonlyArray<Record<string, unknown>>;
-	const messages = rows.map((row) => String(row[key] ?? ""));
-	if (messages.length === 1 && messages[0] === "ok") return { ok: true, messages: [] };
-	return { ok: false, messages };
-}
-export async function integrityCheck(accessor: DbAccessor): Promise<IntegrityCheckResult> {
-	return await accessor.withReadDbAsync(
-		async (db) => {
-			const quickCheck = readIntegrityCheck(db, "quick_check");
-			const fullCheck = readIntegrityCheck(db, "integrity_check");
-			return { ok: fullCheck.ok, messages: fullCheck.messages, quickCheck, fullCheck };
-		},
-		{ siteToken: "db:repair.integrity-check.read" },
-	);
-}
-
 export interface RebuildIndexesResult {
 	readonly integrity: { ok: boolean; messages: readonly string[] };
 	readonly fts: { repaired: boolean; message: string };
@@ -3237,8 +3212,8 @@ export async function rebuildDerivedIndexes(
 	limiter: RateLimiter,
 	embeddingFn: (content: string, cfg: EmbeddingConfig) => Promise<number[] | null>,
 	embeddingCfg: EmbeddingConfig,
+	integrity: RebuildIndexesResult["integrity"],
 ): Promise<RebuildIndexesResult> {
-	const integrity = await integrityCheck(accessor);
 	const ftsResult = await checkFtsConsistency(accessor, cfg, ctx, limiter, true);
 	const reembedResult = await reembedAllMissingMemoriesBatch(accessor, embeddingFn, embeddingCfg, 200);
 
