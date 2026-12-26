@@ -89,8 +89,7 @@ function launches(workspace: string): { readonly pid: number; readonly port: num
 
 function isAlive(pid: number): boolean {
 	try {
-		process.kill(pid, 0);
-		return true;
+		return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
 	} catch {
 		return false;
 	}
