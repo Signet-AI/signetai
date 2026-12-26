@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import * as core from "@signet/core";
 import { ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -15,6 +15,7 @@ import {
 	dbOwnerTransaction,
 	getDbOwner,
 	registerDbOwnerClient,
+	startDbOwner,
 	startDbOwnerWithRole,
 } from "./runtime";
 
@@ -160,6 +161,27 @@ test("a lookup before startup reports not initialized without spawning", async (
 		expect(spawn).not.toHaveBeenCalled();
 	} finally {
 		spawn.mockRestore();
+	}
+});
+
+test("lookup keeps the owner of a newly created database and rejects a replacement", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "db-owner-identity-"));
+	const dbPath = join(directory, "signet.db");
+	const originalPath = join(directory, "original.db");
+	try {
+		await expect(stat(dbPath)).rejects.toMatchObject({ code: "ENOENT" });
+		const owner = await startDbOwner(dbPath);
+		await owner.initialize(directory);
+		expect(await getDbOwner(dbPath)).toBe(owner);
+		await rename(dbPath, originalPath);
+		await copyFile(originalPath, dbPath);
+		await expect(getDbOwner(dbPath)).rejects.toMatchObject({
+			code: "DB_OWNER_DIED",
+			message: "DB owner database was replaced",
+		});
+	} finally {
+		await closeDbOwner(dbPath);
+		await rm(directory, { recursive: true, force: true });
 	}
 });
 
