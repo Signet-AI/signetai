@@ -44,6 +44,8 @@ Why: a slice that outlives the owner's hard deadline retires the owner, and ever
 
 Trap: SQLite's progress handler does not bound `PRAGMA integrity_check`. It counts B-tree pages, not the overflow pages behind them, so one row with a long overflow chain is read to the end without a callback. `sqlite3_interrupt` is polled at the same points.
 
+Trap: the read fence and the owner write fence (`maintenance_io.rs`) both replace the file's method table, and the read fence copies whichever table it finds. A wrapper must therefore keep its own state beside the file, as the owner fence does, and never look it up through `pMethods`. Doing that made the owner's file control call itself forever on the first fenced `PRAGMA`.
+
 Trap: the fence is not installed inside a write transaction, except around the integrity `PRAGMA`, because a failed read there can roll the transaction back. A fenced connection refuses every statement that SQLite does not report as read-only. That covers `BEGIN IMMEDIATE` and any `PRAGMA journal_mode`, even a query: leaving WAL frees the file handle that the fence must restore. Read the journal mode before opening a maintenance budget.
 
 Trap: a new connection has no WAL file handle until its first read, so a fence installed before that read would miss the WAL. Opening a fenced scope outside a transaction therefore reads the database header first. SQLite then keeps the WAL open until the connection closes or its journal mode changes, and the fence refuses the latter. That read counts against the deadline, and it waits for another connection's lock no longer than the deadline. It is not fenced, so recovering a WAL left by a crash is not bounded by the slice.
