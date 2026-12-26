@@ -230,7 +230,13 @@ export function discardIntegritySweepVerdict(previous: DatabaseIntegrityProgress
 	incrementalIntegrityState = "unknown";
 	incrementalIntegrityMessage = null;
 	incrementalQuickCheck = UNKNOWN_CHECK;
-	latestStatus = { ...latestStatus, incrementalProgress: null };
+	const verdict = integrityVerdict();
+	latestStatus = {
+		...latestStatus,
+		...verdict,
+		phase: verdict.state === "degraded" ? "degraded" : "complete",
+		incrementalProgress: null,
+	};
 }
 
 export function publishDatabaseIntegrityStatus(
