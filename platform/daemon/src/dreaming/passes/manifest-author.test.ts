@@ -52,6 +52,7 @@ for (const targetKind of ["agent", "session"] as const) {
 					cacheCreationTokens: null,
 					peakContextTokens: null,
 					totalCost: null,
+					inferenceTargetsJson: null,
 					applied: 0,
 					failed: 0,
 					summary: "done",

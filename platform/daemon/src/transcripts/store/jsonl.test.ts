@@ -12,6 +12,7 @@ import { closeDbAccessor, hasDbAccessor } from "../../db/owner/accessor";
 import { resolveWorkspaceLayout } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 import { ensureCanonicalTranscriptHistory as backfillCanonicalTranscriptHistory } from "./session-transcripts";
+import { readCanonicalUnits } from "./canonical-reader";
 import {
 	appendCanonicalTranscriptSnapshotIfMissing,
 	appendCanonicalTranscriptTurns,
@@ -3028,4 +3029,311 @@ describe("records containing U+2028 / U+2029", () => {
 		await rewriteReplacingLiveOnlySessions(canonicalTranscriptPath(root, "codex"), replacements);
 		await expectOneReadableLine(root);
 	});
+});
+
+describe("canonical transcripts written before U+2028 / U+2029 escaping", () => {
+	const separated = "before\u2028middle\u2029after";
+	const markerPath = (root: string, scope = "default") =>
+		join(root, "memory", `.canonical-transcript-backfill-v1.${scope}`);
+	const torn = '{"schema":"signet.transcript.v1","captured_at":"2026-10-0';
+
+	function legacyBytes(text: string): string {
+		return text.replace(/\\u2028/g, "\u2028").replace(/\\u2029/g, "\u2029");
+	}
+
+	function writeLineageTranscript(params: {
+		readonly root: string;
+		readonly fileName: string;
+		readonly agentId: string | null;
+		readonly harness: string | null;
+		readonly sessionKey: string;
+		readonly transcript: string;
+	}): void {
+		const frontmatter: Record<string, string | null> = {
+			kind: "transcript",
+			...(params.agentId === null ? {} : { agent_id: params.agentId }),
+			session_id: params.sessionKey,
+			session_key: params.sessionKey,
+			project: null,
+			harness: params.harness,
+			captured_at: "2026-10-01T00:00:00.000Z",
+			started_at: null,
+			ended_at: null,
+			manifest_path: `memory/${params.fileName.replace("--transcript.md", "--manifest.md")}`,
+			source_node_id: null,
+			hash_scope: "body-normalized-v1",
+			memory_sentence: "Session transcript.",
+			memory_sentence_quality: "fallback",
+		};
+		const lines = Object.entries(frontmatter).map(
+			([key, value]) => `${key}: ${value === null ? "null" : JSON.stringify(value)}`,
+		);
+		const path = join(params.root, "memory", params.fileName);
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, ["---", ...lines, "---", params.transcript, ""].join("\n"), "utf8");
+	}
+
+	async function writeLegacySession(root: string, sessionKey: string, transcript: string): Promise<string> {
+		const path = canonicalTranscriptPath(root, "codex");
+		await writeCanonicalTranscriptSnapshot({
+			basePath: root,
+			agentId: "default",
+			harness: "codex",
+			sessionKey,
+			sourceFormat: "markdown",
+			capturedAt: "2026-10-01T00:00:00.000Z",
+			transcript,
+		});
+		writeFileSync(path, legacyBytes(readFileSync(path, "utf8")));
+		return path;
+	}
+
+	function rewrittenBy101(text: string): string {
+		const lines = text.split("\n").flatMap((line) => line.split(/[\u2028\u2029]/));
+		return `${lines.filter((line) => line.trim().length > 0).join("\n")}\n`;
+	}
+
+	async function records(root: string): Promise<Array<[string | null, string]>> {
+		const read: Array<[string | null, string]> = [];
+		for await (const unit of readCanonicalUnits(canonicalTranscriptPath(root, "codex")))
+			if (unit.record) read.push([unit.record.session_key, unit.record.content]);
+		return read;
+	}
+
+	function markdownSession(root: string, sessionKey: string, agentId: string | null = "default"): void {
+		writeLineageTranscript({
+			root,
+			fileName: `2026-10-01T00-00-00.000Z--${sessionKey}--transcript.md`,
+			agentId,
+			harness: "codex",
+			sessionKey,
+			transcript: `User: ${sessionKey} prompt\nAssistant: ${sessionKey} reply`,
+		});
+	}
+
+	const markdownRecords: Array<[string, string]> = [
+		["markdown-session", "markdown-session prompt"],
+		["markdown-session", "markdown-session reply"],
+	];
+
+	test("backfill ingests markdown beside records holding raw line separators", async () => {
+		const root = makeRoot("legacy-raw-separators");
+		const path = await writeLegacySession(root, "raw-session", `User: prompt\n${separated}\nAssistant: ok`);
+		const legacy = readFileSync(path);
+		expect(legacy.toString("utf8")).toContain("\u2028");
+		markdownSession(root, "markdown-session");
+		const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
+		try {
+			await ensureCanonicalTranscriptHistory(root, "default");
+			expect(warn).not.toHaveBeenCalled();
+		} finally {
+			warn.mockRestore();
+		}
+		expect(readFileSync(path).subarray(0, legacy.length).equals(legacy)).toBe(true);
+		expect(await records(root)).toEqual([
+			["raw-session", `prompt\n${separated}`],
+			["raw-session", "ok"],
+			...markdownRecords,
+		]);
+		expect(existsSync(markerPath(root))).toBe(true);
+	});
+
+	test("rewrites keep a raw line separator record on one line", async () => {
+		const root = makeRoot("legacy-raw-rewrite");
+		const path = await writeLegacySession(root, "raw-session", `User: prompt\n${separated}`);
+		await writeCanonicalTranscriptSnapshot({
+			basePath: root,
+			agentId: "default",
+			harness: "codex",
+			sessionKey: "raw-session",
+			sourceFormat: "markdown",
+			transcript: `User: prompt\n${separated}\nAssistant: extended`,
+		});
+		expect(readFileSync(path, "utf8").trimEnd().split("\n")).toHaveLength(2);
+		expect((await records(root)).map(([, content]) => content)).toEqual([`prompt\n${separated}`, "extended"]);
+	});
+
+	test("split records are read in place and backfill ingests markdown without rewriting them", async () => {
+		const root = makeRoot("legacy-split-records");
+		const path = await writeLegacySession(
+			root,
+			"split-session",
+			`User: prompt\n${separated}\nAssistant: reply\ntwo\u2029\u2028separators\u2028here`,
+		);
+		writeFileSync(path, rewrittenBy101(readFileSync(path, "utf8")));
+		const damaged = readFileSync(path);
+		markdownSession(root, "markdown-session");
+		await ensureCanonicalTranscriptHistory(root, "default");
+		expect(readFileSync(path).subarray(0, damaged.length).equals(damaged)).toBe(true);
+		expect(await records(root)).toEqual([
+			["split-session", `prompt\n${separated}`],
+			["split-session", "reply\ntwo\u2029\u2028separators\u2028here"],
+			...markdownRecords,
+		]);
+		expect(existsSync(markerPath(root))).toBe(true);
+	});
+
+	test("glued records are read in place and a torn head is skipped", async () => {
+		const root = makeRoot("legacy-glued-records");
+		const path = await writeLegacySession(root, "first-session", "User: first");
+		for (const sessionKey of ["second-session", "third-session"])
+			await writeCanonicalTranscriptSnapshot({
+				basePath: root,
+				agentId: "default",
+				harness: "codex",
+				sessionKey,
+				sourceFormat: "markdown",
+				transcript: `User: ${sessionKey}`,
+			});
+		const [first, second, third] = readFileSync(path, "utf8").trimEnd().split("\n");
+		const damaged = Buffer.from(`${first}${second}\n${torn}${third}\n`);
+		writeFileSync(path, damaged);
+		markdownSession(root, "markdown-session");
+		await ensureCanonicalTranscriptHistory(root, "default");
+		expect(readFileSync(path).subarray(0, damaged.length).equals(damaged)).toBe(true);
+		expect(await records(root)).toEqual([
+			["first-session", "first"],
+			["second-session", "second-session"],
+			["third-session", "third-session"],
+			...markdownRecords,
+		]);
+		expect(existsSync(markerPath(root))).toBe(true);
+	});
+
+	test("an unreadable record blocks its harness once instead of failing every markdown file", async () => {
+		const root = makeRoot("legacy-unrecoverable");
+		const path = await writeLegacySession(root, "kept-session", "User: kept");
+		const damaged = `${readFileSync(path, "utf8")}not a transcript record\n`;
+		writeFileSync(path, damaged);
+		markdownSession(root, "markdown-one");
+		markdownSession(root, "markdown-two");
+		const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
+		try {
+			await ensureCanonicalTranscriptHistory(root, "default");
+			const messages = warn.mock.calls.map(([, message]) => message);
+			expect(messages).not.toContain("Markdown transcript backfill failed");
+			expect(
+				messages.filter((message) => message === "Canonical transcript unreadable; backfill blocked"),
+			).toHaveLength(1);
+			expect(warn).toHaveBeenCalledWith(
+				"transcripts",
+				"Canonical transcript unreadable; backfill blocked",
+				expect.objectContaining({ harness: "codex", line: 2, reason: "invalid_record" }),
+			);
+			expect(warn).toHaveBeenCalledWith(
+				"transcripts",
+				"Canonical transcript backfill incomplete; retry deferred",
+				expect.objectContaining({ blockedHarnesses: 1, skipped: expect.objectContaining({ canonical_unreadable: 2 }) }),
+			);
+		} finally {
+			warn.mockRestore();
+		}
+		expect(readFileSync(path, "utf8")).toBe(damaged);
+		expect(existsSync(markerPath(root))).toBe(false);
+	});
+
+	test("a backfill over split records is idempotent across scopes", async () => {
+		const root = makeRoot("legacy-idempotent");
+		const path = await writeLegacySession(root, "split-session", `User: prompt\n${separated}`);
+		writeFileSync(path, rewrittenBy101(readFileSync(path, "utf8")));
+		markdownSession(root, "markdown-session");
+		await ensureCanonicalTranscriptHistory(root, "default");
+		const once = readFileSync(path, "utf8");
+		await ensureCanonicalTranscriptHistory(root);
+		expect(readFileSync(path, "utf8")).toBe(once);
+		expect(existsSync(markerPath(root, "all"))).toBe(true);
+	});
+
+	test("markdown keeps its own agent scope and never defaults a missing agent", async () => {
+		const root = makeRoot("legacy-markdown-scope");
+		markdownSession(root, "main-session", "main");
+		markdownSession(root, "anonymous-session", null);
+		await ensureCanonicalTranscriptHistory(root, "default");
+		expect(existsSync(canonicalTranscriptPath(root, "codex"))).toBe(false);
+		await ensureCanonicalTranscriptHistory(root);
+		const stored = readFileSync(canonicalTranscriptPath(root, "codex"), "utf8")
+			.trimEnd()
+			.split("\n")
+			.map((line) => JSON.parse(line) as { readonly agent_id: string; readonly session_key: string });
+		expect(stored.map((record) => [record.agent_id, record.session_key])).toEqual([
+			["main", "main-session"],
+			["main", "main-session"],
+		]);
+	});
+
+	test("a snapshot rewrite keeps other sessions' damaged bytes verbatim", async () => {
+		const root = makeRoot("legacy-snapshot-verbatim");
+		const path = await writeLegacySession(root, "split-session", `User: prompt\n${separated}`);
+		writeFileSync(path, rewrittenBy101(readFileSync(path, "utf8")));
+		const damaged = readFileSync(path);
+		await writeCanonicalTranscriptSnapshot({
+			basePath: root,
+			agentId: "default",
+			harness: "codex",
+			sessionKey: "live-session",
+			sourceFormat: "live",
+			transcript: "User: first",
+		});
+		await writeCanonicalTranscriptSnapshot({
+			basePath: root,
+			agentId: "default",
+			harness: "codex",
+			sessionKey: "live-session",
+			sourceFormat: "markdown",
+			transcript: "User: first\nAssistant: second",
+		});
+		expect(readFileSync(path).subarray(0, damaged.length).equals(damaged)).toBe(true);
+		expect(await records(root)).toEqual([
+			["split-session", `prompt\n${separated}`],
+			["live-session", "first"],
+			["live-session", "second"],
+		]);
+	});
+});
+
+test("non-string identity fields are reported as invalid records instead of throwing", async () => {
+	const root = makeRoot("non-string-identity");
+	const path = canonicalTranscriptPath(root, "codex");
+	mkdirSync(dirname(path), { recursive: true });
+	const malformed = [
+		JSON.stringify({
+			schema: "signet.transcript.v1",
+			agent_id: "default",
+			harness: "codex",
+			session_key: 7,
+			session_id: "s",
+			seq: 1,
+			role: "user",
+			content: "numeric key",
+		}),
+		JSON.stringify({
+			schema: "signet.transcript.v1",
+			agent_id: "default",
+			harness: "codex",
+			session_key: "s",
+			session_id: { nested: true },
+			seq: 1,
+			role: "user",
+			content: "object id",
+		}),
+	];
+	writeFileSync(path, `${malformed.join("\n")}\n`);
+	const kinds: string[] = [];
+	for await (const unit of readCanonicalUnits(path)) kinds.push(unit.kind);
+	expect(kinds).toEqual(["unrecoverable", "unrecoverable"]);
+	const read = await readCanonicalTranscriptSessionKeys({ basePath: root, harness: "codex" }).then(
+		() => null,
+		(error: unknown) => error,
+	);
+	expect(read).toMatchObject({ reason: "invalid_record", line: 1 });
+	await writeCanonicalTranscriptSnapshot({
+		basePath: root,
+		agentId: "default",
+		harness: "codex",
+		sessionKey: "other",
+		sourceFormat: "markdown",
+		capturedAt: "2020-01-01T00:00:00.000Z",
+		transcript: "User: still writable",
+	});
+	expect(readFileSync(path, "utf8").startsWith(`${malformed.join("\n")}\n`)).toBe(true);
 });

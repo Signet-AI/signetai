@@ -107,6 +107,7 @@ export interface PiAgentSession {
 	abort(): Promise<void>;
 	dispose(): void | Promise<void>;
 	subscribe?(listener: (event: AgentSessionEvent) => void): () => void;
+	subscribeUsage?(listener: () => void): () => void;
 	getSystemPrompt?(): string;
 	getSessionId?(): string;
 	getModelName?(): string | undefined;

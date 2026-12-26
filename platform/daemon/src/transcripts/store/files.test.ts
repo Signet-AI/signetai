@@ -11,11 +11,14 @@ import {
 	rmSync,
 	truncateSync,
 	writeFileSync,
+	appendFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { redactTranscriptFileBatch, type TranscriptFileBatch, type TranscriptFileCheckpoint } from "./files";
+import { canonicalRecordId, contentSha256, readCanonicalUnits } from "./canonical-reader";
+import { logger } from "../../runtime/logging/logger";
 
 const AGENT = "agent-a";
 const KEY = "target-session";
@@ -240,19 +243,24 @@ test("a giant record spanning many batches survives a checkpoint round trip", as
 	expect(readFileSync(path, "utf8")).toBe(keep + keep);
 });
 
-test("nested or escaped lookalike metadata does not claim a record", async () => {
+test("nested or escaped lookalike metadata does not claim a record and unattributable lines are kept", async () => {
 	const decoys = [
 		`${JSON.stringify({ meta: { agent_id: AGENT, session_key: KEY }, agent_id: "agent-b", session_key: KEY })}\n`,
 		`${JSON.stringify({ content: `"agent_id":"${AGENT}","session_key":"${KEY}"`, agent_id: AGENT, session_key: "other" })}\n`,
 		`${JSON.stringify({ list: [{ agent_id: AGENT }], agent_id: AGENT, session_key: 7, session_id: KEY })}\n`,
-		"not json at all\n",
 		"\n",
 	];
 	const owned = `{"agent_id":"agent\\u002da","session\\u005fkey":null,"session_id":"session:${KEY}"}\n`;
-	writeFileSync(path, decoys.join("") + owned);
+	writeFileSync(
+		path,
+		`${decoys.slice(0, 3).join("")}not json at all\n${JSON.stringify({ content: "no owner" })}\n${decoys[3]}${owned}`,
+	);
 	const checkpoint = await drain();
-	expect(readFileSync(path, "utf8")).toBe(decoys.join(""));
+	expect(readFileSync(path, "utf8")).toBe(
+		`${decoys.slice(0, 3).join("")}not json at all\n${JSON.stringify({ content: "no owner" })}\n${decoys[3]}`,
+	);
 	expect(checkpoint?.records).toBe(1);
+	expect(checkpoint?.retained).toBe(3);
 });
 
 test.each([KEY, `session:${KEY}`])("a legacy markdown artifact with session_id %s is removed", async (key: string) => {
@@ -350,4 +358,297 @@ test("a positional prefix preserves record order and multiplicity across cleanup
 	expect(checkpoint?.prefixCount).toBe(total);
 	expect(checkpoint?.prefixHash).toBe(expected.toString("hex"));
 	expect(readFileSync(path, "utf8")).toBe(kept);
+});
+
+function canonical(agent: string, key: string, seq: number, content: string): string {
+	const base = {
+		schema: "signet.transcript.v1" as const,
+		captured_at: "2020-01-01T00:00:00.000Z",
+		agent_id: agent,
+		harness: "codex",
+		session_key: key,
+		session_id: key,
+		project: null,
+		seq,
+		role: "user" as const,
+		content,
+		source_format: "markdown" as const,
+		source_sha256: contentSha256(content),
+	};
+	return JSON.stringify({ ...base, id: canonicalRecordId(base) });
+}
+
+function unescapedSplit(line: string): string {
+	return line.replace(/[\u2028\u2029]/g, "\n");
+}
+
+test("a split record with a record glued to its last piece is recovered and purged by its own session", async () => {
+	const split = unescapedSplit(canonical(AGENT, "other", 1, "kept before\u2028kept after"));
+	const glued = canonical(AGENT, KEY, 1, "purged private quokka");
+	const after = canonical(AGENT, "other", 2, "kept tail");
+	writeFileSync(path, `${split}${glued}\n${after}\n`);
+	const units: string[] = [];
+	for await (const unit of readCanonicalUnits(path)) if (unit.record) units.push(unit.record.content);
+	expect(units).toEqual(["kept before\u2028kept after", "purged private quokka", "kept tail"]);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${split}\n${after}\n`);
+});
+
+test("record-start text quoted inside content does not cut a split record", async () => {
+	const quoted = 'say {"schema":"signet.transcript.v1","agent_id":"x"} please';
+	const split = unescapedSplit(canonical(AGENT, "other", 1, `before\u2028${quoted}\u2029after`));
+	writeFileSync(path, `${split}\n`);
+	const units: string[] = [];
+	for await (const unit of readCanonicalUnits(path)) if (unit.record) units.push(unit.record.content);
+	expect(units).toEqual([`before\u2028${quoted}\u2029after`]);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${split}\n`);
+});
+
+test("purging an unrelated session keeps garbage and the verified record glued after it", async () => {
+	const verified = canonical(AGENT, "other", 1, "verified sibling");
+	writeFileSync(path, `garbage${verified}\n`);
+	const checkpoint = await drain();
+	expect(readFileSync(path, "utf8")).toBe(`garbage${verified}\n`);
+	expect(checkpoint?.retained).toBe(1);
+	expect(checkpoint?.retainedBytes).toBe(7);
+});
+
+test("records base purge preserved stay byte-identical", async () => {
+	const lines = [
+		`${canonical(AGENT, "other", 1, "intact other")}\n`,
+		`${canonical("agent-b", KEY, 1, "other agent same key")}\n`,
+		record(AGENT, "other", 50, 3),
+		`${JSON.stringify({ meta: { agent_id: AGENT, session_key: KEY }, agent_id: "agent-b", session_key: KEY })}\n`,
+		`${canonical(AGENT, "other", 2, "crlf other")}\r\n`,
+		"\n",
+	];
+	writeFileSync(path, lines.join("") + `${canonical(AGENT, KEY, 1, "purged")}\n`);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(lines.join(""));
+});
+
+test("a BOM-prefixed record is purged by its session and kept otherwise", async () => {
+	const kept = `\ufeff${canonical(AGENT, "other", 1, "bom kept")}\n`;
+	const purged = `\ufeff${canonical(AGENT, KEY, 1, "bom private quokka")}\n`;
+	const large = `\ufeff${canonical(AGENT, KEY, 2, "q".repeat(5 * 1024 * 1024))}\n`;
+	writeFileSync(path, kept + purged + large);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(kept);
+});
+
+const LARGE = 5 * 1024 * 1024;
+
+test("a small owned record glued before a large record of another session is removed alone", async () => {
+	const other = canonical(AGENT, "other", 1, "o".repeat(LARGE));
+	writeFileSync(path, `${canonical(AGENT, KEY, 1, "target private quokka")}${other}\n`);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${other}\n`);
+});
+
+test("a large record of another session glued before an owned record is kept", async () => {
+	const other = canonical(AGENT, "other", 1, "o".repeat(LARGE));
+	writeFileSync(path, `${other}${canonical(AGENT, KEY, 1, "target private quokka")}\n`);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${other}\n`);
+});
+
+test("large unverifiable segments are attributed by their own top-level owner", async () => {
+	const torn = `{"schema":"signet.transcript.v1","agent_id":"${AGENT}","session_key":"other","content":"${"t".repeat(LARGE)}`;
+	const kept = JSON.stringify({ agent_id: AGENT, session_key: "other", content: "s".repeat(LARGE) });
+	const owned = JSON.stringify({ agent_id: AGENT, session_key: KEY, content: "private quokka" });
+	writeFileSync(path, `${torn}${canonical(AGENT, KEY, 1, "target private")}\n${kept}${owned}\n`);
+	await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${torn}\n${kept}\n`);
+});
+
+test("large bytes no record owns are kept and reported when the purge completes", async () => {
+	const torn = `{"schema":"signet.transcript.v1","content":"${"z".repeat(12 * 1024 * 1024)}`;
+	const kept = `${canonical(AGENT, "other", 1, "neighbour")}\n`;
+	writeFileSync(path, `${torn}\n${kept}${canonical(AGENT, KEY, 1, "target")}\n`);
+	const done = await drain();
+	expect(done?.ready).toBe(true);
+	expect(done?.retained).toBe(1);
+	expect(done?.retainedBytes).toBe(torn.length + 1);
+	expect(readFileSync(path, "utf8")).toBe(`${torn}\n${kept}`);
+});
+
+test("a large split record of another session survives an unrelated purge", async () => {
+	const split = unescapedSplit(canonical(AGENT, "other", 1, `${"a".repeat(LARGE)}\u2028${"b".repeat(LARGE)}`));
+	const target = canonical(AGENT, KEY, 1, "target private quokka");
+	writeFileSync(path, `${split}\n${target}\n${split}${target}\n`);
+	const done = await drain();
+	expect(readFileSync(path, "utf8")).toBe(`${split}\n${split}\n`);
+	expect(done?.retained).toBe(0);
+	const purged = await redactTranscriptFileBatch({
+		basePath: root,
+		path: REL,
+		agentId: AGENT,
+		sessionKey: "other",
+		generation: 2,
+		checkpoint: null,
+	});
+	let checkpoint = purged.checkpoint;
+	for (let i = 0; i < 40 && !purged.done; i++) {
+		const next = await redactTranscriptFileBatch({
+			basePath: root,
+			path: REL,
+			agentId: AGENT,
+			sessionKey: "other",
+			generation: 2,
+			checkpoint,
+		});
+		checkpoint = next.checkpoint;
+		if (next.done) break;
+	}
+	expect(readFileSync(path, "utf8")).toBe("");
+});
+
+test("ownerless valid JSON is kept and reported", async () => {
+	const nested = `${JSON.stringify({ meta: { agent_id: AGENT, session_key: KEY }, note: "nested owner" })}\n`;
+	const wrapped = `${JSON.stringify([{ agent_id: AGENT, session_key: KEY, content: "wrapped" }])}\n`;
+	writeFileSync(path, `${nested}${canonical(AGENT, KEY, 1, "target")}\n${wrapped}`);
+	const done = await drain();
+	expect(readFileSync(path, "utf8")).toBe(nested + wrapped);
+	expect(done?.retained).toBe(2);
+	expect(done?.retainedBytes).toBe(nested.length + wrapped.length);
+});
+
+test("a line of many glued tiny records is purged in bounded time without long stalls", async () => {
+	const other = canonical(AGENT, "other", 1, "o".repeat(200));
+	const target = canonical(AGENT, KEY, 1, "t".repeat(200));
+	const count = Math.ceil((24 * 1024 * 1024) / (other.length + target.length));
+	writeFileSync(path, `${(other + target).repeat(count)}\n`);
+	let last = performance.now();
+	let gap = 0;
+	const timer = setInterval(() => {
+		const now = performance.now();
+		gap = Math.max(gap, now - last);
+		last = now;
+	}, 2);
+	const started = performance.now();
+	try {
+		await drain();
+	} finally {
+		clearInterval(timer);
+	}
+	expect(performance.now() - started).toBeLessThan(10_000);
+	expect(gap).toBeLessThan(100);
+	expect(readFileSync(path, "utf8")).toBe(`${other.repeat(count)}\n`);
+}, 60_000);
+
+test("unreadable lines are reported once per file with a count", async () => {
+	const lines = Array.from({ length: 5000 }, (_, index) => `not a record ${index}\n`).join("");
+	writeFileSync(path, lines);
+	const warn = spyOn(logger, "warn").mockImplementation(() => undefined);
+	try {
+		for (let pass = 0; pass < 2; pass++)
+			for await (const unit of readCanonicalUnits(path)) expect(unit.record).toBeNull();
+		const reports = warn.mock.calls.filter(([, message]) => String(message).startsWith("Canonical transcript"));
+		expect(reports).toHaveLength(1);
+		expect(reports[0]?.[2]).toMatchObject({ path, lines: 5000, firstLine: 1 });
+	} finally {
+		warn.mockRestore();
+	}
+});
+
+async function resumeAfter(change: () => void): Promise<{
+	readonly resets: readonly boolean[];
+	readonly checkpoint: TranscriptFileCheckpoint | null;
+}> {
+	const resets: boolean[] = [];
+	const run = (checkpoint: TranscriptFileCheckpoint | null): Promise<TranscriptFileBatch> =>
+		redactTranscriptFileBatch({
+			basePath: root,
+			path: REL,
+			agentId: AGENT,
+			sessionKey: KEY,
+			generation: 1,
+			checkpoint,
+			onPrefix: async (_positions, reset) => {
+				if (reset) resets.push(true);
+			},
+		});
+	const first = await run(null);
+	expect(first.done).toBe(false);
+	const staged = first.checkpoint;
+	if (!staged) throw new Error("no checkpoint");
+	resets.length = 0;
+	change();
+	let checkpoint: TranscriptFileCheckpoint | null = staged;
+	for (let i = 0; i < 20; i++) {
+		const result = await run(checkpoint);
+		checkpoint = result.checkpoint;
+		if (result.done) break;
+	}
+	return { resets, checkpoint };
+}
+
+const TORN = `{"schema":"signet.transcript.v1","agent_id":"${AGENT}","session_key":"${KEY}","content":"torn private tail`;
+
+test("a resumed purge restarts when the processed tail was truncated and the file grew", async () => {
+	const first = `${canonical(AGENT, "other", 1, "first sibling")}\n`;
+	writeFileSync(path, `garbage\n${first}${TORN}`);
+	const sibling = `${canonical(AGENT, "other", 2, "a longer sibling record appended after the torn tail was cut")}\n`;
+	const { resets, checkpoint } = await resumeAfter(() => {
+		truncateSync(path, 8 + first.length);
+		appendFileSync(path, sibling);
+	});
+	expect(readFileSync(path, "utf8")).toBe(`garbage\n${first}${sibling}`);
+	expect(resets).toEqual([true]);
+	expect(checkpoint?.retained).toBe(1);
+});
+
+test("a resumed purge restarts when the processed tail was rewritten to the same size", async () => {
+	const first = `${canonical(AGENT, "other", 1, "first sibling")}\n`;
+	writeFileSync(path, `${first}${TORN}`);
+	const body = JSON.stringify({ agent_id: AGENT, session_key: "other", content: "" });
+	const sibling = `${body.slice(0, -2)}${"y".repeat(TORN.length - body.length - 1)}${body.slice(-2)}\n`;
+	expect(sibling.length).toBe(TORN.length);
+	const { resets } = await resumeAfter(() => {
+		truncateSync(path, first.length);
+		appendFileSync(path, sibling);
+	});
+	expect(readFileSync(path, "utf8")).toBe(`${first}${sibling}`);
+	expect(resets).toEqual([true]);
+});
+
+test("a resumed purge continues after a plain append", async () => {
+	const first = `${canonical(AGENT, "other", 1, "first sibling")}\n`;
+	writeFileSync(path, `${first}${canonical(AGENT, KEY, 1, "target")}\n`);
+	const appended = `${canonical(AGENT, "other", 2, "appended later")}\n`;
+	const { resets } = await resumeAfter(() => appendFileSync(path, appended));
+	expect(readFileSync(path, "utf8")).toBe(first + appended);
+	expect(resets).toEqual([]);
+});
+
+test("retained bytes count only units naming no agent, or the purging agent without a usable session", async () => {
+	const kept = [
+		`${JSON.stringify({ agent_id: "agent-b", content: "other agent fragment" })}\n`,
+		`${JSON.stringify({ agent_id: "agent-b", session_key: 7, content: "other agent unusable session" })}\n`,
+		`${JSON.stringify({ agent_id: "agent-b", session_key: KEY, content: "other agent same key" })}\n`,
+	];
+	const reported = [
+		`${JSON.stringify({ agent_id: AGENT, content: "own agent no session" })}\n`,
+		`${JSON.stringify({ agent_id: AGENT, session_key: 7, session_id: KEY, content: "numeric session key" })}\n`,
+		`${JSON.stringify({ agent_id: AGENT, session_key: "", content: "empty session key" })}\n`,
+		`${JSON.stringify({ agent_id: "", session_key: KEY, content: "empty agent" })}\n`,
+		`${JSON.stringify({ agent_id: 7, session_key: KEY, content: "numeric agent" })}\n`,
+	];
+	writeFileSync(path, [...kept, ...reported, `${canonical(AGENT, KEY, 1, "target")}\n`].join(""));
+	const checkpoint = await drain();
+	expect(readFileSync(path, "utf8")).toBe([...kept, ...reported].join(""));
+	expect(checkpoint?.retained).toBe(reported.length);
+	expect(checkpoint?.retainedBytes).toBe(reported.join("").length);
+});
+
+test("purge trims owner values the way the reader does", async () => {
+	const padded = `${JSON.stringify({ agent_id: ` ${AGENT} `, session_key: ` ${KEY} `, content: "padded owner" })}\n`;
+	const blankKey = `${JSON.stringify({ agent_id: AGENT, session_key: "  ", session_id: KEY, content: "blank key" })}\n`;
+	const kept = `${JSON.stringify({ agent_id: ` ${AGENT} `, session_key: " other ", content: "padded other" })}\n`;
+	writeFileSync(path, padded + blankKey + kept);
+	const checkpoint = await drain();
+	expect(readFileSync(path, "utf8")).toBe(kept);
+	expect(checkpoint?.records).toBe(2);
+	expect(checkpoint?.retained).toBe(0);
 });

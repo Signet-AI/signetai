@@ -301,6 +301,7 @@ export interface InferenceCatalog {
 	models: Record<string, CatalogModel[]>;
 	recommendedModels?: Record<string, string>;
 	modelErrors: Record<string, string>;
+	modelAccess?: Record<string, { state: "listed"; models: string[] } | { state: "unverified"; reason: string }>;
 	oauthProviders: readonly OAuthProviderStatus[];
 	acpxAgents: readonly string[];
 }
@@ -316,6 +317,8 @@ export interface InferenceStatus {
 	runtimeSnapshot?: {
 		targets?: Record<string, { available?: boolean; unavailableReason?: string } | undefined>;
 	};
+	modelAccess?: Record<string, { state: "listed" | "not_listed" | "unverified"; model: string; reason?: string }>;
+	recentFailures?: Record<string, { at: string; error: string }>;
 }
 
 export interface InferenceRouteDecision {
@@ -863,6 +866,16 @@ export interface HomeGreeting {
 	cachedAt: string;
 }
 
+export interface DreamInferenceTarget {
+	readonly targetRef: string;
+	readonly account: string | null;
+	readonly kind: string | null;
+	readonly ok: boolean;
+	readonly running?: true;
+	readonly tokens: number | null;
+	readonly cost: number | null;
+}
+
 export interface DreamPass {
 	id: string;
 	mode: string;
@@ -875,6 +888,7 @@ export interface DreamPass {
 	tokensCacheRead: number | null;
 	tokensCacheWrite: number | null;
 	tokensCost: number | null;
+	inferenceTargets: readonly DreamInferenceTarget[] | null;
 	mutationsApplied: number | null;
 	mutationsSkipped: number | null;
 	mutationsFailed: number | null;
@@ -1730,6 +1744,7 @@ export const api = {
 			models: c.models ?? {},
 			recommendedModels: c.recommendedModels,
 			modelErrors: c.modelErrors ?? {},
+			modelAccess: c.modelAccess ?? {},
 			oauthProviders: c.oauthProviders ?? [],
 			acpxAgents: c.acpxAgents ?? [],
 		};

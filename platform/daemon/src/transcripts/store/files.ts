@@ -1,9 +1,11 @@
 import { sessionKeyForms } from "../../sessions/end-state";
+import { logger } from "../../runtime/logging/logger";
 import { attempt } from "@signet/core";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { type FileHandle, mkdir } from "node:fs/promises";
 import { dirname, resolve, relative, isAbsolute } from "node:path";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { parse } from "yaml";
 import {
 	openContainedTranscriptFile,
@@ -11,6 +13,8 @@ import {
 	replaceContainedTranscriptFile,
 } from "../import/safe-fs";
 import { withTranscriptFileLock, chainTranscriptRecord, TRANSCRIPT_PREFIX_SEED } from "./jsonl";
+import { attribute, NAMES, type Scan, TEXT } from "./owner-scan";
+import { UnitCutter, type UnitState } from "./unit-stream";
 
 export interface TranscriptFileCheckpoint {
 	readonly inode: number;
@@ -23,6 +27,10 @@ export interface TranscriptFileCheckpoint {
 	readonly line: string | null;
 	readonly prefixCount: number;
 	readonly prefixHash: string;
+	readonly retained: number;
+	readonly retainedBytes: number;
+	readonly window: string;
+	readonly size: number;
 }
 
 export interface TranscriptFileBatch {
@@ -31,150 +39,21 @@ export interface TranscriptFileBatch {
 }
 
 const BATCH_BYTES = 4 * 1024 * 1024;
-const MAX_TOKEN = 8192;
-const NAMES = ["agent_id", "session_key", "session_id", "source_sha256", "role"];
 const HASH = /^[0-9a-f]{64}$/;
-const ABSENT = 0;
-const NULLISH = 1;
-const TEXT = 2;
-const OTHER = 3;
+const SLICE_BYTES = 64 * 1024;
+const WINDOW_BYTES = 64 * 1024;
+const SLICE_BUDGET_MS = 8;
+const LF = Buffer.from("\n");
+const CRLF = Buffer.from("\r\n");
 
-interface Scan {
-	root: number;
-	depth: number;
-	inString: boolean;
-	escaped: boolean;
-	mode: number;
-	expectKey: boolean;
-	field: number;
-	pending: boolean;
-	token: string;
-	overflow: boolean;
-	kinds: number[];
-	texts: string[];
+interface CarriedState {
+	readonly out: number;
+	readonly midLine: boolean;
+	readonly unit: UnitState;
 }
 
-interface LineState {
-	readonly outStart: number;
-	readonly scan: Scan;
-}
-
-function missing(error: unknown): boolean {
-	return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
-
-function freshScan(): Scan {
-	return {
-		root: 0,
-		depth: 0,
-		inString: false,
-		escaped: false,
-		mode: 0,
-		expectKey: false,
-		field: -1,
-		pending: false,
-		token: "",
-		overflow: false,
-		kinds: NAMES.map(() => ABSENT),
-		texts: NAMES.map(() => ""),
-	};
-}
-
-function settle(scan: Scan): void {
-	const parsed: unknown = scan.overflow
-		? null
-		: attempt(() => JSON.parse(Buffer.from(scan.token, "latin1").toString("utf8")));
-	if (scan.mode === 1) scan.field = typeof parsed === "string" ? NAMES.indexOf(parsed) : -1;
-	if (scan.mode === 2 && scan.field >= 0) {
-		scan.kinds[scan.field] = typeof parsed === "string" ? TEXT : OTHER;
-		scan.texts[scan.field] = typeof parsed === "string" ? parsed : "";
-	}
-	scan.mode = 0;
-	scan.token = "";
-	scan.overflow = false;
-}
-
-function capture(scan: Scan, byte: number): void {
-	if (scan.token.length >= MAX_TOKEN) scan.overflow = true;
-	else scan.token += String.fromCharCode(byte);
-}
-
-function feed(scan: Scan, bytes: Uint8Array, start: number, end: number): void {
-	for (let i = start; i < end; i++) {
-		const byte = bytes[i];
-		if (byte === undefined || scan.root === 2) return;
-		if (scan.inString) {
-			if (scan.mode !== 0) capture(scan, byte);
-			if (scan.escaped) scan.escaped = false;
-			else if (byte === 0x5c) scan.escaped = true;
-			else if (byte === 0x22) {
-				scan.inString = false;
-				if (scan.mode !== 0) settle(scan);
-			}
-			continue;
-		}
-		if (byte === 0x20 || byte === 0x09 || byte === 0x0d) continue;
-		if (scan.root === 0) {
-			scan.root = byte === 0x7b ? 1 : 2;
-			if (scan.root === 1) {
-				scan.depth = 1;
-				scan.expectKey = true;
-			}
-			continue;
-		}
-		if (byte === 0x22) {
-			scan.inString = true;
-			if (scan.depth === 1 && scan.expectKey) scan.mode = 1;
-			else if (scan.depth === 1 && scan.pending) {
-				scan.mode = 2;
-				scan.pending = false;
-			}
-			if (scan.mode !== 0) scan.token = '"';
-			continue;
-		}
-		if (byte === 0x7b || byte === 0x5b) {
-			if (scan.depth === 1 && scan.pending) {
-				scan.kinds[scan.field] = OTHER;
-				scan.pending = false;
-			}
-			scan.depth++;
-			continue;
-		}
-		if (byte === 0x7d || byte === 0x5d) {
-			scan.depth--;
-			continue;
-		}
-		if (scan.depth !== 1) continue;
-		if (byte === 0x3a) {
-			scan.expectKey = false;
-			scan.pending = scan.field >= 0;
-			continue;
-		}
-		if (byte === 0x2c) {
-			scan.expectKey = true;
-			scan.field = -1;
-			scan.pending = false;
-			continue;
-		}
-		if (scan.pending) {
-			scan.kinds[scan.field] = byte === 0x6e ? NULLISH : OTHER;
-			scan.pending = false;
-		}
-	}
-}
-
-function owns(scan: Scan, agentId: string, sessionKey: string): boolean {
-	if (scan.root !== 1 || scan.kinds[0] !== TEXT || scan.texts[0] !== agentId) return false;
-	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
-	return scan.kinds[index] === TEXT && sessionKeyForms(sessionKey).some((key) => key === scan.texts[index]);
-}
-
-function decodeLine(value: string): LineState | null {
-	const parsed: unknown = attempt(() => JSON.parse(value));
-	if (typeof parsed !== "object" || parsed === null || !("outStart" in parsed) || !("scan" in parsed)) return null;
-	const scan = parsed.scan;
+function decodeScan(scan: unknown): Scan | null {
 	if (
-		typeof parsed.outStart !== "number" ||
 		typeof scan !== "object" ||
 		scan === null ||
 		!("root" in scan) ||
@@ -209,22 +88,55 @@ function decodeLine(value: string): LineState | null {
 	const texts = scan.texts.filter((text: unknown): text is string => typeof text === "string");
 	if (kinds.length !== NAMES.length || texts.length !== NAMES.length) return null;
 	return {
-		outStart: parsed.outStart,
-		scan: {
-			root: scan.root,
-			depth: scan.depth,
-			inString: scan.inString,
-			escaped: scan.escaped,
-			mode: scan.mode,
-			expectKey: scan.expectKey,
-			field: scan.field,
-			pending: scan.pending,
-			token: scan.token,
-			overflow: scan.overflow,
-			kinds,
-			texts,
-		},
+		root: scan.root,
+		depth: scan.depth,
+		inString: scan.inString,
+		escaped: scan.escaped,
+		mode: scan.mode,
+		expectKey: scan.expectKey,
+		field: scan.field,
+		pending: scan.pending,
+		token: scan.token,
+		overflow: scan.overflow,
+		kinds,
+		texts,
 	};
+}
+
+function decodeState(value: string): CarriedState | null {
+	const parsed: unknown = attempt(() => JSON.parse(value));
+	if (
+		typeof parsed !== "object" ||
+		parsed === null ||
+		!("out" in parsed) ||
+		typeof parsed.out !== "number" ||
+		!("midLine" in parsed) ||
+		typeof parsed.midLine !== "boolean" ||
+		!("start" in parsed) ||
+		typeof parsed.start !== "number" ||
+		!("last" in parsed) ||
+		typeof parsed.last !== "number" ||
+		!("scan" in parsed)
+	)
+		return null;
+	const scan = decodeScan(parsed.scan);
+	if (!scan) return null;
+	return { out: parsed.out, midLine: parsed.midLine, unit: { start: parsed.start, last: parsed.last, scan } };
+}
+
+async function windowHash(source: FileHandle, end: number): Promise<string> {
+	const window = Buffer.alloc(Math.min(WINDOW_BYTES, end));
+	let length = 0;
+	while (length < window.length) {
+		const { bytesRead } = await source.read(window, length, window.length - length, end - window.length + length);
+		if (bytesRead === 0) break;
+		length += bytesRead;
+	}
+	return createHash("sha256").update(window.subarray(0, length)).digest("hex");
+}
+
+function missing(error: unknown): boolean {
+	return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
 function deletionTemp(input: {
@@ -336,6 +248,10 @@ export async function redactTranscriptFileBatch(input: {
 							line: null,
 							prefixCount: 0,
 							prefixHash: TRANSCRIPT_PREFIX_SEED,
+							retained: 0,
+							retainedBytes: 0,
+							window: "",
+							size: stat.size,
 						},
 					};
 				}
@@ -343,7 +259,12 @@ export async function redactTranscriptFileBatch(input: {
 				if (previous?.ready && previous.outputInode === stat.ino && previous.device === stat.dev)
 					return { done: true, checkpoint: previous };
 				const resumable =
-					previous && previous.inode === stat.ino && previous.device === stat.dev && previous.offset <= stat.size
+					previous &&
+					previous.inode === stat.ino &&
+					previous.device === stat.dev &&
+					previous.offset <= stat.size &&
+					previous.size <= stat.size &&
+					previous.window === (await windowHash(source, previous.offset))
 						? previous
 						: null;
 				const target = await openContainedTranscriptFile(
@@ -355,7 +276,7 @@ export async function redactTranscriptFileBatch(input: {
 				try {
 					const output = await target.stat();
 					if (!output.isFile()) throw new Error("Transcript cleanup output is not a regular file");
-					const carried = resumable?.line ? decodeLine(resumable.line) : null;
+					const carried = resumable?.line ? decodeState(resumable.line) : null;
 					const intact =
 						resumable !== null &&
 						resumable.outputInode === output.ino &&
@@ -363,6 +284,8 @@ export async function redactTranscriptFileBatch(input: {
 						(resumable.line === null || carried !== null);
 					if (intact && resumable.ready && resumable.offset === stat.size) {
 						if (output.size > resumable.bytes) await target.truncate(resumable.bytes);
+						await target.chmod(stat.mode & 0o7777);
+						if (output.uid !== stat.uid || output.gid !== stat.gid) await target.chown(stat.uid, stat.gid);
 						await target.sync();
 						await input.onReplace?.();
 						await replaceContainedTranscriptFile(input.basePath, tmp, path);
@@ -381,8 +304,12 @@ export async function redactTranscriptFileBatch(input: {
 								line: null,
 								prefixCount: 0,
 								prefixHash: TRANSCRIPT_PREFIX_SEED,
+								retained: 0,
+								retainedBytes: 0,
+								window: "",
+								size: 0,
 							};
-					const open = intact ? carried : null;
+					const carriedState = intact ? carried : null;
 					const buffer = Buffer.alloc(Math.min(BATCH_BYTES, stat.size - base.offset));
 					let length = 0;
 					while (length < buffer.length) {
@@ -393,17 +320,20 @@ export async function redactTranscriptFileBatch(input: {
 					const positions: { position: number; hash: string }[] = [];
 					let prefixCount = base.prefixCount;
 					let prefixHash = base.prefixHash;
-					const kept = Buffer.alloc(length);
+					const kept = Buffer.alloc(length + 2);
 					let keptLength = 0;
 					let writeAt = base.bytes;
 					let records = base.records;
-					let scan = open?.scan ?? freshScan();
-					let lineOut = open?.outStart ?? base.bytes;
-					let continued = open !== null;
+					let retained = base.retained;
+					let retainedBytes = base.retainedBytes;
+					let unitOut = carriedState?.out ?? base.bytes;
+					let midLine = carriedState?.midLine ?? false;
 					let segment = 0;
-					let cursor = 0;
-					const finish = (end: number): void => {
-						if (owns(scan, input.agentId, input.sessionKey)) {
+					const sessionKeys = sessionKeyForms(input.sessionKey);
+					const ended = (start: number, end: number, terminated: boolean, crlf: boolean, scan: Scan): void => {
+						const local = end - base.offset;
+						const owner = scan.root > 0 ? attribute(scan, input.agentId, sessionKeys) : "other";
+						if (owner === "owned") {
 							records++;
 							const hash = scan.kinds[3] === TEXT ? scan.texts[3] : undefined;
 							if (hash !== undefined && HASH.test(hash) && scan.kinds[4] === TEXT) {
@@ -411,35 +341,49 @@ export async function redactTranscriptFileBatch(input: {
 								prefixCount++;
 								positions.push({ position: prefixCount, hash: prefixHash });
 							}
-							if (continued) writeAt = lineOut;
+							if (start < base.offset) writeAt = unitOut;
+							if (terminated && midLine) {
+								const terminator = crlf ? CRLF : LF;
+								terminator.copy(kept, keptLength);
+								keptLength += terminator.length;
+							}
+						} else {
+							if (owner === "retained") {
+								retained++;
+								retainedBytes += end - start;
+							}
+							buffer.copy(kept, keptLength, segment, local);
+							keptLength += local - segment;
+							midLine = !terminated;
 						}
-						if (!owns(scan, input.agentId, input.sessionKey)) {
-							buffer.copy(kept, keptLength, segment, end);
-							keptLength += end - segment;
-						}
-						scan = freshScan();
-						continued = false;
-						segment = end;
-						lineOut = writeAt + keptLength;
+						if (terminated) midLine = false;
+						segment = local;
+						unitOut = writeAt + keptLength;
 					};
-					const consumed = length;
-					while (cursor < length) {
-						const newline = buffer.indexOf(0x0a, cursor);
-						feed(scan, buffer, cursor, newline < 0 ? length : newline);
-						if (newline < 0) break;
-						finish(newline + 1);
-						cursor = newline + 1;
+					const cutter = new UnitCutter(carriedState?.unit ?? null, base.offset, ended);
+					const eof = base.offset + length === stat.size;
+					let paused = performance.now();
+					for (let from = 0; from < length; from += SLICE_BYTES) {
+						const to = Math.min(length, from + SLICE_BYTES);
+						cutter.push(buffer, from, to, base.offset + from);
+						if (performance.now() - paused < SLICE_BUDGET_MS) continue;
+						await yieldToEventLoop();
+						paused = performance.now();
 					}
-					const eof = base.offset + consumed === stat.size;
+					if (eof) cutter.finish(base.offset + length);
+					const consumed = eof ? length : length - cutter.pending();
 					let line: string | null = null;
-					if (segment < consumed || continued) {
-						if (eof) finish(length);
-						if (!eof) {
-							buffer.copy(kept, keptLength, segment, consumed);
-							keptLength += consumed - segment;
-							line = JSON.stringify({ outStart: lineOut, scan });
-						}
+					if (!eof) {
+						buffer.copy(kept, keptLength, segment, consumed);
+						keptLength += consumed - segment;
+						line = JSON.stringify({ out: unitOut, midLine, ...cutter.state() });
 					}
+					if (eof && retained > 0)
+						logger.warn("transcripts", "Canonical transcript bytes without an owner kept during session purge", {
+							path,
+							units: retained,
+							bytes: retainedBytes,
+						});
 					if (output.size > writeAt) await target.truncate(writeAt);
 					let written = 0;
 					while (written < keptLength) {
@@ -468,6 +412,10 @@ export async function redactTranscriptFileBatch(input: {
 							line,
 							prefixCount,
 							prefixHash,
+							retained,
+							retainedBytes,
+							window: await windowHash(source, base.offset + consumed),
+							size: stat.size,
 						},
 					};
 				} finally {

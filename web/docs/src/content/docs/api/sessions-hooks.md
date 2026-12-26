@@ -426,8 +426,8 @@ transcript content.
 `status` is `pending`, `processing`, `completed`, `failed` (will retry),
 `dead` (attempts exhausted), `quarantined`, `deferred`, or `dropped`. A
 quarantined capture was interrupted and is not retried automatically. An
-administrator can retry it with the queue `requeue` action and
-`tables: ["capture"]`.
+administrator can retry dead and quarantined captures with the queue
+`requeue` action and `tables: ["capture"]`.
 
 Returns `404` when the job does not exist or the caller cannot read its
 session.
@@ -908,6 +908,11 @@ deletion; `["forget"]` allows soft deletion but not hard purge.
     "filePathsCleaned": 1
   },
   "retainedPinned": 1,
+  "retainedUnattributed": 0,
+  "retainedUnattributedBytes": 0,
+  "retainedUnattributedFiles": [
+    { "path": "memory/claude-code/transcripts/transcript.jsonl", "units": 0, "bytes": 0 }
+  ],
   "generation": 1,
   "bypassed": true
 }
@@ -925,6 +930,11 @@ zero. Other categories include `artifacts`, `summaries`, `captureJobs`,
   for Dreaming re-evaluation (`retainedMixed`).
 - Pinned memories keep their content and recall visibility in both modes;
   only their links to the removed evidence are removed (`retainedPinned`).
+- Transcript bytes with no usable owner, such as torn partial records, are
+  kept. `retainedUnattributed` and `retainedUnattributedBytes` count them, and
+  `retainedUnattributedFiles` lists them per file. `complete` still means every
+  byte attributed to this session is gone. See
+  [damaged transcripts](/pipeline/continuity-lineage/#damaged-transcripts).
 - `bypassed: true` means the session is live and stays bypassed until it ends.
 - A later session start with the same key opens a new generation for new
   records.

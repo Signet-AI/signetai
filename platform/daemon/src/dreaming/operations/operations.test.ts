@@ -6,9 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closeDbAccessor, type DbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { DbOwnerDiedError } from "../../db/owner/client";
 import { applyOntologyProposal, getOntologyProposal, rejectOntologyProposal } from "../../ontology/proposals/proposals";
 import { applyDreamingOperations, type DreamingOperationRequest } from "./operations";
+import { enqueueDreamingAttentionInTx } from "../passes/attention";
 
 describe("dreaming operations", () => {
 	let dir = "";
@@ -64,13 +67,27 @@ describe("dreaming operations", () => {
 		});
 	}
 
-	function withFixedBatchClock<T>(write: () => T): T {
-		const clock = spyOn(performance, "now").mockReturnValue(0);
-		try {
-			return write();
-		} finally {
-			clock.mockRestore();
-		}
+	async function rejectWriteStepsWhen(
+		reject: () => boolean,
+		message: string,
+	): Promise<{ readonly writes: () => number; readonly restore: () => void }> {
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		let writes = 0;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			if (options.operation !== "dreaming.operations.write") return submit(request, options);
+			if (reject()) throw new Error(message);
+			writes += 1;
+			return submit(request, options);
+		});
+		return { writes: () => writes, restore: () => spy.mockRestore() };
+	}
+
+	function proposalCount(): number {
+		const row = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT COUNT(*) AS count FROM ontology_proposals").get(),
+		);
+		return typeof row === "object" && row !== null && "count" in row && typeof row.count === "number" ? row.count : 0;
 	}
 
 	function flag(operation: Record<string, unknown>): DreamingOperationRequest {
@@ -482,20 +499,10 @@ describe("dreaming operations", () => {
 	});
 
 	it("bounds large apply requests across yielding writer transactions (#1337)", async () => {
-		const base = getDbAccessor();
-		const enqueue = base.withWriteTxAsync;
-		if (!enqueue) throw new Error("async write API is unavailable");
 		for (let index = 0; index < 25; index += 1) {
 			insertEpisodicMemory(`m-1337-${index}`, `Evidence for operation ${index}.`);
 		}
-		let transactions = 0;
-		const accessor: DbAccessor = {
-			...base,
-			withWriteTxAsync: (fn) => {
-				transactions++;
-				return enqueue(fn);
-			},
-		};
+		const transactions = await rejectWriteStepsWhen(() => false, "unused");
 		let eventLoopTicks = 0;
 		const timer = setInterval(() => {
 			eventLoopTicks += 1;
@@ -503,7 +510,7 @@ describe("dreaming operations", () => {
 		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
 		try {
 			result = await applyDreamingOperations({
-				accessor,
+				accessor: getDbAccessor(),
 				agentId: "agent-a",
 				actor: "dreaming",
 				operations: Array.from({ length: 25 }, (_, index) => ({
@@ -526,7 +533,7 @@ describe("dreaming operations", () => {
 		expect(result.ok).toBe(true);
 		expect(result.items).toHaveLength(25);
 		expect(result.items.map((item) => item.index)).toEqual(Array.from({ length: 25 }, (_, index) => index));
-		expect(transactions).toBeGreaterThanOrEqual(3);
+		expect(transactions.writes()).toBe(25);
 		expect(eventLoopTicks).toBeGreaterThan(0);
 		expect(
 			getDbAccessor().withReadDb((db) =>
@@ -535,31 +542,627 @@ describe("dreaming operations", () => {
 		).toEqual({ c: 25 });
 	});
 
+	it("keeps interactive owner reads and the event loop responsive while a large apply request runs", async () => {
+		const turns = Array.from(
+			{ length: 24_000 },
+			(_, index) => `User: turn ${index} asks about the release plan.\nAssistant: reply ${index} covers the plan.\n`,
+		);
+		const quote = "reply 23999 covers the plan.";
+		getDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					`INSERT INTO session_transcripts (session_key, agent_id, content, created_at, updated_at, completed_at)
+					 VALUES ('large-session', 'agent-a', ?, datetime('now'), datetime('now'), datetime('now'))`,
+				)
+				.run(turns.join("")),
+		);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const pending = applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations: Array.from({ length: 40 }, (_, index) => ({
+				operation: "create_entity",
+				payload: { name: `Large pass entity ${index}`, type: "project" },
+				evidence: [{ source_ref: "transcript:large-session", quote }],
+			})),
+		});
+		let settled = false;
+		void pending.finally(() => {
+			settled = true;
+		});
+		let lastTick = performance.now();
+		let maxLoopGapMs = 0;
+		const ticker = setInterval(() => {
+			const now = performance.now();
+			maxLoopGapMs = Math.max(maxLoopGapMs, now - lastTick);
+			lastTick = now;
+		}, 5);
+		const readLatenciesMs: number[] = [];
+		try {
+			while (!settled) {
+				const started = performance.now();
+				await owner.submit(
+					{ kind: "query", statement: { sql: "SELECT 1 AS one", result: "get", readonly: true } },
+					{ operation: "test.interactive-read", lane: "read", deadlineMs: 30_000 },
+				).result;
+				readLatenciesMs.push(performance.now() - started);
+				await Bun.sleep(20);
+			}
+		} finally {
+			clearInterval(ticker);
+		}
+		const result = await pending;
+
+		expect(result.ok).toBe(true);
+		expect(result.items.filter((item) => item.ok)).toHaveLength(40);
+		expect(readLatenciesMs.length).toBeGreaterThan(5);
+		expect(Math.max(...readLatenciesMs)).toBeLessThan(500);
+		expect(maxLoopGapMs).toBeLessThan(250);
+	}, 120_000);
+
+	it("reports a write that commits while its owner job is being cancelled as applied", async () => {
+		const turns = Array.from(
+			{ length: 380_000 },
+			(_, index) => `User: turn ${index} asks about the release plan.\nAssistant: reply ${index} covers the plan.\n`,
+		);
+		getDbAccessor().withWriteTx((db) =>
+			db
+				.prepare(
+					`INSERT INTO session_transcripts (session_key, agent_id, content, created_at, updated_at, completed_at)
+					 VALUES ('cancel-session', 'agent-a', ?, datetime('now'), datetime('now'), datetime('now'))`,
+				)
+				.run(turns.join("")),
+		);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		let cancelledWhileActive = false;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write") return handle;
+			const watch = setInterval(() => {
+				if (owner.health().activeJobId !== handle.job.id) return;
+				clearInterval(watch);
+				handle.cancel();
+				cancelledWhileActive = true;
+			}, 1);
+			void handle.result.then(
+				() => clearInterval(watch),
+				() => clearInterval(watch),
+			);
+			return handle;
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [
+					{
+						operation: "create_entity",
+						payload: { name: "Cancelled write entity", type: "project" },
+						evidence: [{ source_ref: "transcript:cancel-session", quote: "reply 379999 covers the plan." }],
+					},
+				],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(cancelledWhileActive).toBe(true);
+		expect(proposalCount()).toBe(1);
+		expect(result).toMatchObject({ ok: true, items: [{ index: 0, ok: true }] });
+		expect(result.retryable).toBeUndefined();
+		expect(result.retryFrom).toBeUndefined();
+	}, 120_000);
+
+	async function loseReplies(lost: readonly string[]): Promise<{ restore: () => void }> {
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (!lost.includes(options.operation)) return handle;
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					throw new DbOwnerDiedError();
+				}),
+			};
+		});
+		return { restore: () => spy.mockRestore() };
+	}
+
+	async function applyUnconfirmedEntity(): Promise<Awaited<ReturnType<typeof applyDreamingOperations>>> {
+		insertEpisodicMemory("m-unknown", "The owner reply was lost after the write.");
+		return await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations: [
+				{
+					operation: "create_entity",
+					payload: { name: "Unconfirmed entity", type: "project" },
+					evidence: [{ source_ref: "memory:m-unknown", quote: "The owner reply was lost after the write." }],
+				},
+			],
+		});
+	}
+
+	it("reconciles a committed write whose owner reply was lost as applied", async () => {
+		const lost = await loseReplies(["dreaming.operations.write"]);
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyUnconfirmedEntity();
+		} finally {
+			lost.restore();
+		}
+
+		const proposals = getDbAccessor().withReadDb((db) => db.prepare("SELECT id FROM ontology_proposals").all());
+		expect(proposals).toHaveLength(1);
+		expect(result).toMatchObject({ ok: true, items: [{ index: 0, ok: true, proposal: proposals[0] }] });
+		expect(result.retryable).toBeUndefined();
+		expect(result.outcomeUnknown).toBeUndefined();
+	});
+
+	it("reports an unknown, non-retryable outcome only when reconciliation also fails", async () => {
+		const lost = await loseReplies(["dreaming.operations.write", "dreaming.operations.reconcile"]);
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyUnconfirmedEntity();
+		} finally {
+			lost.restore();
+		}
+
+		expect(proposalCount()).toBe(1);
+		expect(result).toMatchObject({ ok: false, items: [], retryable: false, outcomeUnknown: [0] });
+		expect(result.retryFrom).toBeUndefined();
+	});
+
+	it("never reveals a proposal that left the request's scope before reconciliation", async () => {
+		getDbAccessor().withWriteTx((db) =>
+			db.exec(
+				"INSERT INTO classifications(id,name) VALUES('cls-moved','Moved'); INSERT INTO compartments(id,key) VALUES(91,'cls-moved'); INSERT INTO compartment_members VALUES(91,'cls-moved')",
+			),
+		);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			if (options.operation === "dreaming.operations.reconcile")
+				getDbAccessor().withWriteTx((db) => db.prepare("UPDATE ontology_proposals SET compartment_id = 91").run());
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write") return handle;
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					throw new DbOwnerDiedError();
+				}),
+			};
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyUnconfirmedEntity();
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(proposalCount()).toBe(1);
+		expect(result).toMatchObject({ ok: false, items: [], retryable: false, outcomeUnknown: [0] });
+		expect(JSON.stringify(result)).not.toContain("Unconfirmed entity");
+	});
+
+	it("does not report a flag that classification moved before readback as not applied", async () => {
+		insertEntity("e-flag-moved", "Flag Moved", "flag moved");
+		getDbAccessor().withWriteTx((db) =>
+			db.exec(
+				"INSERT INTO classifications(id,name) VALUES('cls_moved','Moved'); INSERT INTO compartments(id,key) VALUES(91,'cls_moved'); INSERT INTO compartment_members VALUES(91,'cls_moved')",
+			),
+		);
+		const { rebuildCompartments } = await import("../../memory/classifications/classifications");
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write") return handle;
+			return {
+				...handle,
+				result: handle.result.then(async () => {
+					getDbAccessor().withWriteTx((db) =>
+						db.exec(`
+							INSERT INTO memories(id,content,memory_kind,visibility,agent_id,created_at,updated_at) VALUES('m-flag-moved','Flag evidence.','episodic','normal','agent-a','now','now');
+							INSERT INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) SELECT 'attention',id,agent_id,'memory','m-flag-moved' FROM dreaming_attention WHERE agent_id='agent-a';
+							INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_by,applied_at) VALUES('memory','m-flag-moved','agent-a','cls_moved','test','now');`),
+					);
+					await rebuildCompartments({ kind: "local" }, "agent-a");
+					throw new DbOwnerDiedError();
+				}),
+			};
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [flag({ subjectRef: "entity:e-flag-moved", details: { entityId: "e-flag-moved" } })],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT compartment_id FROM dreaming_attention WHERE agent_id = ?").all("agent-a"),
+			),
+		).toEqual([{ compartment_id: 91 }]);
+		expect(result).toMatchObject({ ok: false, items: [], retryable: false, outcomeUnknown: [0] });
+		expect(result.retryFrom).toBeUndefined();
+		expect(JSON.stringify(result)).not.toContain("e-flag-moved");
+	});
+
+	it("does not treat an earlier identical flag as proof that a cancelled flag write applied", async () => {
+		insertEntity("e-flag-twice", "Flag Twice", "flag twice");
+		const earlier = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			passId: "pass-1",
+			operations: [flag({ subjectRef: "entity:e-flag-twice", details: { entityId: "e-flag-twice" }, priority: 1 })],
+		});
+		expect(earlier.ok).toBe(true);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation === "dreaming.operations.write") handle.cancel();
+			return handle;
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				passId: "pass-2",
+				operations: [flag({ subjectRef: "entity:e-flag-twice", details: { entityId: "e-flag-twice" }, priority: 99 })],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(result).toMatchObject({ ok: false, items: [], retryable: true, retryFrom: 0 });
+		expect(
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT priority, dreaming_pass_id FROM dreaming_attention WHERE agent_id = ?").all("agent-a"),
+			),
+		).toEqual([{ priority: 1, dreaming_pass_id: "pass-1" }]);
+	});
+
+	it("reports a lost flag reply as unknown when a later upsert replaced the write id", async () => {
+		insertEntity("e-flag-later", "Flag Later", "flag later");
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write") return handle;
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					getDbAccessor().withWriteTx((db) =>
+						enqueueDreamingAttentionInTx(db, {
+							agentId: "agent-a",
+							kind: "hygiene",
+							subjectRef: "entity:e-flag-later",
+							details: { entityId: "e-flag-later" },
+							writeId: "a-later-write",
+						}),
+					);
+					throw new DbOwnerDiedError();
+				}),
+			};
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [flag({ subjectRef: "entity:e-flag-later", details: { entityId: "e-flag-later" } })],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(result).toMatchObject({ ok: false, items: [], retryable: false, outcomeUnknown: [0] });
+		expect(result.retryFrom).toBeUndefined();
+	});
+
+	it("keeps the last write id when an upsert carries none", async () => {
+		insertEntity("e-flag-keep", "Flag Keep", "flag keep");
+		const written = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations: [flag({ subjectRef: "entity:e-flag-keep", details: { entityId: "e-flag-keep" } })],
+		});
+		expect(written.ok).toBe(true);
+		const before = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT write_id FROM dreaming_attention WHERE agent_id = ?").get("agent-a"),
+		);
+		getDbAccessor().withWriteTx((db) =>
+			enqueueDreamingAttentionInTx(db, {
+				agentId: "agent-a",
+				kind: "hygiene",
+				subjectRef: "entity:e-flag-keep",
+				details: { entityId: "e-flag-keep" },
+			}),
+		);
+		const after = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT write_id FROM dreaming_attention WHERE agent_id = ?").get("agent-a"),
+		);
+		expect(before).toMatchObject({ write_id: expect.any(String) });
+		expect(after).toEqual(before);
+	});
+
+	it("reconciles a lost reply from a deduplicated review op to the proposal it converged to", async () => {
+		insertEntity("e-source", "Local-first", "local-first");
+		insertEntity("e-target", "Hosted inference", "hosted inference");
+		insertEpisodicMemory("m-review", "Local-first and hosted inference may be two deployment modes.");
+		const first = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations: [reviewLinkOperation()],
+		});
+		const proposal = first.items[0]?.proposal;
+		const proposalId = typeof proposal === "object" && proposal !== null ? Reflect.get(proposal, "id") : null;
+		if (typeof proposalId !== "string") throw new Error("Missing proposal id");
+		const lost = await loseReplies(["dreaming.operations.write"]);
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [reviewLinkOperation()],
+			});
+		} finally {
+			lost.restore();
+		}
+
+		expect(result).toMatchObject({
+			ok: true,
+			items: [{ index: 0, ok: true, result: { reviewRequired: true, deduped: true, proposalId } }],
+		});
+		expect(result.retryFrom).toBeUndefined();
+	});
+
+	it("does not report a dedup target that left the partition before readback as not applied", async () => {
+		insertEntity("e-source", "Local-first", "local-first");
+		insertEntity("e-target", "Hosted inference", "hosted inference");
+		insertEpisodicMemory("m-review", "Local-first and hosted inference may be two deployment modes.");
+		getDbAccessor().withWriteTx((db) =>
+			db.exec(
+				"INSERT INTO classifications(id,name) VALUES('cls_moved','Moved'); INSERT INTO compartments(id,key) VALUES(91,'cls_moved'); INSERT INTO compartment_members VALUES(91,'cls_moved')",
+			),
+		);
+		const first = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations: [reviewLinkOperation()],
+		});
+		expect(first.ok).toBe(true);
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation !== "dreaming.operations.write") return handle;
+			return {
+				...handle,
+				result: handle.result.then(() => {
+					getDbAccessor().withWriteTx((db) => db.prepare("UPDATE ontology_proposals SET compartment_id = 91").run());
+					throw new DbOwnerDiedError();
+				}),
+			};
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [reviewLinkOperation()],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(proposalCount()).toBe(1);
+		expect(result).toMatchObject({ ok: false, items: [], retryable: false, outcomeUnknown: [0] });
+		expect(result.retryFrom).toBeUndefined();
+	});
+
+	it("reports a write cancelled before it ran as not applied and retryable", async () => {
+		insertEpisodicMemory("m-cancelled", "This write was cancelled before dispatch.");
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			const handle = submit(request, options);
+			if (options.operation === "dreaming.operations.write") handle.cancel();
+			return handle;
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [
+					{
+						operation: "create_entity",
+						payload: { name: "Cancelled entity", type: "project" },
+						evidence: [{ source_ref: "memory:m-cancelled", quote: "This write was cancelled before dispatch." }],
+					},
+				],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(proposalCount()).toBe(0);
+		expect(result).toMatchObject({ ok: false, items: [], retryable: true, retryFrom: 0 });
+		expect(result.outcomeUnknown).toBeUndefined();
+	});
+
+	it("never leaves a committed flag inside retryFrom when a write submission is refused", async () => {
+		insertEntity("e-refused-husk", "Refused Husk", "refused husk");
+		insertEpisodicMemory("m-refused", "The refused write cited this memory.");
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		let refused = false;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			if (!refused && options.operation === "dreaming.operations.write") {
+				refused = true;
+				throw new Error("injected admission refusal");
+			}
+			return submit(request, options);
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [
+					{
+						operation: "create_entity",
+						payload: { name: "Refused entity", type: "project" },
+						evidence: [{ source_ref: "memory:m-refused", quote: "The refused write cited this memory." }],
+					},
+					flag({ subjectRef: "entity:e-refused-husk", details: { entityId: "e-refused-husk" } }),
+				],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		const attention = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT id FROM dreaming_attention WHERE agent_id = ?").all("agent-a"),
+		);
+		const reported = result.items.flatMap((item) => {
+			const value = item.result;
+			return typeof value === "object" && value !== null && "attentionId" in value ? [value.attentionId] : [];
+		});
+		expect(attention.map((row) => (row as { id: string }).id)).toEqual(reported);
+		expect(result).toMatchObject({ ok: false, retryable: true, retryFrom: 0 });
+	});
+
+	it("keeps foreground owner reads fast while many flags resolve a large duplicate group", async () => {
+		getDbAccessor().withWriteTx((db) => {
+			const insert = db.prepare(
+				`INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, pinned, created_at, updated_at)
+				 VALUES (?, ?, 'dup group', 'project', 'agent-a', 1, 0, '2026-05-06T00:00:00.000Z', '2026-05-06T00:00:00.000Z')`,
+			);
+			for (let index = 0; index < 50_000; index += 1) insert.run(`e-dup-${index}`, `Dup Group ${index}`);
+		});
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const pending = applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations: Array.from({ length: 50 }, (_, pair) => [
+				flag({ subjectRef: "duplicate:dup group", details: { canonicalName: "dup group" } }),
+				{
+					operation: "merge_entities",
+					payload: { targets: ["e-dup-0", `e-dup-${pair + 1}`], survivor: "e-dup-0" },
+					provenance: `attention:$${pair * 2}`,
+				},
+			]).flat(),
+		});
+		let settled = false;
+		void pending.finally(() => {
+			settled = true;
+		});
+		const readLatenciesMs: number[] = [];
+		while (!settled) {
+			const started = performance.now();
+			await owner.submit(
+				{ kind: "query", statement: { sql: "SELECT 1 AS one", result: "get", readonly: true } },
+				{ operation: "test.interactive-read", lane: "read", deadlineMs: 60_000 },
+			).result;
+			readLatenciesMs.push(performance.now() - started);
+			await Bun.sleep(20);
+		}
+		await pending;
+
+		expect(readLatenciesMs.length).toBeGreaterThan(5);
+		expect(Math.max(...readLatenciesMs)).toBeLessThan(500);
+	}, 180_000);
+
+	it("reports every minted flag when evidence is purged between validation and the writes", async () => {
+		insertEntity("e-purge-husk", "Purge Husk", "purge husk");
+		insertEpisodicMemory("m-purged", "Purged evidence named the replacement project.");
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		const submit = owner.submit;
+		let purged = false;
+		const spy = spyOn(owner, "submit").mockImplementation((request, options) => {
+			if (!purged && options.operation === "dreaming.operations.write") {
+				purged = true;
+				getDbAccessor().withWriteTx((db) =>
+					db.prepare("UPDATE memories SET is_deleted = 1 WHERE id = ?").run("m-purged"),
+				);
+			}
+			return submit(request, options);
+		});
+		let result: Awaited<ReturnType<typeof applyDreamingOperations>>;
+		try {
+			result = await applyDreamingOperations({
+				accessor: getDbAccessor(),
+				agentId: "agent-a",
+				actor: "dreaming",
+				operations: [
+					flag({ subjectRef: "entity:e-purge-husk", details: { entityId: "e-purge-husk" } }),
+					{
+						operation: "archive_entity",
+						payload: { target: "e-purge-husk", reason: "non-concrete" },
+						provenance: "attention:$0",
+					},
+					{
+						operation: "create_entity",
+						payload: { name: "Replacement project", type: "project" },
+						evidence: [{ source_ref: "memory:m-purged", quote: "Purged evidence named the replacement project." }],
+					},
+				],
+			});
+		} finally {
+			spy.mockRestore();
+		}
+
+		const attention = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT id FROM dreaming_attention WHERE agent_id = ?").all("agent-a"),
+		);
+		const reported = result.items.flatMap((item) => {
+			const value = item.result;
+			return typeof value === "object" && value !== null && "attentionId" in value ? [value.attentionId] : [];
+		});
+		expect(attention.map((row) => (row as { id: string }).id)).toEqual(reported);
+		expect(result.items.map((item) => [item.index, item.ok])).toEqual([
+			[0, true],
+			[1, true],
+			[2, false],
+		]);
+	});
+
 	it("reports a committed prefix and retries only its suffix after a writer-batch rejection (#1414)", async () => {
-		const base = getDbAccessor();
-		const enqueue = base.withWriteTxAsync;
-		if (!enqueue) throw new Error("async write API is unavailable");
 		for (let index = 0; index < 25; index += 1) {
 			insertEpisodicMemory(`m-1414-${index}`, `Evidence for retry operation ${index}.`);
 		}
 		let committedPrefix = 0;
-		const accessor: DbAccessor = {
-			...base,
-			withWriteTxAsync: (fn) => {
-				const committed = base.withReadDb((db) => db.prepare("SELECT COUNT(*) AS count FROM ontology_proposals").get());
-				if (
-					committed !== null &&
-					typeof committed === "object" &&
-					"count" in committed &&
-					typeof committed.count === "number" &&
-					committed.count > 0
-				) {
-					committedPrefix = committed.count;
-					return Promise.reject(new Error("injected writer rejection"));
-				}
-				return enqueue((db) => withFixedBatchClock(() => fn(db)));
-			},
-		};
+		const rejection = await rejectWriteStepsWhen(() => {
+			committedPrefix = proposalCount();
+			return committedPrefix >= 12;
+		}, "injected writer rejection");
 		const operations: DreamingOperationRequest[] = Array.from({ length: 25 }, (_, index) => ({
 			operation: "create_entity",
 			payload: { name: `Issue 1414 entity ${index}`, type: "project" },
@@ -573,7 +1176,13 @@ describe("dreaming operations", () => {
 			],
 		}));
 
-		const partial = await applyDreamingOperations({ accessor, agentId: "agent-a", actor: "dreaming", operations });
+		const partial = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations,
+		});
+		rejection.restore();
 		expect(partial.error).toContain("injected");
 		expect(partial.ok).toBe(false);
 		expect(partial.retryable).toBe(true);
@@ -608,28 +1217,11 @@ describe("dreaming operations", () => {
 	});
 
 	it("retries a suffix-local attention flag/archive pair without leaving an orphan (#1414)", async () => {
-		const base = getDbAccessor();
-		const enqueue = base.withWriteTxAsync;
-		if (!enqueue) throw new Error("async write API is unavailable");
 		insertEntity("e-1414-husk", "Retry Husk", "retry husk");
 		for (let index = 0; index < 20; index += 1) {
 			insertEpisodicMemory(`m-1414-suffix-${index}`, `Evidence for suffix retry ${index}.`);
 		}
-		const accessor: DbAccessor = {
-			...base,
-			withWriteTxAsync: (fn) => {
-				const committed = base.withReadDb((db) => db.prepare("SELECT COUNT(*) AS count FROM ontology_proposals").get());
-				if (
-					committed !== null &&
-					typeof committed === "object" &&
-					"count" in committed &&
-					typeof committed.count === "number" &&
-					committed.count >= 20
-				)
-					return Promise.reject(new Error("injected suffix writer rejection"));
-				return enqueue((db) => withFixedBatchClock(() => fn(db)));
-			},
-		};
+		const rejection = await rejectWriteStepsWhen(() => proposalCount() >= 20, "injected suffix writer rejection");
 		const operations: DreamingOperationRequest[] = Array.from({ length: 20 }, (_, index) => ({
 			operation: "create_entity",
 			payload: { name: `Issue 1414 prefix entity ${index}`, type: "project" },
@@ -654,7 +1246,13 @@ describe("dreaming operations", () => {
 			},
 		);
 
-		const partial = await applyDreamingOperations({ accessor, agentId: "agent-a", actor: "dreaming", operations });
+		const partial = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations,
+		});
+		rejection.restore();
 		expect(partial.error).toContain("injected");
 		expect(partial.ok).toBe(false);
 		expect(partial.retryable).toBe(true);
@@ -663,21 +1261,15 @@ describe("dreaming operations", () => {
 
 		const retryFrom = partial.retryFrom;
 		if (retryFrom === undefined) throw new Error("partial response has no retry boundary");
-		const attentionId = getDbAccessor().withReadDb(
-			(db) =>
-				(
-					db
-						.prepare(
-							"SELECT id FROM dreaming_attention WHERE agent_id = ? AND resolved_at IS NULL ORDER BY created_at DESC LIMIT 1",
-						)
-						.get("agent-a") as { id?: unknown } | null
-				)?.id,
-		);
-		if (typeof attentionId !== "string") throw new Error("suffix retry attention is missing");
+		expect(
+			getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT COUNT(*) AS c FROM dreaming_attention WHERE agent_id = ?").get("agent-a"),
+			),
+		).toEqual({ c: 0 });
 		const resumedOperations = operations.slice(retryFrom);
 		const archive = resumedOperations[1];
 		if (archive === undefined) throw new Error("suffix retry archive is missing");
-		resumedOperations[1] = { ...archive, provenance: `attention:${attentionId}` };
+		resumedOperations[1] = { ...archive, provenance: `attention:$${20 - retryFrom}` };
 		const resumed = await applyDreamingOperations({
 			accessor: getDbAccessor(),
 			agentId: "agent-a",
@@ -699,28 +1291,11 @@ describe("dreaming operations", () => {
 	});
 
 	it("accepts an in-range retained attention coordinate after suffix retry without orphaning the flag (#1414)", async () => {
-		const base = getDbAccessor();
-		const enqueue = base.withWriteTxAsync;
-		if (!enqueue) throw new Error("async write API is unavailable");
 		insertEntity("e-1414-in-range-husk", "In-range Retry Husk", "in-range retry husk");
 		for (let index = 0; index < 100; index += 1) {
 			insertEpisodicMemory(`m-1414-in-range-${index}`, `Evidence for in-range retry ${index}.`);
 		}
-		const accessor: DbAccessor = {
-			...base,
-			withWriteTxAsync: (fn) => {
-				const committed = base.withReadDb((db) => db.prepare("SELECT COUNT(*) AS count FROM ontology_proposals").get());
-				if (
-					committed !== null &&
-					typeof committed === "object" &&
-					"count" in committed &&
-					typeof committed.count === "number" &&
-					committed.count >= 10
-				)
-					return Promise.reject(new Error("injected in-range writer rejection"));
-				return enqueue((db) => withFixedBatchClock(() => fn(db)));
-			},
-		};
+		const rejection = await rejectWriteStepsWhen(() => proposalCount() >= 10, "injected in-range writer rejection");
 		const operations: DreamingOperationRequest[] = Array.from({ length: 100 }, (_, index) => {
 			if (index === 20) {
 				return flag({
@@ -749,7 +1324,13 @@ describe("dreaming operations", () => {
 			};
 		});
 
-		const partial = await applyDreamingOperations({ accessor, agentId: "agent-a", actor: "dreaming", operations });
+		const partial = await applyDreamingOperations({
+			accessor: getDbAccessor(),
+			agentId: "agent-a",
+			actor: "dreaming",
+			operations,
+		});
+		rejection.restore();
 		expect(partial.error).toContain("injected");
 		expect(partial.ok).toBe(false);
 		expect(partial.retryable).toBe(true);

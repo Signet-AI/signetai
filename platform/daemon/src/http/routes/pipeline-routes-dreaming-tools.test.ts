@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { type WriteDb, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { createDreamingAgentTools } from "../../dreaming/tools/agent-tools";
 import { bindDreamingPassTools } from "../../dreaming/tools/pass-tools";
 import type { PiAgentTool } from "../../inference/providers/pi-agent-protocol";
@@ -36,12 +37,9 @@ describe("POST /api/dream/tools/apply_ontology_ops", () => {
 				).run(`m-route-1414-${index}`, `Route retry evidence ${index}.`);
 			}
 		});
-		const enqueue = accessor.withWriteTxAsync;
-		if (!enqueue) throw new Error("async write API is unavailable");
-		const injectable = accessor as {
-			withWriteTxAsync: <T>(fn: (db: WriteDb) => T) => Promise<T>;
-		};
-		injectable.withWriteTxAsync = (fn) => {
+		const owner = await getDbOwnerForAccessor(accessor);
+		const submit = owner.submit;
+		const injected = spyOn(owner, "submit").mockImplementation((request, options) => {
 			const progress = accessor.withReadDb((db) =>
 				db
 					.prepare(
@@ -49,17 +47,16 @@ describe("POST /api/dream/tools/apply_ontology_ops", () => {
 					)
 					.get(),
 			);
-			if (typeof progress === "object" && progress !== null && "count" in progress && progress.count === 20)
-				return Promise.reject(new Error("injected route writer rejection"));
-			return enqueue((db) => {
-				const clock = spyOn(performance, "now").mockReturnValue(0);
-				try {
-					return fn(db);
-				} finally {
-					clock.mockRestore();
-				}
-			});
-		};
+			if (
+				options.operation === "dreaming.operations.write" &&
+				typeof progress === "object" &&
+				progress !== null &&
+				"count" in progress &&
+				progress.count === 20
+			)
+				throw new Error("injected route writer rejection");
+			return submit(request, options);
+		});
 		const app = new Hono();
 		app.use("*", async (c, next) => {
 			c.set("principal", localPrincipal());
@@ -101,7 +98,7 @@ describe("POST /api/dream/tools/apply_ontology_ops", () => {
 				items: Array.from({ length: 20 }, (_, index) => ({ index, ok: true })),
 			});
 		} finally {
-			injectable.withWriteTxAsync = enqueue;
+			injected.mockRestore();
 		}
 	});
 });

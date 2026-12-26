@@ -32,6 +32,16 @@ interface DreamState {
 	readonly lastPassMode: string | null;
 }
 
+interface DreamInferenceTarget {
+	readonly targetRef: string;
+	readonly account: string | null;
+	readonly kind: string | null;
+	readonly ok: boolean;
+	readonly running?: true;
+	readonly tokens: number | null;
+	readonly cost: number | null;
+}
+
 interface DreamPass {
 	readonly id: string;
 	readonly mode: string;
@@ -44,6 +54,7 @@ interface DreamPass {
 	readonly tokensCacheRead: number | null;
 	readonly tokensCacheWrite: number | null;
 	readonly tokensCost: number | null;
+	readonly inferenceTargets?: readonly DreamInferenceTarget[] | null;
 	readonly mutationsApplied: number | null;
 	readonly mutationsSkipped: number | null;
 	readonly mutationsFailed: number | null;
@@ -113,6 +124,22 @@ function formatTokenUsage(pass: DreamPass): string | null {
 		return `total ${pass.tokensConsumed} (prompt estimate)`;
 	}
 	return null;
+}
+
+function targetState(target: DreamInferenceTarget, passStatus: string): string | null {
+	if (target.running) return passStatus === "running" ? "running" : "interrupted";
+	return target.ok ? null : "failed";
+}
+
+function formatServedBy(pass: DreamPass): string | null {
+	if (!pass.inferenceTargets?.length) return null;
+	return pass.inferenceTargets
+		.map((target) => {
+			const account = [target.account, target.kind].filter((part) => part !== null).join(" ");
+			const detail = [account, targetState(target, pass.status)].filter((part) => part).join(", ");
+			return detail ? `${target.targetRef} (${detail})` : target.targetRef;
+		})
+		.join(" -> ");
 }
 
 export function registerDreamCommands(program: Command, deps: DreamDeps): void {
@@ -200,6 +227,19 @@ export function registerDreamCommands(program: Command, deps: DreamDeps): void {
 						);
 						console.error(JSON.stringify(result.body, null, 2));
 					}
+					if (
+						typeof result.body === "object" &&
+						result.body !== null &&
+						"outcomeUnknown" in result.body &&
+						Array.isArray(result.body.outcomeUnknown)
+					) {
+						console.error(
+							chalk.yellow(
+								"The daemon could not confirm whether the operations listed in outcomeUnknown committed; inspect the graph before sending them again.",
+							),
+						);
+						console.error(JSON.stringify(result.body, null, 2));
+					}
 				} else {
 					reportDaemonUnavailable(result.reason, result.status, "Dreaming capability failed");
 				}
@@ -272,6 +312,8 @@ export function registerDreamCommands(program: Command, deps: DreamDeps): void {
 
 					const usage = formatTokenUsage(pass);
 					if (usage) console.log(`  ${chalk.dim("Tokens:")}    ${usage}`);
+					const servedBy = formatServedBy(pass);
+					if (servedBy) console.log(`  ${chalk.dim("Served by:")} ${servedBy}`);
 					if (pass.summary) {
 						console.log(`  ${chalk.dim(pass.summary.slice(0, 100))}`);
 					}
@@ -500,6 +542,8 @@ export function registerDreamCommands(program: Command, deps: DreamDeps): void {
 
 			const usage = formatTokenUsage(pass);
 			if (usage) console.log(`  ${chalk.dim("Tokens:")}    ${usage}`);
+			const servedBy = formatServedBy(pass);
+			if (servedBy) console.log(`  ${chalk.dim("Served by:")} ${servedBy}`);
 			if (pass.summary) console.log(`  ${chalk.dim("Summary:")}    ${pass.summary}`);
 			console.log();
 		});

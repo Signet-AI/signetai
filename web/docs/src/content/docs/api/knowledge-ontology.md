@@ -868,7 +868,7 @@ and reviewed evidence, and pending attention for one agent.
 | Field | Description |
 |-------|-------------|
 | `worker` | `running`, `active`, `activeAgentId` (the requested agent while one of its passes runs, else `null`), `activePasses` (`passId` and `mode` of each running pass that includes the agent; in organization mode also its author, team, and classifications when recorded) |
-| `scheduler` | Scheduler state, or `null` |
+| `scheduler` | Scheduler state, or `null`: `status` (`idle`, `deferred`, `blocked`), `reason` (`queue_pressure`, `system_pressure`, `inference_unavailable`, `check_deadline`, or `null`), `checkedAt`, and `scanFailures` (present after an attention scan fails: the last ten `agentId` and `failedAt` entries). `scheduler` is returned only to the local operator. `GET /api/status` includes the same object as `pipeline.dreaming`, but omits `scanFailures` for any other caller, such as an agent-scoped token |
 | `state` | `consecutiveFailures`, `lastFailureAt`, `lastPassAt`, `evidenceCursor`, `lastPassId`, `lastPassMode` |
 | `episodicTokensPending` | Token backlog, or `null` (see below) |
 | `config` | `tokenThreshold`, `maxPassTokens`, `backfillOnFirstRun`, `maxInputTokens`, `maxOutputTokens`, `maxConcurrentPasses`, `codemode`, `timeout`, `surprisal`, `policies`, `defaultPolicies`, `policyProblems` |
@@ -883,10 +883,20 @@ when there is none or the backlog is too large to measure exactly.
 Each pass has `agentId`, `id`, `mode`, `status`, `startedAt`, `completedAt`,
 token counters (`tokensConsumed`, `tokensInput`, `tokensOutput`,
 `tokensCacheRead`, `tokensCacheWrite`, `tokensPeakContext`, `tokensCost`),
-mutation counters (`mutationsApplied`, `mutationsSkipped`,
-`mutationsFailed`), `summary`, `error`, `policyHash`, and `policySource`
-(`default` or `custom`). `tokensConsumed` is `null` when the inference target
-reported no total.
+`inferenceTargets`, mutation counters (`mutationsApplied`,
+`mutationsSkipped`, `mutationsFailed`), `summary`, `error`, `policyHash`, and
+`policySource` (`default` or `custom`). Token counters sum every inference
+attempt, including failed ones, and are `null` when no attempt reported usage.
+`tokensCost` is what the pass was billed: `0` for subscription accounts and
+local targets, and `null` when a metered attempt reported no cost. Older passes
+keep the cost they were recorded with, which for subscription accounts was a
+list-price estimate.
+
+`inferenceTargets` lists each attempt in order with `targetRef`, `account`,
+`kind`, `ok`, `tokens`, and its billed `cost`. It is `null` for passes recorded
+before version 204 and for passes that ended before calling a model. An attempt
+with `running: true` was in flight when usage was last recorded; on a pass that
+is no longer running, it was interrupted.
 
 `config.policies` holds the policy text each pass type uses, and
 `config.defaultPolicies` the built-in text. `config.policyProblems` maps each
@@ -1101,13 +1111,13 @@ operations in order. Each operation is atomic, but the request as a whole is
 not: a failed operation does not stop later ones.
 
 Response: `{ "ok", "items": [...], "agentId" }`, plus `error`, `retryFrom`,
-and `retryable` when set. Each item has `index`, `ok`, and `proposal` and
-`result`, or `error` (with `retryable` when a retry may succeed).
+`retryable`, and `outcomeUnknown` when set. Each item has `index`, `ok`, and
+`proposal` and `result`, or `error` (with `retryable` when a retry may succeed).
 
 | Status | When |
 |--------|------|
 | `200` | At least one operation applied |
-| `400` | Validation failed, or no operation applied (`error: "No ontology operations applied"`) |
+| `400` | Validation failed, no operation applied (`error: "No ontology operations applied"`), or the outcome of a write is unknown (`outcomeUnknown`) |
 | `403` | Agent scope conflict, or no `passId` without an admin target |
 | `404` | `passId` is not a running pass of the agent |
 | `503` | A write transaction failed after earlier ones committed; `retryable: true` and `retryFrom` |
@@ -1118,6 +1128,15 @@ response's `items` cover the prefix; an item there with `ok: false` and
 `attention:$<index>` reference to a committed flag with
 `attention:<uuid>`, using that flag item's `result.attentionId`, and subtract
 `retryFrom` from references to flags that are retried.
+
+When the daemon loses a write's reply, for example because the database owner
+restarted, it reads the operation's identity back under the request's scope
+and reports it as applied or not applied. Only if that readback fails, or the
+written record is no longer visible in the request's scope, is the response
+`retryable: false` with `outcomeUnknown`, the indexes whose outcome is unknown.
+`items` still covers the confirmed prefix. Check the graph (for example with
+`search_entities` or the proposals list) before sending those operations
+again.
 
 **Provenance by operation.** Content operations (claims, entities, entity
 aliases including `archive_entity_alias`, links) need exact-quote evidence

@@ -33,7 +33,13 @@ import {
 	cancelObsoleteJobsInTx,
 	pruneTerminalJobsInTx,
 } from "../../db/maintenance/repair-actions";
-import { operatorInputSchema, type OperatorActor, type OperatorRequest, type OperatorJobRow } from "./job-contract";
+import {
+	operatorInputSchema,
+	retainedUnattributedSchema,
+	type OperatorActor,
+	type OperatorRequest,
+	type OperatorJobRow,
+} from "./job-contract";
 import type { UnembeddedRow } from "../../embeddings/index/coverage";
 import { resolveActiveEmbeddingConfig } from "../../embeddings/index/state";
 
@@ -1072,17 +1078,24 @@ function agentPurge(db: WriteDb, request: Extract<OperatorRequest, { op: "agent-
 	if (!row) deny("not_found");
 	const plan = z.object({ agentId: z.string(), runtimeId: z.string() }).parse(JSON.parse(row.params_json));
 	const settle = (status: string, error: string | null) => {
-		db.prepare("UPDATE org_jobs SET status=?,error=?,finished_at=? WHERE id=? AND status='running'").run(
-			status,
-			error,
-			now,
-			row.id,
-		);
+		const retainedUnattributed = retainedUnattributedSchema.optional().parse(request.retainedUnattributed);
+		const progress = retainedUnattributed ? JSON.stringify({ retainedUnattributed }) : row.progress_json;
+		db.prepare(
+			"UPDATE org_jobs SET status=?,error=?,finished_at=?,progress_json=? WHERE id=? AND status='running'",
+		).run(status, error, now, progress, row.id);
 		audit(db, request.actor, row.id, status === "complete" ? "agent.purged" : "agent.purge_incomplete", null, {
 			agentId: plan.agentId,
 			status,
+			...(retainedUnattributed ? { retainedUnattributed } : {}),
 		});
-		return { ...row, status, error, finished_at: now, params_json: JSON.stringify({ agentId: plan.agentId }) };
+		return {
+			...row,
+			status,
+			error,
+			finished_at: now,
+			progress_json: progress,
+			params_json: JSON.stringify({ agentId: plan.agentId }),
+		};
 	};
 	if (request.stage === "fail") {
 		if (row.created_by !== request.actor.userId || plan.runtimeId !== request.runtimeId) deny("permission");

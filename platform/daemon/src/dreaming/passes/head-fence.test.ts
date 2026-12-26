@@ -354,6 +354,7 @@ describe("content pass memory-head fence", () => {
 			cacheCreationTokens: null,
 			peakContextTokens: null,
 			totalCost: null,
+			inferenceTargetsJson: null,
 			applied: 0,
 			failed: 0,
 			summary: "fixture",

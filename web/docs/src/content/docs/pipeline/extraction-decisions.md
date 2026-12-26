@@ -49,6 +49,8 @@ These are instructions to a model, not guarantees. You can replace them with `me
 
 The daemon checks every change before writing it, including its scope, its citations, duplicate entities, and write caps. Applied changes keep their evidence and version history.
 
+Prompt hooks and recall keep running while a large set of changes is applied. A failed change does not stop later ones. If Signet cannot confirm whether a change was saved, it reports the outcome as unknown instead of retrying it, and keeps the evidence for a later pass.
+
 To submit operations yourself, see [`POST /api/dream/operations`](/api/knowledge-ontology/#post-apidreamoperations).
 
 ### 5. Record pass state
@@ -62,6 +64,10 @@ A successful content pass also commits the updated working-memory summary. If th
 Scheduled passes run while Dreaming and Pipeline V2 are enabled, the pipeline is not paused, `mutationsFrozen` is off, and an inference provider is available. [Triggering a pass yourself](/api/knowledge-ontology/#post-apidreamtrigger) works with `dreaming.enabled` off, but still needs the rest.
 
 Dreaming is on by default. If `memory.dreaming.enabled` is `false` in an existing workspace, run `signet setup --non-interactive --enable-dreaming`.
+
+Each `MEMORY.md` belongs to one agent, so a content pass covers one agent and uses that agent's inference routing. When several agents are due, scheduled passes alternate between hygiene and content, and content goes to the agent that has waited longest.
+
+After a failed pass, scheduled passes skip every agent it covered for 10 minutes, and twice as long after each further failure. Five failures in a row pause the agent for 24 hours. A successful pass clears this. You can still trigger a pass for a paused agent yourself.
 
 If no inference provider is connected, the scheduler reports `blocked` with `reason: "inference_unavailable"` and resumes by itself once one is available. See [Inference and routing](/configuration/inference-routing/) for model selection and [Pipeline configuration](/configuration/pipeline/#dreaming) for thresholds and intervals.
 

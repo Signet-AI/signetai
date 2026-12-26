@@ -11,6 +11,7 @@ import type { DbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { runDbOwnerDomainOperation } from "../../db/owner/runtime";
 import type { DreamingAgentExecutor } from "./dreaming";
 import { DEFAULT_DREAMING_POLICIES } from "./policies";
+import { DreamingInferenceError } from "./usage";
 import { executeMemoryHead } from "../head/owner";
 import { type TelemetryCollector, type TelemetryEvent, setActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { countTokens, resetTokenizerStats, tokenizerStats } from "../../recall/text/tokenizer";
@@ -33,8 +34,8 @@ import {
 	getDreamingState,
 	getDreamingToolCalls,
 	hasDreamingEpisodicBacklog,
-	isDreamingHaltActive,
 	isDreamingScopeHalted,
+	readDreamingScheduleSnapshot,
 	recordDreamingFailure,
 	probeDreamingEpisodicBacklog,
 	probeDreamingEpisodicBacklogInDb,
@@ -44,7 +45,6 @@ import {
 	shouldTriggerDreaming,
 } from "./dreaming";
 import { dreamingEvidencePageChars, searchDreamingEvidenceInDb } from "../operations/capabilities";
-import { selectDreamingCheckMode } from "./worker";
 import {
 	enqueueDreamingAttentionInTx,
 	getDreamingAttention,
@@ -1134,7 +1134,7 @@ describe("Dreaming", () => {
 	});
 
 	it("isolates failure backoff between compartments of one agent", async () => {
-		await recordDreamingFailure(accessor, AGENT, 7);
+		await recordDreamingFailure(accessor, [AGENT], 7);
 		expect((await getDreamingState(accessor, AGENT)).consecutiveFailures).toBe(0);
 		expect((await getDreamingState(accessor, AGENT, 7)).consecutiveFailures).toBe(1);
 		expect((await getDreamingState(accessor, AGENT, 8)).consecutiveFailures).toBe(0);
@@ -1142,7 +1142,7 @@ describe("Dreaming", () => {
 
 	it("uses wall-clock backoff independently of later evidence volume", async () => {
 		seedSummary(db, "first", "episodic source", 10);
-		await recordDreamingFailure(accessor, AGENT);
+		await recordDreamingFailure(accessor, [AGENT]);
 		const failedAt = utcTimestampMs((await getDreamingState(accessor, AGENT)).lastFailureAt ?? "");
 		const cfg = defaultCfg({ tokenThreshold: 1, backfillOnFirstRun: false });
 		expect(await shouldTriggerDreaming(accessor, cfg, AGENT, failedAt + 10 * 60 * 1000 - 1)).toBe(false);
@@ -1153,7 +1153,7 @@ describe("Dreaming", () => {
 	it("halts automatic scheduling after repeated consecutive failures", async () => {
 		seedSummary(db, "first", "episodic source", 10);
 		for (let i = 0; i < DREAMING_FAILURE_HALT_THRESHOLD; i += 1) {
-			await recordDreamingFailure(accessor, AGENT);
+			await recordDreamingFailure(accessor, [AGENT]);
 		}
 		const failedAt = utcTimestampMs((await getDreamingState(accessor, AGENT)).lastFailureAt ?? "");
 		const cfg = defaultCfg({ tokenThreshold: 1, backfillOnFirstRun: false });
@@ -1225,11 +1225,15 @@ describe("Dreaming", () => {
 					reason: "token-threshold",
 				});
 
-				expect(await isDreamingHaltActive(accessor, "halted", storedMs + DREAMING_HALT_COOLDOWN_MS - 1)).toBe(true);
+				expect(
+					isDreamingScopeHalted(await getDreamingState(accessor, "halted"), storedMs + DREAMING_HALT_COOLDOWN_MS - 1),
+				).toBe(true);
 				expect(
 					await evaluateDreamingTrigger(accessor, cfg, "halted", backlog, storedMs + DREAMING_HALT_COOLDOWN_MS - 1),
 				).toEqual({ trigger: false });
-				expect(await isDreamingHaltActive(accessor, "halted", storedMs + DREAMING_HALT_COOLDOWN_MS)).toBe(false);
+				expect(
+					isDreamingScopeHalted(await getDreamingState(accessor, "halted"), storedMs + DREAMING_HALT_COOLDOWN_MS),
+				).toBe(false);
 				expect(
 					await evaluateDreamingTrigger(accessor, cfg, "halted", backlog, storedMs + DREAMING_HALT_COOLDOWN_MS),
 				).toEqual({
@@ -1253,13 +1257,13 @@ describe("Dreaming", () => {
 		});
 	}
 
-	it("isDreamingHaltActive reads the halt state through the accessor", async () => {
+	it("reads the halt state through the accessor", async () => {
 		for (let i = 0; i < DREAMING_FAILURE_HALT_THRESHOLD - 1; i += 1) {
-			await recordDreamingFailure(accessor, AGENT);
+			await recordDreamingFailure(accessor, [AGENT]);
 		}
-		expect(await isDreamingHaltActive(accessor, AGENT)).toBe(false);
-		await recordDreamingFailure(accessor, AGENT);
-		expect(await isDreamingHaltActive(accessor, AGENT)).toBe(true);
+		expect(isDreamingScopeHalted(await getDreamingState(accessor, AGENT))).toBe(false);
+		await recordDreamingFailure(accessor, [AGENT]);
+		expect(isDreamingScopeHalted(await getDreamingState(accessor, AGENT))).toBe(true);
 	});
 
 	it("schedules a near-term continuation only after the latest capped content delivery (#1430)", async () => {
@@ -1309,7 +1313,7 @@ describe("Dreaming", () => {
 		accessor.withWriteTx((tx) => {
 			tx.prepare("UPDATE dreaming_evidence_consumption SET delivered_offset = 2000 WHERE pass_id = ?").run(passId);
 		});
-		await recordDreamingFailure(accessor, AGENT);
+		await recordDreamingFailure(accessor, [AGENT]);
 		expect(await shouldTriggerDreaming(accessor, cfg, AGENT, now)).toBe(false);
 	});
 
@@ -1838,8 +1842,10 @@ describe("Dreaming", () => {
 			reason: "attention",
 		});
 
-		const hygieneMode = await selectDreamingCheckMode(accessor, [agentId], null);
-		expect(hygieneMode).toBe("incremental-hygiene");
+		expect(await readDreamingScheduleSnapshot(accessor, [{ agentId, compartmentId: null }])).toEqual([
+			expect.objectContaining({ hygieneAttention: true, contentAttention: false }),
+		]);
+		const hygieneMode = "incremental-hygiene" as const;
 		const attention = getDreamingAttentionSnapshots(accessor, agentId);
 		expect(attention).toHaveLength(1);
 		accessor.withWriteTx((tx) => resolveDreamingAttentionInTx(tx, agentId, "resolved-before-pass", attention));
@@ -1863,8 +1869,10 @@ describe("Dreaming", () => {
 			reason: "max-interval",
 		});
 
-		const contentMode = await selectDreamingCheckMode(accessor, [agentId], "hygiene");
-		expect(contentMode).toBe("incremental-content");
+		expect(await readDreamingScheduleSnapshot(accessor, [{ agentId, compartmentId: null }])).toEqual([
+			expect.objectContaining({ hygieneAttention: false }),
+		]);
+		const contentMode = "incremental-content" as const;
 
 		let surfacedRefs: string[] = [];
 		const result = await runDreamingAgentPass(
@@ -2818,16 +2826,22 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 				async run() {
 					return {
 						summary: "Reviewed the deployment",
-						usage: {
-							inputTokens: 9_000,
-							outputTokens: 600,
-							cacheReadTokens: 150_000,
-							cacheCreationTokens: 4_000,
-							totalTokens: 163_600,
-							totalCost: null,
-							totalDurationMs: 10,
-							peakContextTokens: 93_000,
-						},
+						attempts: [
+							{
+								targetRef: "local/default",
+								ok: true,
+								usage: {
+									inputTokens: 9_000,
+									outputTokens: 600,
+									cacheReadTokens: 150_000,
+									cacheCreationTokens: 4_000,
+									totalTokens: 163_600,
+									totalCost: null,
+									totalDurationMs: 10,
+									peakContextTokens: 93_000,
+								},
+							},
+						],
 					};
 				},
 			},
@@ -2842,6 +2856,291 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 		});
 		const [listed] = await getDreamingPasses(accessor, AGENT, 1);
 		expect(listed?.tokensPeakContext).toBe(93_000);
+	});
+
+	const spentUsage = (inputTokens: number, outputTokens: number, cacheReadTokens: number, totalCost: number) => ({
+		inputTokens,
+		outputTokens,
+		cacheReadTokens,
+		cacheCreationTokens: 0,
+		totalTokens: inputTokens + outputTokens + cacheReadTokens,
+		totalCost,
+		totalDurationMs: 10,
+	});
+	const storedUsage = (passId: string) =>
+		db
+			.prepare(
+				"SELECT status, tokens_consumed, tokens_input, tokens_output, tokens_cache_read, tokens_cost, inference_targets_json FROM dreaming_passes WHERE id = ?",
+			)
+			.get(passId) as {
+			status: string;
+			tokens_consumed: number | null;
+			tokens_input: number | null;
+			tokens_output: number | null;
+			tokens_cache_read: number | null;
+			tokens_cost: number | null;
+			inference_targets_json: string | null;
+		};
+	const latestPassId = () =>
+		(db.prepare("SELECT id FROM dreaming_passes ORDER BY rowid DESC LIMIT 1").get() as { id: string }).id;
+
+	it("records usage spent by a content pass that fails finalization", async () => {
+		seedTranscript(db, "usage-failed", "A deploy discussion that the pass reads before failing.");
+		await expect(
+			runDreamingAgentPass(
+				accessor,
+				{
+					async run() {
+						return {
+							summary: "Ended without a head commit",
+							attempts: [
+								{
+									targetRef: "paid/default",
+									account: "openai-key",
+									kind: "api",
+									ok: true,
+									usage: spentUsage(1_200, 300, 4_000, 0.05),
+									billedCost: 0.05,
+								},
+							],
+						};
+					},
+				},
+				defaultCfg(),
+				"/tmp",
+				AGENT,
+				[AGENT],
+				"incremental-content",
+			),
+		).rejects.toThrow("Content pass finalization requires a successful memory-head commit");
+		const passId = latestPassId();
+		expect(storedUsage(passId)).toEqual({
+			status: "failed",
+			tokens_consumed: 5_500,
+			tokens_input: 1_200,
+			tokens_output: 300,
+			tokens_cache_read: 4_000,
+			tokens_cost: 0.05,
+			inference_targets_json: JSON.stringify([
+				{ targetRef: "paid/default", account: "openai-key", kind: "api", ok: true, tokens: 5_500, cost: 0.05 },
+			]),
+		});
+		const [listed] = await getDreamingPasses(accessor, AGENT, 1);
+		expect(listed?.tokensCost).toBe(0.05);
+		expect(listed?.inferenceTargets).toEqual([
+			{ targetRef: "paid/default", account: "openai-key", kind: "api", ok: true, tokens: 5_500, cost: 0.05 },
+		]);
+	});
+
+	it("records usage spent before every inference target failed", async () => {
+		seedTranscript(db, "usage-inference-failed", "A deploy discussion that the provider never finished.");
+		await expect(
+			runDreamingAgentPass(
+				accessor,
+				{
+					async run() {
+						throw new DreamingInferenceError("All routed agent targets failed.", [
+							{
+								targetRef: "paid/default",
+								account: "openai-key",
+								kind: "api",
+								ok: false,
+								usage: spentUsage(800, 50, 0, 0.002),
+								billedCost: 0.002,
+							},
+						]);
+					},
+				},
+				defaultCfg(),
+				"/tmp",
+				AGENT,
+				[AGENT],
+				"incremental-content",
+			),
+		).rejects.toThrow("All routed agent targets failed.");
+		expect(storedUsage(latestPassId())).toMatchObject({
+			status: "failed",
+			tokens_consumed: 850,
+			tokens_input: 800,
+			tokens_output: 50,
+			tokens_cost: 0.002,
+		});
+	});
+
+	it("bills nothing for a pass served by a subscription account", async () => {
+		seedSummary(db, "subscription-pass", "The deployment review is deferred pending an owner.", 10);
+		const result = await runDreamingAgentPass(
+			accessor,
+			{
+				async run() {
+					return {
+						summary: "Dreaming agent completed through chatgpt-dreaming/default",
+						attempts: [
+							{
+								targetRef: "chatgpt-dreaming/default",
+								account: "chatgpt",
+								kind: "subscription_session",
+								ok: true,
+								usage: spentUsage(44_366, 5_063, 463_232, 0.0908),
+								billedCost: 0,
+							},
+						],
+					};
+				},
+			},
+			defaultCfg(),
+			"/tmp",
+			AGENT,
+			[AGENT],
+			"incremental",
+		);
+		expect(storedUsage(result.passId)).toEqual({
+			status: "completed",
+			tokens_consumed: 512_661,
+			tokens_input: 44_366,
+			tokens_output: 5_063,
+			tokens_cache_read: 463_232,
+			tokens_cost: 0,
+			inference_targets_json: JSON.stringify([
+				{
+					targetRef: "chatgpt-dreaming/default",
+					account: "chatgpt",
+					kind: "subscription_session",
+					ok: true,
+					tokens: 512_661,
+					cost: 0,
+				},
+			]),
+		});
+	});
+
+	it("bills only the metered calls of a pass that fell back from a subscription", async () => {
+		seedSummary(db, "fallback-pass", "The deployment review is deferred pending an owner.", 10);
+		const result = await runDreamingAgentPass(
+			accessor,
+			{
+				async run() {
+					return {
+						summary: "Dreaming agent completed through paid/default",
+						attempts: [
+							{
+								targetRef: "chatgpt-dreaming/default",
+								account: "chatgpt",
+								kind: "subscription_session",
+								ok: false,
+								usage: spentUsage(3_000, 0, 0, 0.0075),
+								billedCost: 0,
+							},
+							{
+								targetRef: "paid/default",
+								account: "openai-key",
+								kind: "api",
+								ok: true,
+								usage: spentUsage(2_000, 500, 0, 0.004),
+								billedCost: 0.004,
+							},
+						],
+					};
+				},
+			},
+			defaultCfg(),
+			"/tmp",
+			AGENT,
+			[AGENT],
+			"incremental",
+		);
+		const stored = storedUsage(result.passId);
+		expect(stored).toMatchObject({
+			status: "completed",
+			tokens_consumed: 5_500,
+			tokens_input: 5_000,
+			tokens_cost: 0.004,
+		});
+		expect(JSON.parse(stored.inference_targets_json ?? "null")).toEqual([
+			{
+				targetRef: "chatgpt-dreaming/default",
+				account: "chatgpt",
+				kind: "subscription_session",
+				ok: false,
+				tokens: 3_000,
+				cost: 0,
+			},
+			{ targetRef: "paid/default", account: "openai-key", kind: "api", ok: true, tokens: 2_500, cost: 0.004 },
+		]);
+	});
+
+	it("keeps the usage a running pass has spent so far on its row", async () => {
+		seedSummary(db, "checkpoint-pass", "The deployment review is deferred pending an owner.", 10);
+		const readRunning = (passId: string) =>
+			db
+				.prepare("SELECT status, tokens_input, tokens_cost, inference_targets_json FROM dreaming_passes WHERE id = ?")
+				.get(passId) as {
+				status: string;
+				tokens_input: number | null;
+				tokens_cost: number | null;
+				inference_targets_json: string | null;
+			};
+		let midPass: ReturnType<typeof readRunning> | undefined;
+		await runDreamingAgentPass(
+			accessor,
+			{
+				async run(input) {
+					input.onUsage?.([
+						{
+							targetRef: "paid/default",
+							account: "openai-key",
+							kind: "api",
+							ok: false,
+							running: true,
+							usage: spentUsage(3_000, 200, 0, 0.003),
+							billedCost: 0.003,
+						},
+					]);
+					for (let tries = 0; tries < 100; tries++) {
+						midPass = readRunning(input.passId);
+						if (midPass.tokens_input !== null) break;
+						await Bun.sleep(20);
+					}
+					return {
+						summary: "Reviewed",
+						attempts: [
+							{
+								targetRef: "paid/default",
+								account: "openai-key",
+								kind: "api",
+								ok: true,
+								usage: spentUsage(6_000, 400, 0, 0.006),
+								billedCost: 0.006,
+							},
+						],
+					};
+				},
+			},
+			defaultCfg(),
+			"/tmp",
+			AGENT,
+			[AGENT],
+			"incremental",
+		);
+		expect(midPass).toEqual({
+			status: "running",
+			tokens_input: 3_000,
+			tokens_cost: 0.003,
+			inference_targets_json: JSON.stringify([
+				{
+					targetRef: "paid/default",
+					account: "openai-key",
+					kind: "api",
+					ok: false,
+					running: true,
+					tokens: 3_200,
+					cost: 0.003,
+				},
+			]),
+		});
+		expect(storedUsage(latestPassId())).toMatchObject({ status: "completed", tokens_input: 6_000, tokens_cost: 0.006 });
+		const [listed] = await getDreamingPasses(accessor, AGENT, 1);
+		expect(listed?.inferenceTargets?.[0]).not.toHaveProperty("running");
 	});
 
 	it("carries compacted pass history into a later pass", async () => {
@@ -4641,8 +4940,8 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 		});
 		accessor.withWriteTx((tx) => {
 			tx.prepare(
-				`INSERT INTO dreaming_state (agent_id, last_pass_at, evidence_cursor)
-				 VALUES (?, ?, ?)`,
+				`INSERT INTO dreaming_state (agent_id, last_pass_at, evidence_cursor, consecutive_failures, last_failure_at)
+				 VALUES (?, ?, ?, 2, datetime('now', '-1 hour'))`,
 			).run(AGENT, "2026-01-01T00:00:00.000Z", cursor);
 			enqueueDreamingAttentionInTx(tx, {
 				agentId: AGENT,
@@ -4672,11 +4971,55 @@ It is now Monday, 2026-10-05 18:42 America/Denver (GMT-06:00). Use this for what
 		);
 
 		expect(
-			db.prepare("SELECT last_pass_at, evidence_cursor FROM dreaming_state WHERE agent_id = ?").get(AGENT),
+			db
+				.prepare(
+					"SELECT last_pass_at, evidence_cursor, consecutive_failures, last_failure_at FROM dreaming_state WHERE agent_id = ?",
+				)
+				.get(AGENT),
 		).toEqual({
 			last_pass_at: "2026-01-01T00:00:00.000Z",
 			evidence_cursor: cursor,
+			consecutive_failures: 0,
+			last_failure_at: null,
 		});
+	});
+
+	it("clears earlier failures for every scope a successful pass covered", async () => {
+		db.prepare(
+			`INSERT INTO entities
+			 (id, name, canonical_name, entity_type, agent_id, mentions, created_at, updated_at)
+			 VALUES ('legacy-husk', 'Legacy Husk', 'legacy husk', 'project', ?, 5, datetime('now'), datetime('now'))`,
+		).run(AGENT);
+		await enqueueDreamingHygieneAttention(accessor, AGENT);
+		await recordDreamingFailure(accessor, [AGENT, "beta"]);
+		await recordDreamingFailure(accessor, [AGENT, "beta"]);
+		await runDreamingAgentPass(
+			accessor,
+			{
+				async run() {
+					await recordDreamingFailure(accessor, ["gamma"]);
+					return { summary: "Deferred the husk" };
+				},
+			},
+			defaultCfg(),
+			"/tmp",
+			AGENT,
+			[AGENT, "beta", "gamma"],
+			"incremental-hygiene",
+		);
+		expect(
+			db
+				.prepare(
+					"SELECT agent_id, consecutive_failures, last_failure_at IS NOT NULL AS failed FROM dreaming_state ORDER BY agent_id",
+				)
+				.all(),
+		).toEqual(
+			[
+				{ agent_id: AGENT, consecutive_failures: 0, failed: 0 },
+				{ agent_id: "beta", consecutive_failures: 0, failed: 0 },
+				{ agent_id: "gamma", consecutive_failures: 1, failed: 1 },
+			].sort((a, b) => a.agent_id.localeCompare(b.agent_id)),
+		);
 	});
 
 	it("requires bounded Markdown runbook summaries in every pass mode (#1226)", () => {

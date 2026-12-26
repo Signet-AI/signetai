@@ -21,6 +21,7 @@ import {
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
 import type { CaptureGeneration, LiveTurnDropReason } from "../capture/owner";
+import { RETAINED_FILES_LISTED, type RetainedUnattributedReport } from "../../runtime/operator/job-contract";
 import { computeContent } from "../content/client";
 import { bypassSession, unbypassSession } from "../../sessions/tracker";
 import type { writeTranscriptAudit } from "./audit";
@@ -535,7 +536,32 @@ export interface TranscriptDeleteInput {
 	readonly live?: { readonly harness: string; readonly project: string | null };
 }
 
-export type TranscriptDeleteResult =
+export interface RetainedUnattributedFile {
+	readonly path: string;
+	readonly units: number;
+	readonly bytes: number;
+}
+
+export class RetainedUnattributedTally {
+	private readonly files = new Map<string, RetainedUnattributedFile & { readonly agentId: string }>();
+
+	record(agentId: string, files: readonly RetainedUnattributedFile[]): void {
+		for (const file of files) this.files.set(JSON.stringify([agentId, file.path]), { agentId, ...file });
+	}
+
+	report(): RetainedUnattributedReport {
+		const files = [...this.files.values()].filter((file) => file.units > 0);
+		return {
+			units: files.reduce((sum, file) => sum + file.units, 0),
+			bytes: files.reduce((sum, file) => sum + file.bytes, 0),
+			files: files.slice(0, RETAINED_FILES_LISTED),
+			filesTotal: files.length,
+			truncated: files.length > RETAINED_FILES_LISTED,
+		};
+	}
+}
+
+export type TranscriptDeleteOutcome =
 	| { readonly status: "not_found" }
 	| { readonly status: "conflict"; readonly generation: number }
 	| {
@@ -543,10 +569,18 @@ export type TranscriptDeleteResult =
 			readonly lifecycleIntentSeq: number;
 			readonly counts: Readonly<Record<string, number>>;
 			readonly retainedPinned: number;
+			readonly retainedUnattributed: number;
+			readonly retainedUnattributedBytes: number;
 			readonly generation: number;
 			readonly bypassed: boolean;
 			readonly pendingReason?: string;
 	  };
+
+export type TranscriptDeleteResult =
+	| Exclude<TranscriptDeleteOutcome, { readonly status: "complete" | "pending" }>
+	| (Extract<TranscriptDeleteOutcome, { readonly status: "complete" | "pending" }> & {
+			readonly retainedUnattributedFiles: readonly RetainedUnattributedFile[];
+	  });
 
 export async function deleteSessionTranscript(
 	input: Omit<TranscriptDeleteInput, "basePath">,

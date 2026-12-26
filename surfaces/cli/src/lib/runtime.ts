@@ -224,7 +224,7 @@ type DreamingBlockedBy = "disabled" | "paused" | "frozen" | "no_provider";
 
 interface DreamingSchedulerStatusFromStatus {
 	readonly status: "idle" | "deferred" | "blocked";
-	readonly reason: "queue_pressure" | "system_pressure" | "inference_unavailable" | null;
+	readonly reason: "queue_pressure" | "system_pressure" | "inference_unavailable" | "check_deadline" | null;
 	readonly checkedAt: string | null;
 }
 
@@ -1178,7 +1178,12 @@ function normalizeDreamingSchedulerFromStatus(value: unknown): DreamingScheduler
 	return {
 		status,
 		reason:
-			reason === "queue_pressure" || reason === "system_pressure" || reason === "inference_unavailable" ? reason : null,
+			reason === "queue_pressure" ||
+			reason === "system_pressure" ||
+			reason === "inference_unavailable" ||
+			reason === "check_deadline"
+				? reason
+				: null,
 		checkedAt: typeof checkedAt === "string" && checkedAt.trim().length > 0 ? checkedAt : null,
 	};
 }

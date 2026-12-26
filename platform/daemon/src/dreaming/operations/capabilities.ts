@@ -764,7 +764,7 @@ export function createDreamingCapabilities(params: CreateDreamingCapabilitiesPar
 		capability(
 			"memory_head_read",
 			"Read curated memory head",
-			`Read the scoped Dreaming-curated MEMORY.md head. tokens is the current head's size and maxTokens its budget (${MEMORY_HEAD_MAX_TOKENS}). During a content pass, committedEntries lists the last published entries whose support still holds, with that support, even when the head is stale, and committedTokens is their size. readableEntries are read-only entries from unclassified or subset-label streams: do not mutate or retain those entryIds in this stream; use a fresh entryId if their supported content belongs here.`,
+			`Read the scoped Dreaming-curated MEMORY.md head. Pass the agentId of the scope you are addressing; a content pass curates exactly one scope, its own agent. tokens is the current head's size and maxTokens its budget (${MEMORY_HEAD_MAX_TOKENS}). During a content pass, committedEntries lists the last published entries whose support still holds, with that support, even when the head is stale, and committedTokens is their size. readableEntries are read-only entries from unclassified or subset-label streams: do not mutate or retain those entryIds in this stream; use a fresh entryId if their supported content belongs here.`,
 			true,
 			z.object({ agentId: z.string().min(1) }),
 			async ({ agentId: scopeId }) =>
@@ -782,7 +782,7 @@ export function createDreamingCapabilities(params: CreateDreamingCapabilitiesPar
 		capability(
 			"memory_head_commit",
 			"Commit curated memory head",
-			`Stage the complete retained MEMORY.md entry set for atomic application with a running content pass's finalization. Start from the committedEntries memory_head_read returns (the last published entries whose support still holds) and give exact source/quote support for each entry; omitted entries are removed. A staged head is not durable until the pass finalizes successfully. The rendered head, one "- text" line per entry, must be at most ${MEMORY_HEAD_MAX_TOKENS} tokens; an over-budget set is rejected with its token count. A rejected commit is not staged; fix it and commit again. Every content pass needs exactly one accepted commit, even when nothing changed: resubmit the committedEntries, or an empty entry set when there are none; an empty set clears the head only when no committed entry still has valid support. A second commit after one is accepted is rejected. Record deferrals and no-change reasons with runbook_write.`,
+			`Stage the complete retained MEMORY.md entry set for atomic application with a running content pass's finalization. Pass the agentId of the scope the pass curates, which is the pass's own agent. Start from the committedEntries memory_head_read returns (the last published entries whose support still holds) and give exact source/quote support for each entry; omitted entries are removed. A staged head is not durable until the pass finalizes successfully. The rendered head, one "- text" line per entry, must be at most ${MEMORY_HEAD_MAX_TOKENS} tokens; an over-budget set is rejected with its token count. A rejected commit is not staged; fix it and commit again. Every content pass needs exactly one accepted commit, even when nothing changed: resubmit the committedEntries, or an empty entry set when there are none; an empty set clears the head only when no committed entry still has valid support. A second commit after one is accepted is rejected. Record deferrals and no-change reasons with runbook_write.`,
 			false,
 			z.object({
 				agentId: z.string().min(1),
@@ -1073,7 +1073,7 @@ export function createDreamingCapabilities(params: CreateDreamingCapabilitiesPar
 		capability(
 			"apply_ontology_ops",
 			"Apply ontology operations",
-			'Apply every semantic write through the daemon audit seam in one ordered request, in one agent scope (pass the agentId whose graph you are maintaining — hygiene attention records belong to the agent that flagged them). The daemon validates every input, citation, and resolvable target before creating flags or applying bounded, yielding writer transactions; each operation and its provenance resolution remains atomic, while an individual operation failure does not block later operations. If a writer transaction fails after earlier transactions committed, the result has `retryable: true` and `retryFrom`; retry only the uncommitted suffix. Do not replay returned items, and replace any earlier `attention:$<index>` references with `attention:<uuid>` built from the flag result `result.attentionId` before retrying. Hygiene ops (flag, archive_*, merge_entities) cite provenance: "attention:$<index>" for a flag earlier in the request, or "attention:<uuid>" from a prior request. decline_attention closes a pending attention record you inspected and judged to keep. Content-bearing ops cite evidence with exact quotes from canonical episodic evidence in that scope.',
+			'Apply every semantic write through the daemon audit seam in one ordered request, in one agent scope (pass the agentId whose graph you are maintaining — hygiene attention records belong to the agent that flagged them). The daemon validates every input, citation, and resolvable target before creating flags or applying bounded, yielding writer transactions; each operation and its provenance resolution remains atomic, while an individual operation failure does not block later operations. If a writer transaction fails after earlier transactions committed, the result has `retryable: true` and `retryFrom`; retry only the uncommitted suffix. If the daemon cannot tell whether an operation committed, the result has `retryable: false` and `outcomeUnknown` listing those indexes; inspect the graph before sending them again. Do not replay returned items, and replace any earlier `attention:$<index>` references with `attention:<uuid>` built from the flag result `result.attentionId` before retrying. Hygiene ops (flag, archive_*, merge_entities) cite provenance: "attention:$<index>" for a flag earlier in the request, or "attention:<uuid>" from a prior request. decline_attention closes a pending attention record you inspected and judged to keep. Content-bearing ops cite evidence with exact quotes from canonical episodic evidence in that scope.',
 			false,
 			z.object({
 				agentId: z.string().min(1),
@@ -1095,8 +1095,9 @@ export function createDreamingCapabilities(params: CreateDreamingCapabilitiesPar
 				return {
 					ok: result.ok,
 					...(result.error ? { error: result.error } : {}),
-					...(result.retryable === true ? { retryable: true } : {}),
+					...(result.retryable !== undefined ? { retryable: result.retryable } : {}),
 					...(result.retryFrom !== undefined ? { retryFrom: result.retryFrom } : {}),
+					...(result.outcomeUnknown !== undefined ? { outcomeUnknown: result.outcomeUnknown } : {}),
 					items: result.items,
 				};
 			},

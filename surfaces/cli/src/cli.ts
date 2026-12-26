@@ -93,7 +93,7 @@ import { flushCliTelemetry, recordCommandInvoked } from "./features/telemetry.js
 import { signetBanner } from "./lib/banner.js";
 import { registerCliPreAction } from "./lib/cli-pre-action.js";
 import { createDaemonClient, readDaemonUrlConfig, requireRunningDaemon, saveDaemonLoginUrl } from "./lib/daemon.js";
-import { createOfflineSecretApiCall, createSecretCommandApiCall } from "./lib/secrets.js";
+import { createDaemonWorkspaceProbe, createOfflineSecretApiCall, createSecretCommandApiCall } from "./lib/secrets.js";
 import {
 	checkForUpdates,
 	getUpdateState,
@@ -768,7 +768,7 @@ const offlineSecretApiCall = createOfflineSecretApiCall();
 const secretCommandApiCall = createSecretCommandApiCall({
 	daemonApiCall: secretApiCall,
 	offlineApiCall: offlineSecretApiCall,
-	isDaemonRunning,
+	daemonWorkspace: createDaemonWorkspaceProbe(fetchDaemonResult),
 	agentsDir: AGENTS_DIR,
 });
 const SKILLS_DIR = join(AGENTS_DIR, "skills");

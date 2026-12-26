@@ -29,6 +29,11 @@ import {
 	listOAuthProviderMetadata,
 	startOAuthLogin,
 } from "../../inference/providers/oauth.js";
+import {
+	type AccountModelList,
+	connectedAccountModels,
+	warmConnectedAccountModels,
+} from "../../inference/providers/account-models.js";
 import { getInferenceRouterOrNull } from "../../inference/router/router.js";
 import { createDreamingAgentTools } from "../../dreaming/tools/agent-tools";
 import { getDreamingCapability } from "../../dreaming/operations/capabilities";
@@ -1228,8 +1233,11 @@ export function mountInferenceRoutes(app: Hono, opts: InferenceRouteOptions = {}
 		> = {};
 		const modelErrors: Record<string, string> = {};
 		const recommendedModels: Record<string, string> = {};
+		const modelAccess: Record<string, AccountModelList> = {};
 		for (const provider of providers) {
 			try {
+				const accountModels = await connectedAccountModels(provider);
+				if (accountModels) modelAccess[provider] = accountModels;
 				const available = getModels(provider).filter((m) => m.input.includes("text"));
 				const defaultId =
 					provider === "openai-codex" || provider === "openai"
@@ -1253,6 +1261,7 @@ export function mountInferenceRoutes(app: Hono, opts: InferenceRouteOptions = {}
 			providers,
 			models,
 			modelErrors,
+			modelAccess,
 			recommendedModels,
 			oauthProviders,
 			acpxAgents: ["claude", "codex", "opencode", "gemini", "pi", "openclaw", "kimi"],
@@ -1267,9 +1276,13 @@ export function mountInferenceRoutes(app: Hono, opts: InferenceRouteOptions = {}
 	app.post("/api/inference/oauth/login/:id", (c) => {
 		try {
 			if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
+			const providerId = c.req.param("id");
 			const login = startOAuthLogin(
-				c.req.param("id"),
-				() => getInferenceRouterOrNull()?.invalidateCredentialState(),
+				providerId,
+				() => {
+					getInferenceRouterOrNull()?.invalidateCredentialState(providerId);
+					warmConnectedAccountModels(providerId);
+				},
 				c.req.raw.signal,
 			);
 			return new Response(login.stream, {
@@ -1305,8 +1318,9 @@ export function mountInferenceRoutes(app: Hono, opts: InferenceRouteOptions = {}
 
 	app.post("/api/inference/oauth/disconnect/:id", async (c) => {
 		try {
-			const disconnected = await disconnectOAuthProvider(c.req.param("id"));
-			getInferenceRouterOrNull()?.invalidateCredentialState();
+			const providerId = c.req.param("id");
+			const disconnected = await disconnectOAuthProvider(providerId);
+			getInferenceRouterOrNull()?.invalidateCredentialState(providerId);
 			return c.json({ success: true, disconnected });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "OAuth disconnect failed";

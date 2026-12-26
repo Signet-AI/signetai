@@ -633,7 +633,17 @@ const demoDreamStatus: DreamStatus = {
 			tokensOutput: 3080,
 			tokensCacheRead: 12400,
 			tokensCacheWrite: 0,
-			tokensCost: 0.018,
+			tokensCost: 0,
+			inferenceTargets: [
+				{
+					targetRef: "chatgpt-dreaming/default",
+					account: "chatgpt",
+					kind: "subscription_session",
+					ok: true,
+					tokens: 41280,
+					cost: 0,
+				},
+			],
 			mutationsApplied: 37,
 			mutationsSkipped: 2,
 			mutationsFailed: 0,
@@ -654,6 +664,9 @@ const demoDreamStatus: DreamStatus = {
 			tokensCacheRead: 9000,
 			tokensCacheWrite: 0,
 			tokensCost: 0.031,
+			inferenceTargets: [
+				{ targetRef: "openai/default", account: "openai-key", kind: "api", ok: true, tokens: 61000, cost: 0.031 },
+			],
 			mutationsApplied: 84,
 			mutationsSkipped: 0,
 			mutationsFailed: 0,

@@ -1,7 +1,7 @@
 import { readScopeSql, resolveReadScope, type ReadScope } from "../recall/scope/read-scope";
 import { prepareTypedStatement, type WriteDb } from "../db/owner/accessor";
 import { dbOwnerOrganizationPurge, dbOwnerTranscriptOperation, getDbOwner } from "../db/owner/runtime";
-import type { TranscriptDeleteResult } from "../transcripts/store/lifecycle";
+import { RetainedUnattributedTally, type TranscriptDeleteResult } from "../transcripts/store/lifecycle";
 import {
 	derivedPurgeOutcome,
 	purgeArtifactRecordInTx,
@@ -432,6 +432,7 @@ export async function runOffboardPurge(
 		session_summaries: 0,
 		session_transcripts: 0,
 	};
+	const retained = new RetainedUnattributedTally();
 	let blocked = false;
 	let hiddenMaterialRemains = false;
 	const purgeDerived = async () => {
@@ -485,6 +486,7 @@ export async function runOffboardPurge(
 			);
 			if (result.status !== "complete") throw new Error(`Transcript purge did not complete: ${result.status}`);
 			removed.session_transcripts = (removed.session_transcripts ?? 0) + 1;
+			retained.record(row.agent_id, result.retainedUnattributedFiles);
 			for (const table of ["session_claims", "memory_thread_heads", "session_memories"]) {
 				for (;;) {
 					if (Date.now() >= deadline) break;
@@ -527,7 +529,12 @@ export async function runOffboardPurge(
 	await organizationWrite([
 		statement("UPDATE org_jobs SET status=?,progress_json=?,finished_at=? WHERE id=?", [
 			status,
-			JSON.stringify({ removed, residual, ...(hiddenMaterialRemains ? { reason: "hidden_material_remains" } : {}) }),
+			JSON.stringify({
+				removed,
+				residual,
+				retainedUnattributed: retained.report(),
+				...(hiddenMaterialRemains ? { reason: "hidden_material_remains" } : {}),
+			}),
 			new Date().toISOString(),
 			jobId,
 		]),
@@ -536,7 +543,7 @@ export async function runOffboardPurge(
 			classificationId ? "classification.author_purged" : "user.purged",
 			classificationId ? "classification" : "user",
 			classificationId ?? userId,
-			{ removed, residual, status, userId, jobId },
+			{ removed, residual, retainedUnattributed: retained.report(), status, userId, jobId },
 		),
 	]);
 }

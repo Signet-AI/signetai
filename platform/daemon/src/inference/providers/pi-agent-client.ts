@@ -57,6 +57,7 @@ export async function createWorkerAgentSession(
 	let activeTools = tools;
 	let activeModel = input.model;
 	const listeners = new Set<(event: AgentSessionEvent) => void>();
+	const usageListeners = new Set<() => void>();
 	const toolCalls = new Set<Promise<void>>();
 	let stats: SessionStats | undefined;
 	let usages: readonly Usage[] | undefined;
@@ -112,6 +113,11 @@ export async function createWorkerAgentSession(
 			}
 		}
 		if (message.type === "error") fail(new Error(message.message));
+		if (message.type === "usage") {
+			stats = message.stats;
+			usages = message.usages;
+			for (const listener of usageListeners) listener();
+		}
 		if (message.type === "complete") {
 			stats = message.stats;
 			usages = message.usages;
@@ -283,6 +289,10 @@ export async function createWorkerAgentSession(
 		subscribe(listener) {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
+		},
+		subscribeUsage(listener) {
+			usageListeners.add(listener);
+			return () => usageListeners.delete(listener);
 		},
 		getSystemPrompt: () => input.systemPrompt,
 		getSessionId: () => sessionId,

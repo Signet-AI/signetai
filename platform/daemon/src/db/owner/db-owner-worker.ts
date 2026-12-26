@@ -808,12 +808,9 @@ export function runDbOwnerWorker(): void {
 	async function executeDreamingPassFinalize(
 		request: Extract<DbOwnerJob["request"], { readonly kind: "dreaming_pass_finalize" }>,
 		context: JobExecutionContext,
-	): Promise<null> {
+	): Promise<string> {
 		const { finalizeDreamingPassInDb } = await import("../../dreaming/passes/dreaming");
-		withBusyRetry(() => {
-			finalizeDreamingPassInDb(db as never, request.input);
-			return null;
-		}, context);
+		const summary = withBusyRetry(() => finalizeDreamingPassInDb(db as never, request.input), context);
 		if (request.input.mode === "incremental-content") {
 			try {
 				const { executeMemoryHead } = await import("../../dreaming/head/owner");
@@ -834,7 +831,7 @@ export function runDbOwnerWorker(): void {
 				);
 			}
 		}
-		return null;
+		return summary;
 	}
 
 	async function executeDreamingReviewDue(
@@ -1808,6 +1805,16 @@ export function runDbOwnerWorker(): void {
 		if (job.request.kind === "dreaming_pass_finalize") return executeDreamingPassFinalize(job.request, context);
 		if (job.request.kind === "dreaming_review_due") return await executeDreamingReviewDue(job.request);
 		if (job.request.kind === "dreaming_evidence_classify") return await executeDreamingEvidenceClassify(job.request);
+		if (job.request.kind === "dreaming_operations_step") {
+			const { runDreamingOperationsStep } = await import("../../dreaming/operations/operations");
+			const { getDbAccessor } = await import("./accessor");
+			const step = job.request.input;
+			return await runDreamingOperationsStep(getDbAccessor(), step, (operation) => {
+				const value = withBusyRetry(() => operation(db));
+				if (step.kind === "write") context.committed = true;
+				return value;
+			});
+		}
 		if (job.request.kind === "dreaming_evidence_manual_requeue") {
 			if (job.lane !== "write") throw new Error("Manual requeue requires the write lane");
 			const input = job.request.input;

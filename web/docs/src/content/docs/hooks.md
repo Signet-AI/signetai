@@ -36,7 +36,7 @@ If you build an integration, send `project` with [`POST /api/hooks/compaction-co
 
 Signet recognizes these `reason` values: `clear`, `session.deleted`, `session_branch`, `session_fork`, `session_shutdown`, `session_switch`, and `stale-session-sweep`. With any other reason, or none, it captures a transcript only if the request references an [upload](/api/sessions-hooks/#post-apihookssession-enduploads). `clear` resets the session without capturing it; each of the other reasons queues transcript capture. The daemon closes abandoned sessions itself with `stale-session-sweep`.
 
-`queued: true` in the response means capture was accepted, not finished. A capture that repeatedly crashes the daemon is quarantined, and its transcript is kept. After you fix the cause, retry it with `signet repair queue requeue --tables capture --apply`.
+`queued: true` in the response means capture was accepted, not finished. A capture that fails five times is marked dead. One that repeatedly crashes the daemon is quarantined, and its transcript is kept. After you fix the cause, retry both with `signet repair queue requeue --tables capture --apply`.
 
 ## Stable and dynamic context
 

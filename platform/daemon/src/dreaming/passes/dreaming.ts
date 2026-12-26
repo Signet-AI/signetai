@@ -282,11 +282,22 @@ import type {
 	LlmUsage,
 } from "@signet/core";
 import type { WriteAuthor } from "../../auth/audit-owner";
+import {
+	type DreamingInferenceAttempt,
+	DreamingInferenceError,
+	type DreamingInferenceTarget,
+	type DreamingPassUsage,
+	dreamingPassUsage,
+	dreamingUsageCheckpoint,
+	inferenceTargetsJson,
+	parseDreamingInferenceTargets,
+} from "./usage";
 import { authoredAuditStatements } from "../../auth/audit-owner";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { DbOwnerDeadlineError, DbOwnerDiedError } from "../../db/owner/client";
 import {
 	type DbOwnerMaintenance,
+	type DbOwnerMaintenanceOptions,
 	ownerDreamingEpisodicBacklog,
 	ownerDreamingEpisodicBacklogExists,
 	ownerDreamingEpisodicBacklogProbe,
@@ -333,7 +344,11 @@ import { admitSessionTranscriptInDb } from "../../transcripts/store/session-tran
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { upsertThreadHead } from "../../memory/thread-heads";
 import { createDreamingAgentTools } from "../tools/agent-tools";
-import { enqueueDreamingAttentionInTx, getDreamingAttentionWorkloadDiagnostics } from "./attention";
+import {
+	DREAMING_CONTENT_ATTENTION_KINDS,
+	enqueueDreamingAttentionInTx,
+	getDreamingAttentionWorkloadDiagnostics,
+} from "./attention";
 import type { DreamingToolCallTrace } from "../operations/capabilities";
 import { DREAMING_CAPABILITY_IDS, dreamingEvidencePageChars, listDreamingAttention } from "../operations/capabilities";
 import { renderDreamingEvidence, sanitizeTranscriptForDreaming } from "../evidence/evidence";
@@ -341,6 +356,7 @@ import {
 	deliveredOffsetForSource,
 	evidenceContentSha256,
 	failedOperationEvidence,
+	heldDreamingEvidenceSummary,
 	recordDreamingEvidenceConsumptionInTx,
 	resolveImportedSourceAttentionInTx,
 	SEEN_IMPORTED_SOURCE_ATTENTION_SQL,
@@ -422,9 +438,10 @@ export async function enqueueDreamingHygieneAttention(
 	caps?: GraphHygieneCaps,
 	ownerMaintenance?: DbOwnerMaintenance,
 	compartmentId: number | null = null,
+	budget?: DreamingOwnerBudget,
 ): Promise<number> {
 	const input: DbOwnerDreamingHygieneAttention = { agentId, limit, caps, compartmentId };
-	const options = { deadlineMs: 60_000, estimatedWorkUnits: 100 };
+	const options = budgetedOwnerOptions(60_000, 100, budget);
 	if (ownerMaintenance) return await ownerMaintenance.dreamingHygieneAttention(input, options);
 	return await runDbOwnerDomainOperation(accessor, {
 		runWithOwner: async (owner) => await ownerDreamingHygieneAttention(owner, input, options),
@@ -450,11 +467,12 @@ export async function enqueueDreamingSurprisalAttention(
 	cfg: DreamingConfig,
 	ownerMaintenance?: DbOwnerMaintenance,
 	compartmentId: number | null = null,
+	budget?: DreamingOwnerBudget,
 ): Promise<DreamingSurprisalSelection | null> {
 	const surprisal = cfg.surprisal;
 	if (!surprisal?.enabled) return null;
 	const input: DbOwnerDreamingSurprisalAttention = { agentId, config: surprisal, compartmentId };
-	const options = { deadlineMs: 60_000, estimatedWorkUnits: 500 };
+	const options = budgetedOwnerOptions(60_000, 500, budget);
 	const selection = ownerMaintenance
 		? await ownerMaintenance.dreamingSurprisalAttention(input, options)
 		: await runDbOwnerDomainOperation(accessor, {
@@ -554,6 +572,7 @@ export interface DreamingPassRow extends Partial<Omit<import("@signet/core-bindi
 	readonly tokensCacheWrite: number | null;
 	readonly tokensPeakContext: number | null;
 	readonly tokensCost: number | null;
+	readonly inferenceTargets: readonly DreamingInferenceTarget[] | null;
 	readonly mutationsApplied: number | null;
 	readonly mutationsSkipped: number | null;
 	readonly mutationsFailed: number | null;
@@ -561,6 +580,19 @@ export interface DreamingPassRow extends Partial<Omit<import("@signet/core-bindi
 	readonly error: string | null;
 	readonly policyHash: string | null;
 	readonly policySource: "default" | "custom" | null;
+}
+
+type StoredDreamingPass = Omit<DreamingPassRow, "inferenceTargets"> & {
+	readonly inferenceTargetsJson: string | null;
+};
+
+function readDreamingPassRow<T extends StoredDreamingPass>({
+	inferenceTargetsJson,
+	...row
+}: T): Omit<T, "inferenceTargetsJson"> & {
+	readonly inferenceTargets: readonly DreamingInferenceTarget[] | null;
+} {
+	return { ...row, inferenceTargets: parseDreamingInferenceTargets(inferenceTargetsJson) };
 }
 
 export interface DreamingWorkloadDiagnostics {
@@ -638,6 +670,7 @@ export interface DreamingAgentExecutor {
 		readonly timeoutMs: number;
 		readonly maxTokens?: number;
 		readonly onEvent?: (event: unknown) => void;
+		readonly onUsage?: (attempts: readonly DreamingInferenceAttempt[]) => void;
 		readonly onSessionInfo?: (info: {
 			readonly sessionId?: string;
 			readonly model?: string;
@@ -645,7 +678,7 @@ export interface DreamingAgentExecutor {
 		}) => void;
 	}): Promise<{
 		readonly summary?: string;
-		readonly usage?: LlmUsage | null;
+		readonly attempts?: readonly DreamingInferenceAttempt[];
 		readonly attribution?: DreamingPassAttribution | null;
 	}>;
 }
@@ -658,6 +691,7 @@ export interface DreamingPassAttribution {
 }
 
 const DREAMING_WORKLOAD_CLASS = "memory_extraction";
+const DREAMING_USAGE_CHECKPOINT_MS = 15_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -727,6 +761,92 @@ export async function getDreamingState(
 	};
 }
 
+export interface DreamingOwnerBudget {
+	readonly deadlineMs: number;
+	readonly signal: AbortSignal;
+}
+
+function budgetedOwnerOptions(
+	deadlineMs: number,
+	estimatedWorkUnits: number,
+	budget?: DreamingOwnerBudget,
+): DbOwnerMaintenanceOptions {
+	return budget === undefined
+		? { deadlineMs, estimatedWorkUnits }
+		: { deadlineMs: Math.max(1, Math.min(deadlineMs, budget.deadlineMs)), estimatedWorkUnits, signal: budget.signal };
+}
+
+export interface DreamingScheduleScope {
+	readonly agentId: string;
+	readonly compartmentId: number | null;
+	readonly consecutiveFailures: number;
+	readonly lastFailureAt: string | null;
+	readonly lastPassAt: string | null;
+	readonly hygieneAttention: boolean;
+	readonly contentAttention: boolean;
+	readonly continuation: boolean;
+	readonly contentServedAt: number | null;
+	readonly stateUpdatedAt: number | null;
+}
+
+export async function readDreamingScheduleSnapshot(
+	accessor: DbAccessor,
+	partitions: readonly { readonly agentId: string; readonly compartmentId: number | null }[],
+	ownerMaintenance?: DbOwnerMaintenance,
+	budget?: DreamingOwnerBudget,
+): Promise<readonly DreamingScheduleScope[]> {
+	if (partitions.length === 0) return [];
+	const kinds = DREAMING_CONTENT_ATTENTION_KINDS.map(() => "?").join(",");
+	const rows = await ownerQueryAll<{
+		agentId: string;
+		compartmentId: number | null;
+		consecutiveFailures: number;
+		lastFailureAt: string | null;
+		lastPassAt: string | null;
+		hygieneAttention: number;
+		contentAttention: number;
+		continuation: number;
+		contentServedAt: number | null;
+		stateUpdatedAt: number | null;
+	}>(
+		ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(accessor)),
+		"dreaming.schedule.snapshot",
+		`WITH p AS (
+			SELECT json_extract(value, '$[0]') AS agent_id, json_extract(value, '$[1]') AS compartment_id FROM json_each(?)
+		)
+		SELECT p.agent_id AS agentId, p.compartment_id AS compartmentId,
+			COALESCE(s.consecutive_failures, 0) AS consecutiveFailures,
+			s.last_failure_at AS lastFailureAt, s.last_pass_at AS lastPassAt,
+			EXISTS (SELECT 1 FROM dreaming_attention WHERE dreaming_attention.agent_id = p.agent_id
+				AND dreaming_attention.compartment_id IS p.compartment_id AND resolved_at IS NULL AND kind = 'hygiene') AS hygieneAttention,
+			EXISTS (SELECT 1 FROM dreaming_attention WHERE dreaming_attention.agent_id = p.agent_id
+				AND dreaming_attention.compartment_id IS p.compartment_id AND resolved_at IS NULL AND kind IN (${kinds})
+				AND NOT ${STALLED_EVIDENCE_ATTENTION_SQL} AND NOT ${SEEN_IMPORTED_SOURCE_ATTENTION_SQL}) AS contentAttention,
+			EXISTS (SELECT 1 FROM dreaming_evidence_consumption c WHERE c.agent_id = p.agent_id AND c.pass_id = s.last_pass_id
+				AND c.delivered_offset > 0 AND c.delivered_offset < c.source_length
+				AND NOT EXISTS (SELECT 1 FROM dreaming_evidence_reviews der WHERE der.agent_id = c.agent_id
+					AND der.source_kind = c.source_kind AND der.source_id = c.source_id
+					AND der.source_captured_at = c.source_captured_at AND der.source_entry_id = c.source_entry_id
+					AND der.source_revision = c.source_revision)) AS continuation,
+			(SELECT (julianday(dp.created_at) - 2440587.5) * 86400000.0 FROM dreaming_passes dp
+				WHERE dp.agent_id = p.agent_id AND dp.compartment_id IS p.compartment_id AND dp.mode = 'incremental-content'
+				ORDER BY dp.created_at DESC LIMIT 1) AS contentServedAt,
+			(julianday(s.updated_at) - 2440587.5) * 86400000.0 AS stateUpdatedAt
+		FROM p LEFT JOIN dreaming_state s ON s.agent_id = p.agent_id AND s.compartment_id IS p.compartment_id`,
+		[
+			JSON.stringify(partitions.map((partition) => [partition.agentId, partition.compartmentId])),
+			...DREAMING_CONTENT_ATTENTION_KINDS,
+		],
+		budgetedOwnerOptions(30_000, Math.min(DB_OWNER_MAX_WORK_UNITS, partitions.length), budget),
+	);
+	return rows.map((row) => ({
+		...row,
+		hygieneAttention: row.hygieneAttention === 1,
+		contentAttention: row.contentAttention === 1,
+		continuation: row.continuation === 1,
+	}));
+}
+
 function resetDreamingTokens(
 	db: WriteDb,
 	agentId: string,
@@ -740,8 +860,6 @@ function resetDreamingTokens(
 		(agent_id, compartment_id, consecutive_failures, last_failure_at, last_pass_at, evidence_cursor, last_pass_id, last_pass_mode)
 		VALUES (?, ?, 0, NULL, ?, ?, ?, ?)
 		ON CONFLICT(agent_id, COALESCE(compartment_id,0)) DO UPDATE SET
-			consecutive_failures = CASE WHEN julianday(dreaming_state.last_failure_at) > julianday(excluded.last_pass_at) THEN dreaming_state.consecutive_failures ELSE 0 END,
-			last_failure_at = CASE WHEN julianday(dreaming_state.last_failure_at) > julianday(excluded.last_pass_at) THEN dreaming_state.last_failure_at ELSE NULL END,
 			last_pass_at = CASE WHEN julianday(dreaming_state.last_pass_at) > julianday(excluded.last_pass_at) OR excluded.last_pass_at IS NULL THEN dreaming_state.last_pass_at ELSE excluded.last_pass_at END,
 			evidence_cursor = CASE WHEN julianday(dreaming_state.last_pass_at) > julianday(excluded.last_pass_at) THEN dreaming_state.evidence_cursor ELSE excluded.evidence_cursor END,
 			last_pass_id = CASE WHEN julianday(dreaming_state.last_pass_at) > julianday(excluded.last_pass_at) THEN dreaming_state.last_pass_id ELSE excluded.last_pass_id END,
@@ -756,26 +874,64 @@ function resetDreamingTokens(
 	);
 }
 
+const CLEAR_DREAMING_FAILURES_SQL = `UPDATE dreaming_state SET consecutive_failures = 0, last_failure_at = NULL, updated_at = datetime('now')
+	WHERE agent_id = ? AND compartment_id IS ? AND (consecutive_failures > 0 OR last_failure_at IS NOT NULL)
+	AND (last_failure_at IS NULL OR julianday(last_failure_at) <= (SELECT julianday(started_at) FROM dreaming_passes WHERE id = ?))`;
+
+function clearDreamingFailuresInTx(
+	db: WriteDb,
+	scopes: readonly string[],
+	passId: string,
+	compartmentId: number | null,
+): void {
+	const clear = db.prepare(CLEAR_DREAMING_FAILURES_SQL);
+	for (const scope of new Set(scopes)) clear.run(scope, compartmentId, passId);
+}
+
+export async function recordDreamingBacklogProbes(
+	accessor: DbAccessor,
+	probes: readonly { readonly agentId: string; readonly compartmentId: number | null; readonly tokens: number }[],
+	budget?: DreamingOwnerBudget,
+): Promise<void> {
+	if (probes.length === 0) return;
+	await ownerTransaction(
+		await getDbOwnerForAccessor(accessor),
+		"dreaming.state.record-backlog-probe",
+		probes.map((probe) =>
+			ownerRunStatement(
+				`INSERT INTO dreaming_state (agent_id, compartment_id, tokens_since_last_pass, updated_at)
+				 VALUES (?, ?, ?, strftime('%Y-%m-%d %H:%M:%f', 'now'))
+				 ON CONFLICT(agent_id, COALESCE(compartment_id,0)) DO UPDATE SET
+				 tokens_since_last_pass = excluded.tokens_since_last_pass,
+				 updated_at = excluded.updated_at`,
+				[probe.agentId, probe.compartmentId, Math.max(0, Math.floor(probe.tokens))],
+			),
+		),
+		budgetedOwnerOptions(30_000, probes.length, budget),
+	);
+}
+
 export async function recordDreamingFailure(
 	accessor: DbAccessor,
-	agentId: string,
+	scopes: readonly string[],
 	compartmentId: number | null = null,
 ): Promise<void> {
+	const unique = [...new Set(scopes)];
 	await ownerTransaction(
 		await getDbOwnerForAccessor(accessor),
 		"dreaming.state.record-failure",
-		[
+		unique.map((scope) =>
 			ownerRunStatement(
 				`INSERT INTO dreaming_state (agent_id, compartment_id, tokens_since_last_pass, consecutive_failures, last_failure_at)
-				 VALUES (?, ?, 0, 1, datetime('now'))
+				 VALUES (?, ?, 0, 1, strftime('%Y-%m-%d %H:%M:%f', 'now'))
 				 ON CONFLICT(agent_id, COALESCE(compartment_id,0)) DO UPDATE SET
 				 consecutive_failures = dreaming_state.consecutive_failures + 1,
-				 last_failure_at = datetime('now'),
+				 last_failure_at = strftime('%Y-%m-%d %H:%M:%f', 'now'),
 				 updated_at = datetime('now')`,
-				[agentId, compartmentId],
+				[scope, compartmentId],
 			),
-		],
-		{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
+		),
+		{ deadlineMs: 30_000, estimatedWorkUnits: unique.length },
 	);
 }
 const EVIDENCE_WATERMARK_FLOOR_MS = Date.parse(EPISODIC_CAPTURED_AT_FLOOR);
@@ -904,7 +1060,48 @@ export async function createDreamingPassThroughOwner(
 	}
 }
 
-async function failDreamingPass(accessor: DbAccessor, passId: string, error: string): Promise<void> {
+function passUsageValues(spent: DreamingPassUsage): readonly (number | string | null)[] {
+	const usage = spent.usage;
+	return [
+		usage?.totalTokens ?? null,
+		usage?.inputTokens ?? null,
+		usage?.outputTokens ?? null,
+		usage?.cacheReadTokens ?? null,
+		usage?.cacheCreationTokens ?? null,
+		usage?.peakContextTokens ?? null,
+		usage?.totalCost ?? null,
+		inferenceTargetsJson(spent),
+	];
+}
+
+async function checkpointDreamingPassUsage(
+	accessor: DbAccessor,
+	passId: string,
+	spent: DreamingPassUsage,
+): Promise<void> {
+	await ownerTransaction(
+		await getDbOwnerForAccessor(accessor),
+		"dreaming.pass.usage-checkpoint",
+		[
+			ownerRunStatement(
+				`UPDATE dreaming_passes
+				 SET tokens_consumed = ?, tokens_input = ?, tokens_output = ?,
+				     tokens_cache_read = ?, tokens_cache_write = ?, tokens_peak_context = ?, tokens_cost = ?,
+				     inference_targets_json = ?
+				 WHERE id = ? AND status = 'running'`,
+				[...passUsageValues(spent), passId],
+			),
+		],
+		{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
+	);
+}
+
+async function failDreamingPass(
+	accessor: DbAccessor,
+	passId: string,
+	error: string,
+	spent: DreamingPassUsage,
+): Promise<void> {
 	await ownerTransaction(
 		await getDbOwnerForAccessor(accessor),
 		"dreaming.pass.fail",
@@ -913,9 +1110,12 @@ async function failDreamingPass(accessor: DbAccessor, passId: string, error: str
 				`UPDATE dreaming_passes
 				 SET status = 'failed',
 				     completed_at = datetime('now'),
-				     error = ?
+				     error = ?,
+				     tokens_consumed = ?, tokens_input = ?, tokens_output = ?,
+				     tokens_cache_read = ?, tokens_cache_write = ?, tokens_peak_context = ?, tokens_cost = ?,
+				     inference_targets_json = ?
 				 WHERE id = ?`,
-				[error, passId],
+				[error, ...passUsageValues(spent), passId],
 			),
 		],
 		{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
@@ -968,7 +1168,7 @@ export async function getDreamingPasses(
 	readScope?: ReadScope,
 ): Promise<readonly DreamingPassRow[]> {
 	const predicate = dreamingReadPredicate("", readScope);
-	const rows = await ownerQueryAll<DreamingPassRow>(
+	const rows = await ownerQueryAll<StoredDreamingPass>(
 		await getDbOwnerForAccessor(accessor),
 		"dreaming.passes.list",
 		`SELECT agent_id AS agentId, id, mode, status, started_at AS startedAt,
@@ -976,7 +1176,7 @@ export async function getDreamingPasses(
 		        tokens_input AS tokensInput, tokens_output AS tokensOutput,
 		        tokens_cache_read AS tokensCacheRead, tokens_cache_write AS tokensCacheWrite,
 		        tokens_peak_context AS tokensPeakContext,
-		        tokens_cost AS tokensCost,
+		        tokens_cost AS tokensCost, inference_targets_json AS inferenceTargetsJson,
 		        mutations_applied AS mutationsApplied,
 		        mutations_skipped AS mutationsSkipped,
 		        mutations_failed AS mutationsFailed,
@@ -989,7 +1189,7 @@ export async function getDreamingPasses(
 		[...(readScope ? [] : [agentId]), ...predicate.args, limit],
 		{ deadlineMs: 30_000, estimatedWorkUnits: Math.max(1, Math.min(limit, 100)) },
 	);
-	return withDreamPassReview(rows, readScope);
+	return withDreamPassReview(rows.map(readDreamingPassRow), readScope);
 }
 
 export interface DreamingPassPolicyRecord {
@@ -1040,7 +1240,7 @@ function dreamingPassSelect(includeAgent = false): string {
 				tokens_input AS tokensInput, tokens_output AS tokensOutput,
 				tokens_cache_read AS tokensCacheRead, tokens_cache_write AS tokensCacheWrite,
 		        tokens_peak_context AS tokensPeakContext,
-				tokens_cost AS tokensCost,
+				tokens_cost AS tokensCost, inference_targets_json AS inferenceTargetsJson,
 				mutations_applied AS mutationsApplied,
 				mutations_skipped AS mutationsSkipped,
 				mutations_failed AS mutationsFailed,
@@ -1056,14 +1256,16 @@ export async function getDreamingPass(
 	options: DreamingPassReadOptions = {},
 ): Promise<DreamingPassScope | null> {
 	const predicate = dreamingReadPredicate("", options.readScope);
-	const row = await ownerQueryOne<DreamingPassScope>(
+	const row = await ownerQueryOne<StoredDreamingPass & { readonly agentId: string }>(
 		await getDbOwnerForAccessor(accessor),
 		"dreaming.pass.read",
 		`${dreamingPassSelect(true)} WHERE ${options.readScope ? "1=1" : "agent_id = ?"} AND id = ? ${predicate.sql} LIMIT 1`,
 		[...(options.readScope ? [] : [agentId]), passId, ...predicate.args],
 		{ deadlineMs: 30_000, estimatedWorkUnits: 1, signal: options.signal },
 	);
-	return row ? ((await withDreamPassReview([row], options.readScope, options.signal))[0] ?? null) : null;
+	return row
+		? ((await withDreamPassReview([readDreamingPassRow(row)], options.readScope, options.signal))[0] ?? null)
+		: null;
 }
 
 export async function getActiveDreamingPasses(
@@ -1072,14 +1274,14 @@ export async function getActiveDreamingPasses(
 	options: DreamingPassReadOptions = {},
 ): Promise<readonly DreamingPassScope[]> {
 	const predicate = dreamingReadPredicate("", options.readScope);
-	const rows = await ownerQueryAll<DreamingPassScope>(
+	const rows = await ownerQueryAll<StoredDreamingPass & { readonly agentId: string }>(
 		await getDbOwnerForAccessor(accessor),
 		"dreaming.passes.active",
 		`${dreamingPassSelect(true)} WHERE ${options.readScope ? "1=1" : "agent_id = ?"} AND status = 'running' ${predicate.sql} ORDER BY started_at ASC, id ASC`,
 		[...(options.readScope ? [] : [agentId]), ...predicate.args],
 		{ deadlineMs: 30_000, estimatedWorkUnits: 10, signal: options.signal },
 	);
-	return withDreamPassReview(rows, options.readScope, options.signal);
+	return withDreamPassReview(rows.map(readDreamingPassRow), options.readScope, options.signal);
 }
 
 const DREAMING_CODEMODE_PROMPT =
@@ -1878,6 +2080,7 @@ async function executeDreamingAgentPass(
 	let toolCallSequence = 0;
 	let applied = 0;
 	let failed = 0;
+	let attempts: readonly DreamingInferenceAttempt[] = [];
 	try {
 		const historyScopes = liveOptions?.userRequest !== undefined ? [agentId] : scopes;
 		await ownerTransaction(
@@ -1996,7 +2199,7 @@ ${JSON.stringify(liveOptions.userRequest)}
 									 (agent_id, compartment_id, consecutive_failures, last_failure_at, last_pass_at, evidence_cursor, last_pass_id, last_pass_mode)
 									 VALUES (?, ?, 0, NULL, ?, NULL, ?, ?)
 									 ON CONFLICT(agent_id, COALESCE(compartment_id,0)) DO UPDATE SET
-									   consecutive_failures = 0, last_failure_at = NULL, last_pass_at = CASE WHEN julianday(dreaming_state.last_pass_at) > julianday(excluded.last_pass_at) THEN dreaming_state.last_pass_at ELSE excluded.last_pass_at END,
+									   last_pass_at = CASE WHEN julianday(dreaming_state.last_pass_at) > julianday(excluded.last_pass_at) THEN dreaming_state.last_pass_at ELSE excluded.last_pass_at END,
 									   evidence_cursor = NULL, last_pass_id = excluded.last_pass_id,
 									   last_pass_mode = excluded.last_pass_mode, updated_at = datetime('now')`,
 								[scope, compartmentId, cutoff, passId, mode],
@@ -2005,6 +2208,8 @@ ${JSON.stringify(liveOptions.userRequest)}
 					}
 				}
 			}
+			for (const scope of new Set(scopes))
+				statements.push(ownerRunStatement(CLEAR_DREAMING_FAILURES_SQL, [scope, compartmentId, passId]));
 			await ownerTransaction(await getDbOwnerForAccessor(accessor), "dreaming.pass.complete-no-work", statements, {
 				deadlineMs: 30_000,
 				estimatedWorkUnits: statements.length,
@@ -2172,23 +2377,44 @@ ${JSON.stringify(liveOptions.userRequest)}
 			mode,
 			promptChars: passPrompt.length,
 		});
-		const executorResult = await executor.run({
-			passId,
-			prompt: passPrompt,
-			tools,
-			timeoutMs: cfg.timeout,
-			maxTokens: cfg.maxOutputTokens ?? undefined,
-			onEvent: (event) => {
-				if (isPiCompactionStart(event)) {
-					logger.warn("dreaming", "Pi auto-compaction fired inside a Dreaming pass", {
-						passId,
-						reason: event.reason ?? null,
-					});
-				}
-				publishDreamingAgentEvent(passId, event, live);
-			},
-			onSessionInfo: (info) => publishDreamingSessionInfo(passId, info, live),
-		});
+		const usageCheckpoint = dreamingUsageCheckpoint(
+			(progress) => checkpointDreamingPassUsage(accessor, passId, progress),
+			DREAMING_USAGE_CHECKPOINT_MS,
+			(error) =>
+				logger.warn("dreaming", "Could not checkpoint Dreaming pass usage", {
+					passId,
+					error: error instanceof Error ? error.message : String(error),
+				}),
+		);
+		const executorResult = await executor
+			.run({
+				passId,
+				prompt: passPrompt,
+				tools,
+				timeoutMs: cfg.timeout,
+				maxTokens: cfg.maxOutputTokens ?? undefined,
+				onEvent: (event) => {
+					if (isPiCompactionStart(event)) {
+						logger.warn("dreaming", "Pi auto-compaction fired inside a Dreaming pass", {
+							passId,
+							reason: event.reason ?? null,
+						});
+					}
+					publishDreamingAgentEvent(passId, event, live);
+				},
+				onUsage: (progress) => {
+					attempts = progress;
+					usageCheckpoint.update(progress);
+				},
+				onSessionInfo: (info) => publishDreamingSessionInfo(passId, info, live),
+			})
+			.catch((error: unknown) => {
+				if (error instanceof DreamingInferenceError) attempts = error.attempts;
+				throw error;
+			})
+			.finally(() => usageCheckpoint.close());
+		attempts = executorResult.attempts ?? [];
+		const spent = dreamingPassUsage(attempts);
 		if (mode === "incremental-content" && memoryHeadCommitInput === null) {
 			const rejection = memoryHeadCommitRejection;
 			throw new Error(
@@ -2197,9 +2423,9 @@ ${JSON.stringify(liveOptions.userRequest)}
 					: `Content pass finalization requires a successful memory-head commit: memory_head_commit was rejected (${rejection.code}): ${rejection.error}`,
 			);
 		}
-		const summary = executorResult.summary?.trim() || "Agentic Dreaming pass completed";
+		const reportedSummary = executorResult.summary?.trim() || "Agentic Dreaming pass completed";
 		const attribution = executorResult.attribution ?? null;
-		const usage = executorResult.usage ?? null;
+		const usage = spent.usage;
 		const tokensConsumed = usage?.totalTokens ?? null;
 		const nextWatermarkByScope = new Map<string, string | null>();
 		for (const scope of scopes) {
@@ -2240,9 +2466,10 @@ ${JSON.stringify(liveOptions.userRequest)}
 			cacheCreationTokens: usage?.cacheCreationTokens ?? null,
 			peakContextTokens: usage?.peakContextTokens ?? null,
 			totalCost: usage?.totalCost ?? null,
+			inferenceTargetsJson: inferenceTargetsJson(spent),
 			applied,
 			failed,
-			summary,
+			summary: reportedSummary,
 			rejectedEvidence,
 			memoryHeadCommitInput,
 			hasBacklogByScope: [...hasBacklogByScope].map(([scope, scopeHasBacklog]) => ({
@@ -2251,9 +2478,9 @@ ${JSON.stringify(liveOptions.userRequest)}
 			})),
 			nextWatermarkByScope: [...nextWatermarkByScope].map(([scope, watermark]) => ({ scope, watermark })),
 		};
-		await runDbOwnerDomainOperation(accessor, {
+		const summary = await runDbOwnerDomainOperation<string>(accessor, {
 			runWithOwner: async (owner) => {
-				const finalize = owner.submit<null>(
+				const finalize = owner.submit<string>(
 					{ kind: "dreaming_pass_finalize", input: finalizeInput },
 					{
 						operation: "dreaming.pass.finalize",
@@ -2266,10 +2493,7 @@ ${JSON.stringify(liveOptions.userRequest)}
 				return await finalize.result;
 			},
 			runInline: async ({ write }) => {
-				const result = await write((db) => {
-					finalizeDreamingPassInDb(db, finalizeInput);
-					return null;
-				});
+				const result = await write((db) => finalizeDreamingPassInDb(db, finalizeInput));
 				if (mode === "incremental-content" && compartmentId === null) {
 					try {
 						const projection = await (liveOptions?.memoryHeadReader ?? readCuratedMemoryHead)(agentId);
@@ -2337,8 +2561,9 @@ ${JSON.stringify(liveOptions.userRequest)}
 		const message = error instanceof Error ? error.message : String(error);
 		recordPipelineError("decision", isPipelineTimeout(error) ? "DECISION_TIMEOUT" : "DECISION_INVALID");
 		logger.error("dreaming", "Agentic dreaming pass failed", undefined, { error: message });
+		const spent = dreamingPassUsage(attempts);
 		try {
-			await failDreamingPass(accessor, passId, message);
+			await failDreamingPass(accessor, passId, message, spent);
 		} finally {
 			live.finish(passId, isDreamingPassCancellation(error) ? "cancelled" : "failed", { error: message });
 			recordDreamingPassTelemetry({
@@ -2346,7 +2571,7 @@ ${JSON.stringify(liveOptions.userRequest)}
 				outcome: isDreamingPassCancellation(error) ? "cancelled" : "failed",
 				outcomeCode: isDreamingPassCancellation(error) ? "cancelled" : isPipelineTimeout(error) ? "timeout" : "error",
 				effects: dreamingPassEffects(effects, toolCallSequence, passStartedAtMs),
-				usage: null,
+				usage: spent.usage,
 			});
 		}
 		recordPipelineOperation({
@@ -2471,7 +2696,7 @@ function writeDreamingTranscriptManifestInTx(
 		});
 	}
 }
-export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPassFinalize): void {
+export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPassFinalize): string {
 	const partition = dreamingPassPartition(db, input.passId, input.agentId);
 	for (const scope of input.scopes) dreamingPassPartition(db, input.passId, scope);
 	const peerHeldEvidence = evidenceLeasedByOtherPassesInScopes(db, input.passId, input.scopes);
@@ -2519,6 +2744,9 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		manifest.memoryHead = memoryHeadResult;
 		db.prepare("UPDATE dreaming_passes SET runbook_json = ? WHERE id = ?").run(JSON.stringify(manifest), input.passId);
 	}
+	const failedEvidence = failedOperationEvidence(db, input.passId, input.agentId, input.scopes);
+	const heldEvidenceNote = heldDreamingEvidenceSummary(failedEvidence);
+	const summary = heldEvidenceNote === null ? input.summary : `${input.summary}\n\n${heldEvidenceNote}`;
 	if (input.mode !== "incremental-hygiene") {
 		const runbook = db
 			.prepare("SELECT runbook_json AS runbookJson FROM dreaming_passes WHERE id = ?")
@@ -2531,7 +2759,6 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 			parsedRunbook = null;
 		}
 		const runbookDeferred = parsedRunbook === null ? null : deferredEvidenceKeys(parsedRunbook, input.agentId);
-		const failedEvidence = failedOperationEvidence(db, input.passId, input.agentId, input.scopes);
 		const deferredEvidence =
 			runbookDeferred === null ? null : new Set([...runbookDeferred, ...failedEvidence.sources, ...peerHeldEvidence]);
 		const reviewedExcludedEvidence =
@@ -2543,6 +2770,7 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 				withheldScopes: failedEvidence.scopes,
 				filedSources: failedEvidence.filedSources,
 				filedCitations: failedEvidence.filedCitations,
+				heldSources: failedEvidence.heldSources,
 			});
 			recordDreamingReviewedExcludedEvidenceInTx(db, {
 				passId: input.passId,
@@ -2553,6 +2781,7 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		}
 		resolveImportedSourceAttentionInTx(db, input.passId, input.scopes);
 	}
+	clearDreamingFailuresInTx(db, input.scopes, input.passId, partition.compartmentId);
 	if (
 		dreamingModeAdvancesEvidence(
 			input.mode as DreamingMode,
@@ -2577,7 +2806,7 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		`UPDATE dreaming_passes SET status = 'completed', completed_at = datetime('now'),
 		 tokens_consumed = ?, tokens_input = ?, tokens_output = ?,
 		 tokens_cache_read = ?, tokens_cache_write = ?, tokens_peak_context = ?, tokens_cost = ?,
-		 mutations_applied = ?, mutations_skipped = ?,
+		 inference_targets_json = ?, mutations_applied = ?, mutations_skipped = ?,
 		 mutations_failed = ?, summary = ? WHERE id = ?`,
 	).run(
 		input.tokensConsumed,
@@ -2587,29 +2816,57 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		input.cacheCreationTokens,
 		input.peakContextTokens ?? null,
 		input.totalCost,
+		input.inferenceTargetsJson,
 		input.applied,
 		0,
 		input.failed,
-		input.summary,
+		summary,
 		input.passId,
 	);
 	releaseDreamingEvidenceLeasesInTx(db, input.passId);
+	return summary;
 }
 export const DREAMING_FAILURE_HALT_THRESHOLD = 5;
 export const DREAMING_HALT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 export const DREAMING_SCHEDULE_BACKLOG_MAX_SOURCES = 50;
-export function isDreamingScopeHalted(state: DreamingState, nowMs = Date.now()): boolean {
+type DreamingFailureState = Pick<DreamingState, "consecutiveFailures" | "lastFailureAt">;
+export function isDreamingScopeHalted(state: DreamingFailureState, nowMs = Date.now()): boolean {
 	if (state.consecutiveFailures < DREAMING_FAILURE_HALT_THRESHOLD) return false;
 	const failedAt = state.lastFailureAt === null ? Number.NaN : utcTimestampMs(state.lastFailureAt);
 	return Number.isFinite(failedAt) && nowMs - failedAt < DREAMING_HALT_COOLDOWN_MS;
 }
-export async function isDreamingHaltActive(
-	accessor: DbAccessor,
-	agentId: string,
-	nowMs = Date.now(),
-	compartmentId: number | null = null,
-): Promise<boolean> {
-	return isDreamingScopeHalted(await getDreamingState(accessor, agentId, compartmentId), nowMs);
+export function isDreamingScopeBlocked(state: DreamingFailureState, nowMs = Date.now()): boolean {
+	if (isDreamingScopeHalted(state, nowMs)) return true;
+	if (state.consecutiveFailures <= 0) return false;
+	const exp = Math.min(state.consecutiveFailures, MAX_FAILURE_BACKOFF_MULTIPLIER);
+	const failedAt = state.lastFailureAt === null ? Number.NaN : utcTimestampMs(state.lastFailureAt);
+	return !Number.isFinite(failedAt) || nowMs - failedAt < FAILURE_BACKOFF_BASE_MS * 2 ** exp;
+}
+export interface DreamingTriggerSignals extends DreamingFailureState {
+	readonly lastPassAt: string | null;
+	readonly attention: boolean;
+	readonly continuation: boolean;
+}
+export function decideDreamingTrigger(
+	cfg: Pick<DreamingConfig, "backfillOnFirstRun" | "tokenThreshold" | "maxInterval">,
+	signals: DreamingTriggerSignals,
+	backlog: DreamingEpisodicBacklogProbe,
+	nowMs: number,
+): DreamingTriggerDecision {
+	if (isDreamingScopeBlocked(signals, nowMs)) return { trigger: false };
+	if (signals.attention) return { trigger: true, reason: "attention" };
+	if (cfg.backfillOnFirstRun && signals.lastPassAt === null) {
+		return backlog.hasBacklog !== false ? { trigger: true, reason: "first-run" } : { trigger: false };
+	}
+	if (backlog.kind === "threshold-reached" || (backlog.kind === "exact" && backlog.tokens >= cfg.tokenThreshold)) {
+		return { trigger: true, reason: "token-threshold" };
+	}
+	if (signals.continuation) return { trigger: true, reason: "continuation" };
+	const lastPassMs = signals.lastPassAt === null ? Number.NaN : utcTimestampMs(signals.lastPassAt);
+	if (backlog.hasBacklog !== false && Number.isFinite(lastPassMs) && nowMs - lastPassMs >= cfg.maxInterval) {
+		return { trigger: true, reason: "max-interval" };
+	}
+	return { trigger: false };
 }
 
 interface DreamingBacklogRead {
@@ -2795,6 +3052,7 @@ export async function probeDreamingEpisodicBacklog(
 	tokenThreshold: number,
 	ownerMaintenance?: DbOwnerMaintenance,
 	compartmentId: number | null = null,
+	budget?: DreamingOwnerBudget,
 ): Promise<DreamingEpisodicBacklogProbe> {
 	const measurementGeneration = beginDreamingEpisodicTokenBacklogMeasurement(
 		compartmentId === null ? agentId : `${agentId}\u0000${compartmentId}`,
@@ -2805,7 +3063,7 @@ export async function probeDreamingEpisodicBacklog(
 		tokenThreshold: ensureDreamingTokenThreshold(tokenThreshold),
 		maxSources: DREAMING_SCHEDULE_BACKLOG_MAX_SOURCES,
 	};
-	const options = { deadlineMs: 60_000, estimatedWorkUnits: input.maxSources * 10 };
+	const options = budgetedOwnerOptions(60_000, input.maxSources * 10, budget);
 	const result = ownerMaintenance
 		? await ownerMaintenance.dreamingEpisodicBacklogProbe(input, options)
 		: await runDbOwnerDomainOperation(accessor, {
@@ -2871,76 +3129,12 @@ export async function evaluateDreamingTrigger(
 	nowMs = Date.now(),
 	compartmentId: number | null = null,
 ): Promise<DreamingTriggerDecision> {
-	const state = await getDreamingState(accessor, agentId, compartmentId);
-	const hasAttention =
-		(await ownerQueryOne<{ present: number }>(
-			await getDbOwnerForAccessor(accessor),
-			"dreaming.attention.present",
-			`SELECT 1 AS present FROM dreaming_attention
-			 WHERE agent_id = ? AND compartment_id IS ? AND resolved_at IS NULL
-			   AND NOT ${STALLED_EVIDENCE_ATTENTION_SQL} AND NOT ${SEEN_IMPORTED_SOURCE_ATTENTION_SQL} LIMIT 1`,
-			[agentId, compartmentId],
-			{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
-		)) !== undefined;
-	if (isDreamingScopeHalted(state, nowMs)) return { trigger: false };
-	if (state.consecutiveFailures > 0) {
-		const exp = Math.min(state.consecutiveFailures, MAX_FAILURE_BACKOFF_MULTIPLIER);
-		const failedAt = state.lastFailureAt === null ? Number.NaN : utcTimestampMs(state.lastFailureAt);
-		if (!Number.isFinite(failedAt) || nowMs - failedAt < FAILURE_BACKOFF_BASE_MS * 2 ** exp) return { trigger: false };
-	}
-
-	if (hasAttention) return { trigger: true, reason: "attention" };
-	if (cfg.backfillOnFirstRun && state.lastPassAt === null) {
-		return backlog.hasBacklog !== false ? { trigger: true, reason: "first-run" } : { trigger: false };
-	}
-	const consumptionTable = await ownerQueryOne<{ present: number }>(
-		await getDbOwnerForAccessor(accessor),
-		"dreaming.evidence.consumption-schema",
-		"SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'dreaming_evidence_consumption' LIMIT 1",
-		[],
-		{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
+	const [scope] = await readDreamingScheduleSnapshot(accessor, [{ agentId, compartmentId }]);
+	if (scope === undefined) return { trigger: false };
+	return decideDreamingTrigger(
+		cfg,
+		{ ...scope, attention: scope.hygieneAttention || scope.contentAttention },
+		backlog,
+		nowMs,
 	);
-	if (backlog.kind === "threshold-reached" || (backlog.kind === "exact" && backlog.tokens >= cfg.tokenThreshold)) {
-		return { trigger: true, reason: "token-threshold" };
-	}
-	if (consumptionTable !== undefined && state.lastPassId !== null) {
-		const reviewsTable = await ownerQueryOne<{ present: number }>(
-			await getDbOwnerForAccessor(accessor),
-			"dreaming.evidence.reviews-schema",
-			"SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'dreaming_evidence_reviews' LIMIT 1",
-			[],
-			{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
-		);
-		const reviewedPredicate =
-			reviewsTable === undefined
-				? ""
-				: `AND NOT EXISTS (
-					SELECT 1 FROM dreaming_evidence_reviews der
-					WHERE der.agent_id = dreaming_evidence_consumption.agent_id
-					  AND der.source_kind = dreaming_evidence_consumption.source_kind
-					  AND der.source_id = dreaming_evidence_consumption.source_id
-					  AND der.source_captured_at = dreaming_evidence_consumption.source_captured_at
-					  AND der.source_entry_id = dreaming_evidence_consumption.source_entry_id
-					  AND der.source_revision = dreaming_evidence_consumption.source_revision
-				)`;
-		const hasContinuation =
-			(await ownerQueryOne<{ present: number }>(
-				await getDbOwnerForAccessor(accessor),
-				"dreaming.evidence.continuation",
-				`SELECT 1 AS present
-					 FROM dreaming_evidence_consumption
-					 WHERE agent_id = ? AND pass_id = ?
-					   AND delivered_offset > 0 AND delivered_offset < source_length
-					   ${reviewedPredicate}
-					 LIMIT 1`,
-				[agentId, state.lastPassId],
-				{ deadlineMs: 30_000, estimatedWorkUnits: 1 },
-			)) !== undefined;
-		if (hasContinuation) return { trigger: true, reason: "continuation" };
-	}
-	const lastPassMs = state.lastPassAt === null ? Number.NaN : utcTimestampMs(state.lastPassAt);
-	if (backlog.hasBacklog !== false && Number.isFinite(lastPassMs) && nowMs - lastPassMs >= cfg.maxInterval) {
-		return { trigger: true, reason: "max-interval" };
-	}
-	return { trigger: false };
 }

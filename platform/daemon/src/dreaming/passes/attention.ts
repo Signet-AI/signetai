@@ -277,30 +277,35 @@ export function getDreamingAttentionById(
 	input: { readonly agentId: string; readonly id: string; readonly readScope?: ReadScope },
 ): DreamingAttention | null {
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-	return accessor.withReadDb((db: import("../../db/owner/accessor").ReadDb) => {
-		const scope = attentionScope(input.readScope);
-		const row = prepareTypedStatement<{
-			id: string;
-			kind: DreamingAttentionKind;
-			subjectRef: string;
-			detailsJson: string;
-			priority: number;
-			createdAt: string;
-		}>(
-			db,
-			`SELECT id, kind, subject_ref AS subjectRef, details_json AS detailsJson, priority, created_at AS createdAt
-			FROM dreaming_attention WHERE id = ? AND agent_id = ? AND resolved_at IS NULL ${scope.sql}`,
-		).get(input.id, input.agentId, ...scope.args);
-		if (!row) return null;
-		return {
-			id: row.id,
-			kind: row.kind,
-			subjectRef: row.subjectRef,
-			details: parseDetails(row.detailsJson),
-			priority: row.priority,
-			createdAt: row.createdAt,
-		};
-	}, "db:dreaming.attention.by-id");
+	return accessor.withReadDb((db: ReadDb) => getDreamingAttentionByIdInDb(db, input), "db:dreaming.attention.by-id");
+}
+
+export function getDreamingAttentionByIdInDb(
+	db: ReadDb,
+	input: { readonly agentId: string; readonly id: string; readonly readScope?: ReadScope },
+): DreamingAttention | null {
+	const scope = attentionScope(input.readScope);
+	const row = prepareTypedStatement<{
+		id: string;
+		kind: DreamingAttentionKind;
+		subjectRef: string;
+		detailsJson: string;
+		priority: number;
+		createdAt: string;
+	}>(
+		db,
+		`SELECT id, kind, subject_ref AS subjectRef, details_json AS detailsJson, priority, created_at AS createdAt
+		FROM dreaming_attention WHERE id = ? AND agent_id = ? AND resolved_at IS NULL ${scope.sql}`,
+	).get(input.id, input.agentId, ...scope.args);
+	if (!row) return null;
+	return {
+		id: row.id,
+		kind: row.kind,
+		subjectRef: row.subjectRef,
+		details: parseDetails(row.detailsJson),
+		priority: row.priority,
+		createdAt: row.createdAt,
+	};
 }
 
 export function getDreamingAttentionSnapshots(
@@ -341,6 +346,38 @@ function attentionSourceInDb(db: WriteDb, agentId: string, subjectRef: string) {
 	return row ? { evidenceKind, sourceId, compartmentId: row.compartment_id } : null;
 }
 
+export function dreamingAttentionVisibleInDb(db: ReadDb, agentId: string, id: string, readScope: ReadScope): boolean {
+	const scope = attentionScope(readScope);
+	const row = prepareTypedStatement<{ id: string }>(
+		db,
+		`SELECT id FROM dreaming_attention WHERE id = ? AND agent_id = ? ${scope.sql}`,
+	).get(id, agentId, ...scope.args);
+	return row?.id === id;
+}
+
+export function dreamingAttentionReceiptInDb(
+	db: ReadDb,
+	agentId: string,
+	writeId: string,
+	subject: { readonly id: string } | { readonly kind: DreamingAttentionKind; readonly subjectRef: string },
+): { readonly id: string; readonly ours: boolean } | null {
+	const byId = "id" in subject;
+	const row = prepareTypedStatement<{ id: string; ours: number }>(
+		db,
+		`SELECT id, write_id IS ? AS ours FROM dreaming_attention
+		 WHERE agent_id = ? AND (write_id = ? OR id = ? OR (kind = ? AND subject_ref = ?))
+		 ORDER BY ours DESC LIMIT 1`,
+	).get(
+		writeId,
+		agentId,
+		writeId,
+		byId ? subject.id : null,
+		byId ? null : subject.kind,
+		byId ? null : normalizedSubjectRef(subject.subjectRef),
+	);
+	return row ? { id: row.id, ours: row.ours === 1 } : null;
+}
+
 export function enqueueDreamingAttentionInTx(
 	db: WriteDb,
 	input: {
@@ -352,6 +389,7 @@ export function enqueueDreamingAttentionInTx(
 		readonly reopen?: boolean;
 		readonly compartmentId?: number | null;
 		readonly passId?: string;
+		readonly writeId?: string;
 	},
 ): string {
 	if (!DREAMING_ATTENTION_KINDS.includes(input.kind)) {
@@ -362,20 +400,22 @@ export function enqueueDreamingAttentionInTx(
 	const compartmentId = input.compartmentId === undefined ? (source?.compartmentId ?? null) : input.compartmentId;
 	const details = JSON.stringify(normalizedDetails(input.details));
 	const reopen = input.reopen !== false ? 1 : 0;
-	const attentionId = randomUUID();
-	db.prepare(
+	const stored = prepareTypedStatement<{ id: string }>(
+		db,
 		`INSERT INTO dreaming_attention
-		 (id, agent_id, kind, subject_ref, details_json, priority, compartment_id, dreaming_pass_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 (id, agent_id, kind, subject_ref, details_json, priority, compartment_id, dreaming_pass_id, write_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(agent_id, kind, subject_ref, COALESCE(compartment_id,0)) DO UPDATE SET
 		   details_json = excluded.details_json,
 		   dreaming_pass_id = COALESCE(excluded.dreaming_pass_id, dreaming_attention.dreaming_pass_id),
 		   priority = MAX(dreaming_attention.priority, excluded.priority),
+		   write_id = COALESCE(excluded.write_id, dreaming_attention.write_id),
 		   generation = CASE WHEN ? = 1 OR dreaming_attention.details_json <> excluded.details_json THEN dreaming_attention.generation + 1 ELSE dreaming_attention.generation END,
 		   resolved_at = CASE WHEN ? = 1 OR dreaming_attention.details_json <> excluded.details_json THEN NULL ELSE dreaming_attention.resolved_at END,
-		   resolved_by_pass_id = CASE WHEN ? = 1 OR dreaming_attention.details_json <> excluded.details_json THEN NULL ELSE dreaming_attention.resolved_by_pass_id END`,
-	).run(
-		attentionId,
+		   resolved_by_pass_id = CASE WHEN ? = 1 OR dreaming_attention.details_json <> excluded.details_json THEN NULL ELSE dreaming_attention.resolved_by_pass_id END
+		 RETURNING id`,
+	).get(
+		randomUUID(),
 		input.agentId,
 		input.kind,
 		subjectRef,
@@ -383,15 +423,13 @@ export function enqueueDreamingAttentionInTx(
 		boundedPriority(input.priority),
 		compartmentId,
 		input.passId ?? null,
+		input.writeId ?? null,
 		reopen,
 		reopen,
 		reopen,
 	);
-	const stored = prepareTypedStatement<{ id: string }>(
-		db,
-		"SELECT id FROM dreaming_attention WHERE agent_id = ? AND kind = ? AND subject_ref = ? AND compartment_id IS ?",
-	).get(input.agentId, input.kind, subjectRef, compartmentId);
-	const id = stored?.id ?? attentionId;
+	if (!stored) throw new Error("Dreaming attention upsert returned no row");
+	const id = stored.id;
 	if (source)
 		db.prepare(
 			"INSERT INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES('attention',?,?,?,?) ON CONFLICT DO NOTHING",

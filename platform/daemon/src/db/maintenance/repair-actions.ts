@@ -30,7 +30,7 @@ import { activeVectorProjectionTable } from "@signet/core";
 
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { readableJobPredicate } from "../../telemetry/diagnostics/queue";
-import { type QuarantinedCaptureFilter, requeueQuarantinedCapturesInTx } from "../../transcripts/capture/owner";
+import { type CaptureRequeueFilter, requeueCapturesInTx } from "../../transcripts/capture/owner";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";
 import type { IntegrityCheckStatus } from "../integrity/integrity";
 import type { DbAccessor, ReadDb, SyncDbCallSiteToken, WriteDb } from "../owner/accessor";
@@ -334,8 +334,8 @@ export async function requeueDeadJobs(
 					? `dry-run: ${result.totalMatching} memory job(s) match requeue filter; preview shows ${result.preview.length}`
 					: `requeued ${result.affected} dead memory job(s) to pending`
 				: dryRun
-					? `dry-run: ${result.totalMatching} dead memory job(s) or quarantined transcript capture(s) match requeue filter; preview shows ${result.preview.length}`
-					: `requeued ${result.affected - capturesAffected} dead memory job(s) and ${capturesAffected} quarantined transcript capture(s) to pending`,
+					? `dry-run: ${result.totalMatching} dead memory job(s) or quarantined or dead transcript capture(s) match requeue filter; preview shows ${result.preview.length}`
+					: `requeued ${result.affected - capturesAffected} dead memory job(s) and ${capturesAffected} quarantined or dead transcript capture(s) to pending`,
 		preview: dryRun ? result.preview : undefined,
 		totalMatching: dryRun ? result.totalMatching : undefined,
 	};
@@ -3283,7 +3283,7 @@ export function requeueDeadJobsInTx(db: WriteDb, ctx: RepairContext, options: Jo
 	const ids = selected.ids;
 	const wantsCapture = options.tables?.includes("capture") === true;
 	const captures = wantsCapture
-		? requeueQuarantinedCapturesInTx(db, quarantinedCaptureFilter(options, dryRun, maxBatch), new Date().toISOString())
+		? requeueCapturesInTx(db, captureRequeueFilter(options, dryRun, maxBatch), new Date().toISOString())
 		: { affected: 0, preview: [] as readonly string[], totalMatching: 0 };
 	const totalMatching = selected.totalMatching + captures.totalMatching;
 	if (dryRun) {
@@ -3301,7 +3301,7 @@ export function requeueDeadJobsInTx(db: WriteDb, ctx: RepairContext, options: Jo
 				action,
 				ctx,
 				captures.affected,
-				`requeued ${captures.affected} quarantined transcript capture(s) to pending`,
+				`requeued ${captures.affected} quarantined or dead transcript capture(s) to pending`,
 			);
 		return {
 			affected: captures.affected,
@@ -3322,7 +3322,7 @@ export function requeueDeadJobsInTx(db: WriteDb, ctx: RepairContext, options: Jo
 		ctx,
 		affected + captures.affected,
 		captures.affected > 0
-			? `requeued ${affected} dead memory job(s) and ${captures.affected} quarantined transcript capture(s) to pending`
+			? `requeued ${affected} dead memory job(s) and ${captures.affected} quarantined or dead transcript capture(s) to pending`
 			: `requeued ${affected} dead memory job(s) to pending`,
 	);
 	return {
@@ -3333,11 +3333,7 @@ export function requeueDeadJobsInTx(db: WriteDb, ctx: RepairContext, options: Jo
 	};
 }
 
-function quarantinedCaptureFilter(
-	options: JobFilterOptions,
-	dryRun: boolean,
-	maxBatch: number,
-): QuarantinedCaptureFilter {
+function captureRequeueFilter(options: JobFilterOptions, dryRun: boolean, maxBatch: number): CaptureRequeueFilter {
 	const reach = options.readScope?.reach;
 	return {
 		dryRun,

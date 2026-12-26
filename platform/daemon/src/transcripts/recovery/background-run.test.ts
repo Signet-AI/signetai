@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { backgroundRunDirectories } from "../../inference/router/background-run";
 import {
+	appendFileSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -13,7 +14,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { workspaceLayoutFilePath } from "@signet/core";
 import { Hono } from "hono";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
@@ -22,6 +23,7 @@ import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { registerRepairRoutes } from "../../http/routes/repair-routes";
 import { enqueueTranscriptCaptureJob, runTranscriptCaptureOnce } from "../capture/worker";
 import { canonicalTranscriptPath } from "../store/jsonl";
+import { deleteSessionTranscript } from "../store/lifecycle";
 import { deriveSessionEndFallbackId } from "./session-end";
 import { runTranscriptRecoveryScan } from "./transcript-recovery-worker";
 
@@ -221,6 +223,42 @@ describe("background agent sessions", () => {
 		});
 		expect(await repair({ dryRun: false })).toMatchObject({ affected: 1, success: true });
 		expect(await stored()).toEqual(before.filter((row) => row !== "agent-a/first" && row !== "agent-a/second"));
+	});
+
+	it("counts bytes a purge kept once when a captured session names the same file twice", async () => {
+		const project = join(home, "project");
+		await capture("agent-a", "first", claude("first", project, "private first"), project);
+		const torn = '{"content":"torn';
+		appendFileSync(canonicalTranscriptPath(workspace, "claude-code"), `${torn}\n`);
+
+		const input = { agentId: "agent-a", sessionKey: "first", hard: true, changedBy: "test" };
+		let deletion = await deleteSessionTranscript(input);
+		for (let pass = 0; deletion.status === "pending" && pass < 30; pass++)
+			deletion = await deleteSessionTranscript(input);
+		expect(deletion).toMatchObject({ status: "complete", retainedUnattributed: 1 });
+		if (deletion.status !== "complete") throw new Error("deletion did not complete");
+		expect(deletion.retainedUnattributedFiles.filter(({ units }) => units > 0)).toEqual([
+			{
+				path: relative(workspace, canonicalTranscriptPath(workspace, "claude-code")),
+				units: 1,
+				bytes: torn.length + 1,
+			},
+		]);
+	});
+
+	it("reports transcript bytes a purge kept because they name no owner", async () => {
+		const own = join(workspace, ".daemon", "acpx-background");
+		await capture("agent-a", "first", claude("first", own, "private first"), own);
+		const torn = '{"content":"torn';
+		appendFileSync(canonicalTranscriptPath(workspace, "claude-code"), `${torn}\n`);
+
+		expect(await repair({ dryRun: false })).toMatchObject({
+			affected: 1,
+			success: true,
+			message: expect.stringContaining(`${torn.length + 1} transcript byte(s) without an owner kept`),
+			details: { retainedUnattributed: { units: 1, bytes: torn.length + 1, filesTotal: 1 } },
+		});
+		expect(readFileSync(canonicalTranscriptPath(workspace, "claude-code"), "utf8")).toBe(`${torn}\n`);
 	});
 
 	it("counts a purge until it is finished and keeps a session that moved to another project meanwhile", async () => {

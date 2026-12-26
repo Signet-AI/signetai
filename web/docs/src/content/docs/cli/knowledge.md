@@ -176,7 +176,7 @@ Runs and inspects Dreaming, the background pass that turns sessions and memories
 
 | Command | What it does |
 |---|---|
-| `signet dream status [--json]` | Worker state and recent passes. |
+| `signet dream status [--json]` | Worker state and recent passes, with each pass's tokens, billed cost, and inference targets. |
 | `signet dream trigger` | Start a pass and wait for its result. |
 | `signet dream attach [--pass-id <id>]` | Watch a running pass live. Needs an interactive terminal. Ctrl+V inspects event data; Ctrl+C detaches. |
 | `signet dream capabilities [--json]` | List the tools a Dreaming pass can call. |

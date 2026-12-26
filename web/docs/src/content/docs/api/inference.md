@@ -90,6 +90,8 @@ Configured routing and current target state. Requires `diagnostics`.
 | `targets` | Per target: `kind`, `executor`, optional `account`, `privacy`, and `acpx`, plus `models`. |
 | `configIssues` | Broken cross-references: `{ severity, field, ref, message }`. |
 | `runtimeSnapshot` | `{ targets: { [targetRef]: { available, health, circuitOpen, accountState, ... } } }`. |
+| `modelAccess` | Per target ref on a signed-in `openai-codex` account: `{ state, model, reason? }`. `listed` and `not_listed` say whether the account's model list includes the model; `unverified` means the list could not be read or is still loading. Advisory: it never makes a target unavailable. |
+| `recentFailures` | Per target ref: `{ at, error }` for its last failed request in the past hour, cleared when the target next succeeds. |
 | `concurrency` | `{ active, limits }` for each kind and the total. |
 
 `configIssues` entries with `severity: "warning"` mean the config loads but a
@@ -123,6 +125,7 @@ Provider and model registry. Requires `diagnostics`.
 |---|---|
 | `providers` | Provider ids. |
 | `models` | Per provider: `[{ id, name, contextWindow, input, reasoning }]`. |
+| `modelAccess` | Per provider that checks the signed-in account's models: `{ state: "listed", models }`, or `{ state: "unverified", reason }` when the list could not be read. `models` always holds the full catalog. |
 | `modelErrors` | Per provider: why its model list could not be read. |
 | `recommendedModels` | Per provider: Signet's default model. A provider without an entry needs an explicit model choice. |
 | `oauthProviders` | Same items as `GET /api/inference/oauth/providers`. |
@@ -160,6 +163,11 @@ the session id. Each event is JSON with a `type`:
 | `done` | none | Stream ends. |
 
 A login session expires after 10 minutes.
+
+Sign in with ChatGPT sends a device id that the daemon creates once per
+workspace and keeps in the runtime directory as `oauth-device-id`. The file
+must be a regular file with mode `0600`, owned by the daemon's user. Otherwise
+the login fails with an error naming the file; the daemon does not replace it.
 
 **Errors:** `404` for an unknown provider id. `429` when too many logins
 are active.

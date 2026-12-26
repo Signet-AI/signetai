@@ -298,7 +298,7 @@ describe("transcript capture worker", () => {
 				}),
 				cancel: () => {
 					handle.cancel();
-					fail(new DbOwnerCancelledError(handle.job.id));
+					fail(new DbOwnerCancelledError(handle.job.id, false));
 				},
 			};
 		});
@@ -2392,6 +2392,79 @@ describe("transcript capture worker", () => {
 				compartments: "all",
 			}),
 		).toBe(0);
+	});
+
+	it("requeues a dead capture only for its own agent and then captures it", async () => {
+		expect(await prompt("scoped-dead", "Stored opening turn.")).toBeTruthy();
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const dead = await prompt("scoped-dead", "Died before the fix.");
+		if (!dead) throw new Error("Prompt evidence was not admitted");
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE transcript_capture_jobs SET status = 'dead', attempts = max_attempts WHERE id = ?").run(dead);
+		});
+		const ctx = { reason: "test", actor: "operator", actorType: "operator" as const };
+		const requeue = (agentId: string) =>
+			getDbAccessor().withWriteTx((db) =>
+				requeueDeadJobsInTx(db, ctx, {
+					tables: ["capture"],
+					readScope: { reach: { kind: "own", agentId }, projects: null, compartments: "all" },
+				}),
+			);
+		const status = () =>
+			getDbAccessor().withReadDb(
+				(db) => db.prepare("SELECT status FROM transcript_capture_jobs WHERE id = ?").get(dead) as { status: string },
+			);
+		expect(requeue("agent-b").affected).toBe(0);
+		expect(status()).toEqual({ status: "dead" });
+		expect(requeue("agent-a").affected).toBe(1);
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const stored = getDbAccessor().withReadDb(
+			(db) =>
+				db
+					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = ?")
+					.get("scoped-dead") as { content: string },
+		);
+		expect(stored.content).toContain("Died before the fix.");
+	});
+
+	it("reads split canonical records in place after the backfill already settled", async () => {
+		const { readCanonicalTranscriptSessionKeys, sessionSeqCacheKey, writeCanonicalTranscriptSnapshot } = await import(
+			"../store/jsonl"
+		);
+		const { readCanonicalUnits } = await import("../store/canonical-reader");
+		const separated = "before\u2028middle\u2029after";
+		const identity = { agentId: "agent-a", harness: "codex", sessionKey: "split-session" };
+		await writeCanonicalTranscriptSnapshot({
+			...identity,
+			basePath: dir,
+			sourceFormat: "markdown",
+			capturedAt: "2026-10-01T00:00:00.000Z",
+			transcript: `User: prompt\n${separated}\nAssistant: reply`,
+		});
+		const path = canonicalTranscriptPath(dir, "codex");
+		const split = readFileSync(path, "utf8")
+			.replace(/\\u2028/g, "\u2028")
+			.replace(/\\u2029/g, "\u2029")
+			.split("\n")
+			.flatMap((line) => line.split(/[\u2028\u2029]/))
+			.filter((line) => line.trim().length > 0);
+		writeFileSync(path, `${split.join("\n")}\n`);
+		const damaged = readFileSync(path);
+		const transcripts = resolveWorkspaceLayout(dir).transcripts;
+		for (const scope of ["agent-a", "all"])
+			writeFileSync(
+				join(transcripts, `.canonical-transcript-backfill-v1.${scope}`),
+				JSON.stringify({ completed_at: "2026-10-02T00:00:00.000Z", agent_id: scope === "all" ? "*" : scope }),
+			);
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
+		await worker.stop();
+		expect(readFileSync(path).equals(damaged)).toBe(true);
+		const contents: string[] = [];
+		for await (const unit of readCanonicalUnits(path)) if (unit.record) contents.push(unit.record.content);
+		expect(contents).toEqual([`prompt\n${separated}`, "reply"]);
+		const keys = await readCanonicalTranscriptSessionKeys({ basePath: dir, harness: "codex", agentId: "agent-a" });
+		expect(keys.canonicalKeys.has(sessionSeqCacheKey({ ...identity, sourceFormat: "markdown" }))).toBe(true);
+		expect(readFileSync(path).equals(damaged)).toBe(true);
 	});
 
 	it("counts captures still waiting after two minutes only in sessions the reader can see", async () => {

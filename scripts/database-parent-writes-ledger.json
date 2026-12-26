@@ -93,12 +93,6 @@
 			"step": "2.7"
 		},
 		{
-			"path": "platform/daemon/src/dreaming/operations/operations.ts",
-			"line": 1205,
-			"call": "runWriteTxAsync",
-			"step": "2.7"
-		},
-		{
 			"path": "platform/daemon/src/dreaming/passes/runbook.ts",
 			"line": 65,
 			"call": "accessor.withWriteTx",

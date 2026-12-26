@@ -7,8 +7,10 @@ import type {
 	ProviderAuthInteraction,
 } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { resolveWorkspacePath } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
-import { deleteSecretFromActiveProvider, getSecret, putSecret } from "../../secrets/secrets";
+import { deleteOAuthSessionSecret, getSecret, putOAuthSessionSecret } from "../../secrets/secrets";
+import { resolveOAuthDeviceId } from "./oauth-device-id";
 import { registerSignetOAuthFlows } from "./oauth-runtime";
 import { openBoundedSse, type BoundedSseProducer } from "../../http/server/sse-stream.js";
 
@@ -173,7 +175,7 @@ export async function storeOAuthCredentials(
 ): Promise<void> {
 	if (!oauthProvider(validateProviderId(providerId))) throw new Error(`Unknown OAuth provider: ${providerId}`);
 	if (!isOAuthCredentials(credentials)) throw new Error(`Invalid OAuth credentials for ${providerId}`);
-	await putSecret(
+	await putOAuthSessionSecret(
 		secretName(providerId),
 		JSON.stringify(credentials),
 		signal ? { allowInteraction: true, signal, onKeyringAuthorization } : undefined,
@@ -182,7 +184,7 @@ export async function storeOAuthCredentials(
 
 export async function disconnectOAuthProvider(providerId: string): Promise<boolean> {
 	if (!oauthProvider(validateProviderId(providerId))) throw new Error(`Unknown OAuth provider: ${providerId}`);
-	return deleteSecretFromActiveProvider(secretName(providerId));
+	return deleteOAuthSessionSecret(secretName(providerId));
 }
 
 export async function isOAuthProviderConnected(providerId: string): Promise<boolean> {
@@ -344,8 +346,8 @@ export function startOAuthLogin(
 				},
 			};
 
-			void provider.oauth
-				.login(callbacks)
+			void resolveOAuthDeviceId(resolveWorkspacePath().path)
+				.then((deviceId) => provider.oauth.login(callbacks, { getDeviceId: () => deviceId }))
 				.then(async (credentials) => {
 					if (abortController.signal.aborted) throw new Error("Login cancelled");
 					await storeOAuthCredentials(

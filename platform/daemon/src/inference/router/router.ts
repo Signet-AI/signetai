@@ -9,16 +9,19 @@ import type {
 	LlmUsage,
 	RouteDecision,
 	RouteRequest,
+	RouterError,
 	RouterResult,
 	RoutingAccountConfig,
 	RoutingConfig,
 	RoutingOperationKind,
 	RoutingRuntimeSnapshot,
 	RoutingRuntimeState,
+	RoutingTargetKind,
 	RoutingValidationIssue,
 } from "@signet/core";
 import {
 	allTargetRefs,
+	attemptAsync,
 	isLocalInferenceEndpoint,
 	parseRoutingConfig,
 	parseRoutingTargetRef,
@@ -27,6 +30,15 @@ import {
 	routingTelemetryAttribution,
 	validateRoutingReferences,
 } from "@signet/core";
+import {
+	type AccountModelAccess,
+	type AccountModelList,
+	accountModelAccess,
+	accountModelListApplies,
+	peekCodexAccountModels,
+	refreshCodexAccountModels,
+	resetAccountModelCache,
+} from "../providers/account-models";
 import { isOAuthProvider, resolveOAuthCredential } from "../providers/oauth";
 import { type ResolvedInferenceCredential, createRoutingProvider } from "./provider-factory";
 import { readRuntimeConfig, type RuntimeConfigSnapshot } from "../../config/memory-config";
@@ -46,9 +58,10 @@ import {
 	type StreamCapableLlmProvider,
 	acquireLlmConcurrencyPermit,
 	generateWithTracking,
+	InferenceRunError,
 	SemaphoreTimeoutError,
 } from "./provider";
-import { getSecret } from "../../secrets/secrets";
+import { getSecret, onSecretStoreChange, secretStoreGeneration } from "../../secrets/secrets";
 import {
 	type PipelineCauseFamily,
 	normalizePipelineCause,
@@ -59,6 +72,8 @@ const SNAPSHOT_TTL_MS = 15_000;
 const OBSERVED_RATE_LIMIT_TTL_MS = 60_000;
 const OBSERVED_AUTH_TTL_MS = 5 * 60_000;
 const OBSERVED_MISSING_TTL_MS = 60_000;
+const OBSERVED_MODEL_REJECTED_TTL_MS = 15 * 60_000;
+const RECENT_FAILURE_TTL_MS = 60 * 60_000;
 const REDACTED_UPSTREAM_DETAIL = "[redacted upstream detail]";
 const BACKGROUND_OPERATIONS = new Set<RoutingOperationKind>(["memory_extraction", "session_synthesis", "repair"]);
 
@@ -89,6 +104,10 @@ export interface InferenceExecutionAttempt {
 	readonly error?: string;
 	readonly causeFamily?: PipelineCauseFamily;
 	readonly usage?: LlmUsage | null;
+	readonly account?: string;
+	readonly kind?: RoutingTargetKind;
+	readonly billedCost?: number | null;
+	readonly running?: boolean;
 }
 
 export type RoutedInferenceFailureCause = "provider_unavailable" | "internal_error";
@@ -124,6 +143,14 @@ export interface InferenceAgentExecutionResult {
 	readonly attempts: readonly InferenceExecutionAttempt[];
 	readonly attribution: InferenceExecutionAttribution | null;
 }
+
+export type InferenceAgentRunResult =
+	| { readonly ok: true; readonly value: InferenceAgentExecutionResult }
+	| {
+			readonly ok: false;
+			readonly error: RouterError;
+			readonly attempts: readonly InferenceExecutionAttempt[];
+	  };
 
 export interface InferenceExecutionAttribution {
 	readonly executor: string;
@@ -248,6 +275,13 @@ export interface InferenceStatusSummary {
 	readonly agents: readonly string[];
 	readonly configIssues: readonly RoutingValidationIssue[];
 	readonly runtimeSnapshot: RoutingRuntimeSnapshot;
+	readonly modelAccess: Readonly<Record<string, AccountModelAccess>>;
+	readonly recentFailures: Readonly<Record<string, InferenceTargetFailure>>;
+}
+
+export interface InferenceTargetFailure {
+	readonly at: string;
+	readonly error: string;
 }
 
 interface LoadedRoutingConfig {
@@ -287,6 +321,13 @@ interface SnapshotCacheEntry {
 interface ObservedRuntimeOverride {
 	readonly state: RoutingRuntimeState;
 	readonly expiresAt: number;
+	readonly identity: string;
+}
+
+interface ObservedFailure {
+	readonly at: number;
+	readonly error: string;
+	readonly identity: string;
 }
 
 function normalizePromptPreview(prompt: string): string {
@@ -368,6 +409,25 @@ function isRuntimeBlocked(state: RoutingRuntimeState): boolean {
 	);
 }
 
+function servingAccount(
+	loaded: LoadedRoutingConfig,
+	targetId: string,
+): { readonly account?: string; readonly kind?: RoutingTargetKind } {
+	const target = loaded.config.targets[targetId];
+	if (!target) return {};
+	const account = target.account ? loaded.config.accounts[target.account] : undefined;
+	const kind = account?.kind ?? target.kind;
+	return {
+		...(target.account ? { account: target.account } : {}),
+		kind: isOAuthBackedAccount(account) ? "subscription_session" : kind,
+	};
+}
+
+function billedCost(kind: RoutingTargetKind | undefined, usage: LlmUsage | null): number | null {
+	if (usage === null) return null;
+	return kind === "subscription_session" || kind === "local" ? 0 : usage.totalCost;
+}
+
 function isOAuthBackedAccount(account: RoutingAccountConfig | undefined): account is RoutingAccountConfig {
 	return (
 		account !== undefined &&
@@ -392,6 +452,9 @@ export class InferenceRouter {
 	private readonly providerCache = new Map<string, Promise<StreamCapableLlmProvider>>();
 	private readonly observedTargetState = new Map<string, ObservedRuntimeOverride>();
 	private readonly observedAccountState = new Map<string, ObservedRuntimeOverride>();
+	private readonly recentFailures = new Map<string, ObservedFailure>();
+	private readonly credentialEpochs = new Map<string, number>();
+	private credentialEpoch = 0;
 	private lastValidationSignature: string | null = null;
 	private backgroundAdmissionsOpen = true;
 	private readonly activeBackgroundExecutions = new Map<
@@ -510,8 +573,6 @@ export class InferenceRouter {
 		this.configLoadForced = false;
 		this.lastValidationSignature = null;
 		this.providerCache.clear();
-		this.observedTargetState.clear();
-		this.observedAccountState.clear();
 		this.resetRuntimeCaches();
 	}
 
@@ -520,6 +581,8 @@ export class InferenceRouter {
 		if (snapshot !== this.configSnapshot) {
 			this.configSnapshot = snapshot;
 			this.invalidateConfig();
+			this.observedTargetState.clear();
+			this.observedAccountState.clear();
 		}
 		if (forceReload && this.configLoad && this.configLoadForced) return this.configLoad;
 		if (forceReload) this.invalidateConfig();
@@ -625,21 +688,48 @@ export class InferenceRouter {
 		}
 	}
 
+	private accountIdentity(config: RoutingConfig, accountId: string): string {
+		const account = config.accounts[accountId];
+		const epoch = account ? (this.credentialEpochs.get(account.providerFamily) ?? 0) : 0;
+		const secretGeneration = account?.credentialRef ? secretStoreGeneration() : 0;
+		return JSON.stringify([accountId, account ?? null, this.credentialEpoch, epoch, secretGeneration]);
+	}
+
+	private targetIdentity(config: RoutingConfig, targetRef: string): string | undefined {
+		const parsed = parseRoutingTargetRef(targetRef);
+		if (!parsed.ok) return undefined;
+		const target = config.targets[parsed.value.targetId];
+		const model = target?.models[parsed.value.modelId];
+		if (!target || !model) return undefined;
+		const { models: _models, ...settings } = target;
+		const account = target.account ? this.accountIdentity(config, target.account) : this.credentialEpoch;
+		return JSON.stringify([targetRef, settings, model, account]);
+	}
+
 	private observedRuntimeStateForTarget(
 		loaded: LoadedRoutingConfig,
 		targetRef: string,
 	): RoutingRuntimeState | undefined {
 		this.pruneObservedState();
 		const direct = this.observedTargetState.get(targetRef);
-		if (direct) return direct.state;
+		if (direct && direct.identity === this.targetIdentity(loaded.config, targetRef)) return direct.state;
 		const parsed = parseRoutingTargetRef(targetRef);
 		if (!parsed.ok) return undefined;
 		const target = loaded.config.targets[parsed.value.targetId];
 		if (!target?.account) return undefined;
-		return this.observedAccountState.get(target.account)?.state;
+		const shared = this.observedAccountState.get(target.account);
+		if (!shared || shared.identity !== this.accountIdentity(loaded.config, target.account)) return undefined;
+		return shared.state;
+	}
+
+	private recentFailure(config: RoutingConfig, targetRef: string, since: number): InferenceTargetFailure | undefined {
+		const failure = this.recentFailures.get(targetRef);
+		if (!failure || failure.at < since || failure.identity !== this.targetIdentity(config, targetRef)) return undefined;
+		return { at: new Date(failure.at).toISOString(), error: failure.error };
 	}
 
 	private clearObservedRuntimeState(loaded: LoadedRoutingConfig, targetRef: string): void {
+		this.recentFailures.delete(targetRef);
 		let changed = this.observedTargetState.delete(targetRef);
 		const parsed = parseRoutingTargetRef(targetRef);
 		if (!parsed.ok) {
@@ -713,6 +803,23 @@ export class InferenceRouter {
 				scope: hasAccount ? "account" : "target",
 			};
 		}
+		if (
+			lower.includes("model is not supported") ||
+			lower.includes("model_not_found") ||
+			(lower.includes("model") && lower.includes("does not exist"))
+		) {
+			return {
+				state: {
+					available: false,
+					health: "blocked",
+					circuitOpen: false,
+					accountState: "ready",
+					unavailableReason: message,
+				},
+				ttlMs: OBSERVED_MODEL_REJECTED_TTL_MS,
+				scope: "target",
+			};
+		}
 		if (lower.includes("missing credential") || lower.includes("api key") || lower.includes("credential")) {
 			return {
 				state: {
@@ -735,6 +842,11 @@ export class InferenceRouter {
 		message: string,
 		error: unknown,
 	): void {
+		const identity = this.targetIdentity(loaded.config, targetRef);
+		if (!identity) return;
+		if (!isAbortLikeError(error)) {
+			this.recentFailures.set(targetRef, { at: Date.now(), error: message.slice(0, 500), identity });
+		}
 		const parsed = parseRoutingTargetRef(targetRef);
 		if (!parsed.ok) return;
 		const target = loaded.config.targets[parsed.value.targetId];
@@ -743,9 +855,13 @@ export class InferenceRouter {
 		if (!classified) return;
 		const expiresAt = Date.now() + classified.ttlMs;
 		if (classified.scope === "account" && target.account) {
-			this.observedAccountState.set(target.account, { state: classified.state, expiresAt });
+			this.observedAccountState.set(target.account, {
+				state: classified.state,
+				expiresAt,
+				identity: this.accountIdentity(loaded.config, target.account),
+			});
 		} else {
-			this.observedTargetState.set(targetRef, { state: classified.state, expiresAt });
+			this.observedTargetState.set(targetRef, { state: classified.state, expiresAt, identity });
 		}
 		this.resetRuntimeCaches();
 	}
@@ -903,10 +1019,16 @@ export class InferenceRouter {
 		}
 	}
 
-	invalidateCredentialState(): void {
+	invalidateCredentialState(providerFamily?: string): void {
+		resetAccountModelCache();
+		if (providerFamily) this.credentialEpochs.set(providerFamily, (this.credentialEpochs.get(providerFamily) ?? 0) + 1);
+		else this.credentialEpoch += 1;
 		this.providerCache.clear();
-		this.observedTargetState.clear();
-		this.observedAccountState.clear();
+		this.resetRuntimeCaches();
+	}
+
+	invalidateSecretStore(): void {
+		this.providerCache.clear();
 		this.resetRuntimeCaches();
 	}
 
@@ -1064,6 +1186,7 @@ export class InferenceRouter {
 			readonly retry?: PiAgentRetryPolicy;
 			readonly signal?: AbortSignal;
 			readonly onEvent?: (event: AgentSessionEvent) => void;
+			readonly onUsage?: (attempts: readonly InferenceExecutionAttempt[]) => void;
 			readonly onSessionInfo?: (info: {
 				readonly sessionId?: string;
 				readonly model?: string;
@@ -1076,10 +1199,12 @@ export class InferenceRouter {
 				readonly authorizationToken?: string;
 			};
 		},
-	): Promise<RouterResult<InferenceAgentExecutionResult>> {
+	): Promise<InferenceAgentRunResult> {
+		const attempts: InferenceExecutionAttempt[] = [];
+		const fail = (error: RouterError): InferenceAgentRunResult => ({ ok: false, error, attempts });
 		const background = this.beginBackgroundExecution(request.operation, request.agentId, "agent");
 		if (background === null) {
-			return { ok: false, error: { code: "execution-failed", message: "Background inference is paused." } };
+			return fail({ code: "execution-failed", message: "Background inference is paused." });
 		}
 		const backgroundExecutionId = background?.id;
 		const callerSignal = opts?.signal;
@@ -1090,39 +1215,36 @@ export class InferenceRouter {
 			: callerSignal;
 		try {
 			let loaded = await this.loadConfig(opts?.refresh ?? false);
-			if (!loaded.ok) return loaded;
+			if (!loaded.ok) return fail(loaded.error);
 			const selection = opts?.modelSelection;
 			if (selection) {
 				const available = await this.agentModels(request.agentId ?? defaultAgentIdForConfig(loaded.value.config));
-				if (!available.ok) return available;
+				if (!available.ok) return fail(available.error);
 				if (
 					!available.value.some(
 						(option) => option.targetRef === selection.targetRef && option.model === selection.model,
 					)
 				) {
-					return {
-						ok: false,
-						error: {
-							code: "execution-failed",
-							message: "Selected model is not available through a connected Signet account.",
-						},
-					};
+					return fail({
+						code: "execution-failed",
+						message: "Selected model is not available through a connected Signet account.",
+					});
 				}
 			}
 			let decision = await this.explain(
 				selection ? { ...request, explicitTargets: [selection.targetRef] } : request,
 				false,
 			);
-			if (!decision.ok) return decision;
+			if (!decision.ok) return fail(decision.error);
 			if (selection) {
 				if (decision.value.targetRef !== selection.targetRef)
-					return { ok: false, error: { code: "execution-failed", message: "Selected model route was not admitted." } };
+					return fail({ code: "execution-failed", message: "Selected model route was not admitted." });
 				const parsed = parseRoutingTargetRef(selection.targetRef);
-				if (!parsed.ok) return parsed;
+				if (!parsed.ok) return fail(parsed.error);
 				const target = loaded.value.config.targets[parsed.value.targetId];
 				const slot = target?.models[parsed.value.modelId];
 				if (!target || !slot)
-					return { ok: false, error: { code: "execution-failed", message: "Selected model target is unavailable." } };
+					return fail({ code: "execution-failed", message: "Selected model target is unavailable." });
 				loaded = {
 					ok: true,
 					value: {
@@ -1149,7 +1271,6 @@ export class InferenceRouter {
 				};
 				decision = { ok: true, value: { ...decision.value, fallbackTargetRefs: [] } };
 			}
-			const attempts: InferenceExecutionAttempt[] = [];
 			for (const targetRef of [decision.value.targetRef, ...decision.value.fallbackTargetRefs]) {
 				if (signal?.aborted) break;
 				const parsed = parseRoutingTargetRef(targetRef);
@@ -1158,6 +1279,8 @@ export class InferenceRouter {
 					continue;
 				}
 				const startedAt = Date.now();
+				const serving = servingAccount(loaded.value, parsed.value.targetId);
+				let sessionUsage: LlmUsage | null = null;
 				let mcpConfig: ReturnType<typeof createDreamingAcpxMcpConfig> | undefined;
 				let releasePassTools: (() => Promise<void>) | undefined;
 				try {
@@ -1191,9 +1314,11 @@ export class InferenceRouter {
 						this.clearObservedRuntimeState(loaded.value, targetRef);
 						attempts.push({
 							targetRef,
+							...serving,
 							ok: true,
 							durationMs: Date.now() - startedAt,
 							usage: generated.usage,
+							billedCost: billedCost(serving.kind, generated.usage),
 						});
 						return {
 							ok: true,
@@ -1207,7 +1332,6 @@ export class InferenceRouter {
 					this.markBackgroundExecutionAsPi(backgroundExecutionId);
 					const deadlineMs = opts?.timeoutMs ?? provider.agentSessionTimeoutMs;
 					const deadline = deadlineMs > 0 ? performance.now() + deadlineMs : undefined;
-					let sessionUsage: LlmUsage | null = null;
 					const remainingBeforePermit = deadline === undefined ? undefined : deadline - performance.now();
 					if (remainingBeforePermit !== undefined && remainingBeforePermit <= 0) {
 						throw new PiAgentSessionTimeoutError(deadlineMs, Promise.resolve());
@@ -1223,6 +1347,7 @@ export class InferenceRouter {
 					}
 					let session: PiAgentSession | undefined;
 					let unsubscribeSessionEvents: (() => void) | undefined;
+					let unsubscribeUsage: (() => void) | undefined;
 					const remainingBeforeInitialization = deadline === undefined ? undefined : deadline - performance.now();
 					const initializationController = new AbortController();
 					let initializationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1276,6 +1401,30 @@ export class InferenceRouter {
 								unsubscribeSessionEvents = session.subscribe(opts.onEvent);
 							} catch {}
 						}
+						const onUsage = opts?.onUsage;
+						const active = session;
+						if (onUsage && active.subscribeUsage) {
+							unsubscribeUsage = active.subscribeUsage(() => {
+								const usage = mapSessionStatsToUsage(
+									active.getStats(),
+									Date.now() - startedAt,
+									provider.accountingProvenance ?? "unavailable",
+									active.getRequestUsages(),
+								);
+								onUsage([
+									...attempts,
+									{
+										targetRef,
+										...serving,
+										ok: false,
+										running: true,
+										durationMs: Date.now() - startedAt,
+										usage,
+										billedCost: billedCost(serving.kind, usage),
+									},
+								]);
+							});
+						}
 						const remainingMs = deadline === undefined ? undefined : deadline - performance.now();
 						if (remainingMs !== undefined && remainingMs <= 0) {
 							throw new PiAgentSessionTimeoutError(deadlineMs, Promise.resolve());
@@ -1297,27 +1446,40 @@ export class InferenceRouter {
 						}
 						const failure = session.getFailureMessage();
 						if (failure) throw new Error(failure);
-						sessionUsage = mapSessionStatsToUsage(
-							session.getStats(),
-							Date.now() - startedAt,
-							provider.accountingProvenance ?? "unavailable",
-							session.getRequestUsages(),
-						);
 					} finally {
 						if (initializationTimer) clearTimeout(initializationTimer);
 						try {
 							unsubscribeSessionEvents?.();
+							unsubscribeUsage?.();
 						} finally {
 							unsubscribeSessionEvents = undefined;
+							unsubscribeUsage = undefined;
 						}
 						try {
-							await session?.dispose();
+							if (session)
+								sessionUsage = mapSessionStatsToUsage(
+									session.getStats(),
+									Date.now() - startedAt,
+									provider.accountingProvenance ?? "unavailable",
+									session.getRequestUsages(),
+								);
 						} finally {
-							release?.();
+							try {
+								await session?.dispose();
+							} finally {
+								release?.();
+							}
 						}
 					}
 					this.clearObservedRuntimeState(loaded.value, targetRef);
-					attempts.push({ targetRef, ok: true, durationMs: Date.now() - startedAt, usage: sessionUsage });
+					attempts.push({
+						targetRef,
+						...serving,
+						ok: true,
+						durationMs: Date.now() - startedAt,
+						usage: sessionUsage,
+						billedCost: billedCost(serving.kind, sessionUsage),
+					});
 					return {
 						ok: true,
 						value: {
@@ -1328,18 +1490,28 @@ export class InferenceRouter {
 					};
 				} catch (error) {
 					const message = formatExecutionError(error);
+					logger.warn("inference", `Inference agent target ${targetRef} failed`, {
+						targetRef,
+						error: message.slice(0, 200),
+					});
 					this.observeExecutionFailure(loaded.value, targetRef, message, error);
-					attempts.push({ targetRef, ok: false, durationMs: Date.now() - startedAt, error: message });
+					const usage = error instanceof InferenceRunError ? error.usage : sessionUsage;
+					attempts.push({
+						targetRef,
+						...serving,
+						ok: false,
+						durationMs: Date.now() - startedAt,
+						error: message,
+						usage,
+						billedCost: billedCost(serving.kind, usage),
+					});
 					if (error instanceof PiAgentSessionTimeoutError || error instanceof PiProviderDeadlineError) break;
 				} finally {
 					if (releasePassTools) await releasePassTools();
 					mcpConfig?.dispose();
 				}
 			}
-			return {
-				ok: false,
-				error: { code: "execution-failed", message: "All routed agent targets failed.", details: { attempts } },
-			};
+			return fail({ code: "execution-failed", message: "All routed agent targets failed.", details: { attempts } });
 		} finally {
 			this.finishBackgroundExecution(backgroundExecutionId);
 		}
@@ -1708,6 +1880,9 @@ export class InferenceRouter {
 		const loaded = await this.loadConfig(refresh);
 		if (!loaded.ok) return loaded;
 		const snapshot = await this.runtimeSnapshot(loaded.value, refresh);
+		const modelAccess = await this.accountModelAccess(loaded.value.config, refresh);
+		const targetRefs = allTargetRefs(loaded.value.config);
+		const failureCutoff = Date.now() - RECENT_FAILURE_TTL_MS;
 		const accounts = Object.fromEntries(
 			Object.entries(loaded.value.config.accounts).map(([accountId, account]) => [
 				accountId,
@@ -1752,7 +1927,7 @@ export class InferenceRouter {
 				defaultAgentId: defaultAgentIdForConfig(loaded.value.config),
 				policies: Object.keys(loaded.value.config.policies),
 				taskClasses: Object.keys(loaded.value.config.taskClasses),
-				targetRefs: allTargetRefs(loaded.value.config),
+				targetRefs,
 				workloadBindings: {
 					default: loaded.value.config.workloads?.default?.policy ?? loaded.value.config.workloads?.default?.target,
 					interactive:
@@ -1770,8 +1945,43 @@ export class InferenceRouter {
 				agents: Object.keys(loaded.value.config.agents),
 				configIssues: loaded.value.configIssues,
 				runtimeSnapshot: snapshot,
+				modelAccess,
+				recentFailures: Object.fromEntries(
+					targetRefs.flatMap((ref) => {
+						const failure = this.recentFailure(loaded.value.config, ref, failureCutoff);
+						return failure ? [[ref, failure] as const] : [];
+					}),
+				),
 			},
 		};
+	}
+
+	private async accountModelAccess(
+		config: RoutingConfig,
+		refresh: boolean,
+	): Promise<Readonly<Record<string, AccountModelAccess>>> {
+		const lists = new Map<string, AccountModelList | null>();
+		const listFor = async (accountId: string, account: RoutingAccountConfig): Promise<AccountModelList | null> => {
+			const known = lists.get(accountId);
+			if (known !== undefined) return known;
+			const credential = await attemptAsync(() => this.resolveCredential(account));
+			const token = credential?.apiKey;
+			const list = token ? (refresh ? await refreshCodexAccountModels(token) : peekCodexAccountModels(token)) : null;
+			lists.set(accountId, list);
+			return list;
+		};
+		const entries: Array<readonly [string, AccountModelAccess]> = [];
+		for (const [targetId, target] of Object.entries(config.targets)) {
+			const accountId = target.account;
+			const account = accountId ? config.accounts[accountId] : undefined;
+			if (!accountId || !isOAuthBackedAccount(account) || !accountModelListApplies(account.providerFamily)) continue;
+			const list = await listFor(accountId, account);
+			if (!list) continue;
+			for (const [modelId, model] of Object.entries(target.models)) {
+				entries.push([`${targetId}/${modelId}`, accountModelAccess(list, model.model)]);
+			}
+		}
+		return Object.fromEntries(entries);
 	}
 
 	async gatewayModels(refresh = false): Promise<RouterResult<readonly string[]>> {
@@ -1818,6 +2028,8 @@ export function getOrCreateInferenceRouter(agentsDir: string): InferenceRouter {
 export function getInferenceRouterOrNull(): InferenceRouter | null {
 	return inferenceRouter;
 }
+
+onSecretStoreChange(() => inferenceRouter?.invalidateSecretStore());
 
 export function resetInferenceRouterForTests(): void {
 	inferenceRouter = null;

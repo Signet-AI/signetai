@@ -1,7 +1,6 @@
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import {
 	closeSync,
-	createReadStream,
 	existsSync,
 	fsyncSync,
 	ftruncateSync,
@@ -17,16 +16,34 @@ import {
 } from "node:fs";
 import { appendFile, open, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { createInterface } from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { resolveWorkspacePath, resolveWorkspaceLayout } from "@signet/core";
+import {
+	CanonicalUnitWriter,
+	canonicalRecordId,
+	contentSha256,
+	readCanonicalBuffer,
+	readCanonicalUnits,
+} from "./canonical-reader";
 import { mayBeJsonValue } from "./normalization";
 
 export type TranscriptRole = "user" | "assistant" | "unknown";
 export type TranscriptSourceFormat = "jsonl" | "markdown" | "db" | "live" | "normalized";
 
-function isTranscriptRole(value: unknown): value is TranscriptRole {
-	return value === "user" || value === "assistant" || value === "unknown";
+export type CanonicalReadFailure = "invalid_record" | "invalid_sequence";
+
+export class CanonicalTranscriptReadError extends Error {
+	constructor(
+		readonly reason: CanonicalReadFailure,
+		readonly line: number,
+	) {
+		super(
+			reason === "invalid_record"
+				? "Invalid canonical transcript JSONL record"
+				: "Invalid canonical transcript JSONL sequence",
+		);
+		this.name = "CanonicalTranscriptReadError";
+	}
 }
 
 export interface CanonicalTranscriptRecord {
@@ -80,7 +97,8 @@ export function transcriptPrefix(
 	previous = TRANSCRIPT_PREFIX_SEED,
 ): string {
 	let hash = previous;
-	for (const turn of turns) hash = chainTranscriptRecord(hash, turn.role, sha256(cleanTurnContent(turn.content)));
+	for (const turn of turns)
+		hash = chainTranscriptRecord(hash, turn.role, contentSha256(cleanTurnContent(turn.content)));
 	return hash;
 }
 
@@ -323,26 +341,6 @@ async function mergeSourceWithLiveTurns(
 	return merged;
 }
 
-function sha256(text: string): string {
-	return createHash("sha256").update(text, "utf8").digest("hex");
-}
-
-function recordId(record: Omit<CanonicalTranscriptRecord, "id">): string {
-	return sha256(
-		[
-			record.schema,
-			record.agent_id,
-			record.harness,
-			record.session_key ?? "",
-			record.session_id ?? "",
-			String(record.seq),
-			record.role,
-			record.content,
-			record.source_sha256,
-		].join("\0"),
-	).slice(0, 32);
-}
-
 function makeRecord(
 	input: TranscriptIdentity,
 	turn: TranscriptTurn,
@@ -364,10 +362,10 @@ function makeRecord(
 		content,
 		source_format: input.sourceFormat,
 		...(input.sourcePath ? { source_path: input.sourcePath } : {}),
-		source_sha256: sha256(content),
+		source_sha256: contentSha256(content),
 		...(gapCaptureId ? { synthetic: "capture_gap" as const, capture_id: gapCaptureId } : {}),
 	};
-	return { ...withoutId, id: recordId(withoutId) };
+	return { ...withoutId, id: canonicalRecordId(withoutId) };
 }
 
 export function transcriptTextToTurns(transcript: string): TranscriptTurn[] {
@@ -404,19 +402,8 @@ export function canonicalTranscriptExtends(existing: string, incoming: string): 
 	return prior.length <= next.length && prior.every((turn, index) => sameTurn(turn, next[index]));
 }
 
-function parseRecords(text: string): CanonicalTranscriptRecord[] {
-	const records: CanonicalTranscriptRecord[] = [];
-	for (const line of text.split(/\r?\n/)) {
-		const trimmed = line.trim();
-		if (trimmed.length === 0) continue;
-		try {
-			const parsed = JSON.parse(trimmed) as Partial<CanonicalTranscriptRecord>;
-			if (parsed.schema === "signet.transcript.v1" && typeof parsed.content === "string") {
-				records.push(parsed as CanonicalTranscriptRecord);
-			}
-		} catch {}
-	}
-	return records;
+function parseRecords(buffer: Buffer): CanonicalTranscriptRecord[] {
+	return readCanonicalBuffer(buffer).flatMap((unit) => (unit.record ? [unit.record] : []));
 }
 
 function tailScanBytes(turns: readonly TranscriptTurn[]): number {
@@ -436,9 +423,9 @@ function readTailRecords(path: string, scanBytes: number): CanonicalTranscriptRe
 	try {
 		const buffer = Buffer.alloc(size - from);
 		readSync(fd, buffer, 0, buffer.length, from);
-		if (start === 0) return parseRecords(buffer.toString("utf8"));
+		if (start === 0) return parseRecords(buffer);
 		const newline = buffer.indexOf(0x0a);
-		return newline === -1 ? [] : parseRecords(buffer.subarray(newline + 1).toString("utf8"));
+		return newline === -1 ? [] : parseRecords(buffer.subarray(newline + 1));
 	} finally {
 		closeSync(fd);
 	}
@@ -476,7 +463,7 @@ function dropTornTail(path: string): void {
 	}
 }
 
-function serializeRecord(record: CanonicalTranscriptRecord): string {
+export function serializeRecord(record: CanonicalTranscriptRecord): string {
 	return JSON.stringify(record).replace(/[\u2028\u2029]/g, (char) => (char === "\u2028" ? "\\u2028" : "\\u2029"));
 }
 
@@ -687,27 +674,8 @@ async function loadSessionSeqIndex(path: string): Promise<Map<string, SessionSeq
 		return cached.entries;
 	}
 	const entries = new Map<string, SessionSeqEntry>();
-	const stream = createReadStream(path, { encoding: "utf8" });
-	const lines = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
-	try {
-		for await (const line of lines) {
-			const trimmed = line.trim();
-			if (trimmed.length === 0) continue;
-			try {
-				const parsed = JSON.parse(trimmed) as Partial<CanonicalTranscriptRecord>;
-				if (
-					parsed.schema === "signet.transcript.v1" &&
-					typeof parsed.agent_id === "string" &&
-					typeof parsed.harness === "string" &&
-					Number.isSafeInteger(parsed.seq)
-				) {
-					recordSessionSeq(entries, parsed as CanonicalTranscriptRecord);
-				}
-			} catch {}
-		}
-	} finally {
-		lines.close();
-		stream.destroy();
+	for await (const unit of readCanonicalUnits(path)) {
+		if (unit.record && Number.isSafeInteger(unit.record.seq)) recordSessionSeq(entries, unit.record);
 	}
 	sessionSeqIndexes.set(path, { ...signature, entries });
 	return entries;
@@ -783,51 +751,26 @@ export async function readCanonicalTranscriptSessionKeys(input: {
 		return { canonicalKeys, liveOnlyKeys, completedDigests: new Map(), legacyLayoutKeys: new Set() };
 	}
 	const agentId = input.agentId?.trim() || null;
-	const stream = createReadStream(path, { encoding: "utf8" });
-	const lines = createInterface({
-		input: stream,
-		crlfDelay: Number.POSITIVE_INFINITY,
-	});
-	try {
-		for await (const line of lines) {
-			const trimmed = line.trim();
-			if (trimmed.length === 0) continue;
-			let parsed: Partial<CanonicalTranscriptRecord>;
-			try {
-				parsed = JSON.parse(trimmed) as Partial<CanonicalTranscriptRecord>;
-			} catch {
-				throw new Error("Invalid canonical transcript JSONL record");
-			}
-			if (
-				parsed?.schema !== "signet.transcript.v1" ||
-				typeof parsed.content !== "string" ||
-				!isTranscriptRole(parsed.role) ||
-				typeof parsed.agent_id !== "string" ||
-				typeof parsed.harness !== "string"
-			) {
-				throw new Error("Invalid canonical transcript JSONL record");
-			}
-			const record = parsed as CanonicalTranscriptRecord;
-			const key = recordSeqCacheKey(record);
-			if (!Number.isSafeInteger(record.seq) || record.seq <= (lastSeqByKey.get(key) ?? 0)) {
-				throw new Error("Invalid canonical transcript JSONL sequence");
-			}
-			lastSeqByKey.set(key, record.seq);
-			if (agentId !== null && record.agent_id !== agentId) continue;
-			if (record.source_format !== "live") {
-				canonicalKeys.add(key);
-				liveOnlyKeys.delete(key);
-				const hash = completedHashes.get(key) ?? createHash("sha256");
-				updateTranscriptDigest(hash, record);
-				completedHashes.set(key, hash);
-				legacyLayouts.set(key, nextLegacyLayout(legacyLayouts.get(key), record));
-				continue;
-			}
-			if (!canonicalKeys.has(key)) liveOnlyKeys.add(key);
+	for await (const unit of readCanonicalUnits(path)) {
+		if (unit.kind === "blank" || unit.kind === "fragment") continue;
+		const record = unit.record;
+		if (!record) throw new CanonicalTranscriptReadError("invalid_record", unit.line);
+		const key = recordSeqCacheKey(record);
+		if (!Number.isSafeInteger(record.seq) || record.seq <= (lastSeqByKey.get(key) ?? 0)) {
+			throw new CanonicalTranscriptReadError("invalid_sequence", unit.line);
 		}
-	} finally {
-		lines.close();
-		stream.destroy();
+		lastSeqByKey.set(key, record.seq);
+		if (agentId !== null && record.agent_id !== agentId) continue;
+		if (record.source_format !== "live") {
+			canonicalKeys.add(key);
+			liveOnlyKeys.delete(key);
+			const hash = completedHashes.get(key) ?? createHash("sha256");
+			updateTranscriptDigest(hash, record);
+			completedHashes.set(key, hash);
+			legacyLayouts.set(key, nextLegacyLayout(legacyLayouts.get(key), record));
+			continue;
+		}
+		if (!canonicalKeys.has(key)) liveOnlyKeys.add(key);
 	}
 	return {
 		canonicalKeys,
@@ -855,44 +798,27 @@ const ROLE_PREFIX: Readonly<Record<TranscriptRole, string>> = {
 async function partitionSessionLines(
 	path: string,
 	input: TranscriptIdentity,
-	emit: (line: string) => Promise<void>,
+	emit: (bytes: Buffer) => Promise<void>,
 ): Promise<ExistingSessionTurn[]> {
 	const existingSessionTurns: ExistingSessionTurn[] = [];
-	const stream = createReadStream(path, { encoding: "utf8" });
-	const lines = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
-	try {
-		for await (const line of lines) {
-			const trimmedLine = line.trim();
-			if (trimmedLine.length === 0) continue;
-			let parsed: Partial<CanonicalTranscriptRecord> | null;
-			try {
-				parsed = JSON.parse(trimmedLine) as Partial<CanonicalTranscriptRecord>;
-			} catch {
-				parsed = null;
-			}
-			if (
-				parsed !== null &&
-				parsed.schema === "signet.transcript.v1" &&
-				typeof parsed.content === "string" &&
-				isTranscriptRole(parsed.role) &&
-				sameSession(parsed as CanonicalTranscriptRecord, input)
-			) {
-				if (parsed.synthetic !== undefined) continue;
-				existingSessionTurns.push({
-					role: parsed.role,
-					content: cleanTurnContent(parsed.content),
-					live: parsed.source_format === "live",
-					capturedAt: typeof parsed.captured_at === "string" ? parsed.captured_at : null,
-					project: typeof parsed.project === "string" ? parsed.project : null,
-				});
-				continue;
-			}
-			await emit(line);
+	const writer = new CanonicalUnitWriter(emit);
+	for await (const unit of readCanonicalUnits(path)) {
+		const record = unit.record;
+		if (record && sameSession(record, input)) {
+			await writer.drop(unit);
+			if (record.synthetic !== undefined) continue;
+			existingSessionTurns.push({
+				role: record.role,
+				content: cleanTurnContent(record.content),
+				live: record.source_format === "live",
+				capturedAt: typeof record.captured_at === "string" ? record.captured_at : null,
+				project: typeof record.project === "string" ? record.project : null,
+			});
+			continue;
 		}
-	} finally {
-		lines.close();
-		stream.destroy();
+		await writer.keep(unit);
 	}
+	await writer.close();
 	return existingSessionTurns;
 }
 
@@ -926,12 +852,17 @@ export function writeCanonicalTranscriptSnapshot(
 
 		const handle = await open(tmpPath, "w");
 		let renamed = false;
-		let pending = "";
-		const emit = async (text: string): Promise<void> => {
-			pending += `${text}\n`;
-			if (pending.length < SNAPSHOT_WRITE_CHUNK_CHARS) return;
-			await handle.writeFile(pending);
-			pending = "";
+		let pending: Buffer[] = [];
+		let pendingBytes = 0;
+		const flush = async (): Promise<void> => {
+			await handle.writeFile(Buffer.concat(pending));
+			pending = [];
+			pendingBytes = 0;
+		};
+		const emit = async (bytes: Buffer): Promise<void> => {
+			pending.push(bytes);
+			pendingBytes += bytes.length;
+			if (pendingBytes >= SNAPSHOT_WRITE_CHUNK_CHARS) await flush();
 		};
 		try {
 			const existingSessionTurns = await partitionSessionLines(path, input, emit);
@@ -988,8 +919,8 @@ export function writeCanonicalTranscriptSnapshot(
 				}
 				return refused ? null : records;
 			}
-			for (const record of records) await emit(serializeRecord(record));
-			await handle.writeFile(pending);
+			for (const record of records) await emit(Buffer.from(`${serializeRecord(record)}\n`, "utf8"));
+			await flush();
 			await handle.sync();
 			await handle.close();
 			await rename(tmpPath, path);
@@ -1033,26 +964,17 @@ async function scanGapPosition(
 	let found = false;
 	const later: CanonicalTranscriptRecord[] = [];
 	const sequence: (Pick<CanonicalTranscriptRecord, "role" | "content"> | null)[] = [];
-	const lines = createInterface({
-		input: createReadStream(path, { encoding: "utf8" }),
-		crlfDelay: Number.POSITIVE_INFINITY,
-	});
-	try {
-		for await (const line of lines) {
-			if (line.trim().length === 0) continue;
-			const record = parseRecords(line)[0];
-			if (!record || !(sameSession(record, input) || sameSessionKey(record, input))) continue;
-			if (record.content === marker) {
-				found = true;
-				sequence.push(null);
-				continue;
-			}
-			if (record.synthetic !== undefined) continue;
-			sequence.push(record);
-			if (after !== undefined && record.captured_at > after) later.push(record);
+	for await (const unit of readCanonicalUnits(path)) {
+		const record = unit.record;
+		if (!record || !(sameSession(record, input) || sameSessionKey(record, input))) continue;
+		if (record.content === marker) {
+			found = true;
+			sequence.push(null);
+			continue;
 		}
-	} finally {
-		lines.close();
+		if (record.synthetic !== undefined) continue;
+		sequence.push(record);
+		if (after !== undefined && record.captured_at > after) later.push(record);
 	}
 	const presentLater =
 		turns.length > 0 &&
@@ -1095,42 +1017,42 @@ async function resolveGapRecords(
 	let closed = false;
 	let renamed = false;
 	let filled = 0;
-	let pending = "";
-	const emit = async (line: string): Promise<void> => {
-		pending += `${line}\n`;
-		if (pending.length < SNAPSHOT_WRITE_CHUNK_CHARS) return;
-		await handle.write(pending);
-		pending = "";
+	let pending: Buffer[] = [];
+	let pendingBytes = 0;
+	const flush = async (): Promise<void> => {
+		await handle.write(Buffer.concat(pending));
+		pending = [];
+		pendingBytes = 0;
 	};
+	const writer = new CanonicalUnitWriter(async (bytes) => {
+		pending.push(bytes);
+		pendingBytes += bytes.length;
+		if (pendingBytes >= SNAPSHOT_WRITE_CHUNK_CHARS) await flush();
+	});
 	try {
-		const lines = createInterface({
-			input: createReadStream(path, { encoding: "utf8" }),
-			crlfDelay: Number.POSITIVE_INFINITY,
-		});
-		try {
-			for await (const line of lines) {
-				if (line.trim().length === 0) continue;
-				const record = parseRecords(line)[0];
-				const gap =
-					record !== undefined &&
-					record.content === marker &&
-					(sameSession(record, input) || sameSessionKey(record, input));
-				if (gap && drop) {
-					filled++;
-					continue;
-				}
-				const turn = gap && filled < turns.length ? turns[filled] : undefined;
-				const next = record && turn ? makeRecord({ ...input, capturedAt: record.captured_at }, turn, record.seq) : null;
-				if (record && turn && !next) throw new Error("Live turn gap cannot be filled with an empty turn");
-				if (next) filled++;
-				await emit(next ? serializeRecord(next) : line);
+		for await (const unit of readCanonicalUnits(path)) {
+			const record = unit.record;
+			const gap =
+				record !== null && record.content === marker && (sameSession(record, input) || sameSessionKey(record, input));
+			if (gap && drop) {
+				filled++;
+				await writer.drop(unit);
+				continue;
 			}
-		} finally {
-			lines.close();
+			const turn = gap && filled < turns.length ? turns[filled] : undefined;
+			const next = record && turn ? makeRecord({ ...input, capturedAt: record.captured_at }, turn, record.seq) : null;
+			if (record && turn && !next) throw new Error("Live turn gap cannot be filled with an empty turn");
+			if (!next) {
+				await writer.keep(unit);
+				continue;
+			}
+			filled++;
+			await writer.drop(unit);
+			await writer.insert(Buffer.from(`${serializeRecord(next)}\n`, "utf8"));
 		}
 		if (filled === 0) return { outcome: "missing" };
 		if (!drop && filled !== turns.length) throw new Error("Live turn gap does not match the turns that fill it");
-		await handle.write(pending);
+		await flush();
 		await handle.sync();
 		await handle.close();
 		closed = true;
@@ -1257,26 +1179,11 @@ export function rewriteReplacingLiveOnlySessions(
 	if (replacements.size === 0 || !existsSync(jsonlPath)) return Promise.resolve(0);
 	const write = async (): Promise<number> => {
 		const healedKeys = new Set<string>();
-		const prescan = createInterface({
-			input: createReadStream(jsonlPath, { encoding: "utf8" }),
-			crlfDelay: Number.POSITIVE_INFINITY,
-		});
-		try {
-			for await (const line of prescan) {
-				const trimmed = line.trim();
-				if (trimmed.length === 0) continue;
-				try {
-					const parsed = JSON.parse(trimmed) as Partial<CanonicalTranscriptRecord>;
-					if (parsed.schema !== "signet.transcript.v1" || typeof parsed.content !== "string") continue;
-					const record = parsed as CanonicalTranscriptRecord;
-					const key = recordSeqCacheKey(record);
-					if (replacements.has(key) && record.source_format !== "live") {
-						healedKeys.add(key);
-					}
-				} catch {}
-			}
-		} finally {
-			prescan.close();
+		for await (const unit of readCanonicalUnits(jsonlPath)) {
+			const record = unit.record;
+			if (!record) continue;
+			const key = recordSeqCacheKey(record);
+			if (replacements.has(key) && record.source_format !== "live") healedKeys.add(key);
 		}
 		const effectiveReplacements =
 			healedKeys.size > 0 ? new Map([...replacements].filter(([k]) => !healedKeys.has(k))) : replacements;
@@ -1287,53 +1194,33 @@ export function rewriteReplacingLiveOnlySessions(
 		let fd: number | null = null;
 		try {
 			fd = openSync(tmpPath, "w");
-			const lines = createInterface({
-				input: createReadStream(jsonlPath, { encoding: "utf8" }),
-				crlfDelay: Number.POSITIVE_INFINITY,
+			const target = fd;
+			const writer = new CanonicalUnitWriter(async (bytes) => {
+				writeSync(target, bytes);
 			});
-			try {
-				for await (const line of lines) {
-					const trimmedLine = line.trim();
-					if (trimmedLine.length === 0) continue;
-					try {
-						const parsed = JSON.parse(trimmedLine) as Partial<CanonicalTranscriptRecord>;
-						if (parsed.schema !== "signet.transcript.v1" || typeof parsed.content !== "string") {
-							writeSync(fd, `${line}\n`);
-							continue;
-						}
-						const record = parsed as CanonicalTranscriptRecord;
-						const key = recordSeqCacheKey(record);
-						if (!effectiveReplacements.has(key)) {
-							writeSync(fd, `${line}\n`);
-							continue;
-						}
-						if (rewritten.has(key)) {
-							if (record.source_format === "live") continue;
-							writeSync(fd, `${line}\n`);
-							continue;
-						}
-						const entry = effectiveReplacements.get(key);
-						if (!entry) {
-							writeSync(fd, `${line}\n`);
-							continue;
-						}
-						const next = transcriptTextToTurns(entry.transcript)
-							.map((turn, index) => makeRecord(entry.identity, turn, index + 1))
-							.filter((r): r is CanonicalTranscriptRecord => r !== null);
-						if (next.length === 0) {
-							writeSync(fd, `${line}\n`);
-							continue;
-						}
-						for (const r of next) {
-							writeSync(fd, `${serializeRecord(r)}\n`);
-						}
-						rewritten.add(key);
-					} catch {
-						writeSync(fd, `${line}\n`);
-					}
+			for await (const unit of readCanonicalUnits(jsonlPath)) {
+				const record = unit.record;
+				const key = record ? recordSeqCacheKey(record) : null;
+				const entry = key === null ? undefined : effectiveReplacements.get(key);
+				if (!record || key === null || !entry) {
+					await writer.keep(unit);
+					continue;
 				}
-			} finally {
-				lines.close();
+				if (rewritten.has(key)) {
+					if (record.source_format === "live") await writer.drop(unit);
+					else await writer.keep(unit);
+					continue;
+				}
+				const next = transcriptTextToTurns(entry.transcript)
+					.map((turn, index) => makeRecord(entry.identity, turn, index + 1))
+					.filter((r): r is CanonicalTranscriptRecord => r !== null);
+				if (next.length === 0) {
+					await writer.keep(unit);
+					continue;
+				}
+				await writer.drop(unit);
+				await writer.insert(Buffer.from(next.map((r) => `${serializeRecord(r)}\n`).join(""), "utf8"));
+				rewritten.add(key);
 			}
 			fsyncSync(fd);
 			closeSync(fd);

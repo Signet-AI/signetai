@@ -29,3 +29,11 @@ Checkpoints are configured under `memory.pipelineV2.continuity`. Values outside 
 Session capture stores the conversation as JSONL and indexes it for the agent. When the session ends, the transcript is marked complete and becomes Dreaming's input for that session. Dreaming reads a sanitized view: tool calls become markers, tool outputs are omitted, and credentials are redacted.
 
 Recall can return short transcript excerpts as separate results. To read a whole conversation, use [`GET /api/sessions/:key/transcript`](/api/sessions-hooks/#get-apisessionskeytranscript).
+
+## Damaged transcripts
+
+Earlier versions could split a transcript record across lines or join two records on one line. Signet reads these correctly and never rewrites the file. It skips lines it cannot read and logs `Canonical transcript lines unreadable; skipped` once per file.
+
+Deleting a session removes exactly the bytes that belong to it. Bytes that name no owner, such as half-written records, are kept and reported in the [deletion result](/api/sessions-hooks/#delete-apisessionskeytranscript).
+
+Older `*--transcript.md` files are copied into the JSONL once per workspace. If a line cannot be read, Signet logs `Canonical transcript unreadable; backfill blocked` with the file and line number, and tries again after you fix or remove that line.

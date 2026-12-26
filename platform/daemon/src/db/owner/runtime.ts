@@ -404,6 +404,7 @@ async function executeInlineOwnerRequest(
 		case "dreaming_pass_finalize":
 		case "dreaming_review_due":
 		case "dreaming_evidence_classify":
+		case "dreaming_operations_step":
 		case "dreaming_evidence_manual_requeue":
 		case "dreaming_evidence_requeue":
 		case "embedding_migration_progress":
