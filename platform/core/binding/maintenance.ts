@@ -67,9 +67,10 @@ export function maintenanceCall<K extends MaintenanceOperation>(
 	handle: CoreHandle,
 	op: K,
 	payload: MaintenanceRequests[K],
+	admission?: Wire.OwnerAdmission,
 ): MaintenanceResponses[K] {
 	const requestId = "requestId" in payload ? payload.requestId : undefined;
-	return handle.call<MaintenanceResponses[K]>(op, payload, requestId);
+	return handle.call<MaintenanceResponses[K]>(op, payload, requestId, admission);
 }
 
 export interface MaintenanceClient {

@@ -13,6 +13,7 @@ import {
 	type IntegrityFullCheckResponse,
 	type IntegrityStepResponse,
 	type IntegrityTelemetryRepairResponse,
+	type OwnerAdmission,
 } from "../index";
 import { seedIndexFixture } from "./integrity-index-fixture";
 
@@ -41,8 +42,14 @@ function fixture(): CoreHandle {
 function check(handle: CoreHandle, mode: "quick" | "full" | "table" = "quick", table?: string): IntegrityCheckResponse {
 	return handle.call("integrity.check", { principal, mode, ...(table === undefined ? {} : { table }), budget });
 }
-function mutation<T>(handle: CoreHandle, op: string, requestId: string, payload: Readonly<Record<string, unknown>>): T {
-	return handle.call(op, { principal, requestId, now, ...payload }, requestId);
+function mutation<T>(
+	handle: CoreHandle,
+	op: string,
+	requestId: string,
+	payload: Readonly<Record<string, unknown>>,
+	admission?: OwnerAdmission,
+): T {
+	return handle.call(op, { principal, requestId, now, ...payload }, requestId, admission);
 }
 function corrupt(handle: CoreHandle): void {
 	handle
@@ -1862,9 +1869,10 @@ describe("Rust integrity operation owner", () => {
 		handle: CoreHandle,
 		requestId: string,
 		payload: Readonly<Record<string, unknown>>,
+		admission?: OwnerAdmission,
 	): IntegrityStepResponse | undefined {
 		try {
-			return mutation(handle, "integrity.step", requestId, payload);
+			return mutation(handle, "integrity.step", requestId, payload, admission);
 		} catch (error) {
 			if (!String(error).includes("deadline exceeded")) throw error;
 			return undefined;
@@ -1877,9 +1885,9 @@ describe("Rust integrity operation owner", () => {
 		seedCheckpoint(handle, key, table, {}, null);
 		const payload = { checkpointKey: key, scope };
 		const deadlineMs = Math.max(1, Math.floor(unboundedMs / 6));
-		const queueWaitMs = budget.deadlineMs - deadlineMs;
+		const admission = { grantedMs: budget.deadlineMs, waitedMs: budget.deadlineMs - deadlineMs };
 		for (let i = 0; i < 40; i++) {
-			const starved = stepUnlessCommitLate(handle, `${key}-starved-${i}`, { ...payload, limits: budget, queueWaitMs });
+			const starved = stepUnlessCommitLate(handle, `${key}-starved-${i}`, { ...payload, limits: budget }, admission);
 			if (starved === undefined) continue;
 			expect(starved).toMatchObject({ phase: "timed_out", scannedRows: 0 });
 			expect(starved.checkpoint.objectRowid ?? null).toBeNull();
@@ -1997,11 +2005,13 @@ describe("Rust integrity operation owner", () => {
 		const payload = { checkpointKey: key, scope };
 		const starved = { ...budget, maxWorkUnits: 2_000 };
 		for (let i = 0; i < 20; i++)
-			mutation(handle, "integrity.step", `${key}-queued-${i}`, {
-				...payload,
-				limits: starved,
-				queueWaitMs: 10_000,
-			});
+			mutation(
+				handle,
+				"integrity.step",
+				`${key}-queued-${i}`,
+				{ ...payload, limits: starved },
+				{ grantedMs: 30_000, waitedMs: 10_000 },
+			);
 		const pending = '"next":"fixture_telemetry_mismatch"';
 		expect(
 			db.query("SELECT object_cursor c FROM db_integrity_checkpoints WHERE checkpoint_key=?").get<{ c: string }>(key)
@@ -2412,6 +2422,7 @@ describe("Rust integrity operation owner", () => {
 	}, 120_000);
 
 	function wideIndexFixture(): {
+		readonly handle: CoreHandle;
 		readonly attempt: (
 			key: string,
 			maxWorkUnits: number,
@@ -2427,6 +2438,7 @@ describe("Rust integrity operation owner", () => {
 		INSERT INTO zzzz_work SELECT i,i,i,i FROM n`);
 		let sequence = 0;
 		return {
+			handle,
 			attempt(key, maxWorkUnits, state) {
 				if (state !== undefined) seedCheckpoint(handle, key, "zzzz_work", { coverage: names, ...state }, null);
 				return mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${sequence++}`, {
@@ -2493,26 +2505,65 @@ describe("Rust integrity operation owner", () => {
 		expect(attempt("legacy.stalls", units)).toMatchObject(givenUp);
 	}, 60_000);
 
-	it("rejects a caller's nominal deadline and a queue wait that leaves no slice", () => {
+	it("takes admission timing outside the payload and rejects a wait that leaves no slice", () => {
 		const handle = fixture();
-		const step = (requestId: string, extra: object) =>
-			mutation<IntegrityStepResponse>(handle, "integrity.step", requestId, {
-				checkpointKey: "bounds",
-				scope,
-				limits: { ...budget, deadlineMs: 5_000 },
-				...extra,
-			});
-		for (const nominalDeadlineMs of [0, 5_000, 30_001, 4_294_967_295])
-			expect(() => step(`nominal-${nominalDeadlineMs}`, { nominalDeadlineMs })).toThrow("nominalDeadlineMs");
-		for (const queueWaitMs of [5_000, 30_001, 4_294_967_295])
-			expect(() => step(`wait-${queueWaitMs}`, { queueWaitMs })).toThrow("Queue wait");
-		for (const queueWaitMs of [-1, 0.5, 4_294_967_296])
-			expect(() => step(`malformed-${queueWaitMs}`, { queueWaitMs })).toThrow();
-		expect(step("wait-ok", { queueWaitMs: 2_500 }).phase).toBe("running");
+		const step = (requestId: string, extra: object, admission?: OwnerAdmission) =>
+			mutation<IntegrityStepResponse>(
+				handle,
+				"integrity.step",
+				requestId,
+				{ checkpointKey: "bounds", scope, limits: { ...budget, deadlineMs: 5_000 }, ...extra },
+				admission,
+			);
+		for (const field of ["nominalDeadlineMs", "queueWaitMs"]) expect(() => step(field, { [field]: 1 })).toThrow(field);
+		for (const waitedMs of [5_000, 30_001, 4_294_967_295])
+			expect(() => step(`wait-${waitedMs}`, {}, { grantedMs: 5_000, waitedMs })).toThrow("deadline");
+		for (const waitedMs of [-1, 0.5, 4_294_967_296])
+			expect(() => step(`malformed-${waitedMs}`, {}, { grantedMs: 5_000, waitedMs })).toThrow();
+		expect(step("wait-ok", {}, { grantedMs: 5_000, waitedMs: 2_500 }).phase).toBe("running");
 	});
 
+	it("replays a passing full check without scanning again, whatever the queue delay", () => {
+		const handle = fixture();
+		const db = handle.connection();
+		const passed = operatorCheck(handle, "replayed");
+		expect(passed.check.ok).toBe(true);
+		violateCheck(handle, "zzzz_later");
+		expect(operatorCheck(handle, "replayed")).toEqual(passed);
+		expect(
+			mutation<IntegrityFullCheckResponse>(handle, "integrity.fullCheck", "replayed", operatorRequest, {
+				grantedMs: 20_000,
+				waitedMs: 5_000,
+			}),
+		).toEqual(passed);
+		expect(() => mutation(handle, "integrity.fullCheck", "replayed", { ...operatorRequest, reason: "other" })).toThrow(
+			"replayed",
+		);
+		expect(operatorCheck(handle, "fresh")).toMatchObject({ check: { ok: false }, clearedFindings: [] });
+		db.exec("DELETE FROM zzzz_later WHERE value=9");
+		expect(operatorCheck(handle, "fresh").check.ok).toBe(true);
+	}, 60_000);
+
+	it("restarts a sweep that ended with only incomplete coverage when a full check passes", () => {
+		const { handle, attempt } = wideIndexFixture();
+		const units = workBudgetThatPauses(attempt, { index: 7, chunk: 64 }, workBudgets);
+		const key = "coverage.only";
+		expect(attempt(key, units, { index: 7, chunk: 64, stall: { size: 64, count: 15 } })).toMatchObject({
+			unverifiedIndexes: ["zzzz_work.zzzz_work_7"],
+		});
+		const { last } = sweepOnce(handle, key, "\ufffe", {});
+		expect(last).toMatchObject({ status: "degraded:integrity-unverified", failedTables: 0 });
+		expect(carriedFindings(handle, key)).toEqual([]);
+		expect(operatorCheck(handle)).toMatchObject({ check: { ok: true }, clearedFindings: [], sweepRestarted: true });
+		expect(
+			handle.call<IntegrityCheckpointGetResponse>("integrity.checkpointGet", { principal, checkpointKey: key })
+				.checkpoint ?? null,
+		).toBeNull();
+		expect(operatorCheck(handle).sweepRestarted).toBe(false);
+	}, 120_000);
+
 	it.skipIf(process.env.SIGNET_CORE_ASAN === "1")(
-		"refuses writes, write transactions and journal changes inside a fenced read",
+		"fences reads, a WAL first opened by the scope, writes and journal changes",
 		() => {
 			const root = mkdtempSync(join(tmpdir(), "integrity-fence-"));
 			try {
@@ -2526,7 +2577,7 @@ describe("Rust integrity operation owner", () => {
 						"-p",
 						"signet-core-sqlite",
 						"--example",
-						"fenced_writes",
+						"read_fence",
 						"--",
 						join(root, "fence.db"),
 					],
@@ -2544,6 +2595,7 @@ describe("Rust integrity operation owner", () => {
 					`journal mode: ${refused}`,
 					"write transaction: ok",
 					"stored: [[Integer(5)]]",
+					"cold wal stopped at its deadline: true",
 				]);
 			} finally {
 				rmSync(root, { recursive: true, force: true });

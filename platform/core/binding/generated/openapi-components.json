@@ -7317,14 +7317,6 @@
         "principal": {
           "$ref": "#/components/schemas/MaintenancePrincipal"
         },
-        "queueWaitMs": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "requestId": {
           "type": "string"
         },
@@ -9624,6 +9616,27 @@
       ],
       "title": "Outcome",
       "type": "string"
+    },
+    "OwnerAdmission": {
+      "additionalProperties": false,
+      "properties": {
+        "grantedMs": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waitedMs": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "grantedMs",
+        "waitedMs"
+      ],
+      "title": "OwnerAdmission",
+      "type": "object"
     },
     "PathRange": {
       "additionalProperties": false,
