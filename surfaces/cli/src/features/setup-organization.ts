@@ -1,70 +1,64 @@
-import { readFile, access } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizePublicUrl, parseSimpleYaml, PUBLIC_URL_RULE, resolveWorkspaceLayout } from "@signet/core";
 import { SignetTransport, SignetError } from "../../../../libs/sdk/src/index.js";
 import { readKeyFile } from "../../../../libs/sdk/src/node.js";
-import { unsupportedFlags } from "./setup-flags.js";
-import { runDashboardSetupBootstrap } from "./setup-fresh.js";
-import type { SetupDeps, SetupWizardOptions } from "./setup-types.js";
+import type { SetupFlags } from "./setup-flags.js";
+import { assertNoExistingWorkspaceDatabase, runDashboardSetupBootstrap } from "./setup-fresh.js";
+import { assertSetupProtection } from "./setup-protection.js";
+import { readRecord } from "./setup-shared.js";
+import type { SetupDeps } from "./setup-types.js";
 import { resolveDaemonNetwork } from "../lib/network.js";
 import { assertHostPortAvailable, resolveHostOrigin } from "../lib/host-target.js";
 
-export async function setupOrganizationHost(
-	options: SetupWizardOptions,
-	deps: Pick<SetupDeps, "AGENTS_DIR" | "DEFAULT_PORT" | "normalizeAgentPath" | "getTemplatesDir" | "startDaemon">,
-) {
-	const origin = resolveHostOrigin(options.port, process.env, deps.DEFAULT_PORT);
-	const publicUrl = normalizePublicUrl(options.publicUrl ?? origin);
-	if (!publicUrl) throw new SignetError(PUBLIC_URL_RULE, "invalid_public_url");
-	const refused = unsupportedFlags(options, "host");
-	if (refused.length > 0)
-		throw new SignetError(
-			`These flags are not supported with --host: ${refused.join(", ")}. Configure providers and harnesses after claiming the instance`,
-			"invalid_host_options",
-		);
-	const basePath = deps.normalizeAgentPath(options.path ?? deps.AGENTS_DIR);
-	if (options.dryRun) {
-		console.log(JSON.stringify({ host: true, path: basePath, origin, publicUrl, mode: "team", dryRun: true }));
-		return;
-	}
-	await assertHostPortAvailable(origin, resolveDaemonNetwork(basePath, process.env).bind);
-	const local = new SignetTransport({
-		baseUrl: origin,
-		retries: 0,
-		timeoutMs: 2000,
-	});
+export interface HostAdmission {
+	readonly branch: "host";
+	readonly flags: SetupFlags;
+	readonly basePath: string;
+	readonly origin: string;
+	readonly publicUrl: string;
+	readonly exists: boolean;
+}
 
-	let exists = false;
-	try {
-		await access(join(basePath, "agent.yaml"));
-		exists = true;
-	} catch (error) {
-		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+export function admitOrganizationHost(
+	flags: SetupFlags,
+	deps: Pick<SetupDeps, "AGENTS_DIR" | "DEFAULT_PORT" | "normalizeAgentPath">,
+): HostAdmission {
+	const origin = resolveHostOrigin(flags.port, process.env, deps.DEFAULT_PORT);
+	const publicUrl = normalizePublicUrl(flags.publicUrl ?? origin);
+	if (!publicUrl) throw new SignetError(PUBLIC_URL_RULE, "invalid_public_url");
+	const basePath = deps.normalizeAgentPath(flags.path ?? deps.AGENTS_DIR);
+	const manifest = join(basePath, "agent.yaml");
+	const exists = existsSync(manifest);
+	if (!exists) {
+		assertNoExistingWorkspaceDatabase(basePath);
+		assertSetupProtection(basePath, flags);
+	} else if (readRecord(parseSimpleYaml(readFileSync(manifest, "utf8")).auth).mode !== "team") {
+		throw new SignetError(
+			"This is an existing personal workspace; run signet org convert to turn it into an organization",
+			"workspace_exists",
+		);
 	}
-	if (exists) {
-		const source = await readFile(join(basePath, "agent.yaml"), "utf8");
-		const config = parseSimpleYaml(source);
-		if (
-			typeof config.auth !== "object" ||
-			config.auth === null ||
-			!("mode" in config.auth) ||
-			config.auth.mode !== "team"
-		)
-			throw new SignetError(
-				"This is an existing personal workspace; run signet org convert to turn it into an organization",
-				"workspace_exists",
-			);
-	} else {
+	return { branch: "host", flags, basePath, origin, publicUrl, exists };
+}
+
+export async function setupOrganizationHost(
+	{ flags, basePath, origin, publicUrl, exists }: HostAdmission,
+	deps: Pick<SetupDeps, "getTemplatesDir" | "startDaemon">,
+): Promise<void> {
+	await assertHostPortAvailable(origin, resolveDaemonNetwork(basePath, process.env).bind);
+	const local = new SignetTransport({ baseUrl: origin, retries: 0, timeoutMs: 2000 });
+	if (!exists)
 		await runDashboardSetupBootstrap(
 			basePath,
 			{
-				allowUnprotectedWorkspace: options.allowUnprotectedWorkspace === true,
-				createLocalBackup: options.createLocalBackup === true,
+				allowUnprotectedWorkspace: flags.allowUnprotectedWorkspace === true,
+				createLocalBackup: flags.createLocalBackup === true,
 				organization: true,
 			},
 			deps,
 		);
-	}
 	if (!(await deps.startDaemon(basePath, undefined, { origin })))
 		throw new SignetError(
 			"Organization workspace created, but daemon startup failed; fix startup and rerun --host",

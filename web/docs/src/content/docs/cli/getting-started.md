@@ -77,8 +77,8 @@ With no options in a terminal, setup asks whether to set up Signet for yourself,
 | `--non-interactive` | Run without prompts, using the flags below. |
 | `--file <path>` | Apply a setup plan from a JSON file. |
 | `--json <plan>` | Apply an inline JSON setup plan. |
-| `--schema` | Print the JSON Schema for setup plans and exit. |
-| `--dry-run` | Print the resolved plan, or the `--host` settings, as JSON without applying it. |
+| `--schema` | Print the JSON Schema for setup plans and exit. Takes no other setup options. |
+| `--dry-run` | Print the resolved plan, or the `--host` settings, as JSON without applying it. Without `--host`, new directories only. |
 
 A plan is for a fresh setup. Reconfigure an existing workspace in the dashboard or with `--non-interactive`.
 
@@ -98,7 +98,7 @@ Setup refuses a flag that is empty, not valid, or not supported for the workspac
 | `--remote-url <url>` | Use a daemon on another machine instead of starting one. |
 | `--deployment-type <type>` | `local`, `vps`, or `server`. Changes inferred defaults only. |
 | `--openclaw-runtime-path <mode>` | `plugin` or `legacy`. Requires `--harness openclaw`. |
-| `--configure-openclaw-workspace` | Update discovered OpenClaw configs to use this workspace. Requires `--harness openclaw`. |
+| `--configure-openclaw-workspace` | Update discovered OpenClaw configs to use this workspace. Requires `--harness openclaw` and a readable OpenClaw config. |
 
 Harness names: `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, `oh-my-pi`, `pi`, `hermes-agent`, `gemini`, `muse-code`.
 
@@ -109,9 +109,9 @@ Harness names: `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, 
 | `--embedding-provider <provider>` | `native`, `llama-cpp`, `ollama`, `openai`, or `none`. |
 | `--embedding-model <model>` | Embedding model. `native` has one model; `openai` accepts `text-embedding-3-small` or `text-embedding-3-large`. |
 | `--extraction-provider <provider>` | `acpx`, `claude-code`, `codex`, `llama-cpp`, `ollama`, `opencode`, `openrouter`, `openai-compatible`, or `none`. |
-| `--extraction-model <model>` | Extraction model. |
+| `--extraction-model <model>` | Extraction model. Requires `--extraction-provider`. |
 | `--extraction-endpoint <url>` | Endpoint for `openai-compatible`. |
-| `--aggregate-recall-provider`, `--aggregate-recall-model`, `--aggregate-recall-endpoint` | A separate provider for aggregate recall. |
+| `--aggregate-recall-provider`, `--aggregate-recall-model`, `--aggregate-recall-endpoint` | A separate provider for aggregate recall. Requires `--extraction-provider`. |
 | `--enable-dreaming` | Turn Dreaming back on for an existing workspace. It is on by default. |
 
 If you choose Ollama and it is not reachable, setup keeps Ollama and reports the problem. Run `signet doctor` after Ollama is ready.

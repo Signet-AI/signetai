@@ -23,6 +23,8 @@ export interface CliTargetOptions {
 	readonly agent?: string;
 	readonly nonInteractive?: boolean;
 	readonly join?: string;
+	readonly host?: boolean;
+	readonly schema?: boolean;
 }
 const localWorkspaceTargets = new WeakSet<ResolvedTarget>();
 let workspace: string | undefined;
@@ -287,21 +289,21 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 		const basePath = resolve(command.optsWithGlobals<CliTargetOptions>().path ?? resolveWorkspacePath().path);
 		workspace = basePath;
 		selectedSocket = options.socket;
-		if (targetOwningCommands.has(path.join(" "))) return;
+		const setupWithoutTarget =
+			top.name() === "setup" && (options.join !== undefined || options.host === true || options.schema === true);
+		if (setupWithoutTarget || targetOwningCommands.has(path.join(" "))) return;
 		if (options.nonInteractive && top.name() === "dashboard")
 			throw new SignetError("Browser opening is disabled by --non-interactive", "non_interactive");
 		const configUrl =
 			top.name() === "status" || top.name() === "doctor" ? attempt(() => readDaemonUrlConfig(basePath)) : undefined;
-		const localSetup =
-			top.name() === "setup" && options.nonInteractive && !options.join && !options.org && !options.url;
-		selected = await resolveCliTarget(localSetup ? { local: true } : { ...options, url: options.join ?? options.url }, {
+		const localSetup = top.name() === "setup" && options.nonInteractive && !options.org && !options.url;
+		selected = await resolveCliTarget(localSetup ? { local: true } : options, {
 			...deps,
 			configUrl: deps.configUrl ?? configUrl,
 		});
 		if (
 			selected.remote &&
 			!options.org &&
-			!options.join &&
 			!remoteCommands.has(path.join(" ")) &&
 			selected.origin === localDaemonOrigin(deps.env ?? process.env)
 		)
@@ -317,7 +319,7 @@ export function registerOrganizationTarget(program: Command, deps: ResolveTarget
 		if (selected.remote && top.name() === "import" && !selectedAgent)
 			throw new Error("Organization imports require --agent <id>.");
 
-		if (selected.remote && !remoteCommands.has(path.join(" ")) && !(path.join(" ") === "setup" && options.join))
+		if (selected.remote && !remoteCommands.has(path.join(" ")))
 			throw new Error(localOnlyMessage(new URL(selected.url).hostname));
 	});
 }

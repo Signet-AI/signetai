@@ -4,7 +4,6 @@ import { dirname, join, relative } from "node:path";
 import { confirm } from "../lib/prompts.js";
 import {
 	IDENTITY_PRESETS,
-	type IdentityPresetName,
 	type SkillsResult,
 	CURRENT_CONFIG_VERSION,
 	createFreshWorkspaceV2,
@@ -16,26 +15,23 @@ import {
 	resolveWorkspaceLayout,
 	unifySkills,
 } from "@signet/core";
-import { isWorkspaceInUse, offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
+import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
 import type { ImportResult } from "../lib/import-log.js";
 import { readNetworkMode } from "@signet/core";
 import chalk from "chalk";
 import ora from "ora";
 import { daemonAccessLines } from "../lib/network.js";
-import type { SetupDetection } from "../lib/setup-detection.js";
 
+import type { AdoptAdmission } from "./setup-admission.js";
 import { installGraphiqPlugin } from "./graphiq.js";
-import { type ExtractionEnvironment, resolveEmbedding, resolveExtraction } from "./setup-compile.js";
+import { identitySection, probeExtractionEnvironment, resolveExtraction } from "./setup-compile.js";
 import { openSetupDashboard, startSetupDaemon } from "./setup-dashboard.js";
-import type { SetupFlags } from "./setup-flags.js";
 import { ensureGitRepo } from "./setup-fresh.js";
 import { applySetupInferenceRoute, buildSetupInference, buildSetupPipeline } from "./setup-pipeline.js";
 import { resolveCorePlugins, writeSetupCorePluginRegistry } from "./setup-plugins.js";
 import { enforceSetupProtection, printSetupProtectionSummary, refreshSnapshotProtection } from "./setup-protection.js";
 import {
-	EMBEDDING_PROVIDER_CHOICES,
 	SETUP_HARNESS_CHOICES,
-	failSetupValidation,
 	formatDetectionSummary,
 	readErr,
 	readHarnesses,
@@ -46,174 +42,41 @@ import { withSetupPrompt } from "./setup-terminal.js";
 import { installGitignore } from "./sync.js";
 import type { SetupDeps } from "./setup-types.js";
 
-const RETIRED_PIPELINE_KEYS = [
-	"synthesis",
-	"writeGate",
-	"durability",
-	"writeGateEnabled",
-	"writeGateThreshold",
-	"writeGateContinuityDiscount",
-] as const;
-
-const RETIRED_ROUTING_KEYS = [
-	"extractionProvider",
-	"extractionModel",
-	"extractionEndpoint",
-	"extractionBaseUrl",
-	"extractionFallbackProvider",
-	"extractionCommand",
-	"allowRemoteProviders",
-] as const;
-
-const RETIRED_EXTRACTION_KEYS = [
-	"provider",
-	"model",
-	"endpoint",
-	"baseUrl",
-	"base_url",
-	"fallbackProvider",
-	"command",
-	"allowRemoteProviders",
-] as const;
-
-const MIGRATABLE_LEGACY_PROVIDERS = new Set([
-	"acpx",
-	"anthropic",
-	"claude-code",
-	"codex",
-	"llama-cpp",
-	"ollama",
-	"openai-compatible",
-	"openrouter",
-	"opencode",
-	"kimi",
-]);
-
-function canRemoveLegacyRouting(provider: unknown): boolean {
-	const value = typeof provider === "string" ? provider.trim() : "";
-	return value === "" || value === "none" || MIGRATABLE_LEGACY_PROVIDERS.has(value);
-}
-
-function removeRetiredPipelineSettings(pipeline: Record<string, unknown>): Record<string, unknown> {
-	const cleaned = { ...pipeline };
-	const flatProvider = cleaned.extractionProvider;
-	const preserveFlatRouting = !canRemoveLegacyRouting(flatProvider);
-	for (const key of RETIRED_PIPELINE_KEYS) {
-		Reflect.deleteProperty(cleaned, key);
-	}
-	for (const key of RETIRED_ROUTING_KEYS) {
-		if (preserveFlatRouting && key !== "allowRemoteProviders") continue;
-		Reflect.deleteProperty(cleaned, key);
-	}
-
-	const extraction = readRecord(cleaned.extraction);
-	const preserveNestedRouting = !canRemoveLegacyRouting(extraction.provider);
-	for (const key of RETIRED_EXTRACTION_KEYS) {
-		if (preserveNestedRouting && key !== "allowRemoteProviders") continue;
-		Reflect.deleteProperty(extraction, key);
-	}
-	if (Object.keys(extraction).length > 0) {
-		cleaned.extraction = extraction;
-	} else {
-		Reflect.deleteProperty(cleaned, "extraction");
-	}
-	return cleaned;
-}
-
-function mergeDreamingMemory(
-	existingMemory: Record<string, unknown>,
-	basePipeline: unknown,
-	overridePipeline: unknown,
-): Record<string, unknown> {
-	const base = readRecord(basePipeline);
-	const override = readRecord(overridePipeline);
-	return {
-		...existingMemory,
-		dreaming: { ...readRecord(existingMemory.dreaming), enabled: true },
-		pipelineV2: {
-			...base,
-			...override,
-			enabled: true,
-			graph: { ...readRecord(base.graph), ...readRecord(override.graph) },
-			reranker: { ...readRecord(base.reranker), ...readRecord(override.reranker) },
-			autonomous: {
-				...readRecord(base.autonomous),
-				...readRecord(override.autonomous),
-			},
-		},
-	};
-}
-
-export function enableDreamingInConfig(existingConfig: Record<string, unknown>): Record<string, unknown> {
-	const existingMemory = readRecord(existingConfig.memory);
-	const existingPipeline = removeRetiredPipelineSettings(readRecord(existingMemory.pipelineV2));
-	const pipelineDefaults = buildSetupPipeline("none", true);
-	return {
-		...existingConfig,
-		memory: mergeDreamingMemory(existingMemory, pipelineDefaults, existingPipeline),
-	};
-}
-
-function identitySection(preset: IdentityPresetName): Record<string, unknown> {
-	const { startup, special } = IDENTITY_PRESETS[preset];
-	return { preset, startup: { load: startup }, special };
-}
-
-function applyGivenFlags(config: Record<string, unknown>, flags: SetupFlags): void {
-	for (const key of ["name", "description"] as const) {
-		const value = flags[key];
-		if (value === undefined) continue;
-		config.agent = { ...readRecord(config.agent), [key]: value };
-		if (Object.hasOwn(config, key)) config[key] = value;
-	}
-	if (flags.networkMode) config.network = { ...readRecord(config.network), mode: flags.networkMode };
-	if (flags.remoteUrl) config.daemon = { ...readRecord(config.daemon), url: flags.remoteUrl };
-	if (flags.harnesses) config.harnesses = [...new Set([...readHarnesses(config.harnesses), ...flags.harnesses])];
-	if (flags.identityPreset) config.identity = identitySection(flags.identityPreset);
-	if (flags.embeddingProvider || flags.embeddingModel) {
-		const existing = readRecord(config.embedding);
-		const current = EMBEDDING_PROVIDER_CHOICES.find((provider) => provider === existing.provider);
-		const provider = flags.embeddingProvider ?? current ?? "native";
-		config.embedding =
-			provider === "none"
-				? { provider }
-				: { ...(provider === current ? existing : {}), ...resolveEmbedding(provider, flags.embeddingModel) };
-	}
-}
-
-export async function runExistingSetupWizard(
-	basePath: string,
-	detection: SetupDetection,
-	existingConfig: Record<string, unknown>,
-	deps: SetupDeps,
-	flags: SetupFlags = {},
-	environment: ExtractionEnvironment = { availableProviders: [] },
-): Promise<void> {
-	if (isWorkspaceInUse(basePath))
-		failSetupValidation(
-			`A Signet daemon is using ${basePath}, and setup must open its database.`,
-			`Nothing was changed. Run signet daemon stop --path ${basePath}, then run setup again.`,
-		);
-	const identityMode = flags.identityMode ?? resolveIdentityModeFromConfig(existingConfig);
-	if (flags.identityPreset && identityMode !== "managed")
-		failSetupValidation("--identity-preset requires --identity-mode managed.", "Nothing was changed.");
+export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupDeps): Promise<void> {
+	const { basePath, existing: detection, flags, interactive, config: existing, patch } = setup;
+	const settings: Record<string, unknown> = { ...existing, ...patch };
+	const identityMode = resolveIdentityModeFromConfig(settings);
 	const detectedHarnesses = await deps.detectedHarnesses();
-	const configuredHarnesses = readHarnesses(existingConfig.harnesses);
+	const configuredHarnesses = readHarnesses(settings.harnesses);
 	const harnesses = flags.harnesses ?? [
 		...new Set([...detectedHarnesses, ...SETUP_HARNESS_CHOICES.filter((id) => configuredHarnesses.includes(id))]),
 	];
-	const requested: Record<string, unknown> = { ...existingConfig };
-	applyGivenFlags(requested, flags);
-	const extraction = resolveExtraction(flags.extractionProvider ?? "none", flags, harnesses, environment);
-	const remoteUrl = readString(readRecord(requested.daemon).url);
-	const configuredSecrets = readRecord(readRecord(existingConfig.capabilities).secrets).enabled;
+	const setsExtraction = flags.extractionProvider !== undefined || (!interactive && !detection.agentYaml);
+	const environment = setsExtraction ? await probeExtractionEnvironment() : undefined;
+	const extraction = environment && resolveExtraction(flags, harnesses, environment);
+	const inference =
+		extraction &&
+		buildSetupInference(
+			extraction.extractionProvider,
+			extraction.extractionModel,
+			harnesses,
+			environment.availableProviders,
+			environment.acpxBin,
+			extraction.extractionEndpoint,
+		);
+	const remoteUrl = readString(readRecord(settings.daemon).url);
+	const givenCapabilities = readRecord(settings.capabilities);
+	const configuredSecrets = readRecord(givenCapabilities.secrets).enabled;
 	const { signetSecretsEnabled, graphiqEnabled } = resolveCorePlugins(basePath, {
-		signetSecretsEnabled:
-			flags.signetSecretsEnabled ?? (typeof configuredSecrets === "boolean" ? configuredSecrets : undefined),
+		signetSecretsEnabled: typeof configuredSecrets === "boolean" ? configuredSecrets : undefined,
 		graphiqEnabled: flags.graphiqEnabled,
 	});
-	const dreamingEnabled =
-		flags.dreamingEnabled === true || readRecord(readRecord(existingConfig.memory).dreaming).enabled === true;
+	const capabilities = {
+		...givenCapabilities,
+		memory: { enabled: true, autoInject: true, memoryHead: true, ...readRecord(givenCapabilities.memory) },
+		secrets: { ...readRecord(givenCapabilities.secrets), enabled: signetSecretsEnabled },
+		identity: { ...readRecord(givenCapabilities.identity), mode: identityMode },
+	};
 
 	console.log(formatDetectionSummary(detection, detectedHarnesses));
 	console.log();
@@ -222,15 +85,6 @@ export async function runExistingSetupWizard(
 
 	try {
 		const templatesDir = deps.getTemplatesDir();
-		if (flags.nonInteractive === true && flags.allowUnprotectedWorkspace !== true && flags.createLocalBackup !== true) {
-			await enforceSetupProtection({
-				basePath,
-				nonInteractive: true,
-				allowUnprotectedWorkspace: false,
-				createLocalBackup: false,
-			});
-		}
-
 		if (!existsSync(basePath)) {
 			mkdirSync(basePath, { recursive: true });
 		}
@@ -243,7 +97,7 @@ export async function runExistingSetupWizard(
 
 		spinner.text = "Creating agent manifest...";
 		const now = new Date().toISOString();
-		let agentName = readString(requested.name) ?? readString(readRecord(requested.agent).name);
+		let agentName = readString(settings.name) ?? readString(readRecord(settings.agent).name);
 		const identityPath = join(basePath, "IDENTITY.md");
 		if (!agentName && existsSync(identityPath)) {
 			try {
@@ -257,111 +111,40 @@ export async function runExistingSetupWizard(
 		agentName ??= "My Agent";
 
 		const packageManager = resolvePrimaryPackageManager({ agentsDir: basePath, env: process.env });
-		const config: Record<string, unknown> = {
-			version: 1,
-			configVersion: CURRENT_CONFIG_VERSION,
-			schema: "signet/v1",
-			capabilities: {
-				memory: { enabled: true, autoInject: true, memoryHead: true },
-				secrets: { enabled: signetSecretsEnabled },
-				identity: { mode: identityMode },
-			},
-			agent: {
-				name: agentName,
-				description: "Personal AI assistant",
-				created: now,
-				updated: now,
-			},
-			network: {
-				mode: "localhost",
-			},
-			harnesses,
-			install: {
-				primary_package_manager: packageManager.family,
-				source: packageManager.source,
-			},
-			memory: {
-				database: relative(basePath, resolveWorkspaceLayout(basePath).database),
-				session_budget: 2000,
-				decay_rate: 0.95,
-			},
-			search: {
-				top_k: 20,
-				min_score: 0.3,
-				rehearsal_enabled: true,
-			},
-		};
-
-		if (identityMode === "managed") config.identity = identitySection("openclaw");
-		applyGivenFlags(config, flags);
-
-		const memory = readRecord(config.memory);
-		if (flags.extractionProvider) {
-			memory.pipelineV2 = buildSetupPipeline(flags.extractionProvider, flags.dreamingEnabled === true);
-			const inference = buildSetupInference(
-				flags.extractionProvider,
-				extraction.model,
-				harnesses,
-				environment.availableProviders,
-				environment.acpxBin,
-				extraction.endpoint,
-			);
-			applySetupInferenceRoute(config, inference);
-		}
-		if (dreamingEnabled) {
-			memory.dreaming = { enabled: true };
-			memory.pipelineV2 = buildSetupPipeline(flags.extractionProvider ?? "none", true);
-		}
-		config.memory = memory;
-
-		const agentYamlPath = join(basePath, "agent.yaml");
-		if (existsSync(agentYamlPath)) {
-			const existingCapabilities = readRecord(existingConfig.capabilities);
-			const existingSearch = readRecord(existingConfig.search);
-			const updatedConfig: Record<string, unknown> = {
-				...requested,
-				search: {
-					...existingSearch,
-					rehearsal_enabled:
-						typeof existingSearch.rehearsal_enabled === "boolean" ? existingSearch.rehearsal_enabled : true,
-				},
-				capabilities: {
-					...existingCapabilities,
-					memory: { enabled: true, autoInject: true, memoryHead: true, ...readRecord(existingCapabilities.memory) },
-					secrets: { ...readRecord(existingCapabilities.secrets), enabled: signetSecretsEnabled },
-					identity: { ...readRecord(existingCapabilities.identity), mode: identityMode },
-				},
-			};
-			if (flags.extractionProvider) {
-				if (Object.hasOwn(config, "inference")) {
-					updatedConfig.inference = config.inference;
-				} else {
-					applySetupInferenceRoute(updatedConfig, undefined);
+		const config: Record<string, unknown> = detection.agentYaml
+			? {
+					...settings,
+					search: { rehearsal_enabled: true, ...readRecord(settings.search) },
+					capabilities,
 				}
-			}
-			if (dreamingEnabled) {
-				const existingMemory = { ...readRecord(existingConfig.memory) };
-				Reflect.deleteProperty(existingMemory, "synthesis");
-				const existingPipeline = removeRetiredPipelineSettings(readRecord(existingMemory.pipelineV2));
-				const pipelineDefaults = buildSetupPipeline(flags.extractionProvider ?? "none", true);
-				updatedConfig.memory = mergeDreamingMemory(existingMemory, existingPipeline, pipelineDefaults);
-			} else {
-				const existingMemory = { ...readRecord(existingConfig.memory) };
-				Reflect.deleteProperty(existingMemory, "synthesis");
-				if (Object.hasOwn(existingMemory, "pipelineV2")) {
-					const existingPipeline = removeRetiredPipelineSettings(readRecord(existingMemory.pipelineV2));
-					if (Object.keys(existingPipeline).length > 0) {
-						existingMemory.pipelineV2 = existingPipeline;
-					} else {
-						Reflect.deleteProperty(existingMemory, "pipelineV2");
-					}
-				}
-				updatedConfig.memory = existingMemory;
-			}
-			writeFileSync(agentYamlPath, formatYaml(updatedConfig));
-		} else {
-			writeFileSync(agentYamlPath, formatYaml(config));
-		}
+			: {
+					version: 1,
+					configVersion: CURRENT_CONFIG_VERSION,
+					schema: "signet/v1",
+					network: { mode: "localhost" },
+					harnesses,
+					install: { primary_package_manager: packageManager.family, source: packageManager.source },
+					search: { top_k: 20, min_score: 0.3, rehearsal_enabled: true },
+					...(identityMode === "managed" ? { identity: identitySection("openclaw") } : {}),
+					...settings,
+					capabilities,
+					agent: {
+						name: agentName,
+						description: "Personal AI assistant",
+						created: now,
+						updated: now,
+						...readRecord(settings.agent),
+					},
+					memory: {
+						database: relative(basePath, resolveWorkspaceLayout(basePath).database),
+						session_budget: 2000,
+						decay_rate: 0.95,
+						...(extraction ? { pipelineV2: buildSetupPipeline(extraction.extractionProvider) } : {}),
+						...readRecord(settings.memory),
+					},
+				};
+		if (extraction) applySetupInferenceRoute(config, inference);
+		writeFileSync(join(basePath, "agent.yaml"), formatYaml(config));
 
 		writeSetupCorePluginRegistry(basePath, { signetSecretsEnabled, graphiqEnabled });
 		if (graphiqEnabled) {
@@ -422,7 +205,7 @@ export async function runExistingSetupWizard(
 		let protection = await withSetupPrompt(spinner, () =>
 			enforceSetupProtection({
 				basePath,
-				nonInteractive: flags.nonInteractive === true,
+				nonInteractive: !interactive,
 				allowUnprotectedWorkspace: flags.allowUnprotectedWorkspace === true,
 				createLocalBackup: flags.createLocalBackup === true,
 			}),
@@ -521,7 +304,7 @@ export async function runExistingSetupWizard(
 			console.log(chalk.green(`  Remote daemon configured (not verified): ${remoteUrl}`));
 		} else {
 			console.log(chalk.green("  ● Daemon running"));
-			for (const line of daemonAccessLines(deps.DEFAULT_PORT, readNetworkMode(requested))) {
+			for (const line of daemonAccessLines(deps.DEFAULT_PORT, readNetworkMode(config))) {
 				console.log(chalk.dim(`    ${line}`));
 			}
 		}
@@ -533,12 +316,10 @@ export async function runExistingSetupWizard(
 		console.log();
 		printSetupProtectionSummary(protection);
 		console.log();
-		const shouldOpenDashboard =
-			flags.nonInteractive === true
-				? flags.openDashboard === true
-				: await withSetupPrompt(spinner, () => confirm({ message: "Open the dashboard?", default: true }));
-		if (shouldOpenDashboard)
-			await openSetupDashboard(basePath, remoteUrl, flags.nonInteractive === true ? "dashboard" : "setup", deps);
+		const shouldOpenDashboard = interactive
+			? await withSetupPrompt(spinner, () => confirm({ message: "Open the dashboard?", default: true }))
+			: flags.openDashboard === true;
+		if (shouldOpenDashboard) await openSetupDashboard(basePath, remoteUrl, interactive ? "setup" : "dashboard", deps);
 
 		console.log();
 		if (identityMode === "managed") {
