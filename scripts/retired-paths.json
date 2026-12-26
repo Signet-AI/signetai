@@ -1273,5 +1273,15 @@
 		"path": "tests/integration/org-mode/l4-snapshot-preload.ts",
 		"reason": "The L4 snapshot fixture uses the production vector maintenance cadence now that idle passes are read-only.",
 		"retiredIn": "2026-12-25"
+	},
+	{
+		"path": "platform/daemon/src/workers/synthesis/synthesis-render-worker.ts",
+		"reason": "A render worker thread started its own DB owner and could keep the workspace lock; the daemon renders through its one owner.",
+		"retiredIn": "2026-12-26"
+	},
+	{
+		"path": "platform/daemon/src/workers/synthesis/protocol.ts",
+		"reason": "Only the retired synthesis render worker used this message protocol.",
+		"retiredIn": "2026-12-26"
 	}
 ]

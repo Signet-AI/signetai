@@ -37,11 +37,6 @@ const inProcessHelpers = [
 		required: [/\bnew Worker\s*\(/, /\bparentPort\b/],
 	},
 	{
-		name: "synthesis renderer",
-		path: "workers/synthesis/synthesis-render-worker.ts",
-		required: [/\bparentPort\b/],
-	},
-	{
 		name: "native embedding adapter",
 		path: "inference/embeddings/worker-handle.ts",
 		required: [/\bnew Worker\s*\(/, /\bworker\.terminate\s*\(/],

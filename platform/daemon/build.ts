@@ -15,7 +15,6 @@ const targets: Array<{
 	{ entrypoint: "./src/http/mcp/mcp-stdio.ts", outfile: "./dist/mcp-stdio.js" },
 	{ entrypoint: "./src/index.ts", outfile: "./dist/index.js" },
 	{ entrypoint: "../core/src/secrets-keyring-child.ts", outfile: "./dist/secrets-keyring-child.js" },
-	{ entrypoint: "./src/workers/synthesis/synthesis-render-worker.ts", outfile: "./dist/synthesis-render-worker.js" },
 	{ entrypoint: "./src/db/integrity/database-integrity-worker.ts", outfile: "./dist/database-integrity-worker.js" },
 	{ entrypoint: "./src/db/owner/db-owner-worker.ts", outfile: "./dist/db-owner-worker.js" },
 	{

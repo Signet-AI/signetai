@@ -271,7 +271,6 @@ const cliDir = dirname(__dirname);
 const pkgDir = dirname(cliDir);
 
 export const DAEMON_JS_WORKER_FILES = [
-	"synthesis-render-worker.js",
 	"database-integrity-worker.js",
 	"db-owner-worker.js",
 	"native-memory-source-worker.js",
