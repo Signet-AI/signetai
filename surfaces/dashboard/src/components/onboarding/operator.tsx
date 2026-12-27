@@ -7,6 +7,7 @@ import { getJSONResult } from "@/lib/api";
 import type { Whoami } from "@/lib/session";
 import { usePanelQuery } from "@/lib/use-panel-query";
 import { useView } from "@/lib/view-context";
+import { type InviteEmail, inviteEmailMessage } from "../settings/organization/people";
 import { OnboardingFrame, OnboardingStepCount } from "./frame";
 
 const PATH = "/api/org/operator/settings";
@@ -137,6 +138,7 @@ interface CreatedInvite {
 	readonly email: string;
 	readonly role: string;
 	readonly url: string | null;
+	readonly delivery: InviteEmail;
 }
 
 export function InviteTeam({
@@ -159,7 +161,7 @@ export function InviteTeam({
 		event.preventDefault();
 		setCreating(true);
 		setInviteError(null);
-		const result = await getJSONResult<{ inviteUrl: string | null }>("/api/org/invites", {
+		const result = await getJSONResult<{ inviteUrl: string | null; email: InviteEmail }>("/api/org/invites", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ role, groupIds: [], ...(email.trim() ? { email: email.trim() } : {}) }),
@@ -169,8 +171,8 @@ export function InviteTeam({
 			setInviteError(result.error ?? "The invitation was not created. Try again.");
 			return;
 		}
-		const url = result.data.inviteUrl;
-		setInvites((rows) => [{ id: crypto.randomUUID(), email: email.trim(), role, url }, ...rows]);
+		const { inviteUrl: url, email: delivery } = result.data;
+		setInvites((rows) => [{ id: crypto.randomUUID(), email: email.trim(), role, url, delivery }, ...rows]);
 		setEmail("");
 	};
 	return (
@@ -195,8 +197,8 @@ export function InviteTeam({
 					<div className="eyebrow">{organizationName} is ready</div>
 					<h1>Invite your team</h1>
 					<p>
-						Each invitation is a one-time link you send yourself. Signet doesn't send email. You can invite more people
-						later from Settings.
+						Each invitation is a one-time link. Signet emails it when email and a public URL are set up; otherwise you
+						send it yourself. You can invite more people later from Settings.
 					</p>
 				</div>
 				<div className="flex min-w-0 flex-col gap-4">
@@ -229,21 +231,22 @@ export function InviteTeam({
 					{invites.length > 0 && (
 						<ul className="m-0 flex list-none flex-col divide-y border-y p-0" aria-label="Invitation links">
 							{invites.map((invite) => (
-								<li key={invite.id} className="flex min-h-[52px] items-center gap-3 py-2 text-body">
+								<li key={invite.id} className="flex min-h-[52px] flex-wrap items-center gap-x-3 py-2 text-body">
 									<span className="w-40 shrink-0 truncate">{invite.email || "Anyone with the link"}</span>
 									<span className="w-24 shrink-0 text-small text-muted-foreground">
 										{INVITE_ROLES.find((option) => option.value === invite.role)?.label ?? invite.role}
 									</span>
-									{invite.url ? (
+									{invite.url && (
 										<>
 											<code className="min-w-0 flex-1 truncate font-mono text-small text-muted-foreground">
 												{invite.url}
 											</code>
 											<CopyButton value={invite.url} label="Invitation link" />
 										</>
-									) : (
-										<span className="min-w-0 flex-1 text-small text-muted-foreground">Sent by email</span>
 									)}
+									<p className="m-0 basis-full text-small text-muted-foreground">
+										{inviteEmailMessage(invite.delivery)}
+									</p>
 								</li>
 							))}
 						</ul>

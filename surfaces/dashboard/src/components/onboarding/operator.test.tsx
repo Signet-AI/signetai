@@ -42,6 +42,9 @@ if (!process.env.SIGNET_OPERATOR_UI_CHILD) {
 	};
 	let complete = false;
 	let failComplete = false;
+	const queued = { status: "queued", to: "sam@acme.example" } as const;
+	const unsent = { status: "not_sent", reason: "email_not_configured" } as const;
+	let delivery: typeof queued | typeof unsent = unsent;
 	const writes: Array<{ path: string; body: unknown }> = [];
 	beforeAll(async () => {
 		Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
@@ -62,7 +65,11 @@ if (!process.env.SIGNET_OPERATOR_UI_CHILD) {
 				return Response.json({ ...settings, complete });
 			}
 			if (path === "/api/org/invites" && init?.method === "POST")
-				return Response.json({ inviteUrl: "https://acme.example/auth/invite/one-use", expiresAt: "2027-01-01" });
+				return Response.json({
+					inviteUrl: "https://acme.example/auth/invite/one-use",
+					expiresAt: "2027-01-01",
+					email: delivery,
+				});
 			throw new Error(`Unexpected request ${init?.method ?? "GET"} ${path}`);
 		};
 	});
@@ -133,6 +140,22 @@ if (!process.env.SIGNET_OPERATOR_UI_CHILD) {
 				body: { section: "complete", value: true },
 			});
 			expect(element.textContent).toBe("Home with setup checklist");
+		} finally {
+			await act(async () => root.unmount());
+			element.remove();
+		}
+	});
+	test.each([
+		["queued", queued, "Email queued to sam@acme.example"],
+		["not sent", unsent, "Email isn't set up, so send this link yourself."],
+	])("an invitation whose email is %s says so and keeps the copy link", async (_state, outcome, shown) => {
+		delivery = outcome;
+		const { element, root, click } = await mount();
+		try {
+			await click("Create link");
+			expect(element.textContent).toContain(shown);
+			expect(element.textContent).toContain("https://acme.example/auth/invite/one-use");
+			expect(element.textContent).not.toContain("Signet doesn't send email");
 		} finally {
 			await act(async () => root.unmount());
 			element.remove();
