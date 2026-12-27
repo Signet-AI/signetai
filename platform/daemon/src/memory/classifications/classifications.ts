@@ -175,8 +175,22 @@ export interface DriveOptions {
 const drivers = new Map<string, Promise<DriveResult>>();
 const RELEASED: DriveResult = { kind: "released" };
 const MAX_FAILURES = 5;
-const RECOVERY_BATCH = 4;
+const TURN_SLOTS = 4;
+const turnQueue: (() => void)[] = [];
+let turnsInFlight = 0;
 let lifetime = new AbortController();
+
+async function admitted<T>(turn: () => Promise<T>): Promise<T> {
+	if (turnsInFlight < TURN_SLOTS) turnsInFlight++;
+	else await new Promise<void>((resolve) => turnQueue.push(resolve));
+	try {
+		return await turn();
+	} finally {
+		const next = turnQueue.shift();
+		if (next) next();
+		else turnsInFlight--;
+	}
+}
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {
 	return new Promise<void>((resolve) => {
@@ -232,7 +246,10 @@ async function driveClassificationJob(
 		if (signal.aborted) return RELEASED;
 		let progress: ClassificationJobProgress;
 		try {
-			const response = await call(mutation({ op: "execute", principal, jobId }));
+			const response = await admitted(async () =>
+				signal.aborted ? null : call(mutation({ op: "execute", principal, jobId })),
+			);
+			if (!response) return RELEASED;
 			if (response.op !== "execute") throw new Error("classification_response_mismatch");
 			progress = response.result;
 			retries = 0;
@@ -244,7 +261,9 @@ async function driveClassificationJob(
 				continue;
 			}
 			const failure = error instanceof Error ? error : new Error(String(error));
-			const recorded = await call(mutation({ op: "record-error", principal, jobId, error: failure.message }));
+			const recorded = await admitted(() =>
+				call(mutation({ op: "record-error", principal, jobId, error: failure.message })),
+			);
 			if (recorded.op !== "record-error") throw new Error("classification_response_mismatch");
 			const { status, failures } = recorded.result;
 			if (status === "running" && failures < MAX_FAILURES) {
@@ -311,11 +330,9 @@ export async function resumeClassificationJobs(
 	let cursor: string | null = null;
 	while (!signal.aborted) {
 		const page: ClassificationRecoveryPage = await recoveryPage(principal, call, cursor);
-		for (let start = 0; start < page.jobs.length && !signal.aborted; start += RECOVERY_BATCH) {
+		for (let start = 0; start < page.jobs.length && !signal.aborted; start += TURN_SLOTS) {
 			const settledJobs = await Promise.allSettled(
-				page.jobs
-					.slice(start, start + RECOVERY_BATCH)
-					.map((job) => executeClassificationJob(job.jobId, job.agentId, call)),
+				page.jobs.slice(start, start + TURN_SLOTS).map((job) => executeClassificationJob(job.jobId, job.agentId, call)),
 			);
 			for (const outcome of settledJobs)
 				if (outcome.status === "rejected" && !signal.aborted)

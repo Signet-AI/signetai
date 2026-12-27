@@ -242,6 +242,25 @@ function heldExecutes(native: ClassificationCall) {
 	return { held, call };
 }
 
+test("boot recovery, sweeps and route drivers share four turn slots", async () => {
+	const { db, native } = fixture();
+	const { held, call } = heldExecutes(native);
+	seedRecomputes(db, 8);
+	try {
+		const resumption = startClassificationResumption(call, 5);
+		const route = executeClassificationJob("job_recompute_7", null, call);
+		await Bun.sleep(60);
+		expect(held.peak).toBe(4);
+		held.release();
+		await Promise.all([route, resumption.recovered]);
+		await until(() => job(db).status === "complete");
+		await resumption.stop();
+		expect(held.peak).toBe(4);
+	} finally {
+		db.close();
+	}
+});
+
 test("stop waits for the owner call a driver has in flight", async () => {
 	const { db, native } = fixture();
 	const { held, call } = heldExecutes(native);
