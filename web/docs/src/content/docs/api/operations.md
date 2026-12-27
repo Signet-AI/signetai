@@ -753,8 +753,8 @@ soft-deleted. Pinned memories and memories with a manual override are excluded.
 | `semanticThreshold` | number | `memory.pipelineV2.repair.dedupSemanticThreshold` (0.92) | 0–1. |
 
 If a request finds exact duplicates, it merges those and leaves the similarity
-search to the next request. A dry run counts both. Each request searches a
-limited number of memories, newest first.
+search to the next request. A dry run counts both. The similarity search starts
+with the newest memories.
 
 While work remains, `details.semanticStoppedEarly` is `true`. Send
 `details.cursor` as `cursor` in the next request; if it is `null`, repeat the

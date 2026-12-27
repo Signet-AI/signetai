@@ -20,7 +20,7 @@ curl -fsS -H "Authorization: Bearer $SIGNET_API_KEY" http://127.0.0.1:3850/api/d
 | Source | What it tells you | Credential |
 |---|---|---|
 | `signet doctor [--json]` | Local checks with a suggested fix for each finding. Exit code `0` healthy, `2` degraded, `1` unavailable. | - |
-| `signet status [--json]` | Agent and daemon status, including memory queue counts. The JSON adds probe and last-exit state. | - |
+| `signet status [--json]` | Agent and daemon status, including memory queue counts. The JSON can also include probe and last-exit state. | - |
 | `signet daemon logs` | Recent daemon log lines. `-n` (default 50), `-f`, `-l <level>`, `-c <category>`. | - |
 | `/health/live` | The process answers. | None |
 | `/health` | HTTP 200 once started, even when degraded. Includes `status` and database, workspace, and integrity details. | None |
@@ -80,7 +80,7 @@ When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, 
 
 Signet lists a table that failed a check until a check of it passes. After you fix the data, the next background check usually clears it. If it stays listed, run the full check. While that runs, other database work waits, up to 15 minutes on a large database.
 
-If the whole database passes, `clearedFindings` in the response names the tables it cleared, and a new background check updates `/health`. If anything still fails, every table stays listed. An index or row too large for the background check is listed again each time, even after a full check passes.
+If the whole database passes, `clearedFindings` in the response names the tables it cleared. If anything still fails, every table stays listed. An index or row too large for the background check is listed again each time, even after a full check passes.
 
 After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If that check finds corruption, the daemon blocks writes, and API requests that change data return 503. Restore the database from a verified backup.
 

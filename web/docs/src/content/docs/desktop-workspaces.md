@@ -13,7 +13,7 @@ signet login --url http://127.0.0.1:3850
 
 ## Connect to your organization
 
-You need the HTTPS URL of a claimed [organization](/organization/) instance.
+You need the URL of your [organization](/organization/) instance. A remote instance must use HTTPS.
 
 1. Open the Signet tray menu and choose **Workspaces…**.
 2. Select **Organization**, enter the **Instance URL**, and choose **Use workspace**. The app reopens in organization mode.

@@ -23,7 +23,7 @@ A daemon in `local` mode needs no sign-in. In `team` mode, or in `hybrid` mode w
 - **Use an API key instead** exchanges an API key for a browser session. The dashboard does not store the key.
 - `signet dashboard` signs you in when the CLI has a credential, from `signet login` or `SIGNET_API_KEY`. Choose **Continue** to confirm.
 
-Outside an organization, a session opened with an API key has the key's role, scope, and permissions. Revoking the key stops new sign-ins, but a session already started from it lasts until it expires.
+Outside an organization, a session opened with an API key has the key's role, scope, and permissions.
 
 When you are signed in, the top bar shows the mode and daemon address, for example `Team · signet.example.com`. Select it to see your name, role, and session expiry, or to choose **Sign out of this browser**.
 
@@ -98,7 +98,7 @@ Type into **Ask Signet about your memories…** at the bottom of the graph, or s
 - Select a citation in an answer to see the excerpt.
 - Enter sends; Shift+Enter adds a line. **Stop response** cancels the answer.
 - The model menu starts at **Signet default**. Choosing another model from your connected accounts affects only the chat, not your Inference settings.
-- Ask it to remember something, and it saves your exact message as evidence. Ask it to correct or reorganize memory, and it requests a Dreaming pass; the change happens when that pass runs.
+- Ask it to remember something, and it saves your exact message as evidence. Ask it to correct or reorganize memory, and it requests a Dreaming pass to review the change.
 
 Leaving the Memory page, reloading, or choosing **New chat** ends the conversation.
 

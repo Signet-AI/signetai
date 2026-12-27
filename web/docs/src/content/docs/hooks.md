@@ -34,7 +34,7 @@ If you build an integration, send `project` with [`POST /api/hooks/compaction-co
 
 ### Session end
 
-When a session ends, Signet queues capture of its transcript. Clearing a session resets it without capturing it. The daemon closes abandoned sessions itself. If you build an integration, send one of the [recognized reasons](/api/sessions-hooks/#post-apihookssession-end).
+Session end can queue capture of the session's transcript. The daemon closes abandoned sessions itself. If you build an integration, send one of the [recognized reasons](/api/sessions-hooks/#post-apihookssession-end).
 
 `queued: true` in the response means capture was accepted, not finished. A capture that repeatedly crashes the daemon is quarantined, and its transcript is kept. After you fix the cause, retry it with `signet repair queue requeue --tables capture --apply`.
 

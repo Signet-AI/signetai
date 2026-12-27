@@ -66,21 +66,21 @@ bw unlock --raw | signet secret bitwarden connect --session-stdin
 signet secret bitwarden use bitwarden
 ```
 
-`onepassword import` copies password fields into Signet's store. `bitwarden use bitwarden` saves new secrets in Bitwarden; `bitwarden use local` switches back. Keep service and session tokens out of process arguments and committed files. For every command, see [`signet secret`](/cli/integrations-security/#signet-secret).
+`onepassword import` copies secrets from 1Password into the active secret store. `bitwarden use bitwarden` saves new secrets in Bitwarden; `bitwarden use local` switches back. Keep service and session tokens out of process arguments and committed files. For every command, see [`signet secret`](/cli/integrations-security/#signet-secret).
 
 ## Storage and recovery
 
-Secrets are stored in `$SIGNET_WORKSPACE/.secrets/`. Keep this directory private and out of source control. The key that decrypts them is stored in your system keychain as `ai.signet.secrets`:
+Secrets are stored in `$SIGNET_WORKSPACE/.secrets/`. Keep this directory private and out of source control. When a system keychain is available, the key that decrypts them is stored there as `ai.signet.secrets`:
 
 - macOS: Keychain.
 - Windows: Credential Manager.
 - Linux: Secret Service, such as GNOME Keyring or KWallet.
 
-On a Linux host with no Secret Service, such as a headless server, everything needed to read the secrets is in `.secrets/`. Protect that directory and its backups as you would the secrets themselves.
+Protect `.secrets/` and its backups as you would the secrets themselves.
 
 To back up your secrets, copy `.secrets/`. If the key is in your keychain, back up that entry too; the secrets can't be decrypted without it.
 
-The keychain entry works only for the workspace path it was made for. After you move a workspace to another path, remove `.secrets/` from the new location, add your secrets again, and sign in to your AI providers again. Have the values ready before you move, because Signet doesn't print them.
+A keychain entry works only for the workspace path it was made for. Before you move a workspace, back up `.secrets/` and have the secret values ready, because Signet doesn't print them. If Signet can't read the secrets at the new path, remove `.secrets/` there, add your secrets again, and sign in to your AI providers again.
 
 ## Use secrets over HTTP
 

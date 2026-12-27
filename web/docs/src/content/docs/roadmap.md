@@ -37,7 +37,7 @@ After 1.0
 - **Long-term support.** A supported stable line that receives backported fixes, separate from the faster-moving development channel.
 - **Signet SDK ([#2099](https://github.com/Signet-AI/signetai/issues/2099)).** An SDK for developers who want to build memory into their own applications while keeping it self-hosted, attributable, and portable. Every result carries its provenance, and the knowledge graph and sources sit behind the same client. Developers coming from Mem0 or Supermemory should find familiar operations and a migration path. The same SDK becomes the single client Signet's own connectors, CLI, dashboard, and desktop app use to talk to the daemon.
 
-The credential handling that [organization mode](https://docs.signetai.sh/organization/) requires of every client is planned to live in the SDK, so connectors adopt it by moving onto the SDK.
+The SDK is also planned to consolidate [organization](https://docs.signetai.sh/organization/) credential handling across clients.
 
 Longer-term directions
 ----------------------

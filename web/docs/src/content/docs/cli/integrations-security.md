@@ -104,7 +104,7 @@ Options for `connect` and `install`:
 | `--api-key-stdin` | Read an existing connector key from piped stdin. It must be a connector key for this harness. |
 | `--json` | Print JSON. |
 
-`rotate` takes the same options except `--url`. `disconnect` takes `--profile`, `--path`, `--json`, and `--purge-outbox`, which also deletes session evidence still waiting to upload.
+`rotate` takes the same options except `--url`. `disconnect` takes `--profile`, `--path`, `--json`, and `--purge-outbox`, which also deletes session evidence still waiting to upload. To purge after you have disconnected, add `--url`.
 
 Against an organization, run `signet login` before `connect`. The connector key it issues is bound to one agent. If several agents share the name you pass to `--agent`, the command lists their IDs and changes nothing.
 

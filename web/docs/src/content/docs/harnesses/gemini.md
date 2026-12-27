@@ -24,7 +24,7 @@ Selecting Gemini CLI during `signet setup` installs the same files. See [Headles
 | Path | Change |
 |---|---|
 | `~/.gemini/settings.json` | Adds `mcpServers.signet`. Creates the file if it is missing |
-| `~/.gemini/GEMINI.md` | Generated from your workspace identity. If you already have your own file there, it stays unchanged. See [Identity file sync](/harnesses/#identity-file-sync). If `context.fileName` in `settings.json` is a list, Signet uses its first name instead |
+| `~/.gemini/GEMINI.md` | Generated from your workspace identity. If you already have your own file there, it stays unchanged. See [Identity file sync](/harnesses/#identity-file-sync). If `context.fileName` in `settings.json` is a list, Signet can use its first name instead |
 | `~/.gemini/skills` | Links your workspace skills. Your own skills are kept |
 
 The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun command; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
@@ -68,7 +68,7 @@ Disconnect removes `mcpServers.signet`, the generated `GEMINI.md`, and the skill
 
 ## Troubleshooting
 
-**Connect fails with "could not parse".** `~/.gemini/settings.json` is not valid JSON, and connect changed nothing. Fix the file and connect again.
+**Connect fails with "could not parse".** Signet could not read `~/.gemini/settings.json` as a JSON object, and connect changed nothing. Fix the file and connect again.
 
 **Connect fails with "No valid Signet identity found".** The workspace is missing required identity files. Run `signet setup`, or connect with `--path` pointing at your workspace.
 

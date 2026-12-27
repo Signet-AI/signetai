@@ -1,9 +1,9 @@
 ---
 title: "Shared memory for Hermes Agent and OpenClaw"
-description: "Connect Hermes Agent and OpenClaw to one self-hosted Signet daemon so each can recall what the other saved."
+description: "Connect Hermes Agent and OpenClaw to one self-hosted Signet daemon and let each recall what the other saved."
 ---
 
-Signet gives Hermes Agent and OpenClaw self-hosted AI memory that both can share. Connect both to the same Signet daemon, and each can recall memories the other saved. The memory lives in your Signet workspace, not inside either tool.
+Signet gives Hermes Agent and OpenClaw self-hosted AI memory that both can share. Connect both to the same Signet daemon, then give their agents shared access. The memory lives in your Signet workspace, not inside either tool.
 
 This guide assumes Signet is installed and running. If it isn't, follow [Install Signet](/getting-started/install/) and [Set up Signet](/getting-started/setup/) first.
 
@@ -25,9 +25,11 @@ Restart both tools.
 
 ## Let OpenClaw read shared memory
 
-Hermes Agent uses Signet's `default` agent, which can read other agents' memories. OpenClaw uses a Signet agent named after its own agent, normally `main`, which starts out reading only its own.
+These steps are for a personal Signet. In an [organization](/organization/), access follows [classifications](/classifications/) instead.
 
-Start one OpenClaw session so that Signet registers the agent, then give it shared access:
+Hermes Agent normally uses Signet's `default` agent, which can read other agents' memories. OpenClaw uses a Signet agent named after its own agent, normally `main`, which starts out reading only its own.
+
+Start one OpenClaw session so that Signet registers the agent, then give it shared access. If `signet agent list` shows a different name for it, use that instead of `main`:
 
 ```bash
 signet agent list
@@ -50,7 +52,7 @@ If you run several OpenClaw agents, repeat the second command for each one in th
 
 ## Keep agents separate when you need to
 
-To stop OpenClaw from reading other agents' memories, set its agent back to `isolated`:
+In a personal Signet, to stop OpenClaw from reading other agents' memories, set its agent back to `isolated`:
 
 ```bash
 signet agent set main --memory isolated
@@ -60,6 +62,7 @@ To do the same for Hermes Agent, give it an agent of its own:
 
 ```bash
 signet connect hermes-agent --agent hermes
+signet agent set hermes --memory isolated
 ```
 
 Restart Hermes Agent. The new agent reads only its own memories, so it no longer sees what Hermes saved as `default`.

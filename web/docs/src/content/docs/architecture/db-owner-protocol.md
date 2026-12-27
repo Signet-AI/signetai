@@ -80,7 +80,7 @@ The owner sends:
 
 - Cancelling a queued job removes it from the queue. Cancelling a job inside a native SQLite call is best effort, because the owner cannot read stdin until that call returns.
 - If a running job stays stuck past its deadline, the supervisor kills the owner, fails its dispatched jobs with `owner_retired`, and starts one replacement. Jobs that were never dispatched can still run on the replacement.
-- If the owner exits, the jobs already sent to it are rejected with `DbOwnerDiedError` and health becomes `dead`. The next submission starts a new owner.
+- If a running owner exits unexpectedly, unfinished jobs already sent to it fail with `DbOwnerDiedError`. The next submission can start a replacement.
 
 No dispatched job is replayed. An interrupted transaction rolls back; a write that committed just before the owner died can have an unknown outcome for its caller. When the owner is unavailable, HTTP routes return 503 with the error `code`, a `retryable` flag, and `Retry-After`.
 

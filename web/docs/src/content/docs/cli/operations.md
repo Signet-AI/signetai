@@ -25,7 +25,7 @@ Shows the daemon state, the memory job queue, whether the workspace files and da
 - Counts that cannot be read show as unavailable, or `null` in JSON, not as zero.
 - If the database cannot be inspected, status exits `1` and `db.inspectionError` says why.
 - In JSON, `protectionStatus` is `available`, `unavailable` with a reason, or `not-applicable`.
-- In JSON, `daemon.running` is `true` when the daemon serves requests. While it is `false`, `daemon.probe.status` says why, such as `starting`, `migrating`, or `absent`.
+- In JSON, outside an organization, `daemon.running` is `true` when the daemon serves requests. While it is `false`, `daemon.probe.status` says why, such as `starting`, `migrating`, or `absent`.
 
 ## `signet doctor`
 
@@ -241,7 +241,7 @@ If an update needs a migration while such a backup is waiting, the daemon refuse
 
 The command exits `0` only when the check passes.
 
-Other database work waits while the check runs, up to 15 minutes on a large database. With the daemon stopped, do not start it or run other `signet` commands until the check finishes. If the daemon exits during the check, start it and run the command again.
+Other database work waits while the check runs, up to 15 minutes on a large database. With the daemon stopped, do not start it or run other `signet` commands until the check finishes. If the daemon exits during the check, run the command again.
 
 Run this command on the instance host, with `--local` if the CLI there targets a remote instance.
 
