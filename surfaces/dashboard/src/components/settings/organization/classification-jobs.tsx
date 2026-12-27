@@ -175,19 +175,21 @@ function JobRow({
 			title={title}
 			meta={
 				<>
-					Requested {relativeTime(job.created_at)}
-					{job.target_kind && job.target_id && (
-						<>
-							{" "}
-							· {job.target_kind} <span className="font-mono">{job.target_id}</span>
-						</>
-					)}
-					{failure && job.error && (
-						<>
-							{" "}
-							· <span className="font-mono">{job.error}</span>
-						</>
-					)}
+					<span className="max-sm:whitespace-normal max-sm:wrap-anywhere">
+						Requested {relativeTime(job.created_at)}
+						{job.target_kind && job.target_id && (
+							<>
+								{" "}
+								· {job.target_kind} <span className="font-mono">{job.target_id}</span>
+							</>
+						)}
+						{failure && job.error && (
+							<>
+								{" "}
+								· <span className="font-mono">{job.error}</span>
+							</>
+						)}
+					</span>
 					{failure && <span className="block whitespace-normal">{failure}</span>}
 					{error && (
 						<span role="alert" className="block whitespace-normal text-destructive">
