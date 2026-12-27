@@ -1071,7 +1071,7 @@ describe("routing reference validation (#1005)", () => {
 		expect(parsed.error.details?.issues).toHaveLength(1);
 	});
 
-	it("warns (but still loads) when a workload pins a missing target", () => {
+	it("reports a workload pin to a missing target as an error (#2378)", () => {
 		const parsed = validConfig();
 		if (!parsed.ok) return;
 		const broken = {
@@ -1079,8 +1079,11 @@ describe("routing reference validation (#1005)", () => {
 			workloads: { ...parsed.value.workloads, memoryExtraction: { target: "ghost/default" } },
 		};
 		const issues = validateRoutingReferences(broken);
-		expect(issues.every((i) => i.severity === "warning")).toBe(true);
-		expect(issues.some((i) => i.field === "workloads.memoryExtraction.target" && i.ref === "ghost/default")).toBe(true);
+		expect(
+			issues.some(
+				(i) => i.severity === "error" && i.field === "workloads.memoryExtraction.target" && i.ref === "ghost/default",
+			),
+		).toBe(true);
 	});
 
 	it("warns (but still loads) when a workload references a missing policy", () => {
@@ -1162,7 +1165,7 @@ describe("routing reference validation (#1005)", () => {
 		expect(refs).toEqual(["ghost-a/default", "ghost-b/default", "ghost-policy"]);
 	});
 
-	it("does NOT block config load for a stale workload pin (routes via fallback)", () => {
+	it("blocks config load for a stale explicit workload pin instead of routing via fallback (#2378)", () => {
 		const parsed = parseRoutingConfig({
 			inference: {
 				targets: {
@@ -1179,11 +1182,9 @@ describe("routing reference validation (#1005)", () => {
 				defaultPolicy: "auto",
 			},
 		});
-		expect(parsed.ok).toBe(true);
-		if (!parsed.ok) return;
-		const issues = validateRoutingReferences(parsed.value);
-		expect(issues.every((i) => i.severity === "warning")).toBe(true);
-		expect(issues.some((i) => i.field === "workloads.memoryExtraction.target")).toBe(true);
+		expect(parsed.ok).toBe(false);
+		if (!("error" in parsed)) return;
+		expect(parsed.error.message).toContain("workloads.memoryExtraction.target");
 	});
 
 	it("warns on dangling taskClass keys in policy taskTargets / agent pinned/preferred", () => {
@@ -1315,4 +1316,41 @@ it("interactive chat inherits backend inference while preserving explicit overri
 		{ targets: { [compatibleTargetRef]: ready } },
 	);
 	expect(overridden.ok).toBe(false);
+});
+
+describe("routing containers", () => {
+	const containers = [
+		"accounts",
+		"targets",
+		"providers",
+		"policies",
+		"taskClasses",
+		"task_classes",
+		"workloads",
+		"agents",
+	];
+
+	it("rejects a container that is not a mapping", () => {
+		for (const [field, raw] of [
+			["inference", { inference: "nonsense" }],
+			["inference", { inference: ["x"] }],
+			...containers.map((key) => [key, { inference: { [key]: ["x"] } }] as const),
+		] as const) {
+			const parsed = parseRoutingConfig(raw);
+			expect(parsed.ok, field).toBe(false);
+			if ("error" in parsed) expect(parsed.error.message).toContain(`${field}="not a mapping"`);
+		}
+	});
+
+	it("accepts missing and empty containers and the top-level agent roster", () => {
+		for (const raw of [
+			{},
+			{ inference: null },
+			{ inference: {} },
+			...containers.flatMap((key) => [{ inference: { [key]: null } }, { inference: { [key]: {} } }]),
+			{ agents: ["x"] },
+		]) {
+			expect(parseRoutingConfig(raw).ok, JSON.stringify(raw)).toBe(true);
+		}
+	});
 });

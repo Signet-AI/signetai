@@ -8,6 +8,7 @@ import {
 	endCurrentSession,
 	endPreviousSession,
 	ensureSessionContext,
+	recordTurnReply,
 	refreshSessionStart,
 	requestNotifications,
 	settlePromptSubmit,
@@ -22,8 +23,6 @@ import {
 	type OmpInputEvent,
 	type OmpSessionCompactEvent,
 	type OmpSessionCompactingEvent,
-	type OmpSessionCompactingResult,
-	type PreCompactionResult,
 	READ_TIMEOUT,
 	RUNTIME_PATH,
 	WRITE_TIMEOUT,
@@ -58,6 +57,8 @@ function registerPromptHandlers(pi: OmpExtensionApi, deps: OmpDeps): void {
 		beginPromptSubmit(deps, ctx, event.text);
 	});
 
+	pi.on("agent_end", (event, ctx) => recordTurnReply(deps, event, ctx));
+
 	pi.on("before_agent_start", async (event: OmpBeforeAgentStartEvent, ctx) => {
 		if (event.messageType !== "custom" && !deps.state.hasPendingPromptSubmit(currentSessionRef(ctx).sessionId)) {
 			beginPromptSubmit(deps, ctx, event.prompt);
@@ -77,34 +78,20 @@ function registerPromptHandlers(pi: OmpExtensionApi, deps: OmpDeps): void {
 }
 
 function registerCompactionHandlers(pi: OmpExtensionApi, deps: LifecycleDeps): void {
-	pi.on(
-		"session.compacting",
-		async (event: OmpSessionCompactingEvent, ctx): Promise<OmpSessionCompactingResult | undefined> => {
-			await ensureSessionContext(deps, ctx);
-			const session = currentSessionRef(ctx);
-			const result = await deps.client.post<PreCompactionResult>(
-				"/api/hooks/pre-compaction",
-				{
-					harness: HARNESS,
-					sessionKey: session.sessionId ?? readTrimmedString(event.sessionId),
-					messageCount: Array.isArray(event.messages) ? event.messages.length : undefined,
-					runtimePath: RUNTIME_PATH,
-				},
-				READ_TIMEOUT,
-			);
-
-			if (!result && !deps.state.getSessionContext()) return;
-
-			const contextLine = readTrimmedString(result?.guidelines) ?? readTrimmedString(deps.state.getSessionContext());
-			const prompt = readTrimmedString(result?.summaryPrompt);
-			if (!contextLine && !prompt) return;
-
-			return {
-				context: contextLine ? [contextLine] : undefined,
-				prompt,
-			};
-		},
-	);
+	pi.on("session.compacting", async (event: OmpSessionCompactingEvent, ctx): Promise<void> => {
+		await ensureSessionContext(deps, ctx);
+		const session = currentSessionRef(ctx);
+		await deps.client.post(
+			"/api/hooks/pre-compaction",
+			{
+				harness: HARNESS,
+				sessionKey: session.sessionId ?? readTrimmedString(event.sessionId),
+				messageCount: Array.isArray(event.messages) ? event.messages.length : undefined,
+				runtimePath: RUNTIME_PATH,
+			},
+			READ_TIMEOUT,
+		);
+	});
 
 	pi.on("session_compact", async (event: OmpSessionCompactEvent, ctx) => {
 		const summary = readTrimmedString(event.compactionEntry?.summary);

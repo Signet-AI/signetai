@@ -48,7 +48,7 @@ export class SignetClientHelpers {
 	}
 	async createAndIngestDocument(
 		opts: {
-			readonly source_type: "text" | "url" | "file";
+			readonly source_type: "text" | "url";
 			readonly content?: string;
 			readonly url?: string;
 			readonly title?: string;

@@ -46,7 +46,7 @@ Document settings are under `memory.pipelineV2.documents` in `agent.yaml`:
 | Key | Default | Range | Meaning |
 |---|---:|---:|---|
 | `chunkSize` | `2000` | 200–50000 | Characters per chunk |
-| `chunkOverlap` | `200` | 0–10000 | Characters shared by consecutive chunks. Keep it smaller than `chunkSize`. |
+| `chunkOverlap` | `200` | 0–10000 | Characters shared by consecutive chunks. A value not smaller than `chunkSize` becomes half of `chunkSize`. |
 | `workerIntervalMs` | `10000` | 1000–300000 | Time between checks for new documents |
 | `maxContentBytes` | `10485760` | 1024–104857600 | Largest page accepted from a URL |
 

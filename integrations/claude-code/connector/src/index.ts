@@ -1,24 +1,27 @@
 import { hookLifecycle } from "./hook-lifecycle.js";
+import { resolveHome } from "./home";
 import { NodeTransport, resolveTarget } from "@signet/sdk/node";
 import { spawnHidden } from "@signet/core";
 import { SignetUnauthorizedError } from "@signet/sdk";
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
 	BaseConnector,
+	type InstallLedger,
 	type InstallResult,
 	type UninstallResult,
-	atomicWriteJson,
+	type CleanConfig,
+	cleanJson,
+	withoutMcpServer,
+	removeGeneratedFile,
+	buildHookCommand,
 	isJsonObject,
-	isSignetGeneratedFile,
-	resolveSignetMcpCommand,
+	isSignetHookCommand,
+	parseHookCommand,
 	resolveHarnessMcpCommand,
 	resolveSignetCliCommand,
-	parseHookLauncher,
-	isSignetCliLauncher,
 	readMcpLauncher,
-	renderCommand,
 	mcpFromCli,
 	cliFromMcp,
 	type ResolvedCommand,
@@ -66,17 +69,26 @@ function readClaudeSettings(path: string): Record<string, unknown> {
 
 function signetHookName(hook: unknown): string | undefined {
 	const command = isJsonObject(hook) ? hook.command : undefined;
-	if (typeof command !== "string") return undefined;
-	const match =
-		/ hook (session-start|user-prompt-submit|notifications|pre-compaction|session-end|wake|stop) -H claude-code(?:\s|$)/.exec(
-			command,
-		);
-	if (!match || !isSignetCliLauncher(parseHookLauncher(command))) return undefined;
-	return match[1];
+	if (typeof command !== "string" || !isSignetHookCommand(command, "claude-code")) return undefined;
+	return parseHookCommand(command)?.args[0];
+}
+
+export { resolveHome };
+
+interface Launchers {
+	readonly hook?: ResolvedCommand;
+	readonly mcp?: ResolvedCommand;
+}
+
+function claudeJsonPath(env: NodeJS.ProcessEnv = process.env): string {
+	return join(
+		env.CLAUDE_CONFIG_DIR?.trim() || env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(),
+		".claude.json",
+	);
 }
 
 function readClaudeMcpSettings(): Record<string, unknown> | undefined {
-	const path = join(homedir(), ".claude.json");
+	const path = claudeJsonPath();
 	if (!existsSync(path)) return {};
 	try {
 		const config: unknown = JSON.parse(readFileSync(path, "utf-8"));
@@ -89,6 +101,13 @@ function readClaudeMcpSettings(): Record<string, unknown> | undefined {
 function innerHooks(group: unknown): unknown[] | undefined {
 	const inner = isJsonObject(group) ? group.hooks : undefined;
 	return Array.isArray(inner) ? inner : undefined;
+}
+
+function signetHooks(hooks: unknown): unknown[] {
+	if (!isJsonObject(hooks)) return [];
+	return Object.values(hooks)
+		.flatMap((groups) => (Array.isArray(groups) ? groups.flatMap((group) => innerHooks(group) ?? []) : []))
+		.filter((hook) => signetHookName(hook) !== undefined);
 }
 
 function stripSignetGroups(groups: unknown[]): unknown[] {
@@ -215,6 +234,10 @@ export class ClaudeCodeConnector extends BaseConnector {
 	readonly name = "Claude Code";
 	readonly harnessId = "claude-code";
 
+	installHome(): string {
+		return resolveHome();
+	}
+
 	getIconAsset(): string {
 		return "claude.svg";
 	}
@@ -231,48 +254,58 @@ export class ClaudeCodeConnector extends BaseConnector {
 		resolveSignetCliCommand();
 		const expandedBasePath = expandHome(basePath);
 		const settingsPath = this.getConfigPath();
+		const launchers = this.readLaunchers();
+		const ledger = this.ledger(expandedBasePath);
 		const settings = readClaudeSettings(settingsPath);
 		const filesWritten: string[] = [];
 		const strippedAgentsPath = this.stripLegacySignetBlock(expandedBasePath);
 		if (strippedAgentsPath !== null) {
 			filesWritten.push(strippedAgentsPath);
 		}
-		this.configureHooks(settingsPath, settings, readClaudeMcpSettings());
+		const mcpConfig = readClaudeMcpSettings();
+		this.configureHooks(ledger, settingsPath, settings, mcpConfig, launchers);
 		filesWritten.push(settingsPath);
-		const staleClaude = join(homedir(), ".claude", "CLAUDE.md");
-		try {
-			if (existsSync(staleClaude)) {
-				const content = readFileSync(staleClaude, "utf-8");
-				if (isSignetGeneratedFile(content)) {
-					unlinkSync(staleClaude);
-				}
-			}
-		} catch {}
-		const sourceSkillsDir = join(expandedBasePath, "skills");
-		const targetSkillsDir = join(homedir(), ".claude", "skills");
-		this.symlinkSkills(sourceSkillsDir, targetSkillsDir);
+		const warnings = [...this.linkWorkspaceSkills(ledger, expandedBasePath, resolveHome())];
+		const skipped = mcpConfig ? [] : [{ step: "mcp", reason: `could not parse ${claudeJsonPath()}`, required: true }];
 
 		return {
-			success: true,
-			message: "Claude Code integration installed successfully",
+			success: skipped.length === 0,
+			message:
+				skipped.length === 0
+					? "Claude Code integration installed successfully"
+					: `Claude Code MCP registration skipped: could not parse ${claudeJsonPath()}`,
 			filesWritten,
+			warnings,
+			skipped,
 		};
 	}
-	async uninstall(): Promise<UninstallResult> {
-		const settingsPath = this.getConfigPath();
-		if (!existsSync(settingsPath)) {
-			this.removeMcpServer();
-			return { filesRemoved: [] };
-		}
-
-		const settings = readClaudeSettings(settingsPath);
-		if (settings.hooks) {
-			settings.hooks = nonEmpty(withoutSignetHooks(settings.hooks));
-		}
-		atomicWriteJson(settingsPath, settings);
-		this.removeMcpServer();
-
-		return { filesRemoved: [settingsPath] };
+	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
+		const settings = (text: string): string | null =>
+			cleanJson(text, (config) =>
+				signetHooks(config.hooks).length === 0
+					? config
+					: { ...config, hooks: nonEmpty(withoutSignetHooks(config.hooks)) },
+			);
+		return { [this.getConfigPath()]: settings, [claudeJsonPath()]: withoutMcpServer };
+	}
+	protected removeSignatures(): UninstallResult {
+		const staleClaude = join(resolveHome(), "CLAUDE.md");
+		return {
+			filesRemoved: [
+				...(removeGeneratedFile(staleClaude) ? [staleClaude] : []),
+				...this.unlinkWorkspaceSkills(resolveHome()),
+			],
+			configsPatched: this.cleanConfigs(),
+		};
+	}
+	private readLaunchers(): Launchers {
+		const [hook] = signetHooks(readClaudeSettings(this.getConfigPath()).hooks);
+		const servers = readClaudeMcpSettings()?.mcpServers;
+		return {
+			hook:
+				isJsonObject(hook) && typeof hook.command === "string" ? parseHookCommand(hook.command)?.launcher : undefined,
+			mcp: isJsonObject(servers) ? readMcpLauncher(servers.signet) : undefined,
+		};
 	}
 	isInstalled(): boolean {
 		const settingsPath = this.getConfigPath();
@@ -292,10 +325,10 @@ export class ClaudeCodeConnector extends BaseConnector {
 		}
 	}
 	getConfigPath(): string {
-		return join(homedir(), ".claude", "settings.json");
+		return join(resolveHome(), "settings.json");
 	}
 	getConfigPaths(): readonly string[] {
-		return [this.getConfigPath(), join(homedir(), ".claude.json")];
+		return [this.getConfigPath(), claudeJsonPath()];
 	}
 	async onSessionStart(ctx: SessionContext): Promise<SessionStartResult | null> {
 		try {
@@ -330,12 +363,12 @@ export class ClaudeCodeConnector extends BaseConnector {
 	}
 
 	private configureHooks(
+		ledger: InstallLedger,
 		settingsPath: string,
 		settings: Record<string, unknown>,
 		mcpConfig: Record<string, unknown> | undefined,
+		launchers: Launchers,
 	): void {
-		mkdirSync(join(homedir(), ".claude"), { recursive: true });
-
 		const hooksConfig = this.config.hooks || {
 			sessionStart: true,
 			userPromptSubmit: true,
@@ -343,22 +376,13 @@ export class ClaudeCodeConnector extends BaseConnector {
 			sessionEnd: true,
 			stop: true,
 		};
-		const existing = isJsonObject(settings.hooks)
-			? Object.values(settings.hooks)
-					.flatMap((groups) => (Array.isArray(groups) ? groups.flatMap((group) => innerHooks(group) ?? []) : []))
-					.find((hook) => signetHookName(hook) !== undefined)
-			: undefined;
-		const launcher =
-			isJsonObject(existing) && typeof existing.command === "string" ? parseHookLauncher(existing.command) : undefined;
-		const servers = isJsonObject(mcpConfig?.mcpServers) ? mcpConfig.mcpServers : {};
-		const signetCmd = renderCommand(resolveSignetCliCommand(launcher ?? cliFromMcp(readMcpLauncher(servers.signet))));
-		const pwdExpr = process.platform === "win32" ? "%CD%" : "$(pwd)";
+		const cli = resolveSignetCliCommand(launchers.hook ?? cliFromMcp(launchers.mcp));
 		const promptSubmitTimeout = userPromptSubmitHookTimeoutSeconds();
 
 		const hooks: Record<string, unknown[]> = {};
 		const wakeHook = {
 			type: "command",
-			command: `${signetCmd} hook wake -H claude-code --project "${pwdExpr}"`,
+			command: buildHookCommand(cli, "wake", "claude-code"),
 			asyncRewake: true,
 			timeout: WAKE_HOOK_TIMEOUT_SECONDS,
 		};
@@ -369,7 +393,7 @@ export class ClaudeCodeConnector extends BaseConnector {
 					hooks: [
 						{
 							type: "command",
-							command: `${signetCmd} hook session-start -H claude-code --project "${pwdExpr}"`,
+							command: buildHookCommand(cli, "session-start", "claude-code"),
 							timeout: sessionStartHookTimeoutSeconds(),
 						},
 						wakeHook,
@@ -384,7 +408,7 @@ export class ClaudeCodeConnector extends BaseConnector {
 					hooks: [
 						{
 							type: "command",
-							command: `${signetCmd} hook user-prompt-submit -H claude-code --project "${pwdExpr}"`,
+							command: buildHookCommand(cli, "user-prompt-submit", "claude-code"),
 							timeout: promptSubmitTimeout,
 						},
 					],
@@ -398,7 +422,10 @@ export class ClaudeCodeConnector extends BaseConnector {
 					hooks: [
 						{
 							type: "command",
-							command: `${signetCmd} hook notifications -H claude-code --hook PreToolUse --project "${pwdExpr}" --hook-json`,
+							command: buildHookCommand(cli, "notifications", "claude-code", {
+								args: ["--hook", "PreToolUse"],
+								output: "hook-json",
+							}),
 							timeout: promptSubmitTimeout,
 						},
 					],
@@ -412,7 +439,7 @@ export class ClaudeCodeConnector extends BaseConnector {
 					hooks: [
 						{
 							type: "command",
-							command: `${signetCmd} hook pre-compaction -H claude-code --project "${pwdExpr}"`,
+							command: buildHookCommand(cli, "pre-compaction", "claude-code"),
 							timeout: hookTimeoutSeconds(PRE_COMPACTION_DAEMON_WAIT_MS),
 						},
 					],
@@ -426,7 +453,7 @@ export class ClaudeCodeConnector extends BaseConnector {
 					hooks: [
 						{
 							type: "command",
-							command: `${signetCmd} hook session-end -H claude-code`,
+							command: buildHookCommand(cli, "session-end", "claude-code"),
 							timeout: SESSION_END_HOOK_TIMEOUT_SECONDS,
 						},
 					],
@@ -436,7 +463,7 @@ export class ClaudeCodeConnector extends BaseConnector {
 
 		const stopHooks: unknown[] = [];
 		if (hooksConfig.stop !== false) {
-			stopHooks.push({ type: "command", command: `${signetCmd} hook stop -H claude-code`, async: true });
+			stopHooks.push({ type: "command", command: buildHookCommand(cli, "stop", "claude-code"), async: true });
 		}
 		if (hooksConfig.sessionStart !== false) stopHooks.push(wakeHook);
 		if (stopHooks.length > 0) hooks.Stop = [{ hooks: stopHooks }];
@@ -448,14 +475,17 @@ export class ClaudeCodeConnector extends BaseConnector {
 		}
 		settings.hooks = nonEmpty(merged);
 
-		atomicWriteJson(settingsPath, settings);
-		this.registerMcpServer(mcpConfig, launcher);
+		ledger.write(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+		this.registerMcpServer(ledger, mcpConfig, launchers);
 	}
-	private registerMcpServer(config: Record<string, unknown> | undefined, launcher?: ResolvedCommand): void {
+	private registerMcpServer(
+		ledger: InstallLedger,
+		config: Record<string, unknown> | undefined,
+		launchers: Launchers,
+	): void {
 		if (!config) return;
-		const claudeJsonPath = join(homedir(), ".claude.json");
 		const existingMcp = isJsonObject(config.mcpServers) ? config.mcpServers : {};
-		const mcp = resolveHarnessMcpCommand("claude-code", readMcpLauncher(existingMcp.signet) ?? mcpFromCli(launcher));
+		const mcp = resolveHarnessMcpCommand("claude-code", launchers.mcp ?? mcpFromCli(launchers.hook));
 		config.mcpServers = {
 			...existingMcp,
 			signet: {
@@ -466,31 +496,7 @@ export class ClaudeCodeConnector extends BaseConnector {
 			},
 		};
 
-		atomicWriteJson(claudeJsonPath, config);
-	}
-	private removeMcpServer(): void {
-		const claudeJsonPath = join(homedir(), ".claude.json");
-
-		if (!existsSync(claudeJsonPath)) return;
-
-		let config: Record<string, unknown>;
-		try {
-			config = JSON.parse(readFileSync(claudeJsonPath, "utf-8"));
-		} catch {
-			return;
-		}
-
-		if (config.mcpServers && typeof config.mcpServers === "object" && !Array.isArray(config.mcpServers)) {
-			const mcp = config.mcpServers as Record<string, unknown>;
-			const { signet: _signetMcp, ...restMcp } = mcp;
-			if (Object.keys(restMcp).length === 0) {
-				const { mcpServers: _mcpServers, ...restConfig } = config;
-				config = restConfig;
-			} else {
-				config.mcpServers = restMcp;
-			}
-			atomicWriteJson(claudeJsonPath, config);
-		}
+		ledger.write(claudeJsonPath(), `${JSON.stringify(config, null, 2)}\n`);
 	}
 }
 export function createConnector(config?: ConnectorConfig): ClaudeCodeConnector {

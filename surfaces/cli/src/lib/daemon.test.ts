@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
 import { Command } from "commander";
 import { createCliNodeTransport } from "./socket-transport.js";
-import { registerOrganizationTarget, resolveCliTarget } from "./organization-target.js";
+import { cliTransportContext, registerOrganizationTarget, resolveCliTarget } from "./organization-target.js";
 import { createDaemonClient } from "./daemon.js";
 
 const originalFetch = globalThis.fetch;
@@ -46,7 +46,8 @@ describe("createDaemonClient", () => {
 			expect(stream.ok).toBe(true);
 			if (!stream.ok) throw new Error("Socket stream failed");
 			expect(await stream.response.json()).toEqual({ transport: "socket" });
-			const node = createCliNodeTransport(await resolveCliTarget({ local: true }, { env: { SIGNET_PORT: "1" } }));
+			const localTarget = await resolveCliTarget({ local: true }, { env: { SIGNET_PORT: "1" } });
+			const node = createCliNodeTransport(localTarget, cliTransportContext(localTarget));
 			expect(await node.get<{ transport: string }>("/api/org/remote-features")).toEqual({ transport: "socket" });
 			const program = new Command();
 			registerOrganizationTarget(program);

@@ -110,7 +110,7 @@ Harness names: `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, 
 | `--extraction-model <model>` | Extraction model. |
 | `--extraction-endpoint <url>` | Endpoint for `openai-compatible`. |
 | `--aggregate-recall-provider`, `--aggregate-recall-model`, `--aggregate-recall-endpoint` | A separate provider for aggregate recall. |
-| `--enable-dreaming` | Turn on Dreaming for an existing workspace. New workspaces have it on. |
+| `--enable-dreaming` | Turn Dreaming back on for an existing workspace. It is on by default. |
 
 If you choose Ollama and it is not reachable, setup keeps Ollama and reports the problem. Run `signet doctor` after Ollama is ready.
 

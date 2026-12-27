@@ -686,25 +686,6 @@ pub struct TranscriptExportCursor {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DedupeDestination {
-    pub agent_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
-    pub session_key: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
-    pub source_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
-    pub memory_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
-    pub parent_compartment: Option<i64>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(tag = "op", deny_unknown_fields)]
 pub enum ContentRead {
     #[serde(rename = "fts_candidates", rename_all = "camelCase")]
@@ -764,8 +745,6 @@ pub enum ContentRead {
         project: Option<String>,
         limit: u32,
     },
-    #[serde(rename = "dedupe_compartment", rename_all = "camelCase")]
-    DedupeCompartment { destination: DedupeDestination },
     #[serde(rename = "forget_candidates", rename_all = "camelCase")]
     ForgetCandidates {
         legacy: bool,
@@ -1207,15 +1186,6 @@ pub struct ContinuityScore {
 pub enum ContinuityResponse {
     Latest(Vec<ContinuityLatest>),
     Sessions(Vec<ContinuityScore>),
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct DedupeCompartmentResponse {
-    pub exists: bool,
-    pub id: Option<i64>,
-    pub key: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1878,6 +1848,7 @@ pub struct SourcePathRow {
 pub struct SourceArtifactHealth {
     pub latest_artifact_at: Option<String>,
     pub deleted_artifacts: Option<u64>,
+    pub retained_artifacts: Option<u64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2072,8 +2043,6 @@ pub enum ContentReadResponse {
     ReadablePointers(Vec<String>),
     #[serde(rename = "continuity")]
     Continuity(ContinuityResponse),
-    #[serde(rename = "dedupe_compartment")]
-    DedupeCompartment(DedupeCompartmentResponse),
     #[serde(rename = "forget_candidates")]
     ForgetCandidates(Vec<ForgetCandidate>),
     #[serde(rename = "timeline")]

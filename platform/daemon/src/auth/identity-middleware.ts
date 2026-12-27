@@ -512,8 +512,13 @@ async function interruptedRevertRoute(method: string, path: string): Promise<boo
 	if (method === "GET") return path === "/api/org/convert" || path === `/api/org/convert/${job.id}`;
 	return method === "POST" && path === `/api/org/convert/${job.id}/revert`;
 }
+export function hintConfigRetry(c: Context, error: IdentityError): void {
+	if (error.reason === "config_busy") c.header("Retry-After", "5");
+}
+
 export function failure(c: Context, error: IdentityError): Response {
 	c.set("authFailureReason", error.reason);
+	hintConfigRetry(c, error);
 	if (error.status === 401) c.header("WWW-Authenticate", "Bearer");
 	if (error.status === 429 && !c.res.headers.has("Retry-After")) c.header("Retry-After", "60");
 	const required =

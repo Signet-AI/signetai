@@ -9,6 +9,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	readdirSync,
 	realpathSync,
 	rmSync,
 	statSync,
@@ -18,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
+import { configDirectory } from "@signet/core/private-state";
 import { HermesAgentConnector, diagnoseHermesIntegration } from "./src/index.js";
 
 const originalEnv = {
@@ -274,6 +276,10 @@ afterEach(() => {
 	}
 });
 
+function forgetLedger(): void {
+	rmSync(join(configDirectory(), "connector-installs"), { recursive: true });
+}
+
 describe("HermesAgentConnector.isInstalled()", () => {
 	it("returns false when plugin __init__.py is absent", () => {
 		const hermesRepo = join(tmpRoot, "hermes-agent");
@@ -346,7 +352,7 @@ describe("HermesAgentConnector.isInstalled()", () => {
 		expect(new HermesAgentConnector().isInstalled()).toBe(false);
 	});
 
-	it("returns false when repo plugin is stale even if the user plugin is fresh", async () => {
+	it("counts a stale repo plugin as installed so an update refreshes it", async () => {
 		const hermesRepo = join(tmpRoot, "hermes-agent");
 		const hermesHome = join(tmpRoot, ".hermes");
 		mkdirSync(join(hermesRepo, "plugins", "memory"), { recursive: true });
@@ -366,7 +372,7 @@ describe("HermesAgentConnector.isInstalled()", () => {
 			}),
 		);
 
-		expect(new HermesAgentConnector().isInstalled()).toBe(false);
+		expect(new HermesAgentConnector().isInstalled()).toBe(true);
 	});
 });
 
@@ -518,7 +524,7 @@ describe("HermesAgentConnector.install()", () => {
 		expect(new HermesAgentConnector().isInstalled()).toBe(false);
 	});
 
-	it("treats stale marker hashes as not installed", async () => {
+	it("counts a plugin with a stale marker as installed so an update refreshes it", async () => {
 		const hermesHome = join(tmpRoot, ".hermes");
 		process.env.HERMES_HOME = hermesHome;
 
@@ -535,7 +541,7 @@ describe("HermesAgentConnector.install()", () => {
 			}),
 		);
 
-		expect(new HermesAgentConnector().isInstalled()).toBe(false);
+		expect(new HermesAgentConnector().isInstalled()).toBe(true);
 	});
 
 	it("reports Hermes diagnostic failures with repair hints", async () => {
@@ -833,6 +839,11 @@ describe("HermesAgentConnector.install()", () => {
 			expect(envContent).toContain("OPENAI_API_KEY=other-secret");
 			expect(envContent).not.toContain("SIGNET_API_KEY=");
 			expect(statSync(envPath).mode & 0o777).toBe(0o600);
+
+			chmodSync(envPath, 0o644);
+			await new HermesAgentConnector().install(tmpRoot);
+			expect(await Bun.file(envPath).text()).toBe(envContent);
+			expect(statSync(envPath).mode & 0o777).toBe(0o600);
 		},
 	);
 
@@ -1103,14 +1114,14 @@ for vector in contract["vectors"]:
 		const plugin = readFileSync(join(import.meta.dir, "hermes-plugin", "__init__.py"), "utf-8");
 		const initialization = plugin.slice(plugin.indexOf("def initialize"), plugin.indexOf("def system_prompt_block"));
 		const promptBlock = plugin.slice(plugin.indexOf("def system_prompt_block"), plugin.indexOf("def prefetch"));
-		const prefetch = plugin.slice(plugin.indexOf("def prefetch"), plugin.indexOf("def queue_prefetch"));
+		const prefetch = plugin.slice(plugin.indexOf("def prefetch"), plugin.indexOf("def _await_session"));
 
 		expect(initialization).toContain('result.get("stableSystemPrompt")');
 		expect(initialization).toContain('result.get("dynamicContext", "")');
 		expect(initialization).toContain("self._session_prefetch_result =");
 		expect(promptBlock).toContain("deterministic");
 		expect(prefetch).toContain(
-			"parts = [self._session_prefetch_result, self._prefetch_result, self._notification_result]",
+			"parts = [self._session_prefetch_result, self._prefetch_result, self._notification_result, clock]",
 		);
 		expect(prefetch).toContain('self._session_prefetch_result = ""');
 		expect(plugin).toContain("def _strip_internal_memory_context");
@@ -1703,6 +1714,35 @@ assert gets[0][0] == "/api/memory/search?q=new%20preference&limit=10&tags=hermes
 	});
 });
 
+describe("HermesAgentConnector config line endings", () => {
+	it.each([
+		["", "\n"],
+		["\n", "\n"],
+		["\n\n\n", "\n"],
+		["\r\n\r\n", "\n"],
+		["\n\t\n\n", "\n\t\n"],
+	])("ends the config after a file ending in %j", async (tail, end) => {
+		const hermesHome = join(tmpRoot, ".hermes");
+		process.env.HERMES_HOME = hermesHome;
+		mkdirSync(hermesHome, { recursive: true });
+		writeFileSync(join(hermesHome, "config.yaml"), `memory:\n  provider: other${tail}`);
+		await new HermesAgentConnector().install(tmpRoot);
+		expect(readFileSync(join(hermesHome, "config.yaml"), "utf-8")).toBe(`memory:\n  provider: signet${end}`);
+	});
+
+	it("reads a config with 100,000 blank lines in linear time", async () => {
+		const hermesHome = join(tmpRoot, ".hermes");
+		process.env.HERMES_HOME = hermesHome;
+		mkdirSync(hermesHome, { recursive: true });
+		const config = join(hermesHome, "config.yaml");
+		writeFileSync(config, `model: test${"\n".repeat(100_000)}memory:\n  provider:${"\t".repeat(100_000)}other\n`);
+		const started = performance.now();
+		await new HermesAgentConnector().install(tmpRoot);
+		expect(performance.now() - started).toBeLessThan(2_000);
+		expect(readFileSync(config, "utf-8")).toEndWith("\nmemory:\n  provider: signet\n");
+	});
+});
+
 describe("HermesAgentConnector profile ownership boundaries", () => {
 	it("resolves targeted profiles below HERMES_HOME", async () => {
 		const userHome = join(tmpRoot, "profile-user-home");
@@ -1840,7 +1880,7 @@ describe("HermesAgentConnector profile ownership boundaries", () => {
 
 		const connector = new HermesAgentConnector({ profile: "owned" });
 		const install = await connector.install(join(home, ".agents"));
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(join(home, ".agents"));
 
 		expect(install.success).toBe(true);
 		expect(result.filesRemoved).toContain(join(profile, "plugins", "signet"));
@@ -1858,12 +1898,13 @@ describe("HermesAgentConnector profile ownership boundaries", () => {
 
 		const connector = new HermesAgentConnector({ profile: "owned" });
 		await connector.install(join(home, ".agents"));
+		forgetLedger();
 		const markerPath = join(profile, "plugins", "signet", "signet.install.json");
 		const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { targetKind: string };
 		marker.targetKind = "repo";
 		writeFileSync(markerPath, JSON.stringify(marker));
 
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(join(home, ".agents"));
 
 		expect(result.filesRemoved).toEqual([]);
 		expect(existsSync(join(profile, "plugins", "signet"))).toBe(true);
@@ -1889,7 +1930,7 @@ describe("HermesAgentConnector profile ownership boundaries", () => {
 		process.env.HERMES_HOME = hermesHome;
 		delete process.env.HERMES_REPO;
 
-		const result = await new HermesAgentConnector().uninstall();
+		const result = await new HermesAgentConnector().uninstall(tmpRoot);
 
 		expect(result.filesRemoved).toEqual([]);
 		expect(existsSync(plugin)).toBe(true);
@@ -1906,13 +1947,14 @@ describe("HermesAgentConnector profile ownership boundaries", () => {
 
 		const connector = new HermesAgentConnector();
 		await connector.install(join(home, ".agents"));
+		forgetLedger();
 		const plugin = join(hermesRepo, "plugins", "memory", "signet");
 		const markerPath = join(plugin, "signet.install.json");
 		const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { targetKind: string };
 		marker.targetKind = "user";
 		writeFileSync(markerPath, JSON.stringify(marker));
 
-		await expect(connector.uninstall()).rejects.toThrow(/unowned Hermes plugin path/);
+		await expect(connector.uninstall(join(home, ".agents"))).rejects.toThrow(/unowned Hermes plugin path/);
 		expect(existsSync(plugin)).toBe(true);
 	});
 
@@ -1927,13 +1969,14 @@ describe("HermesAgentConnector profile ownership boundaries", () => {
 
 		const connector = new HermesAgentConnector({ profile: "owned" });
 		await connector.install(join(home, ".agents"));
+		forgetLedger();
 		const plugin = join(profile, "plugins", "signet");
 		symlinkSync(victim, join(plugin, "victim-link"));
 
-		await connector.uninstall();
+		await connector.uninstall(join(home, ".agents"));
 
 		expect(existsSync(victim)).toBe(true);
-		expect(existsSync(plugin)).toBe(false);
+		expect(readdirSync(plugin)).toEqual(["victim-link"]);
 	});
 
 	it("does not mutate an unowned profile during disconnect", async () => {
@@ -1946,7 +1989,7 @@ describe("HermesAgentConnector profile ownership boundaries", () => {
 		writeFileSync(join(profile, ".env"), env);
 		process.env.HOME = home;
 		delete process.env.HERMES_HOME;
-		const result = await new HermesAgentConnector({ profile: "unowned" }).uninstall();
+		const result = await new HermesAgentConnector({ profile: "unowned" }).uninstall(tmpRoot);
 		expect(result.filesRemoved).toEqual([]);
 		expect(readFileSync(join(profile, "config.yaml"), "utf8")).toBe(config);
 		expect(readFileSync(join(profile, ".env"), "utf8")).toBe(env);
@@ -1964,7 +2007,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 		await connector.install(tmpRoot);
 		expect(connector.isInstalled()).toBe(true);
 
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(tmpRoot);
 		const repoPluginDir = join(hermesRepo, "plugins", "memory", "signet");
 		const userPluginDir = join(process.env.HERMES_HOME, "plugins", "signet");
 		expect(result.filesRemoved).toContain(repoPluginDir);
@@ -1979,12 +2022,13 @@ describe("HermesAgentConnector.uninstall()", () => {
 
 		const connector = new HermesAgentConnector();
 		await connector.install(tmpRoot);
+		forgetLedger();
 		mkdirSync(join(victim, "signet"), { recursive: true });
 		cpSync(join(hermesHome, "plugins", "signet", "signet.install.json"), join(victim, "signet", "signet.install.json"));
 		rmSync(join(hermesHome, "plugins"), { recursive: true, force: true });
 		symlinkSync(victim, join(hermesHome, "plugins"));
 
-		await expect(connector.uninstall()).rejects.toThrow(/symlinked|escapes validated root/);
+		await expect(connector.uninstall(tmpRoot)).rejects.toThrow(/symlinked|escapes validated root/);
 		expect(existsSync(join(victim, "signet", "signet.install.json"))).toBe(true);
 	});
 
@@ -1998,6 +2042,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 
 		const connector = new HermesAgentConnector();
 		await connector.install(tmpRoot);
+		forgetLedger();
 		mkdirSync(join(victim, "memory", "signet"), { recursive: true });
 		cpSync(
 			join(hermesRepo, "plugins", "memory", "signet", "signet.install.json"),
@@ -2006,7 +2051,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 		rmSync(join(hermesRepo, "plugins"), { recursive: true, force: true });
 		symlinkSync(victim, join(hermesRepo, "plugins"));
 
-		await expect(connector.uninstall()).rejects.toThrow(/symlinked|escapes validated root/);
+		await expect(connector.uninstall(tmpRoot)).rejects.toThrow(/symlinked|escapes validated root/);
 		expect(existsSync(join(victim, "memory", "signet", "signet.install.json"))).toBe(true);
 	});
 
@@ -2015,6 +2060,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 		process.env.HERMES_HOME = hermesHome;
 		const connector = new HermesAgentConnector();
 		await connector.install(tmpRoot);
+		forgetLedger();
 
 		const target = join(hermesHome, "plugins", "signet");
 		const moved = join(tmpRoot, "moved-target");
@@ -2045,7 +2091,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 		chmodSync(launcher, 0o755);
 		process.env.PYTHON = launcher;
 
-		await expect(connector.uninstall()).rejects.toThrow(/directory entry changed/);
+		await expect(connector.uninstall(tmpRoot)).rejects.toThrow(/directory entry changed/);
 		expect(existsSync(target)).toBe(true);
 		expect(existsSync(moved)).toBe(true);
 		expect(readFileSync(join(moved, "owned.txt"), "utf8")).toBe("preserve after target moves");
@@ -2056,9 +2102,10 @@ describe("HermesAgentConnector.uninstall()", () => {
 		process.env.HERMES_HOME = hermesHome;
 		const connector = new HermesAgentConnector();
 		await connector.install(tmpRoot);
+		forgetLedger();
 
 		const plugin = join(hermesHome, "plugins", "signet");
-		const target = join(plugin, "nested");
+		const target = join(plugin, "__pycache__");
 		const ownedFile = join(target, "owned.txt");
 		const moved = join(tmpRoot, "moved-nested-target");
 		const replacement = join(tmpRoot, "replacement-nested-target");
@@ -2077,7 +2124,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 				`moved = ${JSON.stringify(moved)}`,
 				`replacement = ${JSON.stringify(replacement)}`,
 				`sentinel = ${JSON.stringify(sentinel)}`,
-				"if len(sys.argv) > 6 and sys.argv[5] in ('verify', 'directory') and sys.argv[6] == 'nested' and not os.path.exists(sentinel):",
+				"if len(sys.argv) > 6 and sys.argv[5] in ('verify', 'directory') and sys.argv[6] == '__pycache__' and not os.path.exists(sentinel):",
 				"    os.rename(target, moved)",
 				"    os.rename(replacement, target)",
 				"    open(sentinel, 'w').close()",
@@ -2088,7 +2135,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 		chmodSync(launcher, 0o755);
 		process.env.PYTHON = launcher;
 
-		await expect(connector.uninstall()).rejects.toThrow(/directory entry changed/);
+		await expect(connector.uninstall(tmpRoot)).rejects.toThrow(/directory entry changed/);
 		expect(existsSync(target)).toBe(true);
 		expect(existsSync(moved)).toBe(true);
 		expect(readFileSync(join(moved, "owned.txt"), "utf8")).toBe("preserve after nested target moves");
@@ -2099,10 +2146,11 @@ describe("HermesAgentConnector.uninstall()", () => {
 		process.env.HERMES_HOME = hermesHome;
 		const connector = new HermesAgentConnector();
 		await connector.install(tmpRoot);
+		forgetLedger();
 
 		const plugin = join(hermesHome, "plugins", "signet");
-		const target = join(plugin, "nested");
-		const ownedFile = join(target, "owned.txt");
+		const target = join(plugin, "__pycache__");
+		const ownedFile = join(target, "owned.pyc");
 		const moved = join(tmpRoot, "moved-open-parent");
 		const replacement = join(tmpRoot, "replacement-open-parent");
 		const sentinel = join(tmpRoot, "open-parent-race-triggered");
@@ -2120,7 +2168,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 				`moved = ${JSON.stringify(moved)}`,
 				`replacement = ${JSON.stringify(replacement)}`,
 				`sentinel = ${JSON.stringify(sentinel)}`,
-				"if len(sys.argv) > 6 and sys.argv[5] == 'file' and sys.argv[6] == 'owned.txt' and not os.path.exists(sentinel):",
+				"if len(sys.argv) > 6 and sys.argv[5] == 'file' and sys.argv[6] == 'owned.pyc' and not os.path.exists(sentinel):",
 				"    os.rename(target, moved)",
 				"    os.rename(replacement, target)",
 				"    open(sentinel, 'w').close()",
@@ -2131,10 +2179,10 @@ describe("HermesAgentConnector.uninstall()", () => {
 		chmodSync(launcher, 0o755);
 		process.env.PYTHON = launcher;
 
-		await expect(connector.uninstall()).rejects.toThrow(/directory entry changed/);
+		await expect(connector.uninstall(tmpRoot)).rejects.toThrow(/directory entry changed/);
 		expect(existsSync(target)).toBe(true);
 		expect(existsSync(moved)).toBe(true);
-		expect(readFileSync(join(moved, "owned.txt"), "utf8")).toBe("preserve after parent moves");
+		expect(readFileSync(join(moved, "owned.pyc"), "utf8")).toBe("preserve after parent moves");
 	});
 
 	it("does not remove a replacement file after the target identity changes", async () => {
@@ -2144,6 +2192,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 		process.env.HERMES_HOME = hermesHome;
 		const connector = new HermesAgentConnector();
 		await connector.install(tmpRoot);
+		forgetLedger();
 
 		const target = join(hermesHome, "signet.provider.backup.json");
 		const moved = join(tmpRoot, "moved-backup.json");
@@ -2172,7 +2221,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 		chmodSync(launcher, 0o755);
 		process.env.PYTHON = launcher;
 
-		await expect(connector.uninstall()).rejects.toThrow(/directory entry changed/);
+		await expect(connector.uninstall(tmpRoot)).rejects.toThrow(/directory entry changed/);
 		expect(readFileSync(target, "utf8")).toBe("preserve this replacement");
 		expect(existsSync(moved)).toBe(true);
 	});
@@ -2188,7 +2237,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 		writeFileSync(envPath, env);
 		process.env.HERMES_HOME = hermesHome;
 
-		const result = await new HermesAgentConnector().uninstall();
+		const result = await new HermesAgentConnector().uninstall(tmpRoot);
 
 		expect(result.filesRemoved).toEqual([]);
 		expect(result.configsPatched).toEqual([]);
@@ -2204,7 +2253,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 
 		const connector = new HermesAgentConnector();
 		await connector.install(tmpRoot);
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(tmpRoot);
 
 		expect(result.configsPatched).toContain(join(hermesHome, "config.yaml"));
 		expect(readFileSync(join(hermesHome, "config.yaml"), "utf-8")).toContain("memory:\n  provider: ''\n");
@@ -2218,7 +2267,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 
 		const connector = new HermesAgentConnector();
 		await connector.install(tmpRoot);
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(tmpRoot);
 
 		expect(result.configsPatched).toContain(join(hermesHome, "config.yaml"));
 		expect(readFileSync(join(hermesHome, "config.yaml"), "utf-8")).toBe("memory.provider: ''\n");
@@ -2232,7 +2281,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 
 		const connector = new HermesAgentConnector();
 		await connector.install(tmpRoot);
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(tmpRoot);
 
 		expect(result.configsPatched).toContain(join(hermesHome, "config.yaml"));
 		expect(result.filesRemoved).toContain(join(hermesHome, "signet.provider.backup.json"));
@@ -2249,7 +2298,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 
 		const connector = new HermesAgentConnector();
 		await connector.install(tmpRoot);
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(tmpRoot);
 
 		expect(result.configsPatched).toContain(join(hermesHome, "config.yaml"));
 		expect(result.filesRemoved).toContain(join(hermesHome, "signet.provider.backup.json"));
@@ -2267,7 +2316,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 
 		const connector = new HermesAgentConnector();
 		await connector.install(tmpRoot);
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(tmpRoot);
 
 		expect(result.configsPatched).toContain(join(hermesHome, "config.yaml"));
 		expect(result.filesRemoved).toContain(join(hermesHome, "signet.provider.backup.json"));
@@ -2282,7 +2331,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 		writeFileSync(join(hermesHome, "config.yaml"), "memory:\n  provider: honcho\n");
 		process.env.HERMES_HOME = hermesHome;
 
-		const result = await new HermesAgentConnector().uninstall();
+		const result = await new HermesAgentConnector().uninstall(tmpRoot);
 
 		expect(result.configsPatched ?? []).not.toContain(join(hermesHome, "config.yaml"));
 		expect(readFileSync(join(hermesHome, "config.yaml"), "utf-8")).toContain("provider: honcho");
@@ -2294,7 +2343,7 @@ describe("HermesAgentConnector.uninstall()", () => {
 		writeFileSync(join(hermesHome, "config.yaml"), "memory:\n  some_feature:\n    provider: signet\n");
 		process.env.HERMES_HOME = hermesHome;
 
-		const result = await new HermesAgentConnector().uninstall();
+		const result = await new HermesAgentConnector().uninstall(tmpRoot);
 
 		expect(result.configsPatched ?? []).not.toContain(join(hermesHome, "config.yaml"));
 		expect(readFileSync(join(hermesHome, "config.yaml"), "utf-8")).toBe(
@@ -2302,10 +2351,15 @@ describe("HermesAgentConnector.uninstall()", () => {
 		);
 	});
 
-	it("removes persisted Signet env vars including SIGNET_TOKEN", async () => {
+	it("removes Signet env vars left by an install from before the ledger", async () => {
 		const hermesHome = join(tmpRoot, ".hermes");
 		mkdirSync(hermesHome, { recursive: true });
 		const envPath = join(hermesHome, ".env");
+		process.env.HERMES_HOME = hermesHome;
+
+		const connector = new HermesAgentConnector();
+		await connector.install(tmpRoot);
+		forgetLedger();
 		writeFileSync(
 			envPath,
 			[
@@ -2318,20 +2372,10 @@ describe("HermesAgentConnector.uninstall()", () => {
 				"",
 			].join("\n"),
 		);
-		process.env.HERMES_HOME = hermesHome;
-
-		const connector = new HermesAgentConnector();
-		await connector.install(tmpRoot);
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(tmpRoot);
 
 		expect(result.configsPatched).toContain(envPath);
-		const envContent = readFileSync(envPath, "utf-8");
-		expect(envContent).toContain("KEEP_ME=1");
-		expect(envContent).not.toContain("SIGNET_DAEMON_URL");
-		expect(envContent).not.toContain("SIGNET_TRUSTED_DAEMON_ORIGINS");
-		expect(envContent).not.toContain("SIGNET_AGENT_ID");
-		expect(envContent).not.toContain("SIGNET_AGENT_WORKSPACE");
-		expect(envContent).not.toContain("SIGNET_TOKEN");
+		expect(readFileSync(envPath, "utf-8")).toBe("KEEP_ME=1\n");
 	});
 });
 
@@ -2358,7 +2402,7 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		const isolatedRoot = mkdtempSync(join(import.meta.dir, "isolated-embedded-connector-"));
 		const isolatedDistDir = join(isolatedRoot, "runtime", "cli", "dist");
 		mkdirSync(isolatedDistDir, { recursive: true });
-		cpSync(join(import.meta.dir, "src", "index.ts"), join(isolatedDistDir, "index.ts"));
+		for (const file of ["index.ts", "home.ts"]) cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
 
 		try {
 			const isolatedModule = await import(
@@ -2378,7 +2422,7 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		const isolatedRoot = mkdtempSync(join(import.meta.dir, "isolated-missing-connector-"));
 		const isolatedDistDir = join(isolatedRoot, "runtime", "cli", "dist");
 		mkdirSync(isolatedDistDir, { recursive: true });
-		cpSync(join(import.meta.dir, "src", "index.ts"), join(isolatedDistDir, "index.ts"));
+		for (const file of ["index.ts", "home.ts"]) cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
 
 		try {
 			const isolatedModule = await import(
@@ -2484,7 +2528,7 @@ describe("HermesAgentConnector — native bundle (SIGNET_DIR) plugin resolution"
 		const isolatedRoot = mkdtempSync(join(import.meta.dir, "isolated-connector-"));
 		const isolatedDistDir = join(isolatedRoot, "runtime", "cli", "dist");
 		mkdirSync(isolatedDistDir, { recursive: true });
-		cpSync(join(import.meta.dir, "src", "index.ts"), join(isolatedDistDir, "index.ts"));
+		for (const file of ["index.ts", "home.ts"]) cpSync(join(import.meta.dir, "src", file), join(isolatedDistDir, file));
 
 		process.env.SIGNET_DIR = signetDir;
 		process.env.HERMES_HOME = join(tmpRoot, ".hermes");

@@ -3,6 +3,7 @@ import { currentLogSubject, type LogSubject } from "./subject";
 import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { resolveWorkspacePath } from "@signet/core/workspace";
 import { resolveWorkspaceLayout } from "@signet/core/workspace-layout";
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -120,9 +121,8 @@ export function resolveLoggerConfig(
 		return { logDir: envLogDir };
 	}
 
-	const signetPath = env.SIGNET_PATH?.trim();
 	return {
-		logDir: join(resolveWorkspaceLayout(signetPath || join(homeDir, ".agents")).runtime, "logs"),
+		logDir: join(resolveWorkspaceLayout(resolveWorkspacePath({ env, home: homeDir }).path).runtime, "logs"),
 	};
 }
 

@@ -15,6 +15,7 @@ import type {
 } from "@signet/core";
 import { CLAIM_TIME_PRECISIONS, SOURCE_NATIVE_TOPOLOGY_ENTITY_TYPES } from "@signet/core";
 import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
+import { DbOwnerError } from "../../db/owner/errors";
 import { DB_OWNER_READ_DEADLINE_MS } from "../../db/owner/runtime";
 import { runWriteTxAsync } from "../../db/owner/accessor";
 import { utcTimestampMs } from "../../dreaming/evidence/episodic-sources";
@@ -2234,27 +2235,51 @@ async function getConstellationProposalSummary(
 	agentId: string,
 	_readScope?: ReadScope,
 ): Promise<ConstellationProposalSummary> {
-	const pending = (await db
-		.prepare("SELECT COUNT(*) AS n FROM ontology_proposals WHERE agent_id = ? AND status = 'pending'")
-		.get(agentId)) as { n: number } | undefined;
-	const applied = (await db
+	const counts = (await db
 		.prepare(
-			`SELECT COUNT(*) AS n FROM ontology_proposals
-			 WHERE agent_id = ? AND status = 'applied' AND updated_at >= datetime('now', '-7 days')`,
+			`SELECT SUM(status = 'pending') AS pending,
+			        SUM(status = 'applied' AND updated_at >= datetime('now', '-7 days')) AS applied,
+			        SUM(status = 'failed' AND updated_at >= datetime('now', '-7 days')) AS failed
+			 FROM ontology_proposals
+			 WHERE agent_id = ?`,
 		)
-		.get(agentId)) as { n: number } | undefined;
-	const failed = (await db
-		.prepare(
-			`SELECT COUNT(*) AS n FROM ontology_proposals
-			 WHERE agent_id = ? AND status = 'failed' AND updated_at >= datetime('now', '-7 days')`,
-		)
-		.get(agentId)) as { n: number } | undefined;
+		.get(agentId)) as { pending: number | null; applied: number | null; failed: number | null } | undefined;
 	return {
-		pending: Math.max(0, pending?.n ?? 0),
-		appliedRecent: Math.max(0, applied?.n ?? 0),
-		failedRecent: Math.max(0, failed?.n ?? 0),
+		pending: counts?.pending ?? 0,
+		appliedRecent: counts?.applied ?? 0,
+		failedRecent: counts?.failed ?? 0,
 	};
 }
+
+const CONSTELLATION_PAGE_ROWS = 500;
+
+async function readConstellationPages(
+	limit: number,
+	read: (count: number, offset: number) => Promise<unknown>,
+): Promise<{ readonly rows: Array<Record<string, unknown>>; readonly omitted: boolean }> {
+	const rows = new Map<unknown, Record<string, unknown>>();
+	let omitted = false;
+	let offset = 0;
+	let size = CONSTELLATION_PAGE_ROWS;
+	while (offset < limit) {
+		const count = Math.min(size, limit - offset);
+		try {
+			const page = (await read(count, offset)) as Array<Record<string, unknown>>;
+			for (const row of page) rows.set(row.id, row);
+			if (page.length < count) break;
+			offset += count;
+			size = Math.min(CONSTELLATION_PAGE_ROWS, size * 2);
+		} catch (error) {
+			if (!(error instanceof DbOwnerError) || error.code !== "DB_OWNER_RESULT_TOO_LARGE") throw error;
+			if (count === 1) {
+				omitted = true;
+				offset++;
+			} else size = Math.ceil(count / 2);
+		}
+	}
+	return { rows: [...rows.values()], omitted };
+}
+
 export const MAX_CONSTELLATION_ATTRIBUTES = 10_000;
 
 export async function getKnowledgeGraphForConstellation(
@@ -2297,13 +2322,10 @@ export async function getKnowledgeGraphForConstellation(
 						)
 						OR (
 							LOWER(TRIM(e.entity_type)) IN (${sourceClaimEntityTypePlaceholders})
-							AND EXISTS (
-								SELECT 1
+							AND (e.agent_id, e.source_id, e.source_path) IN (
+								SELECT attr.agent_id, attr.source_id, attr.source_path
 								FROM entity_attributes attr
-								WHERE attr.agent_id = e.agent_id
-								  AND attr.source_id = e.source_id
-								  AND attr.source_path = e.source_path
-								  AND attr.source_root = 'dreaming'
+								WHERE attr.source_root = 'dreaming'
 								  AND attr.status = 'active'
 							)
 						)
@@ -2363,9 +2385,8 @@ export async function getKnowledgeGraphForConstellation(
 
 		const entityIdSet = new Set(entityIds);
 		const entityIdPlaceholders = placeholders(entityIds.length);
-		const aspectRows = (await db
-			.prepare(
-				`SELECT id, entity_id, name, weight, status, proposal_id, created_at, updated_at, rn
+		const aspectStatement = db.prepare(
+			`SELECT id, entity_id, name, weight, status, proposal_id, created_at, updated_at, rn
 				 FROM (
 				   SELECT id, entity_id, name, weight, status, proposal_id, created_at, updated_at,
 				          ROW_NUMBER() OVER (
@@ -2393,9 +2414,14 @@ export async function getKnowledgeGraphForConstellation(
 				     AND entity_id IN (${entityIdPlaceholders})
 				 ) ranked_aspects
 				 WHERE rn <= ?
-				 ORDER BY entity_id ASC, weight DESC, name ASC, id ASC`,
-			)
-			.all(...visibleAgentIds, ...entityIds, maxAspectsPerEntity + 1)) as Array<Record<string, unknown>>;
+				 ORDER BY entity_id ASC, weight DESC, name ASC, id ASC
+				 LIMIT ? OFFSET ?`,
+		);
+		const aspectPage = await readConstellationPages(entityIds.length * (maxAspectsPerEntity + 1), (count, offset) =>
+			aspectStatement.all(...visibleAgentIds, ...entityIds, maxAspectsPerEntity + 1, count, offset),
+		);
+		const aspectRows = aspectPage.rows;
+		truncated.aspects = aspectPage.omitted;
 
 		const aspectsByEntity = new Map<
 			string,
@@ -2437,24 +2463,16 @@ export async function getKnowledgeGraphForConstellation(
 		if (aspectIds.length > 0) {
 			const aspectIdSet = new Set(aspectIds);
 			const aspectIdPlaceholders = placeholders(aspectIds.length);
-			const attrRows = (await db
+			const ranked = (await db
 				.prepare(
-					`SELECT id, aspect_id, content, kind, importance, confidence, memory_id, status,
-					        version, version_root_id, previous_attribute_id,
-					        group_key, claim_key, source_kind, source_id, source_path, source_root,
-					        proposal_id, proposal_evidence, created_at, updated_at, claim_priority, rn
-					 FROM (
-					   SELECT id, aspect_id, content, kind, importance, confidence, memory_id, status,
-					          version, version_root_id, previous_attribute_id,
-					          group_key, claim_key, source_kind, source_id, source_path, source_root,
-					          proposal_id, proposal_evidence, created_at, updated_at,
-					          CASE WHEN kind = 'claim' THEN 0 ELSE 1 END AS claim_priority,
+					`SELECT id, rn FROM (
+					   SELECT id, aspect_id,
 					          ROW_NUMBER() OVER (
-							  PARTITION BY aspect_id
-							  ORDER BY CASE WHEN kind = 'claim' THEN 0 ELSE 1 END,
-								       importance DESC,
-								       id ASC
-						  ) AS rn
+						  PARTITION BY aspect_id
+						  ORDER BY CASE WHEN kind = 'claim' THEN 0 ELSE 1 END,
+							       importance DESC,
+							       id ASC
+					          ) AS rn
 					   FROM entity_attributes
 					   WHERE agent_id IN (${agentPlaceholders}) AND status = 'active' AND aspect_id IN (${aspectIdPlaceholders})
 					 ) ranked_attributes
@@ -2462,18 +2480,30 @@ export async function getKnowledgeGraphForConstellation(
 					 ORDER BY rn ASC, aspect_id ASC
 					 LIMIT ?`,
 				)
-				.all(...visibleAgentIds, ...aspectIds, maxAttributesPerAspect + 1, maxAttributes + 1)) as Array<
-				Record<string, unknown>
-			>;
-			let kept = 0;
-			for (const row of attrRows) {
+				.all(...visibleAgentIds, ...aspectIds, maxAttributesPerAspect + 1, maxAttributes + 1)) as Array<{
+				id: string;
+				rn: number;
+			}>;
+			const keptIds = ranked
+				.filter((row) => row.rn <= maxAttributesPerAspect)
+				.slice(0, maxAttributes)
+				.map((row) => row.id);
+			const attrStatement = db.prepare(
+				`SELECT a.id, a.aspect_id, a.content, a.kind, a.importance, a.confidence, a.memory_id, a.status,
+				        a.version, a.version_root_id, a.previous_attribute_id,
+				        a.group_key, a.claim_key, a.source_kind, a.source_id, a.source_path, a.source_root,
+				        a.proposal_id, a.proposal_evidence, a.created_at, a.updated_at
+				 FROM json_each(?) ranked
+				 LEFT JOIN entity_attributes a ON a.id = ranked.value
+				 ORDER BY ranked.key ASC`,
+			);
+			const attrPage = await readConstellationPages(keptIds.length, (count, offset) =>
+				attrStatement.all(JSON.stringify(keptIds.slice(offset, offset + count))),
+			);
+			truncated.attributes = attrPage.omitted || ranked.length > keptIds.length;
+			for (const row of attrPage.rows) {
 				const aspectId = row.aspect_id as string;
 				if (!aspectIdSet.has(aspectId)) continue;
-				if (Number(row.rn) > maxAttributesPerAspect || kept >= maxAttributes) {
-					truncated.attributes = true;
-					continue;
-				}
-				kept++;
 				const bucket = attrsByAspect.get(aspectId) ?? [];
 				bucket.push({
 					id: row.id as string,
@@ -2536,9 +2566,8 @@ export async function getKnowledgeGraphForConstellation(
 			};
 		});
 
-		const depRows = (await db
-			.prepare(
-				`SELECT source_entity_id, target_entity_id, dependency_type, strength, status, proposal_id, proposal_evidence
+		const depStatement = db.prepare(
+			`SELECT id, source_entity_id, target_entity_id, dependency_type, strength, status, proposal_id, proposal_evidence
 				 FROM entity_dependencies
 				 WHERE agent_id IN (${agentPlaceholders})
 				   AND COALESCE(status, 'active') = 'active'
@@ -2549,10 +2578,13 @@ export async function getKnowledgeGraphForConstellation(
 				          target_entity_id ASC,
 				          dependency_type ASC,
 				          id ASC
-				 LIMIT ?`,
-			)
-			.all(...visibleAgentIds, ...entityIds, ...entityIds, dependencyLimit + 1)) as Array<Record<string, unknown>>;
-		truncated.dependencies = depRows.length > dependencyLimit;
+				 LIMIT ? OFFSET ?`,
+		);
+		const depPage = await readConstellationPages(dependencyLimit + 1, (count, offset) =>
+			depStatement.all(...visibleAgentIds, ...entityIds, ...entityIds, count, offset),
+		);
+		const depRows = depPage.rows;
+		truncated.dependencies = depPage.omitted || depRows.length > dependencyLimit;
 		depRows.length = Math.min(depRows.length, dependencyLimit);
 
 		const dependencies: ConstellationDependency[] = depRows.map((row) => ({
@@ -2567,9 +2599,8 @@ export async function getKnowledgeGraphForConstellation(
 
 		let assertionRows: Array<Record<string, unknown>> = [];
 		try {
-			assertionRows = (await db
-				.prepare(
-					`SELECT a.id, a.subject_entity_id, a.claim_attribute_id, a.predicate,
+			const assertionStatement = db.prepare(
+				`SELECT a.id, a.subject_entity_id, a.claim_attribute_id, a.predicate,
 						        a.content, a.confidence, a.speaker, a.evidence,
 						        a.source_kind, a.source_id, a.source_path, a.source_root,
 						        a.asserted_at
@@ -2578,10 +2609,13 @@ export async function getKnowledgeGraphForConstellation(
 					   AND a.subject_entity_id IN (${entityIdPlaceholders})
 					   AND a.status = 'active'
 					 ORDER BY a.confidence DESC, a.asserted_at DESC, a.id ASC
-					 LIMIT ?`,
-				)
-				.all(...visibleAgentIds, ...entityIds, assertionLimit + 1)) as Array<Record<string, unknown>>;
-			truncated.assertions = assertionRows.length > assertionLimit;
+				 LIMIT ? OFFSET ?`,
+			);
+			const assertionPage = await readConstellationPages(assertionLimit + 1, (count, offset) =>
+				assertionStatement.all(...visibleAgentIds, ...entityIds, count, offset),
+			);
+			assertionRows = assertionPage.rows;
+			truncated.assertions = assertionPage.omitted || assertionRows.length > assertionLimit;
 			assertionRows.length = Math.min(assertionRows.length, assertionLimit);
 		} catch (error) {
 			if (!(error instanceof Error) || !error.message.includes("no such table: epistemic_assertions")) throw error;
@@ -2602,17 +2636,18 @@ export async function getKnowledgeGraphForConstellation(
 			assertedAt: row.asserted_at as string,
 		}));
 
-		const proposalRows = (await db
-			.prepare(
-				`SELECT id, operation, payload, confidence, rationale, evidence,
+		const proposalStatement = db.prepare(
+			`SELECT id, operation, payload, confidence, rationale, evidence,
 				        source_kind, source_path, updated_at
 				 FROM ontology_proposals
 				 WHERE agent_id IN (${agentPlaceholders}) AND status = 'pending'
-				 ORDER BY updated_at DESC
-				 LIMIT 80`,
-			)
-			.all(...visibleAgentIds)) as Array<Record<string, unknown>>;
-		const proposals: ConstellationProposal[] = proposalRows.map((row) => {
+				 ORDER BY updated_at DESC, id ASC
+				 LIMIT ? OFFSET ?`,
+		);
+		const proposalPage = await readConstellationPages(80, (count, offset) =>
+			proposalStatement.all(...visibleAgentIds, count, offset),
+		);
+		const proposals: ConstellationProposal[] = proposalPage.rows.map((row) => {
 			const payload = parseJsonRecord(row.payload);
 			const target = resolveProposalTargetEntity(payload, entitiesById, entitiesByName);
 			return {

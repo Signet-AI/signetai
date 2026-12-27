@@ -21,6 +21,7 @@ import {
 } from "../../telemetry/diagnostics/diagnostics";
 import { getAllFeatureFlags } from "../../config/feature-flags";
 import { loadMemoryConfig } from "../../config/memory-config";
+import { runtimeConfigHealth } from "../../config/runtime-config-store";
 import { getCachedResourceSnapshot } from "../../telemetry/pressure/resource-monitor";
 import { getDreamingWorker } from "../../workers";
 import { getUpdateState } from "../../runtime/update/system";
@@ -190,6 +191,7 @@ export function mountHealthRoutes(app: Hono): void {
 		const databaseIntegrity = getDatabaseIntegrityStatus(dbOwner);
 		const eventLoop = getEventLoopLiveness();
 		const ownerState = getDbOwnerMaintenanceState();
+		const config = runtimeConfigHealth();
 		return c.json({
 			status: shuttingDown
 				? "shutting_down"
@@ -199,7 +201,7 @@ export function mountHealthRoutes(app: Hono): void {
 						? "degraded"
 						: !dbOk
 							? "degraded"
-							: workspace.status === "missing" || workspace.status === "incomplete"
+							: workspace.status === "missing" || workspace.status === "incomplete" || config?.valid === false
 								? "degraded"
 								: databaseIntegrity.state === "corrupt" ||
 										databaseIntegrity.state === "unavailable" ||
@@ -223,6 +225,7 @@ export function mountHealthRoutes(app: Hono): void {
 				source: workspace.source,
 				reasons: workspace.reasons,
 			},
+			config,
 			db: dbOk,
 			workers: { dreaming: { registered: getDreamingWorker() !== null } },
 			dbWriter,

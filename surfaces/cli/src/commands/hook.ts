@@ -12,6 +12,7 @@ import type { Command } from "commander";
 import type { DaemonFetchResult } from "../lib/daemon.js";
 import { reportCommandError } from "./auth.js";
 import { apiError, SignetError } from "../../../../libs/sdk/src/errors.js";
+import { readTurnContext } from "../../../../libs/sdk/src/hook-lifecycle.js";
 import { nativeSessionEndEvent } from "../lib/hook-lifecycle.js";
 
 interface HookDeps {
@@ -588,9 +589,8 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			}
 			const dropped = captureDropNotice(data);
 			if (dropped) process.stderr.write(dropped);
-			const dynamicContext = [data.dynamicContext ?? data.inject, data.clockContext]
-				.filter((part): part is string => typeof part === "string" && part.trim().length > 0)
-				.join("\n\n");
+			const turn = readTurnContext(data);
+			const dynamicContext = [turn.dynamicContext, turn.clockContext].filter(Boolean).join("\n\n");
 			if (options.codexJson) {
 				printCodexHookOutput("UserPromptSubmit", dynamicContext);
 			} else if (options.json) {
@@ -700,7 +700,8 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify(buildSessionEndBody(body, options.harness)),
 				nativeHookEvent:
-					pickString(body.hook_event_name, body.hookEventName, body.reason) || nativeSessionEndEvent(options.harness),
+					pickString(body.hook_event_name, body.hookEventName) ||
+					nativeSessionEndEvent(options.harness, pickString(body.reason)),
 				timeout: 60_000,
 			});
 			if (!data) {
@@ -756,7 +757,7 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 
 	hookCmd
 		.command("pre-compaction")
-		.description("Get summary instructions before session compaction")
+		.description("Record a checkpoint before session compaction")
 		.requiredOption("-H, --harness <harness>", "Harness name")
 		.option("--project <project>", "Project path")
 		.option("--agent-id <id>", "Agent ID")
@@ -768,23 +769,18 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			const sessionContext = pickString(input?.session_context, input?.sessionContext);
 			const transcriptPath = pickString(input?.transcript_path, input?.transcriptPath);
 			const agentId = pickString(options.agentId, pickHookAgentId(input, options.harness));
-			const data = await fetchHookData<{ summaryPrompt?: string; guidelines?: string; error?: string }>(
-				deps,
-				"pre-compaction",
-				"/api/hooks/pre-compaction",
-				{
-					method: "POST",
-					body: JSON.stringify({
-						harness: options.harness,
-						messageCount: options.messageCount,
-						sessionKey,
-						sessionContext,
-						transcriptPath,
-						...(agentId ? { agentId } : {}),
-						runtimePath: LEGACY_RUNTIME_PATH,
-					}),
-				},
-			);
+			const data = await fetchHookData<{ error?: string }>(deps, "pre-compaction", "/api/hooks/pre-compaction", {
+				method: "POST",
+				body: JSON.stringify({
+					harness: options.harness,
+					messageCount: options.messageCount,
+					sessionKey,
+					sessionContext,
+					transcriptPath,
+					...(agentId ? { agentId } : {}),
+					runtimePath: LEGACY_RUNTIME_PATH,
+				}),
+			});
 			if (!data) return;
 			if (data?.error) {
 				console.error(chalk.red(`Error: ${data.error}`));
@@ -792,8 +788,6 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			}
 			if (options.json) {
 				console.log(JSON.stringify(data, null, 2));
-			} else if (data?.summaryPrompt) {
-				console.log(data.summaryPrompt);
 			}
 		});
 
@@ -972,15 +966,15 @@ export function buildSessionStartBody(
 	runtimePath: typeof LEGACY_RUNTIME_PATH;
 } {
 	const body = input;
-	const nativeAgentId = options.harness === "claude-code" || hasParentReference(body) ? pickString(body?.agent_id) : "";
+	const subagentId = hasParentReference(body) ? pickString(body?.agent_id) : nativeAgentId(body, options.harness);
 	const signetAgentId = pickString(
 		options.agentId,
 		body?.signet_agent_id,
 		body?.signetAgentId,
 		body?.agentId,
-		nativeAgentId ? "" : body?.agent_id,
+		subagentId || HARNESS_AGENT_IDS.has(options.harness) ? "" : body?.agent_id,
 	);
-	const harnessAgentId = pickString(body?.harness_agent_id, body?.harnessAgentId, nativeAgentId);
+	const harnessAgentId = pickString(body?.harness_agent_id, body?.harnessAgentId, subagentId);
 	const parentSessionKey = pickString(
 		body?.parent_session_key,
 		body?.parentSessionKey,
@@ -1021,7 +1015,7 @@ export function buildUserPromptSubmitBody(
 	runtimePath: typeof LEGACY_RUNTIME_PATH;
 } {
 	const body = input;
-	const userPrompt = pickString(body?.prompt, body?.user_prompt, body?.userPrompt);
+	const userPrompt = pickString(promptText(body?.prompt), body?.user_prompt, body?.userPrompt);
 	const userMessage = pickString(body?.user_message, body?.userMessage, userPrompt);
 	const lastAssistantMessage = readLastAssistantMessage(body);
 	const agentId = pickHookAgentId(body, harness);
@@ -1059,13 +1053,12 @@ export function buildCompactionCompleteBody(
 	runtimePath: typeof LEGACY_RUNTIME_PATH;
 } {
 	const body = input;
-	const nativeAgentId = harness === "claude-code" ? pickString(body?.agent_id) : "";
 	const agentId = pickString(
 		overrides.agentId,
 		body?.signet_agent_id,
 		body?.signetAgentId,
 		body?.agentId,
-		nativeAgentId ? "" : body?.agent_id,
+		HARNESS_AGENT_IDS.has(harness) ? "" : body?.agent_id,
 	);
 	const sessionKey = pickString(overrides.sessionKey, pickSessionKey(body));
 	const project = pickString(overrides.project, body?.project, body?.cwd);
@@ -1138,8 +1131,21 @@ export function buildStopBody(
 	};
 }
 
+const HARNESS_AGENT_IDS: ReadonlySet<string> = new Set(["claude-code", "kimi"]);
+const KIMI_MAIN_AGENT = "main";
+
 function nativeAgentId(input: Record<string, unknown> | null, harness: string): string {
-	return harness === "claude-code" ? pickString(input?.agent_id) : "";
+	const id = HARNESS_AGENT_IDS.has(harness) ? pickString(input?.agent_id) : "";
+	return harness === "kimi" && id === KIMI_MAIN_AGENT ? "" : id;
+}
+
+function promptText(prompt: unknown): string {
+	if (!Array.isArray(prompt)) return pickString(prompt);
+	return prompt
+		.filter((part): part is object => typeof part === "object" && part !== null)
+		.map((part) => (Reflect.get(part, "type") === "text" ? pickString(Reflect.get(part, "text")) : ""))
+		.filter(Boolean)
+		.join("\n");
 }
 
 function pickHookAgentId(input: Record<string, unknown> | null, harness: string): string {
@@ -1147,7 +1153,7 @@ function pickHookAgentId(input: Record<string, unknown> | null, harness: string)
 		input?.signet_agent_id,
 		input?.signetAgentId,
 		input?.agentId,
-		nativeAgentId(input, harness) ? "" : input?.agent_id,
+		HARNESS_AGENT_IDS.has(harness) ? "" : input?.agent_id,
 	);
 }
 

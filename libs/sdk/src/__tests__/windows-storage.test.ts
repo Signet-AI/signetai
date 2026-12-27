@@ -5,7 +5,7 @@ import { mkdtemp, writeFile, chmod, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-async function windowsFixture(fixture: string): Promise<unknown[]> {
+async function windowsFixture(fixture: string, extra: Record<string, string> = {}): Promise<unknown[]> {
 	const home = await mkdtemp(join(tmpdir(), "sdk-win-acl-"));
 	try {
 		const helper = join(home, "powershell.exe");
@@ -16,7 +16,7 @@ async function windowsFixture(fixture: string): Promise<unknown[]> {
 			helper,
 			`#!/usr/bin/env python3
 import os,sys,json
-with open(os.environ["ACL_LEDGER"],"a") as f:f.write(json.dumps({"action":"spawn"})+"\\n")
+with open(os.environ["ACL_LEDGER"],"a") as f:f.write(json.dumps({"action":"spawn","modules":os.environ.get("PSModulePath")})+"\\n")
 if "Get-Process" in sys.argv[-1]:
  print("1")
  sys.exit(0)
@@ -35,6 +35,7 @@ for line in sys.stdin:
 		const child = Bun.spawn([process.execPath, "test", fixture], {
 			env: {
 				...process.env,
+				...extra,
 				HOME: home,
 				APPDATA: home,
 				KEY_FILE: key,
@@ -59,6 +60,14 @@ test.skipIf(process.platform === "win32")(
 	"Windows ACL worker is reused for warm deliveries and key reads are checked",
 	async () => {
 		await windowsFixture(fileURLToPath(new URL("../../test-support/windows-warm.fixture.mjs", import.meta.url)));
+	},
+);
+test.skipIf(process.platform === "win32")(
+	"an ACL helper started from PowerShell 7 does not inherit its modules",
+	async () => {
+		const directory = fileURLToPath(new URL("../../test-support/windows-directory.fixture.mjs", import.meta.url));
+		const calls = await windowsFixture(directory, { PSModulePath: "powershell-7-modules" });
+		expect(calls[0]).toEqual({ action: "spawn", modules: null });
 	},
 );
 test.skipIf(process.platform === "win32")("directory mutations cannot bless a changed Windows ACL", async () => {

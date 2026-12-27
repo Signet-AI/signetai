@@ -4,7 +4,7 @@ import { join } from "node:path";
 import {
 	type PipelineReflectionsConfig,
 	redactCredentials,
-	resolveDefaultBasePath,
+	resolveWorkspacePath,
 	resolveWorkspaceLayout,
 } from "@signet/core";
 import { getDbAccessor } from "../db/owner/accessor";
@@ -30,7 +30,7 @@ const POLL_INTERVAL_MS = 300_000;
 export const BRIEF_MAX_CHARS = 236;
 
 function getRuntimeDir(): string {
-	return resolveWorkspaceLayout(resolveDefaultBasePath()).runtime;
+	return resolveWorkspaceLayout(resolveWorkspacePath().path).runtime;
 }
 
 function getLastReflectionPath(agentId: string): string {

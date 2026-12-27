@@ -21,6 +21,7 @@ import {
 	endCurrentSession,
 	endPreviousSession,
 	ensureSessionContext,
+	recordTurnReply,
 	refreshSessionStart,
 	requestNotifications,
 	settlePromptSubmit,
@@ -41,7 +42,6 @@ import {
 	type PiSessionBeforeCompactEvent,
 	type PiSessionCompactEvent,
 	type PiToolResultEvent,
-	type PreCompactionResult,
 	READ_TIMEOUT,
 	RUNTIME_PATH,
 	WRITE_TIMEOUT,
@@ -336,6 +336,8 @@ function registerPromptHandlers(pi: PiExtensionApi, deps: PiDeps): void {
 		beginPromptSubmit(deps, ctx, event.text);
 	});
 
+	pi.on("agent_end", (event, ctx) => recordTurnReply(deps, event, ctx));
+
 	pi.on(
 		"before_agent_start",
 		async (event: PiBeforeAgentStartEvent, ctx): Promise<PiBeforeAgentStartResult | undefined> => {
@@ -382,7 +384,7 @@ function registerCompactionHandlers(pi: PiExtensionApi, deps: LifecycleDeps): vo
 		}
 		await ensureSessionContext(deps, ctx);
 		const session = currentSessionRef(ctx);
-		await deps.client.post<PreCompactionResult>(
+		await deps.client.post(
 			"/api/hooks/pre-compaction",
 			{
 				harness: HARNESS,

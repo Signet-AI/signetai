@@ -41,6 +41,7 @@ class AclWorker {
 		this.child = spawnHidden("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
 			windowsHide: true,
 			stdio: ["pipe", "pipe", "pipe"],
+			env: { ...process.env, PSModulePath: undefined },
 		});
 		this.child.stdout.setEncoding("utf8");
 		this.child.stdout.on("data", (data: string) => this.receive(data));

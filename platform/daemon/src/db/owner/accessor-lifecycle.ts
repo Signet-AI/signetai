@@ -5,6 +5,7 @@ export interface DbAccessorCloseParticipant {
 }
 
 export interface DbAccessorLifecycle {
+	isClosing(): boolean;
 	register(participant: DbAccessorCloseParticipant): void;
 	close(dbPath: string | undefined): Promise<void>;
 }
@@ -14,6 +15,7 @@ export function createDbAccessorLifecycle(): DbAccessorLifecycle {
 	let closePromise: Promise<void> | undefined;
 
 	return {
+		isClosing: () => closeStarted,
 		register(participant: DbAccessorCloseParticipant): void {
 			if (closeStarted) {
 				throw new Error(`DB accessor close participant registered after close started: ${participant.name}`);
@@ -54,6 +56,10 @@ export function createDbAccessorLifecycle(): DbAccessorLifecycle {
 }
 
 const defaultLifecycle = createDbAccessorLifecycle();
+
+export function isDbAccessorClosing(): boolean {
+	return defaultLifecycle.isClosing();
+}
 
 export function registerDbAccessorCloseParticipant(participant: DbAccessorCloseParticipant): void {
 	defaultLifecycle.register(participant);

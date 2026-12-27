@@ -34,6 +34,7 @@ Global options such as `--json`, `--local`, `--org`, `--url`, and `--agent` are 
 | `signet start`, `stop`, `restart`, `pause`, `resume`, `logs` | Aliases for the `signet daemon` commands. | [Runtime operations](/cli/operations/#daemon-commands) |
 | `signet route` | Inspect and control inference routing. Alias `inference`. | [Runtime operations](/cli/operations/#signet-route) |
 | `signet repair queue` | Repair the memory job queue. | [Runtime operations](/cli/operations/#signet-repair-queue) |
+| `signet repair background-sessions` | Remove Signet's own background runs that were captured as your sessions. | [Runtime operations](/cli/operations/#signet-repair-background-sessions) |
 | `signet repair migration-verify` | Re-verify a parked migration backup. | [Runtime operations](/cli/operations/#signet-repair-migration-verify) |
 | `signet update` | Check for and install updates. | [Runtime operations](/cli/operations/#signet-update) |
 | `signet telemetry` | Show or change usage data consent. | [Runtime operations](/cli/operations/#signet-telemetry) |

@@ -1,7 +1,7 @@
 import { controlImport, createOwnerTranscriptImportStore } from "../../transcripts/import/store";
 import { dbOwnerQuery, dbOwnerSourcePurge } from "../../db/owner/runtime";
 import { migrateTranscriptImports } from "../../transcripts/import/migration";
-import { resolveDefaultBasePath, loadSourcesConfig } from "@signet/core";
+import { resolveWorkspacePath, loadSourcesConfig } from "@signet/core";
 import { purgeTranscriptBytes, bindTranscriptSource } from "../../transcripts/import/bytes";
 import type { PurgeSourceOwnedRowsInput } from "./purge-tx";
 import { withTranscriptImportOperationLock } from "../../transcripts/import/operation-lock";
@@ -34,8 +34,8 @@ export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Pr
 	return withTranscriptImportOperationLock("transcript-import", async () => {
 		if (!input.sourceId.trim()) return 0;
 		if (input.agentId !== undefined)
-			await migrateTranscriptImports(resolveDefaultBasePath(), input.agentId, () => true);
-		const registered = loadSourcesConfig(resolveDefaultBasePath()).sources.find(
+			await migrateTranscriptImports(resolveWorkspacePath().path, input.agentId, () => true);
+		const registered = loadSourcesConfig(resolveWorkspacePath().path).sources.find(
 			(source) =>
 				source.id === input.sourceId &&
 				source.kind === "import" &&
@@ -63,7 +63,7 @@ export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Pr
 			}
 		}
 		await invalidateTranscriptImportSource(input);
-		const originals = await purgeImportOriginals(input.sourceId, input.agentId, resolveDefaultBasePath());
+		const originals = await purgeImportOriginals(input.sourceId, input.agentId, resolveWorkspacePath().path);
 		let cursor = "";
 		for (;;) {
 			const files = await dbOwnerQuery<Array<{ id: string; job_id: string; agent_id: string; storage_state: string }>>(
@@ -78,7 +78,7 @@ export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Pr
 			if (!files.length) break;
 			for (const file of files) {
 				if (file.storage_state === "legacy")
-					await migrateTranscriptImports(resolveDefaultBasePath(), file.agent_id, () => true);
+					await migrateTranscriptImports(resolveWorkspacePath().path, file.agent_id, () => true);
 				await purgeTranscriptBytes({ fileId: file.id, jobId: file.job_id, agentId: file.agent_id });
 				cursor = file.id;
 			}

@@ -9,10 +9,12 @@
 		".": {
 			"import": "./dist/index.js",
 			"types": "./dist/index.d.ts"
-		}
+		},
+		"./home": "./src/home.ts"
 	},
 	"files": [
 		"dist",
+		"src/home.ts",
 		"hermes-plugin",
 		"bin",
 		"!dist/**/*.test.*",

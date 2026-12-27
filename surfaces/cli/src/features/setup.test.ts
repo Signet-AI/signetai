@@ -618,10 +618,8 @@ memory:
 		const agentYaml = readFileSync(join(basePath, "agent.yaml"), "utf-8");
 		expect(agentYaml).toContain("dreaming:\n    enabled: true");
 		expect(agentYaml).toContain("pipelineV2:\n    enabled: true");
-		expect(agentYaml).toContain("graph:\n      enabled: true");
-		expect(agentYaml).toContain("reranker:\n      enabled: true");
-		expect(agentYaml).toContain("allowUpdateDelete: true");
-		expect(agentYaml).toContain("maintenanceMode: execute");
+		expect(agentYaml).toContain("graph:\n      enabled: false");
+		expect(agentYaml).toContain("reranker:\n      enabled: false");
 		expect(agentYaml).toContain("rehearsal_enabled: true");
 		expect(agentYaml).not.toContain("synthesis:");
 		expect(agentYaml).not.toContain("writeGate:");
@@ -1306,10 +1304,6 @@ describe("setupWizard headless plan path", () => {
 		expect(agentYaml).toContain("enabled: true");
 		expect(agentYaml).toContain("rehearsal_enabled: true");
 		expect(agentYaml).toContain("pipelineV2:\n    enabled: true");
-		expect(agentYaml).toContain("graph:\n      enabled: true");
-		expect(agentYaml).toContain("reranker:\n      enabled: true");
-		expect(agentYaml).toContain("allowUpdateDelete: true");
-		expect(agentYaml).toContain("maintenanceMode: execute");
 		expect(agentYaml).not.toContain("synthesis:");
 		expect(agentYaml).not.toContain("provider: claude-code");
 	});
@@ -1946,7 +1940,14 @@ describe("fresh interactive dashboard setup", () => {
 
 			expect(deps.startDaemon).toHaveBeenCalledWith(basePath);
 			const agentYaml = parseSimpleYaml(readFileSync(join(basePath, "agent.yaml"), "utf8"));
-			expect(Object.keys(agentYaml).sort()).toEqual(["capabilities", "embedding", "memory", "schema", "version"]);
+			expect(Object.keys(agentYaml).sort()).toEqual([
+				"capabilities",
+				"configVersion",
+				"embedding",
+				"memory",
+				"schema",
+				"version",
+			]);
 			expect(agentYaml.embedding).toEqual({ provider: "none" });
 			expect(agentYaml.memory).toEqual({
 				database: "data/signet.db",

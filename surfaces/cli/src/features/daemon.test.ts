@@ -1,16 +1,18 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { join, resolve } from "node:path";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { open, LATEST_SCHEMA_VERSION } from "@signet/core-binding";
 import { Command } from "commander";
 import { withRuntime } from "../commands/shared.js";
+import { resolveDaemonLaunchSpec } from "../lib/daemon-launch-spec.js";
 import * as runtime from "../lib/runtime.js";
 import {
 	doRestart,
 	doStart,
 	doStop,
+	doPause,
 	launchDashboard,
 	migrateSchema,
 	requestPipelinePauseApi,
@@ -170,9 +172,140 @@ function makeDeps(overrides?: Partial<Parameters<typeof doRestart>[1]>): Paramet
 		sleep: async () => {},
 		startDaemon: async () => true,
 		stopDaemon: async () => true,
+		resolveDaemonLaunchSpec: ({ runtime = "compiled", daemonPath = "/usr/bin/signet-daemon" }) => ({
+			runtime,
+			runtimeRequested: false,
+			daemonPath,
+			command: [daemonPath],
+			port: 3850,
+		}),
 		...overrides,
 	};
 }
+
+describe("daemon launch spec is validated before stopping (#2517)", () => {
+	for (const action of [doStart, doRestart]) {
+		it(`${action.name} leaves the running daemon alone when the new launch cannot resolve`, async () => {
+			const calls: string[] = [];
+			const exit = spyOn(process, "exit").mockImplementation((code) => {
+				throw new Error(`exit ${String(code)}`);
+			});
+			const deps = makeDeps({
+				isDaemonRunning: async () => true,
+				hasDaemonProcess: async () => true,
+				stopDaemon: async () => {
+					calls.push("stop");
+					return true;
+				},
+				resolveDaemonLaunchSpec: () => {
+					throw new Error("Bun JavaScript daemon bundle not found.");
+				},
+			});
+			try {
+				await expect(action({ runtime: "bun-js" }, deps)).rejects.toThrow("exit 1");
+				expect(calls).toEqual([]);
+			} finally {
+				exit.mockRestore();
+			}
+		});
+	}
+});
+
+describe("daemon launch command is resolved before stopping", () => {
+	it("leaves the running daemon alone when a complete bundle has no Bun to run it", async () => {
+		const bundle = mkdtempSync(join(tmpdir(), "signet-no-bun-"));
+		const files = [
+			"daemon.js",
+			...runtime.DAEMON_JS_WORKER_FILES,
+			"dashboard/index.html",
+			"skills/README.md",
+			"vendor/tiktoken_bg.wasm",
+			"vendor/node_modules/@firecrawl/anydoc/package.json",
+		];
+		for (const file of files) {
+			mkdirSync(dirname(join(bundle, file)), { recursive: true });
+			writeFileSync(join(bundle, file), "{}");
+		}
+		const calls: string[] = [];
+		const execPath = process.execPath;
+		const errors = spyOn(console, "error").mockImplementation(() => {});
+		const exit = spyOn(process, "exit").mockImplementation((code) => {
+			throw new Error(`exit ${String(code)}`);
+		});
+		const env = { PATH: "", HOME: bundle };
+		const deps = makeDeps({
+			isDaemonRunning: async () => true,
+			hasDaemonProcess: async () => true,
+			stopDaemon: async () => {
+				calls.push("stop");
+				return true;
+			},
+			startDaemon: async () => {
+				calls.push("start");
+				return false;
+			},
+			resolveDaemonLaunchSpec: (request) => resolveDaemonLaunchSpec(env, request),
+		});
+		try {
+			process.execPath = "/opt/signet/signet";
+			const daemonJsPath = join(bundle, "daemon.js");
+			await expect(doRestart({ runtime: "bun-js", daemonJsPath }, deps)).rejects.toThrow("exit 1");
+			expect(calls).toEqual([]);
+			expect(errors.mock.calls.flat().join(" ")).toContain("bun executable not found");
+		} finally {
+			process.execPath = execPath;
+			exit.mockRestore();
+			errors.mockRestore();
+			rmSync(bundle, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("pipeline pause without a live pause endpoint", () => {
+	const run = async (overrides: Partial<Parameters<typeof doRestart>[1]>) => {
+		const agentsDir = mkdtempSync(join(tmpdir(), "signet-pause-fallback-"));
+		const file = join(agentsDir, "agent.yaml");
+		writeFileSync(file, "configVersion: 10\n");
+		const calls: unknown[] = [];
+		const fetched = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 404 }));
+		const deps = makeDeps({
+			agentsDir,
+			isDaemonRunning: async () => true,
+			stopDaemon: async () => {
+				calls.push("stop");
+				return true;
+			},
+			startDaemon: async (...args) => {
+				calls.push(args);
+				return true;
+			},
+			...overrides,
+		});
+		try {
+			await doPause({}, deps);
+			return { agentsDir, calls, config: readFileSync(file, "utf8") };
+		} finally {
+			fetched.mockRestore();
+			rmSync(agentsDir, { recursive: true, force: true });
+		}
+	};
+
+	it("starts with the launch spec resolved before the stop", async () => {
+		const spec = makeDeps().resolveDaemonLaunchSpec({ daemonPath: "/opt/signet/signet-daemon" });
+		const { agentsDir, calls } = await run({ resolveDaemonLaunchSpec: () => spec });
+		expect(calls).toEqual(["stop", [agentsDir, spec]]);
+	});
+
+	it("changes nothing when the replacement cannot be launched", async () => {
+		const { calls, config } = await run({
+			resolveDaemonLaunchSpec: () => {
+				throw new Error("Daemon not found");
+			},
+		});
+		expect(calls).toEqual([]);
+		expect(config).toBe("configVersion: 10\n");
+	});
+});
 
 describe("daemon bundle flag", () => {
 	for (const action of [doStart, doRestart]) {
@@ -200,7 +333,10 @@ describe("daemon bundle flag", () => {
 				const command = withRuntime(new Command()).action((options) => action(options, deps));
 				await command.parseAsync(["--runtime", "bun-js", "--daemon-js-path", "local/daemon.js"], { from: "user" });
 				expect(inspection).toHaveBeenCalledWith(path);
-				expect(calls).toEqual(["stop", [deps.agentsDir, "bun-js", path]]);
+				expect(calls).toEqual([
+					"stop",
+					[deps.agentsDir, deps.resolveDaemonLaunchSpec({ runtime: "bun-js", daemonPath: path })],
+				]);
 			} finally {
 				inspection.mockRestore();
 			}
@@ -227,8 +363,8 @@ describe("daemon lifecycle recovery", () => {
 	it("passes an explicit runtime to startDaemon", async () => {
 		let selected: string | undefined;
 		const deps = makeDeps({
-			startDaemon: async (_agentsDir, runtime) => {
-				selected = runtime;
+			startDaemon: async (_agentsDir, spec) => {
+				selected = spec?.runtime;
 				return true;
 			},
 		});
@@ -257,8 +393,8 @@ describe("daemon lifecycle recovery", () => {
 				calls.push("stop");
 				return true;
 			},
-			startDaemon: async (_agentsDir, runtime) => {
-				calls.push(runtime ?? "default");
+			startDaemon: async (_agentsDir, spec) => {
+				calls.push(spec?.runtime ?? "default");
 				return true;
 			},
 		});
@@ -321,7 +457,7 @@ describe("daemon lifecycle recovery", () => {
 		const deps = makeDeps({
 			isDaemonRunning: async () => false,
 			hasDaemonProcess: async () => false,
-			isLaunchdDaemonLoaded: async () => true,
+			hasLaunchdDaemonJob: async () => true,
 			stopDaemon: async () => {
 				stopped = true;
 				return true;
@@ -340,7 +476,7 @@ describe("daemon lifecycle recovery", () => {
 			extractPathOption: () => "/tmp/workspace-b",
 			isDaemonRunning: async () => false,
 			hasDaemonProcess: async () => false,
-			isLaunchdDaemonLoaded: async (agentsDir) => {
+			hasLaunchdDaemonJob: async (agentsDir) => {
 				loadedPath = agentsDir;
 				return true;
 			},
@@ -361,7 +497,7 @@ describe("daemon lifecycle recovery", () => {
 		const deps = makeDeps({
 			isDaemonRunning: async () => false,
 			hasDaemonProcess: async () => false,
-			isLaunchdDaemonLoaded: async () => false,
+			hasLaunchdDaemonJob: async () => false,
 			stopDaemon: async () => {
 				stopped = true;
 				return true;

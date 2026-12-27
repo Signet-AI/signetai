@@ -10,14 +10,14 @@ import {
 } from "../../transcripts/capture/owner";
 import { DbOwnerError } from "../../db/owner/client";
 import { TranscriptRecordTooLargeError } from "../../transcripts/store/canonical-stream";
-import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
+import { requestedAgentId, resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import type { Context, Hono } from "hono";
 import { jsonBody } from "../server/request-body";
 import { requirePermission } from "../../auth";
 import { attemptAsync } from "@signet/core";
 import { authConfig } from "./state";
 import { WRITE_PRESSURE_RETRY_AFTER_SECONDS } from "../../db/maintenance/write-pressure";
-import { resolveScopedAgentId, validateSessionControl } from "./utils";
+import { parseOptionalString, resolveScopedAgentId, validateSessionControl } from "./utils";
 import {
 	createHookUpload,
 	createHookUploadAdmission,
@@ -202,7 +202,12 @@ export function registerHookUploadRoutes(app: Hono): void {
 			typeof baseSha256 !== "string"
 		)
 			return c.json({ error: "Invalid snapshot declaration" }, 400);
-		const agent = resolveScopedAgentId(c, c.get("requestedOrganizationAgent"), resolveDaemonAgentId());
+		const agentId = "agentId" in raw ? parseOptionalString(raw.agentId) : undefined;
+		const agent = resolveScopedAgentId(
+			c,
+			requestedAgentId({ agentId, sessionKey: raw.sessionKey }),
+			resolveDaemonAgentId(),
+		);
 		if (agent.error) return c.json({ error: agent.error }, 403);
 		const uploadAdmissionError = await validateSessionControl(c, raw.sessionKey, agent.agentId, {
 			context: "sessionKey",

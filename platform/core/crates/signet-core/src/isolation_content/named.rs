@@ -478,7 +478,7 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
                         tx,
                         reader,
                         &["memory_artifacts"],
-                        &format!("SELECT MAX(updated_at) AS latest_artifact_at, SUM(CASE WHEN COALESCE(is_deleted, 0) = 1 THEN 1 ELSE 0 END) AS deleted_artifacts FROM memory_artifacts WHERE ? IS NOT NULL AND {paths}"),
+                        &format!("SELECT MAX(updated_at) AS latest_artifact_at, SUM(CASE WHEN COALESCE(is_deleted, 0) = 1 THEN 1 ELSE 0 END) AS deleted_artifacts, SUM(CASE WHEN COALESCE(is_deleted, 0) = 1 AND (content <> '' OR memory_sentence IS NOT NULL) THEN 1 ELSE 0 END) AS retained_artifacts FROM memory_artifacts WHERE ? IS NOT NULL AND {paths}"),
                         &path_args(agent_id, source_id, extra),
                     )?,
                     &[],
@@ -486,6 +486,7 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
                 .unwrap_or(SourceArtifactHealth {
                     latest_artifact_at: None,
                     deleted_artifacts: None,
+                    retained_artifacts: None,
                 }),
             )
         }

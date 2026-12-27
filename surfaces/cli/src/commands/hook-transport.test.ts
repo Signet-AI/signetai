@@ -1,6 +1,6 @@
 import "../../../../tests/support/connector-safety.js";
 import { HookUploadFixture } from "../../../../tests/support/hook-upload-fixture.js";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, test } from "bun:test";
@@ -13,11 +13,12 @@ import {
 	writeKeyFile,
 } from "../../../../libs/sdk/src/node.js";
 
-for (const kind of ["oversized", "missing"] as const) {
+for (const kind of ["oversized", "unreadable"] as const) {
 	test(`remote ${kind} transcript capture retains a retryable file reference`, async () => {
 		const directory = await mkdtemp(join(tmpdir(), "transcript-deferred-"));
 		const transcriptPath = join(directory, "transcript.jsonl");
 		if (kind === "oversized") await writeFile(transcriptPath, "x".repeat(4 * 1024 * 1024 + 1));
+		else await mkdir(transcriptPath);
 		const requests: string[] = [];
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
@@ -52,11 +53,12 @@ for (const kind of ["oversized", "missing"] as const) {
 	});
 }
 
-for (const kind of ["missing", "malformed-upload"] as const) {
+for (const kind of ["unreadable", "malformed-upload"] as const) {
 	test(`remote ${kind} capture errors exit one with a JSON reason instead of a crash`, async () => {
 		const directory = await mkdtemp(join(tmpdir(), "transcript-error-exit-"));
 		const transcriptPath = join(directory, "transcript.jsonl");
 		if (kind === "malformed-upload") await writeFile(transcriptPath, "x".repeat(4 * 1024 * 1024 + 1));
+		else await mkdir(transcriptPath);
 		const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ ok: true }) });
 		const harness = `test-${crypto.randomUUID()}`;
 		const keyFile = await writeKeyFile(server.url.origin, harness, "fixture-credential");

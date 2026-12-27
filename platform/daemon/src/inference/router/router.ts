@@ -1,8 +1,6 @@
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { PiAgentRetryPolicy, PiAgentTool } from "../providers/pi-agent-protocol";
-import { randomUUID } from "node:crypto";
-import { readFile as readFileAsync, stat as statAsync } from "node:fs/promises";
-import { isAbsolute, join, normalize, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type {
 	AcpxModelSelection,
@@ -24,7 +22,6 @@ import {
 	isLocalInferenceEndpoint,
 	parseRoutingConfig,
 	parseRoutingTargetRef,
-	parseYamlDocument,
 	resolveAcpxModelSelection,
 	resolveRoutingDecision,
 	routingTelemetryAttribution,
@@ -32,8 +29,9 @@ import {
 } from "@signet/core";
 import { isOAuthProvider, resolveOAuthCredential } from "../providers/oauth";
 import { type ResolvedInferenceCredential, createRoutingProvider } from "./provider-factory";
+import { readRuntimeConfig, type RuntimeConfigSnapshot } from "../../config/memory-config";
+import { ownedRuntimeConfig } from "../../config/runtime-config-store";
 import { logger } from "../../runtime/logging/logger";
-import { loadMemoryConfig } from "../../config/memory-config";
 import { createDreamingAcpxMcpConfig } from "../../dreaming/tools/acpx-mcp";
 import { bindDreamingPassTools } from "../../dreaming/tools/pass-tools";
 import {
@@ -295,18 +293,6 @@ function normalizePromptPreview(prompt: string): string {
 	return prompt.slice(0, 8000);
 }
 
-function inferenceConfigPaths(agentsDir: string): readonly string[] {
-	return [join(agentsDir, "agent.yaml"), join(agentsDir, "AGENT.yaml")];
-}
-
-function resolveForComparison(path: string): string {
-	return normalize(isAbsolute(path) ? path : resolve(path));
-}
-export function isInferenceRouterConfigPath(agentsDir: string, path: string): boolean {
-	const changedPath = resolveForComparison(path);
-	return inferenceConfigPaths(agentsDir).some((candidate) => resolveForComparison(candidate) === changedPath);
-}
-
 function defaultAgentIdForConfig(config: RoutingConfig): string {
 	if (config.agents.default) return "default";
 	const ids = Object.keys(config.agents);
@@ -399,13 +385,13 @@ export class InferenceRouter {
 	private configLoad: Promise<RouterResult<LoadedRoutingConfig>> | null = null;
 	private configLoadForced = false;
 	private configGeneration = 0;
+	private configSnapshot: RuntimeConfigSnapshot | undefined;
 	private snapshotCache: SnapshotCacheEntry | null = null;
 	private readonly snapshotFlights = new Map<string, Promise<RoutingRuntimeSnapshot>>();
 	private runtimeCacheGeneration = 0;
 	private readonly providerCache = new Map<string, Promise<StreamCapableLlmProvider>>();
 	private readonly observedTargetState = new Map<string, ObservedRuntimeOverride>();
 	private readonly observedAccountState = new Map<string, ObservedRuntimeOverride>();
-	private providerCacheSignature: string | null = null;
 	private lastValidationSignature: string | null = null;
 	private backgroundAdmissionsOpen = true;
 	private readonly activeBackgroundExecutions = new Map<
@@ -522,7 +508,6 @@ export class InferenceRouter {
 		this.configCache = null;
 		this.configLoad = null;
 		this.configLoadForced = false;
-		this.providerCacheSignature = null;
 		this.lastValidationSignature = null;
 		this.providerCache.clear();
 		this.observedTargetState.clear();
@@ -531,13 +516,18 @@ export class InferenceRouter {
 	}
 
 	private async loadConfig(forceReload = false): Promise<RouterResult<LoadedRoutingConfig>> {
+		const snapshot = ownedRuntimeConfig(this.agentsDir);
+		if (snapshot !== this.configSnapshot) {
+			this.configSnapshot = snapshot;
+			this.invalidateConfig();
+		}
 		if (forceReload && this.configLoad && this.configLoadForced) return this.configLoad;
 		if (forceReload) this.invalidateConfig();
 		if (this.configCache) return this.configCache;
 		if (this.configLoad) return this.configLoad;
 
 		const generation = this.configGeneration;
-		const load = this.loadConfigFromDisk();
+		const load = this.readConfigSnapshot();
 		const pending = load.then((result) => {
 			if (generation === this.configGeneration) this.configCache = result;
 			return result;
@@ -552,32 +542,24 @@ export class InferenceRouter {
 		return tracked;
 	}
 
-	private async loadConfigFromDisk(): Promise<RouterResult<LoadedRoutingConfig>> {
-		let raw: unknown = {};
-		let path: string | null = null;
-		let signature = "no-config";
-		for (const candidate of inferenceConfigPaths(this.agentsDir)) {
-			let stat: Awaited<ReturnType<typeof statAsync>>;
-			try {
-				stat = await statAsync(candidate);
-			} catch {
-				continue;
-			}
-			path = candidate;
-			signature = `${candidate}:${stat.mtimeMs}:${stat.size}`;
-			try {
-				raw = parseYamlDocument(await readFileAsync(candidate, "utf-8"));
-			} catch (error) {
-				return {
-					ok: false,
-					error: {
-						code: "invalid-config",
-						message: `Failed to parse inference config: ${formatExecutionError(error)}`,
-					},
-				};
-			}
-			break;
+	private async readConfigSnapshot(): Promise<RouterResult<LoadedRoutingConfig>> {
+		let raw: Record<string, unknown>;
+		let path: string | null;
+		try {
+			const runtime = readRuntimeConfig(this.agentsDir);
+			raw = runtime.yaml;
+			path = runtime.path ?? null;
+		} catch (error) {
+			return {
+				ok: false,
+				error: {
+					code: "invalid-config",
+					message: `Failed to parse inference config: ${formatExecutionError(error)}`,
+				},
+			};
 		}
+		const signature =
+			path === null ? "no-config" : `${path}:${createHash("sha256").update(JSON.stringify(raw)).digest("hex")}`;
 
 		const parsed = parseRoutingConfig(raw);
 		if (!parsed.ok) {
@@ -588,14 +570,6 @@ export class InferenceRouter {
 		const configIssues = validateRoutingReferences(parsed.value);
 		if (signature !== this.lastValidationSignature) {
 			this.logConfigIssues(configIssues, signature);
-		}
-
-		if (this.providerCacheSignature !== signature) {
-			this.providerCache.clear();
-			this.observedTargetState.clear();
-			this.observedAccountState.clear();
-			this.providerCacheSignature = signature;
-			this.resetRuntimeCaches();
 		}
 
 		return {
@@ -848,7 +822,6 @@ export class InferenceRouter {
 				modelId,
 				acpxHooks,
 				acpxExtraArgs,
-				claudeCode: loadMemoryConfig(this.agentsDir).pipelineV2.claudeCode,
 				resolveCredential: (candidateAccount) => this.resolveCredential(candidateAccount),
 			});
 		})();

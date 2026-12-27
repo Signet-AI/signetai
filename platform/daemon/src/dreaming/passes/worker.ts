@@ -205,7 +205,6 @@ export interface DreamingWorkerOptions {
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const INFERENCE_RECHECK_MS = 30 * 1000;
 const PASS_SETTLED_CHECK_DELAY_MS = 1_000;
-const DEFAULT_MAX_PASS_TOKENS = 200_000;
 export async function shouldDeferDreamingSweep(
 	accessor: DbAccessor,
 	ownerMaintenance?: DbOwnerMaintenance,
@@ -379,7 +378,7 @@ export function startDreamingWorker(
 	const runningPasses = new Set<RunningDreamingPass>();
 	const configuredConcurrentPasses = Math.max(1, Math.floor(cfg.maxConcurrentPasses ?? 1));
 	const maxPasses = (): number => Math.max(1, Math.min(configuredConcurrentPasses, getLlmConcurrencyLimit()));
-	const passesPerScope = Math.max(1, Math.floor(cfg.maxPassesPerScope ?? 1));
+	const passesPerScope = Math.max(1, Math.floor(cfg.maxPassesPerScope));
 	const sharesScopes = passesPerScope > 1;
 	const evidenceLeaseMs = 2 * cfg.timeout;
 	let scheduler: DreamingSchedulerStatus = { status: "idle", reason: null, checkedAt: null };
@@ -712,7 +711,7 @@ export function startDreamingWorker(
 	}
 
 	function passTokenBudget(): number {
-		return cfg.maxPassTokens ?? DEFAULT_MAX_PASS_TOKENS;
+		return cfg.maxPassTokens;
 	}
 
 	async function contentSweepScopes(

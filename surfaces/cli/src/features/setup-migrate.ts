@@ -5,6 +5,7 @@ import { confirm } from "../lib/prompts.js";
 import {
 	type IdentityMode,
 	type SkillsResult,
+	CURRENT_CONFIG_VERSION,
 	createFreshWorkspaceV2,
 	disableGraphiqState,
 	formatYaml,
@@ -250,6 +251,7 @@ export async function runExistingSetupWizard(
 
 		const config: Record<string, unknown> = {
 			version: 1,
+			configVersion: CURRENT_CONFIG_VERSION,
 			schema: "signet/v1",
 			capabilities: {
 				memory: { enabled: true, autoInject: true, memoryHead: true },

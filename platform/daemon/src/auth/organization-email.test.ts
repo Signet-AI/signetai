@@ -1245,6 +1245,13 @@ describe("password reset by email", () => {
 		}
 		throw new Error("The reset email never reached its retry state");
 	}
+	async function settleSends() {
+		for (let waited = 0; waited < 100; waited++) {
+			if (!(await outbox()).some((row) => row.status === "queued" && !row.last_error)) return;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		throw new Error("An email is still being sent");
+	}
 	async function retryNow() {
 		await organizationWrite([
 			statement("UPDATE email_outbox SET next_attempt_at=? WHERE status='queued' AND last_error IS NOT NULL", [
@@ -1253,6 +1260,21 @@ describe("password reset by email", () => {
 		]);
 		return drain();
 	}
+
+	test("mail queued while another message is being delivered goes out right after it", async () => {
+		await resetReady();
+		await member("ann", "ann@acme.test");
+		await member("ben", "ben@acme.test");
+		const held = server().holdAfterData();
+		await requestPasswordReset({ email: "ann@acme.test" }, "203.0.113.1");
+		await held.reached;
+		await requestPasswordReset({ email: "ben@acme.test" }, "203.0.113.2");
+		await settleResetRequests();
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		held.release();
+		expect((await server().waitFor(2, 5_000))[1]?.to).toEqual(["ben@acme.test"]);
+		await settleSends();
+	});
 
 	test("a fourth live link retires the oldest one and cancels its queued email", async () => {
 		await resetReady();
@@ -1268,10 +1290,7 @@ describe("password reset by email", () => {
 					.split("/")
 					.pop() ?? "",
 			);
-		}
-		for (let waited = 0; waited < 100; waited++) {
-			if ((await outbox()).filter((row) => row.status === "sent").length === 3) break;
-			await new Promise((resolve) => setTimeout(resolve, 50));
+			await settleSends();
 		}
 		const live = await organizationQuery<{ n: number }>(
 			statement(
@@ -1364,6 +1383,7 @@ describe("password reset by email", () => {
 	async function mailedToken(address: string, count: number): Promise<string> {
 		await call("/api/auth/password-reset/request", "POST", { email: address }, "");
 		const email = (await server().waitFor(count))[count - 1];
+		await settleSends();
 		expect(email?.to).toEqual([address]);
 		return (
 			linkFrom(email?.text ?? "", "reset")
@@ -1504,7 +1524,7 @@ describe("password reset by email", () => {
 		for (let index = 0; index < 20; index++)
 			answers.add(JSON.stringify(await requestPasswordReset({ email: "vic@acme.test" }, `198.51.100.${index}`)));
 		await settleResetRequests();
-		await new Promise((resolve) => setTimeout(resolve, 300));
+		await settleSends();
 		expect([...answers]).toEqual([JSON.stringify({ accepted: true })]);
 		expect(server().received.filter((email) => email.to[0] === "vic@acme.test").length).toBe(3);
 		setSystemTime(new Date(Date.now() + 20 * 60_000));

@@ -119,7 +119,7 @@ identity:
 
 | Mode | Behavior |
 |---|---|
-| `managed` (default) | Identity files load at session start, and the daemon syncs identity into the configured harnesses' files |
+| `managed` (default) | Identity files load at session start, and the daemon syncs identity into the connected harnesses' files |
 | `passthrough` | Identity files load at session start. The daemon does not sync harness identity files and removes stale ones it generated. |
 | `off` | No identity files load |
 
@@ -136,7 +136,7 @@ embedding:
 
 | Key | Default | Accepted values | Meaning |
 |---|---|---|---|
-| `provider` | `native` | `native`, `llama-cpp`, `ollama`, `openai`, `none` | Embedding backend. `none` turns embeddings off. Always set it when you set `model`, `dimensions`, `base_url`, or `api_key`. |
+| `provider` | `native` | `native`, `llama-cpp`, `ollama`, `openai`, `none` | Embedding backend. `none` turns embeddings off. |
 | `model` | `nomic-embed-text-v1.5` | string | Model name sent to the provider |
 | `dimensions` | `768` | positive integer | Vector size. Must match the model. |
 | `base_url` | `ollama`: `http://127.0.0.1:11434`; `llama-cpp`: `http://127.0.0.1:8080`; `openai`: `https://api.openai.com/v1` | full URL | Provider endpoint |

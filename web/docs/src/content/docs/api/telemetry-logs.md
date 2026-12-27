@@ -604,9 +604,7 @@ that many tools use. To choose the agent explicitly, pass the tool's
 | Method | Behavior |
 |---|---|
 | `POST` | JSON-RPC message or batch. The `Accept` header must list both `application/json` and `text/event-stream` (`406` otherwise), and `Content-Type` must be `application/json` (`415` otherwise). Responses are JSON, except that a body with only notifications or responses gets `202` with an empty body. |
-| `GET` | Requires `Accept: text/event-stream` (`406` otherwise). The server sends no notifications. |
-| `DELETE` | Returns `200` with an empty body. |
-| Other | `405` with `Allow: GET, POST, DELETE`. |
+| Other | `405` with `Allow: POST`. There is no event stream to open with `GET` and no session to end with `DELETE`. |
 
 **Limits and errors**
 

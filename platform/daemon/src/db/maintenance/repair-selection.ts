@@ -1,4 +1,5 @@
 import type { ReadDb, WriteDb } from "../owner/accessor";
+import { dbOwnerQuery, ownerStatement } from "../owner/runtime";
 import { enqueueHintsJob } from "../../workers/prospective-index.js";
 
 const UNLINKED = `FROM memories
@@ -60,6 +61,12 @@ export function enqueueHintBatch(
 
 export function countUnhinted(db: ReadDb, after: string): number {
 	return countRows(db, `${UNHINTED} AND m.id > ?`, after);
+}
+
+export interface BackgroundRunSession {
+	readonly sessionKey: string;
+	readonly project: string;
+	readonly generation: number;
 }
 
 export const DEDUP_AGENT = "COALESCE(NULLIF(m.agent_id, ''), 'default') = ?";
@@ -127,4 +134,42 @@ export function semanticIdentityNeighborsSql(table: string): string {
 				WHERE ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED}
 			   )
 			 ORDER BY v.distance`;
+}
+
+export async function backgroundRunSessions(
+	agentId: string,
+	directories: readonly string[],
+	limit: number,
+): Promise<{ readonly sessions: readonly BackgroundRunSession[]; readonly total: number }> {
+	const rows = await dbOwnerQuery(
+		ownerStatement(
+			`SELECT s.session_key, s.project, COALESCE(d.generation, 1) AS generation, COUNT(*) OVER () AS total
+			   FROM (
+			     SELECT session_key, project, MIN(unfinished) FROM (
+			       SELECT IIF(session_key GLOB 'session:*', substr(session_key, 9), session_key) AS session_key,
+			              project, 0 AS unfinished
+			         FROM session_transcripts
+			        WHERE +agent_id = ?1 AND project IN (SELECT value FROM json_each(?2))
+			        UNION ALL
+			       SELECT session_key, project, 1 FROM session_transcript_deletions
+			        WHERE agent_id = ?1 AND hard = 1 AND phase <> 'complete'
+			          AND project IN (SELECT value FROM json_each(?2))
+			     ) GROUP BY session_key
+			   ) s
+			   LEFT JOIN session_transcript_deletions d ON d.agent_id = ?1 AND d.session_key = s.session_key
+			  ORDER BY s.session_key LIMIT ?3`,
+			[agentId, JSON.stringify(directories), limit],
+			"all",
+		),
+		{ operation: "repair.background-sessions.read", lane: "read" },
+	);
+	const found = (Array.isArray(rows) ? rows : []).filter(isRecord);
+	return {
+		sessions: found.map(({ session_key, project, generation }) => ({
+			sessionKey: String(session_key),
+			project: String(project),
+			generation: Number(generation),
+		})),
+		total: Number(found[0]?.total ?? 0),
+	};
 }

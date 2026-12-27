@@ -63,19 +63,25 @@ export class DbOwnedImportAdmissionLedger implements ImportLedger {
 			...(row.error ? { error: row.error } : {}),
 		};
 	}
-	async find(key: string): Promise<ImportRow | undefined> {
-		const r = await this.request<Row | undefined>(
+	private lookup(key: string, anyScope: boolean): Promise<Row | undefined> {
+		return this.request<Row | undefined>(
 			{
 				kind: "query",
 				statement: statement(
-					"SELECT * FROM import_admission_ledger WHERE key = ? AND agent_id = ? AND workspace_id = ?",
-					[key, this.scope.agentId, this.scope.workspaceId ?? ""],
+					"SELECT * FROM import_admission_ledger WHERE key = ? AND (? OR (agent_id = ? AND workspace_id = ?))",
+					[key, anyScope ? 1 : 0, this.scope.agentId, this.scope.workspaceId ?? ""],
 					"get",
 				),
 			},
 			"import-admission.find",
 		);
+	}
+	async find(key: string): Promise<ImportRow | undefined> {
+		const r = await this.lookup(key, false);
 		return r ? this.row(r) : undefined;
+	}
+	async claimed(key: string): Promise<boolean> {
+		return Boolean(await this.lookup(key, true));
 	}
 	async upsert(row: ImportRow): Promise<ImportRow> {
 		const fingerprint = `${row.fileName}\0${row.sha256}\0${row.size}`;

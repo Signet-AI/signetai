@@ -9,6 +9,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -1271,6 +1272,7 @@ describe("DB owner client", () => {
 				...process.env,
 				SIGNET_DB_OWNER_DB_PATH: database.path,
 				SIGNET_DB_OWNER_WORKER: "1",
+				SIGNET_DB_OWNER_PARENT_PID: String(process.pid),
 				SIGNET_DB_OWNER_CANCEL_REGISTRY: join(database.directory, "cancel-registry"),
 			},
 			stdin: "pipe",
@@ -1676,6 +1678,23 @@ describe("DB owner client", () => {
 		}
 	});
 
+	test("reports whether a failed job was ever dispatched", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		const query = { kind: "query", statement: { sql: "SELECT 1 ok", result: "get", readonly: true } } as const;
+		const early = client.submit(query, { operation: "test.early", lane: "read", deadlineMs: 1 });
+		await expect(early.result).rejects.toBeInstanceOf(DbOwnerDeadlineError);
+		expect(early.dispatched?.()).toBe(false);
+		await client.initialize();
+		const late = client.submit(
+			{ kind: "sleep", durationMs: 400 },
+			{ operation: "test.late", lane: "maintenance", deadlineMs: 100 },
+		);
+		await expect(late.result).rejects.toBeInstanceOf(DbOwnerDeadlineError);
+		expect(late.dispatched?.()).toBe(true);
+	});
+
 	test("interactive reads drain a principal burst before queued maintenance", async () => {
 		const database = makeDb();
 		directory = database.directory;
@@ -1900,6 +1919,34 @@ describe("DB owner client", () => {
 		expect(await rejectedThrow(transaction.result)).toThrow("DB owner transaction precondition changed zero rows");
 		const rows = await recallThroughDbOwner<{ id: string }>(client, "SELECT id FROM memories ORDER BY id");
 		expect(rows).toEqual([{ id: "m1" }]);
+	});
+
+	test("names the stuck operation to jobs that lose their owner", async () => {
+		const database = makeDb();
+		directory = database.directory;
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
+		const stuck = client.submit(
+			{
+				kind: "query",
+				statement: {
+					sql: "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT SUM(x) FROM n",
+					result: "get",
+					readonly: true,
+				},
+			},
+			{ operation: "test.stuck-read", lane: "read", deadlineMs: 100 },
+		);
+		const expired = rejected(stuck.result);
+		const waiting = client.submit(
+			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
+			{ operation: "test.waiting-write", lane: "write", deadlineMs: 10_000 },
+		);
+		const error = await rejected(waiting.result);
+		expect(await expired).toBeInstanceOf(DbOwnerDeadlineError);
+		expect(error).toMatchObject({ code: "owner_retired" });
+		expect(String(error)).toContain(`job ${stuck.job.id} exceeded its hard deadline (test.stuck-read, read lane, `);
+		expect(String(error)).toMatch(/waited \d+ ms, ran \d+ ms\)$/);
 	});
 
 	test("redispatches a never-dispatched write across hard retirement", async () => {
@@ -2768,7 +2815,7 @@ process.stdin.on("data", (chunk) => {
 		}
 	});
 
-	test("reports completion when cancellation lands during vacuum conversion", async () => {
+	test.each(["cancellation", "retirement"] as const)("fences vacuum conversion across %s", async (signal) => {
 		const database = makeLegacyVacuumDb();
 		directory = database.directory;
 		const activeFile = join(database.directory, "vacuum-conversion-active");
@@ -2786,17 +2833,25 @@ process.stdin.on("data", (chunk) => {
 			);
 			await waitFor(() => client?.health().activeJobId === conversion.job.id);
 			await waitFor(() => existsSync(activeFile));
-			client.cancel(conversion.job.id);
-			expect(await conversion.result).toEqual({ converted: true });
+			if (signal === "retirement") {
+				client.retireWrites();
+				await expect(conversion.result).rejects.toMatchObject({ code: "STALE_EPOCH" });
+			} else {
+				client.cancel(conversion.job.id);
+				expect(await conversion.result).toEqual({ converted: true });
+			}
 
 			const verification = new Database(database.path, { readonly: true });
-			expect((verification.prepare("PRAGMA auto_vacuum").get() as { auto_vacuum: number }).auto_vacuum).toBe(2);
-			expect(
-				verification
-					.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_signet_vacuum_converted'")
-					.get(),
-			).toBeDefined();
-			verification.close(true);
+			try {
+				expect(verification.query("PRAGMA auto_vacuum").get()).toEqual({
+					auto_vacuum: signal === "retirement" ? 0 : 2,
+				});
+				expect(
+					verification.query("SELECT name FROM sqlite_master WHERE name = '_signet_vacuum_converted'").get(),
+				).toEqual(signal === "retirement" ? null : { name: "_signet_vacuum_converted" });
+			} finally {
+				verification.close(true);
+			}
 		} finally {
 			if (previousPause === undefined) Reflect.deleteProperty(process.env, "SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS");
 			else process.env.SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS = previousPause;
@@ -2805,6 +2860,45 @@ process.stdin.on("data", (chunk) => {
 			else process.env.SIGNET_TEST_DB_OWNER_VACUUM_ACTIVE_FILE = previousActiveFile;
 		}
 	});
+
+	test("reports retirement during vacuum copy-back without committing the rewrite", async () => {
+		const database = makeLegacyVacuumDb();
+		directory = database.directory;
+		const seed = openConnection(database.path, { networkFilesystem: false, now: new Date().toISOString() });
+		const pages = "PRAGMA page_count";
+		const before = (() => {
+			try {
+				seed.exec(`CREATE TABLE rewrite_fixture(data BLOB);
+					WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<40000)
+					INSERT INTO rewrite_fixture SELECT zeroblob(8192) FROM n;
+					DELETE FROM rewrite_fixture WHERE rowid % 4 = 0`);
+				return seed.query(pages).get();
+			} finally {
+				seed.close();
+			}
+		})();
+		client = createDbOwnerClient({ dbPath: database.path });
+		await client.initialize();
+		const walBytes = () => statSync(`${database.path}-wal`, { throwIfNoEntry: false })?.size ?? 0;
+		const initialWal = walBytes();
+		const conversion = client.submit(
+			{ kind: "vacuum_conversion" },
+			{ operation: "maintenance.vacuum-copyback-retire", lane: "maintenance", deadlineMs: 45_000 },
+		);
+		const failure = rejected(conversion.result);
+		await waitFor(() => walBytes() > initialWal + 4 * 1024 * 1024, 30_000);
+		client.retireWrites();
+		expect(await failure).toMatchObject({ code: "STALE_EPOCH" });
+		await client.close();
+		const reopened = new Database(database.path, { readonly: true });
+		try {
+			expect(reopened.query(pages).get()).toEqual(before);
+			expect(reopened.query("PRAGMA auto_vacuum").get()).toEqual({ auto_vacuum: 0 });
+		} finally {
+			reopened.close(true);
+		}
+		expect(readdirSync(database.directory).some((name) => name.endsWith(".retired"))).toBe(false);
+	}, 60_000);
 
 	test("does not retain cancellation IDs for completed or active jobs", () => {
 		const completedJobs = Array.from({ length: 1_000 }, (_, index) => ({ id: `completed-${index}` }));

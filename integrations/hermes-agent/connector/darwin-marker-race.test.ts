@@ -142,7 +142,7 @@ test("uninstall does not trust a marker read through a swapped macOS target path
 		const { HermesAgentConnector } = await import("./src/index.js");
 		let uninstallError: unknown;
 		try {
-			await new HermesAgentConnector().uninstall();
+			await new HermesAgentConnector().uninstall(join(fixture, ".agents"));
 		} catch (error) {
 			uninstallError = error;
 		}

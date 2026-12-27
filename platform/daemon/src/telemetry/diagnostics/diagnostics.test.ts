@@ -14,8 +14,8 @@ import {
 	getQueueHealth,
 	getStorageHealth,
 } from "./diagnostics";
+import { DEFAULT_QUEUE_THRESHOLDS } from "../../config/memory-config";
 import {
-	DEFAULT_QUEUE_THRESHOLDS,
 	EMPTY_QUEUE_COUNTS,
 	getQueueDiagnosticsSnapshot,
 	getQueuePressureSnapshot,

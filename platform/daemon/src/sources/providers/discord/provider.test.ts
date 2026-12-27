@@ -308,6 +308,21 @@ describe("discord-source-provider", () => {
 		expect(deleteEvent?.source_meta_json).toContain('"eventType":"delete"');
 		const tombstone = rows.find((row) => row.source_kind === "source_discord_message_tombstone");
 		expect(tombstone?.source_meta_json).toContain('"deleted":true');
+		expect(rows.some((row) => row.content.includes("regretted message"))).toBe(false);
+		const removed = getDbAccessor().withReadDb((db) =>
+			db
+				.prepare(
+					"SELECT source_kind, content, source_meta_json FROM memory_artifacts WHERE is_deleted = 1 AND source_path LIKE ? ORDER BY source_kind",
+				)
+				.all("%999999999999999992%"),
+		);
+		expect(removed).toEqual(
+			["attachment", "embed", "mention", "message", "poll"].map((kind) => ({
+				source_kind: `source_discord_${kind}`,
+				content: "",
+				source_meta_json: "{}",
+			})),
+		);
 	});
 
 	it("bounds and replaces Discord heartbeat timers", async () => {
@@ -634,9 +649,18 @@ describe("discord-source-provider", () => {
 		expect(graphDocs).toBeGreaterThan(0);
 	});
 
-	it("purges stale Discord Desktop cache artifacts and graph rows after a complete sync", async () => {
+	it.each([
+		["complete", true],
+		["empty", false],
+		["unreadable", false],
+	] as const)("a %s Discord Desktop cache scan removes stale artifacts: %p", async (state, removes) => {
 		const cachePath = join(dir, "discord");
 		mkdirSync(cachePath, { recursive: true });
+		if (state !== "empty") writeFileSync(join(cachePath, "000001.log"), "{}");
+		if (state === "unreadable") {
+			writeFileSync(join(cachePath, "000002.log"), "{}");
+			chmodSync(join(cachePath, "000002.log"), 0);
+		}
 		const added = addDiscordSource(
 			{
 				guildIds: [],
@@ -690,7 +714,7 @@ describe("discord-source-provider", () => {
 		});
 
 		expect(result?.failures).toEqual([]);
-		expect(sourceRows(added.source.id).some((row) => row.source_path === stalePath)).toBe(false);
+		expect(sourceRows(added.source.id).some((row) => row.source_path === stalePath)).toBe(!removes);
 		const graphRows = getDbAccessor().withReadDb((db) => ({
 			entities: (
 				db
@@ -703,7 +727,7 @@ describe("discord-source-provider", () => {
 					.get(added.source.id, stalePath) as { count: number }
 			).count,
 		}));
-		expect(graphRows).toEqual({ entities: 0, attrs: 0 });
+		expect(graphRows.entities).toBe(removes ? 0 : 1);
 	});
 
 	it("classifies route-bearing Discord Desktop cache guild messages and skips ambiguous routes", async () => {
@@ -1648,12 +1672,13 @@ class FakeDiscordGatewaySocket {
 				embeds: [],
 				poll: null,
 			});
-			this.dispatch("MESSAGE_DELETE", 5, {
-				id: "999999999999999991",
+			this.dispatch("MESSAGE_CREATE", 5, gatewayMessagePayload("999999999999999992", "regretted message"));
+			this.dispatch("MESSAGE_DELETE", 6, {
+				id: "999999999999999992",
 				guild_id: "123456789012345678",
 				channel_id: "123456789012345679",
 			});
-			this.dispatch("GUILD_MEMBER_REMOVE", 6, {
+			this.dispatch("GUILD_MEMBER_REMOVE", 7, {
 				guild_id: "123456789012345678",
 				user: { id: "123456789012345681", username: "alice", global_name: "Alice" },
 			});
@@ -1796,6 +1821,7 @@ function sourceRows(
 					`SELECT source_kind, source_path, source_meta_json, content
 					 FROM memory_artifacts
 					 WHERE source_id = ?
+					   AND COALESCE(is_deleted, 0) = 0
 					 ORDER BY source_path ASC`,
 				)
 				.all(sourceId) as Array<{

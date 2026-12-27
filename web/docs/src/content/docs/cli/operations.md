@@ -88,7 +88,9 @@ signet daemon start --runtime bun-js
 | `--runtime <runtime>` | `compiled` (default) or `bun-js`. A different runtime than the running one stops the daemon first. `SIGNET_DAEMON_RUNTIME` sets the same value. |
 | `--daemon-js-path <path>` | Built `daemon.js` to run. Requires `bun-js`. See [Profile the daemon](/cli/profiling/). |
 
-Start fails when the workspace is missing or incomplete. Run `signet setup` first.
+The daemon listens on `SIGNET_PORT`, or on 3850 when it is not set. Start fails if another workspace's daemon already answers on that port.
+
+Start also fails when the workspace is missing or incomplete. Run `signet setup` first.
 
 ### `signet daemon restart`
 
@@ -213,6 +215,25 @@ Against an organization, exit `0` without `--wait` means only that the job was s
 
 See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use each.
 
+## `signet repair background-sessions`
+
+Earlier versions could capture Signet's own background agent runs, such as Dreaming through [ACPX](/configuration/inference-routing/#acpx-targets), as if they were your sessions. This command finds those sessions for one agent. With `--apply`, it removes them and the memories derived only from them.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--agent <id>` | the daemon's agent | Agent whose sessions to check. |
+| `--apply` | off | Purge. Without it, the command previews. |
+| `--json` | off | Print the daemon response, including session keys in a preview. |
+
+Only the stored directory decides. A session matches when it is stored with this workspace's `acpx-background` directory, its older `.daemon` location, or the directory either one links to. If one is a symlink, check that you do not work in its target. Sessions stored without a directory, as earlier versions did for many Claude Code runs, are kept.
+
+Each run purges up to 50 sessions and says how many remain. With `--apply`, it exits `1` until none do, or when the repair is refused. A preview exits `0` even when it finds sessions.
+
+```bash
+signet repair background-sessions
+signet repair background-sessions --apply
+```
+
 ## `signet repair migration-verify`
 
 After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If the automatic checks cannot finish, `/health` reports `degraded:integrity-unverified`, and the backup and the next migration wait. Run this command to repeat the check.
@@ -224,11 +245,15 @@ If an update needs a migration while such a backup is waiting, the daemon refuse
 | `--reason <text>` | `manual migration verification` | Reason recorded in the audit log. |
 | `--json` | off | Print the result as JSON. |
 
-- If the check passes, the daemon deletes the backup and clears this degraded state.
+- If the check passes, the daemon deletes the backup and clears this degraded state. It also clears any table that failed an earlier background check.
 - If it finds corruption, writes are blocked and the backup is kept. Restore from a verified backup.
 - If it cannot finish, run the command again later.
 
 While the daemon runs the check, other database work waits, up to 15 minutes on a large database. With the daemon stopped, other local commands that need the database fail with `Workspace startup lock is owned or unavailable`. Run them again after the check finishes. Run this command on the instance host, with `--local` if the CLI there targets a remote instance.
+
+On Linux and macOS, if the daemon exits while the check runs, the owner rolls the result back and the checkpoint stays parked. The owner checks for the daemon one last time as its commit starts. If the daemon exits in the short window after that, the commit still completes. On Windows, the owner does not check for the daemon, so it can finish after the daemon exits. The backup is kept in every case.
+
+To finish, start the daemon and run the command again. If the daemon refuses to start because an update needs a migration, leave it stopped, run the command, then run `signet daemon start`.
 
 ```bash
 signet repair migration-verify

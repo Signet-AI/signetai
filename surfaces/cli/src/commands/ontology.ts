@@ -1922,14 +1922,11 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 				shadowMode: pipe.shadowMode,
 				mutationsFrozen: pipe.mutationsFrozen,
 				autonomousEnabled: asRecord(pipe.autonomous).enabled,
-				allowUpdateDelete: asRecord(pipe.autonomous).allowUpdateDelete,
 				extraction: pipe.extraction,
 				dampening: pipe.dampening,
 				writeGates: {
 					shadowMode: pipe.shadowMode,
 					mutationsFrozen: pipe.mutationsFrozen,
-					minFactConfidenceForWrite: pipe.minFactConfidenceForWrite,
-					allowUpdateDelete: asRecord(pipe.autonomous).allowUpdateDelete,
 				},
 			};
 			if (options.json) console.log(JSON.stringify(data, null, 2));
@@ -1941,7 +1938,6 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 				console.log(chalk.dim(`  Shadow:      ${data.shadowMode ? "on" : "off"}`));
 				console.log(chalk.dim(`  Frozen:      ${data.mutationsFrozen ? "yes" : "no"}`));
 				console.log(chalk.dim(`  Autonomous:  ${data.autonomousEnabled ? "enabled" : "disabled"}`));
-				console.log(chalk.dim(`  Update/del:  ${data.allowUpdateDelete ? "allowed" : "blocked"}`));
 				console.log();
 			}
 		});
@@ -1990,7 +1986,6 @@ export function registerOntologyCommands(program: Command, deps: OntologyDeps): 
 						: "Automatic semantic writes are blocked by disabled, shadow, or frozen mode.",
 				traversalShapesRecall: asRecord(pipe.traversal).enabled === true,
 				autonomousMaintenance: autonomous.enabled === true && autonomous.frozen !== true,
-				allowUpdateDelete: autonomous.allowUpdateDelete === true,
 			};
 			if (options.json) console.log(JSON.stringify(data, null, 2));
 			else {

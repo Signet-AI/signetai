@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker, isMainThread, parentPort, threadId } from "node:worker_threads";
 import { resolveEmbeddedWorkerPath } from "../../../runtime/update/native-runtime-assets";
-import { directoryCursor, encodeDirectoryCursor, NativeSourceDirectory } from "./directory";
+import { directoryCursor, encodeDirectoryCursor, isWithin, NativeSourceDirectory } from "./directory";
 import { buildObsidianSourceChunks, type ObsidianSourceChunk } from "../obsidian/chunks";
 
 export interface NativeSourceWorkerPattern {
@@ -19,6 +19,7 @@ export interface NativeSourceWorkerSource {
 	readonly root: string;
 	readonly sourceRoot?: string;
 	readonly files: readonly NativeSourceWorkerPattern[];
+	readonly excludedRoots?: readonly string[];
 	readonly harness?: string;
 	readonly sourceId?: string;
 }
@@ -53,6 +54,7 @@ export interface NativeSourceWorkerPage {
 	readonly complete: boolean;
 	readonly frontier: readonly string[];
 	readonly permissionDeniedPaths: readonly string[];
+	readonly unreadable: number;
 }
 
 interface ScanCommand {
@@ -181,12 +183,14 @@ function globCanMatchBelow(glob: readonly string[], directory: readonly string[]
 }
 
 function directoryMayMatch(source: NativeSourceWorkerSource, directoryPath: string): boolean {
+	if (source.excludedRoots?.some((root) => isWithin(directoryPath, root))) return false;
 	const rel = relativeToRoot(source, directoryPath);
 	const directory = rel === "" ? [] : rel.split("/");
 	return source.files.some((pattern) => globCanMatchBelow(pattern.glob.replace(/\\/g, "/").split("/"), directory));
 }
 
 function matchesPattern(source: NativeSourceWorkerSource, filePath: string): string | null {
+	if (source.excludedRoots?.some((root) => isWithin(filePath, root))) return null;
 	const rel = relativeToRoot(source, filePath);
 	for (const pattern of source.files) {
 		if (pattern.excludeBasenames?.includes(rel.split("/").slice(-1)[0] ?? "")) continue;
@@ -232,6 +236,7 @@ async function scan(
 	const files: NativeSourceWorkerFile[] = [];
 	const rejected: NativeSourceWorkerRejection[] = [];
 	const permissionDeniedPaths: string[] = [];
+	let unreadable = 0;
 	let nextCursor = command.cursor;
 	let examined = 0;
 	while (
@@ -324,6 +329,7 @@ async function scan(
 				complete: frontier.length === 0,
 				frontier,
 				permissionDeniedPaths,
+				unreadable,
 			};
 			const candidateBytes = workerFrameBytes({ type: "result", id: command.id, result: candidate });
 			if (files.length + rejected.length > 0 && candidateBytes > NATIVE_SOURCE_WORKER_MAX_MESSAGE_BYTES) {
@@ -345,6 +351,7 @@ async function scan(
 			files.push(descriptor);
 			nextCursor = path;
 		} catch (error) {
+			unreadable++;
 			if (
 				typeof error === "object" &&
 				error !== null &&
@@ -363,6 +370,7 @@ async function scan(
 		complete: frontier.length === 0,
 		frontier,
 		permissionDeniedPaths,
+		unreadable,
 	};
 }
 

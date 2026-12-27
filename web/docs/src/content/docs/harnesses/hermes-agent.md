@@ -42,14 +42,13 @@ Signet rewrites both plugin directories on every install and on `signet sync`, s
 |---|---|---|
 | `initialize` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Fetches session context. Skipped for cron runs |
 | Session switch (`/new`, `/resume`, `/branch`, compression) | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Starts the new session |
-| `prefetch`, before each turn | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Sends the prompt and adds recall |
-| `sync_turn`, after each turn | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records the assistant reply |
+| `prefetch`, before each turn | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Sends the prompt and adds recall and the current time |
+| `sync_turn`, after each turn | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records everything the assistant wrote since your last message |
 | `on_turn_start`, periodically | [`POST /api/hooks/session-checkpoint-extract`](/api/sessions-hooks/#post-apihookssession-checkpoint-extract) | Records a checkpoint |
-| `on_pre_compress` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Gives Signet's summary guidance to the Hermes compressor |
-| `on_compaction_complete` | [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) | Sends the summary |
+| `on_pre_compress` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint. Hermes compresses with its own prompt |
 | `on_delegation` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Fetches agent messages for the next prompt |
 | `on_memory_write` | Memory routes | Copies a built-in memory write into Signet |
-| `on_session_end` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Sends the session transcript |
+| `on_session_end` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session and sends its transcript |
 
 See [Turn and final boundaries](/hooks/#turn-and-final-boundaries) for how Signet treats `on_session_end`.
 
@@ -106,7 +105,7 @@ Add `--profile <name>` for a profile install. This:
 
 - removes the provider copies that Signet installed
 - restores the previous `memory.provider`
-- removes Signet's lines from `.env`
+- removes Signet's lines from `.env` and restores the `SIGNET_*` settings you had before, except Signet API keys
 - deletes the stored connector credential, if any, and requests its revocation
 
 Memories, transcripts, and the copies of Hermes memory files stay in Signet. Session evidence that has not been uploaded is kept unless you pass `--purge-outbox`.

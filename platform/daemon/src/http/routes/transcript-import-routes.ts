@@ -1,6 +1,7 @@
 import { failure } from "../../auth/identity-middleware";
 import { classifyCoreIsolationError } from "../../auth/write-destination";
 import { resolveImportSourceIdentity } from "../../sources/imports/source-identity";
+import { logger } from "../../runtime/logging/logger";
 import { encodeTranscriptExport } from "../../embeddings/vectors/projection-worker-client";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
 import type { ImportFileRow, ImportJobRow, ImportRecordRow } from "@signet/core-binding";
@@ -15,7 +16,7 @@ import { resolveRouteReadScope } from "./read-scope";
 import { IdentityError } from "../../auth/organization-store";
 import { importPrincipal } from "../../memory/classifications/classifications";
 import { randomUUID } from "node:crypto";
-import { addImportedSource, loadSourcesConfig, resolveDefaultBasePath } from "@signet/core";
+import { addImportedSource, loadSourcesConfig, resolveWorkspacePath } from "@signet/core";
 import { type Context, Hono } from "hono";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { type AuthMode, requirePermission, type TokenClaims } from "../../auth";
@@ -25,7 +26,7 @@ import { jsonBody } from "../server/request-body";
 import { respondInvalid } from "../server/outcome";
 import { InvalidUploadError } from "../../transcripts/import/staged-upload-owner";
 import { resolveScopedAgent } from "../server/request-scope";
-import { beginSourceMutation, SOURCE_OPERATION_IN_PROGRESS_ERROR } from "../../sources/lifecycle/deletion-lock";
+import { leaseSourceMutation } from "../../sources/lifecycle/source-removal";
 import {
 	appendTranscriptChunk,
 	beginTranscriptUpload,
@@ -206,6 +207,7 @@ function permission(name: "modify" | "recall" | "admin") {
 }
 
 export function registerTranscriptImportRoutes(parent: Hono): void {
+	const agentsDir = resolveWorkspacePath().path;
 	const app = new Hono();
 	app.use("*", readPointerMiddleware);
 	app.onError((error, c) => {
@@ -329,6 +331,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 			messagesOnly = c.req.query("messagesOnly") === "true";
 		let cursor: { createdAt: string; sessionKey: string; agentId: string } | null = null,
 			emitted = 0,
+			skipped = 0,
 			opened = false;
 		const encoder = new TextEncoder();
 		c.set("readPointersRedacted", true);
@@ -342,51 +345,53 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 							controller.enqueue(encoder.encode("["));
 							return;
 						}
-						if (emitted >= limit) {
+						const finish = (): void => {
+							if (skipped)
+								logger.info("transcripts", "Export left out conversations with no message text", { skipped });
 							if (json) controller.enqueue(encoder.encode("]\n"));
 							controller.close();
-							return;
-						}
-						const { result: exported } = await readImport(c, {
-							op: "sources.import.export",
-							agentId,
-							harnesses,
-							since: since ?? null,
-							until: untilBound,
-							cursor,
-							offset: cursor ? 0 : skip,
-						});
-						if (!exported) {
-							if (json) controller.enqueue(encoder.encode("]\n"));
-							controller.close();
-							return;
-						}
-						cursor = { createdAt: exported.createdAt, sessionKey: exported.sessionKey, agentId: exported.agentId };
-						const row = {
-							speaker_user_id: exported.speakerUserId,
-							session_key: exported.sessionKey,
-							bytes: exported.bytes,
-							harness: exported.harness,
-							project: exported.project,
-							agent_id: exported.agentId,
-							created_at: exported.createdAt,
 						};
-						const parts: Buffer[] = [];
-						for (let offset = 0; offset < row.bytes; offset += 1024 * 1024) {
-							c.req.raw.signal.throwIfAborted();
-							const { result: part } = await readImport(c, {
-								op: "sources.import.export.content",
-								agentId: row.agent_id,
-								sessionKey: row.session_key,
-								createdAt: row.created_at,
-								bytes: row.bytes,
-								offset,
+						let line: string | null = null;
+						while (line === null) {
+							if (emitted >= limit) return finish();
+							const { result: exported } = await readImport(c, {
+								op: "sources.import.export",
+								agentId,
+								harnesses,
+								since: since ?? null,
+								until: untilBound,
+								cursor,
+								offset: cursor ? 0 : skip,
 							});
-							if (part === null) throw new Error("Transcript changed during export; retry the export");
-							parts.push(Buffer.from(part, "hex"));
+							if (!exported) return finish();
+							cursor = { createdAt: exported.createdAt, sessionKey: exported.sessionKey, agentId: exported.agentId };
+							const row = {
+								speaker_user_id: exported.speakerUserId,
+								session_key: exported.sessionKey,
+								bytes: exported.bytes,
+								harness: exported.harness,
+								project: exported.project,
+								agent_id: exported.agentId,
+								created_at: exported.createdAt,
+							};
+							const parts: Buffer[] = [];
+							for (let offset = 0; offset < row.bytes; offset += 1024 * 1024) {
+								c.req.raw.signal.throwIfAborted();
+								const { result: part } = await readImport(c, {
+									op: "sources.import.export.content",
+									agentId: row.agent_id,
+									sessionKey: row.session_key,
+									createdAt: row.created_at,
+									bytes: row.bytes,
+									offset,
+								});
+								if (part === null) throw new Error("Transcript changed during export; retry the export");
+								parts.push(Buffer.from(part, "hex"));
+							}
+							line = (await encodeTranscriptExport(row, parts, messagesOnly, c.req.raw.signal)).line;
+							if (line === null) skipped++;
 						}
-						const encoded = await encodeTranscriptExport(row, parts, messagesOnly, c.req.raw.signal);
-						controller.enqueue(encoder.encode(`${json && emitted ? "," : ""}${encoded}${json ? "" : "\n"}`));
+						controller.enqueue(encoder.encode(`${json && emitted ? "," : ""}${line}${json ? "" : "\n"}`));
 						emitted++;
 					} catch {
 						controller.enqueue(
@@ -444,7 +449,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 			);
 			if (!file) return c.json({ error: "import is no longer staging" }, 409);
 			const importKey = `${upload.jobId}:${upload.fileId}:${upload.generation}`;
-			const sources = loadSourcesConfig(resolveDefaultBasePath()).sources;
+			const sources = loadSourcesConfig(agentsDir).sources;
 			const replay = sources.find(
 				(source) =>
 					source.kind === "import" &&
@@ -458,12 +463,12 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 				principal: importPrincipal(c.get("principal")),
 				contentHash: file.content_hash,
 				newGeneration: file.state !== "ready" && file.duplicate_mode === "reimport",
-				workspaceRoot: resolveDefaultBasePath(),
+				workspaceRoot: agentsDir,
 			});
 			const duplicate = identity.duplicate;
 			const sourceId = file.state === "ready" ? file.source_id : (replay?.id ?? identity.sourceId);
-			const releaseSourceMutation = beginSourceMutation(sourceId);
-			if (releaseSourceMutation === undefined) return c.json({ error: SOURCE_OPERATION_IN_PROGRESS_ERROR }, 409);
+			const releaseSourceMutation = leaseSourceMutation(sourceId, agentsDir);
+			if (typeof releaseSourceMutation !== "function") return c.json(releaseSourceMutation, 409);
 			try {
 				await bindTranscriptSource(upload, sourceId, duplicate?.id);
 				const added = addImportedSource(
@@ -486,7 +491,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 						importKey,
 						sourceId,
 					},
-					resolveDefaultBasePath(),
+					agentsDir,
 				);
 				if (!added.ok) return c.json({ error: added.error }, 400);
 				if (added.source.id !== sourceId) throw new Error("Imported Source identity changed during finalization");

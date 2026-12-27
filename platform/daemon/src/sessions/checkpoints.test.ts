@@ -484,43 +484,79 @@ describe("formatSessionEndDigest", () => {
 });
 
 describe("formatRecoveryDigest", () => {
-	it("preserves structural context when truncating long prompt sections", async () => {
-		const row: CheckpointRow = {
-			id: "cp-1",
-			session_key: "session-1",
-			harness: "claude-code",
-			project: "/tmp/project",
-			project_normalized: "/tmp/project",
-			trigger: "periodic",
-			digest: [
-				"## Session Checkpoint",
-				"Project: /tmp/project",
-				"Prompts: 12 | Duration: 45m",
-				"",
-				"### Structural Context",
-				"Focal entities: signetai",
-				"Active constraints: 3",
-				"Traversal memories: 24",
-				"",
-				"### Recent Prompts",
-				`- ${"x".repeat(400)}`,
-			].join("\n"),
-			prompt_count: 12,
-			memory_queries: null,
-			recent_remembers: null,
-			focal_entity_ids: JSON.stringify(["entity-1"]),
-			focal_entity_names: JSON.stringify(["signetai"]),
-			active_aspect_ids: JSON.stringify(["aspect-1"]),
-			surfaced_constraint_count: 3,
-			traversal_memory_count: 24,
-			created_at: new Date().toISOString(),
-		};
+	const header = "## Pre-Compaction Checkpoint\nProject: /tmp/project";
+	const structure = "### Structural Context\nFocal entities: signetai\nActive constraints: 3";
+	const digestOf = (context: string, prompts: readonly string[], queries = ""): string =>
+		[
+			header,
+			context && `### Session Context\n${context}`,
+			structure,
+			`### Recent Prompts\n${prompts.map((prompt) => `- ${prompt}`).join("\n")}`,
+			queries && `### Memory Activity\nQueries: ${queries}`,
+		]
+			.filter(Boolean)
+			.join("\n\n");
+	const filler = "filler\n".repeat(500);
+	const prompts = ["first", "second", "third"].map((name) => `${name} prompt ${"p".repeat(180)}`);
 
-		const digest = formatRecoveryDigest(row, 160);
-		expect(digest).toContain("### Structural Context");
-		expect(digest).toContain("Focal entities: signetai");
-		expect(digest).toContain("Active constraints: 3");
-		expect(digest).toContain("[truncated]");
+	it.each([
+		{ name: "a transcript", digest: digestOf(`oldest turn\n${filler}newest turn`, ["latest"]), keeps: ["newest turn"] },
+		{ name: "a long query list", digest: digestOf("", prompts, "query, ".repeat(500)), keeps: prompts },
+		{
+			name: "quoted headings",
+			digest: digestOf(`### Structural Context\n### Recent Prompts\n${filler}newest turn`, ["latest"]),
+			keeps: ["newest turn", "- latest"],
+		},
+		{
+			name: "ten long prompts",
+			digest: digestOf("", [...prompts, ...prompts, ...prompts, "latest"]),
+			keeps: ["latest"],
+		},
+	])("keeps the header, newest prompts and structure beside $name", ({ digest, keeps }) => {
+		const recovery = formatRecoveryDigest({ digest }, 800);
+		for (const text of [header, structure, "[truncated]", ...keeps]) expect(recovery).toContain(text);
+	});
+
+	it.each([formatPeriodicDigest, formatSessionEndDigest, formatPreCompactionDigest])(
+		"keeps the whole newest prompt and the structure when embedded text looks like the digest: %p",
+		(format) => {
+			const newest = "Critical task\r\n- a list item\n### Memory Activity\n- another item";
+			const state = makeState({
+				project: "/tmp/project\n### Recent Prompts",
+				pendingPromptSnippets: [`older\n${filler}`, newest],
+				structuralSnapshot: {
+					focalEntityIds: ["e"],
+					focalEntityNames: ["signetai\n### Session Context"],
+					activeAspectIds: [],
+					surfacedConstraintCount: 3,
+					traversalMemoryCount: 0,
+				},
+			});
+			for (const pendingQueries of [[], [`first\n### Recent Prompts\n- quoted\n${filler}`]]) {
+				const digest = Reflect.apply(format, undefined, [
+					{ ...state, pendingQueries },
+					...(format === formatPreCompactionDigest ? [`### Memory Activity\n- quoted\n${filler}`] : []),
+				]);
+				const recovery = formatRecoveryDigest({ digest }, 500);
+				for (const text of ["Critical task", "a list item", "another item", "signetai", "Active constraints: 3"])
+					expect(recovery).toContain(text);
+			}
+		},
+	);
+
+	it("never exceeds the limit and drops queries, context, older prompts, structure, then the newest prompt", () => {
+		const digest = digestOf(filler, ["older", "latest"], "query");
+		const seen = [header, "- latest", structure, "- older", "filler", "query"].map(() => Number.POSITIVE_INFINITY);
+		for (let limit = 0; limit <= digest.length; limit++) {
+			const recovery = formatRecoveryDigest({ digest }, limit);
+			expect(recovery.length).toBeLessThanOrEqual(limit);
+			[header, "- latest", structure, "- older", "filler", "query"].forEach((text, index) => {
+				if (recovery.includes(text)) seen[index] = Math.min(seen[index] ?? limit, limit);
+			});
+		}
+		expect(seen).toEqual([...seen].sort((a, b) => a - b));
+		expect(seen.at(-1)).toBeLessThanOrEqual(digest.length);
+		expect(formatRecoveryDigest({ digest }, digest.length)).toBe(digest);
 	});
 });
 

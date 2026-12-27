@@ -24,7 +24,7 @@ import { dirname, join } from "node:path";
 import { attempt, resolveWorkspaceLayout } from "@signet/core";
 import { CLIENT_TRANSCRIPT_MAX_BYTES, ClientTranscriptRefusedError } from "./client-file";
 import { logger } from "../../runtime/logging/logger";
-import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { type DbAccessor, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "../../sources/lifecycle/memory-lineage";
@@ -2181,6 +2181,60 @@ describe("transcript capture worker", () => {
 			),
 		).toEqual({ attempts: 0 });
 	}, 60_000);
+
+	it("captures a job queued while the worker is finishing its last empty check", async () => {
+		const base = getDbAccessor();
+		let hold = false;
+		let reach = (): void => undefined;
+		let release = (): void => undefined;
+		const reached = new Promise<void>((resolve) => {
+			reach = resolve;
+		});
+		const released = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const accessor: DbAccessor = {
+			...base,
+			async withWriteTxAsync(fn, options) {
+				const result = await base.withWriteTxAsync(fn, options);
+				if (!hold) return result;
+				hold = false;
+				reach();
+				await released;
+				return result;
+			},
+		};
+		const worker = await startTranscriptCaptureWorker(accessor, dir, () => [dir]);
+		try {
+			while (worker.running) await new Promise((resolve) => setTimeout(resolve, 10));
+			hold = true;
+			worker.nudge();
+			await reached;
+			const id = await enqueueTranscriptCaptureJob(base, {
+				agentId: "agent-a",
+				harness: "codex",
+				sessionKey: "late-nudge",
+				sessionId: "late-nudge",
+				project: null,
+				transcript: "User: late question\nAssistant: late answer",
+				transcriptPath: null,
+				basePath: dir,
+				workspaceRoots: [dir],
+				capturedAt: "2026-06-20T10:00:00.000Z",
+				endedAt: "2026-06-20T10:00:00.000Z",
+			});
+			if (!id) throw new Error("expected late capture job");
+			worker.nudge();
+			release();
+			const deadline = Date.now() + 5_000;
+			while (capturedJob(id).status !== "completed" && Date.now() < deadline)
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(capturedJob(id)).toEqual({ status: "completed", attempts: 1, error: null });
+		} finally {
+			release();
+			await worker.stop();
+		}
+	}, 30_000);
 
 	it("ten shutdowns mid-capture consume no attempt and a clean run stores the transcript once", async () => {
 		const sourcePath = join(sources, "restarted-source.jsonl");

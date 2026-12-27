@@ -3,7 +3,7 @@ import { constants, accessSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { readGraphiqState } from "@signet/core/graphiq";
-import { resolveDefaultBasePath } from "@signet/core/constants";
+import { resolveWorkspacePath } from "@signet/core/workspace";
 
 export interface GraphiqCommandResult {
 	readonly activeProject: string;
@@ -12,7 +12,7 @@ export interface GraphiqCommandResult {
 }
 
 export function getAgentsDir(): string {
-	return resolveDefaultBasePath();
+	return resolveWorkspacePath().path;
 }
 
 export function getActiveGraphiqDbPath(): { readonly activeProject: string; readonly dbPath: string } | null {

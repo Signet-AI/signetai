@@ -1,6 +1,6 @@
 import "../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "jsonc-parser/lib/esm/main.js";
@@ -208,7 +208,7 @@ describe("OpenCodeConnector — pipeline agent registration", () => {
 		writeFileSync(configPath, JSON.stringify(withAgent), "utf-8");
 
 		await new TestableConnector(ocPath()).install(tmpRoot);
-		await new TestableConnector(ocPath()).uninstall();
+		await new TestableConnector(ocPath()).uninstall(tmpRoot);
 
 		const config = JSON.parse(readFileSync(configPath, "utf-8"));
 		expect(config.agent["signet-pipeline"]).toBeUndefined();
@@ -225,7 +225,7 @@ describe("OpenCodeConnector — pipeline agent registration", () => {
 		writeFileSync(configPath, JSON.stringify(withAgent), "utf-8");
 
 		await new TestableConnector(ocPath()).install(tmpRoot);
-		await new TestableConnector(ocPath()).uninstall();
+		await new TestableConnector(ocPath()).uninstall(tmpRoot);
 
 		const config = JSON.parse(readFileSync(configPath, "utf-8"));
 		expect(config.agent).toBeUndefined();
@@ -238,19 +238,23 @@ describe("OpenCodeConnector — pipeline agent registration", () => {
 			jsonPath,
 			JSON.stringify({
 				plugin: ["./plugins/signet.mjs", "./keep.mjs"],
-				mcp: { signet: { type: "remote" }, keep: { type: "remote" } },
+				mcp: { signet: { type: "local", command: ["signet-mcp"] }, keep: { type: "remote" } },
 				agent: { "signet-pipeline": EXPECTED_AGENT, keep: { prompt: "keep" } },
 			}),
 			"utf-8",
 		);
 		writeFileSync(jsoncPath, "{ invalid", "utf-8");
 		mkdirSync(join(ocPath(), "plugins"), { recursive: true });
-		writeFileSync(join(ocPath(), "plugins", "signet.mjs"), "plugin", "utf-8");
-		writeFileSync(join(ocPath(), "plugins", ".signet-api-key"), "secret", "utf-8");
+		writeFileSync(
+			join(ocPath(), "plugins", "signet.mjs"),
+			"process.env.SIGNET_DAEMON_URL; 'x-signet-runtime-path'",
+			"utf-8",
+		);
+		writeFileSync(join(ocPath(), "plugins", ".signet-api-key"), "sig_sk_fixture", "utf-8");
 		const warn = spyOn(console, "warn").mockImplementation(() => {});
 
 		try {
-			await new TestableConnector(ocPath()).uninstall();
+			await new TestableConnector(ocPath()).uninstall(tmpRoot);
 		} finally {
 			warn.mockRestore();
 		}
@@ -371,5 +375,18 @@ describe("OpenCodeConnector — pipeline agent registration", () => {
 		expect(config.mcp.signet.command).toEqual(["signet", "connector", "mcp", "opencode"]);
 		expect(config.mcp.signet.enabled).toBe(true);
 		expect(config.plugin).toEqual(["./plugins/signet.mjs"]);
+	});
+});
+
+describe("OpenCodeConnector home", () => {
+	it("follows XDG_CONFIG_HOME", () => {
+		const previous = process.env.XDG_CONFIG_HOME;
+		process.env.XDG_CONFIG_HOME = join(tmpRoot, "xdg");
+		try {
+			expect(new OpenCodeConnector().getConfigPath()).toBe(join(tmpRoot, "xdg", "opencode", "opencode.jsonc"));
+		} finally {
+			if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+			else process.env.XDG_CONFIG_HOME = previous;
+		}
 	});
 });

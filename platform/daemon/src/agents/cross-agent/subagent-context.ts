@@ -1,8 +1,10 @@
 import { type ReadScope, redactCredentials } from "@signet/core";
 import type { ReadDb } from "../../db/owner/accessor";
 import { tableExists } from "../../db/owner/helpers";
+import { formatRecoveryDigest } from "../../sessions/checkpoints";
 import { derivedScopeSql, evidenceScopeSql } from "../../recall/scope/tables";
 
+const INHERITED_DIGEST_CHARS = 2_000;
 const transcriptColumns = { memory: null, session: "session_key", source: "source_id" } as const;
 
 export interface SubagentContextRequest {
@@ -219,7 +221,7 @@ export function assembleInheritedContextBlock(
 
 	if (checkpoint?.digest) {
 		lines.push("\nCheckpoint:");
-		lines.push(redactCredentials(checkpoint.digest.trim()));
+		lines.push(formatRecoveryDigest({ digest: redactCredentials(checkpoint.digest.trim()) }, INHERITED_DIGEST_CHARS));
 	}
 	if (tail.length > 0) {
 		lines.push("\nRecent context:");

@@ -12,6 +12,7 @@ pub fn snapshot(
 ) -> Result<StorageSnapshotResponse> {
     request.principal.require_workspace()?;
     request.budget.validate()?;
+    storage.require_live_owner()?;
     time::OffsetDateTime::parse(&request.now, &time::format_description::well_known::Rfc3339)
         .map_err(|e| Error::Invalid(e.to_string()))?;
     if !storage.db.is_autocommit() {
@@ -75,6 +76,7 @@ pub fn snapshot(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
+    storage.require_live_owner()?;
     let file = options
         .open(&destination)
         .map_err(|e| Error::Invalid(e.to_string()))?;
@@ -100,6 +102,7 @@ pub fn snapshot(
         let copy = (|| {
             let mut work = 0u64;
             loop {
+                storage.require_live_owner()?;
                 if started.elapsed() >= deadline {
                     return Err(Error::Deadline);
                 }
@@ -122,6 +125,7 @@ pub fn snapshot(
         })();
         let finished = unsafe { rusqlite::ffi::sqlite3_backup_finish(backup) };
         copy?;
+        storage.require_live_owner()?;
         if finished != rusqlite::ffi::SQLITE_OK {
             return Err(sqlite_error(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(finished),
@@ -152,12 +156,16 @@ pub fn snapshot(
         if verification_budget.deadline_ms == 0 {
             return Err(Error::Deadline);
         }
+        verify.inherit_owner_fence(storage);
+        let guarded = verify.begin_guarded_maintenance()?;
         let checked = signet_core::Connection::integrity_check(
             &mut verify,
             &signet_core::maintenance_contract::IntegrityCheckMode::Quick,
             None,
             &verification_budget,
-        )?;
+        );
+        let checked = verify.end_guarded_maintenance(guarded, checked)?;
+        storage.require_live_owner()?;
         if !checked.ok {
             return Err(Error::Invalid("Snapshot verification failed".into()));
         }
@@ -184,15 +192,18 @@ pub fn snapshot(
         if started.elapsed() >= deadline {
             return Err(Error::Deadline);
         }
+        storage.require_live_owner()?;
         Ok(StorageSnapshotResponse {
             snapshot_path: destination.to_string_lossy().into_owned(),
             schema_version,
             complete: true,
         })
     })();
-    if result.is_err() {
-        remove_artifact(&destination).map_err(|e| {
-            Error::Invalid(format!("Snapshot failed and artifact cleanup failed: {e}"))
+    if let Err(ref primary) = result {
+        remove_artifact(&destination).map_err(|cleanup| {
+            Error::Invalid(format!(
+                "Snapshot failed: {primary}; artifact cleanup failed: {cleanup}"
+            ))
         })?;
     }
     result.map_err(|error| match error {
@@ -216,7 +227,7 @@ fn file_bytes(path: &Path) -> Result<u64> {
 }
 
 pub(crate) fn remove_artifact(path: &Path) -> Result<()> {
-    for suffix in ["", "-wal", "-shm"] {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut name = path.as_os_str().to_os_string();
         name.push(suffix);
         match std::fs::remove_file(name) {

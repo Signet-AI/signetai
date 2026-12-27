@@ -2,7 +2,7 @@ import { resolveImportSourceIdentity } from "./source-identity";
 import { randomUUID } from "node:crypto";
 import type { IsolationPrincipal } from "@signet/core-binding";
 import { importClassification } from "../../memory/classifications/classifications";
-import { addImportedSource, markSourceIndexed, removeSourceIfGeneration } from "@signet/core";
+import { addImportedSource, markSourceIndexed, removeSourceIfGeneration, resolveWorkspacePath } from "@signet/core";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
 import { getDbAccessor, runWriteTxAsync } from "../../db/owner/accessor";
@@ -36,7 +36,7 @@ export type DocumentImportStatus =
 			readonly sourceId: string;
 			readonly extraction?: ImportExtractionOutcome;
 	  }
-	| { readonly fileName: string; readonly status: "failed"; readonly error: string };
+	| { readonly fileName: string; readonly status: "failed"; readonly error: string; readonly retryable?: true };
 
 export interface DocumentImportInput {
 	readonly author: WriteAuthor;
@@ -93,7 +93,7 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 			persistedBytes: 0,
 		};
 
-	const agentsDir = input.workspaceRoot ?? process.env.SIGNET_PATH;
+	const agentsDir = input.workspaceRoot ?? resolveWorkspacePath().path;
 	const agentId = input.agentId ?? resolveDaemonAgentId();
 	const duplicateMode = input.duplicateMode ?? "skip";
 	const identity = await resolveImportSourceIdentity({
@@ -134,7 +134,10 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 		agentsDir,
 	);
 	if (added.ok === false)
-		return { status: { fileName: input.fileName, status: "failed", error: added.error }, persistedBytes };
+		return {
+			status: { fileName: input.fileName, status: "failed", error: added.error, retryable: true },
+			persistedBytes,
+		};
 	if (added.source.id !== sourceId)
 		await importClassification({
 			op: "import-document",
@@ -282,7 +285,7 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 			sourceId: added.source.id,
 			error: failure,
 		});
-		return { status: { fileName: input.fileName, status: "failed", error: failure }, persistedBytes };
+		return { status: { fileName: input.fileName, status: "failed", error: failure, retryable: true }, persistedBytes };
 	}
 }
 

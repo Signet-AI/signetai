@@ -258,17 +258,21 @@ class SignetClient:
         last_assistant_message: str,
         *,
         project: str = "",
+        transcript: str = "",
     ) -> Optional[Dict[str, Any]]:
-        """Record a finished turn's assistant reply through the stop hook."""
+        """Record a finished turn's assistant reply, with the transcript when the stop hook cannot hold it."""
         body: Dict[str, Any] = {
             "harness": self._harness,
             "sessionKey": session_key,
             "lastAssistantMessage": last_assistant_message,
             "agentId": self._agent_id,
+            "boundary": "turn",
         }
         if project:
             body["cwd"] = project
-        return self._post("/api/hooks/stop", body)
+        if transcript:
+            body["transcript"] = transcript
+        return self._post("/api/hooks/session-end", body)
 
     def notifications(
         self,
@@ -361,36 +365,17 @@ class SignetClient:
         session_context: str = "",
         message_count: int = 0,
     ) -> Optional[Dict[str, Any]]:
-        """Call pre-compaction hook. Returns summary prompt and guidelines."""
+        """Call pre-compaction hook to record a checkpoint."""
         body: Dict[str, Any] = {
             "harness": self._harness,
             "sessionKey": session_key,
+            "agentId": self._agent_id,
         }
         if session_context:
             body["sessionContext"] = session_context
         if message_count > 0:
             body["messageCount"] = message_count
         return self._post("/api/hooks/pre-compaction", body)
-
-    def compaction_complete(
-        self,
-        session_key: str,
-        summary: str,
-        *,
-        project: str = "",
-    ) -> Optional[Dict[str, Any]]:
-        """Call compaction-complete hook. Saves summary as session memory."""
-        return self._post(
-            "/api/hooks/compaction-complete",
-            {
-                "harness": self._harness,
-                "sessionKey": session_key,
-                "summary": summary,
-                "agentId": self._agent_id,
-                "project": project,
-            },
-            timeout=_LONG_TIMEOUT_SECS,
-        )
 
     def checkpoint_extract(
         self,

@@ -1,5 +1,6 @@
 import { spawnHidden } from "@signet/core";
 import type { Context, Hono } from "hono";
+import { requestDaemonLifecycle } from "../../runtime/shutdown/lifecycle";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import {
 	MAX_REVERIFY_REASON_BYTES,
@@ -7,13 +8,14 @@ import {
 	parkedReverifyOutcome,
 	parkedReverifyRefusal,
 	reverifyParkedMigration,
+	runOperatorIntegrityCheck,
 } from "../../db/integrity/migration-verify";
 import { getDbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { getDreamingWorkerAgentIds } from "../../dreaming/passes/worker";
 import { type AuthConfig, requirePermission } from "../../auth";
 import type { ReadDb, WriteDb } from "../../db/owner/accessor";
 import { type DbAccessor, getDbAccessor } from "../../db/owner/accessor.js";
-import { isDbOwnerUnavailable } from "../../db/owner/client";
+import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
 import { fetchEmbedding } from "../../inference/embeddings/fetch.js";
 import { loadMemoryConfig } from "../../config/memory-config.js";
 import { clusterEntities } from "../../ontology/graph/community-detection.js";
@@ -29,7 +31,6 @@ import {
 	getDedupStats,
 	getEmbeddingGapStats,
 	backfillHintBatch,
-	integrityCheck,
 	pruneChunkGroupEntities,
 	pruneGenericEntities,
 	pruneSingletonExtractedEntities,
@@ -55,6 +56,7 @@ import { json, respondInvalid, respondRepair } from "../server/outcome";
 import { resolveScopedAgent } from "../server/request-scope";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { which } from "../../runtime/service/which.js";
+import { purgeBackgroundSessions } from "../../transcripts/recovery/background-run-repair";
 import { AGENTS_DIR, authConfig, repairLimiter } from "./state.js";
 import { resolveOperationalActor } from "./utils";
 
@@ -63,6 +65,23 @@ function resolveRepairContext(c: Context): RepairContext {
 	const { actor, actorType } = resolveOperationalActor(c);
 	const requestId = c.req.header("x-signet-request-id") ?? crypto.randomUUID();
 	return { reason, actor, actorType, requestId };
+}
+
+const INCOMPLETE_CHECK_CODES: ReadonlySet<string> = new Set(["DB_OWNER_DEADLINE", "DEADLINE", "LIMIT_EXCEEDED"]);
+
+function manualVerificationFailure(c: Context, error: unknown): Response {
+	if (
+		isDbOwnerUnavailable(error) ||
+		(error instanceof DbOwnerError && INCOMPLETE_CHECK_CODES.has(String(error.code))) ||
+		(error instanceof ParkedMigrationReverifyRefused && error.reason === "unavailable")
+	)
+		return respondRepair(c, {
+			error: error.message,
+			reason: "unavailable",
+			outcome: { status: "unavailable", reason: error.message, retryAfterMs: 1000 },
+		});
+	if (!(error instanceof ParkedMigrationReverifyRefused)) throw error;
+	return respondRepair(c, parkedReverifyRefusal(error), error.reason === "no_backup" ? 404 : undefined);
 }
 
 function deadMemoryThresholds(c: Context): { maxConfidence: number; maxAccessDays: number } | null {
@@ -537,6 +556,22 @@ export function registerRepairRoutes(
 		});
 	});
 
+	app.post("/api/repair/background-sessions", async (c) => {
+		const body = await decodeBody(c, "KeysetRepairBody");
+		if (body.cursor) return respondInvalid(c, "cursor", "background-sessions does not page; repeat the request");
+		const scoped = scopedAgent(c, body);
+		if (scoped.error) return c.json({ error: scoped.error }, 403);
+		return respondRepair(
+			c,
+			await purgeBackgroundSessions(
+				resolveMemoryConfig(AGENTS_DIR).pipelineV2,
+				resolveRepairContext(c),
+				repairLimiter,
+				{ agentId: scoped.agentId, batchSize: body.batchSize ?? 50, dryRun: body.dryRun !== false },
+			),
+		);
+	});
+
 	app.post("/api/repair/backfill-hints", async (c) => {
 		const cfg = resolveMemoryConfig(AGENTS_DIR);
 		if (!cfg.pipelineV2.hints?.enabled) return c.json({ error: "Hints disabled in pipeline config" }, 400);
@@ -616,24 +651,26 @@ export function registerRepairRoutes(
 				result.status === "failed" ? 422 : undefined,
 			);
 		} catch (error) {
-			if (
-				isDbOwnerUnavailable(error) ||
-				(error instanceof ParkedMigrationReverifyRefused && error.reason === "unavailable")
-			)
-				return respondRepair(c, {
-					error: error.message,
-					reason: "unavailable",
-					outcome: { status: "unavailable", reason: error.message, retryAfterMs: 1000 },
-				});
-			if (!(error instanceof ParkedMigrationReverifyRefused)) throw error;
-			return respondRepair(c, parkedReverifyRefusal(error), error.reason === "no_backup" ? 404 : undefined);
+			return manualVerificationFailure(c, error);
 		}
 	});
 
-	app.get("/api/repair/integrity-check", async (c) => json(c, await integrityCheck(accessor())));
+	app.post("/api/repair/integrity-check", async (c) => {
+		try {
+			return json(c, await runOperatorIntegrityCheck(resolveRepairContext(c)));
+		} catch (error) {
+			return manualVerificationFailure(c, error);
+		}
+	});
 
 	app.post("/api/repair/rebuild-indexes", async (c) => {
 		const cfg = resolveMemoryConfig(AGENTS_DIR);
+		let integrity: Awaited<ReturnType<typeof runOperatorIntegrityCheck>>;
+		try {
+			integrity = await runOperatorIntegrityCheck(resolveRepairContext(c));
+		} catch (error) {
+			return manualVerificationFailure(c, error);
+		}
 		const result = await rebuildDerivedIndexes(
 			accessor(),
 			cfg.pipelineV2,
@@ -641,6 +678,7 @@ export function registerRepairRoutes(
 			repairLimiter,
 			fetchEmbedding,
 			cfg.embedding,
+			integrity,
 		);
 		return json(c, result);
 	});
@@ -662,6 +700,27 @@ export function registerRepairRoutes(
 			return c.json({ error: `Unknown command: ${key}` }, 400);
 		}
 
+		if (key === "daemon-stop" || key === "daemon-restart") {
+			const action = key === "daemon-stop" ? "stop" : "restart";
+			const lifecycle = openBoundedSse({
+				requestSignal: c.req.raw.signal,
+				onStart(producer) {
+					if (producer.signal.aborted) return;
+					producer.write({ type: "started", key, command: `signet daemon ${action}` });
+					try {
+						const accepted = requestDaemonLifecycle(action, `troubleshoot:${action}`);
+						producer.write({ type: "accepted", action, mode: accepted.mode, pid: process.pid });
+						if (action === "stop") producer.write({ type: "stdout", data: "Dashboard will lose connection.\n" });
+					} catch (error) {
+						producer.write({ type: "error", message: error instanceof Error ? error.message : String(error) });
+					}
+					producer.close();
+				},
+			});
+
+			return lifecycle.response;
+		}
+
 		const [bin, args] = cmd;
 		const resolved = resolveExecutable(bin);
 		if (!resolved) {
@@ -669,42 +728,6 @@ export function registerRepairRoutes(
 		}
 
 		const { CLAUDECODE: _cc, SIGNET_NO_HOOKS: _, ...baseEnv } = process.env;
-		if (key === "daemon-stop" || key === "daemon-restart") {
-			const action = key === "daemon-stop" ? "stop" : "restart";
-			const lifecycle = openBoundedSse({
-				requestSignal: c.req.raw.signal,
-				onStart(producer) {
-					if (producer.signal.aborted) return;
-					const write = (event: unknown): void => {
-						producer.write(event);
-					};
-
-					write({ type: "started", key, command: `signet daemon ${action}` });
-					write({ type: "stdout", data: `Daemon ${action} initiated (PID ${process.pid})\n` });
-					if (key === "daemon-stop") {
-						write({ type: "stdout", data: "Dashboard will lose connection.\n" });
-					}
-					write({ type: "exit", code: 0 });
-					producer.close();
-
-					setTimeout(async () => {
-						if (key === "daemon-restart") {
-							setTimeout(() => {
-								const child = spawnHidden(resolved, ["daemon", "start"], {
-									detached: true,
-									stdio: "ignore",
-									env: { ...baseEnv, SIGNET_NO_HOOKS: "1" } as NodeJS.ProcessEnv,
-								});
-								child.unref();
-							}, 1000);
-						}
-						process.kill(process.pid, "SIGTERM");
-					}, 1000);
-				},
-			});
-
-			return lifecycle.response;
-		}
 
 		const stream = openBoundedSse({
 			requestSignal: c.req.raw.signal,

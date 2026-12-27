@@ -149,7 +149,7 @@ export function sourceClassForKind(kind: string): SourceClass {
 }
 
 export function sourceModeFor(source: Pick<SourceLifecycleSource, "kind" | "providerSettings">): SourceMode {
-	return source.providerSettings?.syncMode === "gateway-tail" ? "recurring" : "one_shot";
+	return source.kind === "notion" || source.providerSettings?.syncMode === "gateway-tail" ? "recurring" : "one_shot";
 }
 
 export function sourceCountBucket(value: number): SourceCountBucket {

@@ -19,7 +19,15 @@ export {
 export { NodeTransport, createNodeClient, type NodeTransportOptions } from "./node/transport.js";
 export { SignetOutboxAdmissionError } from "./errors.js";
 export { captureRemoteSessionEnd } from "./node/capture.js";
-export { nativeHookBoundary, type HookBoundary, type HookLifecycleMapping } from "./hook-lifecycle.js";
+export {
+	MAX_STOP_REPLY_CHARS,
+	nativeHookBoundary,
+	readTurnContext,
+	turnReplyText,
+	type HookBoundary,
+	type HookLifecycleMapping,
+	type TurnContext,
+} from "./hook-lifecycle.js";
 export {
 	atomicPrivateWrite,
 	withFileLock,

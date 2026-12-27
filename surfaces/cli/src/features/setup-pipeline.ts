@@ -1,4 +1,4 @@
-import { defaultPipelineModel } from "@signet/core";
+import { classifyRoutingTarget, defaultPipelineModel } from "@signet/core";
 import type { ExtractionProviderChoice, HarnessChoice } from "./setup-shared.js";
 
 export const EXTRACTION_SAFETY_WARNING =
@@ -6,18 +6,6 @@ export const EXTRACTION_SAFETY_WARNING =
 
 export interface SetupPipelineConfig {
 	readonly enabled: boolean;
-	readonly semanticContradictionEnabled?: boolean;
-	readonly graph?: {
-		readonly enabled: boolean;
-	};
-	readonly reranker?: {
-		readonly enabled: boolean;
-	};
-	readonly autonomous?: {
-		readonly enabled: boolean;
-		readonly allowUpdateDelete: boolean;
-		readonly maintenanceMode: "execute";
-	};
 }
 
 type DirectExtractionProviderChoice = Exclude<ExtractionProviderChoice, "acpx">;
@@ -27,24 +15,7 @@ export function defaultExtractionModel(provider: DirectExtractionProviderChoice)
 }
 
 export function buildSetupPipeline(provider: string, dreamingEnabled = false): SetupPipelineConfig {
-	const pipelineEnabled = provider !== "none" || dreamingEnabled;
-	if (!pipelineEnabled) {
-		return {
-			enabled: false,
-			reranker: { enabled: true },
-		};
-	}
-	return {
-		enabled: true,
-		semanticContradictionEnabled: true,
-		graph: { enabled: true },
-		reranker: { enabled: true },
-		autonomous: {
-			enabled: true,
-			allowUpdateDelete: true,
-			maintenanceMode: "execute",
-		},
-	};
+	return { enabled: provider !== "none" || dreamingEnabled };
 }
 export interface SetupInferenceConfig {
 	readonly defaultPolicy: string;
@@ -183,7 +154,12 @@ export function buildSetupInference(
 			},
 		},
 		taskClasses: {
-			memory_extraction: { reasoning: "medium", toolsRequired: true, privacy: "restricted_remote" },
+			memory_extraction: {
+				reasoning: "medium",
+				toolsRequired: true,
+				privacy: classifyRoutingTarget(provider, typeof target.endpoint === "string" ? target.endpoint : undefined)
+					.privacy,
+			},
 		},
 		workloads: {
 			memoryExtraction: { target: targetRef, taskClass: "memory_extraction" },
@@ -208,6 +184,7 @@ export function applySetupInferenceRoute(
 		policies?: Record<string, unknown>;
 		workloads?: Record<string, unknown>;
 		taskClasses?: Record<string, unknown>;
+		agents?: Record<string, unknown>;
 	};
 	const generated =
 		route.defaultPolicy === "background-acpx"
@@ -219,24 +196,47 @@ export function applySetupInferenceRoute(
 
 	const workload = route.workloads?.memoryExtraction;
 	if (!isGeneratedSetupWorkload(workload, generated.workloadTarget)) return;
-	if (route.targets) Reflect.deleteProperty(route.targets, generated.target);
-	if (route.policies) Reflect.deleteProperty(route.policies, generated.policy);
 	if (route.workloads) Reflect.deleteProperty(route.workloads, "memoryExtraction");
-	if (route.taskClasses && isGeneratedSetupTaskClass(route.taskClasses.memory_extraction)) {
-		Reflect.deleteProperty(route.taskClasses, "memory_extraction");
+	const { [generated.policy]: _generated, ...policies } = route.policies ?? {};
+	const inUse =
+		Object.keys(route.agents ?? {}).length > 0 ||
+		Object.values(route.workloads ?? {}).some(usesDefaultPolicy) ||
+		someRef(
+			[route.workloads, policies, route.taskClasses],
+			(ref) => ref === generated.policy || ref === "memory_extraction" || ref.startsWith(`${generated.target}/`),
+		);
+	if (!inUse) {
+		if (route.policies) Reflect.deleteProperty(route.policies, generated.policy);
+		if (route.targets) Reflect.deleteProperty(route.targets, generated.target);
+		if (route.taskClasses && isGeneratedSetupTaskClass(route.taskClasses.memory_extraction)) {
+			Reflect.deleteProperty(route.taskClasses, "memory_extraction");
+		}
+		Reflect.deleteProperty(route, "defaultPolicy");
 	}
 	if (route.targets && Object.keys(route.targets).length === 0) Reflect.deleteProperty(route, "targets");
 	if (route.policies && Object.keys(route.policies).length === 0) Reflect.deleteProperty(route, "policies");
 	if (route.taskClasses && Object.keys(route.taskClasses).length === 0) Reflect.deleteProperty(route, "taskClasses");
 	if (route.workloads && Object.keys(route.workloads).length === 0) Reflect.deleteProperty(route, "workloads");
-	Reflect.deleteProperty(route, "defaultPolicy");
 	if (Object.keys(route).length === 0) Reflect.deleteProperty(config, "inference");
+}
+
+function usesDefaultPolicy(workload: unknown): boolean {
+	return typeof workload !== "object" || workload === null || !("target" in workload || "policy" in workload);
+}
+
+function someRef(value: unknown, matches: (ref: string) => boolean): boolean {
+	if (typeof value === "string") return matches(value);
+	return typeof value === "object" && value !== null && Object.values(value).some((entry) => someRef(entry, matches));
 }
 
 function isGeneratedSetupTaskClass(value: unknown): boolean {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
 	const record = value as { reasoning?: unknown; toolsRequired?: unknown; privacy?: unknown };
-	return record.reasoning === "medium" && record.toolsRequired === true && record.privacy === "restricted_remote";
+	return (
+		record.reasoning === "medium" &&
+		record.toolsRequired === true &&
+		(record.privacy === "restricted_remote" || record.privacy === "remote_ok" || record.privacy === "local_only")
+	);
 }
 
 function isGeneratedSetupWorkload(value: unknown, target: string): boolean {

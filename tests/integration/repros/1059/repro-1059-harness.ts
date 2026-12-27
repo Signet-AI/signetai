@@ -140,14 +140,12 @@ try {
 		const requests: Promise<void>[] = [];
 		for (let index = 0; index < batchSize; index++) {
 			const n = batch * batchSize + index;
-			const mode = n % 3;
-			const kind = mode === 0 ? "text" : mode === 1 ? "url" : "file";
+			const mode = n % 2;
+			const kind = mode === 0 ? "text" : "url";
 			const body =
 				mode === 0
 					? { source_type: "text", title: `mixed-text-${n}`, content: `${"document text ".repeat(700)} ${n}` }
-					: mode === 1
-						? { source_type: "url", title: `mixed-url-${n}`, url: `${downstreamOrigin}/slow/${n}` }
-						: { source_type: "file", title: `mixed-file-${n}`, url: `/tmp/synthetic-${n}.pdf` };
+					: { source_type: "url", title: `mixed-url-${n}`, url: `${downstreamOrigin}/slow/${n}` };
 			requests.push(
 				request(origin, "/api/documents", {
 					method: "POST",

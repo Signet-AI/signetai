@@ -3,7 +3,7 @@ title: "OpenCode"
 description: "Install the Signet plugin and MCP server into OpenCode, and see which OpenCode events reach the daemon."
 ---
 
-The OpenCode connector installs a Signet plugin and Signet's MCP server. The plugin adds Signet context when a session starts, recall on each prompt, messages from other agents, compaction guidance, and memory tools, and it records each user turn. The connector also writes your identity into OpenCode's global `AGENTS.md`.
+The OpenCode connector installs a Signet plugin and Signet's MCP server. The plugin adds Signet context when a session starts, recall on each prompt, messages from other agents, and memory tools, and it records each user turn and reply. The connector also writes your identity into OpenCode's global `AGENTS.md`.
 
 ## Requirements
 
@@ -18,13 +18,13 @@ signet connect opencode
 
 Selecting OpenCode during `signet setup` installs the same files. See [Headless setup](/getting-started/setup/#headless-setup). Flags for `signet connect` are in [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
 
-The connector writes to `~/.config/opencode`:
+The connector writes to `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode` when `XDG_CONFIG_HOME` is unset:
 
 | Path | Change |
 |---|---|
 | `plugins/signet.mjs` | The plugin. Overwritten on every connect |
 | `opencode.jsonc`, `opencode.json`, or `config.json` | Adds the plugin, `mcp.signet`, and a hidden `agent.signet-pipeline` entry to the first of these files that exists. Creates `opencode.jsonc` if there is none. Comments and other settings stay |
-| `AGENTS.md` | Generated from your workspace identity. See [Identity file sync](/harnesses/#identity-file-sync) |
+| `AGENTS.md` | Generated from your workspace identity. If you already have your own file there, it stays unchanged. See [Identity file sync](/harnesses/#identity-file-sync) |
 | `skills/<name>` | One link per folder in the workspace `skills/` folder. Your own skills are kept |
 
 The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun command; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
@@ -49,8 +49,9 @@ The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun
 | `chat.message` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the user turn and fetches recall and the current time |
 | `experimental.chat.system.transform`, `tool.execute.before` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Fetches unread messages from other agents |
 | `tool.execute.after` for the `skill` tool | `POST /api/hooks/skill-invocation` | Records the skill use |
-| `experimental.session.compacting` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Adds Signet's summary guidelines to the compaction prompt |
-| `session.idle` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Reports the end of a turn. With a remote daemon, also uploads a transcript snapshot |
+| `experimental.session.compacting` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint. OpenCode compacts with its own prompt |
+| `session.compacted` | [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) | Sends the summary OpenCode wrote |
+| `session.idle` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records everything the assistant wrote since your last message. With a remote daemon, uploads a transcript snapshot to [`session-end`](/api/sessions-hooks/#post-apihookssession-end) instead |
 | `session.deleted` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session. The daemon queues capture of the turns it recorded |
 
 `session.idle` is a turn boundary, not a session end. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
@@ -86,13 +87,13 @@ The output should include `opencode`. Your OpenCode config file should list `./p
 signet disconnect opencode
 ```
 
-Disconnect removes the plugin, the generated `AGENTS.md`, and Signet's config entries. It then deletes the stored connector key, if there is one, and requests its revocation.
+Disconnect removes the plugin, the generated `AGENTS.md`, the skill links it made, and Signet's config entries. It then deletes the stored connector key, if there is one, and requests its revocation.
 
-It leaves the links in `~/.config/opencode/skills`, everything already in Signet, and any session evidence still waiting to upload. Pass `--purge-outbox` to delete that evidence.
+It leaves everything already in Signet and any session evidence still waiting to upload. Pass `--purge-outbox` to delete that evidence.
 
 ## Troubleshooting
 
-**Connect fails with "Cannot update OpenCode config".** One of `opencode.jsonc`, `opencode.json`, or `config.json` in `~/.config/opencode` cannot be parsed. Fix or remove it, then connect again.
+**Connect fails with "Cannot update OpenCode config".** One of `opencode.jsonc`, `opencode.json`, or `config.json` cannot be parsed. Fix or remove it, then connect again.
 
 **OpenCode does not load Signet.** Check that the plugin entry is in the config file OpenCode reads.
 

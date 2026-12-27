@@ -20,11 +20,11 @@ The package also ships a standalone installer: `npx -y @signetai/connector-gemin
 
 | Path | Change |
 |---|---|
-| `~/.gemini/settings.json` | Sets `mcpServers.signet` to run `signet connector mcp gemini`. If the file is not valid JSON, connect leaves it unchanged and skips the entry. |
+| `~/.gemini/settings.json` | Sets `mcpServers.signet` to run `signet connector mcp gemini`. If the file is not valid JSON, connect fails and undoes its changes. |
 | `~/.gemini/GEMINI.md` | Generated from the workspace `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, and `MEMORY.md`, in managed identity mode only. A `context.fileName` in `settings.json` can change the file name. |
 | `~/.gemini/skills/<name>` | One symlink per skill directory in `<workspace>/skills`. |
 
-The daemon does not rewrite `GEMINI.md` when your identity files change ([#2480](https://github.com/Signet-AI/signetai/issues/2480)). Run `signet connect gemini` again after you edit them.
+The daemon rewrites the `GEMINI.md` Signet generated when your identity files change.
 
 ## Develop
 

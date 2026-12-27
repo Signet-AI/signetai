@@ -56,6 +56,6 @@ test.each([false, true])("retains the host MCP launcher and other servers; overr
 			? { command: "/host/Other Tools/signet", args: ["--host", "connector", "mcp", "gemini"] }
 			: { command: host.command, args: ["connector", "mcp", "gemini"], env: { CUSTOM: "keep" } },
 	);
-	await connector.uninstall();
+	await connector.uninstall(root);
 	expect(JSON.parse(readFileSync(path, "utf-8")).mcpServers).toEqual({ other });
 });

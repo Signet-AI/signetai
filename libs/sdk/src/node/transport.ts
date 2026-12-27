@@ -12,7 +12,14 @@ import {
 	SignetUnauthorizedError,
 } from "../errors.js";
 import { SignetClient } from "../index.js";
-import { abortable, requestSignal, SignetTransport, type RequestOptions, type TransportConfig } from "../transport.js";
+import {
+	abortable,
+	parseResponseBody,
+	requestSignal,
+	SignetTransport,
+	type RequestOptions,
+	type TransportConfig,
+} from "../transport.js";
 import {
 	DurableOutbox,
 	deliveryPath,
@@ -24,10 +31,40 @@ import {
 	type OutboxFlushResult,
 } from "./outbox.js";
 import type { ResolvedTarget } from "./target.js";
-import { captureHookTranscript, hasTranscriptPath } from "./hook-transcript.js";
-import { nativeHookBoundary, type HookLifecycleMapping } from "../hook-lifecycle.js";
+import { captureBoundary } from "./capture.js";
+import { captureHookTranscript, hasTranscript, hasTranscriptPath } from "./hook-transcript.js";
+import {
+	finalSessionReason,
+	MAX_STOP_REPLY_CHARS,
+	nativeHookBoundary,
+	type HookLifecycleMapping,
+} from "../hook-lifecycle.js";
 import type { StorageOptions } from "@signet/core/private-state";
 
+const SESSION_END = "/api/hooks/session-end";
+const STOP = "/api/hooks/stop";
+
+function notRecorded(): ReturnType<typeof parseResponseBody> {
+	return parseResponseBody(Response.json({ recorded: false }));
+}
+function sessionEndDelivery(
+	path: string,
+	body: unknown,
+	remote: boolean,
+	lifecycle: HookLifecycleMapping | undefined,
+): { readonly path: string; readonly body: unknown; readonly remote: boolean } | undefined {
+	if (path !== SESSION_END || typeof body !== "object" || body === null) return { path, body, remote };
+	const event: Record<string, unknown> = { ...body };
+	const boundary = nativeHookBoundary(lifecycle, String(event.reason));
+	if (boundary) event.boundary ??= boundary;
+	if (captureBoundary(event) === "final" || (!remote && lifecycle?.sessionExit === null))
+		return { path, body: event, remote };
+	const { harness, sessionKey = event.sessionId, agentId, cwd, lastAssistantMessage, runtimePath } = event;
+	const oversized = typeof lastAssistantMessage === "string" && lastAssistantMessage.length > MAX_STOP_REPLY_CHARS;
+	if ((remote || oversized) && hasTranscript(event)) return { path, body: event, remote: true };
+	if (!sessionKey || !lastAssistantMessage) return undefined;
+	return { path: STOP, body: { harness, sessionKey, agentId, cwd, lastAssistantMessage, runtimePath }, remote };
+}
 export interface NodeTransportOptions
 	extends StorageOptions,
 		Omit<TransportConfig, "baseUrl" | "credentialProvider" | "cookieAuth"> {
@@ -51,7 +88,7 @@ export class NodeTransport extends SignetTransport {
 		this.target = { ...target, url, origin: new URL(url).origin };
 		this.outbox = new DurableOutbox(this.target.origin, { env, harness: target.harness ?? "cli" });
 		this.deliveryPaths = new Set([
-			"/api/hooks/session-end",
+			SESSION_END,
 			"/api/hooks/pre-compaction",
 			"/api/hooks/session-checkpoint-extract",
 			...(options.deliveryPaths ?? []),
@@ -142,16 +179,27 @@ export class NodeTransport extends SignetTransport {
 		forceBytes = false,
 	): Promise<T> {
 		let acceptSnapshot: ((value: unknown) => Promise<void>) | undefined;
-		const remote = this.target.remote || forceBytes;
+		let remote = this.target.remote || forceBytes;
 		const hook =
 			method.toUpperCase() === "POST" &&
 			path.startsWith("/api/hooks/") &&
 			!path.startsWith("/api/hooks/session-end/uploads");
 
+		const route = (): boolean => {
+			const delivery = sessionEndDelivery(path, opts.body, remote, this.options.hookLifecycle);
+			if (delivery) {
+				path = delivery.path;
+				remote = delivery.remote;
+				opts = { ...opts, body: delivery.body };
+			}
+			return delivery !== undefined;
+		};
+		if (!route()) return notRecorded();
 		const inline =
 			typeof opts.body === "object" && opts.body !== null ? Reflect.get(opts.body, "transcript") : undefined;
 		const oversizedInline = typeof inline === "string" && Buffer.byteLength(inline, "utf8") > 4 * 1024 * 1024;
 		if (hook && (remote || oversizedInline)) {
+			const original = opts.body;
 			try {
 				opts = {
 					...opts,
@@ -192,6 +240,13 @@ export class NodeTransport extends SignetTransport {
 					"transcript_capture_failed",
 				);
 			}
+			if (hasTranscriptPath(original) && !hasTranscript(opts.body))
+				await this.reportTranscriptFailure(
+					path,
+					original,
+					new Error("Transcript file is gone or empty; hook sent without it"),
+				);
+			if (!route()) return notRecorded();
 		}
 		let used: string | null = null;
 		let acquired = false;
@@ -261,9 +316,8 @@ export class NodeTransport extends SignetTransport {
 	}
 	private hookBody(method: string, path: string, opts: RequestOptions): unknown {
 		if (
-			!this.target.remote ||
 			method.toUpperCase() !== "POST" ||
-			path !== "/api/hooks/session-end" ||
+			path !== SESSION_END ||
 			typeof opts.body !== "object" ||
 			opts.body === null ||
 			Array.isArray(opts.body)
@@ -280,6 +334,7 @@ export class NodeTransport extends SignetTransport {
 					"native_hook_boundary_mismatch",
 				);
 			body.boundary = boundary;
+			if (boundary === "final" && opts.nativeHookEvent) body.reason = finalSessionReason(body.reason);
 		}
 		return body;
 	}

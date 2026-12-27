@@ -5,6 +5,23 @@ import { dirname, join } from "node:path";
 import { type LogEntry, Logger, resolveLoggerConfig } from "./logger";
 
 describe("logger config", () => {
+	it("follows SIGNET_WORKSPACE and the saved workspace selection (#2373)", () => {
+		const home = mkdtempSync(join(tmpdir(), "signet-logger-home-"));
+		try {
+			expect(resolveLoggerConfig({ SIGNET_WORKSPACE: "/tmp/signet-selected" }, home)).toEqual({
+				logDir: join("/tmp/signet-selected", ".daemon", "logs"),
+			});
+			mkdirSync(join(home, ".config", "signet"), { recursive: true });
+			writeFileSync(
+				join(home, ".config", "signet", "workspace.json"),
+				JSON.stringify({ workspace: "/tmp/signet-saved" }),
+			);
+			expect(resolveLoggerConfig({}, home)).toEqual({ logDir: join("/tmp/signet-saved", ".daemon", "logs") });
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
 	it("uses SIGNET_PATH for the default daemon log directory", () => {
 		expect(resolveLoggerConfig({ SIGNET_PATH: "/tmp/signet-workspace" }, "/home/test")).toEqual({
 			logDir: join("/tmp/signet-workspace", ".daemon", "logs"),

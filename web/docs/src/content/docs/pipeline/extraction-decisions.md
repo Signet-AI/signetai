@@ -61,7 +61,7 @@ A successful content pass also commits the updated working-memory summary. If th
 
 Scheduled passes run while Dreaming and Pipeline V2 are enabled, the pipeline is not paused, `mutationsFrozen` is off, and an inference provider is available. [Triggering a pass yourself](/api/knowledge-ontology/#post-apidreamtrigger) works with `dreaming.enabled` off, but still needs the rest.
 
-Fresh installs enable Dreaming by default. For an existing workspace, run `signet setup --non-interactive --enable-dreaming`.
+Dreaming is on by default. If `memory.dreaming.enabled` is `false` in an existing workspace, run `signet setup --non-interactive --enable-dreaming`.
 
 If no inference provider is connected, the scheduler reports `blocked` with `reason: "inference_unavailable"` and resumes by itself once one is available. See [Inference and routing](/configuration/inference-routing/) for model selection and [Pipeline configuration](/configuration/pipeline/#dreaming) for thresholds and intervals.
 

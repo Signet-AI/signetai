@@ -50,7 +50,7 @@ async function seedHarnessHomes(root: string): Promise<void> {
 		["home/.forge/.mcp.json", "{}"],
 		["home/.gemini/settings.json", "{}"],
 		["home/.kimi/config.toml", ""],
-		["home/.config/opencode/opencode.jsonc", "{}"],
+		["xdg-config/opencode/opencode.jsonc", "{}"],
 		["home/.openclaw/openclaw.json", "{}"],
 		["xdg-config/muse/settings.json", '{"schema_version":1}'],
 		["home/.hermes/config.yaml", "memory:\n  provider: builtin\n"],
@@ -96,7 +96,11 @@ async function seedInlineCredential(harness: string, root: string, secret: strin
 			parents: ["mcp_servers", "signet"],
 			field: "env",
 		},
-		opencode: { path: join(home, ".config/opencode/opencode.jsonc"), parents: ["mcp", "signet"], field: "environment" },
+		opencode: {
+			path: join(root, "xdg-config/opencode/opencode.jsonc"),
+			parents: ["mcp", "signet"],
+			field: "environment",
+		},
 		openclaw: {
 			path: join(home, ".openclaw/openclaw.json"),
 			parents: ["plugins", "entries", "signet-memory-openclaw", "config"],

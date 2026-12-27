@@ -20,7 +20,7 @@ import type { RecallPayload, RecallRow } from "@signet/core";
 import { describeDaemonPhase, probeDaemonHealth } from "@signet/core/daemon-health";
 import { SignetApiError, SignetUnauthorizedError, SignetTimeoutError, SignetResponseError } from "@signet/sdk";
 import { hookLifecycle } from "./hook-lifecycle.js";
-import { resolveTarget, NodeTransport } from "@signet/sdk/node";
+import { readTurnContext, resolveTarget, turnReplyText, NodeTransport } from "@signet/sdk/node";
 
 import { Type } from "@sinclair/typebox";
 import type { OpenClawPluginApi, OpenClawToolResult } from "./openclaw-types.js";
@@ -138,11 +138,6 @@ export interface SessionStartResult {
 	contextVersion?: number;
 }
 
-export interface PreCompactionResult {
-	summaryPrompt: string;
-	guidelines: string;
-}
-
 export interface UserPromptSubmitResult {
 	inject: string;
 	dynamicContext?: string;
@@ -194,33 +189,6 @@ function getMessageText(message: Record<string, unknown>): string | undefined {
 
 	if (textParts.length === 0) return undefined;
 	return textParts.join("\n");
-}
-
-function extractLastAssistantMessage(event: Record<string, unknown>): string | undefined {
-	const explicit = firstNonEmptyString(
-		event.lastAssistantMessage,
-		event.last_assistant_message,
-		event.assistantMessage,
-		event.assistant_message,
-		event.previousAssistantMessage,
-		event.previous_assistant_message,
-	);
-	if (explicit) return explicit;
-
-	const messages = event.messages;
-	if (!Array.isArray(messages)) return undefined;
-
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const raw = messages[i];
-		if (!isRecord(raw)) continue;
-		const message = raw;
-		if (!isAssistantMessage(message)) continue;
-
-		const text = getMessageText(message);
-		if (text) return text;
-	}
-
-	return undefined;
 }
 
 function isUserMessage(message: Record<string, unknown>): boolean {
@@ -332,7 +300,7 @@ async function getDaemonHealth(daemonUrl: string, signal?: AbortSignal): Promise
 	};
 }
 function staticFallback(reason: "offline" | "timeout" = "offline"): SessionStartResult | null {
-	const dir = process.env.SIGNET_PATH ?? resolveWorkspacePath().path;
+	const dir = resolveWorkspacePath().path;
 	const inject =
 		reason === "timeout"
 			? readStaticIdentity(dir, STATIC_IDENTITY_SESSION_START_TIMEOUT_STATUS)
@@ -382,7 +350,6 @@ export async function onUserPromptSubmit(
 		daemonUrl?: string;
 		agentId?: string;
 		userMessage: string;
-		lastAssistantMessage?: string;
 		sessionKey?: string;
 		project?: string;
 	},
@@ -393,7 +360,6 @@ export async function onUserPromptSubmit(
 			harness,
 			userMessage: options.userMessage,
 			userPrompt: options.userMessage,
-			lastAssistantMessage: options.lastAssistantMessage,
 			sessionKey: options.sessionKey,
 			project: options.project,
 			agentId: options.agentId,
@@ -434,8 +400,8 @@ export async function onPreCompaction(
 		messageCount?: number;
 		sessionKey?: string;
 	} = {},
-): Promise<PreCompactionResult | null> {
-	return daemonFetch(options.daemonUrl || DEFAULT_DAEMON_URL, "/api/hooks/pre-compaction", {
+): Promise<void> {
+	await daemonFetch(options.daemonUrl || DEFAULT_DAEMON_URL, "/api/hooks/pre-compaction", {
 		method: "POST",
 		body: {
 			harness,
@@ -488,6 +454,7 @@ export async function onSessionEnd(
 		sessionId?: string;
 		cwd?: string;
 		reason?: string;
+		lastAssistantMessage?: string;
 		nativeHookEvent?: string;
 	} = {},
 ): Promise<SessionEndResult | null> {
@@ -954,8 +921,7 @@ function installSdkSanitizer(): () => void {
 }
 
 function buildInjectionResult(result: UserPromptSubmitResult): { prependContext: string } | undefined {
-	const dynamicContext = readContextString(result.dynamicContext) || readContextString(result.inject);
-	const clockContext = readContextString(result.clockContext);
+	const { dynamicContext, clockContext } = readTurnContext(result);
 	if (!dynamicContext && !clockContext) {
 		return undefined;
 	}
@@ -1203,6 +1169,7 @@ const signetPlugin = {
 				"message_received",
 				"before_tool_call",
 				"agent_end",
+				"session_end",
 				"before_compaction",
 				"after_compaction",
 			];
@@ -1757,8 +1724,8 @@ const signetPlugin = {
 				return false;
 			};
 
-			const handleBeforeCompaction = async (event: Record<string, unknown>, ctx: unknown): Promise<unknown> => {
-				if (!cfg.enabled || !daemonReachable) return undefined;
+			const handleBeforeCompaction = async (event: Record<string, unknown>, ctx: unknown): Promise<void> => {
+				if (!cfg.enabled || !daemonReachable) return;
 				const resolved = resolveCtx(event, ctx);
 				const messageCount =
 					typeof event.messageCount === "number"
@@ -1776,24 +1743,13 @@ const signetPlugin = {
 					agentId: resolved.agentId,
 					sessionKey: resolved.sessionKey,
 				});
-				if (dedupeCompaction(beforeCompactions, dedupeKey)) {
-					return undefined;
-				}
+				if (dedupeCompaction(beforeCompactions, dedupeKey)) return;
 
-				const result = await onPreCompaction("openclaw", {
+				await onPreCompaction("openclaw", {
 					...opts,
 					sessionKey: resolved.sessionKey,
 					messageCount,
 				});
-				const parts = [result?.summaryPrompt, result?.guidelines].filter(
-					(value) => typeof value === "string" && value.length > 0,
-				);
-				if (parts.length === 0) {
-					return undefined;
-				}
-				return {
-					prependContext: parts.join("\n\n"),
-				};
 			};
 
 			const handleAfterCompaction = async (event: Record<string, unknown>, ctx: unknown): Promise<void> => {
@@ -1946,12 +1902,10 @@ const signetPlugin = {
 				}
 				if (sig) inFlightTurns.add(sig);
 
-				const lastAssistantMessage = extractLastAssistantMessage(event);
 				const result = await onUserPromptSubmit("openclaw", {
 					...opts,
 					agentId,
 					userMessage: prompt,
-					lastAssistantMessage,
 					sessionKey,
 				});
 				if (sig) inFlightTurns.delete(sig);
@@ -2050,8 +2004,12 @@ const signetPlugin = {
 				await cacheNotificationHook(event, ctx, "before_tool_call");
 			});
 
-			api.on("agent_end", async (event: Record<string, unknown>, ctx: unknown): Promise<unknown> => {
-				if (!cfg.enabled) return undefined;
+			const reportSessionEnd = async (
+				nativeHookEvent: "agent_end" | "session_end",
+				event: Record<string, unknown>,
+				ctx: unknown,
+			): Promise<void> => {
+				if (!cfg.enabled) return;
 
 				const resolved = resolveCtx(event, ctx);
 				const scopedKey = buildScopedSessionKey(resolved.sessionKey, resolved.agentId);
@@ -2062,13 +2020,16 @@ const signetPlugin = {
 						: undefined;
 				await onSessionEnd("openclaw", {
 					...opts,
-					nativeHookEvent: "agent_end",
+					nativeHookEvent,
 					agentId: resolved.agentId,
 					cwd: resolved.project,
 					sessionId: resolved.sessionId,
 					sessionKey: resolved.sessionKey,
 					transcriptPath: resolved.sessionFile,
 					...(endTranscript && { transcript: endTranscript }),
+					lastAssistantMessage: turnReplyText((endMsgs ?? []).filter(isRecord), isUserMessage, (message) =>
+						isAssistantMessage(message) ? getMessageText(message) : undefined,
+					),
 				});
 				if (scopedKey) {
 					claimedSessions.delete(scopedKey);
@@ -2079,7 +2040,10 @@ const signetPlugin = {
 					bpbGen.delete(scopedKey);
 					basGen.delete(scopedKey);
 				}
-				return undefined;
+			};
+			api.on("agent_end", (event: Record<string, unknown>, ctx: unknown) => reportSessionEnd("agent_end", event, ctx));
+			api.on("session_end", async (event: Record<string, unknown>, ctx: unknown): Promise<void> => {
+				if (event.reason !== "compaction") await reportSessionEnd("session_end", event, ctx);
 			});
 
 			api.on("before_compaction", async (event: Record<string, unknown>, ctx: unknown): Promise<unknown> => {

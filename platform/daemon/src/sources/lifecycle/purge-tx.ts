@@ -221,6 +221,8 @@ export function importedConversationCountStatement(sourceId: string, agentId: st
 	} as const;
 }
 
+const LIVE_ITEM = "COALESCE(is_deleted, 0) = 0";
+
 export function sourceItemTombstoneStatement(input: {
 	readonly agentId: string;
 	readonly sourceId: string;
@@ -228,8 +230,52 @@ export function sourceItemTombstoneStatement(input: {
 	readonly at: string;
 }) {
 	return {
-		sql: "UPDATE memory_artifacts SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?), updated_at = ?, content = '', memory_sentence = NULL WHERE agent_id = ? AND source_id = ? AND source_path = ?",
-		params: [input.at, input.at, input.agentId, input.sourceId, input.sourcePath],
+		sql: `UPDATE memory_artifacts
+		 SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?), updated_at = ?, content = '', memory_sentence = NULL,
+		     source_meta_json = '{}'
+		 WHERE agent_id = ? AND source_path = ? AND (source_id = ? OR (source_id IS NULL AND harness = 'obsidian'))`,
+		params: [input.at, input.at, input.agentId, input.sourcePath, input.sourceId],
+	} as const;
+}
+
+export interface SourceItemSelection {
+	readonly where: string;
+	readonly params: readonly (string | number)[];
+}
+
+export const sourceItems = {
+	failuresBefore: (kind: string, at: string): SourceItemSelection => ({
+		where: `${LIVE_ITEM} AND source_kind = ? AND updated_at <= ?`,
+		params: [`source_${kind}_failure`, at],
+	}),
+	notUpdatedSince: (at: string): SourceItemSelection => ({
+		where: `${LIVE_ITEM} AND updated_at < ?`,
+		params: [at],
+	}),
+	discordMessage: (path: string): SourceItemSelection => ({
+		where: `${LIVE_ITEM} AND (source_path = ? OR source_parent_path = ?)
+		 AND source_kind NOT IN ('source_discord_message_tombstone', 'source_discord_message_event')`,
+		params: [path, path],
+	}),
+	discordMessageParts: (path: string, kinds: readonly string[]): SourceItemSelection => ({
+		where: `${LIVE_ITEM} AND source_parent_path = ? AND source_kind IN (${kinds.map(() => "?").join(", ")})`,
+		params: [path, ...kinds],
+	}),
+	retained: (): SourceItemSelection => ({
+		where: `+is_deleted = 1 AND (content <> '' OR memory_sentence IS NOT NULL OR COALESCE(source_meta_json, '{}') <> '{}')`,
+		params: [],
+	}),
+};
+
+export function sourceItemPathsStatement(
+	input: { readonly agentId: string; readonly sourceId: string },
+	selection: SourceItemSelection,
+) {
+	return {
+		sql: `SELECT source_path FROM memory_artifacts WHERE agent_id = ? AND source_id = ? AND ${selection.where} ORDER BY rowid LIMIT 200`,
+		params: [input.agentId, input.sourceId, ...selection.params],
+		result: "all",
+		readonly: true,
 	} as const;
 }
 
@@ -375,4 +421,69 @@ function tableHasColumn(
 	} catch {
 		return false;
 	}
+}
+
+export function sourceSyncStateStatements(input: {
+	readonly agentId?: string;
+	readonly harness: string;
+	readonly root: string;
+	readonly syncKey: string;
+}) {
+	const agent = input.agentId ?? null;
+	const scanKey = `:${input.harness}:${input.root}`;
+	return [
+		{
+			sql: "DELETE FROM source_sync_checkpoints WHERE (? IS NULL OR agent_id = ?) AND source_key = agent_id || ?",
+			params: [agent, agent, scanKey],
+			result: "run",
+		},
+		{
+			sql: "DELETE FROM source_sync_failures WHERE (? IS NULL OR agent_id = ?) AND source_key = agent_id || ?",
+			params: [agent, agent, scanKey],
+			result: "run",
+		},
+		{
+			sql: "DELETE FROM native_source_sync_state WHERE (? IS NULL OR agent_id = ?) AND source_key = ?",
+			params: [agent, agent, input.syncKey],
+			result: "run",
+		},
+	] as const;
+}
+
+export const ARTIFACT_PATH_PAGE = 200;
+
+export interface ArtifactPathRange {
+	readonly kind: string;
+	readonly sourceId: string | null;
+	readonly after: string;
+	readonly before: string;
+}
+
+export function artifactPathsStatement(
+	input: ArtifactPathRange & { readonly agentId: string; readonly harness: string },
+) {
+	return {
+		sql: `SELECT source_path FROM memory_artifacts
+		 WHERE agent_id = ?1 AND harness = ?2 AND source_kind = ?3 AND source_id IS ?4 AND source_path > ?5 AND source_path < ?6
+		   AND is_deleted = 0
+		 UNION
+		 SELECT source_path FROM entity_dependencies
+		 WHERE agent_id = ?1 AND source_kind = ?3 AND source_id = ?4 AND source_path > ?5 AND source_path < ?6
+		   AND dependency_type = 'contains' AND source_root <> 'dreaming'
+		 ORDER BY source_path LIMIT ${ARTIFACT_PATH_PAGE}`,
+		params: [input.agentId, input.harness, input.kind, input.sourceId, input.after, input.before],
+		result: "all",
+		readonly: true,
+	} as const;
+}
+
+export function otherVaultArtifactsStatement(agentId: string, sourceId: string, paths: readonly string[]) {
+	return {
+		sql: `SELECT source_path AS path, source_id AS sourceId, source_root AS vaultRoot FROM memory_artifacts
+		 WHERE agent_id = ? AND source_path IN (${paths.map(() => "?").join(", ")})
+		   AND harness = 'obsidian' AND is_deleted = 0 AND source_id <> ?`,
+		params: [agentId, ...paths, sourceId],
+		result: "all",
+		readonly: true,
+	} as const;
 }

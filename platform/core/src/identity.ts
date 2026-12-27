@@ -1,7 +1,5 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { execFileSyncHidden } from "./child-process";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { parseSimpleYaml } from "./yaml";
 export function resolveAgentBasePath(agentName: string, workspaceDir: string): string {
 	if (agentName === "default") return workspaceDir;
@@ -22,94 +20,6 @@ import {
 	type IdentityMap,
 } from "./identity-spec";
 
-function userHome(): string {
-	return process.env.HOME?.trim() || homedir();
-}
-
-export function resolveKimiHomePath(): string {
-	const currentOverride = process.env.KIMI_SHARE_DIR?.trim();
-	if (currentOverride) return currentOverride;
-	const legacyOverride = process.env.KIMI_CODE_HOME?.trim();
-	if (legacyOverride) return legacyOverride;
-
-	const currentHome = join(userHome(), ".kimi");
-	const legacyHome = join(userHome(), ".kimi-code");
-	if (existsSync(currentHome)) return currentHome;
-	if (existsSync(legacyHome)) return legacyHome;
-	return currentHome;
-}
-
-export interface HermesTarget {
-	readonly kind: "ambient" | "profile";
-	readonly home: string;
-	readonly profile?: string;
-}
-
-const HERMES_PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-export function resolveHermesHomePath(): string {
-	const hermesHome = process.env.HERMES_HOME?.trim();
-	return hermesHome || join(userHome(), ".hermes");
-}
-export function resolveHermesTarget(profile?: string): HermesTarget {
-	if (profile === undefined || profile === "") {
-		return { kind: "ambient", home: resolveHermesHomePath() };
-	}
-	if (!HERMES_PROFILE_NAME.test(profile) || profile === "." || profile === "..") {
-		throw new Error(`Invalid Hermes profile name '${profile}'. Use letters, numbers, '.', '_' or '-' only.`);
-	}
-	return {
-		kind: "profile",
-		profile,
-		home: join(resolveHermesHomePath(), "profiles", profile),
-	};
-}
-export function hermesAgentCandidateDirs(): readonly string[] {
-	const home = userHome();
-	const hermesHome = resolveHermesHomePath();
-	return [
-		hermesHome,
-		join(hermesHome, "hermes-agent"),
-		join(home, "hermes-agent"),
-		join(home, ".local", "share", "hermes-agent"),
-		join(home, "src", "hermes-agent"),
-		"/opt/hermes-agent",
-	] as const;
-}
-export function resolveHermesRepoPath(): string | null {
-	const hermesRepo = process.env.HERMES_REPO?.trim();
-	if (hermesRepo && existsSync(join(hermesRepo, "plugins", "memory"))) {
-		return hermesRepo;
-	}
-
-	for (const base of hermesAgentCandidateDirs()) {
-		if (existsSync(join(base, "plugins", "memory"))) return base;
-	}
-
-	try {
-		const hermesPath = execFileSyncHidden("which", ["hermes"], {
-			encoding: "utf-8",
-			stdio: ["ignore", "pipe", "ignore"],
-			timeout: 3000,
-		}).trim();
-		if (hermesPath) {
-			const repoDir = dirname(realpathSync(hermesPath));
-			if (existsSync(join(repoDir, "plugins", "memory"))) return repoDir;
-		}
-	} catch {}
-
-	return null;
-}
-export function resolveHermesRepoPluginPath(): string | null {
-	const pluginFile = join("plugins", "memory", "signet", "__init__.py");
-
-	const hermesRepo = resolveHermesRepoPath();
-	if (hermesRepo !== null) {
-		const candidate = join(hermesRepo, pluginFile);
-		if (existsSync(candidate)) return candidate;
-	}
-
-	return null;
-}
 export async function loadIdentityFiles(basePath: string): Promise<IdentityMap> {
 	const result: IdentityMap = {};
 
@@ -258,14 +168,18 @@ export function resolveIdentityModeFromConfig(config: unknown): ResolvedIdentity
 	return "managed";
 }
 
-export function loadIdentityMode(agentsDir: string): ResolvedIdentityMode {
+function readAgentConfig(agentsDir: string): Record<string, unknown> | null {
 	const agentYaml = join(agentsDir, "agent.yaml");
-	if (!existsSync(agentYaml)) return "managed";
+	if (!existsSync(agentYaml)) return null;
 	try {
-		return resolveIdentityModeFromConfig(parseSimpleYaml(readFileSync(agentYaml, "utf-8")));
+		return readRecord(parseSimpleYaml(readFileSync(agentYaml, "utf-8")));
 	} catch {
-		return "managed";
+		return {};
 	}
+}
+
+export function loadIdentityMode(agentsDir: string): ResolvedIdentityMode {
+	return resolveIdentityModeFromConfig(readAgentConfig(agentsDir));
 }
 
 export function identityModeManagesFiles(mode: ResolvedIdentityMode): boolean {
@@ -315,38 +229,29 @@ function identityHeaderFor(path: string, role?: string): string {
 	return STATIC_HEADER_BY_FILE[filename] ?? role ?? filename.replace(/\.md$/i, "");
 }
 
-export function resolveStartupIdentityFiles(agentsDir: string): IdentityContextFileEntry[] {
-	const agentYaml = join(agentsDir, "agent.yaml");
-	if (!existsSync(agentYaml)) return STATIC_BUDGETS.map(({ file, budget }) => ({ path: file, budget }));
-	try {
-		const config = parseSimpleYaml(readFileSync(agentYaml, "utf-8"));
-		if (!identityModeReadsFiles(resolveIdentityModeFromConfig(config))) return [];
-		const identity = readRecord(config.identity);
-		const startup = readRecord(identity.startup);
-		const configured = readIdentityEntryList(startup.load);
-		if (configured.length > 0) return configured;
-		const presetName = typeof identity.preset === "string" ? identity.preset : "";
-		const preset = IDENTITY_PRESETS[presetName as IdentityPresetName];
-		if (preset) return preset.startup;
-	} catch {}
+export function resolveStartupIdentityFiles(
+	agentsDir: string,
+	config: Record<string, unknown> | null = readAgentConfig(agentsDir),
+): IdentityContextFileEntry[] {
+	if (config === null) return STATIC_BUDGETS.map(({ file, budget }) => ({ path: file, budget }));
+	if (!identityModeReadsFiles(resolveIdentityModeFromConfig(config))) return [];
+	const identity = readRecord(config.identity);
+	const configured = readIdentityEntryList(readRecord(identity.startup).load);
+	if (configured.length > 0) return configured;
+	const preset = IDENTITY_PRESETS[String(identity.preset ?? "") as IdentityPresetName];
+	if (preset) return preset.startup;
 	return STATIC_BUDGETS.map(({ file, budget }) => ({ path: file, budget }));
 }
 
 export function resolveSpecialIdentityFiles(agentsDir: string, kind: IdentitySessionKind): IdentitySpecialFileEntry[] {
-	const agentYaml = join(agentsDir, "agent.yaml");
-	if (!existsSync(agentYaml)) {
-		return IDENTITY_PRESETS.minimal.special.filter((entry) => entry.kind === kind);
-	}
-	try {
-		const config = parseSimpleYaml(readFileSync(agentYaml, "utf-8"));
-		if (!identityModeReadsFiles(resolveIdentityModeFromConfig(config))) return [];
-		const identity = readRecord(config.identity);
-		const configured = readSpecialIdentityEntryList(identity.special).filter((entry) => entry.kind === kind);
-		if (configured.length > 0) return configured;
-		const presetName = typeof identity.preset === "string" ? identity.preset : "";
-		const preset = IDENTITY_PRESETS[presetName as IdentityPresetName];
-		if (preset) return preset.special.filter((entry) => entry.kind === kind);
-	} catch {}
+	const config = readAgentConfig(agentsDir);
+	if (config === null) return IDENTITY_PRESETS.minimal.special.filter((entry) => entry.kind === kind);
+	if (!identityModeReadsFiles(resolveIdentityModeFromConfig(config))) return [];
+	const identity = readRecord(config.identity);
+	const configured = readSpecialIdentityEntryList(identity.special).filter((entry) => entry.kind === kind);
+	if (configured.length > 0) return configured;
+	const preset = IDENTITY_PRESETS[String(identity.preset ?? "") as IdentityPresetName];
+	if (preset) return preset.special.filter((entry) => entry.kind === kind);
 	return IDENTITY_PRESETS.minimal.special.filter((entry) => entry.kind === kind);
 }
 

@@ -1,5 +1,5 @@
 import { hookLifecycleMappings } from "./hook-lifecycle.js";
-import { connectorRegistryKey } from "./connector-registry.js";
+import { connectorRegistryKey } from "@signet/connector-base";
 import { SignetApiError, SignetError, SignetTimeoutError } from "../../../../libs/sdk/src/index.js";
 import { ConnectorRegistry, NodeTransport, resolveTarget } from "../../../../libs/sdk/src/node.js";
 import type { DaemonFetchResult } from "./daemon.js";

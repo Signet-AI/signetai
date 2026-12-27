@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspaceSocketPath } from "../../../platform/core/src/local-endpoint";
 import { socketFetch } from "../../../surfaces/cli/src/lib/socket-transport";
-import { OrgDaemon, repo } from "./daemon";
+import { OrgDaemon } from "./daemon";
 import { Fixture } from "./fixture";
 import { record, request, success, type Credential, type Reply } from "./http";
 
@@ -197,11 +197,6 @@ export class HostFixture {
 				await writeFile(
 					join(host.home, ".gitconfig"),
 					"[user]\n  name = Host Fixture\n  email = fixture@example.test\n[init]\n  defaultBranch = main\n",
-				);
-				await mkdir(join(host.workspace, "scripts"));
-				await copyFile(
-					join(repo, "surfaces/cli/templates/scripts/generate-harness-configs.py"),
-					join(host.workspace, "scripts/generate-harness-configs.py"),
 				);
 				await mkdir(join(host.workspace, "skills/host-fixture"), { recursive: true });
 				await writeFile(

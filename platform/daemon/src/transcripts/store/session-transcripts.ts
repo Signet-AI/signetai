@@ -64,7 +64,7 @@ import {
 	transcriptPrefix,
 	transcriptTextToTurns,
 } from "./jsonl";
-import { normalizeSessionTranscript } from "./normalization";
+import { normalizeSessionTranscript, withoutLineBreaks } from "./normalization";
 import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
 interface EvidenceTurn {
@@ -480,6 +480,7 @@ export async function captureSessionTranscriptOwned(
 	db: ReadDb,
 	input: TranscriptCaptureInput,
 	basePath: string,
+	requireOwner?: () => void,
 ): Promise<TranscriptCaptureAdmission> {
 	if (input.kind === "promotion") {
 		const replacements = input.input.replacements
@@ -498,19 +499,22 @@ export async function captureSessionTranscriptOwned(
 	)
 		return null;
 	if (input.kind === "audit")
-		return writeTranscriptAudit({
-			...input.input,
-			preview:
-				input.input.preview === undefined
-					? undefined
-					: filterTranscriptRecordsInDb(db, {
-							...input.input,
-							harness: "unknown",
-							transcript: input.input.preview,
-							rawTranscript: input.input.preview,
-						}),
-			basePath,
-		});
+		return writeTranscriptAudit(
+			{
+				...input.input,
+				preview:
+					input.input.preview === undefined
+						? undefined
+						: filterTranscriptRecordsInDb(db, {
+								...input.input,
+								harness: "unknown",
+								transcript: input.input.preview,
+								rawTranscript: input.input.preview,
+							}),
+				basePath,
+			},
+			requireOwner,
+		);
 	if (input.kind === "turns") return { status: "admitted", capture: { ...input, input: { ...input.input, basePath } } };
 	if (input.textDeferred === true) {
 		if (transcriptFilterWatermark(db, input.input)) return { status: "text_required" };
@@ -1768,11 +1772,45 @@ function readExactTranscriptContent(db: WriteDb, sessionKey: string, agentId: st
 	return row?.content;
 }
 
+const TURN_LABELS = { user: "User: ", assistant: "Assistant: ", unknown: "" } as const;
+
 function mergeTranscriptContent(existing: string, incoming: string): string {
 	if (existing.length === 0) return incoming;
 	if (incoming.length === 0 || existing === incoming || existing.includes(incoming)) return existing;
 	if (incoming.includes(existing)) return incoming;
-	return `${existing}\n${incoming}`;
+	return (
+		withRetainedTurns(incoming, existing, false) ??
+		withRetainedTurns(incoming, existing, true) ??
+		`${existing}\n${incoming}`
+	);
+}
+function comparableTurns(
+	transcript: string,
+	joinReplies: boolean,
+): readonly { readonly role: string; readonly text: string; readonly source: string }[] {
+	const turns: { role: string; text: string; source: string }[] = [];
+	for (const { role, content } of transcriptTextToTurns(transcript)) {
+		const text = content.trim();
+		const source = `${TURN_LABELS[role]}${content}`;
+		const last = turns.at(-1);
+		if (joinReplies && role === "assistant" && last?.role === role) {
+			last.text += `\n${text}`;
+			last.source += `\n${source}`;
+		} else turns.push({ role, text, source });
+	}
+	return turns;
+}
+function withRetainedTurns(incoming: string, existing: string, joinReplies: boolean): string | undefined {
+	const retained = comparableTurns(existing, joinReplies);
+	const retainedTexts = retained.map(({ text }) => withoutLineBreaks(text));
+	let found = 0;
+	const turns = comparableTurns(incoming, joinReplies).map((turn) => {
+		const kept = retained[found];
+		if (kept?.role !== turn.role || retainedTexts[found] !== withoutLineBreaks(turn.text)) return turn.source;
+		found++;
+		return kept.text !== turn.text && kept.text.includes("\n") ? kept.source : turn.source;
+	});
+	return retained.length > 0 && found === retained.length ? turns.join("\n") : undefined;
 }
 export function markSessionTranscriptCompletedInTx(
 	db: WriteDb,

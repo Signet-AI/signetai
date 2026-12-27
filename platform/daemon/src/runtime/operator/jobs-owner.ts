@@ -1,4 +1,5 @@
 import { coreCall, userVisibility } from "@signet/core-binding";
+import { rollbackActiveTransaction, TransactionRollbackError, transactionActive } from "@signet/core";
 import { settingsSchema, settingsColumns } from "../../auth/organization-settings-contract";
 import {
 	publicUrlChangeSql,
@@ -531,6 +532,7 @@ function advanceUpgrade(db: WriteDb, jobId: string): UpgradeView {
 		});
 		db.exec("RELEASE organization_upgrade_batch");
 	} catch (error) {
+		if (error instanceof TransactionRollbackError || transactionActive(db) === false) throw error;
 		db.exec("ROLLBACK TO organization_upgrade_batch");
 		db.exec("RELEASE organization_upgrade_batch");
 		const reason =
@@ -692,7 +694,7 @@ export function executeOperatorJob(db: WriteDb, request: OperatorRequest): unkno
 		db.exec("COMMIT");
 		return result;
 	} catch (error) {
-		db.exec("ROLLBACK");
+		rollbackActiveTransaction(db, error);
 		throw error;
 	}
 }

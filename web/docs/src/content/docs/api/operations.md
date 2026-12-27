@@ -161,8 +161,16 @@ Change update settings and persist them to `agent.yaml`.
 }
 ```
 
-`persisted` is `false` when the settings applied but could not be written.
-Invalid values return `400` with `success: false` and an `error` message.
+The settings are saved first and take effect only after that, so `persisted` is
+always `true` in a successful response. Errors have `success: false` and an
+`error` message, and change nothing:
+
+| Status | When |
+|---|---|
+| `400` | A value is invalid, or the current `agent.yaml` is not valid. |
+| `404` | The workspace has no `agent.yaml`. |
+| `500` | The file could not be written. |
+| `503` | Another change to `agent.yaml` is still in progress. Retry after the time in `Retry-After`. |
 
 ### POST /api/update/run
 
@@ -840,6 +848,25 @@ While it is `false`, send `details.cursor` back to continue. `reason` says why
 the request stopped: `candidate_limit`, `inspection_limit`, `deadline`,
 `cancelled`, `pressure`, or `changed`.
 
+### POST /api/repair/background-sessions
+
+Purge one agent's captured sessions that came from Signet's own background
+agent runs. A session matches only when its stored project is exactly one of
+these directories:
+
+- `acpx-background` in the workspace runtime directory
+- the older `.daemon/acpx-background` in the workspace
+- the directory either one resolves to through symlinks
+
+If a symlink points to a directory you also work in, your sessions there match
+too.
+
+**Request body** (optional): `agentId`, `batchSize` (1–500, default 50),
+`dryRun` (default `true`). A dry run lists up to `batchSize` session keys in
+`preview` and the full count in `totalMatching`. A live run stops after about
+60 seconds and returns `partial` while sessions remain, including unfinished
+purges. Repeat it to continue.
+
 ### POST /api/repair/prune-chunk-groups
 
 Delete one agent's unpinned entities of type `chunk_group`.
@@ -920,7 +947,13 @@ stopped and the rollback backup is still kept.
 2000 bytes. The `x-signet-reason` header also works.
 
 The check can take up to 15 minutes on a large database, and other database
-work waits for it.
+work waits for it. On Linux and macOS, if the daemon exits while the check
+runs, the owner rolls the result back and the checkpoint stays parked. The
+owner checks for the daemon one last time as its commit starts. If the daemon
+exits in the short window after that, the commit still completes. On Windows,
+the owner does not check for the daemon, so it can finish after the daemon
+exits. If an earlier check passed but did not finish releasing the backup, the
+route finishes the release and returns `200`.
 
 **Response**:
 `{ status, checkpointKey, checkpointStatus, backup, messages, elapsedMs,
@@ -935,22 +968,36 @@ outcome, success }`. Refusals give `error`, `reason`, `outcome`, and `success: f
 | `404` | `reason: "no_backup"`. No rollback backup is waiting for verification. |
 | `409` | `reason: "not_parked"` (the daemon is usually still verifying automatically) or `"in_progress"` (another manual verification is running). |
 
-### GET /api/repair/integrity-check
+### POST /api/repair/integrity-check
 
-Run SQLite `quick_check` and `integrity_check`.
+Run SQLite `integrity_check` on the whole database. If it finds a problem, also
+run `quick_check`. Takes no body.
 
-**Response**: `{ ok, messages, quickCheck, fullCheck }`. `quickCheck` and
-`fullCheck` are each `{ ok, messages }`; the top-level `ok` and `messages`
-repeat `fullCheck`.
+**Response**: `{ ok, messages, quickCheck, fullCheck, clearedFindings }`.
+`quickCheck` and `fullCheck` are each `{ ok, messages }`; the top-level `ok` and
+`messages` repeat `fullCheck`. A result with problems is still `200`.
 
-Both checks scan the whole database. For routine checks, read
-`databaseIntegrity` in [`GET /health`](/api/health-status/#get-health).
+If the whole database passes, `clearedFindings` lists the tables that failed an
+earlier background check, and the daemon starts a new background check to update
+`databaseIntegrity`. It also starts one if the last check was incomplete. If
+anything fails, nothing is cleared.
+
+| Status | Meaning |
+|---|---|
+| `503` | `reason: "unavailable"`. The check could not start, or its result did not arrive in time; try again. A check that passed may already have cleared earlier findings. If the check was sent to the database, the daemon starts a new background check. |
+| `409` | `reason: "in_progress"`. Another manual integrity check or migration verification is running. |
+
+While the check runs, other database work waits, up to 15 minutes on a large
+database. For routine checks, read `databaseIntegrity` in
+[`GET /health`](/api/health-status/#get-health).
 
 ### POST /api/repair/rebuild-indexes
 
-Run the integrity check, a full-text index check with repair, and a re-embed
+Run the integrity check above, a full-text index check with repair, and a re-embed
 pass of up to 200 memories missing embeddings, across all agents. Takes no
-body.
+body. If the integrity check returns `503` or `409`, the request fails the same
+way, and the full-text index and embeddings are not touched. As above, a `503`
+can come after the check passed and cleared earlier findings.
 
 **Response** (`200`, also when a step finds a problem)
 
@@ -1127,14 +1174,14 @@ must not be bound to an agent or limited to projects.
 
 | Status | `reason` | When |
 |---|---|---|
-| `400` | `invalid_config` | The config file cannot be parsed. |
+| `400` | `invalid_config` | The config file is not valid. |
 | `401` | `missing_credential` | No principal. |
 | `403` | `permission`, `agent_not_permitted`, `project_not_permitted` | Not an unrestricted administrator. |
 | `404` | `config_not_found` | No config file. |
 | `409` | `pipeline_transition` | Another pause or resume is running. |
 | `409` | `config_symlink` | The config file is a symbolic link; it is not changed. |
 | `413` | `config_too_large` | The config file is too large. |
-| `503` | `pipeline_unavailable`, `config_read_deadline` | The pipeline runtime is not initialized, or the config read timed out. |
+| `503` | `pipeline_unavailable`, `config_read_deadline`, `config_busy` | The pipeline runtime is not initialized, the config read timed out, or another change to `agent.yaml` is still in progress. |
 | `500` | `pipeline_transition_failed` | The transition failed. The daemon tries to restore the previous file and runtime; the rollback can also fail. |
 
 ### POST /api/pipeline/resume

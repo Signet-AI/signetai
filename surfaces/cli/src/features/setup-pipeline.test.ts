@@ -1,6 +1,6 @@
 import "../../../../tests/support/connector-safety.js";
 import { describe, expect, it } from "bun:test";
-import { MODEL_DEFAULTS } from "@signet/core";
+import { MODEL_DEFAULTS, parseRoutingConfig, resolveRoutingDecision, validateRoutingReferences } from "@signet/core";
 import {
 	applyAggregateRecallRoute,
 	applySetupInferenceRoute,
@@ -22,24 +22,9 @@ describe("defaultExtractionModel", () => {
 });
 
 describe("buildSetupPipeline", () => {
-	it("keeps the reranker enabled even when extraction is turned off", () => {
-		expect(buildSetupPipeline("none")).toEqual({
-			enabled: false,
-			reranker: { enabled: true },
-		});
-	});
-
-	it("enables the full pipeline defaults when dreaming is enabled without extraction", () => {
-		expect(buildSetupPipeline("none", true)).toMatchObject({
-			enabled: true,
-			graph: { enabled: true },
-			reranker: { enabled: true },
-			autonomous: {
-				enabled: true,
-				allowUpdateDelete: true,
-				maintenanceMode: "execute",
-			},
-		});
+	it("writes only the pipeline choice and leaves defaults to the daemon normalizer", () => {
+		expect(buildSetupPipeline("none")).toEqual({ enabled: false });
+		expect(buildSetupPipeline("none", true)).toEqual({ enabled: true });
 	});
 
 	it("does not emit provider/model routing fields", () => {
@@ -199,6 +184,40 @@ describe("buildSetupInference", () => {
 		});
 	});
 
+	for (const [name, user] of [
+		["a workload", { workloads: { interactive: { target: "background/default" } } }],
+		["an agent", { agents: { reviewer: { pinnedTargets: { default: "background/default" } } } }],
+		["a policy", { policies: { mine: { mode: "automatic", defaultTargets: ["background/default"] } } }],
+		["a task class", { taskClasses: { review: { preferredTargets: ["background/default"] } } }],
+		["a workload that uses its policy", { workloads: { interactive: { policy: "background" } } }],
+		["a workload without a target or policy", { workloads: { interactive: {} } }],
+		[
+			"a workload that uses its task class",
+			{ workloads: { interactive: { target: "aggregation/default", taskClass: "memory_extraction" } } },
+		],
+	] as const) {
+		it(`keeps the generated target while ${name} points to it`, () => {
+			const generated = buildSetupInference("ollama", "qwen3:4b");
+			if (!generated) throw new Error("no generated route");
+			const inference: Record<string, unknown> = { ...generated };
+			for (const [section, entries] of Object.entries(user)) {
+				inference[section] = { ...Reflect.get(generated, section), ...entries };
+			}
+			const config: Record<string, unknown> = { inference };
+			applyAggregateRecallRoute(config, buildSetupAggregateRecall("ollama", "qwen3:4b"));
+
+			applySetupInferenceRoute(config, undefined);
+
+			const parsed = parseRoutingConfig(config);
+			if ("error" in parsed) throw new Error(parsed.error.message);
+			expect(Object.keys(parsed.value.targets).sort()).toEqual(["aggregation", "background"]);
+			expect(validateRoutingReferences(parsed.value)).toEqual([]);
+			expect(parsed.value.defaultPolicy).toBe("background");
+			expect(parsed.value.taskClasses).toHaveProperty("memory_extraction");
+			expect(parsed.value.workloads).not.toHaveProperty("memoryExtraction");
+		});
+	}
+
 	it("preserves custom inference routing when removing generated ACPX setup routing", () => {
 		const config: Record<string, unknown> = {
 			inference: {
@@ -351,5 +370,30 @@ describe("applyAggregateRecallRoute", () => {
 		const inference = config.inference as { defaultPolicy: string; policies: Record<string, unknown> };
 		expect(inference.defaultPolicy).toBe("custom");
 		expect(Object.keys(inference.policies)).toEqual(["custom"]);
+	});
+});
+
+describe("setup inference privacy (#2015)", () => {
+	it("records the chosen remote target's tier so memory extraction can route to it", () => {
+		const inference = buildSetupInference(
+			"openai-compatible",
+			"glm-5.3-flash",
+			[],
+			[],
+			undefined,
+			"https://open.bigmodel.cn/api/coding/paas/v4",
+		);
+		const parsed = parseRoutingConfig({ inference });
+		if ("error" in parsed) throw new Error(parsed.error.message);
+		const decision = resolveRoutingDecision(
+			parsed.value,
+			{ operation: "memory_extraction" },
+			{
+				targets: {
+					"background/default": { available: true, health: "healthy", circuitOpen: false, accountState: "ready" },
+				},
+			},
+		);
+		expect(decision.ok).toBe(true);
 	});
 });

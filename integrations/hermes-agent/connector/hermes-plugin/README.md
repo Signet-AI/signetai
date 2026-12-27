@@ -5,7 +5,7 @@ This is the `signet` memory provider plugin for Hermes Agent. It connects Hermes
 - adds Signet identity and memory context at session start
 - sends each prompt to Signet and adds the recall to the same turn
 - records each assistant reply with the daemon
-- returns Signet's summary guidance before Hermes compresses context, and sends the summary after
+- records a checkpoint before Hermes compresses context
 - sends the session transcript when the session ends
 - copies writes from Hermes's built-in memory tool into Signet
 - registers memory, agent-messaging, and board tools

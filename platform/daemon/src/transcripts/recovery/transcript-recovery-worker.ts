@@ -1,4 +1,4 @@
-import { spawnHidden as spawn, type ChildProcess } from "@signet/core";
+import { attempt, spawnHidden as spawn, type ChildProcess } from "@signet/core";
 import { createHash } from "node:crypto";
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 import { DbOwnerLineBuffer } from "../../db/owner/line-buffer";
 import { handleRecoveryStoreRequest, isRecoveryStoreRequest, RECOVERY_STORE_FRAME_BYTES } from "./store-transport";
+import { backgroundRunDirectories } from "../../inference/router/background-run";
 import { logger } from "../../runtime/logging/logger";
 import { hasNativeRuntimeAssets } from "../../runtime/update/native-runtime-assets";
 import { deriveSessionEndFallbackId } from "./session-end";
@@ -184,42 +185,39 @@ function nonEmptyString(...values: unknown[]): string | null {
 	return null;
 }
 
-function readMetadata(candidate: RecoveryCandidate, raw: string): TranscriptMetadata | null {
+const RECOVERY_METADATA_MAX_BYTES = 256 * 1024;
+
+function readMetadata(
+	candidate: RecoveryCandidate,
+	raw: string,
+	background: readonly string[],
+): TranscriptMetadata | null {
+	let sessionKey: string | null = null;
+	let project: string | null = null;
 	for (const line of raw.split(/\r?\n/, 100)) {
-		if (!line.trim()) continue;
-		let parsed: Record<string, unknown> | null = null;
-		try {
-			parsed = record(JSON.parse(line));
-		} catch {
-			continue;
-		}
+		const parsed = record(attempt(() => JSON.parse(line)));
 		if (!parsed) continue;
 		const payload = record(parsed.payload);
-		const sessionKey =
+		sessionKey ??=
 			candidate.harness === "codex"
 				? nonEmptyString(payload?.session_id, payload?.id, parsed.session_id, parsed.sessionId)
 				: nonEmptyString(parsed.sessionId, parsed.session_id, payload?.session_id, payload?.id);
 		if (!sessionKey) continue;
 		if (candidate.harness === "claude-code" && parsed.isSidechain === true) return null;
-		const project = nonEmptyString(payload?.cwd, parsed.cwd);
-		return { sessionKey, project, capturedAt: new Date(candidate.mtimeMs).toISOString() };
+		project = nonEmptyString(payload?.cwd, parsed.cwd);
+		if (project) break;
 	}
-
-	const fallback = basename(candidate.path, ".jsonl").match(
-		candidate.harness === "codex" ? /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i : /^(.+)$/,
-	)?.[1];
-	if (!fallback) return null;
-	return {
-		sessionKey: fallback,
-		project: null,
-		capturedAt: new Date(candidate.mtimeMs).toISOString(),
-	};
+	if (project && background.includes(project)) return null;
+	sessionKey ??=
+		basename(candidate.path, ".jsonl").match(
+			candidate.harness === "codex" ? /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i : /^(.+)$/,
+		)?.[1] ?? null;
+	return sessionKey ? { sessionKey, project, capturedAt: new Date(candidate.mtimeMs).toISOString() } : null;
 }
-
-const RECOVERY_METADATA_MAX_BYTES = 256 * 1024;
 
 async function readMetadataFromSource(
 	candidate: RecoveryCandidate,
+	background: readonly string[],
 	signal?: AbortSignal,
 ): Promise<TranscriptMetadata | null> {
 	throwIfAborted(signal);
@@ -229,11 +227,12 @@ async function readMetadataFromSource(
 		const buffer = Buffer.alloc(Math.min(candidate.size, RECOVERY_METADATA_MAX_BYTES));
 		const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
 		throwIfAborted(signal);
-		return readMetadata(candidate, buffer.subarray(0, bytesRead).toString("utf8"));
+		return readMetadata(candidate, buffer.subarray(0, bytesRead).toString("utf8"), background);
 	} finally {
 		await handle.close().catch(() => undefined);
 	}
 }
+
 function sourceMetadataFingerprint(candidate: RecoveryCandidate): string {
 	return createHash("sha256")
 		.update(String(candidate.size))
@@ -504,6 +503,7 @@ export async function runTranscriptRecoveryScanWithStore(
 		new Map(discoveredCandidates.map((candidate) => [`${candidate.harness}\0${candidate.path}`, candidate])).values(),
 	);
 	candidates.sort((a, b) => a.path.localeCompare(b.path));
+	const background = await backgroundRunDirectories();
 	const frontiers = await store.loadFrontiers();
 	const recoveryFingerprints = await store.loadFingerprints(candidates);
 	const resumableCandidates = candidates.filter((candidate) => {
@@ -537,7 +537,7 @@ export async function runTranscriptRecoveryScanWithStore(
 
 		let metadata: TranscriptMetadata | null;
 		try {
-			metadata = await readMetadataFromSource(candidate, options.signal);
+			metadata = await readMetadataFromSource(candidate, background, options.signal);
 		} catch (error) {
 			throwIfAborted(options.signal);
 			logger.debug("transcripts", "Transcript recovery metadata read failed", {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { resolveDefaultBasePath } from "@signet/core";
+import { resolveWorkspacePath } from "@signet/core";
 import { dbOwnerQuery, dbOwnerTransaction } from "../../db/owner/runtime";
 import { type SignetExportRecord, signetExportV1Adapter, TRANSCRIPT_IMPORT_LIMITS } from "./adapter";
 import { cleanupCancelledTranscriptImport, readTranscriptBytes, type TranscriptUploadScope } from "./bytes";
@@ -251,7 +251,7 @@ export function startTranscriptImportWorker(options: TranscriptImportWorkerOptio
 				await cleanupCancelledTranscriptImport(agentId, undefined, () => active);
 				if (!recovered) {
 					try {
-						await migrateTranscriptImports(options.workspaceRoot ?? resolveDefaultBasePath(), agentId, () => active);
+						await migrateTranscriptImports(options.workspaceRoot ?? resolveWorkspacePath().path, agentId, () => active);
 					} catch (error) {
 						if (!active) return;
 						const message = error instanceof Error ? error.message : String(error);

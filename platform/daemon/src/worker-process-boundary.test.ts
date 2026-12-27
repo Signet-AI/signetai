@@ -20,7 +20,6 @@ const compiledRuntimeLaunch =
 
 const intentionalProcessOwners: Readonly<Record<string, IntentionalProcessOwner>> = {
 	"daemon.ts": { count: 1, reason: "daemon replacement after an update" },
-	"db/integrity/integrity.ts": { count: 1, reason: "killable integrity worker runner" },
 	"db/owner/client.ts": { count: 1, reason: "exclusive synchronous SQLite owner" },
 	"harness/health/health.ts": { count: 1, reason: "killable connector health inspection child" },
 	"transcripts/recovery/transcript-recovery-supervisor.ts": {
@@ -35,11 +34,6 @@ const inProcessHelpers = [
 		name: "native source scanner",
 		path: "sources/providers/native-memory/native-memory-source-worker.ts",
 		required: [/\bnew Worker\s*\(/, /\bparentPort\b/],
-	},
-	{
-		name: "synthesis renderer",
-		path: "workers/synthesis/synthesis-render-worker.ts",
-		required: [/\bparentPort\b/],
 	},
 	{
 		name: "native embedding adapter",

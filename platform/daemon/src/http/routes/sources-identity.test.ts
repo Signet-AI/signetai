@@ -9,7 +9,6 @@ import { bindPrincipalAccess } from "../../auth/agent-access";
 import { readOrganization, organizationWrite, statement } from "../../auth/organization-store";
 import { localPrincipal, type Principal } from "../../auth/principal";
 import { closeDbAccessor } from "../../db/owner/accessor";
-import { clearSourceIndexProgressForTests } from "../../sources/lifecycle/index-progress";
 import { registerSourcesRoutes } from "./sources-routes";
 import { registerImportRoutes } from "./import-routes";
 import { resolveScopedAgentId } from "./utils";
@@ -46,7 +45,6 @@ beforeEach(async () => {
 	]);
 });
 afterEach(async () => {
-	clearSourceIndexProgressForTests();
 	await closeDbAccessor();
 	if (oldPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 	else process.env.SIGNET_PATH = oldPath;
@@ -82,7 +80,6 @@ function app(role: "admin" | "member", admitted = true): Hono {
 		startBridge: () => ({
 			syncExisting: async () => 0,
 			getLastSyncResult: () => ({ status: "complete", scanned: 0, indexed: 0, pausedSources: [] }),
-			cancel: () => {},
 			close: async () => {},
 		}),
 		purgeNativeSource: async () => 0,

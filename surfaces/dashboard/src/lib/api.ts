@@ -447,7 +447,6 @@ export interface DaemonStatus {
 		autonomous?: {
 			enabled?: boolean;
 			frozen?: boolean;
-			allowUpdateDelete?: boolean;
 			maintenanceMode?: "execute" | "observe";
 		};
 		extraction?: { provider?: string; model?: string };
@@ -623,7 +622,7 @@ export interface SourceHealth {
 	latestArtifactAt?: string | null;
 	failures?: { total: number; recoverable: number };
 	checkpoints?: { total: number; partial: number; stale: number };
-	purge?: { deletedArtifacts: number; orphanChunks: number };
+	purge?: { deletedArtifacts: number; retainedArtifacts?: number; orphanChunks: number };
 	semantic?: {
 		entities: number;
 		aspects: number;
@@ -664,7 +663,7 @@ export interface SignetSource {
 export interface SourceIndexJob {
 	readonly id: string;
 	readonly sourceId: string;
-	readonly status: "queued" | "running" | "complete" | "error";
+	readonly status: "queued" | "running" | "complete" | "paused" | "error";
 	readonly queuedAt: string;
 	readonly startedAt?: string;
 	readonly finishedAt?: string;
@@ -672,6 +671,7 @@ export interface SourceIndexJob {
 	readonly total?: number;
 	readonly indexed?: number;
 	readonly currentPath?: string;
+	readonly pauseReason?: string;
 	readonly error?: string;
 }
 
@@ -1163,9 +1163,16 @@ export const api = {
 	getStatus: () => getJSON<DaemonStatus>("/api/status"),
 	getIdentity: () => getJSON<DashboardIdentity>("/api/identity"),
 	connectHarness: (id: string, signal?: AbortSignal) =>
-		postJSONResult<{ success: boolean }>(`/api/harnesses/${encodeURIComponent(id)}/connect`, undefined, signal),
+		postJSONResult<{ success: boolean; kept?: readonly string[] }>(
+			`/api/harnesses/${encodeURIComponent(id)}/connect`,
+			undefined,
+			signal,
+		),
 	disconnectHarness: (id: string) =>
-		postJSONResult<{ success: boolean }>(`/api/harnesses/${encodeURIComponent(id)}/disconnect`, {}),
+		postJSONResult<{ success: boolean; kept?: readonly string[] }>(
+			`/api/harnesses/${encodeURIComponent(id)}/disconnect`,
+			{},
+		),
 	getHarnesses: () => getJSONResult<HarnessesResponse>("/api/harnesses"),
 	getHarnessHealth: (id: string) => getJSONResult<HarnessConnector>(`/api/harnesses/${encodeURIComponent(id)}/health`),
 	repairHarness: (id: string) =>

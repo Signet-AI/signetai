@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnSyncHidden } from "./child-process";
 import { inferPackageManagerFromExecutable } from "./package-manager-path";
+import { resolveAgentConfigFile } from "./workspace";
 import { parseSimpleYaml } from "./yaml";
 
 export type PackageManagerFamily = "bun" | "npm" | "pnpm" | "yarn";
@@ -23,6 +24,7 @@ export interface PackageManagerCommand {
 
 interface ResolvePackageManagerOptions {
 	agentsDir?: string;
+	agentConfig?: Record<string, unknown>;
 	env?: Record<string, string | undefined>;
 	userAgent?: string;
 	fallbackOrder?: PackageManagerFamily[];
@@ -91,36 +93,27 @@ function pickFirstAvailable(
 	return null;
 }
 
-function readConfiguredPackageManager(agentsDir: string | undefined): PackageManagerFamily | null {
-	if (!agentsDir) return null;
-
-	const configPaths = [join(agentsDir, "agent.yaml"), join(agentsDir, "AGENT.yaml"), join(agentsDir, "config.yaml")];
-
-	for (const path of configPaths) {
-		if (!existsSync(path)) continue;
-		try {
-			const yaml = parseSimpleYaml(readFileSync(path, "utf-8"));
-			const install = yaml.install as Record<string, unknown> | undefined;
-			const source = install?.source;
-			if (source === "fallback") return null;
-
-			const configured =
-				normalizePackageManager(install?.primary_package_manager) ||
-				normalizePackageManager(install?.package_manager) ||
-				normalizePackageManager(yaml.primary_package_manager) ||
-				normalizePackageManager(yaml.package_manager);
-
-			if (configured) return configured;
-		} catch {}
+function readConfiguredPackageManager(options: ResolvePackageManagerOptions): PackageManagerFamily | null {
+	const path = options.agentConfig || !options.agentsDir ? null : resolveAgentConfigFile(options.agentsDir);
+	try {
+		const yaml = options.agentConfig ?? (path ? parseSimpleYaml(readFileSync(path, "utf-8")) : {});
+		const install = yaml.install as Record<string, unknown> | undefined;
+		if (install?.source === "fallback") return null;
+		return (
+			normalizePackageManager(install?.primary_package_manager) ||
+			normalizePackageManager(install?.package_manager) ||
+			normalizePackageManager(yaml.primary_package_manager) ||
+			normalizePackageManager(yaml.package_manager)
+		);
+	} catch {
+		return null;
 	}
-
-	return null;
 }
 
 export function resolvePrimaryPackageManager(options: ResolvePackageManagerOptions = {}): PackageManagerResolution {
 	const available = detectAvailablePackageManagers(options.commandExists);
 	const fallbackOrder = options.fallbackOrder ?? DEFAULT_FALLBACK_ORDER;
-	const configuredFamily = readConfiguredPackageManager(options.agentsDir);
+	const configuredFamily = readConfiguredPackageManager(options);
 	const userAgentFamily = parsePackageManagerUserAgent(options.userAgent ?? options.env?.npm_config_user_agent);
 	let execPathForDetection = options.execPath ?? (typeof process !== "undefined" ? process.argv[0] : undefined);
 	const inferFromPath = (path: string | undefined): PackageManagerFamily | null =>

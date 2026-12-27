@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	BaseConnector,
 	type InstallResult,
@@ -8,12 +8,12 @@ import {
 	buildManagedExtensionContent,
 	isManagedExtensionFile,
 	managedExtensionFilePath,
+	capture,
 	removeManagedExtensionFile,
 	resolveSignetAgentId,
 	resolveInstallApiKey,
 	resolveSignetDaemonUrl,
 	resolveSignetWorkspacePath,
-	writeManagedExtensionFile,
 } from "@signet/connector-base";
 import {
 	clearConfiguredOhMyPiAgentDir,
@@ -66,6 +66,10 @@ export class OhMyPiConnector extends BaseConnector {
 		return "oh-my-pi.svg";
 	}
 
+	installHome(): string {
+		return getOhMyPiConfigPath();
+	}
+
 	private getManagedExtensionPath(): string {
 		return join(resolveOhMyPiExtensionsDir(), OH_MY_PI_MANAGED_FILENAME);
 	}
@@ -92,9 +96,9 @@ export class OhMyPiConnector extends BaseConnector {
 		if (strippedAgentsPath !== null) {
 			filesWritten.push(strippedAgentsPath);
 		}
+		const ledger = this.ledger(expandedBasePath);
 		const agentDir = resolveOhMyPiAgentDir();
 		const targetPath = managedExtensionFilePath(agentDir, OH_MY_PI_MANAGED_FILENAME);
-		const legacyPath = managedExtensionFilePath(agentDir, OH_MY_PI_LEGACY_MANAGED_FILENAME);
 
 		if (existsSync(targetPath) && !isManagedExtensionFile(targetPath, OH_MY_PI_MANAGED_MARKER)) {
 			throw new Error(
@@ -103,30 +107,24 @@ export class OhMyPiConnector extends BaseConnector {
 		}
 
 		for (const filePath of this.getManagedCandidatePaths(OH_MY_PI_MANAGED_FILENAME)) {
-			if (filePath === targetPath) continue;
-			removeManagedExtensionFile(filePath, OH_MY_PI_MANAGED_MARKER);
-		}
-		for (const filePath of this.getManagedCandidatePaths(OH_MY_PI_LEGACY_MANAGED_FILENAME)) {
-			if (filePath === legacyPath) continue;
-			removeManagedExtensionFile(filePath, OH_MY_PI_MANAGED_MARKER);
+			if (filePath !== targetPath) ledger.remove(filePath);
 		}
 
-		mkdirSync(dirname(targetPath), { recursive: true });
 		const managedContent = buildManagedOhMyPiExtensionContent({
 			signetPath: expandedBasePath,
 			daemonUrl: resolveSignetDaemonUrl() || MANAGED_DAEMON_URL_DEFAULT,
 			agentId: resolveSignetAgentId(),
 			apiKey: auth.apiKey,
 		});
-		if (writeManagedExtensionFile(targetPath, managedContent)) {
+		if (ledger.write(targetPath, managedContent, { mode: 0o600 })) {
 			filesWritten.push(targetPath);
 		}
 
-		removeManagedExtensionFile(legacyPath, OH_MY_PI_MANAGED_MARKER);
-
 		const configPath = getOhMyPiConfigPath();
 		const previousConfig = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
-		writeConfiguredOhMyPiAgentDir(agentDir);
+		writeConfiguredOhMyPiAgentDir(agentDir, process.env, (path, text) => {
+			ledger.write(path, text);
+		});
 		const nextConfig = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
 		if (previousConfig !== nextConfig) {
 			filesWritten.push(configPath);
@@ -141,7 +139,7 @@ export class OhMyPiConnector extends BaseConnector {
 		};
 	}
 
-	async uninstall(): Promise<UninstallResult> {
+	protected removeSignatures(): UninstallResult {
 		const filesRemoved: string[] = [];
 		for (const path of [
 			...this.getManagedCandidatePaths(OH_MY_PI_MANAGED_FILENAME),
@@ -153,7 +151,8 @@ export class OhMyPiConnector extends BaseConnector {
 		}
 
 		const configPath = getOhMyPiConfigPath();
-		if (existsSync(configPath)) {
+		if (filesRemoved.length > 0 && existsSync(configPath)) {
+			capture(configPath);
 			clearConfiguredOhMyPiAgentDir();
 			if (!existsSync(configPath)) {
 				filesRemoved.push(configPath);

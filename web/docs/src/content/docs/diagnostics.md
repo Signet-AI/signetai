@@ -46,7 +46,7 @@ When `signet daemon start` fails, it prints the exit code or signal and the last
 Fix the error the output names, then start again:
 
 - **Invalid config**: correct the field it names in `agent.yaml`. See [Configuration](/configuration/#validation).
-- **Port in use**: stop the other process on port 3850.
+- **Port in use**: stop the other process on port 3850, or set `SIGNET_PORT` to a free port.
 - **Workspace `missing` or `incomplete`**: run `signet workspace status`, then restore the configured path or run `signet setup` for it.
 
 ## The daemon is up but not ready
@@ -76,8 +76,10 @@ When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, 
 | Also in `databaseIntegrity` | Action |
 | --- | --- |
 | `repairGuidance` names `signet repair migration-verify` | Run [that command](/cli/operations/#signet-repair-migration-verify). |
-| `incrementalProgress.unverifiedIndexes` lists indexes | Run `GET /api/repair/integrity-check` at a quiet time to check the whole database. It can be slow on a large one. |
+| `incrementalProgress.unverifiedIndexes` lists indexes, rows too large to read in one slice, or a damaged or repaired table that could not be checked again | Run [`POST /api/repair/integrity-check`](/api/operations/#post-apirepairintegrity-check) at a quiet time to check the whole database. See below. |
 | Neither | The check is still running or stopped early. Look at `phase`, `incrementalProgress`, and the daemon log. |
+
+Signet remembers a table that failed a check until a check of that table passes. If you fix the data, the next background check usually clears it. If the table has since grown too large for the background check, or any table was created, renamed, or dropped, or the database was vacuumed, it stays listed. Run the full check to clear it. If the whole database passes, `clearedFindings` in the response names the tables it cleared, and the daemon starts a new background check to update `/health`. If anything still fails, every table stays listed. An index or row that is always too large for the background check is listed again by the next one, even though the full check passed. While the full check runs, other database work waits, up to 15 minutes on a large database.
 
 After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If that check finds corruption, the daemon blocks writes, and API requests that change data return 503. Restore the database from a verified backup.
 

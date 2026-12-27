@@ -1,4 +1,5 @@
 import type {
+	BaseAgentEndEvent,
 	BaseAgentMessage,
 	BaseExtensionContext,
 	BaseReadonlySessionManager,
@@ -20,10 +21,6 @@ export const HIDDEN_RECALL_CUSTOM_TYPE = "signet-oh-my-pi-hidden-recall";
 export const HIDDEN_SESSION_CONTEXT_CUSTOM_TYPE = "signet-oh-my-pi-session-context";
 export const HIDDEN_CLOCK_CUSTOM_TYPE = "signet-oh-my-pi-clock-context";
 
-export interface PreCompactionResult {
-	readonly guidelines?: string;
-	readonly summaryPrompt?: string;
-}
 export type OmpMessageAttribution = "user" | "agent";
 
 export interface OmpAgentMessage extends BaseAgentMessage {
@@ -68,11 +65,6 @@ export interface OmpSessionCompactingEvent {
 	readonly messages?: ReadonlyArray<unknown>;
 }
 
-export interface OmpSessionCompactingResult {
-	readonly context?: ReadonlyArray<string>;
-	readonly prompt?: string;
-}
-
 export interface OmpSessionCompactEvent {
 	readonly compactionEntry?: {
 		readonly summary?: string;
@@ -88,6 +80,7 @@ export interface OmpExtensionApi {
 	on(event: "session_start", handler: (event: unknown, ctx: OmpExtensionContext) => unknown): void;
 	on(event: "session_switch", handler: (event: OmpSessionSwitchEvent, ctx: OmpExtensionContext) => unknown): void;
 	on(event: "session_branch", handler: (event: OmpSessionSwitchEvent, ctx: OmpExtensionContext) => unknown): void;
+	on(event: "agent_end", handler: (event: BaseAgentEndEvent, ctx: OmpExtensionContext) => unknown): void;
 	on(event: "session_shutdown", handler: (event: unknown, ctx: OmpExtensionContext) => unknown): void;
 	on(event: "input", handler: (event: OmpInputEvent, ctx: OmpExtensionContext) => unknown): void;
 	on(
@@ -106,10 +99,7 @@ export interface OmpExtensionApi {
 	): void;
 	on(
 		event: "session.compacting",
-		handler: (
-			event: OmpSessionCompactingEvent,
-			ctx: OmpExtensionContext,
-		) => OmpSessionCompactingResult | Promise<OmpSessionCompactingResult | undefined> | undefined,
+		handler: (event: OmpSessionCompactingEvent, ctx: OmpExtensionContext) => unknown,
 	): void;
 	on(event: "session_compact", handler: (event: OmpSessionCompactEvent, ctx: OmpExtensionContext) => unknown): void;
 }

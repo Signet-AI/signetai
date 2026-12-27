@@ -15,7 +15,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
 	getSkillsRunnerCommand,
-	resolveDefaultBasePath,
+	resolveWorkspacePath,
 	resolvePrimaryPackageManager,
 	spawnHidden as spawn,
 } from "@signet/core";
@@ -25,7 +25,7 @@ import * as yauzl from "yauzl";
 import type { AuthMode } from "../../auth/index.js";
 import { type DbAccessor, getDbAccessor } from "../../db/owner/accessor.js";
 import { logger } from "../../runtime/logging/logger.js";
-import { type EmbeddingConfig, loadMemoryConfig } from "../../config/memory-config.js";
+import { type EmbeddingConfig, loadMemoryConfig, readRuntimeConfig } from "../../config/memory-config.js";
 import { uninstallSkillNode } from "../../workers/skills/graph.js";
 import {
 	type ReconcilerDeps,
@@ -35,7 +35,7 @@ import {
 import { jsonBody } from "../server/request-body";
 
 function getAgentsDir(): string {
-	return resolveDefaultBasePath();
+	return resolveWorkspacePath().path;
 }
 
 function getSkillsDir(): string {
@@ -1090,6 +1090,7 @@ export function mountSkillsRoutes(app: Hono, _authMode: AuthMode = "local"): voi
 
 		const packageManager = resolvePrimaryPackageManager({
 			agentsDir: getAgentsDir(),
+			agentConfig: readRuntimeConfig(getAgentsDir()).yaml,
 			env: process.env,
 		});
 		const skillsCommand = getSkillsRunnerCommand(packageManager.family, plan.args);

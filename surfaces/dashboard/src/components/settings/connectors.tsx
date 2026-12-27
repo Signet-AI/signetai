@@ -22,8 +22,15 @@ export function ConnectorsSection() {
 		setMessage(null);
 		try {
 			const result = action === "connect" ? await api.connectHarness(id) : await api.disconnectHarness(id);
+			const kept = result.data?.kept ?? [];
 			if (result.error || !result.data?.success) setError(result.error ?? `Could not ${action} this connector.`);
-			else setMessage(action === "connect" ? "Signet integration connected." : "Signet integration disconnected.");
+			else if (action === "connect") setMessage("Signet integration connected.");
+			else
+				setMessage(
+					kept.length > 0
+						? `Signet integration disconnected. Signet left these files in place, including saved copies of your originals: ${kept.join(", ")}`
+						: "Signet integration disconnected.",
+				);
 			await query.refresh();
 		} catch (failure) {
 			setError(failure instanceof Error ? failure.message : `Could not ${action} this connector.`);

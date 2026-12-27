@@ -152,13 +152,19 @@ describe("MCP route", () => {
 		}
 	});
 
+	it("tells clients there is no event stream instead of ending one they would reopen", async () => {
+		const response = await makeApp().request("/mcp", { method: "GET", headers: { Accept: "text/event-stream" } });
+		expect(response.status).toBe(405);
+		expect(response.headers.get("allow")).toBe("POST");
+	});
+
 	it("rejects requests when the in-flight admission cap is saturated", async () => {
 		const admission = createConcurrencyAdmission(1, { maxWaiters: 0 });
 		const release = await admission.acquire("local");
 		if (typeof release !== "function") throw new Error("expected grant");
 		__setMcpAdmissionForTests(admission);
 		try {
-			const res = await makeApp().request("/mcp", { method: "GET" });
+			const res = await makeApp().request("/mcp", { method: "POST" });
 			expect(res.status).toBe(503);
 			expect((await res.json()).error.message).toBe("Too many concurrent MCP requests (max 1); retry shortly");
 		} finally {
@@ -175,7 +181,7 @@ describe("MCP route", () => {
 			work++;
 		});
 		const controller = new AbortController();
-		const request = makeApp().request("/mcp", { method: "GET", signal: controller.signal });
+		const request = makeApp().request("/mcp", { method: "POST", signal: controller.signal });
 		controller.abort();
 		const response = await request;
 		expect(response.status).toBe(503);

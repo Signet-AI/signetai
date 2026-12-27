@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { workspaceLayoutStartup } from "./workspace/layout-startup";
-import { type ListenPlan, localAllReadScope } from "@signet/core";
+import type { ListenPlan } from "@signet/core";
 import { stopProjectionWorkers } from "./embeddings/vectors/projection-worker-client";
 import { stopContentCompute } from "./transcripts/content/client";
 import { abortHookUploadWork, purgeExpiredHookUploads } from "./transcripts/capture/hook-uploads";
@@ -8,38 +8,30 @@ import type { Server } from "node:net";
 import { stopAuthObservations } from "./auth/observations";
 import { LOCAL_AUTHOR } from "./auth/audit-owner";
 import { startClassificationRecovery } from "./memory/classifications/classifications";
-import { requestMemoryHead } from "./dreaming/head/head";
 import { stopPiAgentWorkers } from "./inference/providers/pi-agent-client";
 
 import "./http/server/bun-socket-polyfill";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { opendir, readFile as readFileAsync, stat as statAsync, unlink as unlinkAsync } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { opendir, readFile as readFileAsync, stat as statAsync } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Worker } from "node:worker_threads";
 import {
 	type AgentDefinition,
 	buildArchitectureDoc,
 	configuredRoutingTargetRefs,
 	DAEMON_RUNTIME_ENV,
 	formatWorkspacePreflightError,
-	identityModeManagesFiles,
-	loadConfiguredHarnesses,
-	loadIdentityMode,
 	loadSourcesConfig,
 	normalizeAgentRosterEntry,
 	parseRoutingConfig,
 	parseRoutingTargetRef,
-	parseSimpleYaml,
+	AGENT_CONFIG_FILE,
 	preflightWorkspace,
-	redactCredentials,
-	resolveDefaultBasePath,
+	resolveWorkspacePath,
 	resolveWorkspaceLayout,
 	routingTargetLocality,
 	spawnHidden as spawn,
-	stripSignetBlock,
 } from "@signet/core";
 import { watch } from "chokidar";
 import { Hono } from "hono";
@@ -54,19 +46,20 @@ import {
 import { bindWithRetry } from "./http/server/bind-with-retry";
 import { internalSelfHost, planDaemonListen, recordDaemonListen } from "./http/server/listen-plan";
 import { refuseOutsideLocalAuthority } from "./http/server/local-authority";
-import {
-	migrateConfig,
-	migrateEmbeddingBaseUrl,
-	migrateInferenceProviders,
-	migrateLegacyRoutingToRegistry,
-	migrateRetiredExtractionWriterConfig,
-	migrateRetiredMemoryPipelineRoutingV9,
-	migrateSessionSynthesisRoute,
-} from "./config/migration";
+import { migrateAgentConfig } from "./config/migration";
+import { openRuntimeConfig, reloadRuntimeConfig } from "./config/runtime-config-store";
 import { clearAllPresence, reconcileAcpDeliveries } from "./agents/cross-agent/messages";
+import { createIntegritySweepScheduler } from "./db/integrity/sweep-scheduler";
 import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-startup";
 import { initializeOperatorRestart, reconcileSupervisedRestart } from "./runtime/operator/restart";
-import { resolveDaemonRestartMode } from "./runtime/shutdown/restart";
+import {
+	awaitReplacedDaemon,
+	type DaemonLifecycleAccepted,
+	type DaemonLifecycleAction,
+	isPidAlive,
+	planDaemonLifecycle,
+	registerDaemonLifecycle,
+} from "./runtime/shutdown/lifecycle";
 import {
 	closeDbOwnerDuringShutdown,
 	createShutdownRequestGate,
@@ -142,11 +135,7 @@ import { initFeatureFlags } from "./config/feature-flags";
 import { writeFileIfChangedAsync } from "./sources/providers/filesystem/file-sync";
 import { completeFtsStartupRecovery } from "./db/integrity/fts-startup-recovery";
 import { stopHarnessHealth } from "./harness/health/health";
-import {
-	getSynthesisWorker as getSynthesisRenderWorker,
-	setSynthesisWorker as setSynthesisRenderWorker,
-	sweepStaleSessions,
-} from "./http/hooks/hooks";
+import { sweepStaleSessions } from "./http/hooks/hooks";
 import { closeSignetHttpServer, createSignetHttpServer } from "./http/server/server";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
 import {
@@ -164,21 +153,18 @@ import {
 	reloadAuthority,
 } from "./auth/organization-mode-transition";
 import { cancelRemoteAccess, teardownRemoteExposure } from "./http/server/remote-access";
-import { syncAgentWorkspaces } from "./harness/identity/sync";
+import { refreshIdentityFiles } from "./harness/identity/refresh";
 import { DbOwnedImportAdmissionLedger } from "./sources/imports/admission-ledger";
-import { admitImport } from "./sources/imports/inbox";
+import { admitImport, documentOutcome } from "./sources/imports/inbox";
+import { createManualInboxAdmission } from "./sources/imports/manual-inbox-admission";
 import {
+	INTEGRITY_SWEEP_CHECKPOINT_KEY,
 	MIGRATION_VERIFY_FAILED_STATUS,
 	MIGRATION_VERIFY_PARKED_STATUS,
 	nextIncrementalIntegrityRetryDelay,
-	readMigrationVerifyCheckpoint,
 	runIncrementalDatabaseIntegrityCheck,
 } from "./db/integrity/incremental";
-import {
-	getOrCreateInferenceRouter,
-	type InferenceStatusSummary,
-	isInferenceRouterConfigPath,
-} from "./inference/router/router.js";
+import { getOrCreateInferenceRouter, type InferenceStatusSummary } from "./inference/router/router.js";
 import { fetchInternal } from "./http/server/internal-fetch";
 import {
 	classifyPreviousDaemonExit,
@@ -190,11 +176,7 @@ import {
 } from "./runtime/service/lifecycle";
 import { closeInferenceProviderResolver, initInferenceProviderResolver } from "./inference/router/llm";
 import { logger } from "./runtime/logging/logger";
-import {
-	type ManualInboxAdmission,
-	type ManualInboxWorkerHandle,
-	startManualInboxWorker,
-} from "./sources/imports/manual-inbox-worker";
+import { type ManualInboxWorkerHandle, startManualInboxWorker } from "./sources/imports/manual-inbox-worker";
 import { mountMcpRoute } from "./http/mcp";
 import {
 	graphWriteCaps,
@@ -203,6 +185,7 @@ import {
 	readRuntimeConfig,
 	retiredDreamingIdentityFiles,
 } from "./config/memory-config";
+import { configuredHarnesses } from "./config/workspace-settings";
 import { registerGlobalMiddleware } from "./http/server/middleware";
 import {
 	cancelParkedMigrationReverify,
@@ -212,12 +195,7 @@ import {
 	registerParkedMigrationReverify,
 	runMigrationIntegrityVerifyGate,
 } from "./db/integrity/migration-verify";
-import {
-	configuredNativeMemorySources,
-	type NativeMemoryBridgeHandle,
-	resolveEmbeddingBridgeOptions,
-	startNativeMemoryBridge,
-} from "./sources/providers/native-memory/provider";
+import { type NativeMemoryBridgeHandle, startNativeMemoryBridge } from "./sources/providers/native-memory/provider";
 import { materializeEmbeddedWasmAssets, resolveEmbeddedWorkerPath } from "./runtime/update/native-runtime-assets";
 import {
 	DEFAULT_RETENTION,
@@ -284,12 +262,7 @@ import { registerSecretRoutes } from "./http/routes/secrets-routes.js";
 import { registerSessionRoutes } from "./http/routes/session-routes.js";
 import { mountSkillAnalyticsRoutes } from "./http/routes/skill-analytics.js";
 import { mountSkillsRoutes, setFetchEmbedding } from "./http/routes/skills.js";
-import {
-	cleanupSourceDeletionTombstones,
-	finalizeCancelledSourceIndexJob,
-	registerSourcesRoutes,
-	stopSourceIndexJobs,
-} from "./http/routes/sources-routes.js";
+import { registerSourcesRoutes } from "./http/routes/sources-routes.js";
 import {
 	AGENTS_DIR,
 	analyticsCollector,
@@ -348,28 +321,15 @@ import { restoreTranscriptBypasses } from "./transcripts/store/lifecycle";
 import { createTtlEvictionHandler } from "./sessions/ttl-finalizer";
 import { createSingleFlightRunner } from "./runtime/concurrency/single-flight-runner";
 import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "./runtime/service/single-instance-lock";
-import {
-	beginSourceIndexJob,
-	clearSourceIndexInFlight,
-	completeSourceIndexJobFromProgress,
-	failSourceIndexJob,
-	getSourceIndexJob,
-	markSourceIndexInFlight,
-	markSourceIndexJobRunning,
-	pauseSourceIndexJob,
-	trackSourceIndexRun,
-	updateSourceIndexJobProgress,
-	waitForSourceIndexRuns,
-} from "./sources/lifecycle/index-progress";
+import { cleanupSourceDeletionTombstones } from "./sources/lifecycle/source-removal";
+import { sourceRuns } from "./sources/lifecycle/source-runs";
+import { startSourceSchedule } from "./sources/lifecycle/source-schedule";
 import {
 	flushPendingSourceLifecycleTelemetry,
 	recordSourceConnected,
-	recordSourceIndexOperation,
-	sourceFailureClass,
 	trackSourceLifecycleWrite,
 } from "./telemetry/search/source-lifecycle";
 import { observeStartupRecoveryCompletion, runStartupRecovery } from "./db/integrity/startup-recovery";
-import { isReadyResponse } from "./workers/synthesis/protocol";
 import {
 	getPressureRecoveryOutcome,
 	getSystemPressure,
@@ -560,10 +520,10 @@ recallDbOwner = recallOwner;
 
 registerGlobalMiddleware(app);
 setGitMigrationControl(daemonMigrationControl);
-getOrCreateInferenceRouter(resolveDefaultBasePath());
+getOrCreateInferenceRouter(resolveWorkspacePath().path);
 
 mountHealthRoutes(app);
-mountProtectionRoutes(app, { workspacePath: process.env.SIGNET_PATH });
+mountProtectionRoutes(app, { workspacePath: AGENTS_DIR });
 mountMcpRoute(app);
 registerAuthRoutes(app);
 registerClassificationRoutes(app);
@@ -666,6 +626,7 @@ let memoryImportInFlight = false;
 
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let startupSourceSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let stopSourceSchedule: (() => void) | undefined;
 const SYNC_DEBOUNCE_MS = 2000;
 
 function startTelemetry(memoryCfg: ResolvedMemoryConfig): TelemetryCollector | undefined {
@@ -768,158 +729,8 @@ function startTelemetry(memoryCfg: ResolvedMemoryConfig): TelemetryCollector | u
 }
 
 async function syncHarnessConfigs() {
-	const identityMode = loadIdentityMode(AGENTS_DIR);
-	if (!identityModeManagesFiles(identityMode)) {
-		await cleanupStaleHarnessIdentity();
-		await ensureArchitectureDoc();
-		return;
-	}
-	const agentsMdPath = join(AGENTS_DIR, "AGENTS.md");
-	if (!existsSync(agentsMdPath)) return;
-	const activeHarnesses = new Set(loadConfiguredHarnesses(AGENTS_DIR));
-
-	const rawContent = await readFileAsync(agentsMdPath, "utf8");
-	const content = stripSignetBlock(rawContent);
-
-	const buildHeader = (targetName: string) => {
-		const files = [
-			{ name: "SOUL.md", desc: "Personality & tone" },
-			{ name: "IDENTITY.md", desc: "Agent identity" },
-			{ name: "USER.md", desc: "User profile & preferences" },
-			{ name: "MEMORY.md", desc: "Working memory context" },
-			{ name: "agent.yaml", desc: "Configuration & settings" },
-		];
-
-		const safe = (p: string) => p.replace(/[\n\r]/g, "");
-
-		const existingFiles = files.filter((f) => existsSync(join(AGENTS_DIR, f.name)));
-		const fileList = existingFiles.map((f) => `#   - ${safe(join(AGENTS_DIR, f.name))} (${f.desc})`).join("\n");
-
-		return `# ${targetName}
-# ============================================================================
-# AUTO-GENERATED from ${safe(agentsMdPath)} by Signet
-# Generated: ${new Date().toISOString()}
-#
-# DO NOT EDIT THIS FILE - changes will be overwritten
-# Edit the source file instead: ${safe(agentsMdPath)}
-#
-# Signet Agent Home: ${safe(AGENTS_DIR)}
-# Dashboard: http://127.0.0.1:3850
-# CLI: signet --help
-#
-# Related documents:
-${fileList}
-#
-# Memory commands: /remember <content> | /recall <query>
-# ============================================================================
-
-`;
-	};
-
-	const identityExtras = (
-		await Promise.all(
-			["SOUL.md", "IDENTITY.md", "USER.md", "MEMORY.md"].map(async (name) => {
-				const identityPath = join(AGENTS_DIR, name);
-				if (!existsSync(identityPath)) return "";
-				try {
-					const fileContent = (await readFileAsync(identityPath, "utf8")).trim();
-					if (!fileContent) return "";
-					if (
-						name === "MEMORY.md" &&
-						(
-							await requestMemoryHead<{ generated: boolean }>({
-								readScope: localAllReadScope({ kind: "own", agentId: "default" }),
-								action: "inspect",
-								agentId: "default",
-								content: fileContent,
-							})
-						).generated
-					)
-						return "";
-					const header = name.replace(".md", "");
-					return `\n## ${header}\n\n${name === "MEMORY.md" ? redactCredentials(fileContent) : fileContent}`;
-				} catch {
-					return "";
-				}
-			}),
-		)
-	)
-		.filter(Boolean)
-		.join("\n");
-
-	const composed = content + identityExtras;
-
-	const opencodeDir = join(homedir(), ".config", "opencode");
-	if (activeHarnesses.has("opencode") && existsSync(opencodeDir)) {
-		try {
-			const opencodeAgentsPath = join(opencodeDir, "AGENTS.md");
-			if (await writeFileIfChangedAsync(opencodeAgentsPath, buildHeader("AGENTS.md") + composed)) {
-				logger.sync.harness("opencode", "~/.config/opencode/AGENTS.md");
-			}
-		} catch (error) {
-			logger.sync.failed("opencode", error instanceof Error ? error : new Error(String(error)));
-		}
-	}
-
-	await syncAgentWorkspaces({
-		agentsDir: AGENTS_DIR,
-		onWorkspaceSynced: (name, workspaceAgentsPath) => {
-			logger.sync.harness(`openclaw:${name}`, workspaceAgentsPath);
-		},
-		onError: (name, error) => {
-			logger.error("sync", `Failed to sync agent workspace: ${name}`, error);
-		},
-	});
 	await ensureArchitectureDoc();
-}
-async function cleanupStaleHarnessIdentity(): Promise<void> {
-	const activeHarnesses = new Set(loadConfiguredHarnesses(AGENTS_DIR));
-	const targets: Array<{ path: string; harness: string }> = [];
-
-	const opencodeDir = join(homedir(), ".config", "opencode");
-	if (activeHarnesses.has("opencode") && existsSync(opencodeDir)) {
-		targets.push({ path: join(opencodeDir, "AGENTS.md"), harness: "opencode" });
-	}
-	if (activeHarnesses.has("gemini")) {
-		const geminiDir = join(homedir(), ".gemini");
-		if (existsSync(geminiDir)) {
-			targets.push({ path: join(geminiDir, "GEMINI.md"), harness: "gemini" });
-			try {
-				const settingsPath = join(geminiDir, "settings.json");
-				if (existsSync(settingsPath)) {
-					const parsed = JSON.parse(readFileSync(settingsPath, "utf8"));
-					const ctx =
-						typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>).context : null;
-					if (typeof ctx === "object" && ctx !== null) {
-						const fn = (ctx as Record<string, unknown>).fileName;
-						if (Array.isArray(fn) && typeof fn[0] === "string") {
-							const custom = resolve(geminiDir, fn[0]);
-							if (custom.startsWith(resolve(geminiDir) + sep) && custom !== join(geminiDir, "GEMINI.md")) {
-								targets.push({ path: custom, harness: "gemini" });
-							}
-						}
-					}
-				}
-			} catch {}
-		}
-	}
-
-	for (const { path: targetPath, harness } of targets) {
-		if (!existsSync(targetPath)) continue;
-		try {
-			const raw = await readFileAsync(targetPath, "utf8");
-			const lines = raw.split("\n").slice(0, 5);
-			const isGenerated = lines.some(
-				(line, i) =>
-					/^#\s+AUTO-GENERATED\s+from\s+.*\s+by\s+Signet/i.test(line) ||
-					(/^#\s+Auto-generated\s+from\s+/.test(line) && i + 1 < lines.length && /^#\s+Source:\s+/.test(lines[i + 1])),
-			);
-			if (isGenerated) {
-				await unlinkAsync(targetPath);
-				logger.sync.harness(harness, `cleaned stale generated file: ${targetPath}`);
-			}
-		} catch {}
-	}
+	await refreshIdentityFiles(AGENTS_DIR);
 }
 
 async function ensureArchitectureDoc(): Promise<void> {
@@ -1572,11 +1383,6 @@ function stopAcpDeliveryReconciliation(): void {
 	acpDeliveryReconciliationTimer = null;
 }
 
-function invalidateInferenceConfigForPath(path: string): void {
-	if (!isInferenceRouterConfigPath(AGENTS_DIR, path)) return;
-	getOrCreateInferenceRouter(AGENTS_DIR).invalidateConfig();
-}
-
 function applyAuthorityFromDisk(): void {
 	void reloadAuthority().then(
 		(applied) => logger.info("config", "Auth config reloaded from disk", { mode: applied?.mode ?? null }),
@@ -1610,21 +1416,8 @@ function startFileWatcher() {
 
 	const handleFileChange = (path: string) => {
 		logger.info("watcher", "File changed", { path });
-		const base = basename(path);
-		const isRuntimeConfig = base === "agent.yaml" || base === "AGENT.yaml" || base === "config.yaml";
-		if (isRuntimeConfig) {
-			try {
-				loadMemoryConfig(AGENTS_DIR);
-			} catch (error) {
-				logger.error(
-					"config",
-					"Rejected runtime config change",
-					error instanceof Error ? error : new Error("invalid runtime configuration"),
-				);
-				return;
-			}
-		}
-		invalidateInferenceConfigForPath(path);
+		const isRuntimeConfig = resolve(path) === resolve(AGENTS_DIR, AGENT_CONFIG_FILE);
+		if (isRuntimeConfig && !reloadRuntimeConfig(AGENTS_DIR)?.valid) return;
 		scheduleAutoCommit(path);
 
 		if (isRuntimeConfig) {
@@ -1653,16 +1446,7 @@ function startFileWatcher() {
 				});
 		}
 
-		const SYNC_TRIGGER_FILES = [
-			"agent.yaml",
-			"AGENT.yaml",
-			"config.yaml",
-			"AGENTS.md",
-			"SOUL.md",
-			"IDENTITY.md",
-			"USER.md",
-			"MEMORY.md",
-		];
+		const SYNC_TRIGGER_FILES = [AGENT_CONFIG_FILE, "AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md", "MEMORY.md"];
 		const normalizedForSync = path.replace(/\\/g, "/");
 		const isAgentSubdir = normalizedForSync.includes(`${AGENTS_DIR.replace(/\\/g, "/")}/agents/`);
 		if (SYNC_TRIGGER_FILES.some((f) => path.endsWith(f)) || isAgentSubdir) {
@@ -1684,15 +1468,12 @@ function startFileWatcher() {
 		}
 	};
 	watcher.on("change", handleFileChange);
-	configWatcher = watch(
-		["agent.yaml", "AGENT.yaml", "config.yaml"].map((name) => join(AGENTS_DIR, name)),
-		{
-			persistent: true,
-			ignoreInitial: true,
-			usePolling: true,
-			interval: 500,
-		},
-	);
+	configWatcher = watch(join(AGENTS_DIR, AGENT_CONFIG_FILE), {
+		persistent: true,
+		ignoreInitial: true,
+		usePolling: true,
+		interval: 500,
+	});
 	configWatcher.on("error", (error) =>
 		logger.error("watcher", "Config watcher error", error instanceof Error ? error : new Error(String(error))),
 	);
@@ -1702,7 +1483,6 @@ function startFileWatcher() {
 
 	watcher.on("unlink", (path) => {
 		logger.info("watcher", "File removed", { path });
-		invalidateInferenceConfigForPath(path);
 		if (path.endsWith("SIGNET-ARCHITECTURE.md")) {
 			void ensureArchitectureDoc();
 		}
@@ -1711,7 +1491,6 @@ function startFileWatcher() {
 
 	watcher.on("add", (path) => {
 		logger.info("watcher", "File added", { path });
-		invalidateInferenceConfigForPath(path);
 		scheduleAutoCommit(path);
 
 		const normalizedAddPath = path.replace(/\\/g, "/");
@@ -1835,20 +1614,8 @@ function executorForTargetRef(
 }
 
 async function syncAgentRoster(agentsDir: string): Promise<void> {
-	const paths = [join(agentsDir, "agent.yaml"), join(agentsDir, "AGENT.yaml")];
-	let roster: readonly AgentDefinition[] = [];
-	for (const p of paths) {
-		if (!existsSync(p)) continue;
-		try {
-			const yaml = parseSimpleYaml(readFileSync(p, "utf-8")) as Record<string, unknown>;
-			const agents = yaml.agents as Record<string, unknown> | undefined;
-			const raw = agents?.roster;
-			if (Array.isArray(raw)) {
-				roster = raw as AgentDefinition[];
-			}
-		} catch {}
-		break;
-	}
+	const agents = readRuntimeConfig(agentsDir).yaml.agents as Record<string, unknown> | undefined;
+	const roster: readonly AgentDefinition[] = Array.isArray(agents?.roster) ? (agents.roster as AgentDefinition[]) : [];
 	if (roster.length === 0) return;
 
 	const now = new Date().toISOString();
@@ -1879,30 +1646,21 @@ async function syncAgentRoster(agentsDir: string): Promise<void> {
 	logger.info("daemon", "Agent roster synced", { count: roster.length });
 }
 
-const INFERENCE_CONFIG_FILES = ["agent.yaml", "AGENT.yaml"] as const;
-
 function configuredInferenceMode(agentsDir: string): "local" | "remote" | "unknown" {
-	for (const name of INFERENCE_CONFIG_FILES) {
-		const path = join(agentsDir, name);
-		if (!existsSync(path)) continue;
-		try {
-			const routing = parseRoutingConfig(parseSimpleYaml(readFileSync(path, "utf-8")));
-			if (routing.ok && routing.value.enabled) {
-				const targets = configuredRoutingTargetRefs(routing.value).flatMap((ref) => {
-					const [targetId] = ref.split("/", 1);
-					const target = routing.value.targets[targetId];
-					return target ? [target] : [];
-				});
-				const localities = targets.map(routingTargetLocality);
-				if (localities.includes("remote")) return "remote";
-				if (localities.includes("unknown")) return "unknown";
-				return "local";
-			}
-		} catch {}
-		break;
+	try {
+		const routing = parseRoutingConfig(readRuntimeConfig(agentsDir).yaml);
+		if (!routing.ok || !routing.value.enabled) return "unknown";
+		const localities = configuredRoutingTargetRefs(routing.value).flatMap((ref) => {
+			const [targetId] = ref.split("/", 1);
+			const target = routing.value.targets[targetId];
+			return target ? [routingTargetLocality(target)] : [];
+		});
+		if (localities.includes("remote")) return "remote";
+		if (localities.includes("unknown")) return "unknown";
+		return "local";
+	} catch {
+		return "unknown";
 	}
-
-	return "unknown";
 }
 
 function buildTelemetryConfigSnapshot(agentsDir: string, memoryCfg: ResolvedMemoryConfig): TelemetryConfigSnapshot {
@@ -1914,7 +1672,7 @@ function buildTelemetryConfigSnapshot(agentsDir: string, memoryCfg: ResolvedMemo
 		embeddingProvider: memoryCfg.embedding.provider,
 		embeddingModel: memoryCfg.embedding.model,
 		inferenceMode: configuredInferenceMode(agentsDir),
-		harnesses: [...new Set(loadConfiguredHarnesses(agentsDir))].sort().join(","),
+		harnesses: [...new Set(configuredHarnesses(agentsDir))].sort().join(","),
 	};
 }
 
@@ -2216,12 +1974,12 @@ async function cleanup() {
 	stopMemoryImportPoller();
 	stopStaleSessionSweeper();
 	stopAcpDeliveryReconciliation();
-	await stopSourceIndexJobs();
+	stopSourceSchedule?.();
+	await sourceRuns.stop();
 	if (nativeMemoryBridge) {
 		await nativeMemoryBridge.close();
 		nativeMemoryBridge = null;
 	}
-	await waitForSourceIndexRuns();
 
 	if (heartbeatTimer) {
 		clearInterval(heartbeatTimer);
@@ -2309,16 +2067,6 @@ async function cleanup() {
 
 	await stopGitSyncTimer({ shutdown: true });
 	stopUpdateTimer();
-
-	const renderWorker = getSynthesisRenderWorker();
-	if (renderWorker !== null) {
-		setSynthesisRenderWorker(null);
-		await renderWorker.terminate().catch((e) => {
-			logger.debug("daemon", "render worker terminate failed", {
-				error: e instanceof Error ? e.message : String(e),
-			});
-		});
-	}
 
 	await recallDbOwner?.close();
 	recallDbOwner = null;
@@ -2533,6 +2281,14 @@ async function main() {
 		logger.warn("daemon", "Workspace layout upgrade did not run", workspaceLayoutStartup);
 	logger.info("daemon", "Network configured", { port: PORT, host: HOST, bindHost: BIND_HOST });
 	let lock: ReturnType<typeof acquireSingleInstanceLock>;
+	if (
+		!(await awaitReplacedDaemon(process.env, isPidAlive, (ms) => new Promise((resolve) => setTimeout(resolve, ms))))
+	) {
+		logger.error("daemon", "The daemon being replaced did not exit within 30s. Exiting.");
+		logger.shutdown(false);
+		process.exitCode = 1;
+		return;
+	}
 	try {
 		lock = acquireSingleInstanceLock(join(DAEMON_DIR, "daemon.lock"));
 	} catch (error) {
@@ -2557,19 +2313,13 @@ async function main() {
 	restartedHeartbeatPending = previousExit !== null && previousExit.classification !== "clean";
 	writeDaemonLifecycle(AGENTS_DIR, buildLifecycleRecord("starting"));
 	try {
-		migrateConfig(AGENTS_DIR);
-		migrateInferenceProviders(AGENTS_DIR);
-		migrateLegacyRoutingToRegistry(AGENTS_DIR);
-		migrateSessionSynthesisRoute(AGENTS_DIR);
-		migrateRetiredExtractionWriterConfig(AGENTS_DIR);
-		migrateEmbeddingBaseUrl(AGENTS_DIR);
-		migrateRetiredMemoryPipelineRoutingV9(AGENTS_DIR);
+		await migrateAgentConfig(AGENTS_DIR);
 	} catch (err) {
 		logger.warn("config-migration", "Config migration failed; continuing startup", {
 			error: err instanceof Error ? err.message : String(err),
 		});
 	}
-	const startupMemoryConfig = loadMemoryConfig(AGENTS_DIR);
+	const startupMemoryConfig = openRuntimeConfig(AGENTS_DIR).memory;
 	reloadAuthState(AGENTS_DIR);
 	dbOwnerClient = recallOwner;
 	await registerDbOwnerClient(MEMORY_DB, dbOwnerClient);
@@ -2783,76 +2533,6 @@ async function main() {
 		);
 	}
 
-	const { extensionPath } = getVectorRuntimeStatus();
-	const bundled = join(__dirname, "synthesis-render-worker.js");
-	const workerPath = existsSync(bundled)
-		? bundled
-		: (resolveEmbeddedWorkerPath("synthesis-render-worker") ??
-			join(__dirname, "workers/synthesis/synthesis-render-worker.ts"));
-	let synthWorker: Worker | null = null;
-	if (!migrationIntegrityWritesBlocked) {
-		try {
-			synthWorker = new Worker(workerPath);
-		} catch (err) {
-			logger.warn(
-				"daemon",
-				"synthesis worker creation failed — using sync rendering",
-				err instanceof Error ? err : undefined,
-			);
-		}
-	} else {
-		logger.warn("startup-recovery", "Skipping synthesis worker initialization because database writes are fail-closed");
-	}
-	let synthWorkerReady = false;
-	if (synthWorker) {
-		const w = synthWorker;
-		w.postMessage({ type: "init", dbPath: MEMORY_DB, vecExtensionPath: extensionPath ?? "" });
-		await new Promise<void>((res, rej) => {
-			const timer = setTimeout(() => {
-				rej(new Error("synthesis worker init timeout"));
-			}, 10_000);
-			const onErr = (err: unknown): void => {
-				clearTimeout(timer);
-				rej(err instanceof Error ? err : new Error(String(err)));
-			};
-			const onExit = (code: number): void => {
-				clearTimeout(timer);
-				rej(new Error(`worker exited during init (code=${code})`));
-			};
-			w.on("error", onErr);
-			w.on("exit", onExit);
-			w.once("message", (msg: unknown) => {
-				clearTimeout(timer);
-				w.removeListener("error", onErr);
-				w.removeListener("exit", onExit);
-				if (isReadyResponse(msg)) {
-					synthWorkerReady = true;
-					res();
-				} else {
-					rej(new Error("unexpected init response"));
-				}
-			});
-		}).catch((err) => {
-			logger.warn("daemon", "synthesis worker failed", err instanceof Error ? err : undefined);
-			w.terminate().catch((e) => {
-				logger.debug("daemon", "synthesis worker terminate failed", {
-					error: e instanceof Error ? e.message : String(e),
-				});
-			});
-		});
-	}
-	if (synthWorker && synthWorkerReady) {
-		setSynthesisRenderWorker(synthWorker);
-		synthWorker.on("error", (err) => {
-			logger.error("daemon", "synthesis worker error", err);
-			setSynthesisRenderWorker(null);
-		});
-		synthWorker.on("exit", (code) => {
-			logger.warn("daemon", `synthesis worker exited with code ${code}`);
-			setSynthesisRenderWorker(null);
-		});
-	}
-
 	if (!migrationIntegrityWritesBlocked) await syncAgentRoster(AGENTS_DIR);
 	else logger.warn("startup-recovery", "Skipping agent roster sync because database writes are fail-closed");
 
@@ -3057,49 +2737,36 @@ async function main() {
 					error: error instanceof Error ? error.message : String(error),
 				});
 			});
+	const runLifecycle = (
+		action: DaemonLifecycleAction,
+		reason: string,
+		preferredExecutablePath?: string,
+	): DaemonLifecycleAccepted => {
+		const plan = planDaemonLifecycle(action, {
+			env: process.env,
+			script: process.argv[1],
+			pid: process.pid,
+			overrides: { SIGNET_PORT: String(PORT), SIGNET_HOST: HOST, SIGNET_PATH: AGENTS_DIR },
+		});
+		if (plan.mode === "replacement") {
+			logger.info("daemon", "Spawning replacement daemon that waits for this process to exit", { reason });
+			spawn(preferredExecutablePath ?? process.execPath, [...plan.args], {
+				detached: true,
+				stdio: "ignore",
+				env: plan.env,
+			}).unref();
+		} else {
+			logger.info("daemon", "Daemon lifecycle request accepted", { reason, mode: plan.mode });
+		}
+		setTimeout(() => requestShutdown(`${reason}:${plan.mode}`, 0, undefined, reason !== "update"), 500);
+		return { accepted: true, action, mode: plan.mode };
+	};
+	registerDaemonLifecycle(runLifecycle);
 	initUpdateSystem(
 		CURRENT_VERSION,
 		AGENTS_DIR,
 		(preferredExecutablePath) => {
-			if (resolveDaemonRestartMode() === "service-manager") {
-				logger.info("daemon", "Update installed; releasing lock for launchd KeepAlive restart");
-				setTimeout(() => {
-					requestShutdown("update:launchd-restart", 0, undefined, false);
-				}, 500);
-				return;
-			}
-
-			const daemonScript = process.argv[1] ?? "";
-			if (!daemonScript) {
-				logger.warn("daemon", "Cannot self-restart: process.argv[1] is empty, falling back to clean exit");
-				setTimeout(() => {
-					requestShutdown("update:no-self-restart", 0, undefined, false);
-				}, 500);
-				return;
-			}
-
-			logger.info("daemon", "Spawning replacement daemon process", {
-				execPath: preferredExecutablePath ?? process.execPath,
-				script: daemonScript,
-			});
-
-			const replacement = spawn(preferredExecutablePath ?? process.execPath, [daemonScript], {
-				detached: true,
-				stdio: "ignore",
-				env: {
-					...process.env,
-					SIGNET_PORT: String(PORT),
-					SIGNET_HOST: HOST,
-					SIGNET_PATH: AGENTS_DIR,
-					SIGNET_DAEMON_ENTRYPOINT: "1",
-				},
-			});
-			replacement.unref();
-
-			logger.info("daemon", "Replacement daemon spawned, exiting current process");
-			setTimeout(() => {
-				requestShutdown("update:replacement-spawned", 0, undefined, false);
-			}, 500);
+			runLifecycle("restart", "update", preferredExecutablePath);
 		},
 		{
 			logger,
@@ -3150,47 +2817,10 @@ async function main() {
 			const agentId = resolveDaemonAgentId();
 			const layout = resolveWorkspaceLayout(AGENTS_DIR);
 			const importLedger = new DbOwnedImportAdmissionLedger(getDbAccessor(), { agentId });
-			const enabledMarker = join(layout.imports, ".manual-inbox-enabled");
-			const manualInboxAdmission: ManualInboxAdmission = {
-				isEnabled: async () => existsSync(enabledMarker),
-				enable: async () => {
-					mkdirSync(layout.imports, { recursive: true });
-					const tmp = `${enabledMarker}.tmp-${process.pid}`;
-					writeFileSync(tmp, "enabled\n", { mode: 0o600 });
-					renameSync(tmp, enabledMarker);
-				},
-				claim: async ({ key, fileName, bytes }) => {
-					const row = await importLedger.find(key);
-					if (row?.status === "imported" || row?.status === "duplicate") return null;
-					if (row?.status === "processing" && row.sourceId) return { ...row, status: "imported" };
-					const admitted =
-						row ??
-						(await admitImport({
-							root: AGENTS_DIR,
-							layout,
-							fileName,
-							bytes,
-							idempotencyKey: key,
-							ledger: importLedger,
-						}));
-					await importLedger.lease(key);
-					const retainedBytes = new Uint8Array(await Bun.file(admitted.originalPath).arrayBuffer());
-					return { key, fileName, originalPath: admitted.originalPath, bytes: retainedBytes, status: "processing" };
-				},
-				record: async (row) => {
-					await importLedger.transition(row.key, "processing", row.status, row.error, { sourceId: row.sourceId });
-				},
-				recordPublication: async (row) => {
-					await importLedger.recordPublication(row);
-				},
-				reconcile: async () => {
-					await importLedger.recoverExpiredLeases();
-				},
-			};
 			manualInboxWorkerHandle = startManualInboxWorker({
 				root: AGENTS_DIR,
 				inboxPath: layout.files,
-				admission: manualInboxAdmission,
+				admission: createManualInboxAdmission({ root: AGENTS_DIR, layout, ledger: importLedger }),
 				dispatchDocument: async (row) => {
 					if (!row.bytes) throw new Error("managed import original is unavailable");
 					const result = await importDocument({
@@ -3201,8 +2831,7 @@ async function main() {
 						agentId,
 						workspaceRoot: layout.root,
 					});
-					if (result.status.status === "failed") throw new Error(result.status.error);
-					return { status: result.status.status, sourceId: result.status.sourceId };
+					return documentOutcome(result.status);
 				},
 				dispatchTranscript: async (row) => {
 					if (!row.bytes) throw new Error("managed transcript original is unavailable");
@@ -3214,7 +2843,7 @@ async function main() {
 						bytes: row.bytes,
 						workspaceRoot: layout.root,
 					});
-					return { status: "imported", sourceId: staged.sourceId };
+					return { outcome: "imported", sourceId: staged.sourceId };
 				},
 			});
 		}
@@ -3325,7 +2954,7 @@ async function main() {
 			});
 		}
 		let retainedCorruptMaintenanceLogged = false;
-		const registerManualMigrationVerify = (onStart?: () => void, onSettle?: () => void): void => {
+		const registerManualMigrationVerify = (onStart?: () => void, onSettle?: () => void, resweep?: () => void): void => {
 			const owner = dbOwnerClient;
 			if (owner === null) return;
 			registerParkedMigrationReverify({
@@ -3340,6 +2969,7 @@ async function main() {
 				log: (message, details) => logger.info("startup-recovery", message, details),
 				onStart,
 				onSettle,
+				resweep,
 			});
 		};
 		deferredRuntimeScheduler.scheduleIntegrity(async (): Promise<void> => {
@@ -3370,14 +3000,32 @@ async function main() {
 			}
 			const migrationBackupPending = migrationBackupPath !== null;
 			if (owner === null) throw new Error("DB owner is unavailable for incremental integrity maintenance");
-			let integritySliceTimer: ReturnType<typeof setTimeout> | null = null;
-			let integritySlicePending = false;
 			let integrityRetryDelayMs = 0;
 			let migrationIntegrityGateActive = false;
 			let integrityGateCompleted = false;
-			let migrationWritersAllowed = Promise.resolve(true);
-			let runIntegritySlice: () => Promise<void>;
-			const scheduleIntegritySlice = (delayMs: number): void => {
+			let runIntegritySlice: () => Promise<number | null>;
+			const integritySweep = createIntegritySweepScheduler({
+				stopped: () => shuttingDown,
+				paused: () => globalVerifyInFlight,
+				runBatch: async () => {
+					try {
+						return await runIntegritySlice();
+					} catch (error) {
+						logger.error(
+							"startup-recovery",
+							"Incremental database integrity continuation rejected",
+							error instanceof Error ? error : undefined,
+						);
+						integrityRetryDelayMs = nextIncrementalIntegrityRetryDelay("unavailable", integrityRetryDelayMs);
+						if (!migrationIntegrityGateActive && !integrityGateCompleted) {
+							integrityGateCompleted = true;
+							deferredRuntimeGate.completeIntegrity();
+						}
+						return integrityRetryDelayMs;
+					}
+				},
+			});
+			const scheduleIntegritySlice = (): void => {
 				if (retainedMigrationCorrupt) {
 					if (!retainedCorruptMaintenanceLogged) {
 						retainedCorruptMaintenanceLogged = true;
@@ -3388,24 +3036,7 @@ async function main() {
 					}
 					return;
 				}
-				if (shuttingDown) return;
-				integritySlicePending = true;
-				if (globalVerifyInFlight || integritySliceTimer !== null) return;
-				integritySliceTimer = setTimeout(() => {
-					integritySliceTimer = null;
-					if (shuttingDown || globalVerifyInFlight) return;
-					integritySlicePending = false;
-					void runIntegritySlice().catch((error) => {
-						logger.error("startup-recovery", "Incremental database integrity continuation rejected", error);
-						integrityRetryDelayMs = nextIncrementalIntegrityRetryDelay("unavailable", integrityRetryDelayMs);
-						if (!migrationIntegrityGateActive && !integrityGateCompleted) {
-							integrityGateCompleted = true;
-							deferredRuntimeGate.completeIntegrity();
-						}
-						scheduleIntegritySlice(integrityRetryDelayMs);
-					});
-				}, delayMs);
-				integritySliceTimer.unref?.();
+				integritySweep.request();
 			};
 			let scheduledVerifyRuntimeGateReleased = false;
 			registerManualMigrationVerify(
@@ -3414,8 +3045,9 @@ async function main() {
 				},
 				() => {
 					globalVerifyInFlight = false;
-					if (integritySlicePending) scheduleIntegritySlice(0);
+					integritySweep.resume();
 				},
+				scheduleIntegritySlice,
 			);
 			const publishMigrationVerifyStatus = (
 				state: "healthy" | "corrupt" | "degraded",
@@ -3430,40 +3062,11 @@ async function main() {
 			};
 			if (migrationBackupPending && migrationBackupPath !== null) {
 				migrationIntegrityGateActive = true;
-				let migrationCheckpoint: Awaited<ReturnType<typeof readMigrationVerifyCheckpoint>> = {
-					attemptCount: 0,
-					status: "running",
-				};
-				try {
-					migrationCheckpoint = await readMigrationVerifyCheckpoint(
-						owner,
-						migrationVerifyCheckpointKey(migrationBackupPath),
-						5_000,
-					);
-				} catch (error) {
-					deferMigrationWriters();
-					migrationWritersAllowed = Promise.resolve(false);
-					logger.error(
-						"startup-recovery",
-						"Migration verification checkpoint read failed; retrying verification with writes blocked",
-						error instanceof Error ? error : undefined,
-					);
-					publishMigrationVerifyStatus("degraded", ["degraded:integrity-unverified"]);
-				}
-				const retainedTerminalCheckpoint =
-					migrationCheckpoint.status === MIGRATION_VERIFY_FAILED_STATUS ||
-					migrationCheckpoint.status === MIGRATION_VERIFY_PARKED_STATUS;
-				let resolveMigrationWriters: ((allowed: boolean) => void) | undefined;
-				if (retainedTerminalCheckpoint) {
-					migrationWritersAllowed = new Promise<boolean>((resolve) => {
-						resolveMigrationWriters = resolve;
-					});
-				}
 				let runMigrationVerifyGate: () => Promise<Awaited<ReturnType<typeof runMigrationIntegrityVerifyGate>>>;
 				const releaseVerifyLatch = (): void => {
 					if (!globalVerifyInFlight) return;
 					globalVerifyInFlight = false;
-					if (integritySlicePending) scheduleIntegritySlice(0);
+					integritySweep.resume();
 				};
 				const migrationVerifyGateOptions: Parameters<typeof runMigrationIntegrityVerifyGate>[0] = {
 					owner,
@@ -3524,13 +3127,6 @@ async function main() {
 								phase: result.phase,
 							});
 						}
-						if (resolveMigrationWriters !== undefined) {
-							const allowed =
-								result.phase !== "failed" &&
-								!(result.phase === "terminal" && migrationCheckpoint.status === MIGRATION_VERIFY_FAILED_STATUS);
-							resolveMigrationWriters(allowed);
-							resolveMigrationWriters = undefined;
-						}
 						if (result.phase === "incomplete" && result.admitted) void workerSettled.then(releaseVerifyLatch);
 						else releaseVerifyLatch();
 						return result;
@@ -3549,7 +3145,7 @@ async function main() {
 				setupRetry.run();
 			}
 
-			runIntegritySlice = async (): Promise<void> => {
+			runIntegritySlice = async () => {
 				if (retainedMigrationCorrupt) {
 					if (!retainedCorruptMaintenanceLogged) {
 						retainedCorruptMaintenanceLogged = true;
@@ -3559,16 +3155,12 @@ async function main() {
 						);
 					}
 					deferredRuntimeGate.completeVerifiedIntegrity(false);
-					integritySlicePending = false;
-					return;
+					return null;
 				}
-				if (globalVerifyInFlight) {
-					integritySlicePending = true;
-					return;
-				}
+				let nextDelayMs: number | null = null;
 				const result = await runIncrementalDatabaseIntegrityCheck({
 					owner,
-					checkpointKey: "database.quick-check",
+					checkpointKey: INTEGRITY_SWEEP_CHECKPOINT_KEY,
 					tablesPerRun: INCREMENTAL_INTEGRITY_TABLES_PER_RUN,
 					runBudgetMs: INCREMENTAL_INTEGRITY_RUN_BUDGET_MS,
 					ownerDeadlineMs: INCREMENTAL_INTEGRITY_OWNER_DEADLINE_MS,
@@ -3598,7 +3190,7 @@ async function main() {
 							foregroundQueuedJobs: ownerHealth.foregroundQueuedJobs,
 						});
 					}
-					scheduleIntegritySlice(integrityRetryDelayMs);
+					nextDelayMs = integrityRetryDelayMs;
 				}
 				if (result.phase !== "running" && result.phase !== "timed_out" && result.phase !== "unavailable") {
 					deferredRuntimeGate.completeVerifiedIntegrity(result.phase === "complete" && result.failedObjects === 0);
@@ -3607,8 +3199,9 @@ async function main() {
 					integrityGateCompleted = true;
 					deferredRuntimeGate.completeIntegrity();
 				}
+				return nextDelayMs;
 			};
-			scheduleIntegritySlice(0);
+			scheduleIntegritySlice();
 			if (owner.health().state === "failed") {
 				logger.error("startup-recovery", "DB owner failed during incremental integrity maintenance", undefined, {
 					ownerState: owner.health().state,
@@ -3642,16 +3235,8 @@ async function main() {
 				}
 			} catch {}
 
-			const writersAllowed = await migrationWritersAllowed;
-			if (!writersAllowed) {
-				logger.error(
-					"startup-recovery",
-					"Skipping startup DB writers because migration verification confirmed corruption",
-					undefined,
-					{
-						checkpointStatus: MIGRATION_VERIFY_FAILED_STATUS,
-					},
-				);
+			if (migrationIntegrityWritesBlocked) {
+				logger.warn("startup-recovery", "Skipping startup DB writers because database writes are fail-closed");
 				return;
 			}
 			importExistingMemoryFiles().catch((e) => {
@@ -3665,138 +3250,15 @@ async function main() {
 			startupSourceSyncTimer = setTimeout(() => {
 				startupSourceSyncTimer = null;
 				if (!nativeMemoryBridge) {
-					const configuredSources = loadSourcesConfig(AGENTS_DIR).sources;
-					const startupSourceJobs = new Map<string, string>();
-					const startupSources = new Map<string, (typeof configuredSources)[number]>();
-					const startupLifecycleWrites: Promise<void>[] = [];
-					const startupAgentId = resolveDaemonAgentId();
-					for (const source of configuredSources) {
-						if (!source.enabled || source.kind !== "obsidian") continue;
-						startupSources.set(source.id, source);
-						startupLifecycleWrites.push(trackSourceLifecycleWrite(recordSourceConnected(source, startupAgentId)));
-						const job = beginSourceIndexJob(source.id, "source-startup");
-						startupSourceJobs.set(source.id, job.id);
-						markSourceIndexInFlight(source.id);
-						markSourceIndexJobRunning(source.id, job.id);
-					}
-					nativeMemoryBridge = startNativeMemoryBridge(configuredNativeMemorySources(AGENTS_DIR), {
-						agentsDir: AGENTS_DIR,
-						includeConfiguredSources: true,
-						pollIntervalMs: 10_000,
-						sourceCleanupEnabled: true,
-						shouldCleanupSource: (source) => source.harness !== "obsidian",
-						sourceGraphEnabled: true,
-						workerOwnedIndexing: true,
-						...resolveEmbeddingBridgeOptions(memoryCfg.embedding, fetchEmbedding),
-						onFileIndexed: (event) => {
-							const sourceId = event.source.sourceId;
-							if (!sourceId) return;
-							const jobId = startupSourceJobs.get(sourceId);
-							if (!jobId) return;
-							updateSourceIndexJobProgress(sourceId, jobId, {
-								scanned: event.scanned,
-								total: event.total,
-								indexed: event.changed,
-								currentPath: event.filePath,
-								statusMessage: event.status,
-							});
-						},
+					nativeMemoryBridge = startNativeMemoryBridge();
+					void nativeMemoryBridge.syncExisting().catch((error: unknown) => {
+						logger.error(
+							"daemon",
+							"Failed to sync native memory sources",
+							error instanceof Error ? error : new Error(String(error)),
+						);
 					});
-					const startupRun = Promise.resolve()
-						.then(() => nativeMemoryBridge?.syncExisting())
-						.then(() => {
-							const syncResult = nativeMemoryBridge?.getLastSyncResult?.();
-							for (const [sourceId, jobId] of startupSourceJobs) {
-								const paused = syncResult?.pausedSources.find((result) => result.sourceId === sourceId);
-								if (syncResult?.status === "paused" && paused) {
-									pauseSourceIndexJob(sourceId, jobId, {
-										pauseReason: paused.pauseReason ?? "provider_unavailable",
-										resumeFrontier: paused.resumeFrontier,
-										scanned: paused.scanned,
-										indexed: paused.indexed,
-									});
-								} else {
-									completeSourceIndexJobFromProgress(sourceId, jobId);
-								}
-								const source = loadSourcesConfig(AGENTS_DIR).sources.find((entry) => entry.id === sourceId);
-								const job = getSourceIndexJob(sourceId);
-								if (source) {
-									startupLifecycleWrites.push(
-										trackSourceLifecycleWrite(
-											recordSourceIndexOperation({
-												source,
-												agentId: startupAgentId,
-												discovered: job?.scanned ?? 0,
-												accepted: job?.indexed ?? 0,
-												durationMs:
-													job?.startedAt && job.finishedAt
-														? Math.max(0, Date.parse(job.finishedAt) - Date.parse(job.startedAt))
-														: 0,
-												outcome: syncResult?.status === "paused" && paused ? "partial" : "success",
-												failureClass:
-													syncResult?.status === "paused" && paused
-														? sourceFailureClass(new Error("network provider unavailable"))
-														: undefined,
-												updateFreshness: syncResult?.status === "paused" && paused ? false : undefined,
-												searchable: syncResult?.status === "paused" && paused ? (job?.indexed ?? 0) > 0 : undefined,
-											}),
-										),
-									);
-								}
-							}
-						})
-						.catch((e) => {
-							for (const [sourceId, jobId] of startupSourceJobs) {
-								const source = loadSourcesConfig(AGENTS_DIR).sources.find((entry) => entry.id === sourceId);
-								const job = getSourceIndexJob(sourceId);
-								if (source) {
-									startupLifecycleWrites.push(
-										trackSourceLifecycleWrite(
-											recordSourceIndexOperation({
-												source,
-												agentId: startupAgentId,
-												discovered: job?.scanned ?? 0,
-												accepted: job?.indexed ?? 0,
-												failed: 1,
-												durationMs: job?.startedAt ? Math.max(0, Date.now() - Date.parse(job.startedAt)) : 0,
-												outcome: (job?.indexed ?? 0) > 0 ? "partial" : "failed",
-												failureClass: sourceFailureClass(e),
-												searchable: (job?.indexed ?? 0) > 0,
-											}),
-										),
-									);
-								}
-								failSourceIndexJob(sourceId, jobId, e);
-							}
-							const errDetails = e instanceof Error ? { message: e.message, stack: e.stack } : { error: String(e) };
-							logger.error("daemon", "Failed to sync native memory sources", undefined, errDetails);
-						})
-						.finally(async () => {
-							await Promise.allSettled(startupLifecycleWrites);
-							for (const [sourceId, jobId] of startupSourceJobs) {
-								try {
-									const source = startupSources.get(sourceId);
-									if (source) {
-										await finalizeCancelledSourceIndexJob({
-											source,
-											jobId,
-											agentsDir: AGENTS_DIR,
-											agentId: startupAgentId,
-										});
-									}
-								} catch (error) {
-									logger.warn("system", `Startup source-index finalization failed for source ${sourceId}`, {
-										error: error instanceof Error ? error.message : String(error),
-									});
-								} finally {
-									clearSourceIndexInFlight(sourceId);
-								}
-							}
-						});
-					for (const [sourceId, jobId] of startupSourceJobs) {
-						trackSourceIndexRun({ sourceId, jobId, kind: "startup", run: startupRun });
-					}
-					void startupRun;
+					stopSourceSchedule = startSourceSchedule({ agentsDir: AGENTS_DIR });
 				}
 			}, 30_000);
 			startupSourceSyncTimer.unref?.();

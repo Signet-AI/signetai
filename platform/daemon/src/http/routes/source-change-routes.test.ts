@@ -13,19 +13,20 @@ import { Hono } from "hono";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
 import { localPrincipal } from "../../auth/principal";
 import { closeDbAccessor } from "../../db/owner/accessor";
-import { clearSourceIndexProgressForTests } from "../../sources/lifecycle/index-progress";
+import { SourceRuns } from "../../sources/lifecycle/source-runs";
 import type { NativeMemoryBridgeHandle } from "../../sources/providers/native-memory/provider";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { registerSourceChangeRoutes } from "./source-change-routes";
 import { registerSourcesRoutes } from "./sources-routes";
 
 let dir = "";
+let runs = new SourceRuns();
 let previousPath: string | undefined;
 let fetchSpy: ReturnType<typeof spyOn> | undefined;
 
 beforeEach(async () => {
-	clearSourceIndexProgressForTests();
 	dir = mkdtempSync(join(tmpdir(), "signet-source-change-"));
+	runs = new SourceRuns();
 	for (const vault of ["vault-a", "vault-b"]) {
 		mkdirSync(join(dir, vault), { recursive: true });
 		writeFileSync(join(dir, vault, "Note.md"), "# Note\n");
@@ -41,8 +42,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	await runs.stop();
 	fetchSpy?.mockRestore();
-	clearSourceIndexProgressForTests();
 	await closeDbAccessor();
 	if (previousPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 	else process.env.SIGNET_PATH = previousPath;
@@ -58,6 +59,7 @@ function app(): Hono {
 	});
 	registerSourcesRoutes(hono, {
 		agentsDir: dir,
+		runs,
 		startBridge: () =>
 			({
 				syncExisting: async () => 0,

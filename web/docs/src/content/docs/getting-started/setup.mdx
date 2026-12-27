@@ -61,7 +61,7 @@ signet connect claude-code
 
 For a named Hermes profile, use `signet connect hermes --profile <name>`. See [Connect a harness](/harnesses/) for harness-specific requirements.
 
-If OpenClaw reports a missing Signet plugin package, install it with the CLI on the daemon's machine, then retry:
+If OpenClaw fails because its plugin package could not be installed, run this on the daemon's machine to see the package manager's error:
 
 ```bash
 signet setup --non-interactive --harness openclaw
@@ -281,7 +281,7 @@ Good to know:
 | `signet setup is interactive and requires a TTY.` | Use an interactive terminal or [headless setup](#headless-setup). |
 | `Another workspace is running at this address.` | Stop that daemon, or select its workspace, before you continue. |
 | `Could not start Signet.` or `Signet is not ready` | Run `signet doctor`. Setup keeps the workspace. |
-| `Workspace saved, but these agent integrations failed` | Run `signet sync`, then `signet setup`. |
+| `Workspace saved, but these agent integrations failed` | Run `signet connect <harness>` for each one, then `signet setup`. |
 | `Could not load the daemon or provider catalog.` | Check `signet status`, then select **Retry**. |
 
 Continue with [Your first session](/getting-started/first-session/) or [Diagnostics](/diagnostics/).

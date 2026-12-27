@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, unlink as fsUnlink } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, mkdtemp, readdir, rename, rm, unlink as fsUnlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { startManualInboxWorker, type ManualInboxAdmission, type ManualInboxRow } from "./manual-inbox-worker";
 
@@ -28,17 +28,19 @@ function admission(): ManualInboxAdmission & { rows: Map<string, ManualInboxRow>
 		},
 		async claim(input) {
 			calls.push(`claim:${input.fileName}`);
-			const prior = [...this.rows.values()].find((row) => row.fileName === input.fileName);
+			const prior = this.rows.get(input.key);
 			if (prior?.status === "imported" || prior?.status === "duplicate") return prior;
 			if (prior?.status === "processing" && prior.sourceId) {
 				const terminal = { ...prior, status: "imported" as const };
 				this.rows.set(input.key, terminal);
 				return terminal;
 			}
+			const kept = join(dirname(dirname(input.originalPath)), `kept-${input.key}`);
+			await writeFile(kept, input.bytes);
 			const row = {
 				key: input.key,
 				fileName: input.fileName,
-				originalPath: input.originalPath,
+				originalPath: kept,
 				bytes: input.bytes,
 				status: "processing" as const,
 			};
@@ -48,6 +50,7 @@ function admission(): ManualInboxAdmission & { rows: Map<string, ManualInboxRow>
 		async record(row) {
 			this.rows.set(row.key, row);
 		},
+		async reject() {},
 		async recordPublication(row) {
 			const prior = this.rows.get(row.key);
 			if (prior) this.rows.set(row.key, { ...prior, sourceId: row.sourceId });
@@ -80,7 +83,7 @@ describe("manual inbox worker", () => {
 				dispatched.push(row.fileName);
 				if (!row.bytes) throw new Error("expected retained bytes");
 				expect(new TextDecoder().decode(row.bytes)).toBe("hello");
-				return { status: "imported", sourceId: "import:note" };
+				return { outcome: "imported", sourceId: "import:note" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 20));
@@ -131,7 +134,7 @@ describe("manual inbox worker", () => {
 			settleMs: 0,
 			dispatchDocument: async () => {
 				dispatches++;
-				return { status: "imported", sourceId: "source:one" };
+				return { outcome: "imported", sourceId: "source:one" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 20));
@@ -157,7 +160,7 @@ describe("manual inbox worker", () => {
 			settleMs: 0,
 			dispatchDocument: async () => {
 				dispatches++;
-				return { status: "imported", sourceId: "source:durable" };
+				return { outcome: "imported", sourceId: "source:durable" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 20));
@@ -176,7 +179,7 @@ describe("manual inbox worker", () => {
 			settleMs: 0,
 			dispatchDocument: async () => {
 				dispatches++;
-				return { status: "imported", sourceId: "source:durable" };
+				return { outcome: "imported", sourceId: "source:durable" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 50));
@@ -201,7 +204,7 @@ describe("manual inbox worker", () => {
 			},
 			dispatchDocument: async () => {
 				dispatches++;
-				return { status: "imported", sourceId: "source:two" };
+				return { outcome: "imported", sourceId: "source:two" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 20));
@@ -222,7 +225,7 @@ describe("manual inbox worker", () => {
 			},
 			dispatchDocument: async () => {
 				dispatches++;
-				return { status: "imported", sourceId: "source:two" };
+				return { outcome: "imported", sourceId: "source:two" };
 			},
 		});
 		await new Promise((x) => setTimeout(x, 40));
@@ -240,5 +243,146 @@ describe("manual inbox worker", () => {
 		await w.stop();
 		expect(a.calls).toEqual([]);
 		expect(await Bun.file(join(r, "files", "x.md.part")).exists()).toBe(true);
+	});
+});
+
+async function inboxRun(
+	hooks: Pick<Parameters<typeof startManualInboxWorker>[0], "unlinkFile" | "renameFile">,
+): Promise<{ readonly inbox: string; readonly imported: string[] }> {
+	const r = await root();
+	const a = admission();
+	const inbox = join(r, "files");
+	const imported: string[] = [];
+	const worker = startManualInboxWorker({
+		root: r,
+		admission: a,
+		pollMs: 10,
+		settleMs: 0,
+		...hooks,
+		dispatchDocument: async (row) => {
+			imported.push(new TextDecoder().decode(row.bytes));
+			return { outcome: "imported", sourceId: `source:${row.key}` };
+		},
+	});
+	await new Promise((x) => setTimeout(x, 30));
+	await writeFile(join(inbox, "note.md"), "old");
+	await new Promise((x) => setTimeout(x, 200));
+	await worker.stop();
+	return { inbox, imported };
+}
+
+describe("manual inbox removal", () => {
+	test("keeps a file that replaces the entry before it is moved aside", async () => {
+		let replaced = false;
+		const run = await inboxRun({
+			renameFile: async (from, to) => {
+				if (!replaced) await writeFile(from, "new");
+				replaced = true;
+				await rename(from, to);
+			},
+		});
+		expect(run.imported).toEqual(["old", "new"]);
+		expect(await readdir(run.inbox)).toEqual([]);
+	});
+
+	test("keeps a file that takes the name after the entry is moved aside", async () => {
+		let replaced = false;
+		let inbox = "";
+		const run = await inboxRun({
+			renameFile: async (from, to) => {
+				inbox = dirname(from);
+				await rename(from, to);
+			},
+			unlinkFile: async (path) => {
+				if (!replaced) await writeFile(join(inbox || dirname(path), "note.md"), "new");
+				replaced = true;
+				await fsUnlink(path);
+			},
+		});
+		expect(run.imported).toEqual(["old", "new"]);
+		expect(await readdir(run.inbox)).toEqual([]);
+	});
+
+	test("keeps both when a new file takes the name before a changed one is put back", async () => {
+		let replaced = false;
+		const run = await inboxRun({
+			renameFile: async (from, to) => {
+				if (replaced) return rename(from, to);
+				replaced = true;
+				await writeFile(from, "changed");
+				await rename(from, to);
+				await writeFile(from, "newest");
+			},
+		});
+		expect(run.imported.toSorted()).toEqual(["changed", "newest", "old"]);
+		expect(await readdir(run.inbox)).toEqual([]);
+	});
+
+	test.each([
+		["every numbered name is taken", "note.md", Array.from({ length: 99 }, (_, i) => `note (${i + 2}).md`)],
+		["the name is as long as the filesystem allows", `a.${"x".repeat(253)}`, []],
+	])("puts a file back when its name is taken and %s", async (_case, name, others) => {
+		const r = await root();
+		const a = admission();
+		a.enabled = true;
+		const inbox = join(r, "files");
+		const aside = join(inbox, ".signet-removing-left");
+		await mkdir(aside, { recursive: true });
+		await writeFile(join(aside, name), "held");
+		for (const refused of [name, ...others]) await writeFile(join(inbox, refused), "");
+		const imported: string[] = [];
+		const worker = startManualInboxWorker({
+			root: r,
+			admission: a,
+			pollMs: 10,
+			settleMs: 0,
+			maxFiles: 200,
+			dispatchDocument: async (row) => {
+				imported.push(new TextDecoder().decode(row.bytes));
+				return { outcome: "imported", sourceId: `source:${row.key}` };
+			},
+		});
+		for (let i = 0; i < 100 && !imported.includes("held"); i++) await new Promise((x) => setTimeout(x, 20));
+		await worker.stop();
+		expect(imported).toEqual(["held"]);
+		expect((await readdir(inbox)).toSorted()).toEqual([name, ...others].toSorted());
+	});
+
+	test("puts back a file left aside by a stopped worker", async () => {
+		const r = await root();
+		const a = admission();
+		const inbox = join(r, "files");
+		let dispatches = 0;
+		let reached = false;
+		const start = (unlinkFile?: (path: string) => Promise<void>) =>
+			startManualInboxWorker({
+				root: r,
+				admission: a,
+				pollMs: 60_000,
+				settleMs: 0,
+				unlinkFile,
+				dispatchDocument: async () => {
+					dispatches++;
+					return { outcome: "imported", sourceId: "source:left" };
+				},
+			});
+		a.enabled = true;
+		await mkdir(inbox, { recursive: true });
+		await writeFile(join(inbox, "note.md"), "left");
+		const stopped = start(async () => {
+			reached = true;
+			throw new Error("process stopped");
+		});
+		await new Promise((x) => setTimeout(x, 60));
+		await stopped.stop();
+		expect(reached).toBe(true);
+		expect(await Bun.file(join(inbox, "note.md")).exists()).toBe(false);
+
+		const restarted = start();
+		await new Promise((x) => setTimeout(x, 100));
+		await restarted.stop();
+
+		expect(dispatches).toBe(1);
+		expect(await readdir(inbox)).toEqual([]);
 	});
 });

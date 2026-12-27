@@ -1,37 +1,36 @@
-import {
-	existsSync,
-	lstatSync,
-	mkdirSync,
-	readFileSync,
-	readdirSync,
-	readlinkSync,
-	rmSync,
-	unlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
 	BaseConnector,
 	type InstallResult,
 	type UninstallResult,
-	atomicWriteJson,
+	type CleanConfig,
 	buildSignetRuntimeEnv,
-	isChildOf,
 	isJsonObject,
-	isSignetGeneratedFile,
+	isSignetMcpServer,
+	projectIdentity,
+	removeFile,
+	removeGeneratedFile,
 	readTrimmedEnv,
-	resolveRemoteDaemonUrl,
 	resolveInstallApiKey,
 	readMcpLauncher,
 	type ResolvedCommand,
 	resolveSignetMcpCommand,
 	resolveHarnessMcpCommand,
-	resolveSignetWorkspacePath,
+	withoutMcpServer,
 } from "@signet/connector-base";
-import { expandHome, hasValidIdentity, loadIdentityMode } from "@signet/core";
+import { expandHome, hasValidIdentity, loadIdentityMode, resolveWorkspacePath } from "@signet/core";
 
 const SIGNET_FORGE_MARKER = "Managed by Signet (@signet/connector-forge)";
+
+export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
+	const configured = env.FORGE_CONFIG?.trim();
+	if (configured) return resolve(expandHome(configured));
+	const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+	const legacyPath = join(home, "forge");
+	return existsSync(legacyPath) ? legacyPath : join(home, ".forge");
+}
 
 type JsonObject = Record<string, unknown>;
 
@@ -73,7 +72,7 @@ function buildMcpServer(basePath: string, apiKey: string | undefined, existing?:
 	return {
 		command: mcp.command,
 		...(mcp.args && mcp.args.length > 0 ? { args: mcp.args } : {}),
-		env: { ...buildSignetRuntimeEnv({ basePath, apiKey: apiKey ?? null }), ...mcp.env },
+		env: { ...mcp.env, ...buildSignetRuntimeEnv({ basePath, apiKey: apiKey ?? null }) },
 	};
 }
 
@@ -81,25 +80,23 @@ export class ForgeConnector extends BaseConnector {
 	readonly name = "ForgeCode";
 	readonly harnessId = "forge";
 
+	installHome(): string {
+		return this.getForgeHome();
+	}
+
 	getIconAsset(): string {
 		return "forge.svg";
 	}
 
 	protected getForgeHome(): string {
-		const configured = readTrimmedEnv("FORGE_CONFIG");
-		if (configured) return resolve(expandHome(configured));
-
-		const legacyPath = join(getHomeDir(), "forge");
-		if (existsSync(legacyPath)) return legacyPath;
-
-		return join(getHomeDir(), ".forge");
+		return resolveHome();
 	}
 
 	getConfigPath(): string {
 		return this.getMcpConfigPath();
 	}
 	getConfigPaths(): readonly string[] {
-		return [this.getConfigPath(), this.getAgentsPath()];
+		return [this.getConfigPath(), this.identityTarget()];
 	}
 
 	async install(basePath: string): Promise<InstallResult> {
@@ -107,7 +104,7 @@ export class ForgeConnector extends BaseConnector {
 		const auth = await resolveInstallApiKey();
 		const filesWritten: string[] = [];
 		const configsPatched: string[] = [];
-		const expandedBasePath = expandHome(basePath || join(getHomeDir(), ".agents"));
+		const expandedBasePath = expandHome(basePath || resolveWorkspacePath().path);
 		const identityMode = loadIdentityMode(expandedBasePath);
 
 		if (!hasValidIdentity(expandedBasePath)) {
@@ -119,9 +116,9 @@ export class ForgeConnector extends BaseConnector {
 			};
 		}
 
-		let config: JsonObject;
+		let existing: ResolvedCommand | undefined;
 		try {
-			config = readJsonObject(this.getMcpConfigPath());
+			existing = readMcpLauncher(readMcpServers(readJsonObject(this.getMcpConfigPath())).signet);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			return {
@@ -132,28 +129,25 @@ export class ForgeConnector extends BaseConnector {
 			};
 		}
 
+		const ledger = this.ledger(expandedBasePath);
 		const strippedAgentsPath = this.stripLegacySignetBlock(expandedBasePath);
 		if (strippedAgentsPath !== null) filesWritten.push(strippedAgentsPath);
+		const warnings = auth.warning ? [auth.warning] : [];
 
-		const forgeHome = this.getForgeHome();
-		mkdirSync(forgeHome, { recursive: true });
-
+		const target = this.identityTarget();
 		if (identityMode === "managed") {
-			const agentsPath = this.generateAgentsMd(expandedBasePath);
-			if (agentsPath) filesWritten.push(agentsPath);
+			const projection = projectIdentity(ledger, expandedBasePath, target);
+			if (projection === "written" || projection === "unchanged") filesWritten.push(target);
+			if (projection === "user-owned") warnings.push(`Left ${target} unchanged: Signet did not generate it`);
 		} else {
-			const staleAgentsPath = this.getAgentsPath();
-			if (existsSync(staleAgentsPath)) {
-				try {
-					const raw = readFileSync(staleAgentsPath, "utf-8");
-					if (isSignetGeneratedFile(raw) || raw.includes(SIGNET_FORGE_MARKER)) rmSync(staleAgentsPath);
-				} catch {}
-			}
+			ledger.remove(target);
 		}
 
 		try {
-			this.registerMcpServer(config, expandedBasePath, auth.apiKey);
-			atomicWriteJson(this.getMcpConfigPath(), config);
+			const config = readJsonObject(this.getMcpConfigPath());
+			const signet = buildMcpServer(expandedBasePath, auth.apiKey, existing);
+			config.mcpServers = { ...readMcpServers(config), signet };
+			ledger.write(this.getMcpConfigPath(), `${JSON.stringify(config, null, 2)}\n`);
 			configsPatched.push(this.getMcpConfigPath());
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -165,69 +159,36 @@ export class ForgeConnector extends BaseConnector {
 			};
 		}
 
-		const skillsSource = join(expandedBasePath, "skills");
-		if (existsSync(skillsSource)) {
-			this.symlinkSkills(skillsSource, this.getSkillsPath());
-		}
+		warnings.push(...this.linkWorkspaceSkills(ledger, expandedBasePath, this.getForgeHome()));
 
 		return {
 			success: true,
 			message: "ForgeCode integration installed successfully",
-			warnings: auth.warning ? [auth.warning] : [],
+			warnings,
 			filesWritten,
 			configsPatched,
 		};
 	}
 
-	async uninstall(): Promise<UninstallResult> {
-		const filesRemoved: string[] = [];
-		const configsPatched: string[] = [];
+	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
+		return { [this.getMcpConfigPath()]: withoutMcpServer };
+	}
 
-		const agentsPath = this.getAgentsPath();
-		if (existsSync(agentsPath)) {
-			try {
-				const raw = readFileSync(agentsPath, "utf-8");
-				if (isSignetGeneratedFile(raw) || raw.includes(SIGNET_FORGE_MARKER)) {
-					rmSync(agentsPath, { force: true });
-					filesRemoved.push(agentsPath);
-				}
-			} catch {}
+	protected removeSignatures(): UninstallResult {
+		const agentsPath = this.identityTarget();
+		const filesRemoved = this.unlinkWorkspaceSkills(this.getForgeHome());
+		if (removeGeneratedFile(agentsPath)) filesRemoved.push(agentsPath);
+		else if (existsSync(agentsPath) && readFileSync(agentsPath, "utf-8").includes(SIGNET_FORGE_MARKER)) {
+			removeFile(agentsPath);
+			filesRemoved.push(agentsPath);
 		}
-
-		let config: JsonObject | null = null;
-		if (existsSync(this.getMcpConfigPath())) {
-			try {
-				config = readJsonObject(this.getMcpConfigPath());
-			} catch {
-				config = null;
-			}
-		}
-
-		const signetPath = config ? this.extractSignetPath(config) : null;
-		this.removeSkillSymlinks(filesRemoved, signetPath);
-
-		if (config) {
-			try {
-				const patched = this.removeMcpServer(config);
-				if (patched) {
-					if (Object.keys(config).length === 0) {
-						rmSync(this.getMcpConfigPath(), { force: true });
-						filesRemoved.push(this.getMcpConfigPath());
-					} else {
-						atomicWriteJson(this.getMcpConfigPath(), config);
-						configsPatched.push(this.getMcpConfigPath());
-					}
-				}
-			} catch {}
-		}
-
-		return { filesRemoved, configsPatched };
+		return { filesRemoved, configsPatched: this.cleanConfigs() };
 	}
 
 	isInstalled(): boolean {
 		try {
 			const config = readJsonObject(this.getMcpConfigPath());
-			return "signet" in readMcpServers(config);
+			return isSignetMcpServer(readMcpServers(config).signet);
 		} catch {
 			return false;
 		}
@@ -244,88 +205,12 @@ export class ForgeConnector extends BaseConnector {
 		);
 	}
 
-	private getAgentsPath(): string {
+	identityTarget(): string {
 		return join(this.getForgeHome(), "AGENTS.md");
-	}
-
-	private getSkillsPath(): string {
-		return join(this.getForgeHome(), "skills");
 	}
 
 	private getMcpConfigPath(): string {
 		return join(this.getForgeHome(), ".mcp.json");
-	}
-
-	private generateAgentsMd(basePath: string): string | null {
-		const sourcePath = join(basePath, "AGENTS.md");
-		if (!existsSync(sourcePath)) return null;
-
-		const raw = readFileSync(sourcePath, "utf-8");
-		const userContent = this.stripSignetBlock(raw).trim();
-		const extras = this.composeIdentityExtras(basePath);
-		const body = extras ? `${userContent}${extras}` : userContent;
-		const header = this.generateHeader(sourcePath, this.name);
-		const targetPath = this.getAgentsPath();
-		writeFileSync(targetPath, `# ${SIGNET_FORGE_MARKER}\n${header}${body}\n`, "utf-8");
-		return targetPath;
-	}
-
-	private registerMcpServer(config: JsonObject, basePath: string, apiKey: string | undefined): void {
-		const servers = readMcpServers(config);
-		servers.signet = buildMcpServer(basePath, apiKey, readMcpLauncher(servers.signet));
-		config.mcpServers = servers;
-	}
-
-	private removeMcpServer(config: JsonObject): boolean {
-		const servers = readMcpServers(config);
-		if (!("signet" in servers)) return false;
-		const { signet: _, ...rest } = servers;
-		if (Object.keys(rest).length === 0) {
-			Reflect.deleteProperty(config, "mcpServers");
-		} else {
-			config.mcpServers = rest;
-		}
-		return true;
-	}
-
-	private extractSignetPath(config: JsonObject): string | null {
-		const servers = config.mcpServers;
-		if (!isJsonObject(servers)) return null;
-		const signet = servers.signet;
-		if (!isJsonObject(signet)) return null;
-		const env = signet.env;
-		if (!isJsonObject(env)) return null;
-		const value = env.SIGNET_PATH;
-		return typeof value === "string" && value.length > 0 ? value : null;
-	}
-
-	private removeSkillSymlinks(filesRemoved: string[], signetPath: string | null): void {
-		const skillsDir = this.getSkillsPath();
-		if (!existsSync(skillsDir)) return;
-		const skillsSource = resolve(signetPath ?? resolveSignetWorkspacePath(), "skills");
-
-		let entries: string[];
-		try {
-			entries = readdirSync(skillsDir);
-		} catch {
-			return;
-		}
-
-		for (const entry of entries) {
-			const entryPath = join(skillsDir, entry);
-			try {
-				if (!lstatSync(entryPath).isSymbolicLink()) continue;
-				const rawTarget = readlinkSync(entryPath);
-				const target = resolve(skillsDir, rawTarget);
-				if (!isChildOf(target, skillsSource)) continue;
-				unlinkSync(entryPath);
-				filesRemoved.push(entryPath);
-			} catch {}
-		}
-
-		try {
-			if (readdirSync(skillsDir).length === 0) rmSync(skillsDir, { recursive: true, force: true });
-		} catch {}
 	}
 }
 

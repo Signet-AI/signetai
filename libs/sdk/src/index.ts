@@ -299,7 +299,7 @@ export class SignetClient extends SignetClientHelpers {
 
 	async createDocument(
 		opts: {
-			readonly source_type: "text" | "url" | "file";
+			readonly source_type: "text" | "url";
 			readonly content?: string;
 			readonly url?: string;
 			readonly title?: string;

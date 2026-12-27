@@ -10,15 +10,15 @@ import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import * as reads from "../../recall/scope/content-read";
 import { hashNormalizedBody } from "../../sources/lifecycle/artifact-body";
 import { type Counted, projectSourceHealth } from "../../sources/lifecycle/health";
-import { clearSourceIndexProgressForTests } from "../../sources/lifecycle/index-progress";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { purgeSelectedSourceItems, purgeSourceItems } from "../../sources/lifecycle/item-purge";
+import { sourceItems } from "../../sources/lifecycle/purge-tx";
 import { registerSourcesRoutes } from "./sources-routes";
 
 let dir = "";
 let previousPath: string | undefined;
 
 beforeEach(async () => {
-	clearSourceIndexProgressForTests();
 	dir = mkdtempSync(join(tmpdir(), "signet-source-health-"));
 	previousPath = process.env.SIGNET_PATH;
 	process.env.SIGNET_PATH = dir;
@@ -28,7 +28,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-	clearSourceIndexProgressForTests();
 	await closeDbAccessor();
 	if (previousPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 	else process.env.SIGNET_PATH = previousPath;
@@ -36,7 +35,12 @@ afterEach(async () => {
 });
 
 interface HealthBody {
-	readonly health: { readonly status: string; readonly error?: string; readonly importedConversations?: number };
+	readonly health: {
+		readonly status: string;
+		readonly error?: string;
+		readonly importedConversations?: number;
+		readonly purge: { readonly deletedArtifacts: number; readonly retainedArtifacts: number };
+	};
 	readonly stats: { readonly error?: string };
 }
 
@@ -93,7 +97,7 @@ const quiet = {
 	permission: "clear",
 	failures: 0,
 	checkpoints: { partial: 0, stale: 0 },
-	deletedArtifacts: 0,
+	retainedArtifacts: 0,
 	orphanChunks: 0,
 } as const;
 
@@ -155,4 +159,36 @@ test("an import source that owns conversations is healthy, not empty (#2291)", a
 	const body = await health(added.source.id);
 	expect(body.health.status).toBe("healthy");
 	expect(body.health.importedConversations).toBe(2);
+});
+
+test("a removed item leaves the source healthy unless its text remains (#2550)", async () => {
+	const source = discordSource();
+	const scope = {
+		sourceId: source.id,
+		agentId: "default",
+		at: "2026-05-25T00:00:00.000Z",
+		fence: () => true,
+	};
+	artifact(source, "source_discord_message", "discord://guild/1/channel/2/messages/3", {});
+	artifact(source, "source_discord_message", "discord://guild/1/channel/2/messages/4", {});
+	artifact(source, "source_discord_failure", "discord://source/failure", { recoverable: true });
+	expect((await health(source.id)).health.status).toBe("degraded");
+
+	await purgeSourceItems({ ...scope, sourcePaths: ["discord://guild/1/channel/2/messages/4"] });
+	await purgeSelectedSourceItems(scope, sourceItems.failuresBefore("discord", scope.at));
+	expect((await health(source.id)).health).toMatchObject({
+		status: "healthy",
+		purge: { deletedArtifacts: 2, retainedArtifacts: 0 },
+	});
+
+	artifact(source, "source_discord_message", "discord://guild/1/channel/2/messages/5", {});
+	getDbAccessor().withWriteTx((db) => {
+		db.prepare("UPDATE memory_artifacts SET is_deleted = 1 WHERE source_path LIKE '%/messages/5'").run();
+	});
+	expect((await health(source.id)).health).toMatchObject({
+		status: "degraded",
+		purge: { deletedArtifacts: 3, retainedArtifacts: 1 },
+	});
+	await purgeSelectedSourceItems(scope, sourceItems.retained());
+	expect((await health(source.id)).health.status).toBe("healthy");
 });

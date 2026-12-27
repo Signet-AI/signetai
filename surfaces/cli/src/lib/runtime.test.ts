@@ -6,6 +6,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { persistWorkspaceLayout } from "@signet/core";
+import { resolveDaemonLaunchSpec } from "./daemon-launch-spec.js";
 import {
 	DAEMON_JS_WORKER_FILES,
 	buildLaunchdDaemonPlist,
@@ -159,7 +160,7 @@ describe("resolveDaemonRuntimeCommand", () => {
 		const nodeName = process.platform === "win32" ? "node.exe" : "node";
 		const nodePath = join(root, "runtime", "node", "bin", nodeName);
 		mkdirSync(join(root, "runtime", "node", "bin"), { recursive: true });
-		writeFileSync(nodePath, "");
+		writeFileSync(nodePath, "", { mode: 0o755 });
 
 		expect(resolveDaemonRuntimeCommand({ SIGNET_DIR: root }, join("/usr/bin", nodeName), "")).toBe(nodePath);
 
@@ -172,7 +173,7 @@ describe("resolveDaemonRuntimeCommand", () => {
 		const bunPath = join(root, "bin", bunName);
 		try {
 			mkdirSync(join(root, "bin"), { recursive: true });
-			writeFileSync(bunPath, "");
+			writeFileSync(bunPath, "", { mode: 0o755 });
 			expect(
 				resolveDaemonRuntimeCommand(
 					{},
@@ -272,6 +273,7 @@ describe("buildSystemdDaemonStartArgs", () => {
 	it("starts daemon in a transient user service with explicit env and log routing", () => {
 		const args = buildSystemdDaemonStartArgs({
 			daemonPath: "/opt/signet/dist/daemon.js",
+			command: [process.execPath, "/opt/signet/dist/daemon.js"],
 			agentsDir: "/home/user/.agents",
 			port: 3850,
 			host: "127.0.0.1",
@@ -295,6 +297,7 @@ describe("buildSystemdDaemonStartArgs", () => {
 	it("propagates harness location overrides through systemd and launchd", () => {
 		const input = {
 			daemonPath: "/opt/signet/dist/daemon.js",
+			command: [process.execPath, "/opt/signet/dist/daemon.js"],
 			agentsDir: "/sandbox/.agents",
 			port: 3850,
 			host: "127.0.0.1",
@@ -331,6 +334,7 @@ describe("buildSystemdDaemonStartArgs", () => {
 	it("propagates the selected runtime through systemd and launchd", () => {
 		const input = {
 			daemonPath: "/opt/signet/runtime/daemon-js/daemon.js",
+			command: [process.execPath, "/opt/signet/runtime/daemon-js/daemon.js"],
 			runtime: "bun-js" as const,
 			agentsDir: "/home/user/.agents",
 			port: 3850,
@@ -360,6 +364,7 @@ describe("buildSystemdDaemonStartArgs", () => {
 			writeFileSync(wasmPath, "wasm");
 			const input = {
 				daemonPath,
+				command: [process.execPath, daemonPath],
 				runtime: "bun-js" as const,
 				agentsDir: "/home/user/.agents",
 				port: 3850,
@@ -381,6 +386,7 @@ describe("buildSystemdDaemonStartArgs", () => {
 	it("forwards the Bun inspector setting through the transient service boundary", () => {
 		const args = buildSystemdDaemonStartArgs({
 			daemonPath: "/opt/signet/dist/daemon.js",
+			command: [process.execPath, "/opt/signet/dist/daemon.js"],
 			agentsDir: "/home/user/.agents",
 			port: 3850,
 			host: "127.0.0.1",
@@ -395,6 +401,7 @@ describe("buildSystemdDaemonStartArgs", () => {
 	it("forwards Bun runtime options through the transient service boundary", () => {
 		const args = buildSystemdDaemonStartArgs({
 			daemonPath: "/opt/signet/dist/daemon.js",
+			command: [process.execPath, "/opt/signet/dist/daemon.js"],
 			agentsDir: "/home/user/.agents",
 			port: 3850,
 			host: "127.0.0.1",
@@ -409,6 +416,7 @@ describe("buildSystemdDaemonStartArgs", () => {
 	it("forwards a startup attempt identifier through service-manager boundaries", () => {
 		const input = {
 			daemonPath: "/opt/signet/dist/daemon.js",
+			command: [process.execPath, "/opt/signet/dist/daemon.js"],
 			agentsDir: "/home/user/.agents",
 			port: 3850,
 			host: "127.0.0.1",
@@ -423,9 +431,10 @@ describe("buildSystemdDaemonStartArgs", () => {
 		);
 	});
 
-	it("forwards only allowlisted telemetry variables through service-manager boundaries", () => {
+	it("forwards Signet variables but not unrelated secrets through service-manager boundaries", () => {
 		const input = {
 			daemonPath: "/opt/signet/dist/daemon.js",
+			command: [process.execPath, "/opt/signet/dist/daemon.js"],
 			agentsDir: "/home/user/.agents",
 			port: 3850,
 			host: "127.0.0.1",
@@ -436,7 +445,7 @@ describe("buildSystemdDaemonStartArgs", () => {
 				SIGNET_TELEMETRY_OPTOUT: "1",
 				SIGNET_TELEMETRY_DEPLOYMENT_ROLE: "ci",
 				SIGNET_TELEMETRY_INSTALL_CHANNEL: "package-manager",
-				SIGNET_TELEMETRY_SECRET: "must-not-cross-boundary",
+				AWS_SECRET_ACCESS_KEY: "must-not-cross-boundary",
 			},
 		};
 
@@ -455,13 +464,14 @@ describe("buildSystemdDaemonStartArgs", () => {
 		expect(plist).toContain("<key>SIGNET_TELEMETRY_OPTOUT</key>");
 		expect(plist).toContain("<key>SIGNET_TELEMETRY_DEPLOYMENT_ROLE</key>");
 		expect(plist).toContain("<key>SIGNET_TELEMETRY_INSTALL_CHANNEL</key>");
-		expect(args.join(" ")).not.toContain("SIGNET_TELEMETRY_SECRET");
-		expect(plist).not.toContain("SIGNET_TELEMETRY_SECRET");
+		expect(args.join(" ")).not.toContain("AWS_SECRET_ACCESS_KEY");
+		expect(plist).not.toContain("AWS_SECRET_ACCESS_KEY");
 	});
 
 	it("clears empty inspector settings at the service boundary", () => {
 		const input = {
 			daemonPath: "/opt/signet/dist/daemon.js",
+			command: [process.execPath, "/opt/signet/dist/daemon.js"],
 			agentsDir: "/home/user/.agents",
 			port: 3850,
 			host: "127.0.0.1",
@@ -485,6 +495,7 @@ describe("buildLaunchdDaemonPlist", () => {
 			mkdirSync(join(root, "connectors", "hermes-agent", "hermes-plugin"), { recursive: true });
 			const plist = buildLaunchdDaemonPlist({
 				daemonPath: join(root, "dist", "daemon.js"),
+				command: [process.execPath, join(root, "dist", "daemon.js")],
 				agentsDir: join(root, "workspace"),
 				runtime: "bun-js",
 				port: 3850,
@@ -503,6 +514,7 @@ describe("buildLaunchdDaemonPlist", () => {
 		if (process.platform !== "darwin") return;
 		const plist = buildLaunchdDaemonPlist({
 			daemonPath: "/opt/signet/dist/daemon.js",
+			command: [process.execPath, "/opt/signet/dist/daemon.js"],
 			agentsDir: "/Users/user/.agents",
 			port: 3850,
 			host: "127.0.0.1",
@@ -543,6 +555,7 @@ describe("buildLaunchdDaemonPlist", () => {
 		if (process.platform !== "darwin") return;
 		const plist = buildLaunchdDaemonPlist({
 			daemonPath: "/opt/signet/dist/daemon.js",
+			command: [process.execPath, "/opt/signet/dist/daemon.js"],
 			agentsDir: "/Users/user/.agents",
 			port: 3850,
 			host: "127.0.0.1",
@@ -559,6 +572,7 @@ describe("buildLaunchdDaemonPlist", () => {
 		if (process.platform !== "darwin") return;
 		const plist = buildLaunchdDaemonPlist({
 			daemonPath: "/opt/signet/dist/daemon.js",
+			command: [process.execPath, "/opt/signet/dist/daemon.js"],
 			agentsDir: "/Users/user/.agents",
 			port: 3850,
 			host: "127.0.0.1",
@@ -842,7 +856,10 @@ describe("startDaemon startup diagnostics", () => {
 			console.error = (...values: unknown[]) => errors.push(values.map(String).join(" "));
 
 			const startedAt = performance.now();
-			const started = await startDaemon(agentsDir, "compiled", daemonPath);
+			const started = await startDaemon(
+				agentsDir,
+				resolveDaemonLaunchSpec(process.env, { runtime: "compiled", daemonPath }),
+			);
 			const elapsedMs = performance.now() - startedAt;
 
 			expect(started).toBe(false);

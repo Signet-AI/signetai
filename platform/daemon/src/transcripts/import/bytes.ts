@@ -1,4 +1,4 @@
-import { loadSourcesConfig, resolveDefaultBasePath } from "@signet/core";
+import { loadSourcesConfig, resolveWorkspacePath } from "@signet/core";
 import { importClassification } from "../../memory/classifications/classifications";
 import { dbOwnerQuery, dbOwnerTransaction } from "../../db/owner/runtime";
 import {
@@ -223,7 +223,7 @@ export async function cleanupCancelledTranscriptImport(
 	for (const file of files) {
 		if (!active()) return;
 		if (file.storage_state === "sealed") {
-			const registered = loadSourcesConfig(resolveDefaultBasePath()).sources.find(
+			const registered = loadSourcesConfig(resolveWorkspacePath().path).sources.find(
 				(source) =>
 					source.kind === "import" &&
 					source.providerSettings?.agentId === agentId &&

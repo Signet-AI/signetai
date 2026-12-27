@@ -866,7 +866,10 @@ function newWorkspaceModels({ model, endpoint, providerFamily }: BenchModelConfi
 	};
 }
 
-function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSchema> & BenchModels) | null {
+function readBenchWorkspace(
+	agentsDir: string,
+	needsModel: boolean,
+): (z.infer<typeof workspaceAgentSchema> & BenchModels) | null {
 	if (!isSetUp(agentsDir)) return null;
 	const config: unknown = parseYaml(readFileSync(join(agentsDir, "agent.yaml"), "utf8"));
 	const routing = parseRoutingConfig(config);
@@ -881,8 +884,8 @@ function readBenchWorkspace(agentsDir: string): (z.infer<typeof workspaceAgentSc
 			endpoint: target.endpoint && target.executor !== "acpx" ? printableUrl(target.endpoint) : null,
 		})),
 	);
-	const turnedOff = !enabled && workspace.inference?.enabled !== undefined;
-	if (models.length === 0 && !turnedOff) throw new Error("The workspace has no inference target with a model");
+	if (needsModel && models.length === 0 && workspace.inference?.enabled !== false)
+		throw new Error("The workspace has no inference target with a model");
 	const keyed = Object.values(targets).filter(
 		({ account = "" }) => enabled && accounts[account]?.credentialRef === BENCH_CREDENTIAL_ENV,
 	);
@@ -957,7 +960,7 @@ async function main(): Promise<void> {
 	const useOpenRouterIngest = parsed.ingestOpenRouter && command === "ingest";
 	const port = parsed.port ?? (await findFreePort());
 	const baseUrl = `http://127.0.0.1:${port}`;
-	const existing = parsed.workspace ? readBenchWorkspace(join(parsed.workspace, "agents")) : null;
+	const existing = parsed.workspace ? readBenchWorkspace(join(parsed.workspace, "agents"), resolvesPlan) : null;
 	const model = resolveBenchModel();
 	const { dreaming, keyFor, providerFamily } = existing ?? newWorkspaceModels(model);
 	const apiKey = resolveBenchApiKey(process.env, providerFamily);

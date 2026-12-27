@@ -30,7 +30,7 @@ The connector writes two files:
 
 | File | Purpose |
 |---|---|
-| `<agent dir>/extensions/signet-pi.js` | The extension. Signet rewrites it on `signet connect`, and on `signet sync` when `pi` is listed under `harnesses` in `agent.yaml`. Do not edit it. |
+| `<agent dir>/extensions/signet-pi.js` | The extension. Signet rewrites it on `signet connect` and `signet sync`. Do not edit it. |
 | `~/.config/signet/pi.json` | Records the Pi agent directory Signet installed into. Uses `$XDG_CONFIG_HOME` when set. |
 
 The agent directory is `PI_CODING_AGENT_DIR` when set, then the directory recorded in `pi.json`, then `~/.pi/agent`. Other Pi extensions are left alone.
@@ -45,7 +45,8 @@ Start a new Pi process after connecting so it loads the extension.
 | `input` | Sends the prompt and requests recall. | [`user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) |
 | `before_agent_start` | Adds one hidden message with any session context, recall, and the current time. | None |
 | `context` | Checks for agent messages and queues them for the next prompt. | [`notifications`](/api/sessions-hooks/#post-apihooksnotifications) |
-| `session_before_compact` | Reports the compaction. | [`pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) |
+| `agent_end` | Records everything the assistant wrote since your last message. | [`stop`](/api/sessions-hooks/#post-apihooksstop) |
+| `session_before_compact` | Records a checkpoint. | [`pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) |
 | `session_compact` | Sends the compaction summary and requests fresh session context. | [`compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete), `session-start` |
 | `session_before_switch`, `session_before_fork` | Ends the previous session with its transcript. | [`session-end`](/api/sessions-hooks/#post-apihookssession-end) |
 | `session_switch`, `session_fork` | Starts the new session. | `session-start` |

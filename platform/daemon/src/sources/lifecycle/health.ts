@@ -10,7 +10,7 @@ export interface SourceHealthInputs {
 	readonly evidence: readonly Counted[];
 	readonly failures: number;
 	readonly checkpoints: { readonly partial: number; readonly stale: number };
-	readonly deletedArtifacts: number;
+	readonly retainedArtifacts: number;
 	readonly orphanChunks: number;
 }
 
@@ -27,7 +27,7 @@ export function projectSourceHealth(inputs: SourceHealthInputs): ProjectedSource
 		inputs.failures > 0 ||
 		inputs.checkpoints.partial > 0 ||
 		inputs.checkpoints.stale > 0 ||
-		inputs.deletedArtifacts > 0 ||
+		inputs.retainedArtifacts > 0 ||
 		inputs.orphanChunks > 0;
 	if (degraded) return { status: "degraded" };
 	if (inputs.evidence.some((count) => count.ok && count.value > 0)) return { status: "healthy" };

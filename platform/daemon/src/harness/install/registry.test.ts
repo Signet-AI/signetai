@@ -14,7 +14,7 @@ class HealthyConnector extends BaseConnector {
 		return { success: true, message: "installed", filesWritten: [] };
 	}
 
-	async uninstall(): Promise<UninstallResult> {
+	protected async removeSignatures(): Promise<UninstallResult> {
 		return { filesRemoved: [] };
 	}
 
@@ -69,9 +69,9 @@ class BrokenHealthConnector extends HealthyConnector {
 
 test("enumeration follows the supplied registry and isolates connector failures", async () => {
 	const registry: HarnessRegistry = {
-		alpha: async () => HealthyConnector,
-		bravo: async () => NeedsAuthConnector,
-		charlie: async () => BrokenHealthConnector,
+		alpha: async () => new HealthyConnector(),
+		bravo: async () => new NeedsAuthConnector(),
+		charlie: async () => new BrokenHealthConnector(),
 		missing: async () => {
 			throw new Error("bundle missing");
 		},
@@ -154,7 +154,7 @@ test("installation markers do not report disabled or missing Codex runtime as he
 			writeFileSync(join(dir, "config.toml"), `[plugins."signet@signet-local"]\nenabled = ${enabled}\n`);
 			const result = await inspectRegisteredConnector(
 				"codex",
-				async () => FixtureCodex,
+				async () => new FixtureCodex(),
 				true,
 				null,
 				new Date().toISOString(),
@@ -178,7 +178,7 @@ test("unreadable installation files are an unavailable inspection, not a broken 
 	expect(health).toEqual({ status: "unknown", message: "Health inspection failed: configuration unavailable" });
 	const result = await inspectRegisteredConnector(
 		"alpha",
-		async () => UnreadableConnector,
+		async () => new UnreadableConnector(),
 		true,
 		null,
 		new Date().toISOString(),

@@ -751,11 +751,24 @@ inference:
 				expect((await save(unchanged)).status).toBe(200);
 				expect(readFileSync(agentPath, "utf-8")).toBe(unchanged);
 
+				const retiredPath = join(state.AGENTS_DIR, "AGENT.yaml");
+				const saveRetired = (content: string) =>
+					app.request("/api/config", {
+						method: "POST",
+						headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+						body: JSON.stringify({ file: "AGENT.yaml", content }),
+					});
+				if (!existsSync(retiredPath)) {
+					expect((await saveRetired("memory:\n  pipelineV2:\n    paused: true\n")).status).toBe(200);
+					expect(readFileSync(agentPath, "utf-8")).toBe(unchanged);
+					rmSync(retiredPath, { force: true });
+				}
+
 				rmSync(agentPath);
 				writeFileSync(configPath, "memory:\n  pipelineV2:\n    paused: true\n");
-				expect((await save(unchanged)).status).toBe(409);
+				expect((await save("memory:\n  pipelineV2:\n    paused: true\n")).status).toBe(409);
 				expect(existsSync(agentPath)).toBe(false);
-				expect((await save("memory:\n  pipelineV2:\n    paused: true\n")).status).toBe(200);
+				expect((await save(unchanged)).status).toBe(200);
 			} finally {
 				if (originalConfig === null) rmSync(configPath, { force: true });
 				else writeFileSync(configPath, originalConfig);

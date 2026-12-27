@@ -17,6 +17,7 @@ struct Envelope {
     payload: rmpv::Value,
     #[serde(default)]
     escaped_utf16: bool,
+    admission: Option<signet_core::maintenance_contract::OwnerAdmission>,
 }
 
 #[derive(Serialize)]
@@ -49,6 +50,8 @@ impl From<Error> for WireError {
             Error::Invalid(_) => "INVALID_REQUEST",
             Error::Unsupported(_) => "UNSUPPORTED",
             Error::Deadline => "DEADLINE",
+            Error::OwnerOrphaned => "OWNER_ORPHANED",
+            Error::OwnerRetiring => "DB_OWNER_RETIRING",
             Error::SnapshotExpired => "SNAPSHOT_EXPIRED",
             Error::RestartRequired => "RESTART_REQUIRED",
             Error::LimitExceeded(_) => "LIMIT_EXCEEDED",
@@ -177,6 +180,10 @@ pub const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "integrity.checkpointResolveParked",
+        mutating: true,
+    },
+    Operation {
+        name: "integrity.fullCheck",
         mutating: true,
     },
     Operation {
@@ -472,6 +479,7 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     | "integrity.checkpointAttempt"
                     | "integrity.checkpointTerminal"
                     | "integrity.checkpointResolveParked"
+                    | "integrity.fullCheck"
                     | "integrity.telemetryRepair"
                     | "recovery.startupStep"
                     | "telemetry.cliEnqueue"
@@ -481,7 +489,13 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
             ) =>
             {
                 let fingerprint = request_fingerprint(op, &payload)?;
-                instance.maintenance_call(op, payload, envelope.request_id.as_deref(), &fingerprint)
+                instance.maintenance_call(
+                    op,
+                    payload,
+                    envelope.request_id.as_deref(),
+                    &fingerprint,
+                    envelope.admission.as_ref(),
+                )
             }
             op if op.starts_with("offline_store.") => {
                 let fingerprint = request_fingerprint(op, &payload)?;

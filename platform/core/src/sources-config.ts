@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import { resolveDefaultBasePath } from "./constants";
+import { resolveWorkspacePath } from "./workspace";
 
 export type SignetSourceKind = "obsidian" | "web" | (string & {});
 export type SignetSourceMode = "read-only";
@@ -219,7 +219,7 @@ export const DEFAULT_NOTION_MAX_PAGES = 500;
 export const MAX_NOTION_MAX_PAGES = 10_000;
 
 export function getAgentsDir(): string {
-	return resolveDefaultBasePath();
+	return resolveWorkspacePath().path;
 }
 
 export function getSourcesConfigPath(agentsDir = getAgentsDir()): string {

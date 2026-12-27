@@ -1,3 +1,4 @@
+import { normalizeSessionTranscript } from "./normalization";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -248,6 +249,143 @@ describe("session transcript live turns", () => {
 			harness: "claude-code",
 		});
 	});
+
+	const split = "User: first\nAssistant: Let me check.\nAssistant: done";
+	const code = "User: write it\nAssistant: Here:\n```python\ndef f():\n    return 1\n```";
+	it.each([
+		{ name: "a reply after text it does not hold", live: "User: first\nAssistant: done", snapshot: split, one: true },
+		{
+			name: "a reply split around a tool call",
+			live: "User: first\nAssistant: Let me check.\ndone",
+			snapshot: split,
+			one: true,
+		},
+		{ name: "a multi-line answer it repeats exactly", live: code, snapshot: `User: hello\n${code}`, one: true },
+		{
+			name: "a flattened answer split around a tool call",
+			live: code,
+			snapshot: "User: write it\nAssistant: Here:\nAssistant: ```python def f(): return 1 ```",
+			one: false,
+		},
+		{
+			name: "an answer indented differently",
+			live: code,
+			snapshot: code.replace("    return", "  return"),
+			one: false,
+		},
+		{
+			name: "the same words in other prompts",
+			live: "User: alpha\nbeta gamma",
+			snapshot: "User: alpha beta\nUser: gamma\nAssistant: tail",
+			one: false,
+		},
+		{ name: "another prompt", live: split, snapshot: "User: later\nAssistant: done", one: false },
+		{
+			name: "part of a joined reply",
+			live: "User: first\nAssistant: Let me check.\nall done",
+			snapshot: split,
+			one: false,
+		},
+	])("keeps one copy only when the snapshot holds the live turns: $name", async ({ live, snapshot, one }) => {
+		const accessor = await init();
+		for (const transcript of [live, snapshot])
+			await upsertSessionTranscriptAsync(
+				"live-session",
+				transcript,
+				"claude-code",
+				"/repo",
+				"agent-a",
+				undefined,
+				accessor,
+				{ preserveExistingContent: true },
+			);
+		expect((await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content).toBe(
+			one ? snapshot : `${live}\n${snapshot}`,
+		);
+	});
+
+	const answer = code.slice(code.indexOf("Here:"));
+	it.each([
+		{
+			name: "one reply",
+			live: code,
+			file: [
+				["user", "write it"],
+				["assistant", answer],
+			],
+			stored: code,
+		},
+		{
+			name: "turns the live copy does not hold",
+			live: code,
+			file: [
+				["user", "hello"],
+				["user", "write it"],
+				["assistant", answer],
+				["user", "bye"],
+			],
+			stored: `User: hello\n${code}\nUser: bye`,
+		},
+		{
+			name: "a reply split around a tool call",
+			live: code,
+			file: [
+				["user", "write it"],
+				["assistant", "Here:"],
+				["assistant", answer.slice(6)],
+			],
+			stored: code,
+		},
+		{
+			name: "a split reply between prompts sent one after the other",
+			live: `User: one\nUser: two\n${code}`,
+			file: [
+				["user", "one"],
+				["user", "two"],
+				["user", "write it"],
+				["assistant", "Here:"],
+				["assistant", answer.slice(6)],
+				["user", "three"],
+				["user", "four"],
+			],
+			stored: `User: one\nUser: two\n${code}\nUser: three\nUser: four`,
+		},
+	])(
+		"keeps one copy with its line breaks when a Claude Code session file has $name",
+		async ({ live, file, stored }) => {
+			const accessor = await init();
+			const rows = file.map(([role, text]) => ({ type: role, message: { role, content: [{ type: "text", text }] } }));
+			const snapshot = normalizeSessionTranscript("claude-code", rows.map((row) => JSON.stringify(row)).join("\n"));
+			expect(snapshot).not.toContain("def f():\n");
+			for (const transcript of [live, snapshot, snapshot])
+				await upsertSessionTranscriptAsync(
+					"live-session",
+					transcript,
+					"claude-code",
+					"/repo",
+					"agent-a",
+					undefined,
+					accessor,
+					{ preserveExistingContent: true },
+				);
+			expect((await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content).toBe(stored);
+		},
+	);
+
+	it("merges a long live reply within the write deadline, however many replies come before its match", async () => {
+		const accessor = await init();
+		const live = `User: go\nAssistant: ${"a long line of a reply\n".repeat(40_000)}end`;
+		const flat = live.slice(live.indexOf("a long")).replaceAll("\n", " ");
+		const snapshot = `User: go\n${"Assistant: step\n".repeat(20_000)}Assistant: ${flat}`;
+		for (const transcript of [live, snapshot])
+			expect(
+				await upsertSessionTranscriptAsync("live-session", transcript, "x", "/repo", "agent-a", undefined, accessor, {
+					preserveExistingContent: true,
+				}),
+			).toBe(true);
+		const stored = (await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content;
+		expect(stored).toHaveLength(snapshot.length);
+	}, 30_000);
 
 	it("commits upserts and concurrent live turns through the database owner without a local write", async () => {
 		const accessor = await init();

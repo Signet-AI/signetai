@@ -27,7 +27,13 @@ import {
 	type OperatorSettings,
 } from "./settings-contract";
 import { pipelineTransition, setPipelineTransition } from "../../http/routes/state";
-import { publishRuntimeConfigFile, readRuntimeConfigFile } from "../../config/runtime-file";
+import {
+	publishRuntimeConfig,
+	readRuntimeConfigFile,
+	requireValidConfig,
+	withConfigLock,
+	writeWorkspaceFile,
+} from "../../config/runtime-file";
 import { hasSecret } from "../../secrets/secrets";
 import { normalizeTrustedProxies } from "../../auth/request-network";
 
@@ -131,9 +137,9 @@ export async function getOperatorSettings(p: Principal, workspace: string): Prom
 }
 export async function setOperatorSettings(p: Principal, workspace: string, raw: unknown): Promise<OperatorSettings> {
 	await authorizeOperator(p);
-	return writeOperatorSettings(p, workspace, raw, authorizeOperator);
+	return withConfigLock(workspace, () => writeOperatorSettings(p, workspace, raw, authorizeOperator));
 }
-export async function writeOperatorSettings(
+async function writeOperatorSettings(
 	p: Principal,
 	workspace: string,
 	raw: unknown,
@@ -229,24 +235,23 @@ export async function writeOperatorSettings(
 			root.auth = { ...record(root.auth), trustedProxies: input.value };
 		} else root.organizationSetup = { ...record(root.organizationSetup), complete: true };
 		const next = projection(root, nextInstructions, requireOrganizationAgent(p));
-		const file = input.section === "instructions" ? join(workspace, "AGENTS.md") : previous.file;
-		const text = input.section === "instructions" ? nextInstructions : formatYaml(root);
+		const instructionsFile = input.section === "instructions" ? join(workspace, "AGENTS.md") : null;
+		const text = formatYaml(root);
+		if (instructionsFile === null) requireValidConfig(workspace, text);
 		await organizationWrite([
 			auditStatement(p, "operator.settings_update_started", "operator", "settings", { section: input.section }),
 		]);
 		await recheck(p);
 		try {
-			await publishRuntimeConfigFile(file, text);
+			if (instructionsFile !== null) await writeWorkspaceFile(instructionsFile, nextInstructions);
+			else await publishRuntimeConfig(workspace, text);
 			await organizationWrite([
 				auditStatement(p, "operator.settings_updated", "operator", "settings", { section: input.section }),
 			]);
 		} catch (error) {
-			if (input.section === "instructions" && beforeInstructions === null) await unlink(file);
-			else
-				await publishRuntimeConfigFile(
-					file,
-					input.section === "instructions" ? (beforeInstructions ?? "") : previous.text,
-				);
+			if (instructionsFile === null) await publishRuntimeConfig(workspace, previous.text);
+			else if (beforeInstructions === null) await unlink(instructionsFile);
+			else await writeWorkspaceFile(instructionsFile, beforeInstructions);
 			await organizationWrite([
 				auditStatement(
 					p,

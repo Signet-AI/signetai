@@ -6,8 +6,9 @@ import type { ReadScope } from "../../recall/scope/read-scope";
 import { resolveKnowledgeReadScope } from "./read-scope";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { parseSimpleYaml } from "@signet/core";
+import { configuredAgent } from "../../config/workspace-settings";
 import { changePipelinePause } from "../../workers/pipeline-control";
+import { hintConfigRetry } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
 import type { Context, Hono } from "hono";
 import { isAgentRegistered, resolveAgentId, resolveDaemonAgentId } from "../../agents/identity/agent-id.js";
@@ -369,7 +370,10 @@ async function togglePipelinePause(c: Context, paused: boolean): Promise<Respons
 	try {
 		return c.json(await changePipelinePause(p, paused));
 	} catch (error) {
-		if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
+		if (error instanceof IdentityError) {
+			hintConfigRetry(c, error);
+			return c.json({ error: error.message, reason: error.reason }, error.status);
+		}
 		return c.json({ error: "Pipeline transition failed", reason: "pipeline_transition_failed" }, 500);
 	}
 }
@@ -379,6 +383,16 @@ const scopedTotalsUnavailable = { status: "unavailable", reason: "scoped_totals_
 function captureAuthor(principal: Principal | undefined): CaptureAuthor | undefined {
 	if (!principal?.userId) return undefined;
 	return { userId: principal.userId, uploadPrincipal: hookUploadPrincipalId(principal) };
+}
+
+async function ownCaptureHealth(author: CaptureAuthor): Promise<object | null> {
+	try {
+		const health = await getTranscriptCaptureHealth(getDbAccessor(), null, undefined, author, { deadlineMs: 100 });
+		return { scope: "own", ...health };
+	} catch (error) {
+		if (isDbOwnerUnavailable(error)) return null;
+		throw error;
+	}
 }
 
 export function registerPipelineRoutes(app: Hono): void {
@@ -420,6 +434,7 @@ export function registerPipelineRoutes(app: Hono): void {
 	app.get("/api/status", async (c) => {
 		if (c.get("organization")) {
 			const author = captureAuthor(c.get("principal"));
+			const capture = author ? await ownCaptureHealth(author) : null;
 			return c.json({
 				...operatorRestartCapabilities(),
 				status: "running",
@@ -429,16 +444,7 @@ export function registerPipelineRoutes(app: Hono): void {
 				auth: { hybridProxyDetected },
 				audit: { dropped: auditRuntimeStatus().dropped },
 				content: scopedTotalsUnavailable,
-				...(author
-					? {
-							transcripts: {
-								capture: {
-									scope: "own",
-									...(await getTranscriptCaptureHealth(getDbAccessor(), null, undefined, author, { deadlineMs: 100 })),
-								},
-							},
-						}
-					: {}),
+				...(capture ? { transcripts: { capture } } : {}),
 			});
 		}
 		const config = loadMemoryConfig(AGENTS_DIR);
@@ -466,19 +472,7 @@ export function registerPipelineRoutes(app: Hono): void {
 				)) ?? null;
 		} catch {}
 
-		let agentCreatedAt: string | null = null;
-		try {
-			for (const p of [join(AGENTS_DIR, "agent.yaml"), join(AGENTS_DIR, "AGENT.yaml")]) {
-				if (existsSync(p)) {
-					const yaml = parseSimpleYaml(readFileSync(p, "utf-8"));
-					const agent = yaml.agent as Record<string, unknown> | undefined;
-					if (agent?.created) {
-						agentCreatedAt = String(agent.created);
-					}
-					break;
-				}
-			}
-		} catch {}
+		const agentCreatedAt = configuredAgent(AGENTS_DIR).created ?? null;
 
 		let transcriptCapture:
 			| {

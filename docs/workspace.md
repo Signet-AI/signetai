@@ -27,3 +27,9 @@ Owner: `platform/core/src/secrets.ts`.
 Each migration runs under its own savepoint and records its `schema_migrations` row in the same transaction, so a crash never records a migration whose schema is missing. On a database with no applied migrations, `runMigrations` wraps consecutive migrations in one `BEGIN IMMEDIATE` transaction instead of committing each one, which removes one disk sync per migration from first start. A crash mid-batch rolls the whole batch back to the last commit. A migration marked `foreign_keys_off` ends the batch first, because `PRAGMA foreign_keys` cannot change inside a transaction. A database that already has migrations still commits every pending migration on its own, so a long data migration on a real corpus never holds one write transaction for the whole upgrade.
 
 Owner: `platform/core/crates/signet-core/src/migrations/runner.rs`.
+
+## The agent.yaml on disk decides
+
+A publisher writes `agent.yaml`, then calls `reloadRuntimeConfig` in `platform/daemon/src/config/runtime-config-store.ts`, which reads the file again. It never publishes the text it holds, because a slow save can finish after a newer one. The inference router rebuilds when the snapshot object changes, so nobody notifies it.
+
+The file watcher in `daemon.ts` applies auth and telemetry after every accepted change, even with identical bytes, so a later edit retries a failed one. Publishers do not apply them: an auth mode change can close the listener that carries the request.

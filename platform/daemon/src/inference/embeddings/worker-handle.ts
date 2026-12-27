@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker, type WorkerOptions } from "node:worker_threads";
-import { resolveDefaultBasePath } from "@signet/core";
+import { resolveWorkspacePath } from "@signet/core";
 import {
 	type EmbeddingWorkerInit,
 	type EmbeddingWorkerStatus,
@@ -97,7 +97,7 @@ export async function createEmbeddingWorkerHandle(opts: EmbeddingHandleOptions =
 	const embedTimeoutMs = opts.embedTimeoutMs ?? EMBED_TIMEOUT_MS;
 	const cooldownMs = opts.cooldownMs ?? COOLDOWN_MS;
 
-	const cacheDir = opts.cacheDir ?? join(resolveDefaultBasePath(), ".models");
+	const cacheDir = opts.cacheDir ?? join(resolveWorkspacePath().path, ".models");
 	const wasmDir = opts.wasmAssetDir !== undefined ? opts.wasmAssetDir : materializeEmbeddedWasmAssets();
 	const transformersRuntimePath =
 		opts.transformersRuntimeAssetPath !== undefined

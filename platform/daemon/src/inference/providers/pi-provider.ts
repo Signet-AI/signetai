@@ -28,6 +28,7 @@ import {
 	type StreamCapableLlmProvider,
 	acquireLlmConcurrencyPermit,
 } from "../router/provider";
+import { normalizeOpenAiBaseUrl } from "../router/target-transport";
 export type PiExecutorKind = "anthropic" | "openrouter" | "ollama" | "llama-cpp" | "openai-compatible" | (string & {});
 
 const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
@@ -78,6 +79,7 @@ export interface PiModelProviderConfig {
 	readonly piModel?: Model<Api>;
 	readonly skipAvailabilityProbe?: boolean;
 	readonly baseUrl?: string;
+	readonly reasoningMaxTokens?: number;
 	readonly apiKey?: string;
 	readonly reasoning?: ThinkingLevel;
 	readonly contextWindow?: number;
@@ -253,14 +255,6 @@ function accountingProvenanceForConfig(config: PiModelProviderConfig, piModel: M
 	return hasModelRates ? "locally_estimated" : "unavailable";
 }
 
-function withVersionPath(baseUrl: string): string {
-	const trimmed = baseUrl.trim().replace(/\/+$/, "");
-	if (trimmed.endsWith("/v1/chat/completions")) return trimmed.slice(0, -"/chat/completions".length);
-	if (trimmed.endsWith("/v1/responses")) return trimmed.slice(0, -"/responses".length);
-	if (trimmed.endsWith("/v1")) return trimmed;
-	return `${trimmed}/v1`;
-}
-
 function availabilityProbeHeaders(api: Api, apiKey: string | undefined): Record<string, string> {
 	if (!apiKey) return {};
 	if (api !== "anthropic-messages") return { authorization: `Bearer ${apiKey}` };
@@ -292,7 +286,9 @@ export function resolvePiModel(config: PiModelProviderConfig): ResolvedModel {
 	void timeoutMs;
 	if (config.piModel) {
 		const baseUrl =
-			config.baseUrl && config.piModel.api === "openai-completions" ? withVersionPath(config.baseUrl) : config.baseUrl;
+			config.baseUrl && config.piModel.api === "openai-completions"
+				? normalizeOpenAiBaseUrl(config.baseUrl)
+				: config.baseUrl;
 		const piModel: Model<Api> = {
 			...config.piModel,
 			...(baseUrl ? { baseUrl } : {}),
@@ -365,7 +361,7 @@ export function resolvePiModel(config: PiModelProviderConfig): ResolvedModel {
 						? DEFAULT_LLAMA_CPP_BASE_URL
 						: DEFAULT_OPENAI_COMPATIBLE_BASE_URL;
 			const rawBase = config.baseUrl ?? defaultBase;
-			const baseUrl = config.executor === "openai-compatible" ? withVersionPath(rawBase) : withVersionPath(rawBase);
+			const baseUrl = normalizeOpenAiBaseUrl(rawBase);
 			const keyless = !config.apiKey && isLocalBaseUrl(rawBase);
 			const piModel: Model<"openai-completions"> = {
 				id: config.model,
@@ -617,6 +613,7 @@ export function createPiModelProvider(
 		temperature?: number;
 		reasoning?: ThinkingLevel;
 		thinkingBudgets?: ThinkingBudgets;
+		onPayload?: (payload: unknown) => unknown;
 	} {
 		const effectiveReasoning: ThinkingLevel | undefined =
 			opts?.reasoning === false ? undefined : (opts?.reasoning ?? reasoning);
@@ -624,6 +621,7 @@ export function createPiModelProvider(
 		const transformHeaders = headers
 			? (requestHeaders: ProviderHeaders): ProviderHeaders => ({ ...headers, ...requestHeaders })
 			: undefined;
+		const reasoningMaxTokens = effectiveReasoning !== undefined ? config.reasoningMaxTokens : undefined;
 		return {
 			apiKey,
 			signal: abort.signal,
@@ -633,6 +631,14 @@ export function createPiModelProvider(
 			...(typeof opts?.temperature === "number" ? { temperature: opts.temperature } : {}),
 			...(effectiveReasoning !== undefined ? { reasoning: effectiveReasoning } : {}),
 			...(effectiveReasoning !== undefined && thinkingBudgets ? { thinkingBudgets } : {}),
+			...(reasoningMaxTokens
+				? {
+						onPayload: (payload: unknown) =>
+							typeof payload === "object" && payload !== null
+								? { ...payload, reasoning: { max_tokens: reasoningMaxTokens } }
+								: undefined,
+					}
+				: {}),
 		};
 	}
 

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import packageJson from "../package.json";
+import { linuxKeyringAvailability } from "../platform/core/src/secrets-keyring-child";
 import { buildHermeticEnvironment, discoverTests, shardTests, unsupportedBun } from "./run-hermetic-tests";
 
 const RUNNER = join(import.meta.dir, "run-hermetic-tests.ts");
@@ -52,6 +53,16 @@ test("the hermetic environment never downloads embedding or reranker models", ()
 	try {
 		const env = buildHermeticEnvironment({ SIGNET_EMBEDDING_REMOTE_HOST: "https://huggingface.co" }, root);
 		expect(env.SIGNET_EMBEDDING_REMOTE_HOST).toBe("http://127.0.0.1:1");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("the hermetic environment cannot reach the desktop keyring", () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-hermetic-keyring-"));
+	try {
+		const env = buildHermeticEnvironment({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" }, root);
+		expect(linuxKeyringAvailability("linux", env, () => true)).toMatchObject({ backend: "absent" });
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

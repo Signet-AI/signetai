@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { getPluginRegistryPath } from "@signet/core/plugins";
 import { preflightWorkspace } from "@signet/core/workspace";
-import { resolveDefaultBasePath } from "@signet/core/constants";
+import { resolveWorkspacePath } from "@signet/core/workspace";
 import { logger } from "../runtime/logging/logger.js";
 import { truncateToTokens } from "../recall/text/tokenizer.js";
 import { recordPluginAuditEvent } from "./audit.js";
@@ -360,7 +360,7 @@ export class PluginHostV1 {
 }
 
 export function getDefaultPluginRegistryPath(): string {
-	return getPluginRegistryPath(resolveDefaultBasePath());
+	return getPluginRegistryPath(resolveWorkspacePath().path);
 }
 
 function resolveState(

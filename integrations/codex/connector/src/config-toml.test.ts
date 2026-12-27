@@ -1,7 +1,7 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { isJsonObject } from "@signet/connector-base";
+import { connectHarness, disconnectHarness, isJsonObject } from "@signet/connector-base";
 import {
 	chmodSync,
 	existsSync,
@@ -606,19 +606,59 @@ describe("CodexConnector.install — native plugin bundle", () => {
 				`printf '%s\\n' "$*" >> '${logPath}'`,
 				'case "$1 $2" in',
 				'  "plugin marketplace") exit 0 ;;',
-				'  "plugin add") echo "Installed plugin root: /fake/signet" ;;',
+				`  "plugin add") echo '[plugins."signet@signet-local"]' >> "$CODEX_HOME/config.toml" ;;`,
 				"esac",
 			].join("\n"),
 			"utf-8",
 		);
 		chmodSync(fakeCodex, 0o755);
 
-		await nativePluginCommandConnector(fakeCodex).install(tempHome);
+		const connector = nativePluginCommandConnector(fakeCodex);
+		await connector.install(tempHome);
+		await connector.uninstall(tempHome);
 
 		const calls = readFileSync(logPath, "utf-8").trim().split("\n");
 		expect(calls[0]).toStartWith("plugin marketplace add ");
-		expect(calls[1]).toBe("plugin add signet@signet-local");
+		expect(calls.slice(1)).toEqual([
+			"plugin add signet@signet-local",
+			"plugin remove signet@signet-local",
+			"plugin marketplace remove signet-local",
+		]);
 	});
+
+	test.skipIf(process.platform === "win32").each(["before", "after"])(
+		"a switch to another workspace that fails %s its install keeps the first one's plugin",
+		async (when) => {
+			const fakeCodex = join(tempHome, "fake-codex");
+			writeFileSync(
+				fakeCodex,
+				[
+					"#!/bin/sh",
+					'cache="$CODEX_HOME/plugins/cache/signet-local"',
+					'case "$1 $2" in',
+					`  "plugin add") mkdir -p "$cache"; echo '[plugins."signet@signet-local"]' >> "$CODEX_HOME/config.toml" ;;`,
+					'  "plugin remove") rm -rf "$cache" ;;',
+					"esac",
+				].join("\n"),
+			);
+			chmodSync(fakeCodex, 0o755);
+			const cache = join(codexDir, "plugins", "cache", "signet-local");
+			const codex = nativePluginCommandConnector(fakeCodex);
+			const [first, second] = [join(tempHome, "first"), join(tempHome, "second")];
+			await connectHarness(codex, first);
+			const config = readFileSync(configPath, "utf-8");
+			const refuse = async (): Promise<never> => {
+				throw new Error("refused");
+			};
+			const attempt =
+				when === "before" ? connectHarness(codex, second, refuse) : connectHarness(codex, second, undefined, refuse);
+			await expect(attempt).rejects.toThrow("refused");
+			expect(existsSync(cache)).toBe(true);
+			expect(readFileSync(configPath, "utf-8")).toBe(config);
+			await disconnectHarness(codex, first);
+			expect(existsSync(cache)).toBe(false);
+		},
+	);
 
 	test("invokes Windows Codex command shims through cmd.exe", async () => {
 		if (process.platform !== "win32") return;
@@ -632,7 +672,7 @@ describe("CodexConnector.install — native plugin bundle", () => {
 					`set "LOG=${logPath}"`,
 					'>> "%LOG%" echo %*',
 					'if /I "%1 %2 %3"=="plugin marketplace add" exit /b 0',
-					'if /I "%1 %2"=="plugin add" echo Installed plugin root: C:\\fake\\signet',
+					'if /I "%~1 %~2"=="plugin add" >> "%CODEX_HOME%\\config.toml" echo [plugins."signet@signet-local"]',
 					"exit /b 0",
 					"",
 				].join("\r\n"),
@@ -641,7 +681,7 @@ describe("CodexConnector.install — native plugin bundle", () => {
 
 			const connector = nativePluginCommandConnector(fakeCodex);
 			const result = await connector.install(tempHome);
-			await connector.uninstall();
+			await connector.uninstall(tempHome);
 
 			expect(result.message).toBe("Codex integration installed — native plugin bundle");
 			const calls = readFileSync(logPath, "utf-8")
@@ -720,6 +760,7 @@ describe("CodexConnector.install — native plugin bundle", () => {
 	});
 
 	test("uninstall removes native plugin registration without deleting Codex memories", async () => {
+		writeFileSync(configPath, 'model = "o3"\n');
 		const c = nativePluginConnector();
 		await c.install(tempHome);
 		const nativeMemory = join(codexDir, "memories", "extensions", "ad_hoc", "notes", "keep.md");
@@ -728,11 +769,10 @@ describe("CodexConnector.install — native plugin bundle", () => {
 		const pluginCache = join(codexDir, "plugins", "cache", "signet-local", "signet");
 		expect(existsSync(pluginCache)).toBe(true);
 
-		await c.uninstall();
+		await c.uninstall(tempHome);
 
 		const config = readFileSync(configPath, "utf-8");
-		expect(config).not.toContain('[plugins."signet@signet-local"]');
-		expect(config).not.toContain("[marketplaces.signet-local]");
+		expect(config).toBe('model = "o3"\n');
 		expect(existsSync(pluginCache)).toBe(false);
 		expect(existsSync(join(codexDir, ".tmp", "signet-plugin-marketplace"))).toBe(false);
 		expect(readFileSync(nativeMemory, "utf-8")).toBe("Keep this Codex-owned note.\n");
@@ -741,12 +781,13 @@ describe("CodexConnector.install — native plugin bundle", () => {
 
 describe("CodexConnector.uninstall — config.toml cleanup", () => {
 	test("removes signet section from config.toml", async () => {
+		writeFileSync(configPath, 'model = "o3"\n');
 		const c = connector();
 		await c.install(tempHome);
 		expect(readFileSync(configPath, "utf-8")).toContain("[mcp_servers.signet]");
 		expect(readFileSync(configPath, "utf-8")).toContain("[hooks.state.");
 
-		await c.uninstall();
+		await c.uninstall(tempHome);
 
 		expect(existsSync(configPath)).toBe(true);
 		const content = readFileSync(configPath, "utf-8");
@@ -776,7 +817,7 @@ describe("CodexConnector.uninstall — config.toml cleanup", () => {
 			].join("\n"),
 		);
 
-		await connector().uninstall();
+		await connector().uninstall(tempHome);
 
 		const content = readFileSync(configPath, "utf-8");
 		expect(content).toContain("[model]");
@@ -790,7 +831,7 @@ describe("CodexConnector.uninstall — config.toml cleanup", () => {
 		writeFileSync(configPath, '[model]\nname = "gpt-4o"\n');
 		const c = connector();
 		await c.install(tempHome);
-		await c.uninstall();
+		await c.uninstall(tempHome);
 
 		const content = readFileSync(configPath, "utf-8");
 		expect(content).toContain("[model]");
@@ -818,7 +859,7 @@ describe("CodexConnector.uninstall — config.toml cleanup", () => {
 		);
 
 		const c = connector();
-		await c.uninstall();
+		await c.uninstall(tempHome);
 
 		const content = readFileSync(configPath, "utf-8");
 		expect(content).not.toContain("[mcp_servers.signet]");
@@ -1442,7 +1483,7 @@ describe("CodexConnector.install — hooks.json schema", () => {
 		expect(handlers.some((handler) => handler.command === "third-party-reviewer --session")).toBe(true);
 		expect(handlers.filter((handler) => String(handler.command).includes("signet hook session-start")).length).toBe(1);
 
-		await connector().uninstall();
+		await connector().uninstall(tempHome);
 		const remaining = readHooksJson().hooks as Record<string, Record<string, unknown>[]>;
 		expect(remaining.SessionStart).toHaveLength(1);
 		expect((remaining.SessionStart[0].hooks as Record<string, unknown>[])[0].command).toBe(
@@ -1601,7 +1642,7 @@ describe("CodexConnector.uninstall — hooks.json cleanup", () => {
 		await c.install(tempHome);
 		expect(existsSync(hooksPath)).toBe(true);
 
-		await c.uninstall();
+		await c.uninstall(tempHome);
 		expect(existsSync(hooksPath)).toBe(false);
 	});
 
@@ -1616,7 +1657,7 @@ describe("CodexConnector.uninstall — hooks.json cleanup", () => {
 		];
 		writeFileSync(hooksPath, JSON.stringify(json));
 
-		await c.uninstall();
+		await c.uninstall(tempHome);
 
 		expect(existsSync(hooksPath)).toBe(true);
 		const remaining = JSON.parse(readFileSync(hooksPath, "utf-8"));
@@ -1663,7 +1704,7 @@ describe("CodexConnector.install — launcher and auth", () => {
 					},
 				}),
 			);
-			const result = await connector().install(tempHome);
+			const _result = await connector().install(tempHome);
 			const hooks = readFileSync(hooksPath, "utf-8");
 			expect(hooks).not.toContain("stale-fixture");
 			expect(hooks.includes(key)).toBe(false);
@@ -1691,6 +1732,7 @@ describe("CodexConnector.install — launcher and auth", () => {
 		const key = "sig_sk_windows_fixture_not_a_secret";
 		try {
 			Reflect.set(process, "platform", "win32");
+			process.env.APPDATA = tempHome;
 			process.env.SIGNET_PORT = String(server.port);
 			process.env.SIGNET_API_KEY = key;
 			process.env.SIGNET_HOOK_COMMAND = JSON.stringify(["C:\\Host Tools\\signet.exe"]);
@@ -1791,7 +1833,7 @@ describe("CodexConnector.isInstalled", () => {
 	test("returns false after uninstall", async () => {
 		const c = connector();
 		await c.install(tempHome);
-		await c.uninstall();
+		await c.uninstall(tempHome);
 		expect(c.isInstalled()).toBe(false);
 	});
 
@@ -1829,7 +1871,7 @@ describe("CodexConnector workspace links", () => {
 		]);
 		expect(readlinkSync(join(codexDir, "skills"))).toBe(join(ws, "skills"));
 
-		await connector().uninstall();
+		await connector().uninstall(ws);
 
 		expect(gone(join(codexDir, "skills"))).toBe(true);
 	});
@@ -1848,7 +1890,7 @@ describe("CodexConnector workspace links", () => {
 		expect(readlinkSync(join(codexDir, "skills", "beta"))).toBe(join(ws, "skills", "beta"));
 		expect(existsSync(join(codexDir, "skills", "beta", "SKILL.md"))).toBe(true);
 
-		await connector().uninstall();
+		await connector().uninstall(ws);
 
 		expect(gone(join(codexDir, "skills", "alpha"))).toBe(true);
 		expect(gone(join(codexDir, "skills", "beta"))).toBe(true);
@@ -1906,7 +1948,7 @@ describe("CodexConnector workspace links", () => {
 		await connector().install(ws);
 		chmodSync(join(codexDir, "skills"), 0o000);
 		try {
-			await connector().uninstall();
+			await connector().uninstall(ws);
 		} finally {
 			chmodSync(join(codexDir, "skills"), 0o755);
 		}
@@ -1921,5 +1963,16 @@ describe("CodexConnector workspace links", () => {
 
 		for (const name of ["memory", ".secrets"]) expect(gone(join(codexDir, name))).toBe(true);
 		expect(readlinkSync(join(codexDir, "skills"))).toBe(join(ws, "skills"));
+	});
+});
+
+describe("CodexConnector native plugin bundle ownership", () => {
+	test("restores a user's own file at a bundle path on uninstall", async () => {
+		const path = join(codexDir, ".tmp", "signet-plugin-marketplace", ".agents", "plugins", "marketplace.json");
+		mkdirSync(join(path, ".."), { recursive: true });
+		writeFileSync(path, '{"mine":true}\n');
+		await nativePluginConnector().install(tempHome);
+		await nativePluginConnector().uninstall(tempHome);
+		expect(readFileSync(path, "utf-8")).toBe('{"mine":true}\n');
 	});
 });

@@ -110,8 +110,6 @@ export interface AgentConfigStore {
 	error: string | null;
 }
 
-const AGENT_FILE_NAMES = new Set(["agent.yaml", "AGENT.yaml"]);
-
 export function useAgentConfig(): AgentConfigStore {
 	const [agent, setAgent] = useState<YamlObject>({});
 	const [fileName, setFileName] = useState<string | null>(null);
@@ -128,7 +126,7 @@ export function useAgentConfig(): AgentConfigStore {
 		setError(null);
 		try {
 			const files = await api.getConfigFiles();
-			const file = files.find((f) => AGENT_FILE_NAMES.has(f.name));
+			const file = files.find((f) => f.name === "agent.yaml");
 			if (!file) throw new Error("Could not load agent.yaml. Check the daemon connection and retry.");
 			const parsed: unknown = parse(file.content);
 			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))

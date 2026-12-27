@@ -547,6 +547,9 @@ ${extraTarget}`,
 		["  enabled: false\n  targets: {}\n", true],
 		["  enabled: true\n  targets: {}\n", false],
 		["  targets: {}\n", false],
+		['  enabled: "true"\n  targets: {}\n', false],
+		['  enabled: "false"\n  targets: {}\n', false],
+		["  enabled: null\n  targets: {}\n", false],
 	])(
 		"a reused workspace without targets and %j: accepted %p",
 		(inference, accepted) => {
@@ -559,6 +562,24 @@ ${extraTarget}`,
 			expect(result.status === 0, result.output).toBe(accepted);
 			if (accepted) expect(plans(result.output)[0]?.dreaming).toEqual([]);
 			else expect(result.output).toContain("The workspace has no inference target with a model");
+		},
+		60_000,
+	);
+
+	test.each([
+		["status", "-r", "earlier"],
+		["list-questions", "-b", "dreaming-scenarios"],
+		["help", "benchmarks"],
+	])(
+		"a preview of %s needs no inference target",
+		(...command) => {
+			const workspace = join(root, "empty");
+			write(join(workspace, "agents/data/signet.db"), "");
+			write(join(workspace, "agents/agent.yaml"), "inference:\n  targets: {}\n");
+
+			const result = wrapper([...command, "--dry-run", "--workspace", workspace]);
+
+			expect(result.status, result.output).toBe(0);
 		},
 		60_000,
 	);

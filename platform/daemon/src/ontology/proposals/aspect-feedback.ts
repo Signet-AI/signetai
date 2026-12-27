@@ -27,8 +27,6 @@ const feedbackTelemetry: {
 	feedbackPropagatedAttributes: 0,
 };
 
-const sessionDecayCounters = new Map<string, number>();
-
 function now(): string {
 	return new Date().toISOString();
 }
@@ -52,17 +50,6 @@ export function recordFeedbackTelemetry(update: {
 
 export function getFeedbackTelemetry(): FeedbackTelemetrySnapshot {
 	return { ...feedbackTelemetry };
-}
-
-export function shouldRunSessionDecay(agentId: string, decayIntervalSessions: number): boolean {
-	if (decayIntervalSessions <= 1) return true;
-	const next = (sessionDecayCounters.get(agentId) ?? 0) + 1;
-	if (next >= decayIntervalSessions) {
-		sessionDecayCounters.set(agentId, 0);
-		return true;
-	}
-	sessionDecayCounters.set(agentId, next);
-	return false;
 }
 
 export function applyFtsOverlapFeedback(
@@ -143,7 +130,7 @@ export function applyFtsOverlapFeedback(
 			aspectsUpdated,
 			totalFtsConfirmations,
 		};
-	}, "ontology/proposals/aspect-feedback.ts:79");
+	}, "ontology/proposals/aspect-feedback.ts:66");
 
 	recordFeedbackTelemetry({
 		feedbackAspectsUpdated: result.aspectsUpdated,
@@ -189,6 +176,6 @@ export function decayAspectWeights(
 			count++;
 		}
 		return count;
-	}, "ontology/proposals/aspect-feedback.ts:165");
+	}, "ontology/proposals/aspect-feedback.ts:152");
 	return decayed;
 }

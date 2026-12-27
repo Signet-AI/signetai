@@ -1210,7 +1210,7 @@ function knowledgeJsonProjection(column: string, scope: ReadScope): { sql: strin
 		args.push(...allowed.args);
 		const sourceKind = `COALESCE(json_extract(r.${column},field.parent_path||'.source_kind'),json_extract(r.${column},field.parent_path||'.sourceKind'),json_extract(r.${column},field.parent_path||'.kind'),json_extract(r.${column},field.parent_path||'.type'))`;
 		const eligible = `(${target.typed} OR field.value GLOB '${target.prefix}*' OR (LOWER(REPLACE(CAST(field.key AS TEXT),'_','')) IN ('sourceid','sourceref','reference','id') AND ${sourceKind}='${target.kind}'))`;
-		return `(${eligible} AND EXISTS(SELECT 1 FROM main.${target.table} json_target WHERE (json_target.${target.key}=field.value OR '${target.prefix}'||json_target.${target.key}=field.value)${allowed.sql}))`;
+		return `(${eligible} AND EXISTS(SELECT 1 FROM main.${target.table} json_target WHERE json_target.${target.key} IN (CASE WHEN typeof(field.value)='text' THEN field.value END,CASE WHEN field.value GLOB '${target.prefix}*' THEN substr(field.value,${target.prefix.length + 1}) END)${allowed.sql}))`;
 	});
 	const nodes = `SELECT key,value,type,id,parent,fullkey,path FROM json_tree(CASE WHEN json_valid(r.${column}) THEN r.${column} ELSE 'null' END)`;
 	const fields =
@@ -1224,7 +1224,7 @@ function knowledgeJsonProjection(column: string, scope: ReadScope): { sql: strin
 		column +
 		",field.parent_path||'.kind'))='memory'))";
 	return {
-		sql: `CASE WHEN NOT json_valid(r.${column}) THEN r.${column} WHEN length(CAST(r.${column} AS BLOB))>65536 THEN 'null' ELSE (WITH RECURSIVE nodes AS (${nodes}),fields AS (${fields}),checked AS MATERIALIZED (SELECT field.*,(${checks.join(" OR ")}) AS readable,${memoryField} AS memory_field FROM fields field),safe(n,value,drops) AS (SELECT 0,r.${column},'[]' WHERE (SELECT COUNT(*) FROM fields)<=128 UNION ALL SELECT safe.n+1,CASE WHEN field.readable THEN safe.value WHEN field.memory_field THEN json_set(safe.value,field.parent_path,NULL) ELSE json_set(safe.value,field.path,NULL) END,CASE WHEN NOT field.readable AND field.memory_field THEN json_insert(safe.drops,'$[#]',json_object('path',field.parent_path,'position',field.parent_order)) ELSE safe.drops END FROM safe JOIN checked field ON field.n=safe.n+1),final AS (SELECT value,drops FROM safe ORDER BY n DESC LIMIT 1),removed AS (SELECT DISTINCT json_extract(item.value,'$.path') AS path,json_extract(item.value,'$.position') AS position FROM final,json_each(final.drops) item),paths AS (SELECT ROW_NUMBER() OVER(ORDER BY position DESC,path DESC) AS n,path FROM removed),pruned(n,value) AS (SELECT 0,value FROM final UNION ALL SELECT pruned.n+1,COALESCE(json_remove(pruned.value,paths.path),'null') FROM pruned JOIN paths ON paths.n=pruned.n+1) SELECT value FROM pruned ORDER BY n DESC LIMIT 1) END AS ${column}`,
+		sql: `CASE WHEN NOT json_valid(r.${column}) THEN r.${column} WHEN length(CAST(r.${column} AS BLOB))>65536 THEN 'null' ELSE (WITH RECURSIVE nodes AS (${nodes}),fields AS (${fields}),checked AS MATERIALIZED (SELECT field.*,(${checks.join(" OR ")}) AS readable,${memoryField} AS memory_field FROM fields field),safe(n,value,drops) AS (SELECT 0,r.${column},'[]' WHERE (SELECT COUNT(*) FROM fields)<=128 UNION ALL SELECT safe.n+1,CASE WHEN field.readable THEN safe.value WHEN field.memory_field THEN json_set(safe.value,field.parent_path,NULL) ELSE json_set(safe.value,field.path,NULL) END,CASE WHEN NOT field.readable AND field.memory_field THEN json_insert(safe.drops,'$[#]',json_object('path',field.parent_path,'position',field.parent_order)) ELSE safe.drops END FROM safe JOIN checked field ON field.n=safe.n+1),final AS (SELECT value,drops FROM safe ORDER BY n DESC LIMIT 1),removed AS (SELECT DISTINCT json_extract(item.value,'$.path') AS path,json_extract(item.value,'$.position') AS position FROM final,json_each(final.drops) item),paths AS (SELECT ROW_NUMBER() OVER(ORDER BY position DESC,path DESC) AS n,path FROM removed),pruned(n,value) AS (SELECT 0,value FROM final UNION ALL SELECT pruned.n+1,COALESCE(json_remove(pruned.value,paths.path),'null') FROM pruned JOIN paths ON paths.n=pruned.n+1) SELECT CASE (SELECT COUNT(*)<=128 AND COUNT(*)=COUNT(CASE WHEN readable THEN 1 END) FROM checked) WHEN 1 THEN r.${column} ELSE (SELECT value FROM pruned ORDER BY n DESC LIMIT 1) END) END AS ${column}`,
 		args,
 	};
 }
@@ -1298,7 +1298,7 @@ function knowledgeReadableProjection(table: string, scope: ReadScope): { sql: st
 		if (table === "entity_attributes" && column === "version") {
 			const allowed = knowledgeTargetSql("entity_attributes", "version", scope);
 			args.push(...allowed.args);
-			return `(SELECT COUNT(*) FROM main.entity_attributes version WHERE COALESCE(version.version_root_id,version.id)=COALESCE(r.version_root_id,r.id) AND version.version<=r.version${allowed.sql}) AS version`;
+			return `(SELECT COUNT(*) FROM main.entity_attributes version WHERE (version.version_root_id=COALESCE(r.version_root_id,r.id) OR (version.version_root_id IS NULL AND version.id=COALESCE(r.version_root_id,r.id))) AND version.version<=r.version${allowed.sql}) AS version`;
 		}
 		if (column === "source_id" && columns.includes("source_kind")) {
 			const kinds = [

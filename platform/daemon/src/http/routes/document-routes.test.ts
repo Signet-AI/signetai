@@ -632,4 +632,109 @@ describe("document routes", () => {
 		expect(allowedDelete.status).toBe(200);
 		expect(await allowedDelete.json()).toMatchObject({ deleted: true, memoriesRemoved: 1 });
 	});
+
+	const count = (table: "documents" | "memory_jobs"): unknown =>
+		getDbAccessor().withReadDb((db) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get());
+
+	const create = (app: Hono, body: Record<string, unknown>): Response | Promise<Response> =>
+		app.request("/api/documents", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body),
+		});
+
+	it("refuses file documents and names the import command", async () => {
+		const app = await makeApp("local");
+
+		const response = await create(app, { source_type: "file", url: "file:///tmp/plan.txt" });
+
+		expect(response.status).toBe(400);
+		expect((await response.json()).error).toContain("signet org import");
+		expect(count("documents")).toEqual({ n: 0 });
+	});
+
+	it("stores neither the document nor the job when the job cannot be written", async () => {
+		const app = await makeApp("local");
+		getDbAccessor().withWriteTx((db) => {
+			db.exec(
+				"CREATE TRIGGER refuse_document_job BEFORE INSERT ON memory_jobs BEGIN SELECT RAISE(ABORT, 'refused'); END",
+			);
+		});
+		try {
+			const response = await create(app, { source_type: "url", url: "https://example.com/atomic" });
+
+			expect(response.status).toBe(500);
+			expect(count("documents")).toEqual({ n: 0 });
+		} finally {
+			getDbAccessor().withWriteTx((db) => db.exec("DROP TRIGGER refuse_document_job"));
+		}
+	});
+
+	it("gives a repeated URL with no live job exactly one job", async () => {
+		const app = await makeApp("local");
+		const body = { source_type: "url", url: "https://example.com/orphan" };
+		const first = await (await create(app, body)).json();
+		getDbAccessor().withWriteTx((db) => db.prepare("DELETE FROM memory_jobs").run());
+
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const response = await create(app, body);
+			expect(response.status).toBe(200);
+			expect(await response.json()).toMatchObject({ id: first.id, deduplicated: true });
+		}
+		expect(count("memory_jobs")).toEqual({ n: 1 });
+	});
+
+	it("gives two simultaneous first requests of a new classification one document", async () => {
+		const app = await makeApp("local");
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"INSERT INTO classifications(id,name,created_at,updated_at) VALUES ('cls_race','cls_race','now','now')",
+			).run();
+			db.prepare(
+				"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_at) VALUES ('session','race-session','default','cls_race','now')",
+			).run();
+		});
+		const post = (): Response | Promise<Response> =>
+			app.request("/api/documents", {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-signet-session-key": "race-session" },
+				body: JSON.stringify({ source_type: "url", url: "https://example.com/race" }),
+			});
+
+		const responses = await Promise.all([post(), post()]);
+
+		expect(responses.map((response) => response.status).sort()).toEqual([200, 201]);
+		expect(count("documents")).toEqual({ n: 1 });
+		expect(count("memory_jobs")).toEqual({ n: 1 });
+	});
+
+	it("keeps the whole document when the configured overlap is not smaller than the chunk size", async () => {
+		const app = await makeApp("local");
+		writeFileSync(
+			join(agentsDir, "agent.yaml"),
+			"memory:\n  pipelineV2:\n    documents:\n      chunkSize: 200\n      chunkOverlap: 200\n",
+		);
+		const content = `${Array.from({ length: 200 }, (_, index) => `word${index}`).join(" ")} tail-marker`;
+		const created = await (await create(app, { source_type: "text", content })).json();
+		const cfg = loadMemoryConfig(agentsDir);
+		const worker = startDocumentWorker({
+			accessor: getDbAccessor(),
+			embeddingCfg: cfg.embedding,
+			fetchEmbedding: async () => null,
+			pipelineCfg: { ...cfg.pipelineV2, documents: { ...cfg.pipelineV2.documents, workerIntervalMs: 5 } },
+		});
+		try {
+			await waitFor(() =>
+				getDbAccessor().withReadDb((db) =>
+					Boolean(db.prepare("SELECT 1 FROM documents WHERE id = ? AND status = 'done'").get(created.id)),
+				),
+			);
+		} finally {
+			await worker.stop();
+		}
+		const chunks = await (await app.request(`/api/documents/${created.id}/chunks`)).json();
+
+		expect(JSON.stringify(chunks)).toContain("tail-marker");
+		expect(chunks.count).toBeGreaterThan(1);
+	});
 });

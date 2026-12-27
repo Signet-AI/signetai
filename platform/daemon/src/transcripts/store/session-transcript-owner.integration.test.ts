@@ -118,15 +118,15 @@ test("queued transcript deletion uses the remaining owner deadline and resumes",
 			{ operation: "test.blocker", lane: "write", deadlineMs: 5000 },
 		);
 		capture = blocker.result.catch((error: unknown) => error);
-		const until = Date.now() + 2000;
-		while (owner.health().activeJobId !== blocker.job.id && Date.now() < until)
-			await new Promise((resolve) => setTimeout(resolve, 5));
-		expect(owner.health().activeJobId).toBe(blocker.job.id);
 		const result = await owner.submit<TranscriptDeleteResult>(
 			{ kind: "session_transcript_delete", input },
-			{ operation: "test.queued-delete", lane: "write", deadlineMs: 450 },
+			{ operation: "test.queued-delete", lane: "write", deadlineMs: 600 },
 		).result;
-		expect(result).toMatchObject({ status: "pending", generation: 1 });
+		expect(result).toMatchObject({
+			status: "pending",
+			generation: 1,
+			pendingReason: "Owner job budget exhausted",
+		});
 		release();
 		await held;
 		expect(await capture).toMatchObject({

@@ -37,6 +37,9 @@ function isRole(value: unknown): value is TranscriptRole {
 function nonempty(value: unknown): value is string {
 	return typeof value === "string" && value.length > 0;
 }
+export function hasNonemptyMessage(messages: readonly CompletedTranscriptMessage[]): boolean {
+	return messages.some((message) => message.content.length > 0);
+}
 export function validateSignetExport(value: unknown): SignetExportRecord {
 	if (value == null || typeof value !== "object" || Array.isArray(value)) throw new Error("record must be an object");
 	const r = value as Record<string, unknown>;
@@ -58,7 +61,7 @@ export function validateSignetExport(value: unknown): SignetExportRecord {
 	}
 	if (r.message_count !== messages.length || typeof r.message_count !== "number")
 		throw new Error("message_count mismatch");
-	if (!messages.some((m) => m.content.length > 0)) throw new Error("record has no nonempty message");
+	if (!hasNonemptyMessage(messages)) throw new Error("record has no nonempty message");
 	return {
 		id: r.id as string,
 		source: "signet",

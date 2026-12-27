@@ -76,32 +76,11 @@ export async function writeCheckpointAsync(
 	await dbOwnerCheckpoint(db, params, maxPerSession);
 }
 
-function parseJsonArray(raw: string | null): string[] {
-	if (!raw) return [];
-	try {
-		const parsed = JSON.parse(raw) as unknown;
-		if (!Array.isArray(parsed)) return [];
-		return parsed.filter((value): value is string => typeof value === "string" && value.trim().length > 0);
-	} catch {
-		return [];
-	}
-}
-
-function buildStructuralSection(snapshot?: StructuralSnapshot): string[] {
+function structuralLines(snapshot?: StructuralSnapshot): string[] {
 	if (!snapshot) return [];
 	const lines: string[] = [];
 	const focalNames = snapshot.focalEntityNames.join(", ");
 	const activeAspectCount = snapshot.activeAspectIds.length;
-	if (
-		focalNames.length === 0 &&
-		activeAspectCount === 0 &&
-		snapshot.surfacedConstraintCount === 0 &&
-		snapshot.traversalMemoryCount === 0
-	) {
-		return [];
-	}
-
-	lines.push("", "### Structural Context");
 	if (focalNames.length > 0) {
 		lines.push(`Focal entities: ${focalNames}`);
 	}
@@ -234,31 +213,30 @@ export async function pruneCheckpointsAsync(db: DbAccessor, retentionDays: numbe
 	);
 }
 
-export function formatPeriodicDigest(state: ContinuityState, structuralSnapshot?: StructuralSnapshot): string {
-	const elapsed = Date.now() - state.startedAt;
-	const elapsedStr = formatDuration(elapsed);
+function formatDigest(
+	header: readonly string[],
+	state: ContinuityState,
+	structuralSnapshot: StructuralSnapshot | undefined,
+	queriesHeading: string,
+	sessionContext?: string,
+): string {
+	const sections: readonly (readonly [string, readonly string[]])[] = [
+		["Session Context", sessionContext ? [`  ${sessionContext}`] : []],
+		["Structural Context", structuralLines(structuralSnapshot ?? state.structuralSnapshot)],
+		["Recent Prompts", state.pendingPromptSnippets.map((snippet) => `- ${snippet}`)],
+		[queriesHeading, state.pendingQueries.length > 0 ? [`Queries: ${state.pendingQueries.join(", ")}`] : []],
+	];
+	const parts = sections.flatMap(([heading, lines]) => (lines.length > 0 ? ["", `### ${heading}`, ...lines] : []));
+	return [...header, ...parts].map((part) => part.replaceAll("\n", "\n  ")).join("\n");
+}
 
-	const parts: string[] = [
+export function formatPeriodicDigest(state: ContinuityState, structuralSnapshot?: StructuralSnapshot): string {
+	const header = [
 		"## Session Checkpoint",
 		`Project: ${state.project ?? "unknown"}`,
-		`Prompts: ${state.promptCount} | Duration: ${elapsedStr}`,
+		`Prompts: ${state.promptCount} | Duration: ${formatDuration(Date.now() - state.startedAt)}`,
 	];
-
-	parts.push(...buildStructuralSection(structuralSnapshot ?? state.structuralSnapshot));
-
-	if (state.pendingPromptSnippets.length > 0) {
-		parts.push("", "### Recent Prompts");
-		for (const snippet of state.pendingPromptSnippets) {
-			parts.push(`- ${snippet}`);
-		}
-	}
-
-	if (state.pendingQueries.length > 0) {
-		parts.push("", "### Memory Activity Since Last Checkpoint");
-		parts.push(`Queries: ${state.pendingQueries.join(", ")}`);
-	}
-
-	return parts.join("\n");
+	return formatDigest(header, state, structuralSnapshot, "Memory Activity Since Last Checkpoint");
 }
 
 export function formatPreCompactionDigest(
@@ -266,116 +244,54 @@ export function formatPreCompactionDigest(
 	sessionContext?: string,
 	structuralSnapshot?: StructuralSnapshot,
 ): string {
-	const elapsed = Date.now() - state.startedAt;
-	const elapsedStr = formatDuration(elapsed);
-
-	const parts: string[] = [
+	const header = [
 		"## Pre-Compaction Checkpoint",
 		`Project: ${state.project ?? "unknown"}`,
-		`Duration: ${elapsedStr} | Prompts: ${state.promptCount}`,
+		`Duration: ${formatDuration(Date.now() - state.startedAt)} | Prompts: ${state.promptCount}`,
 	];
-
-	if (sessionContext) {
-		parts.push("", "### Session Context", sessionContext);
-	}
-
-	parts.push(...buildStructuralSection(structuralSnapshot ?? state.structuralSnapshot));
-
-	if (state.pendingPromptSnippets.length > 0) {
-		parts.push("", "### Recent Prompts");
-		for (const snippet of state.pendingPromptSnippets) {
-			parts.push(`- ${snippet}`);
-		}
-	}
-
-	if (state.pendingQueries.length > 0) {
-		parts.push("", "### Memory Activity");
-		parts.push(`Queries: ${state.pendingQueries.join(", ")}`);
-	}
-
-	return parts.join("\n");
+	return formatDigest(header, state, structuralSnapshot, "Memory Activity", sessionContext);
 }
 
 export function formatSessionEndDigest(state: ContinuityState, structuralSnapshot?: StructuralSnapshot): string {
-	const elapsed = Date.now() - state.startedAt;
-	const elapsedStr = formatDuration(elapsed);
-
-	const parts: string[] = [
+	const header = [
 		"## Session End Checkpoint",
 		`Project: ${state.project ?? "unknown"}`,
-		`Duration: ${elapsedStr} | Total Prompts: ${state.totalPromptCount}`,
+		`Duration: ${formatDuration(Date.now() - state.startedAt)} | Total Prompts: ${state.totalPromptCount}`,
 	];
-
-	parts.push(...buildStructuralSection(structuralSnapshot ?? state.structuralSnapshot));
-
-	if (state.pendingPromptSnippets.length > 0) {
-		parts.push("", "### Recent Prompts");
-		for (const snippet of state.pendingPromptSnippets) {
-			parts.push(`- ${snippet}`);
-		}
-	}
-
-	if (state.pendingQueries.length > 0) {
-		parts.push("", "### Memory Activity");
-		parts.push(`Queries: ${state.pendingQueries.join(", ")}`);
-	}
-
-	return parts.join("\n");
+	return formatDigest(header, state, structuralSnapshot, "Memory Activity");
 }
 
-export function getCheckpointStructuralSnapshot(row: CheckpointRow | undefined): StructuralSnapshot | undefined {
-	if (!row) return undefined;
-	const focalEntityIds = parseJsonArray(row.focal_entity_ids);
-	const focalEntityNames = parseJsonArray(row.focal_entity_names);
-	const activeAspectIds = parseJsonArray(row.active_aspect_ids);
-	const surfacedConstraintCount = row.surfaced_constraint_count ?? 0;
-	const traversalMemoryCount = row.traversal_memory_count ?? 0;
-	if (
-		focalEntityIds.length === 0 &&
-		focalEntityNames.length === 0 &&
-		activeAspectIds.length === 0 &&
-		surfacedConstraintCount === 0 &&
-		traversalMemoryCount === 0
-	) {
-		return undefined;
-	}
-	return {
-		focalEntityIds,
-		focalEntityNames,
-		activeAspectIds,
-		surfacedConstraintCount,
-		traversalMemoryCount,
+const TRUNCATED = "\n[truncated]";
+
+export function formatRecoveryDigest({ digest }: Pick<CheckpointRow, "digest">, limit: number): string {
+	if (digest.length <= limit) return digest;
+	let room = Math.max(0, limit - TRUNCATED.length);
+	if (room === 0) return "";
+	const before = (heading: string, end: number): number => {
+		const index = digest.slice(0, end).lastIndexOf(heading);
+		return index < 0 ? end : index;
 	};
-}
-
-export function formatRecoveryDigest(row: CheckpointRow, budgetChars: number): string {
-	const digest = row.digest;
-	if (budgetChars <= 0) return "";
-
-	const structuralSnapshot = getCheckpointStructuralSnapshot(row);
-	if (!structuralSnapshot) {
-		return digest.length > budgetChars ? `${digest.slice(0, budgetChars)}\n[truncated]` : digest;
-	}
-
-	const recentPromptIndex = digest.indexOf("\n### Recent Prompts");
-	const memoryActivityIndex = digest.indexOf("\n### Memory Activity");
-	const splitIndices = [recentPromptIndex, memoryActivityIndex].filter((index) => index >= 0);
-	const splitIndex = splitIndices.length > 0 ? Math.min(...splitIndices) : digest.length;
-	const structuralPriority = digest.slice(0, splitIndex);
-	const remainder = digest.slice(splitIndex);
-
-	if (structuralPriority.length >= budgetChars) {
-		return `${structuralPriority.slice(0, budgetChars)}\n[truncated]`;
-	}
-
-	const remainingBudget = budgetChars - structuralPriority.length;
-	if (remainder.length === 0) return structuralPriority;
-	if (remainingBudget <= 0) return `${structuralPriority}\n[truncated]`;
-	if (remainder.length <= remainingBudget) {
-		return structuralPriority + remainder;
-	}
-
-	return `${structuralPriority}${remainder.slice(0, remainingBudget)}\n[truncated]`;
+	const queriesAt = before("\n### Memory Activity", digest.length);
+	const promptsAt = before("\n### Recent Prompts", queriesAt);
+	const newestAt = promptsAt + Math.max(0, digest.slice(promptsAt, queriesAt).lastIndexOf("\n- "));
+	const structureAt = before("\n### Structural Context", promptsAt);
+	const context = digest.slice(0, structureAt).indexOf("\n### Session Context");
+	const contextAt = context < 0 ? structureAt : context;
+	const take = (start: number, end: number, newest = false): string => {
+		let text = newest
+			? digest.slice(Math.max(start, end - room), end)
+			: digest.slice(start, Math.min(end, start + room));
+		if (newest && text.length < end - start) text = text.slice(Math.max(0, text.indexOf("\n")));
+		room -= text.length;
+		return text;
+	};
+	const header = take(0, contextAt);
+	const newestPrompt = take(newestAt, queriesAt);
+	const structure = take(structureAt, promptsAt);
+	const olderPrompts = take(promptsAt, newestAt, true);
+	const sessionContext = take(contextAt, structureAt, true);
+	const queries = take(queriesAt, digest.length);
+	return header + sessionContext + structure + olderPrompts + newestPrompt + queries + TRUNCATED;
 }
 
 function formatDuration(ms: number): string {

@@ -2,7 +2,7 @@
 
 Signet connector for Oh My Pi.
 
-The connector installs one Signet extension file into Oh My Pi's extensions directory. The extension requests Signet context at session start and recall on each prompt, adds unread agent messages, passes Signet's compaction guidance, and sends the transcript when a session ends, switches, or branches. It captures transcripts and sends hook events; it does not write memories. It adds no commands or tools, and the connector registers no MCP server and writes no identity files.
+The connector installs one Signet extension file into Oh My Pi's extensions directory. The extension requests Signet context at session start and recall on each prompt, adds unread agent messages, records a checkpoint before compaction, and sends the transcript when a session ends, switches, or branches. It captures transcripts and sends hook events; it does not write memories. It adds no commands or tools, and the connector registers no MCP server and writes no identity files.
 
 Full guide: [Oh My Pi harness docs](https://docs.signetai.sh/harnesses/oh-my-pi/).
 

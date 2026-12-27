@@ -10,6 +10,12 @@ export function hasTranscriptPath(body: unknown): boolean {
 	);
 }
 
+export function hasTranscript(body: unknown): boolean {
+	if (typeof body !== "object" || body === null) return false;
+	const inline = Reflect.get(body, "transcript");
+	return "transcriptUpload" in body || hasTranscriptPath(body) || (typeof inline === "string" && inline.trim() !== "");
+}
+
 export async function captureHookTranscript(
 	path: string,
 	body: unknown,
@@ -35,27 +41,10 @@ export async function captureHookTranscript(
 			: remote && ["/api/hooks/pre-compaction", "/api/hooks/session-checkpoint-extract"].includes(path)
 				? { ...remote, snapshotDirectory: undefined, boundary: "turn" }
 				: undefined;
-	const captured = await captureRemoteSessionEnd(
+	return captureRemoteSessionEnd(
 		paths.length ? { ...payload, transcriptPath: paths[0] } : payload,
 		signal,
 		upload,
 		path !== "/api/hooks/session-end",
 	);
-	if (
-		path === "/api/hooks/pre-compaction" &&
-		typeof captured === "object" &&
-		captured !== null &&
-		"transcript" in captured &&
-		typeof captured.transcript === "string"
-	) {
-		const context = Reflect.get(captured, "sessionContext");
-		return {
-			...captured,
-			sessionContext:
-				typeof context === "string" && context.length > 0
-					? `${context}\n\n${captured.transcript}`
-					: captured.transcript,
-		};
-	}
-	return captured;
 }

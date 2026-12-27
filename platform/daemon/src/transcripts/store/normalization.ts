@@ -7,6 +7,10 @@ export interface EmptyJsonConversationWarning {
 
 export type EmptyJsonConversationReporter = (warning: EmptyJsonConversationWarning) => void;
 
+export function withoutLineBreaks(text: string): string {
+	return text.replace(/[\r\n]+/g, " ");
+}
+
 export function normalizeSessionTranscript(
 	harness: string,
 	raw: string,
@@ -141,7 +145,7 @@ function extractString(record: Record<string, unknown>, keys: readonly string[])
 	for (const key of keys) {
 		const value = record[key];
 		if (typeof value === "string") {
-			const trimmed = value.trim().replace(/[\r\n]+/g, " ");
+			const trimmed = withoutLineBreaks(value.trim());
 			if (trimmed.length > 0) return trimmed;
 		}
 	}
@@ -156,7 +160,7 @@ function extractMessageText(record: Record<string, unknown>): string {
 	if (!content) return "";
 
 	const parts = content.flatMap((item) => {
-		if (typeof item === "string") return [item.trim().replace(/[\r\n]+/g, " ")].filter(Boolean);
+		if (typeof item === "string") return [withoutLineBreaks(item.trim())].filter(Boolean);
 		if (!isRecord(item)) return [];
 		const text = extractString(item, ["text", "input_text", "content", "message"]);
 		return text ? [text] : [];
@@ -194,7 +198,7 @@ export function codexTranscriptLine(parsed: unknown): string | null {
 		const msg = event.payload;
 		if (isRecord(msg)) {
 			if (msg.type === "user_message" && typeof msg.message === "string") {
-				return `User: ${msg.message.trim().replace(/[\r\n]+/g, " ")}`;
+				return `User: ${withoutLineBreaks(msg.message.trim())}`;
 			}
 		}
 		return null;
@@ -204,7 +208,7 @@ export function codexTranscriptLine(parsed: unknown): string | null {
 		const record = event.item;
 		if (isRecord(record)) {
 			if (record.type === "agent_message" && typeof record.text === "string") {
-				return `Assistant: ${record.text.trim().replace(/[\r\n]+/g, " ")}`;
+				return `Assistant: ${withoutLineBreaks(record.text.trim())}`;
 			}
 		}
 	}

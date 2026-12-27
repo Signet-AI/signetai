@@ -1,8 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { Dir } from "node:fs";
 import { opendir } from "node:fs/promises";
+import { resolve } from "node:path";
 
 const PREFIX = "\0signet-directory:";
+
+export function folderPrefix(root: string): string {
+	return `${resolve(root).replace(/\\/g, "/").replace(/\/$/, "")}/`;
+}
+
+export function isWithin(path: string, root: string): boolean {
+	return folderPrefix(path).startsWith(folderPrefix(root));
+}
 
 export interface NativeSourceDirectoryCursor {
 	readonly path: string;

@@ -4,12 +4,10 @@ import { requirePermission } from "../../auth";
 import type { DbAccessor } from "../../db/owner/accessor";
 import { getDbAccessor } from "../../db/owner/accessor.js";
 import {
-	DEFAULT_QUEUE_THRESHOLDS,
 	getQueueDiagnosticsSnapshotAsync,
 	invalidateQueueDiagnosticsCache,
-	type QueueThresholds,
 } from "../../telemetry/diagnostics/queue.js";
-import { loadMemoryConfig } from "../../config/memory-config.js";
+import { loadMemoryConfig, type QueueThresholds } from "../../config/memory-config.js";
 import {
 	cancelObsoleteJobs,
 	createRateLimiter,
@@ -24,22 +22,11 @@ import type { QueueRepairAction } from "@signet/core-binding";
 import { respondRepair } from "../server/outcome";
 import { decodeBody } from "../server/request-body";
 import { nudgeTranscriptCaptureWorker } from "../../transcripts/capture/worker.js";
-import { authConfig as daemonAuthConfig, repairLimiter } from "./state.js";
+import { AGENTS_DIR, authConfig as daemonAuthConfig, repairLimiter } from "./state.js";
 import { resolveOperationalActor } from "./utils";
 
-function resolveAgentsDir(): string {
-	return process.env.SIGNET_AGENTS_DIR ?? process.env.AGENTS_DIR ?? `${process.env.HOME ?? "/tmp"}/.agents`;
-}
-
 function loadThresholds(): QueueThresholds {
-	try {
-		const cfg = loadMemoryConfig(resolveAgentsDir());
-		const block = (cfg.pipelineV2 as unknown as { health?: { queue?: Partial<QueueThresholds> } }).health?.queue;
-		if (!block) return DEFAULT_QUEUE_THRESHOLDS;
-		return { ...DEFAULT_QUEUE_THRESHOLDS, ...block };
-	} catch {
-		return DEFAULT_QUEUE_THRESHOLDS;
-	}
+	return loadMemoryConfig(AGENTS_DIR).pipelineV2.health.queue;
 }
 
 function resolveRepairContext(c: Context): RepairContext {
@@ -120,7 +107,7 @@ async function dispatchRepairWith(
 	action: QueueRepairAction,
 	options: JobFilterOptions,
 ): Promise<RepairResult> {
-	const cfg = loadMemoryConfig(resolveAgentsDir()).pipelineV2;
+	const cfg = loadMemoryConfig(AGENTS_DIR).pipelineV2;
 	if (action === "requeue") return await requeueDeadJobs(accessor, cfg, ctx, limiter, options);
 	if (action === "cancel") return await cancelObsoleteJobs(accessor, cfg, ctx, limiter, options);
 	return await pruneTerminalJobs(accessor, cfg, ctx, limiter, options);

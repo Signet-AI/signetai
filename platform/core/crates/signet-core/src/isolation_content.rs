@@ -173,7 +173,6 @@ fn serves_content(read: &ContentRead) -> bool {
         ContentRead::ResultAttribution { .. }
             | ContentRead::DreamPassReview { .. }
             | ContentRead::ReadablePointers { .. }
-            | ContentRead::DedupeCompartment { .. }
             | ContentRead::ForgetCandidates { .. }
             | ContentRead::Shards { .. }
             | ContentRead::ImportFile { .. }
@@ -197,7 +196,6 @@ pub fn content_read(tx: &mut Tx<'_>, request: &ContentReadRequest) -> Result<Con
         | ContentRead::MemoryList { .. }
         | ContentRead::ReadablePointers { .. }
         | ContentRead::Continuity { .. }
-        | ContentRead::DedupeCompartment { .. }
         | ContentRead::ForgetCandidates { .. }
         | ContentRead::ProjectionRows { .. }
         | ContentRead::Similar { .. }

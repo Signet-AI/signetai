@@ -1,24 +1,16 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { resolveAgentConfigFile } from "./workspace";
 import { parseSimpleYaml } from "./yaml";
 
-const CONFIG_FILES = ["agent.yaml", "AGENT.yaml", "config.yaml"] as const;
-
 export function loadConfiguredHarnesses(agentsDir: string): readonly string[] {
-	for (const name of CONFIG_FILES) {
-		const path = join(agentsDir, name);
-		if (!existsSync(path)) continue;
-
-		try {
-			const parsed = parseSimpleYaml(readFileSync(path, "utf-8"));
-			if (!isRecord(parsed)) return [];
-			return parseHarnessList(parsed.harnesses);
-		} catch {
-			return [];
-		}
+	const path = resolveAgentConfigFile(agentsDir);
+	if (path === null) return [];
+	try {
+		const parsed = parseSimpleYaml(readFileSync(path, "utf-8"));
+		return isRecord(parsed) ? parseHarnessList(parsed.harnesses) : [];
+	} catch {
+		return [];
 	}
-
-	return [];
 }
 
 export function parseHarnessList(value: unknown): readonly string[] {

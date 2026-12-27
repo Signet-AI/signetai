@@ -97,6 +97,15 @@ afterEach(() => {
 });
 
 describe("buildMuseHookCommand", () => {
+	test.skipIf(process.platform === "win32")("a shell reads back the exact workspace and launcher", () => {
+		const path = "/srv/team\\agents it's";
+		const launcher = join(root, "bin\\x", "signet");
+		mkdirSync(join(launcher, ".."), { recursive: true });
+		writeFileSync(launcher, '#!/bin/sh\nprintf "%s|%s" "$SIGNET_PATH" "$1"\n', { mode: 0o755 });
+		const command = buildMuseHookCommand([launcher], "session-end", { SIGNET_PATH: path });
+		expect(Bun.spawnSync(["/bin/sh", "-c", command]).stdout.toString()).toBe(`${path}|hook`);
+	});
+
 	test("pins the workspace and emits hook JSON for context hooks", () => {
 		expect(buildMuseHookCommand(["signet"], "session-start", { SIGNET_PATH: "/home/u/.agents" })).toBe(
 			"SIGNET_PATH=/home/u/.agents signet hook session-start -H muse-code --codex-json",
@@ -125,6 +134,9 @@ describe("buildMuseHookCommand", () => {
 		).toBe(true);
 		expect(
 			isSignetMuseHookCommand("/Applications/Signet.app/Contents/MacOS/Signet hook session-end -H muse-code"),
+		).toBe(true);
+		expect(
+			isSignetMuseHookCommand("/usr/bin/node /opt/signet/bin/signet.js hook session-start -H muse-code --codex-json"),
 		).toBe(true);
 		expect(isSignetMuseHookCommand("signet hook session-end -H muse-code-dev")).toBe(false);
 		expect(isSignetMuseHookCommand("wrapper.sh; signet hook session-end -H muse-code")).toBe(false);
@@ -238,7 +250,7 @@ describe("MuseCodeConnector", () => {
 		const connector = new MuseCodeConnector();
 		await connector.install(workspace());
 
-		const result = await connector.uninstall();
+		const result = await connector.uninstall(workspace());
 
 		expect(result.configsPatched).toEqual([settingsPath()]);
 		expect(readSettings()).toEqual({
@@ -255,7 +267,7 @@ describe("MuseCodeConnector", () => {
 		const broken = `${readFileSync(settingsPath(), "utf-8")}{`;
 		writeFileSync(settingsPath(), broken);
 
-		await expect(connector.uninstall()).rejects.toThrow("Cannot remove Signet entries");
+		await expect(connector.uninstall(workspace())).rejects.toThrow("Cannot finish disconnecting");
 		expect(readFileSync(settingsPath(), "utf-8")).toBe(broken);
 		expect(connector.isInstalled()).toBe(true);
 	});

@@ -887,7 +887,8 @@ export function kickEmailOutbox(): void {
 	if (!lifecycle.timer || lifecycle.kick) return;
 	lifecycle.kick = setTimeout(() => {
 		lifecycle.kick = null;
-		runOutbox();
+		if (lifecycle.running) void lifecycle.running.then(kickEmailOutbox);
+		else runOutbox();
 	}, 50);
 	lifecycle.kick.unref?.();
 }

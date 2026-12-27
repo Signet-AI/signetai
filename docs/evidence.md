@@ -26,6 +26,22 @@ Why: Signet offers one portable memory interface across harnesses without becomi
 
 Owner: `platform/daemon/src/sources/providers/native-memory/provider.ts`.
 
+## One admission runs every configured source
+
+Startup, scheduled, and requested runs of a configured source all start through `SourceRuns`. It joins a request with the same settings to the live run, replaces a run whose settings changed, and gives removal and snapshot import a hold that cancels the live run and blocks new ones. Code that writes source artifacts outside an admitted run can write rows after a removal has reported success.
+
+The admission is in-process only. After a restart, startup admission and the deletion tombstones reconstruct what is still owed.
+
+Owner: `platform/daemon/src/sources/lifecycle/source-runs.ts`, `source-removal.ts`.
+
+## Only a complete scan proves an item is gone
+
+A source item is removed only when a scan that started at the root read everything and did not see it. For vaults that is not enough: an unmounted drive can leave an empty folder or only `.obsidian`, so a scan that finds no notes removes no missing note, and each note is checked on disk before its removal. A blank file is proof on its own. An exclusion is a setting, not scan evidence, so it applies after an incomplete scan too. Notion looks up each page a complete search did not return, and removes it only if it is gone or falls outside the newest `maxPages` pages. Keeping a note that is gone is a smaller error than dropping one that exists. Removed items keep a tombstone with no text or metadata; health warns only when text or chunks remain.
+
+Artifacts are unique by agent and path, so two vaults can never both hold a note. A note belongs to the innermost enabled vault around it, and every other vault treats that root as excluded. The inner vault skips a note while another enabled vault still holds its row and never takes the row over; that vault's next scan lets go. Do not add shared ownership or a handover: chunks and graph entries are keyed by source, and each attempt left some behind.
+
+Owner: `platform/daemon/src/sources/lifecycle/item-purge.ts`, `platform/daemon/src/sources/providers/native-memory/absent-files.ts`.
+
 ## Claim premises must resolve to real evidence
 
 A claim premise is accepted only when it names a canonical episodic source kind (`memory`, `artifact`, `transcript`, or `summary`) and the row exists for the same agent. A supplied quote must occur in the immutable source content. A missing source or mismatched quote is a conflict; a source owned by another agent or outside the authorized project or session is forbidden. Session-scoped calls fail closed when the source's session cannot be proven.
@@ -139,6 +155,16 @@ A row still `processing` at boot was interrupted by a kill or crash. Recovery ch
 A capture row's `transcript` and `raw_transcript` are the only durable copy of a live turn until it commits, and of an inline snapshot until it completes. Boot cleanup therefore clears payloads of `completed` rows only, and retention purges only `completed`, `dead`, and `dropped` rows.
 
 Owner: `platform/daemon/src/transcripts/capture/owner.ts` (recovery, quarantine, cleanup), `platform/daemon/src/transcripts/capture/worker.ts` (lease and release), `platform/daemon/src/workers/retention.ts`.
+
+## Background agent runs are not evidence
+
+Harnesses write a session file for the agent runs the daemon starts itself, in the same directories transcript recovery reads. The only proof that a session is one of those runs is the exact directory the daemon creates for them: `acpx-background` in the current runtime directory, or in the older `.daemon` directory of the same workspace. Recovery refuses a file only when a `cwd` in the part it reads (100 lines, 256 KB) is one of those paths, and the operator purge selects only stored sessions whose `project` is one. A session without a recorded directory is kept by both, even when it was a background run: recovery on older versions stored Claude Code runs that way, and a first prompt larger than the read hides the `cwd`.
+
+The purge selects stored sessions and its own unfinished deletions, because a deletion drops the transcript row before it has cleaned the files. The transcript owner checks the project and generation again when it admits each deletion, so a session that changed after the selection is kept.
+
+Do not match on the last part of a path, on a harness's folder name for it, on prompt text, or on `entrypoint` and `originator`: a person's own sessions can share all of them, and the purge is permanent. Keep every session that is in doubt. A target with its own `cwd`, or with `hooks: inherit` or `hooks: enabled`, is the operator's choice and its runs are kept unless that directory is one of those paths.
+
+Owner: `platform/daemon/src/inference/router/background-run.ts` (the paths), `platform/daemon/src/transcripts/recovery/transcript-recovery-worker.ts` (refusal), `platform/daemon/src/transcripts/recovery/background-run-repair.ts` (operator purge).
 
 ## Live turns commit in capture order; a stuck turn leaves a gap
 

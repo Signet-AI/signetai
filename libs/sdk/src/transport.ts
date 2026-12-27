@@ -287,7 +287,7 @@ export class SignetTransport {
 	}
 }
 
-async function parseResponseBody(response: Response) {
+export async function parseResponseBody(response: Response) {
 	if (response.status === 204 || response.status === 205) return undefined;
 	const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
 	const json = contentType.includes("application/json") || contentType.includes("+json");

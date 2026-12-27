@@ -579,6 +579,66 @@ sys.exit(78)
                 self.assertEqual(upload["declaration"]["baseOffset"],0)
                 self.assertEqual(upload["declaration"]["boundary"],"final")
 
+    def test_missing_transcript_file_still_closes_the_session_once(self):
+        self.authorized=True
+        client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture",env=self.env),env=self.env)
+        harness = "hermes-agent"
+        for boundary,reason,expected in (("final","other","session_shutdown"),("final","clear","clear")):
+            with self.subTest(boundary=boundary,reason=reason):
+                before=len(self.received)
+                client.request("POST","/api/hooks/session-end",{"harness":harness,"agentId":"agent-a","sessionKey":"gone","boundary":boundary,"transcriptPath":str(Path(self.home)/"never-written"),**({"reason":reason} if reason else {})})
+                sent=[item[2] for item in self.received[before:]]
+                self.assertEqual([body["sessionKey"] for body in sent],["gone"])
+                self.assertEqual(sent[0].get("reason"),expected)
+                self.assertFalse({"transcript","transcriptPath","transcriptUpload"} & sent[0].keys())
+                self.assertEqual(client.outbox.status()["pending"],0)
+        with self.assertRaises(ValueError):
+            client.request("POST","/api/hooks/session-end",{"harness":harness,"agentId":"agent-a","sessionKey":"unreadable","transcriptPath":self.home})
+
+    def test_turn_reply_holds_all_assistant_text_since_the_prompt(self):
+        assistant=lambda text:{"role":"assistant","content":text}
+        user={"role":"user","content":"ask"}
+        for messages,final,expected in (
+            ([assistant("old"),user,assistant("Checking, ok?"),{"role":"tool","content":"x"},assistant("ok")],"ok","Checking, ok?\nok"),
+            ([user,assistant("Checking, ok?")],"Done","Checking, ok?\nDone"),
+            ([user,assistant(None),assistant([{"type":"text"}])],"Done","Done"),
+            ([user,assistant([{"type":"text","text":"Checking."},{"type":"image","text":"x"},"odd"]),assistant("Done")],"Done","Checking.\nDone"),
+            ([user,assistant("Will check whether it is blue."),{"role":"tool","content":"blue"}],"blue","Will check whether it is blue.\nblue"),
+            ([user,assistant("blue"),assistant("Checking.")],"blue","blue\nChecking.\nblue"),
+            ([user,assistant("Checking."),assistant([{"type":"text","text":"First part"},{"type":"text","text":"Second part"}])],"First part\nSecond part","Checking.\nFirst part\nSecond part"),
+            ([],"Done","Done"),
+            ([user,assistant("Checking."),{"role":"tool","content":"x"},assistant("I edited it. ")],"I edited it.\n\nWarning: the edit failed.","Checking.\nI edited it.\n\nWarning: the edit failed."),
+            ([user,assistant("Check"),{"role":"tool","content":"x"}],"Checked","Check\nChecked"),
+        ):
+            with self.subTest(expected=expected): self.assertEqual(transport.turn_reply_text(messages,final),expected)
+
+    def test_reply_length_is_counted_as_the_daemon_counts_it(self):
+        for reply,expected in (("x"*262_144,False),("x"*262_145,True),("\U0001f30a"*131_072,False),("\U0001f30a"*131_073,True),(None,False)):
+            with self.subTest(length=len(reply or "")): self.assertEqual(transport.exceeds_stop_reply(reply),expected)
+
+    def test_turn_end_records_its_reply_and_never_ends_the_session(self):
+        self.authorized=True
+        missing=str(Path(self.home)/"never-written")
+        empty=str(Path(self.home)/"empty")
+        Path(empty).touch()
+        turn={"harness":"hermes","agentId":"agent-a","sessionKey":"gone"}
+        lifecycle={"events":{"idle":"turn","on_session_end":"final"}}
+        for remote in (False,True):
+            client=transport.NodeTransport(transport.resolve_target(flag_url=self.url,flag_key="fixture" if remote else None,env=self.env),env=self.env,hook_lifecycle=lifecycle)
+            for replay in (False,True):
+                for shape in ({"boundary":"turn"},{"reason":"idle"},{"boundary":"turn","transcript":""},{"boundary":"turn","transcript":" "},{"boundary":"turn","transcriptPath":missing} if remote else {"boundary":"turn","transcript":"User: hi"},{"boundary":"turn","transcriptPath":empty} if remote else {"boundary":"turn","transcript":"User: again"}):
+                    with self.subTest(remote=remote,replay=replay,shape=shape):
+                        before=len(self.received)
+                        for extra in ({},{"lastAssistantMessage":"Done."}):
+                            if replay:
+                                client.outbox.enqueue("POST","/api/hooks/session-end",{**turn,**shape,**extra})
+                                self.assertEqual(client.flush(force=True)["pending"],0)
+                            else: client.request("POST","/api/hooks/session-end",{**turn,**shape,**extra})
+                        client.request("POST","/api/hooks/session-end",{**turn,"boundary":"final"})
+                        sent=self.received[before:]
+                        self.assertEqual([item[0] for item in sent],["/api/hooks/stop","/api/hooks/session-end"])
+                        self.assertEqual(sent[0][2],{**turn,"lastAssistantMessage":"Done."})
+
     def test_remote_hook_paths_are_captured_on_the_caller(self):
         self.authorized = True
         path = Path(self.home) / "transcript.txt"
@@ -593,7 +653,7 @@ sys.exit(78)
                     self.assertNotIn("transcriptPath", body)
                     self.assertNotIn("transcript_path", body)
                     self.assertEqual(body["transcript"], transcript)
-                    if hook == "pre-compaction": self.assertIn(transcript, body["sessionContext"])
+                    self.assertNotIn("sessionContext", body)
 
     @unittest.skipUnless(sys.platform.startswith("linux"),"Linux ownership race")
     def test_stale_lock_cleanup_preserves_replacement_generation(self):

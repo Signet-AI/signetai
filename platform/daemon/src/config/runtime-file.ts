@@ -1,43 +1,47 @@
-import { type FileHandle, open, lstat } from "node:fs/promises";
+import { open, lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { atomicPrivateWrite, withFileLock } from "@signet/core/private-state";
-import { PIPELINE_CONFIG_FILES } from "@signet/core";
+import { atomicFileWrite, atomicPrivateWrite, withFileLock } from "@signet/core/private-state";
+import { AGENT_CONFIG_FILE, resolveAgentConfigFile } from "@signet/core";
 import { parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";
-import { loadMemoryConfigFromText } from "./memory-config";
+import { MemoryConfigValidationError, parseCandidateConfig, type ResolvedMemoryConfig } from "./memory-config";
+import { applyUpdateConfig, editUpdateConfig, type UpdateConfig } from "../runtime/update/system";
+import { reloadRuntimeConfig } from "./runtime-config-store";
 import { constants } from "node:fs";
 const MAX_CONFIG_BYTES = 1_048_576;
+const CONFIG_LOCK_WAIT_MS = 10_000;
 export async function readRuntimeConfigFile(agentsDir: string, refuseSymlinks = false) {
-	for (const name of PIPELINE_CONFIG_FILES) {
-		const file = join(agentsDir, name);
-		let handle: FileHandle;
-		try {
-			if (refuseSymlinks && (await lstat(file)).isSymbolicLink()) throw new IdentityError(409, "config_symlink");
-			handle = await open(file, refuseSymlinks ? constants.O_RDONLY | constants.O_NOFOLLOW : "r");
-		} catch (error) {
-			if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
-			throw error;
+	const file = resolveAgentConfigFile(agentsDir);
+	if (file === null) throw new IdentityError(404, "config_not_found", "No Signet config file found");
+	if (refuseSymlinks && (await lstat(file)).isSymbolicLink()) throw new IdentityError(409, "config_symlink");
+	const handle = await open(file, refuseSymlinks ? constants.O_RDONLY | constants.O_NOFOLLOW : "r");
+	try {
+		const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+		let offset = 0;
+		const deadline = Date.now() + 5000;
+		while (offset < buffer.length) {
+			if (Date.now() >= deadline) throw new IdentityError(503, "config_read_deadline");
+			const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+			if (!bytesRead) break;
+			offset += bytesRead;
 		}
-		try {
-			const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
-			let offset = 0;
-			const deadline = Date.now() + 5000;
-			while (offset < buffer.length) {
-				if (Date.now() >= deadline) throw new IdentityError(503, "config_read_deadline");
-				const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-				if (!bytesRead) break;
-				offset += bytesRead;
-			}
-			if (offset > MAX_CONFIG_BYTES) throw new IdentityError(413, "config_too_large");
-			return { file, text: buffer.subarray(0, offset).toString("utf8") };
-		} finally {
-			await handle.close();
-		}
+		if (offset > MAX_CONFIG_BYTES) throw new IdentityError(413, "config_too_large");
+		return { file, text: buffer.subarray(0, offset).toString("utf8") };
+	} finally {
+		await handle.close();
 	}
-	throw new IdentityError(404, "config_not_found", "No Signet config file found");
 }
 
-export async function publishRuntimeConfigFile(file: string, text: string): Promise<void> {
+export function requireValidConfig(agentsDir: string, text: string): ResolvedMemoryConfig {
+	try {
+		return parseCandidateConfig(agentsDir, text);
+	} catch (error) {
+		if (!(error instanceof MemoryConfigValidationError)) throw error;
+		throw new IdentityError(400, "invalid_config", error.detail);
+	}
+}
+
+export async function writeWorkspaceFile(file: string, text: string): Promise<void> {
 	if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) throw new IdentityError(413, "config_too_large");
 	const info = await lstat(file).catch((error: unknown) => {
 		if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
@@ -45,6 +49,44 @@ export async function publishRuntimeConfigFile(file: string, text: string): Prom
 	});
 	if (info?.isSymbolicLink()) throw new IdentityError(409, "config_symlink");
 	await atomicPrivateWrite(file, text);
+}
+
+export async function publishRuntimeConfig(agentsDir: string, text: string, followSymlink = false): Promise<void> {
+	requireValidConfig(agentsDir, text);
+	await (followSymlink ? atomicFileWrite : writeWorkspaceFile)(join(agentsDir, AGENT_CONFIG_FILE), text);
+	reloadRuntimeConfig(agentsDir);
+}
+
+export async function withConfigLock<T>(agentsDir: string, run: () => Promise<T>): Promise<T> {
+	const signal = AbortSignal.timeout(CONFIG_LOCK_WAIT_MS);
+	let acquired = false;
+	try {
+		return await withFileLock(
+			join(agentsDir, ".pipeline-config.lock"),
+			() => {
+				acquired = true;
+				return run();
+			},
+			signal,
+		);
+	} catch (error) {
+		if (acquired || !signal.aborted) throw error;
+		throw new IdentityError(
+			503,
+			"config_busy",
+			"Another change to agent.yaml is still in progress. Nothing was saved; try again in a few seconds.",
+		);
+	}
+}
+
+export async function saveUpdateConfig(agentsDir: string, patch: Partial<UpdateConfig>): Promise<void> {
+	await withConfigLock(agentsDir, async () => {
+		const { text } = await readRuntimeConfigFile(agentsDir);
+		requireValidConfig(agentsDir, text);
+		const next = editUpdateConfig(text, patch);
+		await publishRuntimeConfig(agentsDir, next.text, true);
+		applyUpdateConfig(next.config);
+	});
 }
 
 export type AuthSetting = "mode" | "trustedProxies";
@@ -66,7 +108,7 @@ export async function updateAuthSetting(
 	key: AuthSetting,
 	value: unknown,
 ): Promise<{ readonly changed: boolean; readonly previous: unknown }> {
-	return withFileLock(join(agentsDir, ".pipeline-config.lock"), async () => {
+	return withConfigLock(agentsDir, async () => {
 		const current = await readRuntimeConfigFile(agentsDir, true);
 		const document = parseDocument(current.text);
 		if (document.errors.length) throw new IdentityError(400, "invalid_config");
@@ -76,8 +118,7 @@ export async function updateAuthSetting(
 		if (value === undefined) document.deleteIn(path);
 		else document.setIn(path, value);
 		const next = document.toString();
-		loadMemoryConfigFromText(agentsDir, next, current.file);
-		await publishRuntimeConfigFile(current.file, next);
+		await publishRuntimeConfig(agentsDir, next);
 		return { changed: true, previous };
 	});
 }

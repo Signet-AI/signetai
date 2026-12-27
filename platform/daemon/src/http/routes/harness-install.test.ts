@@ -11,7 +11,7 @@ test("installs through a worker thread without spawning the Signet runtime", () 
 		fixture,
 		`
  import { strict as assert } from "node:assert";
- import { readFileSync } from "node:fs";
+ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
  import { Hono } from ${JSON.stringify(require.resolve("hono"))};
  import { installHarness, registerHarnessInstallRoutes } from ${JSON.stringify(join(import.meta.dir, "harness-install.ts"))};
  import { authConfig } from ${JSON.stringify(join(import.meta.dir, "state.ts"))};
@@ -36,11 +36,25 @@ test("installs through a worker thread without spawning the Signet runtime", () 
  assert.equal((await reinitialize.json()).action, "reinitialize");
  const disconnectResult = await app.request("/api/harnesses/claude-code/disconnect", {method:"POST"});
  assert.equal(disconnectResult.status, 200);
- assert.ok(!readFileSync(${JSON.stringify(join(home, ".claude", "settings.json"))}, "utf8").includes("hook session-start"));
+ assert.equal(existsSync(${JSON.stringify(join(home, ".claude", "settings.json"))}), false);
  authConfig.mode = "team";
  assert.equal((await app.request("/api/harnesses/claude-code/disconnect", {method:"POST"})).status, 403);
  authConfig.mode = "local";
  await installHarness("claude-code", new AbortController().signal);
+ const config = ${JSON.stringify(join(home, ".openclaw", "openclaw.json"))};
+ mkdirSync(${JSON.stringify(join(home, ".openclaw"))}); writeFileSync(config, "{}\\n");
+ const bin = ${JSON.stringify(join(home, "slow-bin"))}; mkdirSync(bin);
+ for (const name of ["bun", "npm", "pnpm", "yarn"]) writeFileSync(bin + "/" + name, "#!/bin/sh\\ncase \\"$*\\" in *signet-memory-openclaw@*) touch " + bin + "/started; exec sleep 30;; esac\\n", {mode: 0o755});
+ process.env.PATH = bin + ":" + process.env.PATH;
+ const cancel = new AbortController(); const started = Date.now();
+ const pending = installHarness("openclaw", cancel.signal);
+ while (!existsSync(bin + "/started") && Date.now() - started < 10_000) await Bun.sleep(20);
+ assert.notEqual(readFileSync(config, "utf8"), "{}\\n");
+ cancel.abort();
+ await assert.rejects(pending, /cancelled/);
+ assert.equal(readFileSync(config, "utf8"), "{}\\n");
+ await installHarness("openclaw", new AbortController().signal, "disconnect");
+ assert.ok(Date.now() - started < 12_000);
  console.log("permission, worker-thread installation, and no internal runtime spawn passed");
  const {logger} = await import(${JSON.stringify(join(import.meta.dir, "../../runtime/logging/logger.ts"))}); logger.shutdown();
  `,

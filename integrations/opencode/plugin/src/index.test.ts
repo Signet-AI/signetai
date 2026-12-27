@@ -45,13 +45,18 @@ interface OpenCodeHooks {
 	) => Promise<void>;
 }
 
-function installFetch(): RequestRecord[] {
+function installFetch(failures: Record<string, number> = {}): RequestRecord[] {
 	const records: RequestRecord[] = [];
 	globalThis.fetch = Object.assign(
 		async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
 			const url = new URL(String(input));
 			const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
 			records.push({ path: url.pathname, body });
+			const failing = failures[url.pathname] ?? 0;
+			if (failing > 0) {
+				failures[url.pathname] = failing - 1;
+				return Response.json({ error: "rejected" }, { status: 400 });
+			}
 
 			if (url.pathname === "/api/hooks/session-start") {
 				const sessionKey = typeof body.sessionKey === "string" ? body.sessionKey : "";
@@ -75,13 +80,16 @@ function installFetch(): RequestRecord[] {
 	return records;
 }
 
-async function createHooks(): Promise<OpenCodeHooks> {
-	process.env.SIGNET_DAEMON_URL = "http://daemon.test";
+async function createHooks(
+	messages: readonly unknown[] = [],
+	daemonUrl = "http://daemon.test",
+): Promise<OpenCodeHooks> {
+	process.env.SIGNET_DAEMON_URL = daemonUrl;
 	const plugin = await SignetPlugin({
 		directory: "/repo",
 		client: {
 			session: {
-				messages: async () => ({ data: [] }),
+				messages: async () => ({ data: structuredClone(messages) }),
 			},
 		} as never,
 	} as never);
@@ -497,7 +505,7 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 		const hooks = await createHooks();
 
 		await hooks.event({
-			event: { type: "session.idle", properties: { sessionID: "finished-session" } },
+			event: { type: "session.deleted", properties: { sessionID: "finished-session" } },
 		});
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -507,9 +515,10 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 				harness: "opencode",
 				agentId: "named-agent",
 				runtimePath: "plugin",
-				reason: "session.idle",
-				boundary: "turn",
+				reason: "session.deleted",
+				boundary: "final",
 				sessionKey: "finished-session",
+				cwd: "/repo",
 			},
 		});
 	});
@@ -532,6 +541,135 @@ describe("SignetPlugin OpenCode lifecycle", () => {
 			},
 		});
 	});
+	test("leaves a host compaction summary out of the transcript", async () => {
+		const records = installFetch();
+		const message = (id: string, role: string, text: string, summary: unknown) => ({
+			info: { id, sessionID: "s", role, summary },
+			parts: [{ type: "text" as const, text }],
+		});
+		const hooks = await createHooks(
+			[
+				message("m1", "user", "Question", { title: "A question", diffs: [] }),
+				message("m2", "assistant", "Answer", false),
+				message("m3", "assistant", "What we did", true),
+			],
+			"http://127.0.0.1:9",
+		);
+		await hooks.event({ event: { type: "session.compacted", properties: { sessionID: "s" } } });
+		await hooks.event({ event: { type: "session.deleted", properties: { info: { id: "s" } } } });
+		const body = (path: string) => records.find((record) => record.path === path)?.body;
+		expect(body("/api/hooks/session-end")?.transcript).toBe("User: Question\nAssistant: Answer");
+		expect(body("/api/hooks/compaction-complete")).toMatchObject({ summary: "What we did" });
+	});
+
+	test("records each whole reply until it is accepted, then once, and sends the compaction summary from the session's messages", async () => {
+		const records = installFetch({ "/api/hooks/stop": 1 });
+		const message = (id: string, role: "user" | "assistant", text: string, summary = false) => ({
+			info: { id, sessionID: "s", role, summary },
+			parts: [{ type: "text" as const, text }],
+		});
+		const messages = [message("m1", "user", "Question"), message("m2", "assistant", "Working on it")];
+		const hooks = await createHooks(messages, "http://127.0.0.1:9");
+		const fire = (type: string): Promise<void> => hooks.event({ event: { type, properties: { sessionID: "s" } } });
+		const bodies = (path: string) => records.filter((record) => record.path === path).map((record) => record.body);
+
+		messages.push(message("m3", "assistant", "Answer"));
+		await fire("session.idle");
+		await fire("session.idle");
+		await fire("session.idle");
+		messages.push(message("m4", "user", "Interrupted question"));
+		await fire("session.idle");
+		messages.push(message("m5", "assistant", "What we did", true));
+		await fire("session.compacted");
+		await fire("session.idle");
+
+		messages.push(message("m6", "assistant", "One more thing"));
+		await fire("session.idle");
+
+		expect(bodies("/api/hooks/stop").map((body) => body.lastAssistantMessage)).toEqual([
+			"Working on it\nAnswer",
+			"Working on it\nAnswer",
+			"One more thing",
+		]);
+		expect(bodies("/api/hooks/session-end")).toEqual([]);
+		expect(bodies("/api/hooks/compaction-complete")).toEqual([
+			expect.objectContaining({ sessionKey: "s", summary: "What we did", project: "/repo" }),
+		]);
+	});
+
+	test("records a stopped turn once, in order, when its two idle events overlap and its message grows between them", async () => {
+		const records = installFetch();
+		const message = (id: string, role: "user" | "assistant", ...texts: readonly string[]) => ({
+			info: { id, sessionID: "s", role },
+			parts: texts.map((text) => ({ type: "text" as const, text })),
+		});
+		const messages = [message("m1", "user", "Question"), message("m2", "assistant", "Working", "")];
+		const hooks = await createHooks(messages, "http://127.0.0.1:9");
+		const idle = (): Promise<void> => hooks.event({ event: { type: "session.idle", properties: { sessionID: "s" } } });
+		const replies = (): readonly unknown[] =>
+			records.filter(({ path }) => path === "/api/hooks/stop").map(({ body }) => body.lastAssistantMessage);
+
+		await Promise.all([idle(), idle()]);
+		expect(replies()).toEqual(["Working"]);
+
+		messages[1] = message("m2", "assistant", "Working", "Partial answer");
+		await Promise.all([idle(), idle()]);
+		expect(replies()).toEqual(["Working", "Partial answer"]);
+
+		messages.push(message("m3", "user", "Again"), message("m4", "assistant", "Working"));
+		await idle();
+		expect(replies()).toEqual(["Working", "Partial answer", "Working"]);
+	});
+
+	test.each(["deleted", "refused"] as const)(
+		"keeps text added while an earlier turn end is still posting: %s",
+		async (outcome) => {
+			const records = installFetch();
+			const send = globalThis.fetch;
+			let release: (() => void) | undefined;
+			let gate: Promise<void> | undefined = new Promise((resolve) => {
+				release = resolve;
+			});
+			globalThis.fetch = Object.assign(
+				async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+					const response = await send(input, init);
+					if (!gate || !String(input).includes("/api/hooks/stop")) return response;
+					const held = gate;
+					gate = undefined;
+					await held;
+					return Response.json({ recorded: true }, { status: outcome === "deleted" ? 200 : 400 });
+				},
+				{ preconnect: originalFetch.preconnect },
+			);
+			const message = (id: string, role: "user" | "assistant", ...texts: readonly string[]) => ({
+				info: { id, sessionID: "s", role },
+				parts: texts.map((text) => ({ type: "text" as const, text })),
+			});
+			const messages = [message("m1", "user", "Question"), message("m2", "assistant", "Working")];
+			const hooks = await createHooks(messages, "http://127.0.0.1:9");
+			const end = async (type: "session.idle" | "session.deleted"): Promise<Promise<void>[]> => {
+				const ended = hooks.event({ event: { type, properties: { sessionID: "s" } } });
+				await Bun.sleep(20);
+				return [ended];
+			};
+			const replies = (): readonly unknown[] =>
+				records.filter(({ path }) => path === "/api/hooks/stop").map(({ body }) => body.lastAssistantMessage);
+
+			const ends = await end("session.idle");
+			while (replies().length === 0) await Bun.sleep(5);
+			messages[1] = message("m2", "assistant", "Working", "Tail");
+			ends.push(...(await end("session.idle")));
+			if (outcome === "deleted") messages.length = 0;
+			if (outcome === "refused") messages.push(message("m3", "user", "Next"), message("m4", "assistant", "Answer"));
+			ends.push(...(await end(outcome === "deleted" ? "session.deleted" : "session.idle")));
+			release?.();
+			await Promise.all(ends);
+
+			const joined = replies().map((reply) => String(reply).replace(/\s+/g, " "));
+			expect(joined).toEqual(outcome === "deleted" ? ["Working", "Tail"] : ["Working", "Working Tail", "Answer"]);
+		},
+	);
+
 	test("refreshes peer notifications at tool and system-transform hooks", async () => {
 		const records = installFetch();
 		const hooks = await createHooks();

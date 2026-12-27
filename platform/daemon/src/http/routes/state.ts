@@ -7,7 +7,7 @@ import {
 	networkModeFromBindHost,
 	normalizeLoopbackHost,
 	resolveDaemonRuntime,
-	resolveDefaultBasePath,
+	resolveWorkspacePath,
 	resolveNetworkBinding,
 	resolveWorkspaceLayout,
 } from "@signet/core";
@@ -32,7 +32,7 @@ import { getUpdateState } from "../../runtime/update/system";
 export let restartPipelineRuntimeRef:
 	| ((memoryCfg: ResolvedMemoryConfig, telemetry?: TelemetryCollector) => Promise<void>)
 	| null = null;
-export const AGENTS_DIR = resolveDefaultBasePath();
+export const AGENTS_DIR = resolveWorkspacePath().path;
 export const WORKSPACE_LAYOUT = resolveWorkspaceLayout(AGENTS_DIR);
 export const DAEMON_DIR = WORKSPACE_LAYOUT.runtime;
 export const PID_FILE = join(DAEMON_DIR, "pid");
@@ -48,7 +48,7 @@ export const DAEMON_RUNTIME: DaemonRuntime | null = (() => {
 })();
 
 export function getCurrentAgentsDir(): string {
-	return resolveDefaultBasePath();
+	return resolveWorkspacePath().path;
 }
 
 export function workspaceRoots(): readonly string[] {

@@ -37,20 +37,24 @@ from agent.memory_provider import MemoryProvider
 
 try:
     from .client import SignetClient
+    from .signet_transport import exceeds_stop_reply, read_turn_context, turn_reply_text
 except ImportError:  # pragma: no cover — only missing during Hermes bootstrap
     try:
         from plugins.memory.signet.client import SignetClient
+        from plugins.memory.signet.signet_transport import exceeds_stop_reply, read_turn_context, turn_reply_text
     except ImportError:
         SignetClient = None  # type: ignore[assignment,misc]
 
 logger = logging.getLogger(__name__)
 
+_CLOCK_CONTEXT_START = "<signet-clock-context>"
+_CLOCK_CONTEXT_END = "</signet-clock-context>"
 _INTERNAL_MEMORY_BLOCK_RE = re.compile(
-    r"<\\?\s*(?:signet-memory-context|signet-memory|memory-context)(?=[\s/>])(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?(?:<\\?\s*/\s*(?:signet-memory-context|signet-memory|memory-context)\s*>|$)",
+    r"<\\?\s*(?:signet-memory-context|signet-memory|signet-clock-context|memory-context)(?=[\s/>])(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?(?:<\\?\s*/\s*(?:signet-memory-context|signet-memory|signet-clock-context|memory-context)\s*>|$)",
     re.IGNORECASE | re.DOTALL,
 )
 _INTERNAL_MEMORY_CLOSE_RE = re.compile(
-    r"<\\?\s*/\s*(?:signet-memory-context|signet-memory|memory-context)\s*>",
+    r"<\\?\s*/\s*(?:signet-memory-context|signet-memory|signet-clock-context|memory-context)\s*>",
     re.IGNORECASE,
 )
 
@@ -750,6 +754,8 @@ class SignetMemoryProvider(MemoryProvider):
         self._session_changed = threading.Condition(self._prefetch_lock)
         self._notification_seq = 0
         self._notification_applied = 0
+        self._clock_result = ""
+        self._clock_seq = 0
         self._notification_one_shot = False
         self._session_ready = True
         self._submit_threads: set = set()
@@ -955,6 +961,7 @@ class SignetMemoryProvider(MemoryProvider):
                     self._session_prefetch_result = dynamic_context if isinstance(dynamic_context, str) else ""
                     self._prefetch_result = ""
                     self._notification_result = ""
+                    self._clock_result = ""
                 self._identity = result.get("identity")
                 self._warnings = result.get("warnings", [])
                 self._session_initialized = True
@@ -1027,22 +1034,14 @@ class SignetMemoryProvider(MemoryProvider):
                 state["session_key"] != self._session_key or state["generation"] != self._prefetch_generation
             ):
                 return ""
-            parts = [self._session_prefetch_result, self._prefetch_result, self._notification_result]
+            clock = f"{_CLOCK_CONTEXT_START}\n{self._clock_result}\n{_CLOCK_CONTEXT_END}" if self._clock_result else ""
+            parts = [self._session_prefetch_result, self._prefetch_result, self._notification_result, clock]
             self._session_prefetch_result = ""
             self._prefetch_result = ""
             self._notification_result = ""
+            self._clock_result = ""
 
         return "\n".join(part for part in parts if part and part.strip())
-
-    def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
-        """Record the finished turn's prompt in the session transcript.
-
-        The prompt itself reaches the daemon from prefetch, before the turn.
-        """
-        if not query:
-            return
-        with self._transcript_lock:
-            self._transcript_lines.append(f"user: {_strip_internal_memory_context(query)}")
 
     def _await_session(self, session_id: str) -> Optional[Dict[str, Any]]:
         """Wait for a pending session switch to the session Hermes named.
@@ -1121,7 +1120,8 @@ class SignetMemoryProvider(MemoryProvider):
                             "Signet session-claim recovery after daemon restart returned no data; "
                             "the next prompt may be treated as a new session"
                         )
-                inject = result.get("dynamicContext") or result.get("inject", "")
+                turn = read_turn_context(result)
+                inject = turn["dynamicContext"]
                 notification = result.get("notifications")
                 notification_inject = notification.get("inject", "") if isinstance(notification, dict) else ""
                 one_shot = isinstance(notification, dict) and bool(notification.get("boardNotices"))
@@ -1135,6 +1135,8 @@ class SignetMemoryProvider(MemoryProvider):
                         self._prefetch_result = "\n".join(
                             part for part in (self._prefetch_result, recall_inject) if part and part.strip()
                         )
+                    if notification_seq == self._clock_seq:
+                        self._clock_result = turn["clockContext"]
                     self._set_notification(notification_seq, notification_inject, one_shot)
             except Exception as e:
                 logger.debug("Signet prompt submit failed: %s", e)
@@ -1146,6 +1148,8 @@ class SignetMemoryProvider(MemoryProvider):
         with self._prefetch_lock:
             if self._submit_closed:
                 return None
+            self._clock_seq = notification_seq
+            self._clock_result = ""
             self._submit_threads.add(thread)
             try:
                 thread.start()
@@ -1169,9 +1173,14 @@ class SignetMemoryProvider(MemoryProvider):
             self._fire_checkpoint()
 
     def sync_turn(
-        self, user_content: str, assistant_content: str, *, session_id: str = ""
+        self,
+        user_content: str,
+        assistant_content: str,
+        *,
+        session_id: str = "",
+        messages: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
-        """Record the turn's reply with the daemon and in the local transcript.
+        """Record the turn's reply with the daemon and the turn in the local transcript.
 
         Hermes runs this on its background worker, in turn order and before
         any session switch that follows the turn. The next prompt's
@@ -1180,13 +1189,17 @@ class SignetMemoryProvider(MemoryProvider):
         """
         if not assistant_content:
             return
+        assistant_content = turn_reply_text(messages or [], assistant_content)
         with self._transcript_lock:
+            if user_content:
+                self._transcript_lines.append(f"user: {_strip_internal_memory_context(user_content)}")
             self._transcript_lines.append(f"assistant: {_strip_internal_memory_context(assistant_content)}")
+            transcript = "\n\n".join(self._transcript_lines) if exceeds_stop_reply(assistant_content) else ""
         client = self._client
         if not client:
             return
         try:
-            client.stop(session_id or self._session_key, assistant_content, project=self._project)
+            client.stop(session_id or self._session_key, assistant_content, project=self._project, transcript=transcript)
         except Exception as e:
             logger.debug("Signet stop hook failed: %s", e)
 
@@ -1271,8 +1284,9 @@ class SignetMemoryProvider(MemoryProvider):
         self._turn_count = 0
         self._last_checkpoint_turn = 0
         self._last_user_message = ""
-        with self._transcript_lock:
-            self._transcript_lines = []
+        if new_session_id != previous_session_id:
+            with self._transcript_lock:
+                self._transcript_lines = []
         with self._inject_lock:
             self._inject_cache = ""
         with self._prefetch_lock:
@@ -1280,6 +1294,7 @@ class SignetMemoryProvider(MemoryProvider):
             self._session_prefetch_result = ""
             self._prefetch_result = ""
             self._notification_result = ""
+            self._clock_result = ""
 
         agent_id = self._agent_id
         self._project = _resolve_agent_workspace(agent_id, kwargs)
@@ -1703,6 +1718,7 @@ class SignetMemoryProvider(MemoryProvider):
             self._session_prefetch_result = ""
             self._prefetch_result = ""
             self._notification_result = ""
+            self._clock_result = ""
         if not self._client:
             return
         with self._transcript_lock:
@@ -1740,62 +1756,17 @@ class SignetMemoryProvider(MemoryProvider):
             logger.warning("Signet session-end failed: %s", e)
 
     def on_pre_compress(self, messages: List[Dict[str, Any]]) -> str:
-        """Called before context compression. Calls the pre-compaction hook
-        to get summary guidance, then returns instructions for the compressor."""
-        if not self._client:
-            return ""
-
-        try:
-            result = self._client.pre_compaction(
-                self._session_key,
-                session_context=self._last_user_message,
-                message_count=len(messages),
-            )
-            if result:
-                prompt = result.get("summaryPrompt", "")
-                guidelines = result.get("guidelines", "")
-                parts = []
-                if prompt:
-                    parts.append(prompt)
-                if guidelines:
-                    parts.append(guidelines)
-                if parts:
-                    return "\n\n".join(parts)
-        except Exception as e:
-            logger.debug("Signet pre-compaction failed: %s", e)
-
-        return (
-            "Preserve any explicitly remembered facts, user preferences, "
-            "project decisions, and technical context that Signet's memory "
-            "system would benefit from retaining."
-        )
-
-    def on_compaction_complete(self, summary: str) -> None:
-        """Called after context compression with the generated summary.
-
-        Forwards to the compaction-complete hook so the daemon can save
-        the summary as a session memory and trigger MEMORY.md synthesis.
-        """
-        if not self._client or not summary:
-            return
-
-        def _run():
+        """Records a checkpoint before context compression."""
+        if self._client:
             try:
-                result = self._client.compaction_complete(
+                self._client.pre_compaction(
                     self._session_key,
-                    summary,
-                    project=self._project,
+                    session_context=self._last_user_message,
+                    message_count=len(messages),
                 )
-                if result:
-                    logger.debug(
-                        "Signet compaction-complete: memoryId=%s",
-                        result.get("memoryId", ""),
-                    )
             except Exception as e:
-                logger.debug("Signet compaction-complete failed: %s", e)
-
-        t = threading.Thread(target=_run, daemon=True, name="signet-compact")
-        t.start()
+                logger.debug("Signet pre-compaction failed: %s", e)
+        return ""
 
     def on_delegation(self, task: str, result: str, *,
                       child_session_id: str = "", **kwargs) -> None:

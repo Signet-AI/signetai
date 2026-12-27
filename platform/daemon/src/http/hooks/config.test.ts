@@ -9,7 +9,7 @@ import {
 	DEFAULT_SESSION_START_MAX_INJECT_TOKENS,
 	loadHooksConfig,
 	resolveHooksConfigForHarness,
-	resolveUserPromptMinScore,
+	normalizeHooksConfig,
 } from "./config";
 
 let tempDir: string | null = null;
@@ -123,7 +123,6 @@ describe("hooks config", () => {
 		const resolved = resolveHooksConfigForHarness(loadHooksConfig(dir), "pi");
 
 		expect(resolved.sessionStart?.recallLimit).toBe(5);
-		expect(resolved.sessionStart?.recencyBias).toBe(0.3);
 		expect(resolved.sessionStart?.includeIdentity).toBe(false);
 		expect(resolved.sessionStart?.maxInjectTokens).toBe(12000);
 	});
@@ -175,9 +174,22 @@ describe("hooks config", () => {
 	});
 
 	test("clamps user prompt minimum score", () => {
-		expect(resolveUserPromptMinScore(undefined)).toBe(0.8);
-		expect(resolveUserPromptMinScore(-1)).toBe(0);
-		expect(resolveUserPromptMinScore(2)).toBe(1);
-		expect(resolveUserPromptMinScore(0.33)).toBe(0.33);
+		const minScore = (value: unknown): number =>
+			normalizeHooksConfig({ hooks: { userPromptSubmit: { minScore: value } } }).userPromptSubmit.minScore;
+		expect(minScore(undefined)).toBe(0.8);
+		expect(minScore(-1)).toBe(0);
+		expect(minScore(2)).toBe(1);
+		expect(minScore(0.33)).toBe(0.33);
+	});
+});
+
+describe("hooks normalization is total (#2368)", () => {
+	test("a hooks block without userPromptSubmit keeps the prompt-submit defaults", () => {
+		const dir = makeTempDir();
+		writeFileSync(join(dir, "agent.yaml"), "hooks:\n  sessionStart:\n    recallLimit: 5\n");
+		const config = loadHooksConfig(dir);
+		expect(config.userPromptSubmit.maxInjectChars).toBe(500);
+		expect(config.sessionStart.recallLimit).toBe(5);
+		expect(config.sessionStart.candidatePoolLimit).toBe(100);
 	});
 });

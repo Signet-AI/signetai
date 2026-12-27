@@ -426,8 +426,10 @@ Writes one workspace file. Requires `admin`.
 
 **Response**: `{ "success": true }`
 
-Saving `agent.yaml` or `config.yaml` also validates the memory pipeline config
-in `content`. To change `memory.pipelineV2.paused`, use
+Saving `agent.yaml` or `config.yaml` first validates the whole file, including
+the inference section. An invalid file is not saved. After a save of
+`agent.yaml`, the next request uses the new settings; a changed auth mode or
+telemetry switch follows within moments. To change `memory.pipelineV2.paused`, use
 [`POST /api/pipeline/pause`](/api/operations/#post-apipipelinepause) or
 [`POST /api/pipeline/resume`](/api/operations/#post-apipipelineresume), then
 reload the file. Retired `memory.pipelineV2` provider, model, and endpoint
@@ -435,11 +437,12 @@ fields are rejected; see [Upgrading](/upgrading/).
 
 | Status | When |
 |---|---|
-| `400` | `file` or `content` is missing or not a string, the file name or extension is invalid, or `agent.yaml` or `config.yaml` has an invalid pipeline config. |
+| `400` | `file` or `content` is missing or not a string, the file name or extension is invalid, or the `agent.yaml` or `config.yaml` content is not a valid configuration. |
 | `403` | The credential lacks `admin`. |
 | `409` | The save would change `memory.pipelineV2.paused`. |
 | `413` | The content is too large. |
 | `500` | The body could not be read or the file could not be written. |
+| `503` | Another change to `agent.yaml` is still in progress. Retry after the time in `Retry-After`. |
 
 In an organization, a request that does not come through the daemon's local
 socket accepts only operator settings, not raw files. See

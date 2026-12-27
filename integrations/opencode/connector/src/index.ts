@@ -1,15 +1,19 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import {
 	BaseConnector,
 	type InstallResult,
 	type UninstallResult,
-	atomicWriteJson,
 	atomicWriteText,
+	type CleanConfig,
+	capture,
+	isSignetMcpServer,
 	buildSignetRuntimeEnv,
 	isJsonObject,
-	isSignetGeneratedFile,
+	projectIdentity,
+	removeFile,
+	removeGeneratedFile,
 	resolveRemoteDaemonUrl,
 	resolveSignetMcpCommand,
 	resolveHarnessMcpCommand,
@@ -19,16 +23,27 @@ import { parseLenientJsonObject } from "@signet/connector-base/lenient-json";
 import {
 	OPENCODE_PIPELINE_AGENT,
 	OPENCODE_PIPELINE_SYSTEM_PROMPT,
+	attempt,
 	expandHome,
 	hasValidIdentity,
 	loadIdentityMode,
+	resolveWorkspacePath,
 } from "@signet/core";
 import { applyEdits, modify } from "jsonc-parser/lib/esm/main.js";
+import { isDeepStrictEqual } from "node:util";
 import { PLUGIN_BUNDLE } from "./plugin-bundle.js";
 
 type JsonObject = Record<string, unknown>;
+type Save = (path: string, text: string) => void;
 
 const API_KEY_FILE_NAME = ".signet-api-key";
+const LEGACY_PLUGIN = "memory.mjs";
+
+function contains(path: string, ...markers: readonly string[]): boolean {
+	if (!existsSync(path)) return false;
+	const content = readFileSync(path, "utf-8");
+	return markers.every((marker) => content.includes(marker));
+}
 
 function buildPluginBundle(): string {
 	const env = buildSignetRuntimeEnv({ apiKey: null });
@@ -49,14 +64,56 @@ function formattingOptions(source: string): { insertSpaces: boolean; tabSize: nu
 	};
 }
 
-function writeConfigValue(configPath: string, path: readonly (string | number)[], value: unknown): void {
-	const raw = readFileSync(configPath, "utf-8");
+function setValue(raw: string, path: readonly (string | number)[], value: unknown): string {
 	const hasBom = raw.startsWith("\uFEFF");
 	const source = hasBom ? raw.slice(1) : raw;
 	const edits = modify(source, [...path], value, { formattingOptions: formattingOptions(source) });
-	if (edits.length === 0) return;
+	if (edits.length === 0) return raw;
 	const updated = applyEdits(source, edits);
-	atomicWriteText(configPath, hasBom ? `\uFEFF${updated}` : updated);
+	return hasBom ? `\uFEFF${updated}` : updated;
+}
+
+function writeConfigValue(save: Save, configPath: string, path: readonly (string | number)[], value: unknown): void {
+	const raw = readFileSync(configPath, "utf-8");
+	const updated = setValue(raw, path, value);
+	if (updated !== raw) save(configPath, updated);
+}
+
+function parseConfig(text: string): JsonObject | undefined {
+	return attempt(() => parseLenientJsonObject(text, { label: "OpenCode config" }));
+}
+
+function withoutPlugins(text: string, key: string, owned: (specifier: unknown) => boolean): string {
+	const entries = parseConfig(text)?.[key];
+	if (!Array.isArray(entries)) return text;
+	return entries.reduceRight<string>(
+		(cleaned, entry, index) =>
+			owned(Array.isArray(entry) ? entry[0] : entry) ? setValue(cleaned, [key, index], undefined) : cleaned,
+		text,
+	);
+}
+
+function withoutKey(
+	text: string,
+	original: string,
+	group: string,
+	key: string,
+	owned: (value: unknown) => boolean,
+): string {
+	const values = parseConfig(text)?.[group];
+	if (!isJsonObject(values) || !(key in values) || !owned(values[key])) return text;
+	const before = parseConfig(original)?.[group];
+	const mine = isJsonObject(before) ? before[key] : undefined;
+	if (mine !== undefined && !owned(mine)) return setValue(text, [group, key], mine);
+	return setValue(text, Object.keys(values).length === 1 ? [group] : [group, key], undefined);
+}
+
+export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
+	const xdg = env.XDG_CONFIG_HOME?.trim();
+	return join(
+		xdg ? resolve(expandHome(xdg)) : join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".config"),
+		"opencode",
+	);
 }
 
 function configuredDaemonUrl(): string | undefined {
@@ -66,12 +123,20 @@ export class OpenCodeConnector extends BaseConnector {
 	readonly name = "OpenCode";
 	readonly harnessId = "opencode";
 
+	installHome(): string {
+		return this.getOpenCodePath();
+	}
+
 	getIconAsset(): string {
 		return "opencode.svg";
 	}
 
 	protected getOpenCodePath(): string {
-		return join(homedir(), ".config", "opencode");
+		return resolveHome();
+	}
+
+	identityTarget(): string {
+		return join(this.getOpenCodePath(), "AGENTS.md");
 	}
 
 	getConfigPath(): string {
@@ -107,7 +172,7 @@ export class OpenCodeConnector extends BaseConnector {
 		resolveSignetMcpCommand();
 
 		const filesWritten: string[] = [];
-		const expandedBasePath = expandHome(basePath || join(homedir(), ".agents"));
+		const expandedBasePath = expandHome(basePath || resolveWorkspacePath().path);
 		const daemonUrl = configuredDaemonUrl();
 		const identityAvailable = hasValidIdentity(expandedBasePath);
 		const identityMode = identityAvailable ? loadIdentityMode(expandedBasePath) : undefined;
@@ -121,8 +186,13 @@ export class OpenCodeConnector extends BaseConnector {
 		}
 
 		const opencodePath = this.getOpenCodePath();
-		const pluginsPath = this.getPluginsPath(opencodePath);
 		this.validateConfigCandidates(opencodePath);
+		const existingMcp = this.readMcp();
+		const ledger = this.ledger(expandedBasePath);
+		const save: Save = (path, text) => {
+			ledger.write(path, text);
+		};
+		const warnings: string[] = [];
 
 		if (identityAvailable) {
 			const strippedAgentsPath = this.stripLegacySignetBlock(expandedBasePath);
@@ -131,91 +201,77 @@ export class OpenCodeConnector extends BaseConnector {
 			}
 		}
 
-		if (!existsSync(opencodePath)) {
-			mkdirSync(opencodePath, { recursive: true });
-		}
-
-		if (!existsSync(pluginsPath)) {
-			mkdirSync(pluginsPath, { recursive: true });
-		}
-		this.migrateFromLegacy(opencodePath);
-		const apiKeyFilePath = this.getApiKeyFilePath(opencodePath);
-		if (existsSync(apiKeyFilePath)) rmSync(apiKeyFilePath);
 		const pluginFilePath = this.getPluginFilePath(opencodePath);
-		writeFileSync(pluginFilePath, buildPluginBundle());
+		ledger.write(pluginFilePath, buildPluginBundle());
 		filesWritten.push(pluginFilePath);
-		this.ensureConfigFile(opencodePath);
-		this.registerPlugin(opencodePath);
+		this.ensureConfigFile(opencodePath, save);
+		this.unregister(save);
+		this.registerPlugin(opencodePath, save);
+		const target = this.identityTarget();
 		if (identityMode === "managed") {
-			const agentsMdPath = await this.generateAgentsMd(expandedBasePath);
-			if (agentsMdPath) {
-				filesWritten.push(agentsMdPath);
-			}
+			const projection = projectIdentity(ledger, expandedBasePath, target);
+			if (projection === "written" || projection === "unchanged") filesWritten.push(target);
+			if (projection === "user-owned") warnings.push(`Left ${target} unchanged: Signet did not generate it`);
 		} else {
-			const staleAgentsMd = join(this.getOpenCodePath(), "AGENTS.md");
-			if (existsSync(staleAgentsMd)) {
-				try {
-					const raw = readFileSync(staleAgentsMd, "utf-8");
-					if (isSignetGeneratedFile(raw)) {
-						rmSync(staleAgentsMd);
-					}
-				} catch {}
-			}
+			ledger.remove(target);
 		}
-		this.registerMcpServer(opencodePath);
-		this.registerPipelineAgent(opencodePath);
-		const skillsSource = join(expandedBasePath, "skills");
-		const skillsDest = join(opencodePath, "skills");
-		if (identityAvailable && existsSync(skillsSource)) {
-			this.symlinkSkills(skillsSource, skillsDest);
-		}
+		this.registerMcpServer(existingMcp, save);
+		this.registerPipelineAgent(save);
+		if (identityAvailable) warnings.push(...this.linkWorkspaceSkills(ledger, expandedBasePath, opencodePath));
 
 		return {
 			success: true,
 			message: "OpenCode integration installed successfully",
-			warnings: [],
+			warnings,
 			filesWritten,
 		};
 	}
-	async uninstall(): Promise<UninstallResult> {
+	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
+		const pluginEntry = this.getPluginConfigEntry(this.getOpenCodePath());
+		const plugin = this.getPluginFilePath(this.getOpenCodePath());
+		const foreign = !this.openLedger().exists && existsSync(plugin) && !this.isInstalled();
+		const clean = (text: string, original?: string): string | null => {
+			if (!parseConfig(text)) return null;
+			const before = parseConfig(original ?? "")?.plugin;
+			const mine = original === undefined || foreign || (Array.isArray(before) && before.includes(pluginEntry));
+			const plugins = withoutPlugins(text, "plugin", (specifier) => specifier === pluginEntry && !mine);
+			const mcp = withoutKey(plugins, original ?? "", "mcp", "signet", isSignetMcpServer);
+			return withoutKey(mcp, original ?? "", "agent", OPENCODE_PIPELINE_AGENT, (agent) =>
+				isDeepStrictEqual(agent, OpenCodeConnector.PIPELINE_AGENT_CONFIG),
+			);
+		};
+		return Object.fromEntries(this.getConfigCandidates(this.getOpenCodePath()).map((path) => [path, clean]));
+	}
+	protected removeSignatures(): UninstallResult {
 		const opencodePath = this.getOpenCodePath();
 		const filesRemoved: string[] = [];
-
-		const pluginFilePath = this.getPluginFilePath(opencodePath);
-		if (existsSync(pluginFilePath)) {
-			rmSync(pluginFilePath);
-			filesRemoved.push(pluginFilePath);
+		const legacy = join(opencodePath, LEGACY_PLUGIN);
+		if (contains(legacy, "Auto-generated by @signet/connector-opencode")) {
+			this.unregisterLegacy(opencodePath, legacy);
+			removeFile(legacy);
+			filesRemoved.push(legacy);
 		}
-
-		const apiKeyFilePath = this.getApiKeyFilePath(opencodePath);
-		if (existsSync(apiKeyFilePath)) {
-			rmSync(apiKeyFilePath);
-			filesRemoved.push(apiKeyFilePath);
+		const configsPatched = this.cleanConfigs();
+		const plugin = this.getPluginFilePath(opencodePath);
+		const apiKey = this.getApiKeyFilePath(opencodePath);
+		for (const [path, owned] of [
+			[plugin, this.isInstalled()],
+			[apiKey, contains(apiKey, "sig_sk_")],
+		] as const) {
+			if (!owned) continue;
+			removeFile(path);
+			filesRemoved.push(path);
 		}
+		if (removeGeneratedFile(this.identityTarget())) filesRemoved.push(this.identityTarget());
+		filesRemoved.push(...this.unlinkWorkspaceSkills(opencodePath));
 
-		const agentsMdPath = join(opencodePath, "AGENTS.md");
-		if (existsSync(agentsMdPath)) {
-			try {
-				const raw = readFileSync(agentsMdPath, "utf-8");
-				if (isSignetGeneratedFile(raw)) {
-					rmSync(agentsMdPath);
-					filesRemoved.push(agentsMdPath);
-				}
-			} catch {}
-		}
-
-		this.migrateFromLegacy(opencodePath);
-		this.removePlugin(opencodePath);
-		this.removeMcpServer(opencodePath);
-		this.removePipelineAgent(opencodePath);
-
-		return { filesRemoved };
+		return { filesRemoved, configsPatched };
 	}
 	isInstalled(): boolean {
-		return existsSync(this.getPluginFilePath(this.getOpenCodePath()));
+		return contains(this.getPluginFilePath(this.getOpenCodePath()), "SIGNET_DAEMON_URL", "x-signet-runtime-path");
 	}
 	static isHarnessInstalled(): boolean {
-		const opencodePath = join(homedir(), ".config", "opencode");
+		const opencodePath = resolveHome();
 		const candidates = [
 			join(opencodePath, "opencode.json"),
 			join(opencodePath, "opencode.jsonc"),
@@ -230,18 +286,15 @@ export class OpenCodeConnector extends BaseConnector {
 
 		return false;
 	}
-	private migrateFromLegacy(opencodePath: string): void {
-		const legacyPluginPath = join(opencodePath, "memory.mjs");
-		if (existsSync(legacyPluginPath)) rmSync(legacyPluginPath);
-
-		for (const configPath of this.getConfigCandidates(opencodePath)) {
-			if (!existsSync(configPath)) continue;
-			const config = this.readConfigForCleanup(configPath);
-			if (!config) continue;
-			for (const key of ["plugin", "plugins"] as const) {
-				const entries = Array.isArray(config[key]) ? config[key] : [];
-				this.removeArrayEntries(configPath, key, entries, (entry) => this.isLegacyPluginEntry(entry));
-			}
+	private unregisterLegacy(opencodePath: string, legacy: string): void {
+		const owned = (specifier: unknown): boolean =>
+			specifier === LEGACY_PLUGIN || (typeof specifier === "string" && resolve(opencodePath, specifier) === legacy);
+		for (const path of this.getConfigCandidates(opencodePath).filter((candidate) => existsSync(candidate))) {
+			const text = readFileSync(path, "utf-8");
+			const cleaned = withoutPlugins(withoutPlugins(text, "plugin", owned), "plugins", owned);
+			if (cleaned === text) continue;
+			capture(path);
+			atomicWriteText(path, cleaned);
 		}
 	}
 
@@ -260,94 +313,48 @@ export class OpenCodeConnector extends BaseConnector {
 		}
 	}
 
-	private readConfigForCleanup(configPath: string): JsonObject | undefined {
-		try {
-			return this.readConfig(configPath);
-		} catch (error) {
-			console.warn(`[signet] Warning: ${error instanceof Error ? error.message : String(error)}`);
-			return undefined;
+	private unregister(save: Save): void {
+		for (const [path, clean] of Object.entries(this.configCleaners())) {
+			if (!existsSync(path)) continue;
+			const text = readFileSync(path, "utf-8");
+			const cleaned = clean(text, "");
+			if (cleaned !== null && cleaned !== text) save(path, cleaned);
 		}
 	}
 
-	private isLegacyPluginEntry(entry: unknown): boolean {
-		if (typeof entry !== "string") return false;
-		const trimmed = entry.trim();
-		return trimmed === "./memory.mjs" || trimmed === "memory.mjs" || trimmed.endsWith("/memory.mjs");
-	}
-
-	private pluginSpecifier(entry: unknown): string | undefined {
-		if (typeof entry === "string") return entry;
-		if (Array.isArray(entry) && typeof entry[0] === "string") return entry[0];
-		return undefined;
-	}
-
-	private removeArrayEntries(
-		configPath: string,
-		key: string,
-		entries: readonly unknown[],
-		shouldRemove: (entry: unknown) => boolean,
-	): void {
-		for (let index = entries.length - 1; index >= 0; index--) {
-			if (shouldRemove(entries[index])) writeConfigValue(configPath, [key, index], undefined);
-		}
-	}
-
-	private registerPlugin(opencodePath: string): void {
+	private registerPlugin(opencodePath: string, save: Save): void {
 		const pluginEntry = this.getPluginConfigEntry(opencodePath);
-		this.removePlugin(opencodePath);
 		const configPath = this.getConfigPath();
 		const config = this.readConfig(configPath);
 		const entries = Array.isArray(config.plugin) ? config.plugin : [];
 		if (Array.isArray(config.plugin)) {
-			writeConfigValue(configPath, ["plugin", entries.length], pluginEntry);
+			writeConfigValue(save, configPath, ["plugin", entries.length], pluginEntry);
 		} else {
-			writeConfigValue(configPath, ["plugin"], [pluginEntry]);
+			writeConfigValue(save, configPath, ["plugin"], [pluginEntry]);
 		}
 	}
 
-	private removePlugin(opencodePath: string): void {
-		const pluginEntry = this.getPluginConfigEntry(opencodePath);
-		for (const configPath of this.getConfigCandidates(opencodePath)) {
-			if (!existsSync(configPath)) continue;
-			const config = this.readConfigForCleanup(configPath);
-			if (!config) continue;
-			const entries = Array.isArray(config.plugin) ? config.plugin : [];
-			this.removeArrayEntries(configPath, "plugin", entries, (entry) => this.pluginSpecifier(entry) === pluginEntry);
-		}
-	}
-
-	private registerMcpServer(opencodePath: string): void {
-		const configPath = this.getConfigPath();
-		const config = this.readConfig(configPath);
+	private readMcp(): ReturnType<typeof readMcpLauncher> {
+		if (!existsSync(this.getConfigPath())) return undefined;
+		const config = this.readConfig(this.getConfigPath());
 		const servers = isJsonObject(config.mcp) ? config.mcp : {};
 		const entry = isJsonObject(servers.signet) ? servers.signet : {};
 		const command = Array.isArray(entry.command) ? entry.command : [];
-		const existing = readMcpLauncher({ command: command[0], args: command.slice(1), env: entry.environment });
-		const resolvedMcp = resolveHarnessMcpCommand("opencode", existing);
-		this.removeMcpServer(opencodePath);
+		return readMcpLauncher({ command: command[0], args: command.slice(1), env: entry.environment });
+	}
 
+	private registerMcpServer(existing: ReturnType<typeof readMcpLauncher>, save: Save): void {
+		const configPath = this.getConfigPath();
+		const resolvedMcp = resolveHarnessMcpCommand("opencode", existing);
 		const mcpCommand = [resolvedMcp.command, ...resolvedMcp.args];
 		const environment: Record<string, string> = { ...buildSignetRuntimeEnv({ apiKey: null }), ...resolvedMcp.env };
 
-		writeConfigValue(configPath, ["mcp", "signet"], {
+		writeConfigValue(save, configPath, ["mcp", "signet"], {
 			type: "local",
 			command: mcpCommand,
 			...(Object.keys(environment).length > 0 ? { environment } : {}),
 			enabled: true,
 		});
-	}
-
-	private removeMcpServer(opencodePath: string): void {
-		for (const configPath of this.getConfigCandidates(opencodePath)) {
-			if (!existsSync(configPath)) continue;
-			const config = this.readConfigForCleanup(configPath);
-			if (!config || !isJsonObject(config.mcp) || !("signet" in config.mcp)) continue;
-			if (Object.keys(config.mcp).length === 1) {
-				writeConfigValue(configPath, ["mcp"], undefined);
-			} else {
-				writeConfigValue(configPath, ["mcp", "signet"], undefined);
-			}
-		}
 	}
 
 	private static readonly PIPELINE_AGENT_CONFIG: JsonObject = {
@@ -358,34 +365,19 @@ export class OpenCodeConnector extends BaseConnector {
 		mode: "all",
 	};
 
-	private registerPipelineAgent(opencodePath: string): void {
-		this.removePipelineAgent(opencodePath);
+	private registerPipelineAgent(save: Save): void {
 		const configPath = this.getConfigPath();
 		this.readConfig(configPath);
-		writeConfigValue(configPath, ["agent", OPENCODE_PIPELINE_AGENT], {
+		writeConfigValue(save, configPath, ["agent", OPENCODE_PIPELINE_AGENT], {
 			...OpenCodeConnector.PIPELINE_AGENT_CONFIG,
 		});
 	}
 
-	private removePipelineAgent(opencodePath: string): void {
-		for (const configPath of this.getConfigCandidates(opencodePath)) {
-			if (!existsSync(configPath)) continue;
-			const config = this.readConfigForCleanup(configPath);
-			if (!config || !isJsonObject(config.agent) || !(OPENCODE_PIPELINE_AGENT in config.agent)) continue;
-			if (Object.keys(config.agent).length === 1) {
-				writeConfigValue(configPath, ["agent"], undefined);
-			} else {
-				writeConfigValue(configPath, ["agent", OPENCODE_PIPELINE_AGENT], undefined);
-			}
-		}
-	}
-
-	private ensureConfigFile(opencodePath: string): void {
+	private ensureConfigFile(opencodePath: string, save: Save): void {
 		for (const candidate of this.getConfigCandidates(opencodePath)) {
 			if (existsSync(candidate)) return;
 		}
-		mkdirSync(opencodePath, { recursive: true });
-		atomicWriteJson(join(opencodePath, "opencode.jsonc"), {});
+		save(join(opencodePath, "opencode.jsonc"), "{}\n");
 	}
 
 	private getConfigCandidates(opencodePath: string): string[] {
@@ -394,23 +386,6 @@ export class OpenCodeConnector extends BaseConnector {
 			join(opencodePath, "opencode.json"),
 			join(opencodePath, "config.json"),
 		];
-	}
-	private async generateAgentsMd(basePath: string): Promise<string | null> {
-		const sourcePath = join(basePath, "AGENTS.md");
-
-		if (!existsSync(sourcePath)) {
-			return null;
-		}
-
-		const raw = readFileSync(sourcePath, "utf-8");
-		const userContent = this.stripSignetBlock(raw);
-		const header = this.generateHeader(sourcePath);
-		const extras = this.composeIdentityExtras(basePath);
-
-		const destPath = join(this.getOpenCodePath(), "AGENTS.md");
-		writeFileSync(destPath, header + userContent + extras);
-
-		return destPath;
 	}
 }
 

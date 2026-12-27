@@ -106,17 +106,10 @@ function chunkText(text: string, chunkSize: number, overlap: number): readonly s
 	if (text.length <= chunkSize) return [text];
 
 	const chunks: string[] = [];
-	let start = 0;
-
-	while (start < text.length) {
-		const end = Math.min(start + chunkSize, text.length);
-		chunks.push(text.slice(start, end));
-		const next = end - overlap;
-		if (next <= start) break;
-		start = next;
+	for (let start = 0; ; start += chunkSize - overlap) {
+		chunks.push(text.slice(start, start + chunkSize));
+		if (start + chunkSize >= text.length) return chunks;
 	}
-
-	return chunks;
 }
 
 function leaseDocumentJob(db: WriteDb, maxAttempts: number): DocumentJobRow | null {
@@ -198,31 +191,6 @@ function completeDocument(db: WriteDb, docId: string, chunkCount: number, memory
 		     completed_at = ?, updated_at = ?
 		 WHERE id = ? AND status != 'deleted'`,
 	).run(chunkCount, memoryCount, now, now, docId);
-}
-
-export async function enqueueDocumentIngestJob(accessor: DbAccessor, documentId: string): Promise<string | null> {
-	return writeTx(accessor, (db) => {
-		const existing = db
-			.prepare(
-				`SELECT 1 FROM memory_jobs
-				 WHERE document_id = ? AND job_type = 'document_ingest'
-				   AND status IN ('pending', 'leased')
-				 LIMIT 1`,
-			)
-			.get(documentId);
-		if (existing) return null;
-
-		const id = crypto.randomUUID();
-		const now = new Date().toISOString();
-		db.prepare(
-			`INSERT INTO memory_jobs
-			 (id, memory_id, document_id, job_type, status,
-			  attempts, max_attempts, created_at, updated_at)
-			 VALUES (?, NULL, ?, 'document_ingest', 'pending', 0, ?, ?, ?)`,
-		).run(id, documentId, 3, now, now);
-
-		return id;
-	});
 }
 
 async function processDocument(

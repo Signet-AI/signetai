@@ -1,18 +1,17 @@
 import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import {
-	compartmentForWrite,
 	type AuthoredExportRow,
 	type DocumentRow,
 	type ScopeFingerprint,
 	type ForgetCandidatesQuery,
 } from "@signet/core-binding";
+import { resolveHome as resolveCodexHome } from "@signet/connector-codex/home";
 import { auditOrgExport } from "../../auth/organization-admin";
 import { encodeExportRecord } from "../../embeddings/vectors/projection-worker-client";
 import { type PointerRedaction, readPointerMiddleware, responsePointerRedaction } from "../../recall/scope/pointers";
 import { projectVisibleMemories } from "../../embeddings/vectors/umap-projection";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgentRosterReadPolicy, applyRecallScoreThreshold, redactCredentials } from "@signet/core";
 import type { Context, Hono, MiddlewareHandler } from "hono";
@@ -26,7 +25,6 @@ import {
 	readAggregateRecallBudgetInput,
 } from "../../recall/search/aggregate-recall";
 import { checkScope, requirePermission, requirePermissionWithRateLimit } from "../../auth";
-import { auditAuthoredWriteInTx } from "../../auth/audit-owner";
 import {
 	admissionKey,
 	type ConcurrencyAdmission,
@@ -73,7 +71,7 @@ import { recordMemorySearchTelemetry } from "../../telemetry/search/memory-searc
 import { publicRecallResponse } from "../../recall/search/public-response";
 import { resolveMemorySearchTelemetryProject } from "../../telemetry/search/memory-search-project";
 import { recordPathFeedback } from "../../recall/graph/path-feedback";
-import { enqueueDocumentIngestJob } from "../../workers";
+import { admitDocument, decodeDocumentSource } from "../../sources/imports/document-admission";
 import {
 	normalizePipelineCause,
 	type PipelineCauseFamily,
@@ -238,10 +236,6 @@ function collectExplicitTemporalInputs(body: {
 	return { inputs };
 }
 
-function codexHome(): string {
-	return process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
-}
-
 function noteSlug(title: string | undefined, content: string): string {
 	const seed = title?.trim() || content.slice(0, 80);
 	const slug = seed
@@ -273,7 +267,7 @@ export function writeCodexNativeNote(
 	const now = options.now ?? new Date();
 	const timestamp = now.toISOString().replace(/[:.]/g, "-");
 	const slug = noteSlug(input.title, input.content);
-	const dir = join(codexHome(), "memories", "extensions", "ad_hoc", "notes");
+	const dir = join(resolveCodexHome(), "memories", "extensions", "ad_hoc", "notes");
 	mkdirSync(dir, { recursive: true });
 	const baseName = `${timestamp}-${slug}`;
 	const frontmatter = [
@@ -4001,24 +3995,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ error: "Invalid JSON body" }, 400);
 		}
 
-		const sourceType = body.source_type as string | undefined;
-		if (!sourceType || !["text", "url", "file"].includes(sourceType)) {
-			return c.json({ error: "source_type must be text, url, or file" }, 400);
-		}
-
-		if (sourceType === "text" && typeof body.content !== "string") {
-			return c.json({ error: "content is required for text source_type" }, 400);
-		}
-		if (sourceType === "url" && typeof body.url !== "string") {
-			return c.json({ error: "url is required for url source_type" }, 400);
-		}
-
-		const sourceUrl =
-			sourceType === "url"
-				? (body.url as string)
-				: sourceType === "file"
-					? ((body.url as string | undefined) ?? null)
-					: null;
+		const source = decodeDocumentSource(body);
+		if ("error" in source) return c.json({ error: source.error }, 400);
 
 		const scopedAgent = await resolveMemoryScopedAgentId(c, {
 			agentId:
@@ -4045,89 +4023,28 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		try {
 			const id = crypto.randomUUID();
-			const now = new Date().toISOString();
 
 			const resolved = await resolveRouteReadScope(c, { project: documentProject ?? undefined });
 			if (resolved instanceof Response) return resolved;
-			const documentAccess = readScopeSql("d", resolved.scope, {
-				visibility: null,
-				memory: null,
-				session: null,
-				source: "id",
-			});
-			const { result: compartment } = await contentRead(
-				scopeReader(resolved.scope),
-				{
-					op: "dedupe_compartment",
-					destination: {
-						agentId: scopedAgent.agentId,
-						sessionKey: c.req.header("x-signet-session-key") ?? null,
-						sourceId: parseOptionalString(body.connector_id) ?? id,
-					},
+			const result = await admitDocument(accessor, {
+				id,
+				source,
+				agentId: scopedAgent.agentId,
+				project: documentProject,
+				author,
+				scope: resolved.scope,
+				writeScope: {
+					agentId: scopedAgent.agentId,
+					sessionKey: c.req.header("x-signet-session-key") ?? null,
+					sourceId: parseOptionalString(body.connector_id) ?? id,
 				},
-				c.req.raw.signal,
-			);
-			const result = await runWriteTxAsync(accessor, (db) => {
-				if (sourceUrl) {
-					const candidates = prepareTypedStatement<{ id: string; status: string } & DocumentScopeRow>(
-						db,
-						`SELECT id, status, agent_id, project FROM documents d
- WHERE source_url = ? AND status NOT IN ('failed', 'deleted') AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ? AND ?${documentAccess.sql} ORDER BY d.id LIMIT 1`,
-					).all(
-						sourceUrl,
-						scopedAgent.agentId,
-						documentProject,
-						compartment.id,
-						compartment.exists ? 1 : 0,
-						...documentAccess.args,
-					);
-					const existing = candidates[0];
-					if (existing) {
-						return { deduplicated: true as const, existing };
-					}
-				}
-
-				db.prepare(
-					`INSERT INTO documents
-					 (id, source_url, source_type, content_type, title,
-					  raw_content, status, connector_id, chunk_count,
-					  memory_count, metadata_json, agent_id, project, created_at, updated_at, author_user_id, compartment_id)
-					 VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`,
-				).run(
-					id,
-					sourceUrl,
-					sourceType,
-					(body.content_type as string | undefined) ?? null,
-					(body.title as string | undefined) ?? null,
-					sourceType === "text" ? (body.content as string) : null,
-					(body.connector_id as string | undefined) ?? null,
-					metadataJson,
-					scopedAgent.agentId,
-					documentProject,
-					now,
-					now,
-					author.userId,
-					compartmentForWrite(db, {
-						agentId: scopedAgent.agentId,
-						sessionKey: c.req.header("x-signet-session-key") ?? null,
-						sourceId: parseOptionalString(body.connector_id) ?? id,
-					}),
-				);
-
-				auditAuthoredWriteInTx(db, author, "document.created", "document", id, scopedAgent.agentId);
-				return { deduplicated: false as const };
+				contentType: (body.content_type as string | undefined) ?? null,
+				title: (body.title as string | undefined) ?? null,
+				connectorId: (body.connector_id as string | undefined) ?? null,
+				metadataJson,
 			});
-
-			if (result.deduplicated) {
-				return c.json({
-					id: result.existing.id,
-					status: result.existing.status,
-					deduplicated: true,
-				});
-			}
-
-			const jobId = await enqueueDocumentIngestJob(accessor, id);
-			return c.json({ id, status: "queued", jobId: jobId ?? undefined }, 201);
+			const { deduplicated, ...document } = result;
+			return deduplicated ? c.json({ ...document, deduplicated }) : c.json(document, 201);
 		} catch (e) {
 			rethrowCoreIsolationError(e);
 			logger.error("documents", "Failed to create document", e as Error);

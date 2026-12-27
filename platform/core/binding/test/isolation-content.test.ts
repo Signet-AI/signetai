@@ -377,7 +377,6 @@ const every: readonly ContentRead[] = [
 		includeLocalDiscord: false,
 		now,
 	},
-	{ op: "dedupe_compartment", destination: { agentId: "agent-a", sessionKey: "s" } },
 	{ op: "dreaming_reviewed" },
 ];
 
@@ -714,6 +713,47 @@ describe("transcript evidence candidates", () => {
 				.sort();
 		expect(candidates(null)).toEqual(["agent-a:a-new.jsonl", "agent-a:a-old.jsonl"]);
 		expect(candidates("2026-06-01T00:00:00.000Z")).toEqual(["agent-a:a-new.jsonl"]);
+	});
+});
+
+describe("source health", () => {
+	test("retained artifacts count only removed rows that still hold text", () => {
+		const { handle, db } = workspace({ claimed: false });
+		for (const [path, sourceId, deleted, content, sentence] of [
+			["/v/live.md", "src", 0, "live text", null],
+			["/v/clean.md", "src", 1, "", null],
+			["/v/text.md", "src", 1, "left text", null],
+			["/v/sentence.md", "src", 1, "", "left sentence"],
+			["/v/legacy.md", null, 1, "legacy text", null],
+			["/v/other.md", "other", 1, "other text", null],
+		] as const)
+			run(
+				db,
+				"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,harness,session_id,session_token,captured_at,content,updated_at,source_id,is_deleted,memory_sentence) VALUES('agent-a',?,'h','obsidian','obsidian','x','t',?,?,?,?,?,?)",
+				path,
+				now,
+				content,
+				now,
+				sourceId,
+				deleted,
+				sentence,
+			);
+		const health = (obsidianPaths: { start: string; end: string } | null) =>
+			answer(
+				read(handle, own(local), {
+					op: "sources.health_artifacts",
+					agentId: "agent-a",
+					sourceId: "src",
+					obsidianPaths,
+				}),
+				"sources.health_artifacts",
+			).result;
+		expect(health(null)).toEqual({ latestArtifactAt: now, deletedArtifacts: 3, retainedArtifacts: 2 });
+		expect(health({ start: "/v/", end: "/v/\uffff" })).toEqual({
+			latestArtifactAt: now,
+			deletedArtifacts: 4,
+			retainedArtifacts: 3,
+		});
 	});
 });
 
@@ -1106,23 +1146,6 @@ describe("clock-bound and write-preview reads", () => {
 		expect(snapshot(own(user("u1", "s1")), true).artifacts).toHaveLength(2);
 	});
 
-	test("the dedupe preview resolves the write key without creating a compartment and refuses a peer agent", () => {
-		const { handle, db } = workspace({ claimed: true });
-		run(db, "INSERT INTO classification_assignments VALUES('session','s-sec','agent-a','cls_l2','u2',?)", now);
-		const before = db.prepare("SELECT COUNT(*) AS n FROM compartments").get()?.n;
-		const preview = (reader: ReaderInput, sessionKey: string) =>
-			answer(
-				read(handle, reader, { op: "dedupe_compartment", destination: { agentId: "agent-a", sessionKey } }),
-				"dedupe_compartment",
-			).result;
-		expect(preview(own(local), "s-sec")).toEqual({ exists: true, id: compartment(db, "cls_l2"), key: "cls_l2" });
-		expect(preview(own(local), "s-open")).toEqual({ exists: true, id: null, key: "" });
-		expect(db.prepare("SELECT COUNT(*) AS n FROM compartments").get()?.n).toBe(before);
-		expect(code(() => preview(own(user("u2", "s2", { boundAgentId: "agent-b" }), "agent-b"), "s-sec"))).toBe(
-			"agent_binding_conflict",
-		);
-	});
-
 	test("projection pages carry a row version that moves with the row and a scope fingerprint that moves with authority", () => {
 		const { handle, db } = workspace({ claimed: true });
 		const u1 = own(user("u1", "s1"));
@@ -1195,21 +1218,6 @@ describe("approved 2.2 behavior changes (D6)", () => {
 		expect(attribution.memories).toEqual([
 			{ id: "/v/attributed.md", agentId: "agent-a", authorUserId: null, sourcePath: "/v/attributed.md" },
 		]);
-	});
-
-	test("the dedupe preview refuses a destination agent the reader cannot reach", () => {
-		const { handle } = workspace({ claimed: true });
-		const preview = (reader: ReaderInput, agentId: string) =>
-			read(handle, reader, { op: "dedupe_compartment", destination: { agentId, sessionKey: "s-open" } });
-		expect(answer(preview(own(user("u1", "s1")), "agent-a"), "dedupe_compartment").result).toEqual({
-			exists: true,
-			id: null,
-			key: "",
-		});
-		expect(code(() => preview(own(user("u1", "s1")), "agent-b"))).not.toBe("ok");
-		expect(code(() => preview(own(user("u2", "s2", { boundAgentId: "agent-b" }), "agent-b"), "agent-a"))).toBe(
-			"agent_binding_conflict",
-		);
 	});
 
 	test("the timeline reads offset-less timestamps as UTC", () => {

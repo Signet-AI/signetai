@@ -1,5 +1,20 @@
 [
 	{
+		"path": "platform/daemon/src/runtime/service/service.ts",
+		"reason": "Daemon service installation and launch belong to the CLI launch spec in surfaces/cli/src/lib/daemon-launch-spec.ts; do not restore a second launcher.",
+		"retiredIn": "2026-12-20"
+	},
+	{
+		"path": "platform/daemon/src/sources/lifecycle/index-progress.ts",
+		"reason": "Every configured-source run is admitted and settled by sources/lifecycle/source-runs.ts; do not restore a separate job registry.",
+		"retiredIn": "2026-12-23"
+	},
+	{
+		"path": "surfaces/cli/templates/scripts/generate-harness-configs.py",
+		"reason": "Harness identity files are projected by platform/daemon/src/harness/identity/projection.ts for connected harnesses only; do not restore a script that writes every harness unconditionally.",
+		"retiredIn": "2026-12-20"
+	},
+	{
 		"path": "platform/daemon/src/recall/scope/content-read-owner.ts",
 		"reason": "Scoped content reads are the native content.read, content.redactPointers and content.publicResponse operations in signet-core isolation_content; the daemon client is recall/scope/content-read.ts.",
 		"retiredIn": "2026-12-19"
@@ -1257,6 +1272,21 @@
 	{
 		"path": "tests/integration/org-mode/l4-snapshot-preload.ts",
 		"reason": "The L4 snapshot fixture uses the production vector maintenance cadence now that idle passes are read-only.",
+		"retiredIn": "2026-12-25"
+	},
+	{
+		"path": "platform/daemon/src/workers/synthesis/synthesis-render-worker.ts",
+		"reason": "A render worker thread started its own DB owner and could keep the workspace lock; the daemon renders through its one owner.",
+		"retiredIn": "2026-12-26"
+	},
+	{
+		"path": "platform/daemon/src/workers/synthesis/protocol.ts",
+		"reason": "Only the retired synthesis render worker used this message protocol.",
+		"retiredIn": "2026-12-26"
+	},
+	{
+		"path": "platform/daemon/src/db/integrity/database-integrity-worker.ts",
+		"reason": "Integrity checks run in the DB owner (integrity.step, integrity.fullCheck). The child had no production caller and opened the database read-only, where SQLite ignores CHECK constraints.",
 		"retiredIn": "2026-12-25"
 	}
 ]

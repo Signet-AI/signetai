@@ -92,12 +92,13 @@ test.each([409, 403, 404, 500])(
 	},
 );
 
-test("sources remove edits local config only when the daemon cannot be reached (#2330)", async () => {
+test("sources remove refuses and keeps local config when the daemon cannot be reached (#2553)", async () => {
 	server?.stop(true);
 	process.env.SIGNET_DAEMON_URL = "http://127.0.0.1:9";
-	source();
-	await run("remove", loadSourcesConfig(dir).sources[0]?.id ?? "");
-	expect(loadSourcesConfig(dir).sources).toHaveLength(0);
+	const id = source();
+	await run("remove", id);
+	expect(loadSourcesConfig(dir).sources.map((entry) => entry.id)).toEqual([id]);
+	expect(process.exitCode).toBe(1);
 	expect(lines.join("\n")).toContain("not reachable");
 });
 

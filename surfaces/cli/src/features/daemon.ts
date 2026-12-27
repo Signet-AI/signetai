@@ -9,6 +9,7 @@ import chalk from "chalk";
 import ora from "ora";
 import type { LogOptions, PathOptions, RestartOptions, StartOptions } from "../commands/shared.js";
 import type { DaemonFetchResult } from "../lib/daemon.js";
+import type { DaemonLaunchRequest, DaemonLaunchSpec } from "../lib/daemon-launch-spec.js";
 import { inspectDaemonJsBundle } from "../lib/runtime.js";
 import { daemonAccessLines } from "../lib/network.js";
 import { openUrlWithFallback } from "../lib/open-url.js";
@@ -68,10 +69,11 @@ interface Deps {
 	readonly normalizeAgentPath: (pathValue: string) => string;
 	readonly signetLogo: () => string;
 	readonly sleep: (ms: number) => Promise<void>;
-	readonly startDaemon: (agentsDir?: string, runtime?: DaemonRuntime, daemonPath?: string) => Promise<boolean>;
+	readonly startDaemon: (agentsDir?: string, spec?: DaemonLaunchSpec) => Promise<boolean>;
+	readonly resolveDaemonLaunchSpec: (request: DaemonLaunchRequest) => DaemonLaunchSpec;
 	readonly setupUnconfiguredWorkspace?: (agentsDir: string) => Promise<boolean>;
 	readonly stopDaemon: (agentsDir?: string) => Promise<boolean>;
-	readonly isLaunchdDaemonLoaded?: (agentsDir?: string) => Promise<boolean>;
+	readonly hasLaunchdDaemonJob?: (agentsDir?: string) => Promise<boolean>;
 	readonly confirmRestartSync?: () => Promise<boolean>;
 	readonly fetch?: FetchLike;
 	readonly isInteractive?: () => boolean;
@@ -228,6 +230,13 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	if (await deps.setupUnconfiguredWorkspace?.(basePath)) return;
 	const runtime = readRuntime(options.runtime);
 	const daemonPath = readDaemonJsPath(options.daemonJsPath, runtime);
+	let spec: DaemonLaunchSpec;
+	try {
+		spec = deps.resolveDaemonLaunchSpec({ runtime, daemonPath });
+	} catch (error) {
+		console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+		process.exit(1);
+	}
 	let running = await deps.isDaemonRunning();
 	if ((runtime !== undefined || daemonPath !== undefined) && running) {
 		const status = await deps.getDaemonStatus();
@@ -243,7 +252,7 @@ export async function doStart(options: StartOptions, deps: Deps): Promise<void> 
 	}
 
 	const spinner = ora("Starting daemon...").start();
-	const started = await deps.startDaemon(basePath, runtime, daemonPath);
+	const started = await deps.startDaemon(basePath, spec);
 	if (started) {
 		spinner.succeed(running ? "Daemon ready" : "Daemon started");
 		const status = await deps.getDaemonStatus();
@@ -262,7 +271,7 @@ export async function doStop(options: PathOptions, deps: Deps): Promise<void> {
 	const basePath = readPath(options, deps);
 	const running = await deps.isDaemonRunning();
 	const stale = running ? false : await deps.hasDaemonProcess(basePath);
-	const launchdManaged = running ? false : await (deps.isLaunchdDaemonLoaded?.(basePath) ?? Promise.resolve(false));
+	const launchdManaged = running ? false : await (deps.hasLaunchdDaemonJob?.(basePath) ?? Promise.resolve(false));
 	if (!running && !stale && !launchdManaged) {
 		console.log(chalk.yellow("  Daemon is not running"));
 		return;
@@ -292,6 +301,13 @@ export async function doRestart(options: RestartOptions, deps: Deps): Promise<vo
 	if (await deps.setupUnconfiguredWorkspace?.(basePath)) return;
 	const runtime = readRuntime(options.runtime);
 	const daemonPath = readDaemonJsPath(options.daemonJsPath, runtime);
+	let spec: DaemonLaunchSpec;
+	try {
+		spec = deps.resolveDaemonLaunchSpec({ runtime, daemonPath });
+	} catch (error) {
+		console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+		process.exit(1);
+	}
 	const spinner = ora("Restarting daemon...").start();
 	const running = await deps.isDaemonRunning();
 	const stale = running ? false : await deps.hasDaemonProcess(basePath);
@@ -305,7 +321,7 @@ export async function doRestart(options: RestartOptions, deps: Deps): Promise<vo
 		await deps.sleep(500);
 	}
 
-	const started = await deps.startDaemon(basePath, runtime, daemonPath);
+	const started = await deps.startDaemon(basePath, spec);
 
 	if (started) {
 		spinner.succeed(running || stale ? "Daemon restarted" : "Daemon started");
@@ -559,6 +575,7 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 			}
 		}
 
+		const spec = running ? deps.resolveDaemonLaunchSpec({}) : undefined;
 		const next = setPipelinePaused(basePath, paused);
 		if (!running) {
 			const summary = summarizePipelineToggle(paused, readPipelineMode(next), false);
@@ -577,7 +594,7 @@ async function togglePipelinePause(options: PathOptions, deps: Deps, paused: boo
 		const released = paused ? await releaseOllamaModels(basePath) : [];
 		await deps.sleep(500);
 
-		const started = await deps.startDaemon(basePath);
+		const started = await deps.startDaemon(basePath, spec);
 		if (!started) {
 			spinner.fail("Config updated, but daemon failed to restart");
 			return;

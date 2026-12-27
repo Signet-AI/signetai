@@ -1074,6 +1074,7 @@ export async function startTranscriptCaptureWorker(
 				clearTimeout(timer);
 				timer = null;
 			}
+			if (running) rerun = true;
 			runInOwner(launch);
 		},
 		wakeIn(delayMs: number): void {
@@ -1231,7 +1232,7 @@ export async function getTranscriptCaptureHealth(
 	const remaining = (): number => {
 		if (deadlineAt === undefined) return 2_000;
 		const budget = Math.ceil(deadlineAt - performance.now());
-		if (budget <= 0) throw new Error("Transcript capture health deadline exceeded");
+		if (budget <= 0) throw new DbOwnerDeadlineError("transcript-capture.health");
 		return budget;
 	};
 	return {

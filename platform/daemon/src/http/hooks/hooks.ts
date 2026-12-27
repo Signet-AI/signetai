@@ -20,9 +20,8 @@ import {
 	createPromptContext,
 	identityModeManagesFiles,
 	identityModeReadsFiles,
-	loadIdentityMode,
 	requireReadScope,
-	resolveDefaultBasePath,
+	resolveWorkspacePath,
 	resolveWorkspaceLayout,
 	redactCredentials,
 	resolveStartupIdentityFiles,
@@ -47,17 +46,7 @@ import { getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
 import { ownerReadAll, ownerReadOne } from "../../db/owner/sql";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
-import {
-	DEFAULT_SESSION_CONTINUITY_ENTRY_MAX_TOKENS,
-	DEFAULT_SESSION_CONTINUITY_MAX_ENTRIES,
-	DEFAULT_SESSION_CONTINUITY_MAX_TOKENS,
-	DEFAULT_SESSION_START_MAX_INJECT_TOKENS,
-	type HooksConfig,
-	getDefaultHooksConfig,
-	loadHooksConfig as loadHooksConfigFromDisk,
-	resolveHooksConfigForHarness,
-	resolveUserPromptMinScore,
-} from "./config";
+import { type HooksConfig, loadHooksConfig as loadHooksConfigFromDisk, resolveHooksConfigForHarness } from "./config";
 import {
 	loadIdentity,
 	readAgentsMd,
@@ -71,7 +60,8 @@ import { evidenceScopeSql } from "../../recall/scope/tables";
 import * as memoryCandidates from "../../memory/candidates";
 import { type ScoredMemory, buildActiveConstraintsSection } from "../../memory/candidates";
 import { effectiveScore, inferType } from "../../memory/classification";
-import { type ResolvedMemoryConfig, loadMemoryConfig } from "../../config/memory-config";
+import { type ResolvedMemoryConfig, loadMemoryConfig, readRuntimeConfig } from "../../config/memory-config";
+import { configuredIdentityMode } from "../../config/workspace-settings";
 
 import {
 	type RecallResponse,
@@ -83,9 +73,7 @@ import { recordMemorySearchTelemetry } from "../../telemetry/search/memory-searc
 import {
 	type SynthesisRequest,
 	type SynthesisResponse,
-	getSynthesisWorker,
 	handleSynthesisRequest,
-	setSynthesisWorker,
 	writeMemoryMd,
 } from "../../workers/synthesis/request";
 import { recordFeedbackTelemetry } from "../../ontology/proposals/aspect-feedback";
@@ -191,7 +179,7 @@ import { getUpdateSummary } from "../../runtime/update/system";
 import { isRetryableWritePressure } from "../../db/maintenance/write-pressure";
 
 function getAgentsDir(): string {
-	return resolveDefaultBasePath();
+	return resolveWorkspacePath().path;
 }
 
 function getMemoryDbPath(): string {
@@ -671,28 +659,13 @@ export async function handleSessionStart(
 	const agentId = resolveAgentId(req);
 	await ensureAgentRegistered(agentId);
 	const resolvedHooksConfig = loadHooksConfigForHarness(req.harness);
-	const config = resolvedHooksConfig.sessionStart || {};
+	const config = resolvedHooksConfig.sessionStart;
 	const memoryCfg = loadMemoryConfig(getAgentsDir());
-	const identityMode = loadIdentityMode(getAgentsDir());
+	const identityMode = configuredIdentityMode(getAgentsDir());
 	const managesIdentity = identityModeManagesFiles(identityMode);
-	const includeIdentity = identityModeReadsFiles(identityMode) && config.includeIdentity !== false;
+	const includeIdentity = identityModeReadsFiles(identityMode) && config.includeIdentity;
 	const stableSystemPrompt = buildSignetSystemPrompt();
-	const rawTokenBudget =
-		config.maxInjectTokens ??
-		(config.maxInjectChars ? Math.round(config.maxInjectChars / 4) : DEFAULT_SESSION_START_MAX_INJECT_TOKENS);
-	if (config.maxInjectChars !== undefined && config.maxInjectTokens === undefined) {
-		logger.warn(
-			"hooks",
-			"hooks.sessionStart.maxInjectChars is deprecated — migrating to maxInjectTokens automatically. Rename it in agent.yaml to silence this warning.",
-			{ maxInjectChars: config.maxInjectChars, derivedTokens: Math.round(config.maxInjectChars / 4) },
-		);
-	}
-	if (rawTokenBudget <= 0) {
-		logger.warn("hooks", "maxInjectTokens must be positive — clamping to 1", {
-			configured: rawTokenBudget,
-		});
-	}
-	const tokenBudget = Math.max(1, rawTokenBudget);
+	const tokenBudget = config.maxInjectTokens;
 
 	logger.info("hooks", "Session start hook", {
 		harness: req.harness,
@@ -787,7 +760,7 @@ export async function handleSessionStart(
 		includeIdentity && profileIdentitySections === null ? readAgentsMd(agentsDir, 12000, identityFiles) : undefined;
 	const startupIdentitySections =
 		includeIdentity && profileIdentitySections === null
-			? resolveStartupIdentityFiles(agentsDir)
+			? resolveStartupIdentityFiles(agentsDir, readRuntimeConfig(agentsDir).yaml)
 					.filter((entry) => entry.path !== "AGENTS.md" && entry.path !== "MEMORY.md")
 					.map((entry) => ({
 						header: identityHeaderFor(entry.path, entry.role),
@@ -828,17 +801,17 @@ export async function handleSessionStart(
 	}
 	const memoryMdContent = profileHasExplicitIdentityFiles
 		? profileIdentitySections?.find((section) => isWorkingMemory(section.path))?.content
-		: config.includeRecentContext !== false
+		: config.includeRecentContext
 			? await currentWorkingMemory("MEMORY.md", { maxChars: 10000 })
 			: undefined;
 
 	const traversalCfg = memoryCfg.pipelineV2.traversal;
-	const traversalEnabled = memoryCfg.pipelineV2.graph.enabled && traversalCfg?.enabled === true;
+	const traversalEnabled = memoryCfg.pipelineV2.graph.enabled && traversalCfg.enabled;
 	const traversalAgentId = agentId;
 	let inheritedSection = "";
 	if (req.sessionKey && existsSync(getMemoryDbPath())) {
 		try {
-			const subagentCfg = memoryCfg.pipelineV2.subagents ?? { inheritContext: true, tailChars: 3000 };
+			const subagentCfg = memoryCfg.pipelineV2.subagents;
 			const block = await getDbAccessor().withReadDbAsync(
 				async (db) => {
 					const parent = resolveParentSession(
@@ -869,20 +842,8 @@ export async function handleSessionStart(
 			});
 		}
 	}
-	const traversalRuntimeCfg = {
-		maxAspectsPerEntity: traversalCfg?.maxAspectsPerEntity ?? 10,
-		maxAttributesPerAspect: traversalCfg?.maxAttributesPerAspect ?? 20,
-		maxDependencyHops: traversalCfg?.maxDependencyHops ?? 10,
-		minDependencyStrength: traversalCfg?.minDependencyStrength ?? 0.3,
-		maxBranching: traversalCfg?.maxBranching ?? 4,
-		maxTraversalPaths: traversalCfg?.maxTraversalPaths ?? 50,
-		minConfidence: traversalCfg?.minConfidence ?? 0.5,
-		timeoutMs: traversalCfg?.timeoutMs ?? 500,
-		boostWeight: traversalCfg?.boostWeight ?? 0.2,
-		constraintBudgetChars: traversalCfg?.constraintBudgetChars ?? 1000,
-	};
-	const recallLimit = Math.max(1, config.recallLimit ?? 50);
-	const candidatePoolLimit = Math.max(recallLimit, config.candidatePoolLimit ?? 100);
+	const recallLimit = Math.max(1, config.recallLimit);
+	const candidatePoolLimit = Math.max(recallLimit, config.candidatePoolLimit);
 	const _candidatesStart = Date.now();
 	const allCandidates = await getAllScoredCandidates(req.project, candidatePoolLimit, scope);
 	const candidatesMs = Date.now() - _candidatesStart;
@@ -925,7 +886,7 @@ export async function handleSessionStart(
 
 			if (focal.entityIds.length > 0) {
 				const traversalResult = await traverseKnowledgeGraphViaOwner(focal.entityIds, owner, traversalAgentId, {
-					...traversalRuntimeCfg,
+					...traversalCfg,
 					readScope: scope,
 				});
 				traversalTimedOut = traversalResult.timedOut;
@@ -1039,12 +1000,9 @@ export async function handleSessionStart(
 	memories = sessionStartDedupe.items;
 	const memoryCandidateCount = memories.length;
 	const sessionContinuityOptions = {
-		maxEntries: Math.max(0, Math.trunc(config.sessionContinuityMaxEntries ?? DEFAULT_SESSION_CONTINUITY_MAX_ENTRIES)),
-		maxTokens: Math.max(1, Math.trunc(config.sessionContinuityMaxTokens ?? DEFAULT_SESSION_CONTINUITY_MAX_TOKENS)),
-		entryMaxTokens: Math.max(
-			1,
-			Math.trunc(config.sessionContinuityEntryMaxTokens ?? DEFAULT_SESSION_CONTINUITY_ENTRY_MAX_TOKENS),
-		),
+		maxEntries: Math.max(0, Math.trunc(config.sessionContinuityMaxEntries)),
+		maxTokens: Math.max(1, Math.trunc(config.sessionContinuityMaxTokens)),
+		entryMaxTokens: Math.max(1, Math.trunc(config.sessionContinuityEntryMaxTokens)),
 	} as const;
 	let sessionContinuity = renderSessionContinuity(memories, sessionContinuityOptions);
 
@@ -1212,7 +1170,7 @@ export async function handleSessionStart(
 
 	const constraintsSection = held
 		? ""
-		: buildActiveConstraintsSection(constraintsForInject, traversalRuntimeCfg.constraintBudgetChars);
+		: buildActiveConstraintsSection(constraintsForInject, traversalCfg.constraintBudgetChars);
 
 	const updateStatus = getUpdateSummary();
 	if (updateStatus) {
@@ -1418,14 +1376,14 @@ export async function handlePreCompaction(
 	requireWriteAuthor(req.author);
 	const capture = await captureHookEvidence("pre-compaction", req, workspaces, upload);
 	if (capture.captureFailed) return { summaryPrompt: "", guidelines: "", ...capture };
-	const config = loadHooksConfig().preCompaction || {};
+	const config = loadHooksConfig().preCompaction;
 
 	logger.info("hooks", "Pre-compaction hook", {
 		harness: req.harness,
 		messageCount: req.messageCount,
 	});
 
-	const guidelines = config.summaryGuidelines || (getDefaultHooksConfig().preCompaction?.summaryGuidelines ?? "");
+	const guidelines = config.summaryGuidelines;
 
 	let summaryPrompt = `Pre-compaction memory flush. Store durable memories now.
 
@@ -1434,11 +1392,8 @@ ${guidelines}
 `;
 
 	const relabeled = await watchRelabel(scope);
-	if (config.includeRecentMemories !== false) {
-		const configuredLimit =
-			typeof config.memoryLimit === "number" && Number.isFinite(config.memoryLimit) ? config.memoryLimit : 5;
-		const memoryLimit = Math.max(0, Math.min(50, Math.trunc(configuredLimit)));
-		const recentMemories = await getRecentMemories(memoryLimit, 0.9, scope);
+	if (config.includeRecentMemories) {
+		const recentMemories = await getRecentMemories(config.memoryLimit, 0.9, scope);
 		if (recentMemories.length > 0 && !(await relabeled.changed())) {
 			summaryPrompt += "\nRecent memories for reference:\n";
 			for (const mem of recentMemories) {
@@ -1665,7 +1620,7 @@ async function submitUserPrompt(
 	const deps = { ...DEFAULT_USER_PROMPT_SUBMIT_DEPS, ...overrides };
 	const start = deps.now();
 	const clockContext = formatPromptClockContext(new Date(start));
-	const submitCfg = loadHooksConfigForHarness(req.harness).userPromptSubmit ?? {};
+	const submitCfg = loadHooksConfigForHarness(req.harness).userPromptSubmit;
 	const userMessage = resolveRecallUserMessage(req);
 	const agentId = deps.resolveAgentId(req);
 	const { keywordTerms } = buildRecallQueryShape(userMessage);
@@ -1755,7 +1710,7 @@ async function submitUserPrompt(
 	const warningItems = [expiryWarning, captureWarning].filter((warning): warning is string => Boolean(warning));
 	const warnings = warningItems.length > 0 ? warningItems : undefined;
 
-	if (submitCfg.enabled === false) {
+	if (!submitCfg.enabled) {
 		return finalizeUserPromptSubmitSuccess(
 			req,
 			userMessage,
@@ -1828,8 +1783,8 @@ async function submitUserPrompt(
 			principal: scope.principal,
 			sessionKey: recallSessionKey(req),
 			project: scope.project,
-			limit: submitCfg.recallLimit ?? 10,
-			minScore: resolveUserPromptMinScore(submitCfg.minScore),
+			limit: submitCfg.recallLimit,
+			minScore: submitCfg.minScore,
 			cfg,
 			signal: controller.signal,
 		}).then(
@@ -1897,12 +1852,7 @@ async function submitUserPrompt(
 						surface: PROMPT_RECALL_SURFACE,
 						mode: "automatic",
 						items: recall.results,
-						select: (fresh) =>
-							selectWithinBudget(
-								recall.entities,
-								fresh,
-								submitCfg.maxInjectChars ?? cfg.pipelineV2.guardrails.contextBudgetChars,
-							),
+						select: (fresh) => selectWithinBudget(recall.entities, fresh, submitCfg.maxInjectChars),
 						signal: controller.signal,
 						deadlineAt,
 					})
@@ -2623,5 +2573,5 @@ export function normalizeSessionTranscript(harness: string, raw: string): string
 
 export { normalizeCodexTranscript, normalizeJsonConversationTranscript };
 
-export { getSynthesisWorker, handleSynthesisRequest, setSynthesisWorker, writeMemoryMd };
+export { handleSynthesisRequest, writeMemoryMd };
 export type { SynthesisRequest, SynthesisResponse };

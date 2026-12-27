@@ -83,7 +83,7 @@ describe("OhMyPiConnector", () => {
 		const connector = new OhMyPiConnector();
 		await connector.install(tmpRoot);
 
-		const installedPath = join(tmpRoot, "agent", "extensions", "signet-oh-my-pi.js");
+		const _installedPath = join(tmpRoot, "agent", "extensions", "signet-oh-my-pi.js");
 		await import(join(tmpRoot, "agent", "extensions", "signet-oh-my-pi.js"));
 		expect(process.env.SIGNET_AGENT_ID).toBeUndefined();
 	});
@@ -94,7 +94,7 @@ describe("OhMyPiConnector", () => {
 		const connector = new OhMyPiConnector();
 		await connector.install(tmpRoot);
 
-		const installedPath = join(tmpRoot, "agent", "extensions", "signet-oh-my-pi.js");
+		const _installedPath = join(tmpRoot, "agent", "extensions", "signet-oh-my-pi.js");
 		await import(join(tmpRoot, "agent", "extensions", "signet-oh-my-pi.js"));
 		expect(process.env.SIGNET_AGENT_ID).toBe("   ");
 		expect(process.env.SIGNET_DAEMON_URL).toBe("\n	");
@@ -110,7 +110,7 @@ describe("OhMyPiConnector", () => {
 		const reloadedConnector = new OhMyPiConnector();
 		expect(reloadedConnector.isInstalled()).toBe(true);
 
-		const uninstall = await reloadedConnector.uninstall();
+		const uninstall = await reloadedConnector.uninstall(tmpRoot);
 		expect(uninstall.filesRemoved).toContain(join(customAgentDir, "extensions", "signet-oh-my-pi.js"));
 		expect(uninstall.filesRemoved).toContain(join(tmpRoot, ".config-home", "signet", "oh-my-pi.json"));
 		expect(reloadedConnector.isInstalled()).toBe(false);

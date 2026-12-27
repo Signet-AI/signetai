@@ -118,9 +118,6 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             project.as_deref(),
             *limit,
         )?),
-        ContentRead::DedupeCompartment { destination } => {
-            ContentReadResponse::DedupeCompartment(dedupe_compartment(tx, reader, destination)?)
-        }
         ContentRead::ForgetCandidates {
             legacy,
             query: request,
@@ -426,49 +423,6 @@ fn source_vector_scan(
         indexed_queries,
         work_units: u64::try_from(work_units).unwrap_or(0),
         budget_limited: false,
-    })
-}
-
-fn dedupe_compartment(
-    tx: &mut Tx<'_>,
-    reader: &Reader,
-    destination: &crate::isolation_contract::DedupeDestination,
-) -> Result<crate::isolation_contract::DedupeCompartmentResponse> {
-    crate::isolation_authorization::require_agent_in_tx(
-        tx,
-        &reader.authority,
-        &destination.agent_id,
-    )?;
-    let key = crate::isolation_admission::classifications_for_write_in_tx(
-        tx,
-        &crate::isolation_admission::CompartmentWriteScope {
-            agent_id: &destination.agent_id,
-            session_key: destination.session_key.as_deref(),
-            source_id: destination.source_id.as_deref(),
-            memory_id: destination.memory_id.as_deref(),
-            parent_compartment: destination.parent_compartment,
-            principal_user_id: None,
-        },
-    )?
-    .join(",");
-    if key.is_empty() {
-        return Ok(crate::isolation_contract::DedupeCompartmentResponse {
-            exists: true,
-            id: None,
-            key,
-        });
-    }
-    let id = query(
-        tx,
-        "SELECT id FROM compartments WHERE key=?",
-        &[key.as_str().into()],
-    )?
-    .first("id")
-    .and_then(Value::as_i64);
-    Ok(crate::isolation_contract::DedupeCompartmentResponse {
-        exists: id.is_some(),
-        id,
-        key,
     })
 }
 

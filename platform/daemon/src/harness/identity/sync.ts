@@ -1,10 +1,9 @@
-import { localAllReadScope } from "@signet/core";
-import { requestMemoryHead } from "../../dreaming/head/head";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { redactCredentials } from "@signet/core";
 import { writeFileIfChangedAsync } from "../../sources/providers/filesystem/file-sync";
+import { inspectGeneratedMemory } from "./generated-memory";
 
 export interface SyncAgentWorkspacesOptions {
 	agentsDir: string;
@@ -77,14 +76,7 @@ export async function syncAgentWorkspaces({
 	let authoredMemory = false;
 	if (memoryContent) {
 		try {
-			authoredMemory = !(
-				await requestMemoryHead<{ generated: boolean }>({
-					readScope: localAllReadScope({ kind: "own", agentId: "default" }),
-					action: "inspect",
-					agentId: "default",
-					content: memoryContent,
-				})
-			).generated;
+			authoredMemory = !(await inspectGeneratedMemory(memoryContent));
 		} catch {}
 	}
 	const sharedIdentity =

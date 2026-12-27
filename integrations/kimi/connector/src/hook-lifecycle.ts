@@ -6,4 +6,5 @@ export const hookLifecycle = {
 		session_shutdown: "final",
 		"stale-session-sweep": "final",
 	},
+	sessionExit: "SessionEnd",
 } as const;

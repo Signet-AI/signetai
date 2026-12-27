@@ -71,9 +71,12 @@ then tries to remove the file from `files/`. Keep your own copy elsewhere.
 
 - Files that were in `files/` before the inbox first turned on are not
   imported. Move them out, wait a few seconds, then move them back.
-- A file that was already imported, with the same name and content, stays in
-  `files/`.
-- A file that fails to import stays in `files/`, and the daemon tries it again.
+- A copy of an already imported file, with the same name and content, is removed
+  if the kept original matches it. Otherwise the copy stays in `files/`.
+- A folder, an empty, oversized, or unreadable file, or an unsupported format is
+  rejected and stays in `files/`. Other files still import.
+- A file that fails for a temporary reason stays in `files/`, and the daemon
+  tries it again.
 
 For other ways to import, see
 [Connect sources and import documents](/getting-started/connect-sources/).
@@ -150,8 +153,7 @@ it to another directory.
 
 ### Files in `files/` are not imported
 
-A folder, an empty file, or a file over 25 MiB in `files/` can stop other files
-from importing ([#2574](https://github.com/Signet-AI/signetai/issues/2574)).
-Move it out of `files/`.
+The daemon log names each rejected file and the reason. The daemon reads a
+rejected file again only after the file changes or the daemon restarts.
 
 Previous: [Upgrading](/upgrading/). Next: [Dashboard](/dashboard/).

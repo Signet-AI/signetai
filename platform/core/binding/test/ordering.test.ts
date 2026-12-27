@@ -403,6 +403,12 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 				budget: { maxRows: 100_000, maxBytes: 1024 * 1024 * 1024, maxWorkUnits: 100_000, deadlineMs: 30_000 },
 			};
 		},
+		"integrity.fullCheck": () => ({
+			principal: { kind: "workspaceMaintenance", operatorId: "ordering.test", local: true },
+			actor: "ordering.test",
+			reason: "Full check fixture",
+			budget: { maxRows: 100_000, maxBytes: 1024 * 1024 * 1024, maxWorkUnits: 100_000, deadlineMs: 30_000 },
+		}),
 		"integrity.telemetryRepair": () => {
 			db.exec(
 				"INSERT INTO telemetry_events(id,event,timestamp,properties,created_at) VALUES('ordering-mismatch','event','timestamp','{}','fixed'); CREATE INDEX ordering_telemetry_mismatch ON telemetry_events(event); PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX ordering_telemetry_mismatch ON telemetry_events(timestamp)' WHERE name='ordering_telemetry_mismatch'; PRAGMA writable_schema=RESET",

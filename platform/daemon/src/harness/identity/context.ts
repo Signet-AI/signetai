@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { getAgentIdentityFiles, isWorkspacePrivatePath, parseSimpleYaml } from "@signet/core";
+import { getAgentIdentityFiles, isWorkspacePrivatePath } from "@signet/core";
+import { configuredAgent } from "../../config/workspace-settings";
 import type { ContextIdentityConfig, ContextIdentityFileConfig } from "../../http/hooks/config";
 import { countTokens, truncateToTokens } from "../../recall/text/tokenizer";
 
@@ -152,15 +153,6 @@ export function resolveIdentityFiles(agentId: string, agentsDir: string): Identi
 	return Object.fromEntries(Object.entries(files).filter(([, path]) => path.startsWith(own)));
 }
 
-interface AgentConfig {
-	name?: string;
-	description?: string;
-}
-
-function isAgentConfig(value: unknown): value is AgentConfig {
-	return typeof value === "object" && value !== null;
-}
-
 export function parseIdentityMarkdown(content: string): { name: string; description?: string } {
 	const nameMatch = content.match(/name:\s*(.+)/i);
 	const youAreMatch = content.match(/(?:^|\n)\s*(?:#+\s*)?you are\s+([^\n.]+)\.?/i);
@@ -183,20 +175,8 @@ export function loadIdentity(
 		} catch {}
 	}
 
-	const agentYaml = join(agentsDir, "agent.yaml");
-	if (existsSync(agentYaml)) {
-		try {
-			const content = readFileSync(agentYaml, "utf-8");
-			const config = parseSimpleYaml(content);
-			const agent = config.agent;
-			if (isAgentConfig(agent) && agent.name) {
-				return {
-					name: agent.name,
-					description: agent.description,
-				};
-			}
-		} catch {}
-	}
+	const agent = configuredAgent(agentsDir);
+	if (agent.name) return { name: agent.name, description: agent.description };
 
 	const rootIdentityMd = join(agentsDir, "IDENTITY.md");
 	if (existsSync(rootIdentityMd)) {

@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { createServer } from "node:net";
-import { assertHostPortAvailable, isHostDaemonReady, probeHostDaemon, resolveHostOrigin } from "./host-target";
+import { assertHostPortAvailable, probeOwnedDaemon, resolveHostOrigin } from "./host-target";
+
+async function isHostDaemonReady(origin: string, pid: number, agentsDir: string): Promise<boolean> {
+	return (await probeOwnedDaemon([origin], { agentsDir, pid })).kind === "ready";
+}
 
 test("host listen origin resolves flag then port environment then URL then default", () => {
 	const env = { SIGNET_PORT: "43121", SIGNET_DAEMON_URL: "http://127.0.0.1:43122" };
@@ -63,7 +67,9 @@ test("a migrating host daemon is live and not ready", async () => {
 	});
 	const origin = `http://127.0.0.1:${server.port}`;
 	try {
-		expect(await probeHostDaemon(origin, process.pid, "/isolated/workspace")).toMatchObject({ kind: "migrating" });
+		expect(await probeOwnedDaemon([origin], { agentsDir: "/isolated/workspace", pid: process.pid })).toMatchObject({
+			kind: "migrating",
+		});
 		expect(await isHostDaemonReady(origin, process.pid, "/isolated/workspace")).toBe(false);
 	} finally {
 		await server.stop(true);

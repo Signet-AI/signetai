@@ -14,8 +14,9 @@ import {
 	spawnSyncHidden as spawnSync,
 	type SpawnSyncReturns,
 } from "@signet/core";
+import { atomicFileWrite } from "@signet/core/private-state";
 import { randomUUID } from "node:crypto";
-import { assertHostPortAvailable, probeHostDaemon } from "./host-target.js";
+import { assertHostPortAvailable, probeOwnedDaemon } from "./host-target.js";
 import {
 	appendFileSync,
 	closeSync,
@@ -42,7 +43,8 @@ import {
 	parseSimpleYaml,
 	preflightWorkspace,
 	resolveDaemonRuntime,
-	resolveLaunchdExecutable,
+	findLaunchdExecutable,
+	isExecutableFile,
 	resolveSignetDaemonUrl,
 	WORKSPACE_ENV_KEYS,
 	type DaemonRuntime,
@@ -50,6 +52,7 @@ import {
 } from "@signet/core";
 import { formatInspectorEndpoint, parseInspectorEndpoint } from "./inspector-proxy.js";
 import type { createDaemonClient } from "./daemon.js";
+import { type DaemonLaunchSpec, forwardedDaemonEnvironment, resolveDaemonLaunchSpec } from "./daemon-launch-spec.js";
 import { resolveDaemonNetwork } from "./network.js";
 import { normalizeWorkspacePath, resolveAgentsDir } from "./workspace.js";
 
@@ -268,8 +271,6 @@ const cliDir = dirname(__dirname);
 const pkgDir = dirname(cliDir);
 
 export const DAEMON_JS_WORKER_FILES = [
-	"synthesis-render-worker.js",
-	"database-integrity-worker.js",
 	"db-owner-worker.js",
 	"native-memory-source-worker.js",
 	"embedding-worker.js",
@@ -465,13 +466,14 @@ export function resolveDaemonPathForRuntime(
 			const inspection = inspectDaemonJsBundle(preferredDaemonPath);
 			return inspection.valid ? preferredDaemonPath : null;
 		}
-		return resolveBunJsDaemonPath(env);
+		const bundle = resolveBunJsDaemonBundle(env);
+		return bundle?.valid ? bundle.daemonPath : null;
 	}
 	if (preferredDaemonPath) {
 		if (isJavaScriptDaemonPath(preferredDaemonPath)) return null;
-		return existsSync(preferredDaemonPath) ? preferredDaemonPath : null;
+		return isExecutableFile(preferredDaemonPath) ? preferredDaemonPath : null;
 	}
-	return resolveDaemonPaths(env).find((path) => !isJavaScriptDaemonPath(path) && existsSync(path)) ?? null;
+	return resolveDaemonPaths(env).find((path) => !isJavaScriptDaemonPath(path) && isExecutableFile(path)) ?? null;
 }
 
 function daemonPaths(): string[] {
@@ -749,15 +751,7 @@ async function findPendingDaemon(
 }
 
 export async function waitForLocalDaemonReady(
-	probe: () => Promise<DaemonHealthState> = async () => {
-		const states = await Promise.all(
-			resolveDaemonProbeUrls().map((url) => probeDaemonHealth(url, { timeoutMs: 1200 })),
-		);
-		return (
-			states.find((state) => state.kind === "ready") ??
-			states.find((state) => state.kind !== "down") ?? { kind: "down" }
-		);
-	},
+	probe: () => Promise<DaemonHealthState>,
 	report: (line: string) => void = (line) => console.log(chalk.dim(`  ${line}`)),
 ): Promise<boolean> {
 	const result = await waitForDaemonReadiness({
@@ -1522,6 +1516,7 @@ export function getDaemonStatus(
 
 export interface DaemonStartArgsInput {
 	readonly daemonPath: string;
+	readonly command: readonly string[];
 	readonly runtime?: DaemonRuntime;
 	readonly agentsDir: string;
 	readonly port: number;
@@ -1596,49 +1591,26 @@ export async function resolveDaemonInspectorForwarding(
 	}
 }
 
-const TELEMETRY_ENVIRONMENT_KEYS = [
-	"SIGNET_TELEMETRY_ENV",
-	"SIGNET_TELEMETRY_OPTOUT",
-	"SIGNET_TELEMETRY_DEPLOYMENT_ROLE",
-	"SIGNET_TELEMETRY_INSTALL_CHANNEL",
-] as const;
-
-type TelemetryEnvironmentKey = (typeof TELEMETRY_ENVIRONMENT_KEYS)[number];
-
-function resolveTelemetryEnvironment(env: NodeJS.ProcessEnv): Partial<Record<TelemetryEnvironmentKey, string>> {
-	const resolved: Partial<Record<TelemetryEnvironmentKey, string>> = {};
-	for (const key of TELEMETRY_ENVIRONMENT_KEYS) {
-		const value = env[key];
-		if (value) resolved[key] = value;
-	}
-	return resolved;
-}
-
-const LOCATION_ENVIRONMENT_KEYS = [
-	"HOME",
-	"XDG_CONFIG_HOME",
-	"CODEX_HOME",
-	"HERMES_HOME",
-	"KIMI_SHARE_DIR",
-	"KIMI_CODE_HOME",
-] as const;
-
-type LocationEnvironmentKey = (typeof LOCATION_ENVIRONMENT_KEYS)[number];
-
-function resolveLocationEnvironment(env: NodeJS.ProcessEnv): Partial<Record<LocationEnvironmentKey, string>> {
-	const resolved: Partial<Record<LocationEnvironmentKey, string>> = {};
-	for (const key of LOCATION_ENVIRONMENT_KEYS) {
-		const value = env[key]?.trim();
-		if (value) resolved[key] = value;
-	}
-	return resolved;
-}
-
 export function buildSystemdDaemonStartArgs(input: SystemdDaemonStartArgsInput): string[] {
 	const sourceEnvironment = input.telemetryEnv ?? process.env;
 	const runtime = input.runtime ?? resolveDaemonRuntime(undefined, sourceEnvironment);
 	const nodePath = runtime === "bun-js" ? resolveDaemonJsNodePath(input.daemonPath) : null;
 	const wasmPath = runtime === "bun-js" ? resolveDaemonJsWasmPath(input.daemonPath) : null;
+	const environment: Record<string, string> = {
+		...forwardedDaemonEnvironment(sourceEnvironment),
+		SIGNET_PORT: String(input.port),
+		SIGNET_HOST: input.host,
+		SIGNET_BIND: input.bind,
+		SIGNET_PATH: input.agentsDir,
+		[DAEMON_RUNTIME_ENV]: runtime,
+		...(nodePath ? { NODE_PATH: appendNodePath(nodePath, sourceEnvironment.NODE_PATH) } : {}),
+		...(wasmPath ? { SIGNET_TIKTOKEN_WASM_PATH: wasmPath } : {}),
+		SIGNET_DAEMON_ENTRYPOINT: "1",
+		...(input.startAttemptId ? { SIGNET_DAEMON_START_ATTEMPT_ID: input.startAttemptId } : {}),
+		BUN_INSPECT: input.bunInspect ?? "",
+		BUN_OPTIONS: input.bunOptions ?? "",
+		...(input.unitName ? { SIGNET_DAEMON_UNIT: input.unitName } : {}),
+	};
 	return [
 		"--user",
 		"--quiet",
@@ -1647,21 +1619,8 @@ export function buildSystemdDaemonStartArgs(input: SystemdDaemonStartArgsInput):
 		`--property=WorkingDirectory=${process.cwd()}`,
 		"--property=StandardOutput=null",
 		`--property=StandardError=append:${input.startupLogPath}`,
-		`--setenv=SIGNET_PORT=${input.port}`,
-		`--setenv=SIGNET_HOST=${input.host}`,
-		`--setenv=SIGNET_BIND=${input.bind}`,
-		`--setenv=SIGNET_PATH=${input.agentsDir}`,
-		`--setenv=${DAEMON_RUNTIME_ENV}=${runtime}`,
-		...(nodePath ? [`--setenv=NODE_PATH=${appendNodePath(nodePath, sourceEnvironment.NODE_PATH)}`] : []),
-		...(wasmPath ? [`--setenv=SIGNET_TIKTOKEN_WASM_PATH=${wasmPath}`] : []),
-		"--setenv=SIGNET_DAEMON_ENTRYPOINT=1",
-		...(input.startAttemptId ? [`--setenv=SIGNET_DAEMON_START_ATTEMPT_ID=${input.startAttemptId}`] : []),
-		`--setenv=BUN_INSPECT=${input.bunInspect ?? ""}`,
-		`--setenv=BUN_OPTIONS=${input.bunOptions ?? ""}`,
-		...Object.entries(resolveTelemetryEnvironment(sourceEnvironment)).map(([key, value]) => `--setenv=${key}=${value}`),
-		...Object.entries(resolveLocationEnvironment(sourceEnvironment)).map(([key, value]) => `--setenv=${key}=${value}`),
-		...(input.unitName ? [`--setenv=SIGNET_DAEMON_UNIT=${input.unitName}`] : []),
-		...resolveDaemonLaunchCommand(input.daemonPath, sourceEnvironment, runtime),
+		...Object.entries(environment).map(([key, value]) => `--setenv=${key}=${value}`),
+		...input.command,
 	];
 }
 
@@ -1815,7 +1774,7 @@ function findExecutableOnPath(name: string, pathValue: string | undefined = proc
 		if (!dir) continue;
 		for (const candidateName of names) {
 			const candidate = join(dir, candidateName);
-			if (existsSync(candidate)) return candidate;
+			if (isExecutableFile(candidate)) return candidate;
 		}
 	}
 	return null;
@@ -1833,25 +1792,18 @@ export function resolveDaemonRuntimeCommand(
 	runtime?: DaemonRuntime,
 ): string {
 	const selectedRuntime = runtime ?? resolveDaemonRuntime(undefined, env);
-	if (selectedRuntime === "bun-js") {
-		if (isBunExecutablePath(execPath)) return execPath;
-		const found = findExecutableOnPath("bun", pathValue);
-		if (found) return found;
-		if (process.platform === "darwin") return resolveLaunchdExecutable("bun", { environment: env, pathValue });
-		throw new Error("bun executable not found on PATH. Reinstall bun or run signet with bun-js.");
-	}
-
-	if (env.SIGNET_DIR) {
+	if (selectedRuntime !== "bun-js" && env.SIGNET_DIR) {
 		const nodeName = process.platform === "win32" ? "node.exe" : "node";
 		const bundledNode = join(env.SIGNET_DIR, "runtime", "node", "bin", nodeName);
-		if (existsSync(bundledNode)) return bundledNode;
+		if (isExecutableFile(bundledNode)) return bundledNode;
 	}
 
 	if (isBunExecutablePath(execPath)) return execPath;
-	const found = findExecutableOnPath("bun", pathValue);
+	const found =
+		findExecutableOnPath("bun", pathValue) ??
+		(process.platform === "darwin" ? findLaunchdExecutable("bun", { environment: env, pathValue }) : null);
 	if (found) return found;
-	if (process.platform === "darwin") return resolveLaunchdExecutable("bun", { environment: env, pathValue });
-	throw new Error("bun executable not found on PATH. Reinstall bun or run signet with bun.");
+	throw new Error("bun executable not found on PATH. Install Bun, or start the compiled daemon runtime.");
 }
 
 function isJavaScriptDaemonPath(path: string): boolean {
@@ -1863,7 +1815,7 @@ export function resolveDaemonLaunchCommand(
 	daemonPath: string,
 	env: NodeJS.ProcessEnv = process.env,
 	runtime?: DaemonRuntime,
-): string[] {
+): [string, ...string[]] {
 	const selectedRuntime = runtime ?? resolveDaemonRuntime(undefined, env);
 	if (!isJavaScriptDaemonPath(daemonPath)) {
 		if (selectedRuntime === "bun-js") {
@@ -2021,6 +1973,8 @@ export function buildLaunchdDaemonPlist(input: LaunchdDaemonPlistInput): string 
 	const environment = buildLaunchdEnvironment({
 		environment: sourceEnvironment,
 		values: {
+			...forwardedDaemonEnvironment(sourceEnvironment),
+			...(sourceEnvironment.SIGNET_DIR ? { SIGNET_DIR: sourceEnvironment.SIGNET_DIR } : {}),
 			SIGNET_PORT: String(input.port),
 			SIGNET_HOST: input.host,
 			SIGNET_BIND: input.bind,
@@ -2032,23 +1986,24 @@ export function buildLaunchdDaemonPlist(input: LaunchdDaemonPlistInput): string 
 			...(wasmPath ? { SIGNET_TIKTOKEN_WASM_PATH: wasmPath } : {}),
 			...(connectorAssetsDir ? { SIGNET_CONNECTOR_ASSETS_DIR: connectorAssetsDir } : {}),
 			SIGNET_DAEMON_SERVICE: "launchd",
-			...resolveTelemetryEnvironment(sourceEnvironment),
-			...resolveLocationEnvironment(sourceEnvironment),
 			BUN_INSPECT: input.bunInspect ?? "",
-			...(sourceEnvironment.SIGNET_DIR ? { SIGNET_DIR: sourceEnvironment.SIGNET_DIR } : {}),
-			...(sourceEnvironment.SIGNET_DASHBOARD_DIR
-				? { SIGNET_DASHBOARD_DIR: sourceEnvironment.SIGNET_DASHBOARD_DIR }
-				: {}),
 		},
 	});
 	return buildLaunchdPlist({
 		label,
-		programArguments: resolveDaemonLaunchCommand(input.daemonPath, sourceEnvironment, runtime),
+		programArguments: input.command,
 		environment,
 		workingDirectory: process.cwd(),
 		standardOutPath: "/dev/null",
 		standardErrorPath: input.startupLogPath,
 	});
+}
+
+export async function writeLaunchdDaemonPlist(input: LaunchdDaemonPlistInput, home?: string): Promise<string> {
+	const plistPath = launchdDaemonPlistPath(input.agentsDir, home);
+	mkdirSync(dirname(plistPath), { recursive: true });
+	await atomicFileWrite(plistPath, buildLaunchdDaemonPlist(input), 0o600);
+	return plistPath;
 }
 
 export function buildLaunchdDaemonStartArgs(plistPath: string): string[] {
@@ -2072,6 +2027,11 @@ export function isLaunchdDaemonLoaded(
 	const agentsDir = typeof agentsDirOrDeps === "string" ? agentsDirOrDeps : AGENTS_DIR;
 	const deps = typeof agentsDirOrDeps === "string" ? maybeDeps : agentsDirOrDeps;
 	return getLaunchdDaemonLoadState(launchdDaemonLabel(agentsDir), deps) === "loaded";
+}
+
+export function hasLaunchdDaemonJob(agentsDir: string, deps: LaunchdDaemonLoadDeps = {}, home?: string): boolean {
+	if ((deps.platform ?? process.platform) !== "darwin") return false;
+	return isLaunchdDaemonLoaded(agentsDir, deps) || existsSync(launchdDaemonPlistPath(agentsDir, home));
 }
 
 export function didSystemdDaemonStart(result: Pick<SpawnSyncReturns<Buffer>, "status" | "signal" | "error">): boolean {
@@ -2129,12 +2089,10 @@ export async function waitForDaemonLiveness(
 
 export async function startDaemon(
 	agentsDir: string = AGENTS_DIR,
-	preferredRuntime?: DaemonRuntime,
-	preferredDaemonPath?: string,
+	preferredSpec?: DaemonLaunchSpec,
 	target?: { readonly origin: string },
 ): Promise<boolean> {
 	if (target) await assertHostPortAvailable(target.origin, resolveDaemonNetwork(agentsDir, process.env).bind);
-	const port = target ? Number(new URL(target.origin).port || "80") : DEFAULT_PORT;
 	const workspace = preflightWorkspace({
 		env: { ...process.env, SIGNET_PATH: agentsDir },
 	});
@@ -2143,35 +2101,29 @@ export async function startDaemon(
 		return false;
 	}
 
-	let runtime: DaemonRuntime;
+	const daemonProcess = await hasDaemonProcess(agentsDir);
+	if (target && daemonProcess) throw new Error("This workspace already owns a daemon; stop it before setup --host");
+	let spec: DaemonLaunchSpec;
 	try {
-		runtime = resolveDaemonRuntime(preferredRuntime, process.env);
+		spec = preferredSpec ?? resolveDaemonLaunchSpec(process.env, { origin: target?.origin });
+		const existing = (): Promise<DaemonHealthState> =>
+			probeOwnedDaemon(resolveDaemonProbeUrls(agentsDir), { agentsDir });
+		const daemonRunning = !target && (await existing()).kind !== "down";
+		if (daemonRunning || daemonProcess) {
+			if (!spec.runtimeRequested) return await waitForLocalDaemonReady(existing);
+			if (daemonRunning && !(await waitForLocalDaemonReady(existing))) return false;
+			const current = await getDaemonStatus();
+			if (current.running && current.runtime === spec.runtime) return true;
+			if (!(await stopDaemon(agentsDir))) {
+				console.error(chalk.red("The existing daemon could not be stopped before changing runtimes."));
+				return false;
+			}
+		}
 	} catch (error) {
 		console.error(chalk.red(error instanceof Error ? error.message : String(error)));
 		return false;
 	}
-	const runtimeRequested = preferredRuntime !== undefined || Boolean(process.env[DAEMON_RUNTIME_ENV]?.trim());
-	const daemonRunning = target ? false : await isDaemonRunning();
-	const daemonProcess = await hasDaemonProcess(agentsDir);
-	if (target && daemonProcess) throw new Error("This workspace already owns a daemon; stop it before setup --host");
-	if (daemonRunning || daemonProcess) {
-		if (!runtimeRequested) return daemonRunning ? await waitForLocalDaemonReady() : true;
-		if (daemonRunning && !(await waitForLocalDaemonReady())) return false;
-		const current = await getDaemonStatus();
-		if (current.running && current.runtime === runtime) return true;
-		if (!(await stopDaemon(agentsDir))) {
-			console.error(chalk.red("The existing daemon could not be stopped before changing runtimes."));
-			return false;
-		}
-	}
-
-	const daemonPath = resolveDaemonPathForRuntime(runtime, process.env, preferredDaemonPath);
-	if (!daemonPath) {
-		const reason =
-			runtime === "bun-js" ? describeBunJsDaemonUnavailable(process.env) : "Daemon not found. Try reinstalling signet.";
-		console.error(chalk.red(reason));
-		return false;
-	}
+	const { runtime, daemonPath, command, port } = spec;
 
 	if (runtime === "bun-js") console.log(chalk.dim(`  Daemon JavaScript bundle: ${daemonPath}`));
 
@@ -2220,6 +2172,7 @@ export async function startDaemon(
 	if (process.platform === "linux") {
 		const systemdArgs = buildSystemdDaemonStartArgs({
 			daemonPath,
+			command,
 			agentsDir,
 			runtime,
 			port,
@@ -2276,23 +2229,19 @@ export async function startDaemon(
 			}
 			rmSync(migration.legacyPlistPath, { force: true });
 		}
-		const plistPath = launchdDaemonPlistPath(agentsDir);
-		mkdirSync(dirname(plistPath), { recursive: true });
-		writeFileSync(
-			plistPath,
-			buildLaunchdDaemonPlist({
-				daemonPath,
-				agentsDir,
-				runtime,
-				port,
-				host: net.host,
-				bind: net.bind,
-				startupLogPath,
-				startAttemptId,
-				bunInspect: inspectorForwarding.childInspector,
-				telemetryEnv: process.env,
-			}),
-		);
+		const plistPath = await writeLaunchdDaemonPlist({
+			daemonPath,
+			command,
+			agentsDir,
+			runtime,
+			port,
+			host: net.host,
+			bind: net.bind,
+			startupLogPath,
+			startAttemptId,
+			bunInspect: inspectorForwarding.childInspector,
+			telemetryEnv: process.env,
+		});
 		let bootout: SpawnSyncReturns<Buffer> | null = null;
 		if (isLaunchdDaemonLoaded(agentsDir)) {
 			bootout = spawnSync("launchctl", buildLaunchdDaemonStopArgs(launchdDaemonLabel(agentsDir)), {
@@ -2328,8 +2277,8 @@ export async function startDaemon(
 	}
 
 	if (!startedByServiceManager) {
-		const [command, ...args] = resolveDaemonLaunchCommand(daemonPath, process.env, runtime);
-		const proc = spawn(command, args, {
+		const [executable, ...args] = command;
+		const proc = spawn(executable, args, {
 			detached: true,
 			stdio: ["ignore", "ignore", stderrTarget],
 			env: daemonEnv,
@@ -2380,19 +2329,32 @@ export async function startDaemon(
 			? record.pid
 			: null;
 	};
-	const hostState = async (): Promise<DaemonHealthState> => {
+	const launchedUrls = target
+		? [target.origin]
+		: resolveDaemonProbeUrls(agentsDir, {
+				SIGNET_DAEMON_URL: resolveSignetDaemonUrl({
+					env: { SIGNET_HOST: process.env.SIGNET_HOST, SIGNET_PORT: String(port) },
+				}),
+			});
+	const launchedState = async (): Promise<DaemonHealthState> => {
 		const pid = ownedPid();
-		return target && pid !== null ? await probeHostDaemon(target.origin, pid, agentsDir) : { kind: "down" };
+		if (pid === null) return { kind: "down" };
+		return await probeOwnedDaemon(launchedUrls, { agentsDir, pid });
 	};
-	const probe = target ? async (): Promise<boolean> => (await hostState()).kind !== "down" : isDaemonRunning;
+	const launchedIsLive = async (): Promise<boolean> => (await launchedState()).kind !== "down";
 	let ready: boolean;
 	try {
-		ready = await waitForDaemonLiveness(deadline, () => procExited, sleep, Date.now, lifecycleProbe, probe);
-		if (ready) ready = await waitForLocalDaemonReady(target ? hostState : undefined);
+		ready = await waitForDaemonLiveness(deadline, () => procExited, sleep, Date.now, lifecycleProbe, launchedIsLive);
+		if (ready) ready = await waitForLocalDaemonReady(launchedState);
 	} catch (error) {
-		const pid = ownedPid();
-		if (target && pid !== null) await stopManagedDaemonProcess(pid);
-		throw error;
+		if (target) {
+			const pid = ownedPid();
+			if (pid !== null) await stopManagedDaemonProcess(pid);
+			throw error;
+		}
+		console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+		await stopDaemon(agentsDir);
+		return false;
 	}
 	if (ready) return true;
 	if (target) {
@@ -2437,21 +2399,23 @@ export async function startDaemon(
 	return false;
 }
 
-export async function stopDaemon(agentsDir: string = AGENTS_DIR): Promise<boolean> {
-	if (process.platform === "darwin") {
-		const migration = resolveLaunchdDaemonMigration(agentsDir);
-		if (migration.action === "migrate") {
-			const legacyBootout = spawnSync("launchctl", buildLaunchdDaemonStopArgs(LAUNCHD_DAEMON_LABEL), {
-				stdio: "ignore",
-				timeout: 5000,
-			});
-			if (didLaunchdDaemonStart(legacyBootout)) rmSync(migration.legacyPlistPath, { force: true });
-		}
-		spawnSync("launchctl", buildLaunchdDaemonStopArgs(launchdDaemonLabel(agentsDir)), {
-			stdio: "ignore",
-			timeout: 5000,
-		});
+export function stopLaunchdDaemon(
+	agentsDir: string,
+	launchctl: (args: readonly string[]) => Parameters<typeof didLaunchdDaemonStart>[0] = (args) =>
+		spawnSync("launchctl", [...args], { stdio: "ignore", timeout: 5000 }),
+	home?: string,
+): void {
+	const migration = resolveLaunchdDaemonMigration(agentsDir, home);
+	if (migration.action === "migrate") {
+		const legacyBootout = launchctl(buildLaunchdDaemonStopArgs(LAUNCHD_DAEMON_LABEL));
+		if (didLaunchdDaemonStart(legacyBootout)) rmSync(migration.legacyPlistPath, { force: true });
 	}
+	launchctl(buildLaunchdDaemonStopArgs(launchdDaemonLabel(agentsDir)));
+	rmSync(launchdDaemonPlistPath(agentsDir, home), { force: true });
+}
+
+export async function stopDaemon(agentsDir: string = AGENTS_DIR): Promise<boolean> {
+	if (process.platform === "darwin") stopLaunchdDaemon(agentsDir);
 
 	const pids = new Set<number>();
 	const managed = readManagedDaemonPid(agentsDir);

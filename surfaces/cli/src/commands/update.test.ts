@@ -1,9 +1,10 @@
 import "../../../../tests/support/connector-safety.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { Command } from "commander";
+import type { DaemonFetchResult } from "../lib/daemon.js";
 import { registerUpdateCommands } from "./update.js";
 
 let workspace = "";
@@ -14,6 +15,7 @@ beforeEach(() => {
 	process.env.HERMES_HOME = join(workspace, "hermes");
 	process.env.XDG_CONFIG_HOME = join(workspace, "config");
 	delete process.env.HERMES_REPO;
+	delete process.env.CLAUDE_CONFIG_DIR;
 });
 const originalExit = process.exit;
 const originalLog = console.log;
@@ -32,6 +34,11 @@ afterEach(() => {
 function makeProgram(
 	offlineRequest: (path: string, opts?: RequestInit) => Promise<unknown>,
 	reconcileDaemon?: () => Promise<boolean>,
+	daemonResult: Extract<DaemonFetchResult<never>, { ok: false }> = {
+		ok: false,
+		reason: "offline",
+		refused: true,
+	},
 ) {
 	const calls: Array<{ path: string; opts?: RequestInit }> = [];
 	const program = new Command();
@@ -41,11 +48,10 @@ function makeProgram(
 		MIN_AUTO_UPDATE_INTERVAL: 300,
 		configureHarnessHooks: async () => {},
 		fetchFromDaemon: async () => null,
+		fetchDaemonResult: async () => daemonResult,
 		getSkillsSourceDir: () => "/tmp/skills",
 		getTemplatesDir: () => "/tmp/templates",
-		isOpenClawInstalled: () => false,
-		isOhMyPiInstalled: () => false,
-		isPiInstalled: () => false,
+		connectedHarnesses: async () => [],
 		reconcileDaemon,
 		offline: {
 			request: async <T>(path: string, opts?: RequestInit) => {
@@ -87,16 +93,10 @@ describe("daemon-off update command fallback regressions", () => {
 			"enable",
 			["update", "enable", "--interval", "600"],
 			"/api/update/config",
-			{ success: true, persisted: true },
+			{ success: true },
 			"Auto-update enabled",
 		],
-		[
-			"disable",
-			["update", "disable"],
-			"/api/update/config",
-			{ success: true, persisted: true },
-			"Auto-update disabled",
-		],
+		["disable", ["update", "disable"], "/api/update/config", { success: true }, "Auto-update disabled"],
 		[
 			"install",
 			["update", "install"],
@@ -123,6 +123,22 @@ describe("daemon-off update command fallback regressions", () => {
 		},
 	);
 
+	test.each([
+		["channel", ["update", "channel", "nightly"]],
+		["enable", ["update", "enable"]],
+		["disable", ["update", "disable"]],
+	] as const)("%s fails with the daemon's reason and never writes around it", async (_name, args) => {
+		for (const [result, reason] of [
+			[{ ok: false, reason: "http", status: 503, error: "agent.yaml is busy" }, "agent.yaml is busy"],
+			[{ ok: false, reason: "timeout" }, "did not answer"],
+			[{ ok: false, reason: "offline", refused: false }, "did not answer"],
+		] as const) {
+			const { calls, program } = makeProgram(async () => ({ success: true }), undefined, result);
+			await expect(invoke(program, [...args])).rejects.toThrow(reason);
+			expect(calls).toEqual([]);
+		}
+	});
+
 	test("startup/reconciliation failure reaches the command dependency boundary", async () => {
 		const exits: unknown[] = [];
 		process.exit = ((code?: number) => {
@@ -134,5 +150,57 @@ describe("daemon-off update command fallback regressions", () => {
 		expect(reconcileDaemon).toHaveBeenCalledTimes(1);
 		expect(exits).toEqual([1]);
 		expect(calls).toHaveLength(1);
+	});
+});
+
+describe("update refreshes only connected harnesses", () => {
+	test("a disconnected Claude Code stays disconnected after update install", async () => {
+		const {
+			connectHarness,
+			connectedHarnesses,
+			connectorRegistryKey,
+			disconnectHarness,
+			forgetConnection,
+			recordConnection,
+		} = await import("@signet/connector-base");
+		const { createHarnessConnector } = await import("../../../../platform/daemon/src/harness/install/registry.js");
+		const agents = join(workspace, "agents");
+		mkdirSync(join(agents, "skills"), { recursive: true });
+		mkdirSync(join(workspace, ".claude"), { recursive: true });
+		writeFileSync(join(workspace, ".claude", "settings.json"), '{"model":"opus"}\n');
+		const claude = await createHarnessConnector("claude-code");
+		if (!claude) throw new Error("missing claude-code");
+		await connectHarness(claude, agents);
+		await recordConnection(connectorRegistryKey("claude-code"), {}, { url: "http://127.0.0.1:9" });
+		await disconnectHarness(claude, agents);
+		await forgetConnection(connectorRegistryKey("claude-code"));
+		const configured: string[] = [];
+		const deps = {
+			AGENTS_DIR: agents,
+			MAX_AUTO_UPDATE_INTERVAL: 604800,
+			MIN_AUTO_UPDATE_INTERVAL: 300,
+			configureHarnessHooks: async (harness: string) => {
+				configured.push(harness);
+			},
+			connectedHarnesses: () => connectedHarnesses(["claude-code"], (id) => createHarnessConnector(id)),
+			isOpenClawInstalled: () => false,
+			isOhMyPiInstalled: () => false,
+			isPiInstalled: () => false,
+			fetchFromDaemon: async () => null,
+			getSkillsSourceDir: () => join(workspace, "none"),
+			getTemplatesDir: () => join(workspace, "none"),
+			offline: {
+				request: async <T>(path: string): Promise<T> =>
+					(path === "/api/update/run"
+						? { success: true, message: "Update installed" }
+						: { updateAvailable: true, latestVersion: "0.211.4" }) as T,
+			},
+			syncBuiltinSkills: () => ({ installed: [], updated: [], skipped: [] }),
+		};
+		const program = new Command();
+		registerUpdateCommands(program, deps);
+		await invoke(program, ["update", "install"]);
+		expect(configured).toEqual([]);
+		expect(readFileSync(join(workspace, ".claude", "settings.json"), "utf-8")).toBe('{"model":"opus"}\n');
 	});
 });

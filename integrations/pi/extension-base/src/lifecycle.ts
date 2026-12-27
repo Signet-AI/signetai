@@ -1,14 +1,13 @@
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { readStaticIdentity } from "@signet/core";
-import { resolveTarget } from "@signet/sdk/node";
+import { readStaticIdentity, resolveWorkspacePath } from "@signet/core";
+import { MAX_STOP_REPLY_CHARS, readTurnContext, resolveTarget } from "@signet/sdk/node";
 import { emitLifecycleObservation } from "@signet/lifecycle-proof";
 import type { DaemonClient } from "./daemon-client.js";
 import { readTrimmedRuntimeEnv, readTrimmedString } from "./helpers.js";
 import type { PeerContext } from "./peer-context.js";
 import type { BaseSessionState, PromptRecall } from "./session-state.js";
-import { buildTranscriptFromEntries, readSessionFileSnapshot } from "./transcript.js";
-import type { BaseExtensionContext, BaseSessionEntry } from "./types.js";
+import { buildTranscriptFromEntries, replyText, readSessionFileSnapshot } from "./transcript.js";
+import type { BaseAgentEndEvent, BaseExtensionContext, BaseSessionEntry } from "./types.js";
 
 export interface SessionStartResult {
 	readonly inject?: string;
@@ -62,7 +61,10 @@ export interface LifecycleDeps {
 }
 
 export function defaultStaticFallback(_reason: "offline" | "timeout"): string {
-	const signetPath = readTrimmedRuntimeEnv("SIGNET_PATH") ?? join(homedir(), ".agents");
+	const signetPath = resolveWorkspacePath({
+		env: { ...process.env, SIGNET_PATH: readTrimmedRuntimeEnv("SIGNET_PATH") },
+		strict: false,
+	}).path;
 	return readStaticIdentity(signetPath) ?? "";
 }
 
@@ -205,7 +207,6 @@ export async function refreshSessionStart(deps: LifecycleDeps, ctx: BaseExtensio
 	const firstTurnContext = [stableSystemPrompt, dynamicContext]
 		.filter((value): value is string => typeof value === "string" && value.length > 0)
 		.join("\n");
-	deps.state.setSessionContext(stableSystemPrompt ?? dynamicContext ?? "");
 	deps.state.setPendingSessionContext(session.sessionId, firstTurnContext);
 	emitLifecycleObservation({ stage: "session-start", sessionId: session.sessionId });
 }
@@ -222,6 +223,34 @@ export async function ensureSessionContext(deps: LifecycleDeps, ctx: BaseExtensi
 		return;
 	}
 	await refreshSessionStart(deps, ctx);
+}
+
+export async function recordTurnReply(
+	deps: LifecycleDeps,
+	event: BaseAgentEndEvent,
+	ctx: BaseExtensionContext,
+): Promise<void> {
+	const session = currentSessionRef(ctx);
+	const lastAssistantMessage = replyText(event.messages);
+	if (!session.sessionId || !lastAssistantMessage) return;
+	const transcript =
+		lastAssistantMessage.length > MAX_STOP_REPLY_CHARS
+			? buildTranscriptFromEntries(getSessionEntries(ctx), deps.config.excludedCustomTypes)
+			: undefined;
+	await deps.client.post(
+		"/api/hooks/session-end",
+		{
+			harness: deps.config.harness,
+			sessionKey: session.sessionId,
+			agentId: deps.agentId,
+			cwd: session.project,
+			boundary: "turn",
+			lastAssistantMessage,
+			...(transcript ? { transcript } : {}),
+			runtimePath: deps.config.runtimePath,
+		},
+		deps.config.writeTimeout,
+	);
 }
 
 export async function endCurrentSession(deps: LifecycleDeps, ctx: BaseExtensionContext, reason: string): Promise<void> {
@@ -347,10 +376,8 @@ async function submitPrompt(
 		await refreshSessionStart(deps, ctx);
 	}
 
-	return {
-		inject: readTrimmedString(result.dynamicContext) ?? readTrimmedString(result.inject),
-		clockContext: readTrimmedString(result.clockContext),
-	};
+	const { dynamicContext, clockContext } = readTurnContext(result);
+	return { inject: dynamicContext || undefined, clockContext: clockContext || undefined };
 }
 
 export function beginPromptSubmit(deps: LifecycleDeps, ctx: BaseExtensionContext, userText: string): void {

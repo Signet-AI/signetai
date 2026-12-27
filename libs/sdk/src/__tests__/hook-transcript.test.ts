@@ -78,13 +78,9 @@ for (const hook of ["pre-compaction", "session-checkpoint-extract"]) {
 							expect(result.transcriptUpload).toEqual({ uploadId });
 							expect(result.transcript).toBeUndefined();
 							expect(Buffer.concat(chunks).toString("utf8")).toBe(transcript);
-							expect(result.sessionContext).toBe("keep");
 						}
-						if (!extra) {
-							expect(result.transcript).toBe(transcript);
-							if (hook === "pre-compaction" && mode !== "local-inline")
-								expect(result.sessionContext).toBe(`keep\n\n${transcript}`);
-						}
+						if (!extra) expect(result.transcript).toBe(transcript);
+						expect(result.sessionContext).toBe("keep");
 					}
 				}
 			} finally {

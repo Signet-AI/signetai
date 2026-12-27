@@ -51,8 +51,10 @@ in the request.
 { "id": "uuid", "status": "queued", "jobId": "memory-job-uuid" }
 ```
 
-When a `url` request matches an existing document in the same agent and
-project, the route can return `200` with that document and its current status:
+When a `url` request matches an existing document in the same agent, project,
+and classification that is not `failed` or deleted, the route returns `200` with that
+document and its current status. If an unfinished document has no ingest job,
+the request queues one and also returns its `jobId`:
 
 ```json
 { "id": "existing-uuid", "status": "chunking", "deduplicated": true }
@@ -65,7 +67,7 @@ project, the route can return `200` with that document and its current status:
 | `400` | Invalid JSON, invalid `source_type`, or missing `content`/`url`. |
 | `401` | No authenticated author. |
 | `403` | Agent or project scope refused. |
-| `500` | The request failed. |
+| `500` | The request failed. If the daemon lost the reply, the document may still be stored; check `GET /api/documents` before you retry. |
 
 ### GET /api/documents
 
@@ -190,9 +192,10 @@ or update a source and queue an index job. They return `202`:
 ```
 
 `created` is `false` when an existing source with the same ID was updated.
-When an index job for the source is already queued or running, `job` is that
-job. Posting the same root, guild set, repo set, `tokenRef`, or URL again
-updates the existing source; omitted fields keep their stored values.
+When an index job with the same settings is already queued or running, `job` is
+that job; new settings cancel it and `job` is its replacement. Posting the same
+root, guild set, repo set, `tokenRef`, or URL again updates the existing source;
+omitted fields keep their stored values.
 Validation failures return `400` with an `error` message and do not change the
 source. Indexing runs after the response, so fetch and sync failures do not
 appear in it.
@@ -246,9 +249,10 @@ Sources being deleted are omitted. In organization mode, `indexJob` is always
 |-------|-------|
 | `status` | `queued`, `running`, `complete`, `paused`, or `error`. |
 | `queuedAt`, `startedAt`, `finishedAt` | ISO timestamps. |
+| `lastRunAt` | When the last run ended. A scheduled run that finds nothing new updates only this field. |
 | `scanned`, `total`, `indexed`, `currentPath` | Progress. |
 | `statusMessage` | For example `embeddings pending - provider down` while embeddings wait for the provider. |
-| `partial`, `pauseReason`, `resumeFrontier` | Set on a `paused` job, which stopped because the embedding provider is unavailable. `resumeFrontier` is the file path the next scan resumes from, or `null`. |
+| `partial`, `pauseReason`, `resumeFrontier` | Set on a `paused` job, a vault scan that was incomplete. `pauseReason` is `provider_unavailable` when the embedding provider is unavailable, otherwise a sentence. `resumeFrontier` is the file path the next scan resumes from, or `null`. |
 | `error` | Set on an `error` job. |
 
 ### GET /api/sources/:sourceId/health
@@ -269,7 +273,7 @@ Return one source, its stats, and its health diagnostics.
     "chunkCoverage": 0.6,
     "failures": { "total": 1, "recoverable": 1 },
     "checkpoints": { "total": 20, "partial": 1, "stale": 0 },
-    "purge": { "deletedArtifacts": 0, "orphanChunks": 0 },
+    "purge": { "deletedArtifacts": 0, "retainedArtifacts": 0, "orphanChunks": 0 },
     "semantic": {
       "entities": 12,
       "aspects": 3,
@@ -289,7 +293,7 @@ The first matching row applies:
 | `health.status` | When |
 |-----------------|------|
 | `unhealthy` | `permission.status` is `denied`. |
-| `degraded` | Source failures, partial or stale Discord checkpoints, tombstones (`purge.deletedArtifacts`), or orphan chunks. |
+| `degraded` | Source failures, partial or stale Discord checkpoints, removed items whose text is still stored (`purge.retainedArtifacts`), or orphan chunks. |
 | `healthy` | The source has artifacts, chunks, or imported conversations. |
 | `unknown` | The source could not be inspected. `error` explains why. |
 | `empty` | The source has no artifacts, chunks, or imported conversations. |
@@ -390,7 +394,8 @@ What each mode indexes:
 - `rest`: guilds, channels, forums, threads, members, and messages, with the
   optional content selected above.
 - `gateway-tail`: message, channel, thread, and member changes as they happen.
-  The index job stays open until the source is deleted.
+  The index job stays open and starts again with the daemon. It ends with status
+  `error` if Discord closes the connection with an error that can't be retried.
 - `desktop-cache`: messages and DMs found in the local cache. After a complete
   scan, messages no longer in the cache are removed.
 
@@ -475,7 +480,8 @@ Every success response carries `removal`: `removed`, `pending`, or
 
 `202` with `pending: true` and `removal: "pending"` when a cleanup step
 failed. The source is hidden from `GET /api/sources`. Retry the same `DELETE`,
-or restart the daemon to retry it.
+or restart the daemon to retry it. Until the deletion succeeds, other changes to
+the source return `409`.
 
 `200` with `cleanupPending: true` and `removal: "cleanup_pending"` when the
 source is deleted but cleanup is still finishing in the background. Until
@@ -617,7 +623,7 @@ can partly succeed. Requires `documents` and an authenticated author.
 
 **Headers**: `Idempotency-Key` (optional): 1 to 256 characters of
 `A-Z a-z 0-9 . _ : -`. The key applies per file name. Replaying it
-for the same file with different content returns `409`.
+for the same file with different content fails that file.
 
 **Formats**
 
@@ -640,6 +646,7 @@ for the same file with different content returns `409`.
 ```json
 {
   "imported": 1,
+  "duplicates": 0,
   "failed": 0,
   "files": [
     {
@@ -648,17 +655,24 @@ for the same file with different content returns `409`.
       "sourceId": "import:abc123",
       "format": "json",
       "duplicate": false,
-      "extraction": { "documentEntityId": "entity-abc123" }
+      "extraction": { "documentEntityId": "entity-abc123" },
+      "outcome": "imported"
     }
   ]
 }
 ```
 
+`imported`, `duplicates`, and `failed` add up to the number of `files`. Entries
+follow the request: uploaded `files` in order, then `paths` in order.
+
 | `status` | Fields |
 |----------|--------|
 | `imported` | `sourceId`, `format`, `duplicate`, `extraction` |
 | `duplicate` | `sourceId`, and `extraction` when the existing source has a recorded outcome |
-| `failed` | `error` (for example `File is empty`, `Unsupported file format: .xyz`, a size limit, or a `paths` entry the daemon could not resolve) |
+| `failed` | `error` (for example `File is empty`, `Unsupported file format: .xyz`, a size limit, a `paths` entry the daemon could not resolve, or an `Idempotency-Key` conflict) |
+
+Every entry also has an `outcome`: `imported`, `already_imported`, `rejected`
+(sending the same file again cannot succeed), or `retry` (a temporary failure).
 
 `extraction.documentEntityId` is the source-document entity the import linked,
 or `null`.
@@ -669,7 +683,7 @@ or `null`.
 |--------|------|
 | `400` | Not a multipart form, no files, a `.jsonl` file, a non-loopback `paths` request, a private workspace path, an invalid `Idempotency-Key`, or an invalid `classificationId`. |
 | `403` | Agent scope refused, no author, or `paths` without `admin`. |
-| `409` | `Idempotency-Key` replayed with different content. |
+| `409` | The request's only file replayed an `Idempotency-Key` with different content. With several files, that file is `failed` in a `207`. |
 | `413` | More than 25 files, or the batch exceeds 100 MiB. |
 
 ## Durable transcript imports
@@ -941,7 +955,10 @@ Return the job's record counts by outcome.
 ### GET /api/sources/imports/export/transcripts
 
 Export the agent's stored conversations, one record at a time, in the
-`signet-export` shape.
+`signet-export` shape. Text without role markers exports as one message with
+role `unknown`. Conversations with no message text are left out, and the daemon
+logs how many. Records over the import size limits are still exported, but an
+import rejects them.
 
 **Query parameters**
 

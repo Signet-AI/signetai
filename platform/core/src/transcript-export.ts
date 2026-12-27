@@ -111,7 +111,9 @@ function parsePrefixedMessages(content: string): ExportTranscriptMessage[] {
 }
 
 export function buildExportTranscriptRecord(row: TranscriptRow): ExportTranscriptRecord {
-	const messages = parseTranscriptMessages(row.content);
+	const parsed = parseTranscriptMessages(row.content);
+	const text = row.content.trim();
+	const messages: ExportTranscriptMessage[] = parsed.length || !text ? parsed : [{ role: "unknown", content: text }];
 	return {
 		id: `signet-db-${row.session_key}`,
 		source: "signet",

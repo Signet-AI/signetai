@@ -48,6 +48,8 @@ describe("syncTemplates workspace detection", () => {
 			await syncTemplates({
 				agentsDir: basePath,
 				configureHarnessHooks: mock(async () => {}),
+				connectedHarnesses: async () => [],
+				detectedHarnesses: async () => [],
 				getSkillsSourceDir: () => join(root, "skills-src"),
 				getTemplatesDir: () => join(root, "templates"),
 				signetLogo: () => "signet",
@@ -80,6 +82,8 @@ describe("syncTemplates workspace detection", () => {
 			await syncTemplates({
 				agentsDir: `/tmp/signet-nonexistent-${Date.now()}`,
 				configureHarnessHooks: mock(async () => {}),
+				connectedHarnesses: async () => [],
+				detectedHarnesses: async () => [],
 				getSkillsSourceDir: () => "/tmp",
 				getTemplatesDir: () => "/tmp",
 				signetLogo: () => "signet",
@@ -101,7 +105,7 @@ describe("syncTemplates workspace detection", () => {
 		}
 	});
 
-	it("only re-registers hooks for harnesses configured in agent.yaml", async () => {
+	it("only re-registers connected harnesses and reports detected ones", async () => {
 		const root = mkdtempSync(join(tmpdir(), "sync-active-harnesses-"));
 		const basePath = join(root, "agents");
 		const origLog = console.log;
@@ -121,6 +125,8 @@ describe("syncTemplates workspace detection", () => {
 			await syncTemplates({
 				agentsDir: basePath,
 				configureHarnessHooks,
+				connectedHarnesses: async () => ["pi"],
+				detectedHarnesses: async () => ["codex", "opencode", "pi"],
 				getSkillsSourceDir: () => join(root, "skills-src"),
 				getTemplatesDir: () => join(root, "templates"),
 				signetLogo: () => "signet",
@@ -137,10 +143,7 @@ describe("syncTemplates workspace detection", () => {
 
 			expect(configureHarnessHooks.mock.calls.map((call) => call[0])).toEqual(["pi"]);
 			const output = logs.join("\n");
-			expect(output).toContain("Installed harnesses detected:");
-			expect(output).toContain("codex");
-			expect(output).toContain("opencode");
-			expect(output).toContain("Installed but inactive:");
+			expect(output).toContain("Detected but not connected: codex, opencode");
 			expect(output).not.toContain("hooks re-registered for codex");
 			expect(output).not.toContain("hooks re-registered for opencode");
 		} finally {
@@ -249,6 +252,8 @@ describe("syncTemplates openclaw migration", () => {
 			await syncTemplates({
 				agentsDir: basePath,
 				configureHarnessHooks,
+				connectedHarnesses: async () => ["openclaw"],
+				detectedHarnesses: async () => [],
 				getSkillsSourceDir: () => join(root, "skills-src"),
 				getTemplatesDir: () => join(root, "templates"),
 				signetLogo: () => "signet",
@@ -331,6 +336,8 @@ describe("syncTemplates openclaw migration", () => {
 			await syncTemplates({
 				agentsDir: basePath,
 				configureHarnessHooks,
+				connectedHarnesses: async () => ["openclaw"],
+				detectedHarnesses: async () => [],
 				getSkillsSourceDir: () => join(root, "skills-src"),
 				getTemplatesDir: () => join(root, "templates"),
 				signetLogo: () => "signet",
@@ -363,6 +370,8 @@ describe("syncTemplates openclaw migration", () => {
 			await syncTemplates({
 				agentsDir: basePath,
 				configureHarnessHooks: mock(async () => {}),
+				connectedHarnesses: async () => [],
+				detectedHarnesses: async () => [],
 				getSkillsSourceDir: () => join(root, "skills-src"),
 				getTemplatesDir: () => join(root, "templates"),
 				signetLogo: () => "signet",

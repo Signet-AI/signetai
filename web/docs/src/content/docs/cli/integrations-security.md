@@ -109,6 +109,8 @@ Against an organization, run `signet login` before `connect`. The connector key 
 
 The output of `connect`, `rotate`, and `disconnect` includes a `revocation` field: `revoked`, `pending`, or `none`. If it is `pending`, run `signet connector doctor` to retry. If a rotated key could not be installed, run `signet connect` again. Never put a key on the command line or in harness settings.
 
+`connect` leaves your own files alone and names each one under `warnings`. `disconnect` puts back what `connect` changed. In a config you edited since, it removes only Signet's entries. Its output lists the files it left in place under `kept`, with the saved copies of originals it did not put back; delete those copies when you no longer need them. It refuses to disconnect a harness that is connected to another workspace; pass that workspace with `--path`.
+
 See [Remote connectors](/remote-connectors/) for supported harnesses and recovery.
 
 ## `signet hook`
@@ -123,7 +125,7 @@ Harness integrations call these commands. You rarely run them yourself.
 | `signet hook wake` | Wait for a direct message and wake the session. See [Direct message wake](/hooks/#direct-message-wake). |
 | `signet hook stop` | Record the reply that ends a turn. |
 | `signet hook session-end` | Close the session and queue its transcript for Dreaming. |
-| `signet hook pre-compaction` | Return summary instructions before the harness compacts the session. |
+| `signet hook pre-compaction` | Record a checkpoint before the harness compacts the session. Prints nothing without `--json`. |
 | `signet hook compaction-complete` | Save the summary after compaction. |
 | `signet hook synthesis` | Print the rendered `MEMORY.md` without writing it. To run Dreaming, use [`signet dream trigger`](/cli/knowledge/#signet-dream). |
 | `signet hook remember`, `signet hook recall` | Save or recall memories from a JSON payload on stdin, for older integrations. |
@@ -152,7 +154,7 @@ Hooks read the harness payload from stdin. See [Exit codes](/cli/environment/#ex
 signet sync
 ```
 
-Reinstalls built-in hooks, extensions, templates, and skills into the workspace, and re-registers hooks for the harnesses listed in `agent.yaml`. Run it after an upgrade if skills or hooks look stale.
+Reinstalls built-in hooks, extensions, templates, and skills into the workspace, and re-registers hooks for every connected harness. Run it after an upgrade if skills or hooks look stale.
 
 ## `signet secret`
 

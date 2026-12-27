@@ -76,7 +76,6 @@ function estimatedReadWork(read: ContentRead): number {
 		case "similar":
 		case "checkpoints":
 			return read.limit;
-		case "dedupe_compartment":
 		case "timeline":
 		case "import_file":
 		case "import_bytes":

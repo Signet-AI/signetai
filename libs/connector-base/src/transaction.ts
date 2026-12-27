@@ -1,0 +1,116 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+	chmodSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	readlinkSync,
+	rmSync,
+	rmdirSync,
+	symlinkSync,
+	unlinkSync,
+} from "node:fs";
+import { dirname } from "node:path";
+import { atomicWriteText, canonical, lstat } from "./files";
+
+interface Undo {
+	readonly path: string;
+	readonly bytes: Buffer | null;
+	readonly mode: number;
+	readonly link: string | null;
+	readonly existed: boolean;
+}
+
+const flow = new AsyncLocalStorage<Map<string, Undo>>();
+
+function snapshot(path: string): Undo {
+	const current = lstat(path);
+	return {
+		path,
+		bytes: current?.isFile() ? readFileSync(path) : null,
+		mode: Number(current?.mode ?? 0) & 0o777,
+		link: current?.isSymbolicLink() ? readlinkSync(path) : null,
+		existed: current !== undefined,
+	};
+}
+
+function save(undo: Map<string, Undo>, path: string): void {
+	if (undo.has(path)) return;
+	const parent = dirname(path);
+	if (parent !== path && lstat(parent) === undefined) save(undo, parent);
+	const item = snapshot(path);
+	undo.set(path, item);
+}
+
+export function capture(path: string): void {
+	const undo = flow.getStore();
+	if (!undo) return;
+	save(undo, path);
+	if (lstat(path)?.isSymbolicLink()) save(undo, canonical(path));
+}
+
+export function removeFile(path: string): void {
+	const undo = flow.getStore();
+	if (undo) save(undo, path);
+	unlinkSync(path);
+}
+
+function clear(path: string): void {
+	const current = lstat(path);
+	if (!current) return;
+	if (!current.isDirectory()) unlinkSync(path);
+	else if (readdirSync(path).length === 0) rmdirSync(path);
+}
+
+function restore(item: Undo): void {
+	if (!item.existed) {
+		clear(item.path);
+		return;
+	}
+	const current = lstat(item.path);
+	if (item.link !== null) {
+		if (current?.isSymbolicLink() && readlinkSync(item.path) === item.link) return;
+		rmSync(item.path, { force: true });
+		symlinkSync(item.link, item.path, process.platform === "win32" ? "junction" : "dir");
+		return;
+	}
+	if (item.bytes === null) {
+		if (current === undefined) mkdirSync(item.path);
+		return;
+	}
+	if (current?.isSymbolicLink()) unlinkSync(item.path);
+	if (!current?.isFile() || !readFileSync(item.path).equals(item.bytes)) {
+		mkdirSync(dirname(item.path), { recursive: true });
+		atomicWriteText(item.path, item.bytes, item.mode);
+	} else if ((Number(current.mode) & 0o777) !== item.mode) chmodSync(item.path, item.mode);
+}
+
+function rollback(undo: ReadonlyMap<string, Undo>): unknown[] {
+	const failures: unknown[] = [];
+	for (const item of [...undo.values()].reverse()) {
+		try {
+			restore(item);
+		} catch (error) {
+			failures.push(error);
+		}
+	}
+	return failures;
+}
+
+export async function transaction<T>(track: readonly string[], run: () => Promise<T>): Promise<T> {
+	if (flow.getStore()) return run();
+	const undo = new Map<string, Undo>();
+	return flow.run(undo, async () => {
+		for (const path of track) capture(path);
+		try {
+			return await run();
+		} catch (error) {
+			const failures = rollback(undo);
+			if (failures.length === 0) throw error;
+			throw new AggregateError(
+				[error, ...failures],
+				`${error instanceof Error ? error.message : String(error)}; some files could not be put back: ${failures.map(String).join("; ")}`,
+			);
+		}
+	});
+}

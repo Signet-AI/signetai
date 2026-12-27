@@ -63,7 +63,6 @@ const PRELUDE = [
 	"    context = p.prefetch(message, session_id='sess-1')",
 	"    waited = time.monotonic() - started",
 	"    p.sync_turn(message, reply, session_id='sess-1')",
-	"    p.queue_prefetch(message, session_id='sess-1')",
 	"    return context, waited",
 ];
 
@@ -380,4 +379,66 @@ describe("Hermes prompt recall timing", () => {
 
 		expect(out).toEqual([["sess-1", "answer one"]]);
 	});
+
+	it("ends a session with its turns in order, including the ones before an in-place compression", () => {
+		const out = py([
+			"ended = []",
+			"FakeClient.session_end = lambda self, key, transcript, **kw: ended.append([key, transcript])",
+			"turn('first question', 'first answer')",
+			"p.on_session_end([])",
+			"p.on_session_switch('sess-1', parent_session_id='sess-1', reason='compression')",
+			"turn('second question', 'second answer')",
+			"p.on_session_end([])",
+			"p.on_session_switch('sess-2', reset=True)",
+			"p.sync_turn('third question', 'third answer', session_id='sess-2')",
+			"p.on_session_end([])",
+			"print(json.dumps(ended))",
+		]);
+		const first = "user: first question\n\nassistant: first answer";
+		expect(out).toEqual([
+			["sess-1", first],
+			["sess-1", `${first}\n\nuser: second question\n\nassistant: second answer`],
+			["sess-2", "user: third question\n\nassistant: third answer"],
+		]);
+	});
+
+	it("delivers each turn's own clock outside recall, never a late one, and strips it from the transcript", () => {
+		const out = py([
+			"FakeClient.responses = {q: {'clockContext': 'clock ' + q} for q in ['one', 'slow', 'three']}",
+			"FakeClient.delays = {'slow': 4}",
+			"contexts = [turn(q, 'ok')[0] for q in ['one', 'slow']]",
+			"p._prefetch_thread.join(5)",
+			"contexts.append(turn('three', 'ok')[0])",
+			"stripped = sig._strip_internal_memory_context('kept' + contexts[0][len('recall for one'):])",
+			"print(json.dumps({'contexts': contexts, 'stable': p.system_prompt_block(), 'stripped': stripped}))",
+		]);
+		const clock = (question: string): string => `<signet-clock-context>\nclock ${question}\n</signet-clock-context>`;
+		expect(out).toEqual({
+			contexts: [`recall for one\n${clock("one")}`, "", `recall for slow\nrecall for three\n${clock("three")}`],
+			stable: expect.not.stringContaining("clock"),
+			stripped: expect.stringMatching(/^\s*kept\s*$/),
+		});
+	}, 20_000);
+
+	it.each([
+		{ boundary: "p.on_session_switch('sess-2', reset=True)", next: "sess-2", context: "start for sess-2" },
+		{ boundary: "p.on_session_end([])", next: "sess-1", context: "" },
+		{ boundary: "p.initialize('sess-2', agent_context='subagent')", next: "sess-2", context: "start for sess-2" },
+	])(
+		"does not carry a buffered clock past $boundary",
+		({ boundary, next, context }) => {
+			const out = py([
+				"FakeClient.responses = {'slow': {'clockContext': 'clock slow'}}",
+				"FakeClient.delays = {'slow': 4}",
+				"FakeClient.daemon_state = lambda self: 'ready'",
+				"sig.SignetClient = lambda **kw: FakeClient()",
+				"turn('slow', 'ok')",
+				"p._prefetch_thread.join(5)",
+				boundary,
+				`print(json.dumps(p.prefetch('', session_id='${next}')))`,
+			]);
+			expect(out).toBe(context);
+		},
+		20_000,
+	);
 });

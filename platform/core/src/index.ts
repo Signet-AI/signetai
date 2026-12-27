@@ -1,7 +1,14 @@
 export { readMemoriesFtsCanonicalRowCount } from "./fts-schema";
 export { renderResultAttribution } from "./result-attribution";
 export type { ResultAttribution, AttributionName } from "./result-attribution";
-export { attempt, attemptAsync } from "./attempt";
+export {
+	attempt,
+	attemptAsync,
+	rollbackActiveTransaction,
+	type RollbackTarget,
+	transactionActive,
+	TransactionRollbackError,
+} from "./attempt";
 export {
 	DISPLAY_NAME_HELP,
 	suggestUsername,
@@ -144,7 +151,6 @@ export type {
 	PipelineV2Config,
 	PipelineExtractionConfig,
 	PipelineWorkerConfig,
-	PipelineClaudeCodeConfig,
 	PipelineGraphConfig,
 	PipelineTraversalConfig,
 	PipelineRerankerConfig,
@@ -185,8 +191,6 @@ export type {
 	EntityAttribute,
 	EntityDependency,
 	TaskMeta,
-	PipelineSignificanceConfig,
-	PipelineModelRegistryConfig,
 	PipelineHintsConfig,
 	DreamingSurprisalConfig,
 	DreamingConfig,
@@ -270,6 +274,7 @@ export {
 	buildLaunchdEnvironment,
 	buildLaunchdPlist,
 	findLaunchdExecutable,
+	isExecutableFile,
 	resolveLaunchdExecutable,
 } from "./launchd";
 export type { LaunchdEnvironmentInput, LaunchdPlistInput } from "./launchd";
@@ -317,6 +322,9 @@ export {
 	clearConfiguredWorkspacePath,
 	preflightWorkspace,
 	resolveWorkspacePath,
+	AGENT_CONFIG_FILE,
+	CURRENT_CONFIG_VERSION,
+	resolveAgentConfigFile,
 } from "./workspace";
 export { promptEntityPageSql, cosineSimilarity, activeVectorProjectionTable } from "./search";
 export {
@@ -543,12 +551,6 @@ export {
 	STATIC_IDENTITY_OFFLINE_STATUS,
 	STATIC_IDENTITY_SESSION_START_TIMEOUT_STATUS,
 	resolveAgentBasePath,
-	resolveHermesHomePath,
-	resolveHermesTarget,
-	resolveHermesRepoPath,
-	resolveKimiHomePath,
-	resolveHermesRepoPluginPath,
-	hermesAgentCandidateDirs,
 } from "./identity";
 export type {
 	IdentityFileSpec,
@@ -562,7 +564,6 @@ export type {
 	IdentityPresetSpec,
 	IdentityFile,
 	IdentityMap,
-	HermesTarget,
 } from "./identity";
 export {
 	discoverAgents,
@@ -629,6 +630,8 @@ export {
 	parseRoutingTargetRef,
 	isLocalInferenceEndpoint,
 	routingTargetLocality,
+	classifyRoutingTarget,
+	type RoutingTargetClass,
 	routingTelemetryAttribution,
 	parseRoutingConfig,
 	validateRoutingReferences,
@@ -680,8 +683,6 @@ export type {
 	RouteDecision,
 } from "./routing";
 export {
-	PIPELINE_CONFIG_FILES,
-	findPipelineConfigFile,
 	readPipelineConfigData,
 	readPipelinePauseState,
 	setPipelinePaused,

@@ -1,26 +1,23 @@
 import { lstat, readFile, stat } from "node:fs/promises";
+import { resolveHome as resolveClaudeHome } from "@signet/connector-claude-code/home";
+import { resolveHome as resolveCodexHome } from "@signet/connector-codex/home";
+import { resolveHome as resolveHermesHome } from "@signet/connector-hermes-agent/home";
 
-import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import {
 	DEFAULT_OBSIDIAN_EXCLUDE_GLOBS,
 	LEGACY_OBSIDIAN_CHUNK_SOURCE_TYPE,
 	SOURCE_CHUNK_SOURCE_TYPE,
-	loadSourcesConfig,
-	markSourceIndexed,
-	resolveHermesHomePath,
 } from "@signet/core";
 import { resolveDaemonAgentId } from "../../../agents/identity/agent-id";
 import { yieldEvery } from "../../../runtime/concurrency/async-yield";
 import {
 	dbOwnerBatch,
 	dbOwnerQuery,
-	dbOwnerSourceGraphFilePurge,
 	dbOwnerSourceGraphPurge,
 	dbOwnerSourceNativeMemoryIndex,
 	ownerStatement,
 } from "../../../db/owner/runtime";
-import type { DbOwnerStatement } from "../../../db/owner/protocol";
 import { EPISODIC_CAPTURED_AT_FLOOR, timestampMillis } from "../../../dreaming/evidence/episodic-sources";
 import { hasDbAccessor } from "../../../db/owner/accessor";
 import { logger } from "../../../runtime/logging/logger";
@@ -34,8 +31,12 @@ import {
 	readNativeSourceSyncState,
 	clearNativeSourceSyncCheckpoint,
 } from "./sync-state";
+import { absentArtifactPaths, isBlankOrGone, nestedRoots, pathsHeldByOtherVaults } from "./absent-files";
+import { isWithin } from "./directory";
 import type { EmbeddingConfig } from "../../../config/memory-config";
 import { hashNormalizedBody } from "../../lifecycle/artifact-body";
+import { purgeSourceItems } from "../../lifecycle/item-purge";
+import { sourceSyncStateStatements } from "../../lifecycle/purge-tx";
 import { softDeleteArtifactRowsForPath } from "../../lifecycle/memory-lineage";
 import {
 	type SourceEmbeddingFetch,
@@ -43,7 +44,6 @@ import {
 	buildObsidianSourceChunks,
 	indexObsidianSourceEmbeddingsViaOwner,
 	purgeObsidianSourceEmbeddingsViaOwner,
-	purgeObsidianSourceFileEmbeddingsViaOwner,
 	resetObsidianSourceEmbeddingBackoff,
 } from "../obsidian/embeddings";
 import { type ObsidianMarkdownPathIndex, sourceIdForObsidianRoot } from "../obsidian/graph";
@@ -63,6 +63,7 @@ export interface NativeMemorySource {
 	readonly root: string;
 	readonly sourceRoot?: string;
 	readonly sourceId?: string;
+	readonly overlapping?: readonly { readonly id: string; readonly root: string }[];
 	readonly files: readonly NativeMemoryFilePattern[];
 }
 
@@ -96,7 +97,6 @@ export interface NativeMemorySyncResult {
 export interface NativeMemoryBridgeHandle {
 	readonly syncExisting: (options?: NativeMemoryBridgeSyncOptions) => Promise<number>;
 	readonly getLastSyncResult: () => NativeMemorySyncResult;
-	readonly cancel: () => void;
 	readonly close: () => Promise<void>;
 }
 
@@ -111,17 +111,12 @@ export interface NativeMemoryBridgeOptions {
 	readonly pollIntervalMs?: number;
 	readonly embeddingConfig?: EmbeddingConfig;
 	readonly fetchEmbedding?: SourceEmbeddingFetch;
-	readonly agentsDir?: string;
-	readonly includeConfiguredSources?: boolean;
 	readonly yieldEveryFiles?: number;
 	readonly sourceFileDelayMs?: number;
-	readonly sourceCleanupEnabled?: boolean;
-	readonly shouldCleanupSource?: (source: NativeMemorySource) => boolean;
 	readonly sourceGraphEnabled?: boolean;
 	readonly maxFilesPerScan?: number;
 	readonly workerOwnedIndexing?: boolean;
 	readonly onSourceWorkerScanStarted?: () => void;
-	readonly shouldContinue?: (source: NativeMemorySource) => boolean;
 	readonly onEmbeddingStatus?: (status: string | undefined) => void;
 	readonly onFileIndexed?: (event: NativeMemoryFileIndexEvent) => void;
 }
@@ -149,13 +144,6 @@ interface IndexedNativeMemory {
 
 const indexed = new Map<string, IndexedNativeMemory>();
 
-interface SharedNativeMemorySourceFlight {
-	readonly promise: Promise<NativeMemorySyncSourceResult>;
-	readonly resolve: (result: NativeMemorySyncSourceResult) => void;
-	readonly reject: (error: unknown) => void;
-}
-
-const sharedNativeMemorySourceFlights = new Map<string, SharedNativeMemorySourceFlight>();
 export interface NativeMemorySourcePermissionIssue {
 	readonly path: string;
 	readonly guidance: string;
@@ -285,11 +273,11 @@ async function pathExists(
 }
 
 function codexRoot(): string {
-	return join(homedir(), ".codex");
+	return resolveCodexHome();
 }
 
 function claudeCodeRoot(): string {
-	return join(homedir(), ".claude");
+	return resolveClaudeHome();
 }
 
 function sourceIdForCodexRoot(root: string): string {
@@ -354,7 +342,7 @@ export function claudeCodeNativeMemorySource(root = claudeCodeRoot()): NativeMem
 		],
 	};
 }
-export function hermesNativeMemorySource(root = resolveHermesHomePath()): NativeMemorySource {
+export function hermesNativeMemorySource(root = resolveHermesHome()): NativeMemorySource {
 	const profileRoot = hermesProfileRoot(root);
 	return {
 		harness: "hermes-agent",
@@ -391,17 +379,8 @@ export function obsidianNativeMemorySource(
 	};
 }
 
-export function configuredNativeMemorySources(agentsDir?: string): NativeMemorySource[] {
-	const configured = loadSourcesConfig(agentsDir)
-		.sources.filter((source) => source.enabled && source.kind === "obsidian")
-		.map((source) => ({
-			...obsidianNativeMemorySource(source.root, source.name, source.id, source.excludeGlobs),
-			writeIdentity: source.writeIdentity,
-		}));
-	return [codexNativeMemorySource(), claudeCodeNativeMemorySource(), hermesNativeMemorySource(), ...configured];
-}
-
 function matchesPattern(source: NativeMemorySource, filePath: string): NativeMemoryFilePattern | null {
+	if (nestedRoots(source).some((nested) => isWithin(filePath, nested))) return null;
 	const normalized = filePath.replace(/\\/g, "/");
 	const root = source.root.replace(/\\/g, "/").replace(/\/$/, "");
 	const rel = normalized.startsWith(`${root}/`) ? normalized.slice(root.length + 1) : normalized;
@@ -448,34 +427,12 @@ function resolveBridgeAgentId(agentId?: string): string {
 	return trimmed ? trimmed : resolveDaemonAgentId();
 }
 
-function activeBridgeSources(
-	baseSources: readonly NativeMemorySource[],
-	options: NativeMemoryBridgeOptions,
-): NativeMemorySource[] {
-	if (!options.includeConfiguredSources) return [...baseSources];
-	const configured = loadSourcesConfig(options.agentsDir)
-		.sources.filter((source) => source.enabled && source.kind === "obsidian")
-		.map((source) => ({
-			...obsidianNativeMemorySource(source.root, source.name, source.id, source.excludeGlobs),
-			writeIdentity: source.writeIdentity,
-		}));
-	const byKey = new Map<string, NativeMemorySource>();
-	for (const source of [...baseSources, ...configured]) {
-		byKey.set(source.sourceId ?? `${source.harness}:${source.root}`, source);
-	}
-	return [...byKey.values()];
-}
-
 function fingerprintKey(source: Pick<NativeMemorySource, "harness">, filePath: string, agentId: string): string {
 	return `${agentId}:${source.harness}:${normalizedRoot(filePath)}`;
 }
 
 function sourceStateKey(source: NativeMemorySource, agentId: string): string {
 	return `${agentId}:${source.harness}:${source.root.replace(/\\/g, "/").replace(/\/$/, "")}`;
-}
-
-function sourceFlightKey(source: NativeMemorySource, agentId: string): string {
-	return `${agentId}:${nativeSourceSyncKey(source)}:${normalizedRoot(source.root)}`;
 }
 
 function contentFingerprint(content: string): string {
@@ -723,6 +680,7 @@ function workerSource(source: NativeMemorySource): NativeSourceWorkerSource {
 		sourceRoot: source.sourceRoot,
 		harness: source.harness,
 		sourceId: source.sourceId,
+		excludedRoots: nestedRoots(source),
 		files: source.files.map((pattern) => ({
 			glob: pattern.glob,
 			kind: pattern.kind,
@@ -887,50 +845,6 @@ async function resolveNativeSourceFailures(agentId: string, sourceKey: string, s
 			signal,
 		},
 	);
-}
-
-export function activeNativeArtifactPathsStatement(source: NativeMemorySource, agentId: string): DbOwnerStatement {
-	const rootPrefix = `${normalizedRoot(source.root)}/`;
-	const kinds = source.files.map((file) => file.kind);
-	const scope = `agent_id = ? AND harness = ? AND source_kind IN (${kinds.map(() => "?").join(", ")})`;
-	return ownerStatement(
-		`SELECT source_path FROM memory_artifacts
-		 WHERE ${scope} AND source_id = ? AND is_deleted = 0
-		 UNION ALL
-		 SELECT source_path FROM memory_artifacts
-		 WHERE ${scope} AND source_id IS NULL AND source_path >= ? AND source_path < ? AND is_deleted = 0`,
-		[
-			agentId,
-			source.harness,
-			...kinds,
-			source.sourceId ?? "",
-			agentId,
-			source.harness,
-			...kinds,
-			rootPrefix,
-			prefixUpperBound(rootPrefix),
-		],
-		"all",
-	);
-}
-
-async function activeNativeArtifactPaths(
-	source: NativeMemorySource,
-	agentId: string,
-	signal?: AbortSignal,
-): Promise<string[]> {
-	try {
-		const rows = await dbOwnerQuery<readonly { readonly source_path: string }[]>(
-			activeNativeArtifactPathsStatement(source, agentId),
-			{ operation: "sources.active-artifact-paths", lane: "read", signal },
-		);
-		return rows.map((row) => row.source_path);
-	} catch (error) {
-		throw new Error(
-			`Owner read failed while listing native memory artifacts for ${source.harness}: ${error instanceof Error ? error.message : String(error)}`,
-			{ cause: error },
-		);
-	}
 }
 
 export async function indexNativeMemoryFile(
@@ -1234,32 +1148,15 @@ export async function removeNativeMemoryFile(
 	signal?: AbortSignal,
 ): Promise<void> {
 	indexed.delete(fingerprintKey(source, filePath, agentId));
-	await softDeleteArtifactRowsForPath(filePath, agentId, undefined, { signal });
-	if (source.harness === "obsidian") {
-		const sourceId = source.sourceId ?? sourceIdForObsidianRoot(source.root);
-		await purgeObsidianSourceFileEmbeddingsViaOwner({
-			sourceId,
-			agentId,
-			root: source.root,
-			filePath,
-			signal,
-		});
-		await dbOwnerSourceGraphFilePurge(
-			{
-				agentId,
-				sourceId,
-				root: source.root,
-				filePath,
-			},
-			{
-				operation: "sources.graph.owner.file-purge",
-				lane: "write",
-				workloadClass: "maintenance",
-				estimatedWorkUnits: 6,
-				signal,
-			},
-		);
-	}
+	if (source.harness !== "obsidian") return softDeleteArtifactRowsForPath(filePath, agentId, undefined, { signal });
+	await purgeSourceItems({
+		sourceId: source.sourceId ?? sourceIdForObsidianRoot(source.root),
+		agentId,
+		sourcePaths: [filePath.replace(/\\/g, "/")],
+		at: new Date().toISOString(),
+		fence: () => !signal?.aborted,
+		vaultRoot: source.root,
+	});
 }
 
 export async function purgeNativeMemorySourceArtifacts(source: NativeMemorySource, agentId?: string): Promise<number> {
@@ -1300,6 +1197,12 @@ export async function purgeNativeMemorySourceArtifacts(source: NativeMemorySourc
 				   AND source_kind IN (${source.files.map(() => "?").join(", ")})`,
 				params,
 			),
+			...sourceSyncStateStatements({
+				agentId,
+				harness: source.harness,
+				root: normalizedRoot(source.root),
+				syncKey: nativeSourceSyncKey(source),
+			}),
 		],
 		{ operation: "sources.artifacts.purge", lane: "write", workloadClass: "maintenance", estimatedWorkUnits: 4 },
 	);
@@ -1331,8 +1234,11 @@ function prefixUpperBound(prefix: string): string {
 	return `${prefix}\uffff`;
 }
 
-function sourceCleanupEnabledFor(source: NativeMemorySource, options: NativeMemoryBridgeOptions): boolean {
-	return (options.sourceCleanupEnabled ?? true) && (options.shouldCleanupSource?.(source) ?? true);
+function unfinishedReason(rootExists: boolean, scanComplete: boolean, refused: number): string | undefined {
+	if (!rootExists) return "the vault folder could not be read";
+	if (!scanComplete) return "this scan reached its file limit; the next scan continues";
+	if (refused > 0) return `${refused} ${refused === 1 ? "item" : "items"} could not be read; nothing was removed`;
+	return undefined;
 }
 
 function sourceNeedsProvider(source: NativeMemorySource, options: NativeMemoryBridgeOptions): boolean {
@@ -1382,7 +1288,6 @@ export function startNativeMemoryBridge(
 	options: NativeMemoryBridgeOptions = {},
 ): NativeMemoryBridgeHandle {
 	const bridgeAgentId = resolveBridgeAgentId(options.agentId);
-	const known = new Map<string, Set<string>>();
 	const sourceWorker = createNativeSourceWorker({
 		onScanStarted: () => options.onSourceWorkerScanStarted?.(),
 	});
@@ -1404,372 +1309,324 @@ export function startNativeMemoryBridge(
 		let totalRejected = 0;
 		const pausedSources: NativeMemorySyncSourceResult[] = [];
 		const yielder = yieldEvery(options.yieldEveryFiles ?? 20);
-		for (const source of activeBridgeSources(sources, options)) {
+		for (const source of sources) {
 			const agentId = source.writeIdentity?.agentId ?? bridgeAgentId;
-			if (options.shouldContinue && !options.shouldContinue(source)) continue;
-			const flightKey = sourceFlightKey(source, agentId);
-			const existingFlight = sharedNativeMemorySourceFlights.get(flightKey);
-			if (existingFlight) {
-				const joined = await existingFlight.promise;
-				count += joined.indexed;
-				totalScanned += joined.scanned;
-				totalIndexed += joined.indexed;
-				totalRejected += joined.rejected;
-				if (joined.status === "paused") pausedSources.push(joined);
-				continue;
+			let changedCount = 0;
+			let scanned = 0;
+			let rejectedCount = 0;
+			const key = sourceStateKey(source, agentId);
+			const durableKey = nativeSourceSyncKey(source);
+			const rootExists = await pathExists(source.root, source, agentId);
+			const dbAvailable = hasDbAccessor();
+			const syncState = rootExists && dbAvailable ? await readNativeSourceSyncState(agentId, source, signal) : null;
+			if (
+				sourceNeedsProvider(source, options) &&
+				options.workerOwnedIndexing &&
+				workerOwnedProviderFailures.has(durableKey)
+			) {
+				const embeddingConfig = options.embeddingConfig;
+				const providerKey = `${embeddingConfig?.provider}:${embeddingConfig?.model}:${embeddingConfig?.base_url ?? ""}`;
+				const provider = await awaitEmbeddingProviderAvailable(providerKey, undefined, 10_000);
+				if (!provider.available) {
+					await persistNativeSourceSyncState({
+						agentId,
+						source,
+						status: "paused",
+						pauseReason: "provider_unavailable",
+						signal,
+					});
+					pausedSources.push({
+						sourceKey: durableKey,
+						sourceId: source.sourceId,
+						status: "paused",
+						scanned: 0,
+						indexed: 0,
+						rejected: 0,
+						resumeFrontier: syncState?.checkpointPath ?? null,
+						pauseReason: "provider_unavailable",
+					});
+					continue;
+				}
+				workerOwnedProviderFailures.delete(durableKey);
 			}
-			let resolveFlight!: (result: NativeMemorySyncSourceResult) => void;
-			let rejectFlight!: (error: unknown) => void;
-			const flightPromise = new Promise<NativeMemorySyncSourceResult>((resolve, reject) => {
-				resolveFlight = resolve;
-				rejectFlight = reject;
-			});
-			void flightPromise.catch(() => {});
-			sharedNativeMemorySourceFlights.set(flightKey, {
-				promise: flightPromise,
-				resolve: resolveFlight,
-				reject: rejectFlight,
-			});
-			let sourceResult: NativeMemorySyncSourceResult | undefined;
-			let sourceFailure: unknown;
-			try {
-				let changedCount = 0;
-				let scanned = 0;
-				let rejectedCount = 0;
-				const key = sourceStateKey(source, agentId);
-				const durableKey = nativeSourceSyncKey(source);
-				const rootExists = await pathExists(source.root, source, agentId);
-				const dbAvailable = hasDbAccessor();
-				const syncState = rootExists && dbAvailable ? await readNativeSourceSyncState(agentId, source, signal) : null;
-				if (
-					sourceNeedsProvider(source, options) &&
-					options.workerOwnedIndexing &&
-					workerOwnedProviderFailures.has(durableKey)
-				) {
-					const embeddingConfig = options.embeddingConfig;
-					const providerKey = `${embeddingConfig?.provider}:${embeddingConfig?.model}:${embeddingConfig?.base_url ?? ""}`;
-					const provider = await awaitEmbeddingProviderAvailable(providerKey, undefined, 10_000);
-					if (!provider.available) {
-						await persistNativeSourceSyncState({
-							agentId,
-							source,
-							status: "paused",
-							pauseReason: "provider_unavailable",
-							signal,
-						});
-						sourceResult = {
-							sourceKey: durableKey,
-							sourceId: source.sourceId,
-							status: "paused",
-							scanned: 0,
-							indexed: 0,
-							rejected: 0,
-							resumeFrontier: syncState?.checkpointPath ?? null,
-							pauseReason: "provider_unavailable",
-						};
-						pausedSources.push(sourceResult);
-						continue;
-					}
-					workerOwnedProviderFailures.delete(durableKey);
+			if (sourceNeedsProvider(source, options) && !options.workerOwnedIndexing) {
+				const provider = await sourceProviderGate(agentId, options, signal);
+				if (!provider.available) {
+					await persistNativeSourceSyncState({
+						agentId,
+						source,
+						status: "paused",
+						pauseReason: "provider_unavailable",
+						signal,
+					});
+					pausedSources.push({
+						sourceKey: durableKey,
+						sourceId: source.sourceId,
+						status: "paused",
+						scanned: 0,
+						indexed: 0,
+						rejected: 0,
+						resumeFrontier: syncState?.checkpointPath ?? null,
+						pauseReason: "provider_unavailable",
+					});
+					continue;
 				}
-				if (sourceNeedsProvider(source, options) && !options.workerOwnedIndexing) {
-					const provider = await sourceProviderGate(agentId, options, signal);
-					if (!provider.available) {
-						await persistNativeSourceSyncState({
-							agentId,
-							source,
-							status: "paused",
-							pauseReason: "provider_unavailable",
-							signal,
-						});
-						pausedSources.push({
-							sourceKey: durableKey,
-							sourceId: source.sourceId,
-							status: "paused",
-							scanned: 0,
-							indexed: 0,
-							rejected: 0,
-							resumeFrontier: syncState?.checkpointPath ?? null,
-							pauseReason: "provider_unavailable",
-						});
-						sourceResult = pausedSources[pausedSources.length - 1];
-						continue;
-					}
-					if (syncState?.status === "paused") {
-						await persistNativeSourceSyncState({ agentId, source, status: "running", signal });
-					}
+				if (syncState?.status === "paused") {
+					await persistNativeSourceSyncState({ agentId, source, status: "running", signal });
 				}
-				const current = new Set<string>();
-				const resumePath = syncState?.status === "paused" ? syncState.checkpointPath : null;
-				let resumeCheckpointPath = resumePath;
-				const maxFilesPerScan = options.maxFilesPerScan ?? NATIVE_MEMORY_MAX_FILES_PER_SCAN;
-				let scanComplete = true;
-				let sourcePaused = false;
-				if (rootExists) {
-					const fileDelayMs = sourceFileDelayMs(source, options);
-					const checkpoint = dbAvailable
-						? await readNativeSourceSyncCheckpoint(agentId, key, "content", signal)
-						: { cursor: null, frontier: null, complete: true };
-					let cursor = checkpoint.complete ? null : checkpoint.cursor;
-					let frontier = checkpoint.complete ? null : checkpoint.frontier;
-					let pageComplete = false;
-					while (scanned < maxFilesPerScan && !pageComplete) {
-						const page: NativeSourceWorkerPage = await sourceWorker.scan({
-							source: workerSource(source),
-							cursor,
-							frontier,
-							pageSize: Math.min(100, maxFilesPerScan - scanned),
-						});
-						for (const path of page.permissionDeniedPaths) {
-							recordNativeMemoryPermissionDenied(source, path, agentId);
-						}
-						if (cancelRequested) throw new Error("native source sync cancelled");
-						if (page.files.length === 0 && page.rejected.length === 0 && page.complete) {
-							pageComplete = true;
-							cursor = null;
-							if (dbAvailable) {
-								await writeNativeSourceSyncCheckpoint(
-									agentId,
-									key,
-									"content",
-									{ cursor: null, frontier: null, complete: true },
-									scanned,
-									signal,
-								);
-							}
-							break;
-						}
-						const pageScannedBefore = scanned;
-						for (const rejection of page.rejected) {
-							if (cancelRequested) throw new Error("native source sync cancelled");
-							if (resumePath && rejection.path.replace(/\\/g, "/") <= resumePath.replace(/\\/g, "/")) {
-								current.add(rejection.path);
-								continue;
-							}
-							if (scanned >= maxFilesPerScan) break;
-							scanned++;
-							rejectedCount++;
-							current.add(rejection.path);
-							if (dbAvailable) {
-								await persistNativeSourceRejection(
-									agentId,
-									key,
-									rejection,
-									{
-										cursor: rejection.path.replace(/\\/g, "/"),
-										frontier: page.complete ? null : page.frontier,
-										complete: page.complete,
-									},
-									scanned,
-									signal,
-								);
-							}
-							options.onFileIndexed?.({
-								source,
-								filePath: rejection.path,
-								indexed: false,
-								scanned,
-								total: page.total,
-								changed: changedCount,
-								status: rejection.code,
-							});
-							await yielder();
-							await sleep(fileDelayMs);
-						}
-						for (const [fileIndex, file] of page.files.entries()) {
-							if (cancelRequested) throw new Error("native source sync cancelled");
-							if (resumePath && file.path.replace(/\\/g, "/") <= resumePath.replace(/\\/g, "/")) {
-								current.add(file.path);
-								continue;
-							}
-							if (scanned >= maxFilesPerScan) break;
-							scanned++;
-							let embeddingStatus: string | undefined;
-							const retryCheckpoint: NativeSourceSyncCheckpoint = {
-								cursor,
-								frontier: [
-									...page.frontier,
-									...page.files
-										.slice(fileIndex)
-										.map((next) => next.path)
-										.reverse(),
-								],
-								complete: false,
-							};
-							const changed = await indexNativeMemoryFile(source, file.path, agentId, {
-								...options,
-								signal,
-								content: file.content,
-								chunks: file.chunks,
-								mtimeMs: file.mtimeMs,
-								contentHash: file.contentHash,
-								sourceId: file.sourceId,
-								lineCount: file.lineCount,
-								rolloutId: file.rolloutId,
-								syncCheckpoint: {
-									sourceKey: key,
-									scanned,
-									cursor: file.path.replace(/\\/g, "/"),
-									frontier: [
-										...page.frontier,
-										...page.files
-											.slice(fileIndex + 1)
-											.map((next) => next.path)
-											.reverse(),
-									],
-									complete: page.complete && fileIndex === page.files.length - 1,
-								},
-								syncCheckpointOnProviderFailure: retryCheckpoint,
-								onEmbeddingStatus: (status) => {
-									embeddingStatus = status;
-									if (status === "embeddings pending - provider down" && options.workerOwnedIndexing) {
-										const embeddingConfig = options.embeddingConfig;
-										if (embeddingConfig !== undefined) {
-											const providerKey = `${embeddingConfig.provider}:${embeddingConfig.model}:${embeddingConfig.base_url ?? ""}`;
-											recordEmbeddingProviderFailure(providerKey, 10_000);
-											workerOwnedProviderFailures.add(durableKey);
-										}
-									}
-									options.onEmbeddingStatus?.(status);
-								},
-							});
-							if (changed) {
-								count++;
-								changedCount++;
-							}
-							current.add(file.path);
-							options.onFileIndexed?.({
-								source,
-								filePath: file.path,
-								indexed: changed,
-								scanned,
-								total: page.total,
-								changed: changedCount,
-								...(embeddingStatus ? { status: embeddingStatus } : {}),
-							});
-							if (embeddingStatus === "embeddings pending - provider down") {
-								sourcePaused = true;
-								scanComplete = false;
-								if (dbAvailable && !options.workerOwnedIndexing) {
-									await writeNativeSourceSyncCheckpoint(
-										agentId,
-										key,
-										"content",
-										retryCheckpoint,
-										Math.max(0, scanned - 1),
-										signal,
-									);
-								}
-								await persistNativeSourceSyncState({
-									agentId,
-									source,
-									status: "paused",
-									...(resumeCheckpointPath === null ? {} : { checkpointPath: resumeCheckpointPath }),
-									pauseReason: "provider_unavailable",
-									signal,
-								});
-								break;
-							}
-							resumeCheckpointPath = file.path.replace(/\\/g, "/");
-							await yielder();
-							await sleep(fileDelayMs);
-						}
-						if (sourcePaused) break;
-						cursor = page.nextCursor;
-						frontier = page.frontier;
-						pageComplete = page.complete;
-						if (dbAvailable && scanned === pageScannedBefore) {
+			}
+			const current = new Set<string>();
+			const resumePath = syncState?.status === "paused" ? syncState.checkpointPath : null;
+			let resumeCheckpointPath = resumePath;
+			const maxFilesPerScan = options.maxFilesPerScan ?? NATIVE_MEMORY_MAX_FILES_PER_SCAN;
+			let scanComplete = true;
+			let scannedFromRoot = true;
+			let refused = 0;
+			let waiting = false;
+			let sourcePaused = false;
+			if (rootExists) {
+				const fileDelayMs = sourceFileDelayMs(source, options);
+				const checkpoint = dbAvailable
+					? await readNativeSourceSyncCheckpoint(agentId, key, "content", signal)
+					: { cursor: null, frontier: null, complete: true };
+				let cursor = checkpoint.complete ? null : checkpoint.cursor;
+				let frontier = checkpoint.complete ? null : checkpoint.frontier;
+				scannedFromRoot = frontier === null;
+				let pageComplete = false;
+				while (scanned < maxFilesPerScan && !pageComplete) {
+					const page: NativeSourceWorkerPage = await sourceWorker.scan({
+						source: workerSource(source),
+						cursor,
+						frontier,
+						pageSize: Math.min(100, maxFilesPerScan - scanned),
+					});
+					refused += page.unreadable + page.rejected.length;
+					for (const path of page.permissionDeniedPaths) {
+						recordNativeMemoryPermissionDenied(source, path, agentId);
+					}
+					if (cancelRequested) throw new Error("native source sync cancelled");
+					if (page.files.length === 0 && page.rejected.length === 0 && page.complete) {
+						pageComplete = true;
+						cursor = null;
+						if (dbAvailable) {
 							await writeNativeSourceSyncCheckpoint(
 								agentId,
 								key,
 								"content",
+								{ cursor: null, frontier: null, complete: true },
+								scanned,
+								signal,
+							);
+						}
+						break;
+					}
+					const pageScannedBefore = scanned;
+					for (const { path } of [...page.files, ...page.rejected]) current.add(path.replace(/\\/g, "/"));
+					for (const rejection of page.rejected) {
+						if (cancelRequested) throw new Error("native source sync cancelled");
+						if (resumePath && rejection.path.replace(/\\/g, "/") <= resumePath.replace(/\\/g, "/")) continue;
+						if (scanned >= maxFilesPerScan) break;
+						scanned++;
+						rejectedCount++;
+						if (dbAvailable) {
+							await persistNativeSourceRejection(
+								agentId,
+								key,
+								rejection,
 								{
-									cursor: pageComplete ? null : cursor,
-									frontier: pageComplete ? null : frontier,
-									complete: pageComplete,
+									cursor: rejection.path.replace(/\\/g, "/"),
+									frontier: page.complete ? null : page.frontier,
+									complete: page.complete,
 								},
 								scanned,
 								signal,
 							);
 						}
-					}
-					scanComplete = pageComplete;
-					if (!pageComplete && scanned >= maxFilesPerScan) {
-						logger.warn("watcher", "Native memory scan reached its file budget", {
-							harness: source.harness,
-							root: source.root,
-							cap: maxFilesPerScan,
+						options.onFileIndexed?.({
+							source,
+							filePath: rejection.path,
+							indexed: false,
+							scanned,
+							total: page.total,
+							changed: changedCount,
+							status: rejection.code,
 						});
+						await yielder();
+						await sleep(fileDelayMs);
+					}
+					const held = await pathsHeldByOtherVaults(source, agentId, page.files, signal);
+					for (const [fileIndex, file] of page.files.entries()) {
+						if (cancelRequested) throw new Error("native source sync cancelled");
+						if (resumePath && file.path.replace(/\\/g, "/") <= resumePath.replace(/\\/g, "/")) continue;
+						if (scanned >= maxFilesPerScan) break;
+						scanned++;
+						if (held.has(file.path.replace(/\\/g, "/"))) {
+							waiting = true;
+							continue;
+						}
+						let embeddingStatus: string | undefined;
+						const retryCheckpoint: NativeSourceSyncCheckpoint = {
+							cursor,
+							frontier: [
+								...page.frontier,
+								...page.files
+									.slice(fileIndex)
+									.map((next) => next.path)
+									.reverse(),
+							],
+							complete: false,
+						};
+						const changed = await indexNativeMemoryFile(source, file.path, agentId, {
+							...options,
+							signal,
+							content: file.content,
+							chunks: file.chunks,
+							mtimeMs: file.mtimeMs,
+							contentHash: file.contentHash,
+							sourceId: file.sourceId,
+							lineCount: file.lineCount,
+							rolloutId: file.rolloutId,
+							syncCheckpoint: {
+								sourceKey: key,
+								scanned,
+								cursor: file.path.replace(/\\/g, "/"),
+								frontier: [
+									...page.frontier,
+									...page.files
+										.slice(fileIndex + 1)
+										.map((next) => next.path)
+										.reverse(),
+								],
+								complete: page.complete && fileIndex === page.files.length - 1,
+							},
+							syncCheckpointOnProviderFailure: retryCheckpoint,
+							onEmbeddingStatus: (status) => {
+								embeddingStatus = status;
+								if (status === "embeddings pending - provider down" && options.workerOwnedIndexing) {
+									const embeddingConfig = options.embeddingConfig;
+									if (embeddingConfig !== undefined) {
+										const providerKey = `${embeddingConfig.provider}:${embeddingConfig.model}:${embeddingConfig.base_url ?? ""}`;
+										recordEmbeddingProviderFailure(providerKey, 10_000);
+										workerOwnedProviderFailures.add(durableKey);
+									}
+								}
+								options.onEmbeddingStatus?.(status);
+							},
+						});
+						if (changed) {
+							count++;
+							changedCount++;
+						}
+						options.onFileIndexed?.({
+							source,
+							filePath: file.path,
+							indexed: changed,
+							scanned,
+							total: page.total,
+							changed: changedCount,
+							...(embeddingStatus ? { status: embeddingStatus } : {}),
+						});
+						if (embeddingStatus === "embeddings pending - provider down") {
+							sourcePaused = true;
+							scanComplete = false;
+							if (dbAvailable && !options.workerOwnedIndexing) {
+								await writeNativeSourceSyncCheckpoint(
+									agentId,
+									key,
+									"content",
+									retryCheckpoint,
+									Math.max(0, scanned - 1),
+									signal,
+								);
+							}
+							await persistNativeSourceSyncState({
+								agentId,
+								source,
+								status: "paused",
+								...(resumeCheckpointPath === null ? {} : { checkpointPath: resumeCheckpointPath }),
+								pauseReason: "provider_unavailable",
+								signal,
+							});
+							break;
+						}
+						resumeCheckpointPath = file.path.replace(/\\/g, "/");
+						await yielder();
+						await sleep(fileDelayMs);
+					}
+					if (sourcePaused) break;
+					cursor = page.nextCursor;
+					frontier = page.frontier;
+					pageComplete = page.complete;
+					if (dbAvailable && (held.size > 0 || scanned === pageScannedBefore)) {
+						await writeNativeSourceSyncCheckpoint(
+							agentId,
+							key,
+							"content",
+							{
+								cursor: pageComplete ? null : cursor,
+								frontier: pageComplete ? null : frontier,
+								complete: pageComplete,
+							},
+							scanned,
+							signal,
+						);
 					}
 				}
-				totalScanned += scanned;
-				totalIndexed += changedCount;
-				totalRejected += rejectedCount;
-				if (dbAvailable && scanComplete && rejectedCount === 0) {
-					await resolveNativeSourceFailures(agentId, key, signal);
+				scanComplete = pageComplete;
+				if (!pageComplete && scanned >= maxFilesPerScan) {
+					logger.warn("watcher", "Native memory scan reached its file budget", {
+						harness: source.harness,
+						root: source.root,
+						cap: maxFilesPerScan,
+					});
 				}
-				if (sourcePaused) {
-					sourceResult = {
-						sourceKey: durableKey,
-						sourceId: source.sourceId,
-						status: "paused",
-						scanned,
-						indexed: changedCount,
-						rejected: rejectedCount,
-						resumeFrontier: resumeCheckpointPath,
-						pauseReason: "provider_unavailable",
-					};
-					pausedSources.push(sourceResult);
-				} else if (sourceNeedsProvider(source, options) && rootExists && scanComplete) {
-					await clearNativeSourceSyncCheckpoint({ agentId, source, signal });
-				}
-				if (!sourceResult) {
-					sourceResult = {
-						sourceKey: durableKey,
-						sourceId: source.sourceId,
-						status: rejectedCount > 0 ? "degraded" : "complete",
-						scanned,
-						indexed: changedCount,
-						rejected: rejectedCount,
-						resumeFrontier: null,
-					};
-				}
-				const cleanupAllowed =
-					sourceCleanupEnabledFor(source, options) &&
-					(!rootExists || scanComplete) &&
-					rejectedCount === 0 &&
-					nativeMemorySourcePermissionHealth(source, agentId).status !== "denied";
-				if (cleanupAllowed) {
-					const currentPaths = new Set([...current].map((file) => file.replace(/\\/g, "/")));
-					for (const file of await activeNativeArtifactPaths(source, agentId, signal)) {
-						if (!currentPaths.has(file.replace(/\\/g, "/")))
-							await removeNativeMemoryFile(source, file, agentId, signal);
-					}
-				}
-				const previous = known.get(key);
-				if (previous && cleanupAllowed) {
-					for (const file of previous) {
-						if (!current.has(file)) await removeNativeMemoryFile(source, file, agentId, signal);
-					}
-				}
-				known.set(key, current);
-				if (
-					rootExists &&
-					scanComplete &&
-					rejectedCount === 0 &&
-					source.sourceId &&
-					(!options.shouldContinue || options.shouldContinue(source))
-				) {
-					markSourceIndexed(source.sourceId, undefined, options.agentsDir);
-				}
-			} catch (error) {
-				sourceFailure = error;
-				throw error;
-			} finally {
-				sharedNativeMemorySourceFlights.delete(flightKey);
-				if (sourceFailure !== undefined) rejectFlight(sourceFailure);
-				else if (sourceResult !== undefined) resolveFlight(sourceResult);
 			}
+			totalScanned += scanned;
+			totalIndexed += changedCount;
+			totalRejected += rejectedCount;
+			if (dbAvailable && scanComplete && rejectedCount === 0) {
+				await resolveNativeSourceFailures(agentId, key, signal);
+			}
+			if (sourcePaused) {
+				pausedSources.push({
+					sourceKey: durableKey,
+					sourceId: source.sourceId,
+					status: "paused",
+					scanned,
+					indexed: changedCount,
+					rejected: rejectedCount,
+					resumeFrontier: resumeCheckpointPath,
+					pauseReason: "provider_unavailable",
+				});
+			} else if (sourceNeedsProvider(source, options) && rootExists && scanComplete) {
+				await clearNativeSourceSyncCheckpoint({ agentId, source, signal });
+			}
+			let unfinished = sourcePaused ? undefined : unfinishedReason(rootExists, scanComplete, refused);
+			if (waiting) unfinished ??= "another vault still holds some of these notes; they are indexed after its next scan";
+			const complete = scanComplete && scannedFromRoot && refused === 0;
+			if (dbAvailable && (source.harness === "obsidian" ? rootExists : complete || !rootExists))
+				for await (const path of absentArtifactPaths(source, agentId, current, signal)) {
+					const covered = safeRelativePath(source.root, path) !== null && matchesPattern(source, path) !== null;
+					if (source.harness === "obsidian" && covered) {
+						if (!complete) continue;
+						const removable = await isBlankOrGone(path, current.size > 0);
+						if (!removable && current.size === 0)
+							unfinished = "the vault folder has no notes; no missing note was removed";
+						if (!removable) continue;
+					}
+					await removeNativeMemoryFile(source, path, agentId, signal);
+				}
+			if (source.harness === "obsidian" && unfinished !== undefined)
+				pausedSources.push({
+					sourceKey: durableKey,
+					sourceId: source.sourceId,
+					status: "paused",
+					scanned,
+					indexed: changedCount,
+					rejected: rejectedCount,
+					resumeFrontier: scanComplete ? null : resumeCheckpointPath,
+					pauseReason: unfinished,
+				});
 		}
 		lastSyncResult = {
 			status: pausedSources.length > 0 ? "paused" : totalRejected > 0 ? "degraded" : "complete",
@@ -1801,7 +1658,11 @@ export function startNativeMemoryBridge(
 		cancelRequested = false;
 		const controller = new AbortController();
 		activeController = controller;
-		const forwardAbort = (): void => controller.abort(syncOptions.signal?.reason);
+		const forwardAbort = (): void => {
+			cancelRequested = true;
+			controller.abort(syncOptions.signal?.reason);
+			sourceWorker.cancel();
+		};
 		if (syncOptions.signal?.aborted) forwardAbort();
 		else syncOptions.signal?.addEventListener("abort", forwardAbort, { once: true });
 		syncInFlight = Promise.resolve()
@@ -1837,11 +1698,6 @@ export function startNativeMemoryBridge(
 	return {
 		syncExisting,
 		getLastSyncResult: () => lastSyncResult,
-		cancel: () => {
-			cancelRequested = true;
-			activeController?.abort(new Error("native source sync cancelled"));
-			sourceWorker.cancel();
-		},
 		async close(): Promise<void> {
 			bridgeClosed = true;
 			if (pollTimer) clearInterval(pollTimer);
