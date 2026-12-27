@@ -26,13 +26,36 @@ export function parseSimpleYaml(text: string): Record<string, unknown> {
 function isYamlRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+export function yamlProblemAt(text: string, kind: string, offset: number): string {
+	const lines = text.slice(0, offset).split("\n");
+	return `invalid YAML syntax: ${kind} at line ${lines.length}, column ${(lines.at(-1)?.length ?? 0) + 1}`;
+}
+
+function describeYamlIssue(text: string, issue: YAML.YAMLError): string {
+	return yamlProblemAt(text, issue.code.toLowerCase().replaceAll("_", " "), issue.pos[0]);
+}
+
+export function findYamlProblem(document: YAML.Document.Parsed, text: string): string | null {
+	const error = document.errors[0];
+	if (error) return describeYamlIssue(text, error);
+	let problem: string | null = null;
+	YAML.visit(document, {
+		Alias(_, alias) {
+			if (alias.resolve(document)) return undefined;
+			problem = yamlProblemAt(text, "unresolved alias", alias.range?.[0] ?? 0);
+			return YAML.visit.BREAK;
+		},
+	});
+	return problem;
+}
+
 export function parseRuntimeYaml(text: string): Record<string, unknown> {
+	const document = YAML.parseDocument(text, { logLevel: "silent", prettyErrors: false });
+	const warning = document.warnings[0];
+	const problem = findYamlProblem(document, text) ?? (warning ? describeYamlIssue(text, warning) : null);
+	if (problem !== null) throw new Error(problem);
 	let parsed: unknown;
 	try {
-		const document = YAML.parseDocument(text, { logLevel: "silent", prettyErrors: false });
-		if (document.errors.length > 0 || document.warnings.length > 0) {
-			throw new Error("invalid YAML syntax");
-		}
 		parsed = document.toJS();
 	} catch {
 		throw new Error("invalid YAML syntax");
@@ -43,7 +66,10 @@ export function parseRuntimeYaml(text: string): Record<string, unknown> {
 	return parsed;
 }
 export function parseYamlDocument(text: string): unknown {
-	return YAML.parse(text);
+	const document = YAML.parseDocument(text, { prettyErrors: false });
+	const problem = findYamlProblem(document, text);
+	if (problem !== null) throw new Error(problem);
+	return document.toJS();
 }
 export function stringifyYamlDocument(value: unknown): string {
 	return YAML.stringify(value);
@@ -101,9 +127,8 @@ export function editYamlConfigFile(file: string, edit: (editor: YamlConfigEditor
 			closeSync(source);
 		}
 		const document = YAML.parseDocument(text, { prettyErrors: false });
-		if (document.errors.length > 0) {
-			throw new Error(`${file} is not valid YAML (${document.errors[0]?.message ?? "parse error"}); fix it first`);
-		}
+		const problem = findYamlProblem(document, text);
+		if (problem !== null) throw new Error(`${file} is not valid YAML (${problem}); fix it first`);
 		if (document.contents !== null && !YAML.isMap(document.contents)) {
 			throw new Error(`${file} must contain a mapping at the top level`);
 		}

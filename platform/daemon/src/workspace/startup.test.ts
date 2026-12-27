@@ -123,7 +123,7 @@ describe("daemon workspace startup preflight", () => {
 		tempDirs.push(root);
 		const workspace = join(root, "workspace");
 		mkdirSync(join(workspace, "memory"), { recursive: true });
-		const config = "embedding: [\nauth:\n  mode: team\n";
+		const config = "auth:\n  mode: team\n  hunter2: 1\n  hunter2: 2\n";
 		const configPath = join(workspace, "agent.yaml");
 		writeFileSync(configPath, config);
 		writeFileSync(join(workspace, "memory", "memories.db"), "");
@@ -131,7 +131,8 @@ describe("daemon workspace startup preflight", () => {
 		const result = await runDaemon(runtimeEnv(root, workspace, await freePort()));
 
 		expect(result.code).toBe(1);
-		expect(result.output).toContain(`${configPath}: invalid YAML syntax`);
+		expect(result.output).toContain(`${configPath}: invalid YAML syntax: duplicate key at line 4, column 3`);
+		expect(result.output).not.toContain("hunter2");
 		expect(readFileSync(configPath, "utf8")).toBe(config);
 		expect(Bun.file(join(workspace, "memory", "memories.db")).size).toBe(0);
 		expect(Bun.file(join(workspace, ".daemon", "pid")).exists()).resolves.toBe(false);
