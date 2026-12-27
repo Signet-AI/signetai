@@ -1,8 +1,12 @@
 use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use regex::Regex;
 
 use super::credentials::redact_credentials;
 use super::named::scoped;
 use super::{Reader, count, decode, decode_one, limited, object, predicate, query};
+
 use crate::executor::Tx;
 use crate::isolation_contract::{
     AuthoredExportRow, AuthoredExportTable, CheckpointRow, ContentRead, ContentReadResponse,
@@ -949,37 +953,35 @@ struct ScannedText {
     head: Option<String>,
 }
 
-fn words_of(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .scan(0, |next, word| {
-            let at = *next;
-            *next = at
-                + word.len()
-                + text[at + word.len()..]
-                    .chars()
-                    .next()
-                    .map_or(0, char::len_utf8);
-            Some((at, word))
-        })
-        .filter(|(_, word)| !word.is_empty())
+fn words() -> Result<&'static Regex> {
+    static WORDS: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    WORDS
+        .get_or_init(|| Regex::new(r"[\p{L}\p{M}\p{N}]+").map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(|error| Error::Invalid(error.clone()))
 }
 
-fn passage(text: &str, search: &str) -> String {
+fn passage(text: &str, search: &str) -> Result<String> {
+    let words = words()?;
     let mut wanted: HashMap<String, usize> = HashMap::new();
-    for (_, word) in words_of(search) {
+    for word in words.find_iter(search) {
         let next = wanted.len();
-        wanted.entry(word.to_lowercase()).or_insert(next);
+        wanted.entry(word.as_str().to_lowercase()).or_insert(next);
     }
-    let matches: Vec<(usize, usize)> = words_of(text)
-        .filter_map(|(at, word)| Some((at, *wanted.get(&word.to_lowercase())?)))
+    let matches: Vec<(usize, usize, usize)> = words
+        .find_iter(text)
+        .filter_map(|word| {
+            let id = *wanted.get(&word.as_str().to_lowercase())?;
+            Some((word.start(), word.end(), id))
+        })
         .collect();
     let mut inside = vec![0_usize; wanted.len()];
     let (mut first, mut distinct, mut best, mut start) = (0, 0, 0, 0);
-    for &(at, word) in &matches {
-        distinct += usize::from(inside[word] == 0);
-        inside[word] += 1;
-        while at - matches[first].0 > PASSAGE_BYTES {
-            let left = matches[first].1;
+    for (at, &(_, end, id)) in matches.iter().enumerate() {
+        distinct += usize::from(inside[id] == 0);
+        inside[id] += 1;
+        while first < at && end - matches[first].0 > PASSAGE_BYTES {
+            let left = matches[first].2;
             inside[left] -= 1;
             distinct -= usize::from(inside[left] == 0);
             first += 1;
@@ -1004,12 +1006,12 @@ fn passage(text: &str, search: &str) -> String {
     while !text.is_char_boundary(to) {
         to -= 1;
     }
-    format!(
+    Ok(format!(
         "{}{}{}",
         if from > 0 { " … " } else { "" },
         text[from..to].trim(),
         if to < text.len() { " … " } else { "" }
-    )
+    ))
 }
 
 fn match_excerpt(tx: &mut Tx<'_>, rowid: i64, search: &str) -> Result<String> {
@@ -1023,7 +1025,7 @@ fn match_excerpt(tx: &mut Tx<'_>, rowid: i64, search: &str) -> Result<String> {
         .next()
         .and_then(|found| found.head)
         .unwrap_or_default();
-    Ok(passage(&head, search))
+    passage(&head, search)
 }
 
 fn hits(rows: &Rows) -> Result<Vec<TranscriptSearchHit>> {
