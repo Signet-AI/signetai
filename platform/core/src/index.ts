@@ -610,11 +610,13 @@ export {
 } from "./markdown";
 export {
 	editYamlConfigFile,
+	findYamlProblem,
 	formatYaml,
 	parseRuntimeYaml,
 	parseSimpleYaml,
 	parseYamlDocument,
 	stringifyYamlDocument,
+	yamlProblemAt,
 	type YamlConfigEditor,
 } from "./yaml";
 export {

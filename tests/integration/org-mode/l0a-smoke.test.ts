@@ -2,12 +2,12 @@ import { createMigrationDb } from "../../../platform/core/binding/test/migration
 
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { runMigrations } from "../../../platform/core/binding/test/migrations/fixture.ts";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
+import { reservePort } from "./daemon";
 
 function cookieToken(response: Response): string {
 	return (
@@ -19,15 +19,6 @@ function cookieToken(response: Response): string {
 	);
 }
 const sessionSchema = z.object({ accessToken: z.string(), user: z.object({ id: z.string() }) });
-async function freePort(): Promise<number> {
-	const server = createServer();
-	await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("No TCP port assigned");
-	const port = address.port;
-	await new Promise<void>((done, fail) => server.close((error) => (error ? fail(error) : done())));
-	return port;
-}
 test("real team daemon claims, provisions a connector, writes attributed evidence, and revokes on the next request", async () => {
 	const root = await mkdtemp(join(tmpdir(), "signet-org-l0a-smoke-"));
 	const home = join(root, "home"),
@@ -45,7 +36,7 @@ test("real team daemon claims, provisions a connector, writes attributed evidenc
 		"INSERT INTO daily_reflections (id,agent_id,date,summary,question,created_at) VALUES ('smoke-reflection','default','2026-11-25','Fixture','What did you learn?',?)",
 	).run(new Date().toISOString());
 	db.close();
-	const port = await freePort();
+	const port = await reservePort();
 	const base = `http://127.0.0.1:${port}`;
 	const cwd = resolve(import.meta.dir, "../../../platform/daemon");
 	const env = {

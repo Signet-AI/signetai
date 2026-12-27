@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { registerPortableCommands } from "./portable";
+import { registerOrganizationTarget } from "../lib/organization-target.js";
 
 const fixtureHost: OpenOfflineCoreHost = async (options) => {
 	const handle = open(resolveWorkspaceLayout(options.workspace).database, {
@@ -445,4 +446,40 @@ describe("signet import <bundle>", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+});
+
+test("bundle help describes a directory, not a ZIP archive", () => {
+	const program = new Command();
+	registerPortableCommands(program, {
+		AGENTS_DIR: "/nonexistent",
+		daemonOwnsWorkspace: async () => false,
+		openOfflineCoreHost: fixtureHost,
+	});
+	const bundle = program.commands.find((command) => command.name() === "export")?.commands[0];
+	const description = bundle?.options.find((option) => option.long === "--json")?.description;
+
+	expect(description).toContain("directory");
+	expect(description).not.toContain("ZIP");
+});
+
+test("the dashboard export row names a registered command and options", () => {
+	const source = readFileSync(
+		join(import.meta.dir, "../../../dashboard/src/components/settings/organization/operations.tsx"),
+		"utf8",
+	);
+	const [name, subcommand, ...flags] = (/the same stream (signet .+?) writes/.exec(source)?.[1] ?? "").split(" ");
+	const program = new Command();
+	registerOrganizationTarget(program);
+	registerPortableCommands(program, {
+		AGENTS_DIR: "/nonexistent",
+		daemonOwnsWorkspace: async () => false,
+		openOfflineCoreHost: fixtureHost,
+	});
+	const command = program.commands.find((candidate) => candidate.name() === subcommand);
+	const registered = [...program.options, ...(command?.commands[0]?.options ?? [])].map((option) => option.long);
+
+	expect(name).toBe("signet");
+	expect(command).toBeDefined();
+	expect(flags.length).toBeGreaterThan(0);
+	for (const flag of flags) expect(registered).toContain(flag);
 });

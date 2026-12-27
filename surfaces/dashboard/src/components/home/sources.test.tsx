@@ -684,6 +684,28 @@ describe("source health explanations", () => {
 		});
 	});
 
+	test("a failed indexing job needs attention, unless the folder cannot be read", () => {
+		const indexJob = {
+			id: "job",
+			sourceId: "obsidian",
+			queuedAt: "2026-08-10T00:00:00.000Z",
+			status: "error",
+			error: "boom",
+		} as const;
+		for (const status of ["healthy", "empty", "unknown"] as const)
+			expect(sourceIssue({ ...withHealth("obsidian", { status }), indexJob })).toMatchObject({
+				tone: "error",
+				title: "Indexing failed",
+				detail: "boom",
+				fix: "reindex",
+				actionable: true,
+			});
+		const denied = { status: "denied", issues: [{ path: "/vault", guidance: "Grant Full Disk Access." }] } as const;
+		expect(
+			sourceIssue({ ...withHealth("obsidian", { status: "unhealthy", permission: denied }), indexJob })?.detail,
+		).toBe("Grant Full Disk Access.");
+	});
+
 	test("stale sync and deleted residue name what was found", () => {
 		expect(
 			sourceIssue(withHealth("discord", { status: "degraded", checkpoints: { total: 4, partial: 1, stale: 2 } })),
@@ -739,7 +761,8 @@ describe("source index job states", () => {
 		],
 		["paused for another reason", { ...job, status: "paused", pauseReason: "disk_full" }, "paused · disk full"],
 		["paused without a reason", { ...job, status: "paused" }, "paused · reason unknown"],
-		["failed", { ...job, status: "error", error: "boom" }, "error"],
+		["failed", { ...job, status: "error", error: "boom" }, "Indexing failed. boom"],
+		["failed without a reason", { ...job, status: "error" }, "Indexing failed."],
 		["missing", null, "no job"],
 	] as const)("a %s job is shown as what it is (#2579)", async (_state, indexJob, text) => {
 		const source = sourceFixture("obsidian:one", "obsidian", "Vault", "healthy", indexJob);

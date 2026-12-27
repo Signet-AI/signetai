@@ -68,6 +68,19 @@ describe("repair queue exit codes", () => {
 	}
 });
 
+it.each(["cancel", "prune"])("repair queue %s --tables help names the memory default", (name) => {
+	const program = new Command();
+	const repair = registerRepairQueueCommands(program, {
+		baseUrl: "http://127.0.0.1:9",
+		apiCall: async () => ({ ok: true, data: {} }),
+	});
+	const tables = repair.commands[0]?.commands
+		.find((command) => command.name() === name)
+		?.options.find((option) => option.long === "--tables");
+
+	expect(tables?.description).toContain("default: memory");
+});
+
 describe("repair queue --tables validation", () => {
 	let previousExitCode: string | number | undefined;
 	let bodies: Record<string, unknown>[];
@@ -108,7 +121,7 @@ describe("repair queue --tables validation", () => {
 	}
 
 	for (const subcommand of ["requeue", "cancel", "prune"] as const) {
-		it(`${subcommand} without --tables sends no selector (both-queue default)`, async () => {
+		it(`${subcommand} without --tables sends no selector (daemon default)`, async () => {
 			await makeProgram().parseAsync(["node", "test", "repair", "queue", subcommand]);
 			expect(apiCallCount).toBe(1);
 			expect(bodies[0]).not.toHaveProperty("tables");

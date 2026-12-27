@@ -286,7 +286,7 @@ export function ExportGroup() {
 		<SettingsGroup title="Export">
 			<SettingRow
 				title="Export the organization's evidence"
-				desc="Every memory, transcript and artifact as newline-delimited JSON, the same stream signet org export writes."
+				desc="Every memory, transcript and artifact as newline-delimited JSON, the same stream signet export --org --all writes."
 			>
 				<Button size="compact" variant="outline" disabled={busy} onClick={() => void download()}>
 					{busy ? "Preparing…" : "Download"}

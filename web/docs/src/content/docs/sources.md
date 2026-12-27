@@ -33,7 +33,7 @@ signet sources add github --repo Signet-AI/signetai --token-ref GITHUB_TOKEN --r
 signet sources add github --repo 'Signet-AI/*' --resource-type docs --doc-path "docs/**/*.md" --max-items 50
 ```
 
-Pass at least one `--resource-type`: `issues`, `pulls`, `discussions`, or `docs`. Discussions need a token; public issues, pull requests, and docs can be indexed without one. `--token-ref` takes the name of a Signet secret.
+`--resource-type` takes `issues`, `pulls`, `discussions`, or `docs`. Without it, a new source indexes issues, pull requests, and docs, plus discussions when `--token-ref` is set; an existing source keeps its types. Discussions need a token; public issues, pull requests, and docs can be indexed without one. `--token-ref` takes the name of a Signet secret.
 
 - `--state` and `--label` filter issues, pull requests, and discussions.
 - `--no-include-comments` skips comments.

@@ -11,7 +11,7 @@ Skills are directories under `$SIGNET_WORKSPACE/skills/` with a `SKILL.md` instr
 # List installed skills
 signet skill list
 
-# Search installed skills and GitHub
+# Search installed skills and the skills catalog (needs the daemon)
 signet skill search browser
 
 # Install skills from a GitHub repository

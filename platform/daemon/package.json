@@ -30,8 +30,6 @@
 		"typecheck": "bun check",
 		"dev": "bun --watch src/dev-daemon.ts",
 		"start": "cd ../core && bun run build && cd ../daemon && bun src/daemon.ts",
-		"install:service": "bun src/daemon.ts --install",
-		"uninstall:service": "bun src/daemon.ts --uninstall",
 		"test": "bun test",
 		"build:dashboard": "bun ../../scripts/prepare-dashboard-bundle.ts .",
 		"prepublishOnly": "bun run build"

@@ -964,7 +964,8 @@ async function main(): Promise<void> {
 	const model = resolveBenchModel();
 	const { dreaming, keyFor, providerFamily } = existing ?? newWorkspaceModels(model);
 	const apiKey = resolveBenchApiKey(process.env, providerFamily);
-	if (!apiKey && keyFor) {
+	const listsOnly = parsed.dryRun && command === "list-questions";
+	if (!apiKey && keyFor && !listsOnly) {
 		throw new Error(
 			`The benchmark daemon needs an API key for ${keyFor}; set ${BENCH_CREDENTIAL_ENV} or ${benchApiKeyEnv(providerFamily)} in memorybench/.env`,
 		);

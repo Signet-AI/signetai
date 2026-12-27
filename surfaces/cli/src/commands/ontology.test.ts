@@ -459,6 +459,54 @@ describe("registerOntologyCommands", () => {
 		expect(lines.join("\n")).toContain("transcript:link");
 	});
 
+	test.each([["extract", "--from", "transcript:a"], ["consolidate"], ["repair", "--duplicates"]])(
+		"%s previews unless --write-proposals is passed without --dry-run",
+		async (...command) => {
+			const bodies: unknown[] = [];
+			console.log = () => {};
+			console.error = () => {};
+			const exit = process.exit;
+			process.exit = ((code?: number): never => {
+				throw new Error(`exit ${code}`);
+			}) as typeof process.exit;
+			const run = async (...flags: readonly string[]): Promise<unknown> => {
+				const program = new Command();
+				registerOntologyCommands(program, {
+					requireDaemon: async () => {},
+					secretApiCall: async (_method, _path, body) => {
+						bodies.push(body);
+						return { ok: true, data: {} };
+					},
+				});
+				return program.parseAsync(["node", "test", "ontology", ...command, ...flags]);
+			};
+			try {
+				await run();
+				await run("--dry-run");
+				await run("--write-proposals");
+				await expect(run("--dry-run", "--write-proposals")).rejects.toThrow("exit 1");
+			} finally {
+				process.exit = exit;
+			}
+
+			expect(bodies).toMatchObject([{ write_proposals: false }, { write_proposals: false }, { write_proposals: true }]);
+			expect(bodies).toHaveLength(3);
+		},
+	);
+
+	test("extract offers no direct assertion write", () => {
+		const program = new Command();
+		registerOntologyCommands(program, {
+			requireDaemon: async () => {},
+			secretApiCall: async () => ({ ok: true, data: {} }),
+		});
+		const extract = program.commands
+			.find((command) => command.name() === "ontology")
+			?.commands.find((command) => command.name() === "extract");
+
+		expect(extract?.options.map((option) => option.long)).not.toContain("--write-assertions");
+	});
+
 	test("extract posts source refs to the ontology extraction endpoint", async () => {
 		const calls: Array<{ readonly method: string; readonly path: string; readonly body: unknown }> = [];
 		const lines: string[] = [];
@@ -1025,6 +1073,36 @@ describe("registerOntologyCommands", () => {
 		expect((calls[0]?.body as { readonly dry_run?: boolean }).dry_run).toBe(true);
 		expect((calls[1]?.body as { readonly propose?: boolean }).propose).toBe(true);
 		expect((calls[3]?.body as { readonly payload?: { readonly strength?: number } }).payload?.strength).toBe(0.8);
+	});
+
+	test("aspect merge forwards --new-name to the merge operation", async () => {
+		const calls: Array<{ readonly body: unknown }> = [];
+		console.log = () => {};
+		const program = new Command();
+		registerOntologyCommands(program, {
+			requireDaemon: async () => {},
+			secretApiCall: async (_method, _path, body) => {
+				calls.push({ body });
+				return { ok: true, data: { proposal: { id: "proposal-1" } } };
+			},
+		});
+
+		await program.parseAsync([
+			"node",
+			"test",
+			"ontology",
+			"aspect",
+			"merge",
+			"Signet",
+			"architecture",
+			"design",
+			"--new-name",
+			"System design",
+		]);
+
+		type MergeBody = { readonly operation?: string; readonly payload?: { readonly new_name?: string } };
+		expect((calls[0]?.body as MergeBody).operation).toBe("merge_aspects");
+		expect((calls[0]?.body as MergeBody).payload?.new_name).toBe("System design");
 	});
 
 	test("pipeline explain reads daemon status", async () => {

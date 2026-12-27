@@ -52,7 +52,11 @@ export function registerConnectorRoutes(app: Hono): void {
 		logger.info("harness", "Harness configs regenerated");
 		return c.json({
 			success: true,
-			message: "Configs regenerated successfully",
+			message:
+				report.otherWorkspace.length > 0
+					? `Configs regenerated. Skipped ${report.otherWorkspace.map((skip) => skip.harness).join(", ")}: installed for another workspace`
+					: "Configs regenerated successfully",
+			skipped: report.otherWorkspace.map((skip) => ({ ...skip, reason: "installed for another workspace" })),
 			output: [...report.written, ...report.removed].join("\n"),
 			omitted: report.omitted,
 		});

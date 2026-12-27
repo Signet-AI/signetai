@@ -485,6 +485,10 @@ export function startReflectionWorker(
 		generating = true;
 		try {
 			await runDueAgents();
+		} catch (e) {
+			deps.logger.warn("reflections", "Scheduled daily brief run failed", {
+				error: e instanceof Error ? e.message : String(e),
+			});
 		} finally {
 			generating = false;
 			if (!stopped) void scheduleNextTick();

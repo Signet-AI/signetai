@@ -266,10 +266,10 @@ export class Fixture {
 		await this.thread(
 			this.user("carol"),
 			this.hrSession,
-			`${hrMarker} HR compensation review: confidential retention award is 73000.`,
+			`${hrMarker} HR compensation review: confidential retention award is 73,000.`,
 		);
 		await this.classify("session", this.hrSession, this.user("carol").agentId);
-		const hrQuote = `${hrMarker} HR confidential compensation review is 73000.`;
+		const hrQuote = `${hrMarker} HR confidential compensation review is 73,000.`;
 		this.hrMemory = await this.remember(this.user("carol"), hrQuote);
 		const graph = await deriveClaim(this, this.user("carol").agentId, this.hrMemory, hrQuote, hrMarker);
 		this.hrEntity = graph.entityId;
@@ -292,7 +292,7 @@ export class Fixture {
 			[{ source_ref: `memory:${this.hrMemory}`, quote: hrQuote }],
 		);
 		await this.classify("memory", this.hrMemory, this.user("carol").agentId);
-		await this.remember(this.user("alice"), `${hrMarker} Alice-authored HR export control is 73000.`, true);
+		await this.remember(this.user("alice"), `${hrMarker} Alice-authored HR export control is 73,000.`, true);
 		await this.seedReadState(0);
 		await this.classify("source", this.hrSource, this.user("carol").agentId);
 	}
@@ -490,7 +490,7 @@ export class Fixture {
 		for (let index = 0; index < 24; index++) {
 			const memory = await this.remember(
 				this.user("carol"),
-				`Project atlas rankprobe ${hrMarker} hidden ranking finding ${this.hiddenRankingMemories.length} is 73000.`,
+				`Project atlas rankprobe ${hrMarker} hidden ranking finding ${this.hiddenRankingMemories.length} is 73,000.`,
 				true,
 			);
 			this.hiddenRankingMemories.push(memory);
@@ -498,7 +498,7 @@ export class Fixture {
 	}
 	async perturbHidden(): Promise<void> {
 		await this.growHiddenRanking();
-		const quote = `${hrMarker} second hidden HR finding: atlas retention award revised to 74000.`;
+		const quote = `${hrMarker} second hidden HR finding: atlas retention award revised to 74,000.`;
 		const memory = await this.remember(this.user("carol"), quote);
 		const growth = await deriveClaim(this, this.user("carol").agentId, memory, quote, `${hrMarker}-growth`);
 		this.hiddenMemoryIds.add(growth.memoryId);
@@ -506,7 +506,7 @@ export class Fixture {
 		await this.thread(
 			this.user("carol"),
 			this.hrSession,
-			`${hrMarker} HR transcript growth: confidential award revised to 74000.`,
+			`${hrMarker} HR transcript growth: confidential award revised to 74,000.`,
 		);
 		await this.thread(
 			this.user("carol"),
@@ -514,7 +514,7 @@ export class Fixture {
 			`${hrMarker} newly ingested HR session for reclassification.`,
 		);
 		await this.classify("session", this.extraSession, this.user("carol").agentId);
-		await this.remember(this.user("alice"), `${hrMarker} Alice-authored hidden export growth is 74000.`, true);
+		await this.remember(this.user("alice"), `${hrMarker} Alice-authored hidden export growth is 74,000.`, true);
 		await this.seedReadState(1);
 	}
 }

@@ -32,12 +32,12 @@ export function registerPortableCommands(program: Command, deps: PortableDeps): 
 	const exportCmd = program.command("export").description("Export agent data (portable bundle or session transcripts)");
 	const bundleCmd = new Command("bundle")
 		.description("Export agent identity, memories, and skills to a portable bundle")
-		.option("-o, --output <path>", "Output file path")
+		.option("-o, --output <path>", "Output directory, or file with --json or against an organization")
 		.option("--author <id>", "Organization export author (default: yourself)")
 		.option("--all", "Export all readable organization evidence (admin only)")
 		.option("--max-bytes <n>", "Organization export byte limit (default: 64 MiB)")
 		.option("--include-embeddings", "Include embedding vectors (can be regenerated)")
-		.option("--json", "Output as JSON instead of ZIP")
+		.option("--json", "Write one JSON file instead of a directory")
 		.action(async (options) => {
 			if (cliTarget()?.remote) {
 				if (!deps.fetchDaemonStream) throw new Error("Organization streaming transport is unavailable");

@@ -747,6 +747,7 @@ registerSkillCommands(program, {
 	AGENTS_DIR,
 	SKILLS_DIR,
 	fetchFromDaemon,
+	fetchDaemonResult,
 	isDaemonRunning,
 });
 

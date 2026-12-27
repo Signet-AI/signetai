@@ -131,7 +131,7 @@ interface InviteRow {
 	readonly email_error?: string | null;
 }
 
-type InviteEmail =
+export type InviteEmail =
 	| { readonly status: "queued"; readonly to: string }
 	| { readonly status: "not_sent"; readonly reason: "email_not_configured" | "no_address" | "no_public_url" };
 

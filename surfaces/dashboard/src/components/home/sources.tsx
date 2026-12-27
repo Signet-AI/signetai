@@ -43,8 +43,13 @@ function plural(count: number, word: string): string {
 }
 export function sourceIssue(source: SignetSource): SourceIssue | null {
 	const health = source.health;
-	if (!health) return null;
 	const reindex = source.capabilities?.reindex ? "reindex" : "details";
+	const failedJob: SourceIssue | null =
+		source.indexJob?.status === "error"
+			? { tone: "error", title: "Indexing failed", detail: source.indexJob.error, fix: reindex, actionable: true }
+			: null;
+	if (!health) return failedJob;
+	if (failedJob && health.permission?.status !== "denied") return failedJob;
 	if (health.status === "unknown")
 		return {
 			tone: "neutral",

@@ -192,7 +192,9 @@ describe("projectHarnessIdentities", () => {
 		const other = join(root, "other-workspace");
 		mkdirSync(other);
 		writeFileSync(join(other, "AGENTS.md"), "# other instructions\n");
-		expect((await projectHarnessIdentities(other, notGenerated)).written).toEqual([]);
+		const report = await projectHarnessIdentities(other, notGenerated);
+		expect(report.written).toEqual([]);
+		expect(report.otherWorkspace).toEqual([{ harness: "gemini", path: join(home, ".gemini", "GEMINI.md") }]);
 		expect(readFileSync(join(home, ".gemini", "GEMINI.md"), "utf-8")).toBe(before);
 	});
 });

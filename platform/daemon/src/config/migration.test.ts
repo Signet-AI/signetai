@@ -19,6 +19,8 @@ import { DEFAULT_HOOKS_CONFIG, loadHooksConfig } from "../http/hooks/config";
 import { loadMemoryConfig } from "./memory-config";
 import { migrateAgentConfig } from "./migration";
 
+const VERSION_LINE = new RegExp(`^configVersion: ${CURRENT_CONFIG_VERSION}$`, "m");
+
 function setupDir(): string {
 	const dir = mkdtempSync(join(tmpdir(), "signet-config-migration-"));
 	mkdirSync(join(dir, "memory"), { recursive: true });
@@ -77,7 +79,7 @@ inference:
 			expect(after).toContain("executor: anthropic");
 			expect(after).toContain("# leading comment");
 			expect(after).toContain("# claude target");
-			expect(after).toMatch(/^configVersion: 10$/m);
+			expect(after).toMatch(VERSION_LINE);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -118,6 +120,7 @@ inference:
   pipelineV2:
     extraction:
       provider: claude-code
+      model: opus
 inference:
   targets:
     custom:
@@ -134,7 +137,7 @@ inference:
 			expect(after).toContain("executor: command");
 			expect(after).not.toContain("provider: claude-code");
 			expect(after).toMatch(/agent: claude\b/);
-			expect(after).toMatch(/^configVersion: 10$/m);
+			expect(after).toMatch(VERSION_LINE);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -221,7 +224,7 @@ embedding:
 			expect(after).not.toContain("baseUrl:");
 			expect(after).not.toContain("endpoint:");
 			expect(after).toContain("# preserve operator context");
-			expect(after).toMatch(/^configVersion: 10$/m);
+			expect(after).toMatch(VERSION_LINE);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -299,7 +302,7 @@ describe("migrateAgentConfig document runner", () => {
 			expect(config.pipelineV2.autonomous.enabled).toBe(true);
 			expect(config.pipelineV2.hints.enabled).toBe(false);
 			expect(config.dreaming.enabled).toBe(false);
-			expect(after).toMatch(new RegExp(`^configVersion: ${CURRENT_CONFIG_VERSION}$`, "m"));
+			expect(after).toMatch(VERSION_LINE);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -313,7 +316,7 @@ describe("migrateAgentConfig document runner", () => {
 			const { dir, after } = await migrate(text);
 			try {
 				expect(after.match(/^configVersion:/gm)).toHaveLength(1);
-				expect(after).toMatch(new RegExp(`^configVersion: ${CURRENT_CONFIG_VERSION}$`, "m"));
+				expect(after).toMatch(VERSION_LINE);
 				expect(() => loadMemoryConfig(dir)).not.toThrow();
 				expect(readFileSync(join(dir, "agent.yaml.v1.bak"), "utf-8")).toBe(text);
 			} finally {
@@ -450,15 +453,39 @@ describe("migrateAgentConfig document runner", () => {
 		}
 	});
 
+	it("names a YAML error by place and never repeats the file (#2689)", async () => {
+		const dir = setupDir();
+		const file = join(dir, "agent.yaml");
+		try {
+			for (const [text, problem] of [
+				["agent:\n  hunter2: 1\n  hunter2: 2\n", "duplicate key at line 3, column 3"],
+				["agent:\n  key: @hunter2\n", "bad scalar start at line 2, column 8"],
+				["agent:\n  key: *hunter2\n", "unresolved alias at line 2, column 8"],
+			] as const) {
+				writeFileSync(file, text);
+				const message = `${file}: invalid YAML syntax: ${problem}`;
+				await expect(migrateAgentConfig(dir)).rejects.toThrow(new Error(message));
+				expect(() => loadMemoryConfig(dir)).toThrow(message);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("rejects duplicate non-version keys without rewriting the file", async () => {
-		for (const text of [
-			"configVersion: 8\nagent:\n  name: a\nagent:\n  name: b\n",
-			"configVersion: 1\nconfigVersion: 2\nmemory:\n  pipelineV2:\n    enabled: true\n    enabled: false\n",
-		]) {
+		for (const [text, place] of [
+			["configVersion: 8\nagent:\n  name: a\nagent:\n  name: b\n", "line 4, column 1"],
+			[
+				"configVersion: 1\nconfigVersion: 2\nmemory:\n  pipelineV2:\n    enabled: true\n    enabled: false\n",
+				"line 6, column 5",
+			],
+		] as const) {
 			const dir = setupDir();
 			try {
 				writeFileSync(join(dir, "agent.yaml"), text);
-				await expect(migrateAgentConfig(dir)).rejects.toThrow(/duplicate key (agent|memory\.pipelineV2\.enabled)/);
+				await expect(migrateAgentConfig(dir)).rejects.toThrow(
+					`${join(dir, "agent.yaml")}: invalid YAML syntax: duplicate key at ${place}`,
+				);
 				expect(readFileSync(join(dir, "agent.yaml"), "utf-8")).toBe(text);
 				expect(readdirSync(dir).filter((name) => name.includes(".bak") || name.includes(".tmp"))).toEqual([]);
 			} finally {

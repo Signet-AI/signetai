@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { dirname, join, resolve } from "node:path";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { resolveWorkspaceLayout } from "@signet/core";
 import { open, LATEST_SCHEMA_VERSION } from "@signet/core-binding";
 import { Command } from "commander";
 import { withRuntime } from "../commands/shared.js";
@@ -649,6 +650,70 @@ describe("showLogs follow mode", () => {
 		}
 	});
 });
+describe("showLogs with the daemon stopped", () => {
+	const line = (day: string, level: string, message: string, category = "daemon"): string =>
+		`${JSON.stringify({ timestamp: `${day}T10:00:00.000Z`, level, category, message })}\n`;
+
+	async function offlineLogs(files: Record<string, string>, options: Parameters<typeof showLogs>[0]): Promise<string> {
+		const root = mkdtempSync(join(tmpdir(), "signet-offline-logs-"));
+		const logs = join(resolveWorkspaceLayout(root).runtime, "logs");
+		mkdirSync(logs, { recursive: true });
+		for (const [name, content] of Object.entries(files)) writeFileSync(join(logs, name), content);
+		const printed: string[] = [];
+		const logSpy = spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+			printed.push(args.join(" "));
+		});
+		try {
+			await showLogs(
+				options,
+				makeDeps({
+					agentsDir: root,
+					getDaemonStatus: async () => ({
+						running: false,
+						pid: null,
+						uptime: null,
+						version: null,
+						host: null,
+						bindHost: null,
+						networkMode: null,
+						extraction: null,
+					}),
+				}),
+			);
+			return Bun.stripANSI(printed.join("\n"));
+		} finally {
+			logSpy.mockRestore();
+			rmSync(root, { recursive: true, force: true });
+		}
+	}
+
+	it("filters by level and category before taking the last lines, across days and rotations", async () => {
+		const output = await offlineLogs(
+			{
+				"signet-2026-01-01.log": line("2026-01-01", "warn", "yesterday") + line("2026-01-01", "info", "noise"),
+				"signet-2026-01-02-2026-01-02T01-00-00-000Z.log":
+					line("2026-01-02", "error", "rotated") + line("2026-01-02", "warn", "other", "git"),
+				"signet-2026-01-02.log": line("2026-01-02", "warn", "active") + line("2026-01-02", "info", "noise").repeat(60),
+			},
+			{ level: "warn", category: "daemon", lines: "3" },
+		);
+
+		expect(output.match(/yesterday|rotated|active|other|noise/g)).toEqual(["yesterday", "rotated", "active"]);
+		expect(output).not.toContain("Partial result");
+	});
+
+	it("reports a partial result when the read bound is reached", async () => {
+		const filler = line("2026-01-02", "info", "x".repeat(1024)).repeat(17 * 1024);
+		const output = await offlineLogs(
+			{ "signet-2026-01-02.log": line("2026-01-02", "warn", "too-old") + filler },
+			{ level: "warn" },
+		);
+
+		expect(output).not.toContain("too-old");
+		expect(output).toContain("Partial result");
+	});
+});
+
 describe("daemon exit codes on failure", () => {
 	let exitSpy: ReturnType<typeof spyOn>;
 

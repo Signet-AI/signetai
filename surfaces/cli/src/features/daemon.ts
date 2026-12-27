@@ -1,9 +1,9 @@
 import { DASHBOARD_HANDOFF_PARAM } from "../../../../libs/sdk/src/dashboard-handoff";
 import type { ChildProcess, DaemonRuntime } from "@signet/core";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { confirm } from "../lib/prompts.js";
-import { resolveDaemonRuntime, resolveWorkspaceLayout } from "@signet/core";
+import { attempt, resolveDaemonRuntime, resolveWorkspaceLayout } from "@signet/core";
 import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js";
 import chalk from "chalk";
 import ora from "ora";
@@ -11,6 +11,7 @@ import type { LogOptions, PathOptions, RestartOptions, StartOptions } from "../c
 import type { DaemonFetchResult } from "../lib/daemon.js";
 import type { DaemonLaunchRequest, DaemonLaunchSpec } from "../lib/daemon-launch-spec.js";
 import { inspectDaemonJsBundle } from "../lib/runtime.js";
+import { LOG_TAIL_MAX_BYTES, readLogTail } from "../lib/log-tail.js";
 import { daemonAccessLines } from "../lib/network.js";
 import { openUrlWithFallback } from "../lib/open-url.js";
 
@@ -708,35 +709,36 @@ function printLogEventBlock(eventBlock: string): void {
 	} catch {}
 }
 
+const LOG_LEVEL_ORDER = ["debug", "info", "warn", "error"];
+
+function selectLogLine(line: string, options: LogOptions): string | null {
+	const entry = attempt(() => readLogEntry(JSON.parse(line)));
+	if (!entry) return options.level || options.category ? null : line;
+	if (options.level && LOG_LEVEL_ORDER.indexOf(entry.level) < LOG_LEVEL_ORDER.indexOf(options.level)) return null;
+	if (options.category && entry.category !== options.category) return null;
+	return formatLogEntry(entry);
+}
+
 function readFileLogs(basePath: string, limit: number, options: LogOptions): void {
 	const logDir = join(resolveWorkspaceLayout(basePath).runtime, "logs");
-	const logFile = join(logDir, `signet-${new Date().toISOString().split("T")[0]}.log`);
+	const tail = readLogTail(logDir, limit, (line) => selectLogLine(line, options));
 
-	if (!existsSync(logFile)) {
+	if (!tail.found) {
 		console.log(chalk.dim("  No log files found"));
 		return;
 	}
-
-	const content = readFileSync(logFile, "utf-8");
-	const lines = content.trim().split("\n").slice(-limit);
-	for (const line of lines) {
-		try {
-			const json = JSON.parse(line);
-			const entry = readLogEntry(json);
-			if (entry === null) {
-				console.log(`  ${line}`);
-				continue;
-			}
-			if (options.level && entry.level !== options.level) {
-				continue;
-			}
-			if (options.category && entry.category !== options.category) {
-				continue;
-			}
-			console.log(`  ${formatLogEntry(entry)}`);
-		} catch {
-			console.log(`  ${line}`);
-		}
+	for (const line of tail.lines) console.log(`  ${line}`);
+	if (tail.changed) {
+		console.log(chalk.yellow("  Partial result: log files changed or were removed while being read"));
+	}
+	if (tail.truncated) {
+		console.log(
+			chalk.yellow(
+				`  Partial result: only the newest ${LOG_TAIL_MAX_BYTES / 1024 / 1024} MiB of log files were searched`,
+			),
+		);
+	} else if (!tail.changed && tail.lines.length === 0) {
+		console.log(chalk.dim("  No logs found"));
 	}
 }
 

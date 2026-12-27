@@ -20,7 +20,12 @@ import {
 	listSources,
 	removeConfiguredSource,
 } from "../features/sources.js";
-import type { DaemonApiCall, DaemonFetchResult, DaemonStreamResult } from "../lib/daemon.js";
+import {
+	type DaemonApiCall,
+	type DaemonFetchResult,
+	type DaemonStreamResult,
+	daemonNotRunning,
+} from "../lib/daemon.js";
 
 export interface RegisterSourcesCommandsDeps extends SourcesDeps {
 	readonly secretApiCall?: DaemonApiCall;
@@ -174,7 +179,7 @@ async function uploadTranscriptFile(
 	}
 }
 
-function collect(value: string, previous: string[]): string[] {
+function collect(value: string, previous: string[] = []): string[] {
 	return [...previous, value];
 }
 
@@ -221,6 +226,7 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 		.action(async (jobId: string, fileId: string, file: string, options: { agent: string }) => {
 			const result = await uploadTranscriptFile(deps, options.agent, jobId, fileId, file);
 			if (!result.ok) {
+				if (result.reason === "offline") throw daemonNotRunning();
 				console.error(result.error ?? result.reason);
 				process.exitCode = 1;
 				return;
@@ -256,6 +262,7 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 			if (cliTarget()?.remote) {
 				if (!deps.secretApiCall) throw new Error("Source reads require the daemon client");
 				const result = await deps.secretApiCall("GET", "/api/sources");
+				if (result.unreachable) throw daemonNotRunning();
 				if (!result.ok) throw new Error("Source read failed");
 				if (options.json) {
 					console.log(JSON.stringify(result.data, null, 2));
@@ -277,6 +284,7 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 			if (options.json) {
 				if (!deps.secretApiCall) throw new Error("Source JSON requires the daemon public view");
 				const result = await deps.secretApiCall("GET", "/api/sources");
+				if (result.unreachable) throw daemonNotRunning();
 				if (!result.ok) throw new Error("Source read failed");
 				console.log(JSON.stringify(result.data, null, 2));
 				return;
@@ -328,6 +336,7 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 								undefined,
 								30_000,
 							);
+							if (result?.unreachable) throw daemonNotRunning();
 							if (!result?.ok) return { ok: false, error: errorFromDaemonData(result?.data) };
 							const data = result.data as { artifacts?: unknown[]; skipped?: { localDiscordArtifacts?: number } };
 							return {
@@ -361,6 +370,7 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 									sourceSnapshot,
 									60_000,
 								);
+								if (result?.unreachable) throw daemonNotRunning();
 								if (!result?.ok) return { ok: false, error: errorFromDaemonData(result?.data) };
 								const data = result.data as {
 									imported?: unknown;
@@ -400,11 +410,15 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 		.requiredOption("--repo <owner/repo>", "GitHub repo pattern (repeatable, supports owner/*)", collect, [])
 		.option("--token-ref <secret>", "Signet secret name or external secret reference for a GitHub token")
 		.option("--name <name>", "Display name for the GitHub source")
-		.option("--resource-type <type>", "Resource type: issues, pulls, discussions, docs (repeatable)", collect, [])
+		.option(
+			"--resource-type <type>",
+			"Resource type: issues, pulls, discussions, docs (repeatable; default for a new source: issues, pulls, docs, and discussions with a token)",
+			collect,
+		)
 		.option("--state <state>", "Resource state: open, closed, or all", "all")
 		.option("--no-include-comments", "Skip issue, PR, and discussion comments")
 		.option("--label <label>", "Label filter (repeatable)", collect, [])
-		.option("--doc-path <path>", "Markdown doc path or glob (repeatable)", collect, [])
+		.option("--doc-path <path>", "Markdown doc path or glob (repeatable)", collect)
 		.option("--max-items <count>", "Maximum items per repo per resource class")
 		.action((options) =>
 			addGitHubSourceFromCli(options, {

@@ -45,7 +45,7 @@ export type DaemonApiCall = (
 	path: string,
 	body?: unknown,
 	timeoutMs?: number,
-) => Promise<{ readonly ok: boolean; readonly data: unknown }>;
+) => Promise<{ readonly ok: boolean; readonly data: unknown; readonly unreachable?: boolean }>;
 
 function errorName(err: unknown): string {
 	if (typeof err !== "object" || err === null) return "";
@@ -156,6 +156,7 @@ export function createDaemonClient(
 		try {
 			return await socketFetch(socket, requestUrl, { ...options, headers });
 		} catch (error) {
+			if (isConnectionRefused(error) || options.signal?.aborted) throw error;
 			throw new SignetError(
 				error instanceof Error ? error.message : "Local socket unavailable",
 				"local_socket_unavailable",
@@ -288,7 +289,7 @@ export function createDaemonClient(
 		path: string,
 		body?: unknown,
 		timeoutMs = 5_000,
-	): Promise<{ readonly ok: boolean; readonly data: unknown }> => {
+	): ReturnType<DaemonApiCall> => {
 		const remote = cliTransport();
 		if (remote) return { ok: true, data: await remote.request(method, path, { body, timeoutMs }) };
 		try {
@@ -317,6 +318,7 @@ export function createDaemonClient(
 			return {
 				ok: false,
 				data: { error: "Could not reach Signet daemon" },
+				unreachable: true,
 			};
 		}
 	};
@@ -378,5 +380,9 @@ export function readDaemonUrlConfig(agentsDir: string): string | undefined {
 
 export async function requireRunningDaemon(check: () => Promise<boolean>): Promise<void> {
 	if (await check()) return;
-	throw new SignetError("Daemon is not running. Start it with: signet daemon start", "daemon_unavailable");
+	throw daemonNotRunning();
+}
+
+export function daemonNotRunning(): SignetError {
+	return new SignetError("Daemon is not running. Start it with: signet daemon start", "daemon_unavailable");
 }

@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { type Command, Option } from "commander";
 
 export interface PathOptions {
 	path?: string;
@@ -49,6 +49,8 @@ export function withLogOptions(cmd: Command): Command {
 		.option("--json", "Output organization logs as JSON (NDJSON with --follow)")
 		.option("-n, --lines <lines>", "Number of lines to show", "50")
 		.option("-f, --follow", "Follow log output in real-time")
-		.option("-l, --level <level>", "Filter by level (debug, info, warn, error)")
+		.addOption(
+			new Option("-l, --level <level>", "Show this level and higher").choices(["debug", "info", "warn", "error"]),
+		)
 		.option("-c, --category <category>", "Filter by category (daemon, api, memory, sync, git, watcher)");
 }
