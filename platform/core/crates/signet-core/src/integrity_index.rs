@@ -58,6 +58,12 @@ pub(crate) struct Stall {
     count: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ProbedRow {
+    rowid: String,
+    indexes: usize,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ChunkState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +82,8 @@ pub(crate) struct ChunkState {
     coverage: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) over_budget: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) probed: Option<ProbedRow>,
     #[serde(default)]
     pub(crate) missing: u64,
     #[serde(default)]
@@ -163,6 +171,13 @@ impl ChunkState {
             + 1;
         self.stall = (count < MAX_STALLS).then_some(Stall { size, count });
         self.stall.is_none()
+    }
+
+    pub(crate) fn probed_indexes(&self, rowid: &str) -> usize {
+        self.probed
+            .as_ref()
+            .filter(|probed| probed.rowid == rowid)
+            .map_or(0, |probed| probed.indexes)
     }
 
     pub(crate) fn problems(&self) -> u64 {
@@ -947,7 +962,11 @@ pub(crate) fn probe_rows(
         None => i64::MIN,
     };
     let high = last.parse::<i64>().map_err(|_| invalid())?;
-    for plan in plans {
+    for (index, plan) in plans.iter().enumerate().skip(state.probed_indexes(last)) {
+        state.probed = Some(ProbedRow {
+            rowid: last.to_owned(),
+            indexes: index,
+        });
         let rows = tx.query(
             &plan.probe_sql(),
             Params::Positional(&[Value::Integer(low), Value::Integer(high)]),
@@ -966,6 +985,7 @@ pub(crate) fn probe_rows(
             ));
         }
     }
+    state.probed = None;
     Ok(())
 }
 

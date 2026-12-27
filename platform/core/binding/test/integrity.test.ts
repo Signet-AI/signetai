@@ -1843,6 +1843,48 @@ describe("Rust integrity operation owner", () => {
 			.run(key, `${table}:`, `${table}:table\u001f${JSON.stringify(state)}`, rowid);
 	}
 
+	it.each([false, true])(
+		"finishes the index lookups of one row over several slices (damaged: %s)",
+		(damaged) => {
+			const handle = fixture();
+			const db = handle.connection();
+			const part = `(${Array.from({ length: 500 }, () => "a").join("||")})`;
+			const costly = Array.from({ length: 8 }, () => part).join("||");
+			const indexes = Array.from({ length: 6 }, (_, i) => `zzzz_row_${i}`);
+			db.exec(`CREATE TABLE zzzz_row(a TEXT, b TEXT); INSERT INTO zzzz_row VALUES('a','b'),('c','d');
+			${indexes.map((name) => `CREATE INDEX ${name} ON zzzz_row(${costly});`).join("")}`);
+			if (damaged)
+				db.exec(
+					"PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE TABLE zzzz_row(b TEXT, a TEXT)' WHERE name='zzzz_row'; PRAGMA writable_schema=RESET",
+				);
+			const key = "probe.row";
+			seedCheckpoint(handle, key, "zzzz_row", {}, null);
+			const payload = { checkpointKey: key, scope, largeTableRows: 1 };
+			let slices = 0;
+			let resumed = 0;
+			const messages: string[] = [];
+			let last: IntegrityStepResponse | undefined;
+			while (slices < 400 && !last?.checkpoint.objectCursor.includes('"index":0')) {
+				last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${slices++}`, {
+					...payload,
+					limits: { ...budget, maxWorkUnits: 1_400 },
+				});
+				if (last.checkpoint.objectCursor.includes('"probed"')) resumed++;
+			}
+			for (let i = 0; i < 400 && last?.cursor !== "zzzz_row:table"; i++) {
+				last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-rest-${i}`, {
+					...payload,
+					limits: budget,
+				});
+				messages.push(...last.messages);
+			}
+			expect(last).toMatchObject({ failedTables: damaged ? 1 : 0, unverifiedIndexes: [] });
+			if (damaged) expect(messages.join(" ")).toContain("12 rows missing index entries");
+			expect(resumed).toBeGreaterThan(1);
+		},
+		60_000,
+	);
+
 	it("grows a shrunken row chunk back to its normal size", () => {
 		const handle = fixture();
 		const db = handle.connection();

@@ -1148,21 +1148,25 @@ pub fn step_scan(
                                         });
                                     match probed {
                                         Err(error) if paused(&error) => {
+                                            cp.object_rowid = after.map(str::to_owned);
+                                            if scanned_rows == 1 {
+                                                let before = retry.probed_indexes(last);
+                                                retry = state;
+                                                if retry.probed_indexes(last) > before {
+                                                    retry.stall = None;
+                                                } else if full_slice && retry.stalled_out(1) {
+                                                    retry
+                                                        .over_budget
+                                                        .push(format!("{name} row {last}"));
+                                                    retry.probed = None;
+                                                    cp.object_rowid = Some(last.to_owned());
+                                                }
+                                            }
                                             retry.chunk = Some(
                                                 u32::try_from(scanned_rows / 2)
                                                     .unwrap_or(u32::MAX)
                                                     .max(1),
                                             );
-                                            cp.object_rowid = after.map(str::to_owned);
-                                            if scanned_rows == 1
-                                                && full_slice
-                                                && retry.stalled_out(1)
-                                            {
-                                                retry
-                                                    .over_budget
-                                                    .push(format!("{name} row {last}"));
-                                                cp.object_rowid = Some(last.to_owned());
-                                            }
                                             cp.object_cursor = retry.encode(&cursor)?;
                                             scanned_rows = 0;
                                             scanned_bytes = 0;
