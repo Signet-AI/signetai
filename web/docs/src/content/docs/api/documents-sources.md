@@ -163,7 +163,8 @@ without turning it into saved memories. Source kinds are `obsidian`,
 
 In a claimed organization, the pickers and `paths` imports run only on the
 instance host. Adding an Obsidian, Discord, or GitHub source, or setting a host
-path with `PATCH`, also runs there, or remotely when the matching
+path with `PATCH`, also runs there, or remotely with an unrestricted
+administrator session when the matching
 [remote feature](/api/organization/#remote-features) is allowed.
 
 **Private workspace paths**
@@ -243,8 +244,8 @@ Sources being deleted are omitted. In organization mode, `indexJob` is always
 
 **Index job**
 
-`indexJob` is the source's most recent index job since the daemon started. It is
-missing when there is none.
+`indexJob` is the source's latest available job status. It is missing when there
+is none.
 
 | Field | Notes |
 |-------|-------|
@@ -294,7 +295,7 @@ The first matching row applies:
 | `health.status` | When |
 |-----------------|------|
 | `unhealthy` | `permission.status` is `denied`. |
-| `degraded` | Source failures, partial or stale Discord checkpoints, removed items whose text is still stored (`purge.retainedArtifacts`), or orphan chunks. |
+| `degraded` | Source failures, partial or stale Discord checkpoints, or source cleanup that needs attention. |
 | `healthy` | The source has artifacts, chunks, or imported conversations. |
 | `unknown` | The source could not be inspected. `error` explains why. |
 | `empty` | The source has no artifacts, chunks, or imported conversations. |
@@ -491,10 +492,10 @@ not the aliases `path`, `guildId`, `channels`, and `repo`. Omitted fields keep
 their stored values; the merged settings are validated before anything is
 saved. Unknown fields and wrong types return `400`.
 
-Changing the Discord guild IDs, the cache path of a `desktop-cache` source, the
-GitHub repos, the Notion `tokenRef`, or the web URL returns `409`; add a new
-source instead. A Discord source can switch between `rest` and `gateway-tail`,
-but not to or from `desktop-cache`.
+Changing a field the source ID is derived from, such as the GitHub repos or the
+Notion `tokenRef`, returns `409`; add a new source instead. A Discord source
+can switch between `rest` and `gateway-tail`, but not to or from
+`desktop-cache`.
 
 For an Obsidian source, a new `root` moves the source: the daemon removes the
 old source, as `DELETE /api/sources/:sourceId` does, and adds the new folder.

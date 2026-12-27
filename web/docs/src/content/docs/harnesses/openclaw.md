@@ -44,7 +44,7 @@ It then sets these keys in every OpenClaw config file it finds, such as `~/.open
 | `hooks.internal.entries.signet-memory.enabled` | `false`, unless you use the [legacy hook path](#legacy-hook-path) |
 | `agents.defaults.workspace` | The Signet workspace. `signet connect` always sets it; `signet setup` sets it only when asked |
 
-Connect first saves a copy of your earlier config under `~/.config/signet/connector-installs` (`%APPDATA%\signet\connector-installs` on Windows). Keep that folder as private as the config itself.
+Before changing your config, connect saves a backup under `~/.config/signet/connector-installs` (`%APPDATA%\signet\connector-installs` on Windows). Keep that folder as private as the config itself.
 
 ## What happens during a session
 

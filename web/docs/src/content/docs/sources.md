@@ -65,7 +65,7 @@ signet sources add discord --mode desktop-cache --name "Local Discord Cache"
 `--mode` picks how Signet reads Discord:
 
 - **`rest`** (the default) indexes one or more guilds with a bot token: channels, active and archived threads, members, and messages with their replies, pins, embeds, polls, and reactions. Text attachments are read only with `--attachment-text`.
-- **`gateway-tail`** keeps a bot connection open and follows new, edited, and deleted messages, and changes to channels, threads, and members. It does not read older messages. The bot needs the server members and message content intents.
+- **`gateway-tail`** keeps a bot connection open and follows new, edited, and deleted messages, and changes to channels, threads, and members. It does not backfill message history. The bot needs the server members and message content intents.
 - **`desktop-cache`** reads the messages your Discord Desktop app has cached, including direct messages, with no bot token. Use `--desktop-cache-path` if Discord's data folder isn't in the usual place.
 
 The dashboard form covers a single guild in `rest` mode. For the rest, use the [CLI options](/cli/integrations-security/#signet-sources) or the [Discord source API](/api/documents-sources/#post-api-sources-discord).
@@ -76,14 +76,14 @@ Add a public `http(s)` page from the dashboard (**Import → Web page**) or with
 
 ## Imported files
 
-Each file you [import from the dashboard](/getting-started/connect-sources/#import-local-documents) or drop into the [`files/` inbox](/workspace-v2/#files-import-inbox) becomes its own source. Signet keeps the original in the workspace and indexes a text version of it. Removing the source also deletes that kept original.
+Files you [import from the dashboard](/getting-started/connect-sources/#import-local-documents) or drop into the [`files/` inbox](/workspace-v2/#files-import-inbox) become sources. Signet keeps each original in the workspace and indexes a text version of it. Removing the source also deletes that kept original.
 
 ## Transcript imports
 
 Import agent transcripts written by [`signet export transcripts`](/cli/data-portability/#export-transcripts):
 
 ```bash
-signet sources import ./claude.jsonl ./codex.jsonl --kind transcripts --schema signet --agent my-agent
+signet sources import ./claude.jsonl ./codex.jsonl --kind transcripts --schema signet --agent default
 ```
 
 The agent you pass owns the imported conversations, whatever agent the file names. To follow, pause, retry, or cancel an import, see [Import exported transcripts](/cli/data-portability/#import-exported-transcripts).
@@ -95,7 +95,7 @@ signet sources snapshot export discord:... --out discord-source.snapshot.json
 signet sources snapshot import discord:... discord-source.snapshot.json
 ```
 
-A snapshot holds what Signet indexed from one source, so you can move it to another workspace. Before you import it there, add the same source: the same vault path, repositories, servers, or token secret name. Direct messages from the Discord Desktop cache are left out unless you pass `--include-local-discord`. A snapshot is not a workspace backup.
+A snapshot holds what Signet indexed from one source, so you can move it to another workspace. Before you import it there, add the same source with the same settings, so that its ID matches. Direct messages from the Discord Desktop cache are left out unless you pass `--include-local-discord`. A snapshot is not a workspace backup.
 
 ## Updates
 
@@ -130,7 +130,7 @@ signet sources remove obsidian:...
 
 This deletes the source's settings and everything Signet indexed from it. Your original files are never touched.
 
-If the CLI or dashboard says the removal is still in progress, wait a minute, then run `remove` again. `Source not found` means the source is gone.
+If the CLI or dashboard says the removal is still in progress, run `remove` again later.
 
 ## Permissions
 

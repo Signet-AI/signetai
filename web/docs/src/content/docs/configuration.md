@@ -33,7 +33,7 @@ These settings apply without a restart:
 - `telemetryEnabled`, `guardrails`, `subagents`, `graph`, `continuity`, and `mutationsFrozen` under `memory.pipelineV2`
 - `memory.dreaming.enabled` and `memory.dreaming.policies`, from the next scheduled pass
 
-Restart the daemon after you change anything else:
+To make sure any other change applies, restart the daemon:
 
 ```bash
 signet daemon restart

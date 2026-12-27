@@ -881,7 +881,7 @@ The table shows default paths.
 | [Claude Code](/harnesses/claude-code/) | `~/.claude.json` | `mcpServers.signet`, `type: "stdio"` |
 | [Codex](/harnesses/codex/) | Signet plugin `.mcp.json`, or `~/.codex/config.toml` | `mcpServers.signet`, or `[mcp_servers.signet]` |
 | [OpenCode](/harnesses/opencode/) | `opencode.jsonc`, `opencode.json`, or `config.json` in `~/.config/opencode` | `mcp.signet`, `type: "local"` |
-| [Kimi Code](/harnesses/kimi/) | `mcp.json` in the Kimi home: `KIMI_SHARE_DIR`, `KIMI_CODE_HOME`, `~/.kimi`, or legacy `~/.kimi-code` | `mcpServers.signet` |
+| [Kimi Code](/harnesses/kimi/) | `mcp.json` in the [Kimi home](/harnesses/kimi/#kimi-home) | `mcpServers.signet` |
 | [Muse Code](/harnesses/muse-code/) | `~/.config/muse/settings.json` | `mcp_servers.signet` |
 | [Gemini CLI](/harnesses/gemini/) | `~/.gemini/settings.json` | `mcpServers.signet` |
 | [ForgeCode](/harnesses/forge/) | `.mcp.json` in `FORGE_CONFIG`, `~/forge`, or `~/.forge` | `mcpServers.signet` |

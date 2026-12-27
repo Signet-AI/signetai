@@ -7,7 +7,7 @@ Use the documents API when a script or an app should add text or a web page to a
 
 To add files such as PDFs, or a web page you want to refresh later, [use the dashboard](/getting-started/connect-sources/) instead.
 
-With authentication on, these requests need a credential with the `documents` permission. The [Documents API](/api/documents-sources/#documents) lists every field and response.
+With authentication on, these requests need a credential with the `documents` permission. The [Documents API](/api/documents-sources/#documents) describes each endpoint.
 
 ## Add a document
 
@@ -23,12 +23,12 @@ To add a public web page, send `"source_type": "url"` and its `url` instead.
 
 The response contains the document's `id`. Signet processes the document in the background.
 
-Sending the same URL again returns the existing document. To fetch the page again, remove the document first.
+If Signet already has a matching document for that URL, it returns the existing one. To fetch the page again, remove the document first.
 
 ## Check the outcome
 
 ```bash
-curl -s http://localhost:3850/api/documents/<document-id>
+curl -s 'http://localhost:3850/api/documents/<document-id>'
 ```
 
 - `done`: recall can find the document.

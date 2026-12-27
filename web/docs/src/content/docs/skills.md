@@ -14,7 +14,7 @@ signet skill list
 # Search installed skills and GitHub
 signet skill search browser
 
-# Install every skill in a GitHub repository
+# Install skills from a GitHub repository
 signet skill install owner/repository
 
 # Print an installed SKILL.md

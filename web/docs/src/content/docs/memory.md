@@ -27,7 +27,7 @@ When you save a memory:
 
 - Keyword search can find it right away. Search by meaning also needs an embedding provider. If none is available, the save still succeeds, and Signet adds the embedding once one is.
 - Long text is split into linked chunks. To change the sizes, see [Guardrails](/configuration/pipeline/#guardrails).
-- Saving the same text again for the same agent, project, scope, and visibility doesn't create a second copy.
+- Saving the same text again with the same settings doesn't create a second copy.
 - Importance is a number from 0 to 1. The API defaults to 0.8 and `signet remember` to 0.7. To pin a memory at full importance, use `--critical --importance 1`.
 
 A saved memory is evidence, so its content and type can't be changed later.
@@ -86,7 +86,7 @@ To recover a deleted memory within 30 days, use the MCP tool `memory_recover` or
 
 ## Retention
 
-A deleted memory leaves recall at once. After 30 days, Signet removes it and keeps an archive copy in the database, so deletion is not secure erasure. Memory history is kept for 180 days. These periods can't be configured. See [Retention](/pipeline/workers-maintenance/#retention) for the rest.
+A deleted memory leaves recall at once. You can recover it for 30 days. Deletion is not secure erasure. Memory history is kept for 180 days. These periods can't be configured. See [Retention](/pipeline/workers-maintenance/#retention) for the rest.
 
 ## Memory types
 

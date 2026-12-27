@@ -92,7 +92,7 @@ Writes one conversation per line as JSONL. Needs the daemon. Exports only transc
 |---|---|---|
 | `-o, --output <path>` | stdout | Output file. It must not exist yet. |
 | `--harness <name>` | all | Only this harness. Repeatable. |
-| `--agent <id>` | your default agent | The agent to export. One export covers one agent. In `local` auth mode it must be the daemon's own agent. |
+| `--agent <id>` | your default agent | The agent to export. In `local` auth mode it must be the daemon's own agent. |
 | `--since <iso>`, `--until <iso>` | | Only transcripts created in this range. |
 | `--limit <n>` | all | Most conversations. |
 | `--offset <n>` | `0` | Skip this many, up to 10000. For later conversations, use `--since`. |

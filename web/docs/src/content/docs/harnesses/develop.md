@@ -61,7 +61,7 @@ A session can have only one active runtime path, so install either a plugin or h
 
 Use the `@signet/connector-base` helpers instead of writing config files by hand:
 
-- `this.ledger(basePath)` returns the install ledger. Change harness files only through it: `write()`, `link()`, `remove()`, and `adopt()` around a harness command that edits a file itself. It saves the previous contents, so disconnect can restore them.
+- `this.ledger(basePath)` returns the install ledger. Change harness files only through it: `write()`, `link()`, `remove()`, and `adopt()` around a harness command that edits a file itself. Disconnect uses it to undo Signet's changes.
 - `resolveSignetCliCommand()` finds the `signet` launcher. `readMcpLauncher()` and `cliFromMcp()` keep a launcher the user already registered.
 - `buildHookCommand()` builds hook commands, and `isSignetHookCommand()` recognizes them.
 - `this.stripLegacySignetBlock(basePath)` removes an old Signet block from the workspace `AGENTS.md`. Call it in `install()`.
