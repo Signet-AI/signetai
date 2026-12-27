@@ -677,6 +677,76 @@ describe("session-owner closure", () => {
 	});
 });
 
+describe("transcript search excerpts", () => {
+	function search(handle: CoreHandle, query: string, limit = 5) {
+		const found = answer(
+			read(handle, own(local), {
+				op: "transcripts",
+				mode: "search",
+				sessionKey: null,
+				query,
+				excludeSessionKey: null,
+				limit,
+			}),
+			"transcripts",
+		).result;
+		if (found.mode !== "search") throw new Error("search expected");
+		return found.hits.map((hit) => ({ key: hit.transcript.sessionKey, excerpt: hit.excerpt }));
+	}
+
+	function transcript(db: Db, key: string, content: string): void {
+		run(
+			db,
+			"INSERT INTO session_transcripts(session_key,content,agent_id,created_at,updated_at) VALUES(?,?,'agent-a',?,?)",
+			key,
+			content,
+			now,
+			now,
+		);
+	}
+
+	test("shows the matching passage of a transcript of normal size", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(db, "s-small", `${"filler words ".repeat(400)}the zebra crossed the road ${"more text ".repeat(400)}`);
+		const [hit] = search(handle, "zebra");
+		expect(hit?.key).toBe("s-small");
+		expect(hit?.excerpt).toContain("zebra crossed the road");
+	});
+
+	test("prefers the passage with the most search words", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(
+			db,
+			"s-best",
+			`the zebra slept ${"filler words ".repeat(400)}see content_read in #2674: the zebra crossed the café road ${"more text ".repeat(400)}`,
+		);
+		const [hit] = search(handle, "zebra crossed #2674 read");
+		expect(hit?.excerpt).toContain("content_read in #2674: the zebra crossed the café road");
+		expect(hit?.excerpt.length).toBeLessThan(260);
+	});
+
+	test("shows the start of a very large transcript when the match is far behind it", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(db, "s-late", `opening line ${"more text ".repeat(300_000)} the walrus slept`);
+		expect(search(handle, "walrus")[0]?.excerpt).toStartWith("opening line");
+	});
+
+	test.skipIf(process.env.SIGNET_CORE_ASAN === "1")(
+		"finishes quickly when a large transcript matches many times",
+		() => {
+			const { handle, db } = workspace({ claimed: false });
+			transcript(db, "s-huge", "alpha filler words ".repeat(50_000));
+			transcript(db, "s-short", "alpha notes");
+			const started = performance.now();
+			const found = search(handle, "alpha");
+			const elapsed = performance.now() - started;
+			expect(found.map((hit) => hit.key).sort()).toEqual(["s-huge", "s-short"]);
+			expect(elapsed).toBeLessThan(1_500);
+		},
+		60_000,
+	);
+});
+
 describe("transcript evidence candidates", () => {
 	test("one read lists only the reader's transcript artifacts that match the project and date bounds", () => {
 		const { handle, db } = workspace({ claimed: false });
