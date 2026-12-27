@@ -1543,10 +1543,6 @@ async function stopPipelineRuntime(): Promise<void> {
 		} catch {}
 		embeddingIndexMigrationHandle = null;
 	}
-	if (classificationResumption) {
-		await classificationResumption.stop();
-		classificationResumption = null;
-	}
 	if (vectorProjectionMaintenanceHandle) {
 		await vectorProjectionMaintenanceHandle.stop();
 		vectorProjectionMaintenanceHandle = null;
@@ -2038,6 +2034,8 @@ async function cleanup() {
 	}
 	await stopContentCompute();
 	await stopPipelineRuntime();
+	await classificationResumption?.stop();
+	classificationResumption = null;
 
 	const maintenanceHandle = dbOwnerMaintenanceHandle;
 	const ownerClient = dbOwnerClient;
