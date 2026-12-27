@@ -196,7 +196,7 @@ For `executor: openrouter`, an `openrouter` block sets reasoning and OpenRouter 
 |-------|---------|
 | `reasoning.enabled` | `true` requests `medium` reasoning, whatever the model's `reasoning` value. |
 | `reasoning.maxTokens` | Turns reasoning on with this token limit. |
-| `provider.order`, `provider.only`, `provider.ignore` | Arrays of strings. |
+| `provider.order`, `provider.only`, `provider.ignore` | Non-empty lists of names. |
 | `provider.allowFallbacks`, `provider.requireParameters` | `true` or `false`. |
 | `provider.dataCollection` | `allow` or `deny`. |
 | `provider.quantizations` | Non-empty array of `fp32`, `fp16`, `bf16`, `fp8`, `fp6`, `int8`, `int4`, `fp4`. |

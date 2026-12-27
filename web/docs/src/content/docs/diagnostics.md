@@ -80,7 +80,7 @@ When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, 
 
 While the full check runs, other database work waits, up to 15 minutes on a large database. If the whole database passes, `clearedFindings` in the response names the tables it cleared.
 
-If the full check after an upgrade finds corruption, the daemon blocks writes, and API requests that change data return 503. Restore the database from a verified backup.
+If the check that runs after an upgrade finds corruption, the daemon blocks writes, and API requests that change data return 503. Restore the database from a verified backup.
 
 ## Work piles up or jobs die
 
@@ -105,7 +105,7 @@ Evidence: `GET /api/repair/embedding-gaps` (per agent) and the `index` domain of
 
 Run these in order. Each works on one agent unless noted; pass `agentId` to choose it.
 
-1. Fill missing embeddings with `POST /api/repair/re-embed`.
+1. Fill missing embeddings with `POST /api/repair/re-embed`. Each call runs one batch; for all of them, send `{"fullSweep": true}` and repeat with the returned `operationId` while `details.status` is `running`.
 2. Fill the vector index with `POST /api/repair/resync-vec`. Call it again while the response `status` is `running`.
 3. Check full-text search with `POST /api/repair/check-fts`; send `{"repair": true}` to rebuild it. This covers all agents.
 

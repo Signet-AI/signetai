@@ -63,7 +63,7 @@ What `enable` does:
 
 1. On a personal workspace, it offers to run [`signet org convert`](/cli/organization/#signet-org-convert) first. Without a terminal, pass `--yes --password-stdin`.
 2. With Tailscale, it shares the daemon through `tailscale serve` on port 443.
-3. It checks the HTTPS URL before it reports success. If the check fails, it undoes its remote-access changes but keeps the conversion from step 1; undo that with `signet org convert --revert`.
+3. It checks the HTTPS URL before it reports success. If the check fails, it tries to undo its remote-access changes but keeps the conversion from step 1; undo that with `signet org convert --revert`.
 
 See [Exit codes](/cli/environment/#exit-codes) for scripts, and [Remote connectors](/remote-connectors/) for connecting the other devices.
 

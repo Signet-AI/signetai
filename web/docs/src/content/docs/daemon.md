@@ -62,7 +62,7 @@ signet daemon restart
 curl -fsS http://127.0.0.1:3850/health
 ```
 
-Use `auth.mode: team` for any daemon reachable from other machines; `hybrid` is not a boundary for a public reverse proxy. See [Tailscale serve and network binding](/auth/#tailscale-serve-and-network-binding), [Authentication](/auth/), and [Self-Hosting](/self-hosting/).
+Use `auth.mode: team` for any daemon reachable from other machines. See [Tailscale serve and network binding](/auth/#tailscale-serve-and-network-binding), [Authentication](/auth/), and [Self-Hosting](/self-hosting/).
 
 ## Daemon runtime selection
 

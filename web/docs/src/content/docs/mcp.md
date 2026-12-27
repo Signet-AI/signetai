@@ -52,7 +52,7 @@ MCP requests follow the daemon's [auth mode](/auth/#modes).
   scope checks.
 - The [GraphIQ code tools](#optional-graphiq-code-tools) need the GraphIQ
   plugin's tool grant. Over HTTP, the caller also needs `recall`, or `admin` for
-  `signet_code_clear`.
+  `signet_code_clear`. In an organization, they work only on the instance host.
 
 The **Permission** line under each tool lists the permission the daemon route
 enforces. See [Roles and scopes](/auth/#roles-and-scopes) for which
