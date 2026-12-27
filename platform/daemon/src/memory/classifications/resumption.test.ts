@@ -180,8 +180,8 @@ test("one driver owns a job however many callers and sweeps ask for it", async (
 	try {
 		await native(mutation({ op: "enqueue", principal: carol, id: "cls_hr", target, remove: false }));
 		jobId = job(db).id;
-		const callers = [executeClassificationJob(jobId, null, gated), executeClassificationJob(jobId, "default", gated)];
 		const resumption = startClassificationResumption(gated, 5);
+		const callers = [executeClassificationJob(jobId, null, gated), executeClassificationJob(jobId, "default", gated)];
 		await Bun.sleep(40);
 		expect(turns).toBe(1);
 		gate.resolve();
@@ -214,6 +214,50 @@ test("stop ends a backing-off driver without recording the job as failed", async
 		await Bun.sleep(400);
 		expect(failures).toBe(stopped);
 		expect(job(db).status).not.toBe("failed");
+	} finally {
+		db.close();
+	}
+});
+
+function seedRecomputes(db: Database, count: number): void {
+	const insert = db.prepare(
+		`INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES(?,'recompute','running','{"agentId":"default"}','2026-12-01')`,
+	);
+	for (let index = 0; index < count; index++) insert.run(`job_recompute_${index}`);
+}
+
+function heldExecutes(native: ClassificationCall) {
+	const gate = Promise.withResolvers<void>();
+	const held = { inFlight: 0, peak: 0, release: () => gate.resolve() };
+	const call: ClassificationCall = async (command) => {
+		if (command.op !== "classification.mutate" || command.payload.op !== "execute") return native(command);
+		held.peak = Math.max(held.peak, ++held.inFlight);
+		await gate.promise;
+		try {
+			return await native(command);
+		} finally {
+			held.inFlight--;
+		}
+	};
+	return { held, call };
+}
+
+test("stop waits for the owner call a driver has in flight", async () => {
+	const { db, native } = fixture();
+	const { held, call } = heldExecutes(native);
+	seedRecomputes(db, 1);
+	try {
+		const resumption = startClassificationResumption(call, 60_000);
+		await until(() => held.inFlight === 1);
+		let stopped = false;
+		const stopping = resumption.stop().then(() => {
+			stopped = true;
+		});
+		await Bun.sleep(40);
+		expect(stopped).toBe(false);
+		held.release();
+		await stopping;
+		expect(held.inFlight).toBe(0);
 	} finally {
 		db.close();
 	}

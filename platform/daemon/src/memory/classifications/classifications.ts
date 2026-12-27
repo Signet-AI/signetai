@@ -162,40 +162,33 @@ function settled(progress: ClassificationJobProgress): boolean {
 type DriveResult =
 	| { readonly kind: "settled" }
 	| { readonly kind: "released" }
-	| { readonly kind: "failed"; readonly error: unknown; readonly followUp: string | null };
+	| {
+			readonly kind: "failed";
+			readonly error: unknown;
+			readonly followUp: string | null;
+	  };
 
 export interface DriveOptions {
-	readonly signal?: AbortSignal;
 	readonly releaseWhenPending?: boolean;
 }
 
 const drivers = new Map<string, Promise<DriveResult>>();
 const RELEASED: DriveResult = { kind: "released" };
+const MAX_FAILURES = 5;
+const RECOVERY_BATCH = 4;
+let lifetime = new AbortController();
 
-function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+function pause(ms: number, signal: AbortSignal): Promise<void> {
 	return new Promise<void>((resolve) => {
-		if (signal?.aborted) return resolve();
+		if (signal.aborted) return resolve();
 		const done = () => {
 			clearTimeout(timer);
-			signal?.removeEventListener("abort", done);
+			signal.removeEventListener("abort", done);
 			resolve();
 		};
 		const timer = setTimeout(done, ms);
-		signal?.addEventListener("abort", done, { once: true });
+		signal.addEventListener("abort", done, { once: true });
 	});
-}
-
-async function unlessAborted(driver: Promise<DriveResult>, signal: AbortSignal | undefined): Promise<DriveResult> {
-	if (!signal) return driver;
-	if (signal.aborted) return RELEASED;
-	const stopped = Promise.withResolvers<DriveResult>();
-	const stop = () => stopped.resolve(RELEASED);
-	signal.addEventListener("abort", stop, { once: true });
-	try {
-		return await Promise.race([driver, stopped.promise]);
-	} finally {
-		signal.removeEventListener("abort", stop);
-	}
 }
 
 export async function executeClassificationJob(
@@ -211,8 +204,13 @@ export async function executeClassificationJob(
 			driver = driveClassificationJob(jobId, agentId, call, options).finally(() => drivers.delete(jobId));
 			drivers.set(jobId, driver);
 		}
-		const result = await unlessAborted(driver, options.signal);
-		if (result.kind === "released" && active && !options.signal?.aborted && !options.releaseWhenPending) continue;
+		const result = await driver;
+		if (result.kind === "released") {
+			if (options.releaseWhenPending) return;
+			if (lifetime.signal.aborted) throw new Error("classification_interrupted");
+			if (active) continue;
+			return;
+		}
 		if (result.kind !== "failed") return;
 		if (result.followUp && result.followUp !== jobId)
 			await executeClassificationJob(result.followUp, null, call, options);
@@ -226,12 +224,12 @@ async function driveClassificationJob(
 	call: ClassificationCall,
 	options: DriveOptions,
 ): Promise<DriveResult> {
-	const { signal } = options;
+	const { signal } = lifetime;
 	const principal = continuation(jobId, agentId);
 	let retries = 0;
 	let pendingPolls = 0;
 	for (;;) {
-		if (signal?.aborted) return RELEASED;
+		if (signal.aborted) return RELEASED;
 		let progress: ClassificationJobProgress;
 		try {
 			const response = await call(mutation({ op: "execute", principal, jobId }));
@@ -239,7 +237,7 @@ async function driveClassificationJob(
 			progress = response.result;
 			retries = 0;
 		} catch (error) {
-			if (signal?.aborted) return RELEASED;
+			if (signal.aborted) return RELEASED;
 			if (isDbOwnerUnavailable(error) && retries < 5) {
 				await pause(100 * 2 ** retries, signal);
 				retries++;
@@ -248,13 +246,14 @@ async function driveClassificationJob(
 			const failure = error instanceof Error ? error : new Error(String(error));
 			const recorded = await call(mutation({ op: "record-error", principal, jobId, error: failure.message }));
 			if (recorded.op !== "record-error") throw new Error("classification_response_mismatch");
-			if (recorded.result.status === "running" && recorded.result.failures < 5) {
+			const { status, failures } = recorded.result;
+			if (status === "running" && failures < MAX_FAILURES) {
 				logger.warn("startup-recovery", "Classification batch failed; retrying its durable cursor", {
 					jobId,
-					failures: recorded.result.failures,
+					failures,
 					error: failure.message,
 				});
-				await pause(100 * 2 ** Math.min(recorded.result.failures - 1, 4), signal);
+				await pause(100 * 2 ** Math.min(failures - 1, 4), signal);
 				continue;
 			}
 			logger.error(
@@ -262,7 +261,11 @@ async function driveClassificationJob(
 				`Classification job ${jobId} execution failed (${recorded.result.status})`,
 				failure,
 			);
-			return { kind: "failed", error, followUp: recorded.result.followUp ?? null };
+			return {
+				kind: "failed",
+				error,
+				followUp: recorded.result.followUp ?? null,
+			};
 		}
 		if (settled(progress)) return { kind: "settled" };
 		if (progress.status === "pending" && options.releaseWhenPending) return RELEASED;
@@ -303,19 +306,19 @@ function reportFailure(message: string, error: unknown): void {
 export async function resumeClassificationJobs(
 	principal: IsolationPrincipal,
 	call: ClassificationCall = classificationCall,
-	signal?: AbortSignal,
 ): Promise<void> {
+	const { signal } = lifetime;
 	let cursor: string | null = null;
-	while (!signal?.aborted) {
+	while (!signal.aborted) {
 		const page: ClassificationRecoveryPage = await recoveryPage(principal, call, cursor);
-		for (let start = 0; start < page.jobs.length && !signal?.aborted; start += 4) {
+		for (let start = 0; start < page.jobs.length && !signal.aborted; start += RECOVERY_BATCH) {
 			const settledJobs = await Promise.allSettled(
 				page.jobs
-					.slice(start, start + 4)
-					.map((job) => executeClassificationJob(job.jobId, job.agentId, call, { signal })),
+					.slice(start, start + RECOVERY_BATCH)
+					.map((job) => executeClassificationJob(job.jobId, job.agentId, call)),
 			);
 			for (const outcome of settledJobs)
-				if (outcome.status === "rejected")
+				if (outcome.status === "rejected" && !signal.aborted)
 					reportFailure("Classification recovery job failed; continuing the recovery page", outcome.reason);
 		}
 		if (page.nextCursor === null) return;
@@ -324,7 +327,6 @@ export async function resumeClassificationJobs(
 }
 
 const RESUMPTION_INTERVAL_MS = 30_000;
-const RESUMPTION_DRIVERS = 4;
 let sweepNow: (() => void) | null = null;
 
 function kickClassificationResumption(): void {
@@ -350,30 +352,21 @@ export function startClassificationResumption(
 	intervalMs = RESUMPTION_INTERVAL_MS,
 ): ClassificationResumption {
 	const principal: IsolationPrincipal = { kind: "local" };
-	const stopping = new AbortController();
-	const { signal } = stopping;
-	const driving = new Set<Promise<void>>();
+	if (lifetime.signal.aborted) lifetime = new AbortController();
+	const owned = lifetime;
+	const { signal } = owned;
 	let cursor: string | null = null;
 	let sweeping: Promise<void> | null = null;
 	let again = false;
 
 	const sweep = async (): Promise<void> => {
 		const page = await recoveryPage(principal, call, cursor);
-		let reached = cursor;
 		for (const job of page.jobs) {
-			if (signal.aborted || driving.size >= RESUMPTION_DRIVERS) {
-				cursor = reached;
-				return;
-			}
-			reached = job.jobId;
+			if (signal.aborted) return;
 			if (drivers.has(job.jobId)) continue;
-			const driver: Promise<void> = executeClassificationJob(job.jobId, job.agentId, call, {
-				signal,
-				releaseWhenPending: true,
-			})
-				.catch((error: unknown) => reportFailure(`Resumed classification job ${job.jobId} failed`, error))
-				.finally(() => driving.delete(driver));
-			driving.add(driver);
+			void executeClassificationJob(job.jobId, job.agentId, call, { releaseWhenPending: true }).catch(
+				(error: unknown) => reportFailure(`Resumed classification job ${job.jobId} failed`, error),
+			);
 		}
 		cursor = page.nextCursor;
 	};
@@ -396,7 +389,7 @@ export function startClassificationResumption(
 	const timer = setInterval(run, intervalMs);
 	timer.unref();
 	sweepNow = run;
-	const recovered = resumeClassificationJobs(principal, call, signal).then(
+	const recovered = resumeClassificationJobs(principal, call).then(
 		() => !signal.aborted,
 		(error: unknown) => {
 			reportFailure("Classification recovery stopped", error);
@@ -407,11 +400,12 @@ export function startClassificationResumption(
 	return {
 		recovered,
 		async stop() {
-			stopping.abort();
+			owned.abort();
 			clearInterval(timer);
 			if (sweepNow === run) sweepNow = null;
 			await sweeping;
-			await Promise.all([recovered, ...driving]);
+			await recovered;
+			await Promise.allSettled([...drivers.values()]);
 		},
 	};
 }
