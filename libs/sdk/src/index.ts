@@ -277,8 +277,8 @@ export class SignetClient extends SignetClientHelpers {
 
 	async recoverMemory(
 		id: string,
-		opts?: {
-			readonly reason?: string;
+		opts: {
+			readonly reason: string;
 			readonly ifVersion?: number;
 		},
 		control?: RequestControl,
@@ -286,8 +286,8 @@ export class SignetClient extends SignetClientHelpers {
 		return this.transport.post<RecoverResult>(
 			`/api/memory/${id}/recover`,
 			{
-				reason: opts?.reason,
-				if_version: opts?.ifVersion,
+				reason: opts.reason,
+				if_version: opts.ifVersion,
 			},
 			control,
 		);
