@@ -725,6 +725,21 @@ describe("transcript search excerpts", () => {
 		expect(hit?.excerpt.length).toBeLessThan(260);
 	});
 
+	test("counts only words that are complete inside the excerpt", () => {
+		const { handle, db } = workspace({ claimed: false });
+		for (const gap of [155, 153])
+			transcript(db, `s-gap-${gap}`, `alpha${" ".repeat(gap)}beta${" ".repeat(200)}${"filler ".repeat(40)}alpha beta`);
+		const found = search(handle, "alpha beta");
+		expect(found).toHaveLength(2);
+		for (const hit of found) expect(hit.excerpt).toContain("alpha beta");
+	});
+
+	test("keeps combining marks inside a word", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(db, "s-marks", `क या ${"filler words ".repeat(400)}यह क्या है`);
+		expect(search(handle, "क्या")[0]?.excerpt).toContain("क्या");
+	});
+
 	test("keeps the excerpt short in text without spaces", () => {
 		const { handle, db } = workspace({ claimed: false });
 		transcript(db, "s-dense", `${"é,".repeat(100_000)}zebra${",é".repeat(100_000)}`);
@@ -746,15 +761,14 @@ describe("transcript search excerpts", () => {
 	});
 
 	test.skipIf(process.env.SIGNET_CORE_ASAN === "1")(
-		"finishes quickly when a large transcript matches many times",
+		"finishes quickly when large transcripts match many times",
 		() => {
 			const { handle, db } = workspace({ claimed: false });
-			transcript(db, "s-huge", "alpha filler words ".repeat(50_000));
-			transcript(db, "s-short", "alpha notes");
+			for (let i = 0; i < 6; i++) transcript(db, `s-huge-${i}`, "alpha filler words ".repeat(50_000));
 			const started = performance.now();
-			const found = search(handle, "alpha");
+			const found = search(handle, "alpha", 2);
 			const elapsed = performance.now() - started;
-			expect(found.map((hit) => hit.key).sort()).toEqual(["s-huge", "s-short"]);
+			expect(found).toHaveLength(2);
 			expect(elapsed).toBeLessThan(1_500);
 		},
 		60_000,
