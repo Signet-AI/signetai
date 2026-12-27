@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildAgentMemoryConfig, getAgentIdentityFiles, normalizeAgentRosterEntry, scaffoldAgent } from "../agents";
@@ -17,7 +17,7 @@ import {
 	resolveSpecialIdentityFiles,
 } from "../identity";
 import { IDENTITY_PRESETS } from "../identity-spec";
-import { parseRuntimeYaml, parseSimpleYaml } from "../yaml";
+import { editYamlConfigFile, parseRuntimeYaml, parseSimpleYaml, parseYamlDocument } from "../yaml";
 
 const TMP = join(tmpdir(), `signet-identity-test-${Date.now()}`);
 const ORIGINAL_HOME = process.env.HOME;
@@ -229,6 +229,26 @@ describe("parseRuntimeYaml", () => {
 		expect(() => parseRuntimeYaml("- value\n")).toThrow("top-level document must be a mapping");
 	});
 
+	test("names the kind and place of a YAML error without repeating the file (#2689)", () => {
+		const file = join(TMP, "agent.yaml");
+		for (const [text, problem] of [
+			["agent: a\nhunter2: 1\r\nhunter2: 2\n", "duplicate key at line 3, column 1"],
+			["agent:\n  key: *hunter2\n", "unresolved alias at line 2, column 8"],
+			["agent:\n  key: @hunter2\n", "bad scalar start at line 2, column 8"],
+			["agent:\n  key: hunter2: x\n", "block as implicit key at line 2, column 8"],
+			['agent: "hunter2\n', "missing char at line 2, column 1"],
+		] as const) {
+			writeFileSync(file, text);
+			const expected = `invalid YAML syntax: ${problem}`;
+			expect(() => parseRuntimeYaml(text)).toThrow(new Error(expected));
+			expect(() => parseYamlDocument(text)).toThrow(new Error(expected));
+			expect(() => editYamlConfigFile(file, () => {})).toThrow(
+				new Error(`${file} is not valid YAML (${expected}); fix it first`),
+			);
+			expect(readFileSync(file, "utf8")).toBe(text);
+		}
+	});
+
 	test("rejects tagged values without emitting source content to stderr", () => {
 		const yamlModule = new URL("../yaml.ts", import.meta.url).href;
 		const secret = "config-redaction-sentinel";
@@ -241,7 +261,7 @@ describe("parseRuntimeYaml", () => {
 						parseRuntimeYaml("auth:\\n  mode: !unexpected ${secret}\\n");
 						process.exitCode = 2;
 					} catch (error) {
-						if (!(error instanceof Error) || error.message !== "invalid YAML syntax") process.exitCode = 3;
+						if (!(error instanceof Error) || error.message !== "invalid YAML syntax: tag resolve failed at line 2, column 9") process.exitCode = 3;
 					}
 				});`,
 			],
