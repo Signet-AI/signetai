@@ -66,7 +66,7 @@ export const WORKSPACE_ENV_KEYS = ["SIGNET_PATH", "SIGNET_WORKSPACE"] as const;
 
 const DEFAULT_AGENTS_DIRNAME = ".agents";
 export const AGENT_CONFIG_FILE = "agent.yaml";
-export const CURRENT_CONFIG_VERSION = 10;
+export const CURRENT_CONFIG_VERSION = 11;
 const RETIRED_AGENT_CONFIG_FILES = ["AGENT.yaml", "config.yaml"] as const;
 
 export function resolveAgentConfigFile(workspace: string): string | null {

@@ -7,7 +7,9 @@ Signet reads operator configuration from `agent.yaml` in the workspace root. `si
 
 ## Startup migrations
 
-When the daemon starts, it upgrades an older `agent.yaml` in place: it renames old keys, moves legacy provider and model settings into `inference`, and removes some retired keys. It keeps the original as `agent.yaml.v<old version>.bak`. If you write a new file by hand, put `configVersion: 10` at the top.
+When the daemon starts, it upgrades an older `agent.yaml` in place: it renames old keys, moves legacy provider and model settings into `inference`, and removes some retired keys. It keeps the original as `agent.yaml.v<old version>.bak`. If you write a new file by hand, put `configVersion: 11` at the top.
+
+The upgrade never changes routing you set up yourself. It turns old memory extraction settings into a target and a `memoryExtraction` workload only if they name a supported provider with a model, and only if `inference` has no policy, task class, or `memoryExtraction` workload yet. In every other case it removes the old settings, logs a warning, and leaves your routing alone. The old settings stay in the `.bak` file. To use them, add a target with a model and bind it under [`inference.workloads`](/configuration/inference-routing/#inferenceworkloads).
 
 If the file has no `configVersion`, the upgrade can turn features you disabled back on. Check your `enabled: false` settings after the first start.
 
