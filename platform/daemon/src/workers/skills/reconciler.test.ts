@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, getDbAccessor, initDbAccessor } from "../../db/owner/accessor";
@@ -831,4 +831,56 @@ describe("single-flight trigger overlap (#1354)", () => {
 			handle.stop();
 		}
 	});
+});
+
+describe("skill file watcher (#2683)", () => {
+	const describeSkill = (skill: string): string | undefined =>
+		getDbAccessor().withReadDb((dbh) =>
+			dbh
+				.prepare<{ description: string }>("SELECT description FROM entities WHERE id = ?")
+				.get(`skill:default:${skill}`),
+		)?.description;
+
+	it("refreshes metadata after an in-place edit and an atomic replacement", async () => {
+		const paths = setup();
+		root = paths.root;
+		db = paths.db;
+		initDbAccessor(db);
+		const skill = "edited-skill";
+		const dir = join(root, "skills", skill);
+		const file = join(dir, "SKILL.md");
+		const text = (description: string): string => `---\nname: ${skill}\ndescription: ${description}\n---\nbody`;
+		mkdirSync(join(dir, "references"), { recursive: true });
+		writeFileSync(file, text("first"));
+		const names: string[] = [];
+		const handle = startReconciler({
+			accessor: getDbAccessor(),
+			pipelineConfig: cfg(),
+			embeddingConfig: emb,
+			fetchEmbedding: async (content) => {
+				names.push(content);
+				return [0.1, 0.2, 0.3];
+			},
+			agentsDir: root,
+		});
+		try {
+			await waitFor(() => describeSkill(skill) === "first");
+			await Bun.sleep(300);
+			writeFileSync(file, text("edited in place"));
+			await waitFor(() => describeSkill(skill) === "edited in place", 10_000);
+
+			writeFileSync(join(dir, "SKILL.md.tmp"), text("replaced"));
+			renameSync(join(dir, "SKILL.md.tmp"), file);
+			await waitFor(() => describeSkill(skill) === "replaced", 10_000);
+
+			writeFileSync(join(root, "skills", "SKILL.md"), text("not a skill directory"));
+			writeFileSync(join(dir, "references", "SKILL.md"), text("nested too deep"));
+			await Bun.sleep(1_000);
+			expect(describeSkill(skill)).toBe("replaced");
+			expect(entityCount("skills") + entityCount("references")).toBe(0);
+			expect(names).toHaveLength(3);
+		} finally {
+			handle.stop();
+		}
+	}, 30_000);
 });
