@@ -1120,6 +1120,8 @@ pub fn step_scan(
                                             && state.stalled_out(1)
                                         {
                                             let rowid = text(&row, "r")?;
+                                            let probed = state.resume_row(&rowid);
+                                            state.settle_row(probed);
                                             state.over_budget.push(format!("{name} row {rowid}"));
                                             last = Some(rowid);
                                         }
@@ -1138,11 +1140,12 @@ pub fn step_scan(
                                 if let Some(last) = last.as_deref()
                                     && scanned_rows > 0
                                 {
-                                    let mut retry = state.clone();
+                                    let mut row = state.resume_row(last);
+                                    let before = row.indexes;
                                     let probed =
                                         tx.with_maintenance_budget(&share(&limits, 4), |tx| {
                                             integrity_index::probe_rows(
-                                                tx, &plans, after, last, &mut state,
+                                                tx, &plans, after, &mut row,
                                             )?;
                                             Ok(tx.has_maintenance_headroom())
                                         });
@@ -1150,24 +1153,25 @@ pub fn step_scan(
                                         Err(error) if paused(&error) => {
                                             cp.object_rowid = after.map(str::to_owned);
                                             if scanned_rows == 1 {
-                                                let before = retry.probed_indexes(last);
-                                                retry = state;
-                                                if retry.probed_indexes(last) > before {
-                                                    retry.stall = None;
-                                                } else if full_slice && retry.stalled_out(1) {
-                                                    retry
+                                                if row.indexes > before {
+                                                    state.stall = None;
+                                                    state.probed = Some(row);
+                                                } else if full_slice && state.stalled_out(1) {
+                                                    state.settle_row(row);
+                                                    state
                                                         .over_budget
                                                         .push(format!("{name} row {last}"));
-                                                    retry.probed = None;
                                                     cp.object_rowid = Some(last.to_owned());
+                                                } else {
+                                                    state.probed = Some(row);
                                                 }
                                             }
-                                            retry.chunk = Some(
+                                            state.chunk = Some(
                                                 u32::try_from(scanned_rows / 2)
                                                     .unwrap_or(u32::MAX)
                                                     .max(1),
                                             );
-                                            cp.object_cursor = retry.encode(&cursor)?;
+                                            cp.object_cursor = state.encode(&cursor)?;
                                             scanned_rows = 0;
                                             scanned_bytes = 0;
                                             phase = IntegrityPhase::TimedOut;
@@ -1176,6 +1180,7 @@ pub fn step_scan(
                                         }
                                         Err(error) => return Err(error),
                                         Ok(roomy) => {
+                                            state.settle_row(row);
                                             if roomy && !stopped && tx.has_maintenance_headroom() {
                                                 state.grow_chunk(normal_chunk);
                                             }

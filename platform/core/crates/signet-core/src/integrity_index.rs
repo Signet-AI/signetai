@@ -61,7 +61,9 @@ pub(crate) struct Stall {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ProbedRow {
     rowid: String,
-    indexes: usize,
+    pub(crate) indexes: usize,
+    missing: u64,
+    findings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -173,11 +175,23 @@ impl ChunkState {
         self.stall.is_none()
     }
 
-    pub(crate) fn probed_indexes(&self, rowid: &str) -> usize {
+    pub(crate) fn resume_row(&mut self, rowid: &str) -> ProbedRow {
         self.probed
-            .as_ref()
+            .take()
             .filter(|probed| probed.rowid == rowid)
-            .map_or(0, |probed| probed.indexes)
+            .unwrap_or_else(|| ProbedRow {
+                rowid: rowid.to_owned(),
+                indexes: 0,
+                missing: 0,
+                findings: Vec::new(),
+            })
+    }
+
+    pub(crate) fn settle_row(&mut self, probed: ProbedRow) {
+        self.missing += probed.missing;
+        for finding in probed.findings {
+            self.note(finding);
+        }
     }
 
     pub(crate) fn problems(&self) -> u64 {
@@ -950,8 +964,7 @@ pub(crate) fn probe_rows(
     tx: &mut Tx<'_>,
     plans: &[IndexPlan],
     after: Option<&str>,
-    last: &str,
-    state: &mut ChunkState,
+    probed: &mut ProbedRow,
 ) -> Result<()> {
     let invalid = || Error::Invalid("Invalid rowid range".into());
     let low = match after {
@@ -961,12 +974,8 @@ pub(crate) fn probe_rows(
         },
         None => i64::MIN,
     };
-    let high = last.parse::<i64>().map_err(|_| invalid())?;
-    for (index, plan) in plans.iter().enumerate().skip(state.probed_indexes(last)) {
-        state.probed = Some(ProbedRow {
-            rowid: last.to_owned(),
-            indexes: index,
-        });
+    let high = probed.rowid.parse::<i64>().map_err(|_| invalid())?;
+    for plan in plans.iter().skip(probed.indexes) {
         let rows = tx.query(
             &plan.probe_sql(),
             Params::Positional(&[Value::Integer(low), Value::Integer(high)]),
@@ -977,15 +986,16 @@ pub(crate) fn probe_rows(
             .and_then(|n| u64::try_from(n).ok())
             .ok_or_else(|| Error::Invalid("Invalid index probe count".into()))?;
         if missing > 0 {
-            state.missing += missing;
-            state.note(format!(
-                "index {} is missing {missing} entries for rows {}..={last}",
+            probed.missing += missing;
+            probed.findings.push(format!(
+                "index {} is missing {missing} entries for rows {}..={}",
                 plan.name,
-                after.unwrap_or("start")
+                after.unwrap_or("start"),
+                probed.rowid
             ));
         }
+        probed.indexes += 1;
     }
-    state.probed = None;
     Ok(())
 }
 
