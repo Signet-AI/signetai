@@ -966,6 +966,7 @@ interface SourceHealth {
 		readonly deletedArtifacts: number;
 		readonly retainedArtifacts: number;
 		readonly orphanChunks: number;
+		readonly orphanChunksIsMinimum: boolean;
 	};
 	readonly semantic: {
 		readonly entities: number;
@@ -1028,7 +1029,7 @@ async function sourceHealth(
 						agentId,
 					)
 				: { status: "clear" as const, issues: [] };
-		const [artifactSummary, discordSummary, semantic, orphanChunks] = await Promise.all([
+		const [artifactSummary, discordSummary, semantic, orphans] = await Promise.all([
 			artifactHealthSummary(source, agentId, scope),
 			discordHealthSummary(source, agentId, scope),
 			semanticHealthSummary(source, agentId, scope),
@@ -1049,7 +1050,7 @@ async function sourceHealth(
 			failures: artifactSummary.failures.total,
 			checkpoints: discordSummary.checkpoints,
 			retainedArtifacts: artifactSummary.retainedArtifacts,
-			orphanChunks,
+			orphanChunks: orphans.count,
 		});
 		return {
 			...projected,
@@ -1063,7 +1064,8 @@ async function sourceHealth(
 			purge: {
 				deletedArtifacts: artifactSummary.deletedArtifacts,
 				retainedArtifacts: artifactSummary.retainedArtifacts,
-				orphanChunks,
+				orphanChunks: orphans.count,
+				orphanChunksIsMinimum: orphans.isMinimum,
 			},
 			semantic,
 			...(importExtraction ? { importExtraction } : {}),
@@ -1080,7 +1082,12 @@ async function sourceHealth(
 			chunkCoverage: stats.artifacts > 0 ? Math.min(1, stats.chunks / stats.artifacts) : stats.chunks > 0 ? 1 : 0,
 			failures: { total: 0, recoverable: 0 },
 			checkpoints: { total: 0, partial: 0, stale: 0 },
-			purge: { deletedArtifacts: 0, retainedArtifacts: 0, orphanChunks: stats.artifacts === 0 ? stats.chunks : 0 },
+			purge: {
+				deletedArtifacts: 0,
+				retainedArtifacts: 0,
+				orphanChunks: stats.artifacts === 0 ? stats.chunks : 0,
+				orphanChunksIsMinimum: true,
+			},
 			semantic: {
 				entities: 0,
 				aspects: 0,
@@ -1095,26 +1102,32 @@ async function sourceHealth(
 	}
 }
 const SOURCE_HEALTH_PAGE_ROWS = 500;
+const SOURCE_HEALTH_PAGES = 20;
 
 async function pagedSourceHealthRows<Row extends { readonly rowid: number }>(
 	read: (afterRowid: number, limit: number) => Promise<readonly Row[]>,
 	visit: (rows: readonly Row[]) => void,
-): Promise<void> {
+): Promise<{ readonly complete: boolean }> {
 	let cursor = 0;
-	for (let page = 0; page < 20; page++) {
+	for (let page = 0; page < SOURCE_HEALTH_PAGES; page++) {
 		const rows = await read(cursor, SOURCE_HEALTH_PAGE_ROWS);
 		visit(rows);
 		const last = rows.at(-1);
-		if (!last || rows.length < SOURCE_HEALTH_PAGE_ROWS) return;
+		if (!last || rows.length < SOURCE_HEALTH_PAGE_ROWS) return { complete: true };
 		cursor = last.rowid;
 	}
-	throw new Error("Source health exceeds the 10000-row admission limit");
+	return { complete: (await read(cursor, 1)).length === 0 };
 }
 
-async function sourceOrphanChunks(source: SignetSourceEntry, agentId: string, scope?: ReadScope): Promise<number> {
+async function sourceOrphanChunks(
+	source: SignetSourceEntry,
+	agentId: string,
+	scope?: ReadScope,
+): Promise<{ readonly count: number; readonly isMinimum: boolean }> {
 	const livePaths = await liveSourceArtifactPaths(source, agentId, scope);
+	if (livePaths === null) return { count: 0, isMinimum: true };
 	let orphans = 0;
-	await pagedSourceHealthRows(
+	const { complete } = await pagedSourceHealthRows(
 		async (afterRowid, limit) =>
 			(
 				await sourceRead(
@@ -1127,16 +1140,16 @@ async function sourceOrphanChunks(source: SignetSourceEntry, agentId: string, sc
 			for (const chunk of rows) if (!sourceChunkMatchesLiveArtifact(source, chunk, livePaths)) orphans++;
 		},
 	);
-	return orphans;
+	return { count: orphans, isMinimum: !complete };
 }
 
 async function liveSourceArtifactPaths(
 	source: SignetSourceEntry,
 	agentId: string,
 	scope?: ReadScope,
-): Promise<ReadonlySet<string>> {
+): Promise<ReadonlySet<string> | null> {
 	const paths = new Set<string>();
-	await pagedSourceHealthRows(
+	const { complete } = await pagedSourceHealthRows(
 		async (afterRowid, limit) =>
 			(
 				await sourceRead(
@@ -1156,7 +1169,7 @@ async function liveSourceArtifactPaths(
 			for (const row of rows) paths.add(normalizeSourcePath(row.sourcePath));
 		},
 	);
-	return paths;
+	return complete ? paths : null;
 }
 
 function sourceChunkMatchesLiveArtifact(

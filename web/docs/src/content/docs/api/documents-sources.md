@@ -274,7 +274,7 @@ Return one source, its stats, and its health diagnostics.
     "chunkCoverage": 0.6,
     "failures": { "total": 1, "recoverable": 1 },
     "checkpoints": { "total": 20, "partial": 1, "stale": 0 },
-    "purge": { "deletedArtifacts": 0, "retainedArtifacts": 0, "orphanChunks": 0 },
+    "purge": { "deletedArtifacts": 0, "retainedArtifacts": 0, "orphanChunks": 0, "orphanChunksIsMinimum": false },
     "semantic": {
       "entities": 12,
       "aspects": 3,
@@ -288,6 +288,8 @@ Return one source, its stats, and its health diagnostics.
   }
 }
 ```
+
+`purge.orphanChunks` counts chunks whose artifact is gone. The check reads at most 10,000 artifacts and 10,000 chunks. When a source has more, `purge.orphanChunksIsMinimum` is `true`: the real count can be higher. With more than 10,000 artifacts no chunk can be ruled an orphan, so the count is `0`.
 
 The first matching row applies:
 
