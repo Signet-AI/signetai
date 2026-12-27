@@ -120,7 +120,7 @@ type StatementOwner = {
 	readonly lend: (statement: BorrowedStatement) => void;
 };
 const connectionStatementOwners = new WeakMap<SqliteDatabase, StatementOwner>();
-function statementOwner(connection: SqliteDatabase): StatementOwner {
+export function statementOwner(connection: SqliteDatabase): StatementOwner {
 	const owner = connectionStatementOwners.get(connection);
 	if (!owner) throw new Error("SQLite statement owner is missing");
 	return owner;
