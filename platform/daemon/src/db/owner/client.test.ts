@@ -3154,7 +3154,7 @@ test("readonly single-row owner queries finalize before closing their connection
 }, 20000);
 
 describe("DB owner job state", () => {
-	test("an unreadable job state is reported once and never fails or kills the owner", async () => {
+	test("an unreadable job state is reported once per episode and never fails or kills the owner", async () => {
 		const database = makeDb();
 		const owner = Bun.spawn([process.execPath, join(import.meta.dir, "db-owner-worker.ts")], {
 			env: {
@@ -3220,6 +3220,12 @@ describe("DB owner job state", () => {
 				expect(answer).toMatchObject({ outcome: "completed", result: [{ n: 1 }] });
 				expect(answer).not.toHaveProperty("relabelState");
 			}
+			await run("repair", "write", query("CREATE TABLE org_job_events(seq INTEGER PRIMARY KEY, job_id TEXT)", "run"));
+			expect(await run("repaired", "read", query("SELECT 1 AS n"))).toMatchObject({
+				relabelState: { unsettled: false },
+			});
+			await run("break-again", "write", query("ALTER TABLE org_job_events RENAME TO set_aside", "run"));
+			expect(await run("third", "read", query("SELECT 1 AS n"))).not.toHaveProperty("relabelState");
 			expect(await run("own-error", "read", query("SELECT * FROM absent_table"))).toMatchObject({
 				outcome: "failed",
 				error: { message: expect.stringContaining("absent_table") },
@@ -3231,6 +3237,6 @@ describe("DB owner job state", () => {
 			await reading;
 			rmSync(database.directory, { recursive: true, force: true });
 		}
-		expect((await diagnostics).match(/job state unavailable/g)).toHaveLength(1);
+		expect((await diagnostics).match(/job state unavailable/g)).toHaveLength(2);
 	}, 60_000);
 });
