@@ -773,6 +773,7 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 				method: "POST",
 				body: JSON.stringify({
 					harness: options.harness,
+					project: options.project,
 					messageCount: options.messageCount,
 					sessionKey,
 					sessionContext,
