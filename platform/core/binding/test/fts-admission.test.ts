@@ -2237,6 +2237,7 @@ test("cancel retries a failed recompute", () => {
 		expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_failed");
 		officerJob(raw, "job_recompute", "cancel");
 		expect(status(raw, "job_recompute")).toBe("running");
+		expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_pending");
 		executeTurn(raw, "job_recompute", "alice");
 		expect(status(raw, "job_recompute")).toBe("complete");
 	} finally {
@@ -2281,6 +2282,97 @@ test("a job on another target does not change a point read", () => {
 		drainAdmission(raw);
 		expect(settledLook(raw, "alice", "N1", unrelated).changed).toBe(false);
 		expect(settledLook(raw, "alice", "S3", target).changed).toBe(true);
+	} finally {
+		raw.close();
+	}
+});
+
+const restoreParams =
+	'{"since":"2026-12-01","until":"2026-12-09","cause":"classification_failed","target":{"kind":"agent","id":"alice","agentId":"alice"}}';
+
+function seedStartedRepair(raw: Database, id: string, kind: string, params: string, progress: string): void {
+	raw
+		.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at,started_at,finished_at) VALUES(?,?,'failed',?,?,'2026-12-09','2026-12-09','2026-12-09')",
+		)
+		.run(id, kind, params, progress);
+}
+
+test("a retried supersede repair stays fenced until it completes", () => {
+	for (const [id, kind, params, progress] of [
+		["job_restore", "supersede-restore", restoreParams, '{"cursor":null}'],
+		["job_supersede_audience_repair", "supersede-audience-repair", "{}", '{"rowid":0}'],
+	] as const) {
+		const { raw } = sessionFixture();
+		try {
+			raw.exec(seedShared);
+			const search = () => outcome(() => keywordSearch(raw, "filler", 5));
+			seedStartedRepair(raw, id, kind, params, progress);
+			expect(search()).toBe("classification_failed");
+			officerJob(raw, id, "cancel");
+			expect(search()).toBe("classification_pending");
+			for (let turn = 0; turn < 50 && status(raw, id) !== "complete"; turn++)
+				isolationCall(coreHandle(raw), "classification.mutate", {
+					op: "execute",
+					requestId: crypto.randomUUID(),
+					now: new Date().toISOString(),
+					principal:
+						kind === "supersede-restore" ? { kind: "systemJob", jobId: id, agentId: "alice" } : { kind: "local" },
+					jobId: id,
+				});
+			expect(status(raw, id)).toBe("complete");
+			expect(search()).toBe("served");
+		} finally {
+			raw.close();
+		}
+	}
+});
+
+test("a failed label job that rearms an unfinished audience repair keeps it fenced", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(seedShared);
+		const repair = "job_supersede_audience_repair";
+		seedStartedRepair(raw, repair, "supersede-audience-repair", "{}", '{"rowid":1}');
+		const apply = stageClassification(raw, "cls_shared", sessionTarget);
+		failMidJob(raw, apply);
+		recover(raw, apply, "cancelled");
+		expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_pending");
+	} finally {
+		raw.close();
+	}
+});
+
+test("every retried label job stays fenced before its next turn", () => {
+	const { raw } = sessionFixture();
+	try {
+		const search = () => outcome(() => keywordSearch(raw, "filler", 5));
+		const retriedBeforeAnyTurn = (jobId: string) => {
+			expect(search()).toBe("classification_failed");
+			officerJob(raw, jobId, "cancel");
+			expect(search()).toBe("classification_pending");
+		};
+		const failAgain = (jobId: string) => {
+			for (let turn = 0; turn < 10 && status(raw, jobId) !== "failed"; turn++) officerJob(raw, jobId, "record-error");
+		};
+		const finish = (jobId: string, done: string) => {
+			for (let turn = 0; turn < 200 && status(raw, jobId) !== done; turn++) executeTurn(raw, jobId, "alice");
+			expect(status(raw, jobId)).toBe(done);
+			drainAdmission(raw);
+		};
+		const apply = stageClassification(raw, "cls_shared", sessionTarget);
+		failMidJob(raw, apply);
+		retriedBeforeAnyTurn(apply);
+		failAgain(apply);
+		retriedBeforeAnyTurn(apply);
+		finish(apply, "cancelled");
+		runJob(raw, stageClassification(raw, "cls_shared", sessionTarget), "alice");
+		drainAdmission(raw);
+		const removal = stageRemoval(raw, sessionTarget, "cls_shared");
+		failMidJob(raw, removal);
+		retriedBeforeAnyTurn(removal);
+		finish(removal, "complete");
+		expect(search()).toBe("served");
 	} finally {
 		raw.close();
 	}

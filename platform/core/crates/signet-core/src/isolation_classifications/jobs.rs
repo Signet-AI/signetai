@@ -888,7 +888,7 @@ impl Store<'_, '_> {
             }
             if self.supersede_restore_status(job_id)?.as_deref() == Some("failed") {
                 self.run(
-                    "UPDATE org_jobs SET status='pending',error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
+                    "UPDATE org_jobs SET status=CASE WHEN started_at IS NULL THEN 'pending' ELSE 'running' END,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
                     &[restore_job_id(job_id).into()],
                 )?;
             }
@@ -1056,8 +1056,8 @@ impl Store<'_, '_> {
         actor: &Actor,
         job_id: &str,
     ) -> Result<Option<ClassificationJobProgress>> {
-        let Some(job) = self.one(
-            "SELECT kind FROM org_jobs WHERE id=? AND status='failed' AND kind IN ('recompute','supersede-audience-repair','supersede-restore') AND (? IS NULL OR json_extract(params_json,'$.agentId')=?)",
+        let Some(_) = self.one(
+            "SELECT 1 FROM org_jobs WHERE id=? AND status='failed' AND kind IN ('recompute','supersede-audience-repair','supersede-restore') AND (? IS NULL OR json_extract(params_json,'$.agentId')=?)",
             &[
                 job_id.into(),
                 actor.bound_agent_id.clone().into(),
@@ -1067,14 +1067,9 @@ impl Store<'_, '_> {
         else {
             return Ok(None);
         };
-        let state = if text(&job, "kind") == Some("recompute") {
-            "running"
-        } else {
-            "pending"
-        };
         self.run(
-            "UPDATE org_jobs SET status=?,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
-            &[state.into(), job_id.into()],
+            "UPDATE org_jobs SET status=CASE WHEN kind='recompute' OR started_at IS NOT NULL THEN 'running' ELSE 'pending' END,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
+            &[job_id.into()],
         )?;
         Ok(Some(progress(
             job_id,
