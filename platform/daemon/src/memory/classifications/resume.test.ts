@@ -9,6 +9,7 @@ import { runStartupRecoveryAsync } from "../../db/integrity/startup-recovery";
 import type { DbAccessor } from "../../db/owner/accessor";
 import {
 	classificationCall,
+	type ClassificationResumption,
 	mutation,
 	ownerClassificationCall,
 	startClassificationResumption,
@@ -39,6 +40,7 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 			},
 			{ operation: "test.foreground-state", lane: "read", workloadClass: "foreground", deadlineMs: 5000 },
 		).result;
+	let resumption: ClassificationResumption | undefined;
 	try {
 		await first.initialize(directory);
 		await repairVectorAdmissionThroughOwner(first);
@@ -95,7 +97,7 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 				withWriteDbAsync: unavailable,
 				close: unavailable,
 			};
-			const resumption = startClassificationResumption(ownerClassificationCall(second));
+			resumption = startClassificationResumption(ownerClassificationCall(second));
 			const classified = resumption.recovered;
 			const report = await runStartupRecoveryAsync(accessor, { owner: second });
 			expect(report.recoveryPhase).toBe("complete");
@@ -116,6 +118,7 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 		).toBe(true);
 		expect(await query(second)).toEqual({ status: "complete", remaining: 0 });
 	} finally {
+		await resumption?.stop();
 		await first.close();
 		await second.close();
 		rmSync(directory, { recursive: true, force: true });
