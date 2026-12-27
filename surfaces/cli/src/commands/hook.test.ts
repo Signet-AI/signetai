@@ -1242,3 +1242,23 @@ describe("hook stop", () => {
 		expect(run.stderr.join("")).not.toBe("");
 	});
 });
+
+test("pre-compaction sends the explicit project to the daemon", async () => {
+	let sent: unknown;
+	const program = new Command();
+	registerHookCommands(program, {
+		AGENTS_DIR: "/nonexistent",
+		fetchDaemonResult: async <T>(_path: string, opts?: RequestInit) => {
+			sent = JSON.parse(String(opts?.body));
+			return { ok: true, data: {} as T };
+		},
+		readStaticIdentity: () => null,
+		stdin: Readable.from([JSON.stringify({ session_id: "sess", cwd: "/work/other" })]),
+	});
+
+	await program.parseAsync(["hook", "pre-compaction", "-H", "codex", "--project", "/work/explicit"], {
+		from: "user",
+	});
+
+	expect(sent).toMatchObject({ project: "/work/explicit" });
+});
