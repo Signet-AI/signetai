@@ -69,8 +69,8 @@ imported as a transcript. Other files are imported as documents, if the
 Each file can be up to 25 MiB. Signet keeps the original under `data/imports/`,
 then tries to remove the file from `files/`. Keep your own copy elsewhere.
 
-- Files that were in `files/` before the inbox first turned on are not
-  imported. Move them out, wait a few seconds, then move them back.
+- The inbox turns on the first time `files/` is empty. If older files are in
+  it, move them out, wait a few seconds, then move them back.
 - A copy of an already imported file, with the same name and content, is removed
   if the kept original matches it. Otherwise the copy stays in `files/`.
 - A folder, an empty, oversized, or unreadable file, or an unsupported format is

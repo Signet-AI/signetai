@@ -118,6 +118,10 @@ This works for release builds on macOS and Windows, and for the AppImage on Linu
 
 After 1.0.1, the daemon moves a v1 workspace to the v2 layout when it first starts. The workspace root stays the same. If the upgrade is blocked, the daemon keeps running on v1 and `signet status` shows the reason. If the daemon does not start, do not delete `.workspace-layout-upgrade.json`; recovery needs it. See [Upgrade a v1 workspace](/workspace-v2/#upgrade-a-v1-workspace).
 
+## Configuration file name
+
+After 1.0.1, Signet reads only `agent.yaml`. If your workspace has an `AGENT.yaml` or `config.yaml` instead, rename it to `agent.yaml` before you restart the daemon. Otherwise the daemon refuses to start.
+
 ## Retired inference settings
 
 On first start, the daemon also moves older model settings in `agent.yaml` to `inference`. Run `signet route doctor` to find targets that no longer work. If you used the `command` executor or another provider that Signet no longer supports, configure a new target under `inference.targets`. See [Retired executors](/configuration/inference-routing/#retired-executors).

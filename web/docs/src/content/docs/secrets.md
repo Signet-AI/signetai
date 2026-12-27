@@ -3,7 +3,7 @@ title: "Secrets"
 description: "Store and use sensitive values without writing them into configuration or prompts."
 ---
 
-Signet keeps secrets in an encrypted store in your workspace. The CLI and API show secret names and status, never stored values.
+Signet keeps secrets in an encrypted store in your workspace. The CLI and API list secret names, not values.
 
 ## Basic commands
 
@@ -19,9 +19,9 @@ signet secret has OPENAI_API_KEY
 signet secret delete OPENAI_API_KEY
 ```
 
-These work whether or not the daemon is running.
+These work whether or not the daemon is running. You can also add and delete secrets in the dashboard under **Settings → Secrets**.
 
-Use a stored value from `agent.yaml` by reference:
+To use a stored key for embeddings, reference it in `agent.yaml`:
 
 ```yaml
 embedding:
@@ -32,15 +32,15 @@ Do not place provider keys directly in YAML, shell history, screenshots, task pr
 
 ## Use a secret in a command
 
-`signet secret exec` runs a command with the secrets you name in its environment. Put every `--secret` before the command:
+`signet secret exec` runs a command with secrets from Signet's own store in its environment. Put every `--secret` before the command:
 
 ```bash
 signet secret exec --secret DEPLOY_TOKEN my-deploy-script --env prod
 ```
 
-The program must read the secret from its environment; `$DEPLOY_TOKEN` on the command line is not expanded. `--timeout` sets the run limit in seconds (default 300, maximum 1800).
+The program must read the secret from its environment. Shell syntax such as `$DEPLOY_TOKEN`, pipes, and redirects does not work in the command; put it in a script. `--timeout` sets the run limit in seconds (default 300, maximum 1800).
 
-With the daemon running, the command is usually queued and the CLI prints a job ID. Check it with:
+With the daemon running, the CLI usually queues the command and prints a job ID. Check it with:
 
 ```bash
 signet secret exec-status <job-id>
@@ -50,6 +50,8 @@ Without the daemon, the command runs directly and prints its result.
 
 Any program that receives a secret can disclose it. Treat its output as sensitive.
 
+Agents can do the same through the MCP tools [`secret_list`](/mcp/#secret_list) and [`secret_exec`](/mcp/#secret_exec).
+
 ## External providers
 
 Signet can also use 1Password and Bitwarden. Both need a running daemon.
@@ -57,17 +59,14 @@ Signet can also use 1Password and Bitwarden. Both need a running daemon.
 ```bash
 # 1Password, with a service account token
 signet secret onepassword connect
-signet secret onepassword status
-signet secret onepassword vaults
+signet secret onepassword import
 
 # Bitwarden, with a session token
 bw unlock --raw | signet secret bitwarden connect --session-stdin
-signet secret bitwarden status
 signet secret bitwarden use bitwarden
-signet secret bitwarden use local
 ```
 
-`bitwarden use` switches the active provider. Keep service and session tokens out of process arguments and committed files. For importing, migrating, and disconnecting, see [`signet secret`](/cli/integrations-security/#signet-secret).
+`onepassword import` copies password fields into Signet's store. `bitwarden use bitwarden` saves new secrets in Bitwarden; `bitwarden use local` switches back. Keep service and session tokens out of process arguments and committed files. For every command, see [`signet secret`](/cli/integrations-security/#signet-secret).
 
 ## Storage and recovery
 
@@ -77,9 +76,11 @@ Secrets are stored in `$SIGNET_WORKSPACE/.secrets/`. Keep this directory private
 - Windows: Credential Manager.
 - Linux: Secret Service, such as GNOME Keyring or KWallet.
 
-On a headless Linux host with no Secret Service, Signet derives the key from a machine ID saved in `.secrets/.machine-id`. This is much weaker than a keychain: anyone who copies the whole `.secrets/` directory can decrypt it. When a keychain becomes available, Signet moves the store to it the next time a secret is used or saved.
+On a Linux host with no Secret Service, such as a headless server, everything needed to read the secrets is in `.secrets/`. Protect that directory and its backups as you would the secrets themselves.
 
-To back up or move a workspace, take `.secrets/`. If the key is in your keychain, take that entry too; the secrets can't be decrypted without it.
+To back up your secrets, copy `.secrets/`. If the key is in your keychain, back up that entry too; the secrets can't be decrypted without it.
+
+The keychain entry works only for the workspace path it was made for. After you move a workspace to another path, remove `.secrets/` from the new location, add your secrets again, and sign in to your AI providers again. Have the values ready before you move, because Signet doesn't print them.
 
 ## Use secrets over HTTP
 
@@ -89,6 +90,6 @@ The routes under `/api/secrets` list, store, and delete secrets, run commands, a
 
 ### Signet reports a locked keyring
 
-Background reads never open a password prompt. Unlock your system keychain, then retry.
+Unlock your system keychain, then retry.
 
 On macOS, if the login keychain is already unlocked, open Keychain Access and give the program that needs it access to the `ai.signet.secrets` item: the `signet` executable for the CLI, or the bundled Bun runtime for Signet Desktop. When you save an API key or sign in to a provider in the dashboard, Signet can ask for access itself. Choose **Always Allow**; a one-time **Allow** does not last.

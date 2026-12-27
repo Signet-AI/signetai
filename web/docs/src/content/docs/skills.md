@@ -14,7 +14,7 @@ signet skill list
 # Search installed skills and GitHub
 signet skill search browser
 
-# Install a skill by name or from a repository
+# Install every skill in a GitHub repository
 signet skill install owner/repository
 
 # Print an installed SKILL.md
@@ -24,7 +24,9 @@ signet skill show browser-use
 signet skill uninstall browser-use
 ```
 
-Start the daemon before you install. Without it, the skill goes to a global skills folder, which may not be your workspace.
+Installed skills go to `~/.agents/skills/`, the skills folder of the default workspace. If your workspace is elsewhere, move them to its `skills/` folder.
+
+Some connectors link your workspace skills into the harness. After you add a skill, run `signet sync` to update the links.
 
 You can also browse installed skills on the dashboard's [Skills page](/dashboard/#skills).
 
@@ -38,21 +40,21 @@ $SIGNET_WORKSPACE/skills/
     └── SKILL.md
 ```
 
-`SKILL.md` is Markdown with YAML frontmatter. Say when to use the skill, what inputs it expects, what it must not do, and how to check the result.
+`SKILL.md` is Markdown with YAML frontmatter. Give `name` the same value as the directory. Say when to use the skill, what inputs it expects, what it must not do, and how to check the result.
 
 ```markdown
 ---
 name: release-notes
 description: Draft release notes from merged pull requests.
 version: 0.1.0
-user_invocable: true
-arg_hint: "<release range>"
 ---
 
 # Release notes
 
 Use when the caller asks for release-note drafting.
 ```
+
+Signet comes with the `dreaming` and `onboarding` skills. `signet sync` and updates overwrite them, so put your changes in a skill with another name.
 
 ## Safety
 
@@ -67,10 +69,4 @@ Indexing is on by default. These settings are under `memory.pipelineV2` in `agen
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | `procedural.enabled` | `true` | | Index installed skills |
-| `procedural.reconcileIntervalMs` | `60000` | 10000–600000 | Time between checks for changed skills |
-
-## Memory skills
-
-Some installations include `remember` and `recall` skills. Where a harness exposes them, `/remember` and `/recall` do the same as `signet remember` and `signet recall`. Run `signet skill list` to see which skills your workspace has.
-
-Use remember for durable facts, preferences, and decisions, not for transient task progress. Use recall when you need context that was not surfaced automatically. For options, see [Memory and search commands](/cli/memory-search/).
+| `procedural.reconcileIntervalMs` | `60000` | 10000–600000 | Milliseconds between checks for added and removed skills |

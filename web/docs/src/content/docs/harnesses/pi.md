@@ -49,7 +49,6 @@ Start a new Pi process after connecting so it loads the extension.
 | `session_before_compact` | Records a checkpoint. | [`pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) |
 | `session_compact` | Sends the compaction summary and requests fresh session context. | [`compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete), `session-start` |
 | `session_before_switch`, `session_before_fork` | Ends the previous session with its transcript. | [`session-end`](/api/sessions-hooks/#post-apihookssession-end) |
-| `session_switch`, `session_fork` | Starts the new session. | `session-start` |
 | `session_shutdown` | Ends the current session with its transcript. | `session-end` |
 
 How these events count as turn and final boundaries is in [Turn and final boundaries](/hooks/#turn-and-final-boundaries).

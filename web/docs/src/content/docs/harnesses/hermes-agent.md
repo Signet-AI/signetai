@@ -112,12 +112,12 @@ Memories, transcripts, and the copies of Hermes memory files stay in Signet. Ses
 
 ## Troubleshooting
 
-**Install warns that it could not safely patch `memory.provider`.** Run `hermes config set memory.provider signet`, then connect again.
+**Connect fails with "not activated in Hermes config".** Signet could not safely edit `config.yaml`. Put `provider: signet` on its own indented line under `memory:`, then connect again.
 
 **Hermes reports an unknown tool for `memory_search` or another Signet tool.** The provider copy is stale or Hermes was not restarted. Run `signet connect hermes-agent` again, restart Hermes, and run `signet doctor hermes`.
 
 **Install fails with a group policy error.** `SIGNET_AGENT_READ_POLICY` is `group` but no group is set. Set `SIGNET_AGENT_POLICY_GROUP`, or create the agent first with `signet agent create`.
 
-**`signet doctor hermes` suggests a setup command that fails.** On an existing workspace, `signet setup --harness hermes-agent` stops and asks for `--non-interactive`. Run `signet connect hermes-agent` instead ([#2277](https://github.com/Signet-AI/signetai/issues/2277)).
+**`signet doctor hermes` reports that Hermes tool routing failed, but the tools work.** Run the check with Hermes's own Python: `PYTHON="$HOME/.hermes/hermes-agent/venv/bin/python" signet doctor hermes`. If a check still fails, run `signet connect hermes-agent`, not the setup command it suggests ([#2277](https://github.com/Signet-AI/signetai/issues/2277)).
 
 **Prompt recall shows up one turn late.** The daemon was slow to answer, so Hermes went ahead without it. Check `signet status`.

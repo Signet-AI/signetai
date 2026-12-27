@@ -121,9 +121,6 @@ index, up to 1000.
 }
 ```
 
-An unknown document returns an empty `chunks` array, or `404` in organization
-mode.
-
 ### DELETE /api/documents/:id
 
 Soft-delete a document and the memories derived from it. A memory linked
@@ -160,9 +157,14 @@ without turning it into saved memories. Source kinds are `obsidian`,
 | `POST /api/sources/discord` | `connectors`; also `admin` when `syncMode` is `desktop-cache` or `desktopCachePath` is set. |
 | `POST /api/sources/github`, `notion`, `web` | `connectors` |
 | `GET /api/sources/:sourceId/snapshot`, `POST /api/sources/:sourceId/snapshot/import` | `connectors` |
-| `DELETE /api/sources/:sourceId`, `PATCH /api/sources/:sourceId`, `POST /api/sources/:sourceId/reindex` | `connectors`; a `PATCH` that sets an Obsidian `root` or a Discord `desktopCachePath` also needs `admin`. In a claimed organization, that `PATCH` runs on the instance host, or remotely with the `sources.filesystem` [remote feature](/api/organization/#remote-features) and an unrestricted administrator session. |
+| `DELETE /api/sources/:sourceId`, `PATCH /api/sources/:sourceId`, `POST /api/sources/:sourceId/reindex` | `connectors`; a `PATCH` that sets an Obsidian `root` or a Discord `desktopCachePath` also needs `admin`. |
 | `POST /api/sources/import` | `documents`; the `paths` field also requires `admin`. |
 | `/api/sources/imports` and everything below it | `modify` |
+
+In a claimed organization, the pickers and `paths` imports run only on the
+instance host. Adding an Obsidian, Discord, or GitHub source, or setting a host
+path with `PATCH`, also runs there, or remotely when the matching
+[remote feature](/api/organization/#remote-features) is allowed.
 
 **Private workspace paths**
 
@@ -191,11 +193,10 @@ or update a source and queue an index job. They return `202`:
 }
 ```
 
-`created` is `false` when an existing source with the same ID was updated.
-When an index job with the same settings is already queued or running, `job` is
-that job; new settings cancel it and `job` is its replacement. Posting the same
-root, guild set, repo set, `tokenRef`, or URL again updates the existing source;
-omitted fields keep their stored values.
+Posting the same root, guild set, repo set, `tokenRef`, or URL again updates the
+existing source and returns `created: false`; omitted fields keep their stored
+values. If a job with the same settings is already queued or running, `job` is
+that job.
 Validation failures return `400` with an `error` message and do not change the
 source. Indexing runs after the response, so fetch and sync failures do not
 appear in it.
@@ -203,8 +204,7 @@ appear in it.
 The `source` object has `id`, `kind`, `name`, `root`, `enabled`, `mode`,
 `createdAt`, `updatedAt`, `lastIndexedAt`, `excludeGlobs`, `providerSettings`,
 `capabilities` (`{ "reindex": boolean, "move": boolean }`), and, when
-recorded, `agentId` and
-`authorUserId`. Outside organization mode it also has `generation`.
+recorded, `agentId` and `authorUserId`.
 
 ### GET /api/sources
 
@@ -232,7 +232,7 @@ health, and current index job.
       "excludeGlobs": ["**/.obsidian/**", "**/.trash/**", "**/.hermes/**", "**/.*/**", "**/.*"],
       "stats": { "artifacts": 42, "chunks": 108, "indexed": 42, "hasEligibleUnconsumedEvidence": false },
       "health": { "status": "healthy", "...": "see GET /api/sources/:sourceId/health" },
-      "indexJob": null
+      "indexJob": { "status": "complete", "...": "see Index job" }
     }
   ]
 }
@@ -243,17 +243,18 @@ Sources being deleted are omitted. In organization mode, `indexJob` is always
 
 **Index job**
 
-`indexJob` is the most recent index job for the source, or `null`:
+`indexJob` is the source's most recent index job since the daemon started. It is
+missing when there is none.
 
 | Field | Notes |
 |-------|-------|
 | `status` | `queued`, `running`, `complete`, `paused`, or `error`. |
 | `queuedAt`, `startedAt`, `finishedAt` | ISO timestamps. |
-| `lastRunAt` | When the last run ended. A scheduled run that finds nothing new updates only this field. |
+| `lastRunAt` | When the last run ended, including scheduled runs that found nothing new. |
 | `scanned`, `total`, `indexed`, `currentPath` | Progress. |
 | `statusMessage` | For example `embeddings pending - provider down` while embeddings wait for the provider. |
 | `partial`, `pauseReason`, `resumeFrontier` | Set on a `paused` job, a vault scan that was incomplete. `pauseReason` is `provider_unavailable` when the embedding provider is unavailable, otherwise a sentence. `resumeFrontier` is the file path the next scan resumes from, or `null`. |
-| `error` | Set on an `error` job. |
+| `error` | Set on an `error` job. Items that were indexed stay. |
 
 ### GET /api/sources/:sourceId/health
 
@@ -298,9 +299,6 @@ The first matching row applies:
 | `unknown` | The source could not be inspected. `error` explains why. |
 | `empty` | The source has no artifacts, chunks, or imported conversations. |
 
-With `unknown`, some values can be missing or placeholders. `stats.error` is
-set when the source statistics could not be read.
-
 - `checkpoints` and `latestCheckpointAt` are populated only for Discord.
 - `failures` counts recorded fetch failures.
 - `importedConversations`, for `import` sources, counts the live conversations
@@ -326,8 +324,7 @@ paths, for use with a `paths`-based [`POST /api/sources/import`](#post-apisource
 
 **Errors**: `400 Native file picking is local-only` for a non-loopback
 request; `501` when no picker is available. On macOS the picker needs a
-desktop login session and Automation permission. `SIGNET_FILE_PICKER`
-overrides the picker command.
+desktop login session and Automation permission.
 
 ### POST /api/sources/pick-directory
 
@@ -337,8 +334,7 @@ Open the native folder picker on the daemon host and return the chosen path.
 
 **Response**: `{ "path": "/home/user/ObsidianVault" }`
 
-**Errors**: `501` when no picker is available. The error says how to fix it.
-`SIGNET_DIRECTORY_PICKER` overrides the picker command.
+**Errors**: `501` when no picker is available.
 
 ### POST /api/sources/obsidian
 
@@ -394,8 +390,7 @@ What each mode indexes:
 - `rest`: guilds, channels, forums, threads, members, and messages, with the
   optional content selected above.
 - `gateway-tail`: message, channel, thread, and member changes as they happen.
-  The index job stays open and starts again with the daemon. It ends with status
-  `error` if Discord closes the connection with an error that can't be retried.
+  The index job stays open and starts again with the daemon.
 - `desktop-cache`: messages and DMs found in the local cache. After a complete
   scan, messages no longer in the cache are removed.
 
@@ -419,9 +414,6 @@ reference.
 | `maxItemsPerRepo` | integer | `500` | 1 to 10000. |
 
 **Response**: `202`, see [Add-source response](#add-source-response).
-
-If any item fails, the index job ends with status `error` and the successfully
-indexed items stay.
 
 ### POST /api/sources/notion
 
@@ -467,25 +459,20 @@ embeddings for it. Source files are not modified.
 
 **Response**
 
-Every success response carries `removal`: `removed`, `pending`, or
-`cleanup_pending`.
-
-`200` when the config and source-owned data are removed:
-
 ```json
 { "source": { "id": "obsidian:abc123", "kind": "obsidian" }, "purged": 150, "removal": "removed" }
 ```
 
 `purged` is the number of rows removed.
 
-`202` with `pending: true` and `removal: "pending"` when a cleanup step
-failed. The source is hidden from `GET /api/sources`. Retry the same `DELETE`,
-or restart the daemon to retry it. Until the deletion succeeds, other changes to
-the source return `409`.
+| Status | `removal` | Meaning |
+|--------|-----------|---------|
+| `200` | `removed` | The source and its data are gone. |
+| `200` | `cleanup_pending` | The daemon is finishing cleanup in the background. |
+| `202` | `pending` | A cleanup step failed. Retry the same `DELETE`, or restart the daemon. |
 
-`200` with `cleanupPending: true` and `removal: "cleanup_pending"` when the
-source is deleted but cleanup is still finishing in the background. Until
-then, other changes to the same source can return `409`.
+Until the removal finishes, `GET /api/sources` leaves the source out and other
+changes to it can return `409`.
 
 **Errors**
 
@@ -504,11 +491,10 @@ not the aliases `path`, `guildId`, `channels`, and `repo`. Omitted fields keep
 their stored values; the merged settings are validated before anything is
 saved. Unknown fields and wrong types return `400`.
 
-Changing a field the source ID is derived from returns `409`; add a new source
-instead. Those fields are the Discord guild IDs, the cache path of a
-`desktop-cache` source, the GitHub repos, the Notion `tokenRef`, and the web
-URL. A Discord source can switch between `rest` and `gateway-tail`, but not to
-or from `desktop-cache`.
+Changing the Discord guild IDs, the cache path of a `desktop-cache` source, the
+GitHub repos, the Notion `tokenRef`, or the web URL returns `409`; add a new
+source instead. A Discord source can switch between `rest` and `gateway-tail`,
+but not to or from `desktop-cache`.
 
 For an Obsidian source, a new `root` moves the source: the daemon removes the
 old source, as `DELETE /api/sources/:sourceId` does, and adds the new folder.
@@ -519,9 +505,6 @@ source indexes (`409`); a move that fails these checks changes nothing.
 A successful move includes `previous`, the removal response for the old
 source. Check `previous.removal`, because cleanup can still be pending. If the
 request fails after the removal started, the old source is not restored.
-
-`404` means the source was not found for the requested agent. `409` can also
-mean that another change to it is in progress.
 
 **Response**: `202`, the [add-source response](#add-source-response) without
 `indexed`. `import` sources cannot be changed (`400`).
@@ -689,8 +672,7 @@ or `null`.
 ## Durable transcript imports
 
 Durable transcript imports load Signet transcript export JSONL files as
-`import` sources. The flow
-is:
+`import` sources:
 
 1. `POST /api/sources/imports` creates a job and returns a `fileId` for each
    file.
@@ -705,16 +687,14 @@ is:
 - Permission: `modify`.
 - Agent: the target agent comes from `agentId` / `agent_id` query parameters
   or the `x-signet-agent-id` header. In `local` auth mode it must be the
-  daemon's agent. A refused agent returns `403`. In organization mode, `GET` routes accept `agentId=all` only for an admin
-  principal not bound to an agent.
-- At most 4 file transfers (routes under `/files/`) run at once; more return
-  `429` with `code: "transcript_import_busy"`.
+  daemon's agent. A refused agent returns `403`.
 - Errors return `error` and, in some cases, `code`:
 
 | Status | When |
 |--------|------|
 | `409` | Conflict or wrong state, such as an offset conflict, a stale generation, an incomplete upload, or a busy source. |
 | `413` | Invalid upload size, or a body over its limit. |
+| `429` | Too many file transfers at once (`code: "transcript_import_busy"`). Retry later. |
 | `503` | Temporarily unavailable. Includes `retryable: true` and `Retry-After`. |
 | `507` | Disk full (`code: "SQLITE_FULL"`). The upload stays resumable. |
 
@@ -797,8 +777,7 @@ Return one job and its files.
 `job_id`, `source_id`, `agent_id`, `ordinal`, `name`, `size_bytes`, `state`,
 `record_count`, `created_at`, `updated_at`, `upload_generation`,
 `upload_offset` (bytes acknowledged), `upload_size` (declared length),
-`upload_digest` (checksum chain), and `storage_state` (`uploading`, `sealed`,
-`purging`, `purged`, and others).
+`upload_digest`, and `storage_state` (such as `uploading` or `sealed`).
 
 Returns `404 import not found` for an unknown job.
 
@@ -956,9 +935,8 @@ Return the job's record counts by outcome.
 
 Export the agent's stored conversations, one record at a time, in the
 `signet-export` shape. Text without role markers exports as one message with
-role `unknown`. Conversations with no message text are left out, and the daemon
-logs how many. Records over the import size limits are still exported, but an
-import rejects them.
+role `unknown`. Conversations with no message text are left out. Records over the
+import size limits are still exported, but an import rejects them.
 
 **Query parameters**
 
@@ -969,7 +947,7 @@ import rejects them.
 | `until` | none | Upper bound. A `YYYY-MM-DD` value includes that whole day. |
 | `limit` | unlimited | Non-negative integer. |
 | `offset` | `0` | 0 to 10000. |
-| `messagesOnly` | `false` | `true` emits only messages. |
+| `messagesOnly` | `false` | `true` keeps only `user` and `assistant` messages. |
 | `json` | `false` | `true` returns a JSON array (`application/json`); otherwise NDJSON (`application/x-ndjson`). |
 | `agentId` | | Must match the resolved agent, or the route returns `403`. |
 

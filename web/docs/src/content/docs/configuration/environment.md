@@ -110,6 +110,7 @@ See [Codex](/harnesses/codex/).
 | `SIGNET_DAEMON_RUNTIME` | `compiled` | Daemon runtime for `signet daemon start`: `compiled` or `bun-js` |
 | `SIGNET_DAEMON_JS_PATH` | unset | `daemon.js` bundle to run with `bun-js`. The `--daemon-js-path` flag overrides it |
 | `SIGNET_INSPECTOR_PUBLIC` | unset | Public Bun inspector address, such as `127.0.0.1:9229/json`, for a daemon you start with the CLI. See [Profile the daemon](/cli/profiling/) |
+| `SIGNET_DASHBOARD_DIR` | built-in dashboard | Directory of another dashboard build to serve. It must contain `index.html` |
 | `SIGNET_FILE_PICKER`, `SIGNET_DIRECTORY_PICKER` | platform picker | Command the daemon runs to open a file or folder picker |
 | `SIGNET_DOWNLOAD_BASE` | GitHub release URL | Base URL for native update downloads |
 | `SIGNET_SOURCE_DIR` | unset | Source checkout used by `signet desktop` commands when `--repo` is not given |
@@ -147,4 +148,4 @@ What is collected and how to turn it off are described in [Telemetry](/analytics
 
 ### The daemon does not see a variable you exported
 
-With systemd or launchd, `signet daemon start` never passes passwords or API keys to the daemon, because other programs can read a service's settings. Store provider API keys as [Signet secrets](/secrets/), and the admin password hash as [`auth.login.password.passwordHash`](/auth/#password-login-configuration). On Linux, set other variables that are not passed, such as `OLLAMA_HOST`, in your systemd user environment before you start the daemon.
+With systemd or launchd, `signet daemon start` never passes passwords or API keys to the daemon. Store provider API keys as [Signet secrets](/secrets/), and the admin password hash as [`auth.login.password.passwordHash`](/auth/#password-login-configuration). On Linux, set other variables that are not passed, such as `OLLAMA_HOST`, in your systemd user environment before you start the daemon.

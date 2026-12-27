@@ -753,9 +753,8 @@ soft-deleted. Pinned memories and memories with a manual override are excluded.
 | `semanticThreshold` | number | `memory.pipelineV2.repair.dedupSemanticThreshold` (0.92) | 0–1. |
 
 If a request finds exact duplicates, it merges those and leaves the similarity
-search to the next request. A dry run counts both. The search starts from up to
-100 embedded memories, newest first, stops after about 10 seconds, and skips
-memories in a compartment.
+search to the next request. A dry run counts both. Each request searches a
+limited number of memories, newest first.
 
 While work remains, `details.semanticStoppedEarly` is `true`. Send
 `details.cursor` as `cursor` in the next request; if it is `null`, repeat the
@@ -947,13 +946,8 @@ stopped and the rollback backup is still kept.
 2000 bytes. The `x-signet-reason` header also works.
 
 The check can take up to 15 minutes on a large database, and other database
-work waits for it. On Linux and macOS, if the daemon exits while the check
-runs, the owner rolls the result back and the checkpoint stays parked. The
-owner checks for the daemon one last time as its commit starts. If the daemon
-exits in the short window after that, the commit still completes. On Windows,
-the owner does not check for the daemon, so it can finish after the daemon
-exits. If an earlier check passed but did not finish releasing the backup, the
-route finishes the release and returns `200`.
+work waits for it. If an earlier check passed but did not finish releasing the
+backup, the route finishes the release and returns `200`.
 
 **Response**:
 `{ status, checkpointKey, checkpointStatus, backup, messages, elapsedMs,
@@ -984,7 +978,7 @@ anything fails, nothing is cleared.
 
 | Status | Meaning |
 |---|---|
-| `503` | `reason: "unavailable"`. The check could not start, or its result did not arrive in time; try again. A check that passed may already have cleared earlier findings. If the check was sent to the database, the daemon starts a new background check. |
+| `503` | `reason: "unavailable"`. The check could not start, or its result did not arrive in time; try again. A check that passed may already have cleared earlier findings. |
 | `409` | `reason: "in_progress"`. Another manual integrity check or migration verification is running. |
 
 While the check runs, other database work waits, up to 15 minutes on a large
@@ -996,8 +990,7 @@ database. For routine checks, read `databaseIntegrity` in
 Run the integrity check above, a full-text index check with repair, and a re-embed
 pass of up to 200 memories missing embeddings, across all agents. Takes no
 body. If the integrity check returns `503` or `409`, the request fails the same
-way, and the full-text index and embeddings are not touched. As above, a `503`
-can come after the check passed and cleared earlier findings.
+way, and the full-text index and embeddings are not touched.
 
 **Response** (`200`, also when a step finds a problem)
 
@@ -1053,12 +1046,13 @@ a missing `signet` executable returns `500`.
 | `type` | Fields |
 |---|---|
 | `started` | `key`, `command` |
+| `accepted` | `action`, `mode`, `pid`. `daemon-stop` and `daemon-restart` only. |
 | `stdout`, `stderr` | `data` |
 | `exit` | `code` |
 | `error` | `message` |
 
-The command is stopped after 60 seconds. `daemon-stop` and `daemon-restart`
-send `exit` before the daemon stops.
+The command is stopped after 60 seconds. `daemon-stop` and `daemon-restart` end
+the stream without `exit`, before the daemon stops.
 
 ## Local core maintenance
 
