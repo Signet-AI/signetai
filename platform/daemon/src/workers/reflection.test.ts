@@ -544,4 +544,46 @@ describe("reflection worker", () => {
 			accessor.withReadDbAsync = originalWithReadDbAsync;
 		}
 	});
+
+	it("logs a failed database read in a scheduled run and keeps the schedule (#2650)", async () => {
+		const ticks: (() => unknown)[] = [];
+		const original = globalThis.setTimeout;
+		const timers = spyOn(globalThis, "setTimeout").mockImplementation((run, delay, ...args) => {
+			if (delay !== 300_000) return original(run, delay, ...args);
+			ticks.push(run);
+			return original(() => {}, 0);
+		});
+		const warn = spyOn(logger, "warn");
+		const rejections: unknown[] = [];
+		const record = (error: unknown): void => {
+			rejections.push(error);
+		};
+		process.on("unhandledRejection", record);
+		const worker = startReflectionWorker(
+			{ ...config, schedule: "0 0 * * *" },
+			{ getDbAccessor, getInferenceProvider: () => provider("SUMMARY: Should not run."), logger },
+		);
+		const scheduled = async (count: number): Promise<void> => {
+			for (let i = 0; i < 400 && ticks.length < count; i++) await Bun.sleep(10);
+			expect(ticks).toHaveLength(count);
+		};
+		try {
+			await scheduled(1);
+			await closeDbAccessor();
+			ticks[0]?.();
+			await scheduled(2);
+			await Bun.sleep(20);
+			expect(rejections).toEqual([]);
+			expect(warn.mock.calls.map(([category, message]) => [category, message])).toContainEqual([
+				"reflections",
+				"Scheduled daily brief run failed",
+			]);
+			await expect(worker.triggerNow()).rejects.toThrow();
+		} finally {
+			worker.stop();
+			process.off("unhandledRejection", record);
+			warn.mockRestore();
+			timers.mockRestore();
+		}
+	});
 });
