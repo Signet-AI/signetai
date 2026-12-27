@@ -123,6 +123,21 @@ test("close rejects queued jobs and distinguishes in-flight reads from writes", 
 	});
 });
 
+test("close waits for a killed owner that a slow disk keeps alive", async () => {
+	await withOwnerTransport(async (owner, child) => {
+		const kill = spyOn(child, "kill");
+		const reaping = setTimeout(() => child.reap(), 1_500);
+		try {
+			await owner.close();
+			expect(kill).toHaveBeenCalledWith("SIGKILL");
+			expect(owner.health()).toMatchObject({ state: "closed", pid: null });
+		} finally {
+			clearTimeout(reaping);
+			child.reap();
+		}
+	});
+});
+
 test("close does not accept a late ready event", async () => {
 	await withOwnerTransport(async (owner, child) => {
 		const closing = owner.close();
