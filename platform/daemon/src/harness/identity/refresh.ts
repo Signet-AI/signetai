@@ -19,6 +19,7 @@ async function refreshHarnesses(workspace: string): Promise<void> {
 	for (const path of report.written) logger.sync.harness("identity", path);
 	for (const path of report.removed) logger.sync.harness("identity", `cleaned stale generated file: ${path}`);
 	for (const path of report.userOwned) logger.warn("sync", `Left ${path} unchanged: Signet did not generate it`);
+	for (const { path } of report.otherWorkspace) logger.warn("sync", `Skipped ${path}: installed for another workspace`);
 }
 
 export async function refreshIdentityFiles(workspace: string): Promise<void> {

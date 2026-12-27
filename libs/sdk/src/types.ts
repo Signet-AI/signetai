@@ -759,6 +759,8 @@ export interface HarnessRegenerateResponse {
 	readonly success: boolean;
 	readonly message?: string;
 	readonly output?: string;
+	readonly omitted?: readonly string[];
+	readonly skipped?: readonly { readonly harness: string; readonly path: string; readonly reason: string }[];
 	readonly error?: string;
 }
 

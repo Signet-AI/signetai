@@ -12,6 +12,7 @@ export interface IdentityProjectionReport {
 	readonly removed: readonly string[];
 	readonly userOwned: readonly string[];
 	readonly failed: readonly string[];
+	readonly otherWorkspace: readonly { readonly harness: string; readonly path: string }[];
 	readonly omitted: readonly IdentityName[];
 }
 
@@ -59,7 +60,16 @@ export async function projectHarnessIdentities(
 	const removed: string[] = [];
 	const userOwned: string[] = [];
 	const failed: string[] = [];
-	const report = { source: managed ? "read" : "unmanaged", written, removed, userOwned, failed, omitted } as const;
+	const otherWorkspace: { harness: string; path: string }[] = [];
+	const report = {
+		source: managed ? "read" : "unmanaged",
+		written,
+		removed,
+		userOwned,
+		failed,
+		otherWorkspace,
+		omitted,
+	} as const;
 	if (managed && sources === null) return { ...report, source: "missing" };
 	const harnesses = new Set([...(await readConnectedHarnesses()), ...configuredHarnesses(workspace)]);
 	for (const harness of harnesses) {
@@ -72,6 +82,7 @@ export async function projectHarnessIdentities(
 			if (outcome === "written") written.push(target);
 			if (outcome === "removed") removed.push(target);
 			if (outcome === "user-owned") userOwned.push(target);
+			if (outcome === "other-workspace") otherWorkspace.push({ harness, path: target });
 		} catch (error) {
 			logger.error(
 				"harness",

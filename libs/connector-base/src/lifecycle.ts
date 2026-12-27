@@ -75,14 +75,14 @@ export async function refreshIdentity(
 	connector: BaseConnector,
 	workspace: string,
 	sources: IdentitySources | null,
-): Promise<IdentityProjection | "removed" | "not-installed"> {
+): Promise<IdentityProjection | "removed" | "not-installed" | "other-workspace"> {
 	const target = connector.identityTarget();
 	if (target === null) return "not-installed";
 	return connector.exclusive(async () => {
 		if (!connector.isConnected()) return "not-installed";
 		const ledger = connector.openLedger();
 		const owned = ledger.exists ? ledger.ownedBy(workspace) : !isGeneratedElsewhere(workspace, target);
-		if (!owned) return "not-installed";
+		if (!owned) return "other-workspace";
 		if (sources === null) {
 			const removed = ledger.exists ? ledger.remove(target) : removeGeneratedFile(target);
 			return removed ? "removed" : "unchanged";
