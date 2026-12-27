@@ -725,6 +725,20 @@ describe("transcript search excerpts", () => {
 		expect(hit?.excerpt.length).toBeLessThan(260);
 	});
 
+	test("keeps the excerpt short in text without spaces", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(db, "s-dense", `${"é,".repeat(100_000)}zebra${",é".repeat(100_000)}`);
+		const [hit] = search(handle, "zebra");
+		expect(hit?.excerpt).toContain("zebra");
+		expect(hit?.excerpt.length).toBeLessThan(260);
+	});
+
+	test("picks the passage by the words that were searched", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(db, "s-terms", `alpha opens ${"filler words ".repeat(400)}beta gamma`);
+		expect(search(handle, `${"alpha ".repeat(32)}beta gamma`)[0]?.excerpt).toContain("alpha opens");
+	});
+
 	test("shows the start of a very large transcript when the match is far behind it", () => {
 		const { handle, db } = workspace({ claimed: false });
 		transcript(db, "s-late", `opening line ${"more text ".repeat(300_000)} the walrus slept`);
