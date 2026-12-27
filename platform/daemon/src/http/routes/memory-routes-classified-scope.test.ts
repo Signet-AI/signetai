@@ -14,6 +14,7 @@ const NOW = "2026-11-20T10:00:00.000Z";
 let agentsDir = "";
 let db: typeof import("../../db/owner/accessor");
 let routes: typeof import("./memory-routes");
+let sessions: typeof import("./session-routes");
 let principals: typeof import("../../auth/principal");
 let state: typeof import("./state.js");
 
@@ -68,6 +69,7 @@ beforeAll(async () => {
 	process.env.SIGNET_PATH = agentsDir;
 	db = await import("../../db/owner/accessor");
 	routes = await import("./memory-routes");
+	sessions = await import("./session-routes");
 	principals = await import("../../auth/principal");
 	state = await import("./state.js");
 	state.reloadAuthState(agentsDir);
@@ -151,6 +153,41 @@ const reads = [
 ];
 
 describe("memory read routes while classification labels are changing", () => {
+	it("holds a stored transcript, which checks the barrier inside its own read", async () => {
+		db.getDbAccessor().withWriteTx((write) => {
+			write
+				.prepare(
+					"INSERT OR IGNORE INTO session_transcripts(session_key,content,agent_id,created_at,updated_at) VALUES('held','User: hello','default',?,?)",
+				)
+				.run(NOW, NOW);
+		});
+		const hono = app(principals.localPrincipal());
+		const idle = async () => ({});
+		sessions.registerSessionRoutes(hono, {
+			gitConfig: {
+				enabled: false,
+				autoCommit: false,
+				autoSync: false,
+				syncInterval: 300,
+				remote: "origin",
+				branch: "main",
+			},
+			stopGitSyncTimer: async () => {},
+			startGitSyncTimer: () => {},
+			getGitStatus: idle,
+			gitPull: idle,
+			gitPush: idle,
+			gitSync: idle,
+		});
+		const read = () => hono.request("http://localhost/api/sessions/held/transcript?agent_id=default");
+		relabelJob("running");
+		const held = await read();
+		expect(held.status).toBe(503);
+		expect(await held.json()).toMatchObject({ reason: "classification_pending" });
+		relabelJob("complete");
+		expect((await read()).status).toBe(200);
+	});
+
 	afterEach(() => {
 		db.getDbAccessor().withWriteTx((write) => {
 			write.prepare("DELETE FROM org_jobs WHERE id='job_relabel'").run();

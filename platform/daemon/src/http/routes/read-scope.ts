@@ -18,6 +18,7 @@ export async function resolveRouteReadScope(
 		readonly memory?: boolean;
 		readonly localGlobal?: boolean;
 		readonly allReadable?: boolean;
+		readonly coreGuarded?: boolean;
 	} = {},
 ): Promise<{ readonly agentId: string; readonly scope: ReadScope } | Response> {
 	const requested =
@@ -71,7 +72,7 @@ export async function resolveRouteReadScope(
 		};
 		c.set("readAuditAgent", agentId);
 		c.set("readResponseReader", scopeReader(scope));
-		await gateRelabelRead(c, scopeReader(scope));
+		if (!options.coreGuarded) await gateRelabelRead(c, scopeReader(scope));
 		return { agentId, scope };
 	}
 	const policy = await getAgentScope(agentId);
@@ -102,7 +103,7 @@ export async function resolveRouteReadScope(
 		organizationMode: false,
 	};
 	c.set("readResponseReader", scopeReader(scope));
-	await gateRelabelRead(c, scopeReader(scope));
+	if (!options.coreGuarded) await gateRelabelRead(c, scopeReader(scope));
 	return { agentId, scope };
 }
 

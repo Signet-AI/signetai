@@ -97,7 +97,11 @@ driver, because the DB owner closes next; the daemon shutdown deadline bounds
 that wait. Driver turns share four slots, held only while an owner call runs, so
 a driver waiting on a queued job cannot block the job it waits for.
 
-Core search and content reads call the check themselves. Daemon reads that run
+Core search and content reads call the check themselves. A route
+that answers from one such read passes `coreGuarded` to `resolveRouteReadScope`
+and skips the daemon gate: the gate costs two owner round trips, which doubled
+read latency behind a large transcript upload. A route that adds a second read
+must drop the flag. Daemon reads that run
 their own SQL do not inherit it: they must resolve their scope through
 `resolveRouteReadScope` or `resolvePrincipalReadScope`, or call
 `gateRelabelRead`, `gateMessageRead`, or `watchRelabel`. A response assembled
