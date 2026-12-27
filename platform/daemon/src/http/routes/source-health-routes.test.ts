@@ -192,3 +192,40 @@ test("a removed item leaves the source healthy unless its text remains (#2550)",
 	await purgeSelectedSourceItems(scope, sourceItems.retained());
 	expect((await health(source.id)).health.status).toBe("healthy");
 });
+
+test.each([
+	{ artifacts: 10_000, chunks: 0, status: "healthy", orphanChunks: 0, isMinimum: false },
+	{ artifacts: 10_001, chunks: 1, status: "healthy", orphanChunks: 0, isMinimum: true },
+	{ artifacts: 1, chunks: 10_000, status: "degraded", orphanChunks: 10_000, isMinimum: false },
+	{ artifacts: 1, chunks: 10_001, status: "degraded", orphanChunks: 10_000, isMinimum: true },
+])(
+	"health of $artifacts artifacts and $chunks chunks is $status at the diagnostic row limit (#2686)",
+	async ({ artifacts, chunks, status, orphanChunks, isMinimum }) => {
+		const source = discordSource();
+		getDbAccessor().withWriteTx((db) => {
+			const artifactRow = db.prepare(
+				`INSERT INTO memory_artifacts
+				 (agent_id, source_path, source_sha256, source_kind, source_id, source_root, source_external_id,
+				  source_meta_json, session_id, session_token, harness, captured_at, content, updated_at)
+				 VALUES ('default', ?, ?, 'source_discord_message', ?, ?, ?, '{}', ?, 'token', 'discord', ?, 'text', ?)`,
+			);
+			const at = "2026-05-24T00:00:00.000Z";
+			for (let i = 0; i < artifacts; i++) {
+				const path = `discord://guild/1/channel/2/message/${i}`;
+				artifactRow.run(path, hashNormalizedBody(path), source.id, source.root, `artifact:${path}`, path, at, at);
+			}
+			const chunkRow = db.prepare(
+				`INSERT INTO embeddings
+				 (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id)
+				 VALUES (?, ?, ?, 1, 'source_chunk', ?, 'deleted message', ?, 'default')`,
+			);
+			for (let i = 0; i < chunks; i++) {
+				chunkRow.run(`chunk-${i}`, `hash-${i}`, new Uint8Array([0]), `${source.id}:guild/1/deleted/${i}#0`, at);
+			}
+		});
+		const body = await health(source.id);
+		expect(body.health.error).toBeUndefined();
+		expect(body.health).toMatchObject({ status, purge: { orphanChunks, orphanChunksIsMinimum: isMinimum } });
+	},
+	60_000,
+);
