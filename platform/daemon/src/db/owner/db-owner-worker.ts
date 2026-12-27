@@ -334,6 +334,20 @@ export function runDbOwnerWorker(): void {
 		retire(1, terminalError(jobId, serializeError(original), metrics));
 	}
 
+	let relabelStateFailureReported = false;
+	function readRelabelState(): DbOwnerRelabelState | undefined {
+		if (coreConnection.inTransaction) return undefined;
+		try {
+			return coreCall<DbOwnerRelabelState>(db, "isolation.relabel_state", {});
+		} catch (error) {
+			if (!relabelStateFailureReported) {
+				relabelStateFailureReported = true;
+				writeDiagnostic(`DB owner job state unavailable; readers query it directly: ${String(error)}`);
+			}
+			return undefined;
+		}
+	}
+
 	function send(event: DbOwnerEvent): void {
 		if (exiting) return;
 		let relabelState: DbOwnerRelabelState | undefined;
@@ -360,7 +374,7 @@ export function runDbOwnerWorker(): void {
 					retireWrites();
 				}
 			}
-			relabelState = coreCall<DbOwnerRelabelState>(db, "isolation.relabel_state", {});
+			relabelState = readRelabelState();
 		}
 		let frames: Iterable<string>;
 		try {

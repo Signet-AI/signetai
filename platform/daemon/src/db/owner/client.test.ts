@@ -3152,3 +3152,85 @@ test("readonly single-row owner queries finalize before closing their connection
 		rmSync(directory, { recursive: true, force: true });
 	}
 }, 20000);
+
+describe("DB owner job state", () => {
+	test("an unreadable job state is reported once and never fails or kills the owner", async () => {
+		const database = makeDb();
+		const owner = Bun.spawn([process.execPath, join(import.meta.dir, "db-owner-worker.ts")], {
+			env: {
+				...process.env,
+				SIGNET_DB_OWNER_DB_PATH: database.path,
+				SIGNET_DB_OWNER_WORKER: "1",
+				SIGNET_DB_OWNER_PARENT_PID: String(process.pid),
+				SIGNET_DB_OWNER_CANCEL_REGISTRY: join(database.directory, "cancel-registry"),
+			},
+			stdin: "pipe",
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const events: Record<string, unknown>[] = [];
+		const reading = (async () => {
+			const decoder = new TextDecoder();
+			let buffered = "";
+			for await (const chunk of owner.stdout) {
+				buffered += decoder.decode(chunk, { stream: true });
+				const lines = buffered.split("\n");
+				buffered = lines.pop() ?? "";
+				for (const line of lines) events.push(JSON.parse(line));
+			}
+		})();
+		const diagnostics = new Response(owner.stderr).text();
+		const run = async (id: string, lane: "read" | "write" | "maintenance", request: object) => {
+			const now = Date.now();
+			owner.stdin.write(
+				`${JSON.stringify({
+					type: "submit",
+					job: {
+						id,
+						operation: "job-state",
+						lane,
+						workloadClass: lane === "maintenance" ? "maintenance" : "foreground",
+						enqueuedAt: now,
+						deadlineAt: now + 10_000,
+						estimatedWorkUnits: 1,
+						cancellation: "pending",
+						request,
+					},
+				})}\n`,
+			);
+			owner.stdin.flush();
+			await waitFor(() => events.some((event) => event.type === "result" && event.jobId === id), 30_000);
+			return events.find((event) => event.type === "result" && event.jobId === id);
+		};
+		const query = (sql: string, result: "all" | "run" = "all") => ({
+			kind: "query",
+			statement: { sql, params: [], result },
+		});
+		try {
+			await waitFor(() => events.some((event) => event.type === "ready"), 30_000);
+			await run("initialize", "maintenance", { kind: "initialize", agentsDir: database.directory });
+			expect(await run("before", "read", query("SELECT 1 AS n"))).toMatchObject({
+				relabelState: { unsettled: false },
+			});
+			expect(await run("break", "write", query("DROP TABLE org_job_events", "run"))).toMatchObject({
+				outcome: "completed",
+			});
+			for (const id of ["first", "second"]) {
+				const answer = await run(id, "read", query("SELECT 1 AS n"));
+				expect(answer).toMatchObject({ outcome: "completed", result: [{ n: 1 }] });
+				expect(answer).not.toHaveProperty("relabelState");
+			}
+			expect(await run("own-error", "read", query("SELECT * FROM absent_table"))).toMatchObject({
+				outcome: "failed",
+				error: { message: expect.stringContaining("absent_table") },
+			});
+			expect(owner.exitCode).toBeNull();
+		} finally {
+			owner.kill();
+			await owner.exited;
+			await reading;
+			rmSync(database.directory, { recursive: true, force: true });
+		}
+		expect((await diagnostics).match(/job state unavailable/g)).toHaveLength(1);
+	}, 60_000);
+});
