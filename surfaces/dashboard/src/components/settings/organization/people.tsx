@@ -634,13 +634,25 @@ const IMPACT_LABELS: Readonly<Record<string, string>> = {
 	claims: "Derived claims",
 };
 
+export function OwnedAgentsNotice({ plan }: { plan: OffboardingPlan }) {
+	if (!plan.ownedAgentsTruncated) return null;
+	return (
+		<p className="m-0 settings-row-description">
+			Only the first {plan.ownedAgents?.length.toLocaleString()} agents are listed.
+			{plan.mode === "transfer" && " All of this person's agents transfer."}
+		</p>
+	);
+}
 export function OffboardingImpact({ plan }: { plan: OffboardingPlan }) {
 	return (
 		<dl className="m-0 flex flex-col">
 			{Object.entries(plan.counts).map(([kind, count]) => (
 				<div key={kind} className="flex h-9 items-center justify-between border-b text-small last:border-0">
 					<dt className="text-[var(--home-secondary)]">{IMPACT_LABELS[kind] ?? kind}</dt>
-					<dd className="m-0 tabular-nums text-[var(--home-title)]">{count.toLocaleString()}</dd>
+					<dd className="m-0 tabular-nums text-[var(--home-title)]">
+						{count.toLocaleString()}
+						{plan.truncatedCounts?.includes(kind) && "+"}
+					</dd>
 				</div>
 			))}
 		</dl>
@@ -777,6 +789,7 @@ export function OffboardingDialog({
 			) : step === 2 && plan ? (
 				<>
 					<OffboardingImpact plan={plan} />
+					<OwnedAgentsNotice plan={plan} />
 					{plan.ownedAgents && plan.ownedAgents.length > 0 && (
 						<dl className="m-0 flex flex-col">
 							{plan.ownedAgents.map((agent) => (

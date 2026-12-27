@@ -89,6 +89,8 @@ export interface OffboardingPlan {
 	readonly mode: "keep" | "transfer" | "purge";
 	readonly transferTo: string | null;
 	readonly counts: Readonly<Record<string, number>>;
+	readonly truncatedCounts?: readonly string[];
+	readonly ownedAgentsTruncated?: boolean;
 	readonly ownedAgents?: readonly {
 		readonly id: string;
 		readonly name: string;
@@ -101,12 +103,12 @@ export function offboardingRequest(plan: OffboardingPlan | null, name: string, t
 	return { mode: plan.mode, ...(plan.transferTo ? { transferTo: plan.transferTo } : {}), dryRun: false };
 }
 export function terminalJob(status: string): boolean {
-	return status === "complete" || status === "failed" || status === "cancelled";
+	return status === "complete" || status === "incomplete" || status === "failed" || status === "cancelled";
 }
 export interface OrganizationJob {
 	readonly id: string;
 	readonly kind: string;
-	readonly status: "pending" | "running" | "complete" | "failed" | "cancelled";
+	readonly status: "pending" | "running" | "complete" | "incomplete" | "failed" | "cancelled";
 	readonly progress_json: string | null;
 	readonly error: string | null;
 }

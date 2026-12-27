@@ -37,6 +37,14 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 				return Response.json({ ok: true });
 			}
 			if (path.startsWith("/api/agents")) return Response.json({ agents: [] });
+			if (path === "/api/org/jobs/job_partial")
+				return Response.json({
+					id: "job_partial",
+					kind: "offboard",
+					status: "incomplete",
+					progress_json: JSON.stringify({ reason: "hidden_material_remains" }),
+					error: null,
+				});
 			if (path.startsWith("/api/org/keys")) return Response.json({ keys: [] });
 			if (path.startsWith("/api/sources/import?")) {
 				if (!(init?.body instanceof FormData)) throw new Error("Missing import form");
@@ -363,12 +371,15 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 					userId: "usr_bob",
 					mode: "keep",
 					transferTo: null,
-					counts: { memories: 2, transcripts: 1, keys: 3, sessions: 4 },
+					counts: { memories: 1000, transcripts: 1, keys: 3, sessions: 4 },
+					truncatedCounts: ["memories"],
 				}}
 			/>,
 		);
 		for (const label of ["Memories", "Transcripts", "API keys", "Active sessions"])
 			expect(impact.textContent).toContain(label);
+		expect(impact.textContent).toContain(`${(1000).toLocaleString()}+`);
+		expect(impact.textContent).not.toContain("1+");
 		expect(impact.textContent).not.toContain("userId");
 		await act(async () => mounted?.unmount());
 		mounted = null;
@@ -376,6 +387,31 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		expect(matrix.textContent).toContain("Compliance adds");
 		expect(matrix.textContent).toContain("Classify");
 		expect(matrix.querySelector("input")).toBeNull();
+	});
+
+	test("a transfer preview says when the agent list is cut short", async () => {
+		const { OwnedAgentsNotice } = await import("./people");
+		const agent = { id: "a", name: "A", kind: "personal", transferTo: null };
+		const plan = {
+			userId: "usr_bob",
+			mode: "transfer",
+			transferTo: "usr_alice",
+			counts: {},
+			ownedAgents: [agent],
+		} as const;
+		const notice = await render(<OwnedAgentsNotice plan={{ ...plan, ownedAgentsTruncated: true }} />);
+		expect(notice.textContent).toBe("Only the first 1 agents are listed. All of this person's agents transfer.");
+		await act(async () => mounted?.unmount());
+		mounted = null;
+		expect((await render(<OwnedAgentsNotice plan={plan} />)).textContent).toBe("");
+	});
+
+	test("an incomplete purge ends tracking and names what is left", async () => {
+		const { TrackedJob } = await import("@/components/organization/job");
+		const element = await render(<TrackedJob id="job_partial" />);
+		await act(async () => Bun.sleep(20));
+		expect(element.querySelector("[role=status]")?.textContent).toBe("Incomplete");
+		expect(element.querySelector("[role=alert]")?.textContent).toContain("a classification you are not in");
 	});
 
 	test("the server task policy is readable but has no dashboard mutation controls", async () => {
