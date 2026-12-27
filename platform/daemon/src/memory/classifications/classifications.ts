@@ -127,6 +127,11 @@ export function continuation(jobId: string, agentId: string | null): IsolationPr
 	return agentId === null ? { kind: "local" } : { kind: "systemJob", jobId, agentId };
 }
 
+export async function rearmClassificationJob(jobId: string): Promise<void> {
+	const response = await classificationCall(mutation({ op: "rearm", principal: { kind: "local" }, jobId }));
+	if (response.op !== "rearm") throw new Error("classification_response_mismatch");
+}
+
 export async function rebuildCompartments(
 	principal: IsolationPrincipal,
 	agentId: string | null,

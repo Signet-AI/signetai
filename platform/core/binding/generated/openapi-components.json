@@ -1635,6 +1635,35 @@
         {
           "additionalProperties": false,
           "properties": {
+            "jobId": {
+              "type": "string"
+            },
+            "now": {
+              "type": "string"
+            },
+            "op": {
+              "const": "rearm",
+              "type": "string"
+            },
+            "principal": {
+              "$ref": "#/components/schemas/IsolationPrincipal"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "requestId",
+            "now",
+            "principal",
+            "jobId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "error": {
               "type": "string"
             },
@@ -1842,6 +1871,22 @@
           "properties": {
             "op": {
               "const": "cancel",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/components/schemas/ClassificationJobProgress"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "rearm",
               "type": "string"
             },
             "result": {

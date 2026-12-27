@@ -2484,6 +2484,13 @@ pub enum ClassificationMutateRequest {
         principal: IsolationPrincipal,
         job_id: String,
     },
+    #[serde(rename = "rearm", rename_all = "camelCase")]
+    Rearm {
+        request_id: String,
+        now: String,
+        principal: IsolationPrincipal,
+        job_id: String,
+    },
     #[serde(rename = "record-error", rename_all = "camelCase")]
     RecordError {
         request_id: String,
@@ -2596,6 +2603,8 @@ pub enum ClassificationMutateResponse {
     Execute(ClassificationJobProgress),
     #[serde(rename = "cancel")]
     Cancel(ClassificationJobProgress),
+    #[serde(rename = "rearm")]
+    Rearm(ClassificationJobProgress),
     #[serde(rename = "record-error")]
     RecordError(ClassificationJobFailure),
     #[serde(rename = "rebuild")]
@@ -2987,6 +2996,9 @@ impl ClassificationMutateRequest {
                 request_id, now, ..
             }
             | Self::Cancel {
+                request_id, now, ..
+            }
+            | Self::Rearm {
                 request_id, now, ..
             }
             | Self::RecordError {

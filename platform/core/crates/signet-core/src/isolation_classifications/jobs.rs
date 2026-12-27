@@ -902,20 +902,14 @@ impl Store<'_, '_> {
                 return Ok(progress(job_id, status(job_status.as_deref())?, None, None));
             }
             if self.supersede_restore_status(job_id)?.as_deref() == Some("failed") {
-                self.run(
-                    "UPDATE org_jobs SET status=CASE WHEN started_at IS NULL THEN 'pending' ELSE 'running' END,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
-                    &[restore_job_id(job_id).into()],
-                )?;
+                self.rearm(&restore_job_id(job_id))?;
             }
             if let Some(reversal) = text(&job, "progress_json")
                 .and_then(|p| serde_json::from_str::<Cancelling>(p).ok())
                 .and_then(|p| p.reversal)
                 && self.job_status(&reversal)?.as_deref() == Some("failed")
             {
-                self.run(
-                    "UPDATE org_jobs SET status=CASE WHEN started_at IS NULL THEN 'pending' ELSE 'running' END,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
-                    &[reversal.into()],
-                )?;
+                self.rearm(&reversal)?;
             }
             self.resume(job_id, &request)?;
             self.audit_cancel(actor, job_id, &request, true)?;
@@ -1014,10 +1008,7 @@ impl Store<'_, '_> {
         if self.queued_behind_running(job_id, request)? {
             return Err(denied(IsolationErrorCode::JobNotPending));
         }
-        self.run(
-            "UPDATE org_jobs SET status=CASE WHEN started_at IS NULL THEN 'pending' ELSE 'running' END,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
-            &[job_id.into()],
-        )?;
+        self.rearm(job_id)?;
         Ok(())
     }
 
@@ -1082,16 +1073,18 @@ impl Store<'_, '_> {
         else {
             return Ok(None);
         };
+        self.rearm(job_id).map(Some)
+    }
+
+    pub fn rearm(&mut self, job_id: &str) -> Result<ClassificationJobProgress> {
         self.run(
-            "UPDATE org_jobs SET status=CASE WHEN kind='recompute' OR started_at IS NOT NULL THEN 'running' ELSE 'pending' END,error=NULL,finished_at=NULL,progress_json=json_remove(progress_json,'$.failures') WHERE id=?",
+            "UPDATE org_jobs SET status=CASE WHEN kind='recompute' OR started_at IS NOT NULL THEN 'running' ELSE 'pending' END,error=NULL,finished_at=NULL,progress_json=CASE WHEN json_valid(progress_json) THEN json_remove(progress_json,'$.failures') ELSE progress_json END WHERE id=? AND status='failed'",
             &[job_id.into()],
         )?;
-        Ok(Some(progress(
-            job_id,
-            ClassificationJobStatus::Running,
-            None,
-            None,
-        )))
+        let current = self
+            .job_status(job_id)?
+            .ok_or_else(|| denied(IsolationErrorCode::NotFound))?;
+        Ok(progress(job_id, status(Some(&current))?, None, None))
     }
 
     pub fn rebuild(

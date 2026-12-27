@@ -1095,6 +1095,7 @@ fn principal_of(request: &IsolationRequest) -> Option<&IsolationPrincipal> {
             | M::Enqueue { principal, .. }
             | M::Execute { principal, .. }
             | M::Cancel { principal, .. }
+            | M::Rearm { principal, .. }
             | M::RecordError { principal, .. }
             | M::Rebuild { principal, .. }
             | M::Recover { principal, .. },
@@ -1130,6 +1131,9 @@ pub fn authorize_request_in_tx(tx: &mut Tx<'_>, request: &IsolationRequest) -> R
             | M::Recover { .. }
             | M::Rebuild { .. },
         ) => require_compliance(&authority)?,
+        IsolationRequest::ClassificationMutate(M::Rearm { .. }) => {
+            require_kind(&authority, &[AuthorityKind::Local])?
+        }
         IsolationRequest::ClassificationMutate(M::Enqueue { .. } | M::Cancel { .. }) => {
             require_kind(&authority, &[AuthorityKind::Local, AuthorityKind::User])?
         }

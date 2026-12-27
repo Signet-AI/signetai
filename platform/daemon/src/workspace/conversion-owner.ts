@@ -10,6 +10,7 @@ import {
 	statement,
 	voidPasswordResetStatements,
 } from "../auth/organization-store";
+import { rearmClassificationJob } from "../memory/classifications/classifications";
 
 export const CONVERSION_KIND = "workspace_conversion";
 export const CONVERSION_PHASES = [
@@ -487,19 +488,21 @@ export async function rearmLabeling(
 	remove: boolean,
 ): Promise<number> {
 	const owned = conversionJobs(conversionJobId, remove);
-	const rows = await organizationWrite([
+	const failed = await organizationQuery<{ id: string }[]>(
 		statement(
-			`UPDATE org_jobs SET status=CASE WHEN started_at IS NULL THEN 'pending' ELSE 'running' END,error=NULL,finished_at=NULL,progress_json=CASE WHEN json_valid(progress_json) THEN json_remove(progress_json,'$.failures') ELSE progress_json END WHERE ${owned.sql} AND status='failed' AND json_extract(params_json,'$.id')=? RETURNING id`,
+			`SELECT id FROM org_jobs WHERE ${owned.sql} AND status='failed' AND json_extract(params_json,'$.id')=? ORDER BY id`,
 			[...owned.args, classificationId],
 			"all",
 		),
+	);
+	for (const job of failed) await rearmClassificationJob(job.id);
+	await organizationWrite([
 		statement("UPDATE org_jobs SET error=NULL WHERE id=? AND kind=? AND status='running' AND error='labeling_failed'", [
 			conversionJobId,
 			CONVERSION_KIND,
 		]),
 	]);
-	const rearmed = rows[0];
-	const count = Array.isArray(rearmed) ? rearmed.length : 0;
+	const count = failed.length;
 	if (count > 0)
 		await organizationWrite([
 			auditStatement(

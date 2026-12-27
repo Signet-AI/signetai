@@ -82,6 +82,12 @@ fn mutation_principal(request: &ClassificationMutateRequest) -> (&IsolationPrinc
             now,
             ..
         }
+        | M::Rearm {
+            principal,
+            request_id,
+            now,
+            ..
+        }
         | M::RecordError {
             principal,
             request_id,
@@ -148,7 +154,9 @@ fn check_mutation(
 ) -> Result<()> {
     use ClassificationMutateRequest as M;
     match request {
-        M::Create { .. } | M::Recover { .. } | M::Rebuild { .. } => compliance(&caller.actor),
+        M::Create { .. } | M::Rearm { .. } | M::Recover { .. } | M::Rebuild { .. } => {
+            compliance(&caller.actor)
+        }
         M::Update { id, .. } | M::Audience { id, .. } | M::Appliers { id, .. } => {
             compliance(&caller.actor)?;
             store.definition(id, &caller.actor).map(drop)
@@ -502,6 +510,11 @@ pub fn classification_mutate(
             let progress = store.cancel_job(&caller, job_id)?;
             crate::isolation_shards::sync_removal_writers_in_tx(store.tx)?;
             ClassificationMutateResponse::Cancel(progress)
+        }
+        M::Rearm { job_id, .. } => {
+            let progress = store.rearm(job_id)?;
+            crate::isolation_shards::sync_removal_writers_in_tx(store.tx)?;
+            ClassificationMutateResponse::Rearm(progress)
         }
         M::RecordError { job_id, error, .. } => {
             ClassificationMutateResponse::RecordError(store.record_error(job_id, error)?)
