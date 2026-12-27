@@ -69,6 +69,13 @@ const projected = readFileSync(${JSON.stringify(join(home, ".config", "opencode"
 assert.ok(projected.includes("custom workspace instructions"));
 assert.ok(projected.includes(${JSON.stringify(join(workspace, "AGENTS.md"))}));
 assert.equal(existsSync(${JSON.stringify(join(home, ".gemini", "GEMINI.md"))}), false);
+assert.deepEqual(body.skipped, []);
+writeFileSync(${JSON.stringify(join(home, "other-workspace", "AGENTS.md"))}, "# other\\n");
+writeFileSync(${JSON.stringify(join(home, ".config", "opencode", "AGENTS.md"))}, ${JSON.stringify(`# AUTO-GENERATED from ${join(home, "other-workspace", "AGENTS.md")} by Signet\n`)});
+const foreign = await (await app.request("/api/harnesses/regenerate", { method: "POST" })).json();
+assert.match(foreign.message, /Skipped opencode: installed for another workspace/);
+assert.equal(foreign.skipped[0].harness, "opencode");
+writeFileSync(${JSON.stringify(join(home, ".config", "opencode", "AGENTS.md"))}, projected);
 openRuntimeConfig(${JSON.stringify(workspace)});
 writeFileSync(${JSON.stringify(join(workspace, "AGENTS.md"))}, "# edited instructions\\n");
 writeFileSync(${JSON.stringify(join(workspace, "agent.yaml"))}, "identity:\\n  mode: off\\nmemory:\\n  pipelineV2:\\n    reranker:\\n      device: gpu\\n");
@@ -87,6 +94,7 @@ const {logger} = await import(${JSON.stringify(join(import.meta.dir, "../../runt
 	);
 	try {
 		mkdirSync(workspace, { recursive: true });
+		mkdirSync(join(home, "other-workspace"));
 		mkdirSync(join(home, ".gemini"), { recursive: true });
 		mkdirSync(join(home, ".config", "signet"), { recursive: true });
 		mkdirSync(join(home, ".config", "opencode", "plugins"), { recursive: true });

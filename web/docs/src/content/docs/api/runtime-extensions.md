@@ -399,9 +399,11 @@ Rebuild the generated [identity file](/harnesses/#identity-file-sync) of each
 connected harness that has one. When the identity mode is not `managed`, remove
 those files instead. Files Signet did not generate are left unchanged.
 
-**Response:** `{ "success": true, "message": "Configs regenerated successfully", "output": "...", "omitted": [] }`.
+**Response:** `{ "success": true, "message": "Configs regenerated successfully", "output": "...", "skipped": [], "omitted": [] }`.
 `output` lists the files written or removed, one per line. `omitted` names
-identity files that could not be read or checked and were left out.
+identity files that could not be read or checked and were left out. `skipped` lists
+each harness that was left unchanged because it is installed for another
+workspace, with its `harness`, `path` and `reason`; `message` names them too.
 
 **Errors:** `404` if the workspace has no `AGENTS.md`. `409` if `agent.yaml` is
 invalid; no file changes. `500` if a file could not be updated; `error` names it.
