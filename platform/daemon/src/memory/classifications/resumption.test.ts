@@ -1,0 +1,220 @@
+import type { Connection as Database } from "@signet/core-binding";
+import { expect, test } from "bun:test";
+import { Hono } from "hono";
+import { DbOwnerDeadlineError } from "../../db/owner/client";
+import { registerClassificationRoutes } from "../../http/routes/classification-routes";
+import {
+	type ClassificationCall,
+	executeClassificationJob,
+	mutation,
+	startClassificationResumption,
+} from "./classifications";
+import { currentClassificationFixture } from "./test-support/classification-fixture.test";
+import { classificationPrincipal, fixtureCall } from "./test-support/native-classification.test";
+
+function fixture() {
+	const db = currentClassificationFixture();
+	const carol = classificationPrincipal(db, { userId: "carol", compliance: true });
+	db.exec(
+		"INSERT INTO classifications(id,name) VALUES('cls_hr','HR');INSERT INTO memories(id,content,agent_id,created_at,updated_at) VALUES('one','evidence','default','now','now'),('two','evidence','default','now','now')",
+	);
+	const native = fixtureCall(db);
+	let lost: string | null = null;
+	const call: ClassificationCall = async (command) => {
+		const response = await native(command);
+		if (command.op === "classification.mutate" && command.payload.op === lost) {
+			lost = null;
+			throw new DbOwnerDeadlineError("lost-reply");
+		}
+		return response;
+	};
+	const app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("principal", {
+			kind: "user",
+			userId: "carol",
+			role: "admin",
+			groupIds: [],
+			compliance: true,
+			permissions: new Set(["classify"]),
+			credential: { kind: "session", id: "fixture-carol" },
+			sessionId: "fixture-carol",
+			deviceId: null,
+			harness: null,
+			allowedProjects: null,
+			boundAgentId: null,
+		});
+		await next();
+	});
+	app.onError((_error, c) => c.json({ error: "failed" }, 500));
+	registerClassificationRoutes(app, { call });
+	const loseReply = (op: string) => {
+		lost = op;
+	};
+	const post = (path: string, body: unknown) =>
+		app.request(path, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body),
+		});
+	return { db, carol, native, call, loseReply, post };
+}
+
+const target = { kind: "agent", id: "default", agentId: "default" } as const;
+
+function job(db: Database): { id: string; status: string } {
+	const row = db.prepare("SELECT id,status FROM org_jobs WHERE kind LIKE '%classify%'").get();
+	return { id: String(row?.id), status: String(row?.status) };
+}
+
+async function reads(call: ClassificationCall): Promise<string> {
+	try {
+		await call({
+			op: "classification.read",
+			payload: {
+				reader: {
+					principal: { kind: "local" },
+					requestedReach: { kind: "all" },
+					projects: null,
+					now: new Date().toISOString(),
+				},
+				read: { op: "settled", memoryId: null, messages: false },
+			},
+		});
+		return "served";
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+}
+
+async function until(done: () => boolean): Promise<void> {
+	for (let poll = 0; poll < 400 && !done(); poll++) await Bun.sleep(5);
+}
+
+async function idle(native: ClassificationCall) {
+	const resumption = startClassificationResumption(native, 60_000);
+	await resumption.recovered;
+	return resumption;
+}
+
+test("a retry whose reply is lost is driven to completion without a restart", async () => {
+	const { db, carol, call, loseReply, post } = fixture();
+	const resumption = await idle(call);
+	try {
+		await call(mutation({ op: "enqueue", principal: carol, id: "cls_hr", target, remove: false }));
+		const { id } = job(db);
+		db.exec(
+			"CREATE TEMP TRIGGER slow_label AFTER UPDATE OF compartment_id ON memories BEGIN SELECT (WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000000) SELECT max(i) FROM n); END; CREATE TEMP TRIGGER fail_label BEFORE UPDATE OF compartment_id ON memories WHEN old.id='two' BEGIN SELECT RAISE(ABORT,'label_failed'); END",
+		);
+		await expect(executeClassificationJob(id, null, call)).rejects.toThrow("label_failed");
+		db.exec("DROP TRIGGER slow_label; DROP TRIGGER fail_label");
+		expect(await reads(call)).toBe("classification_failed");
+
+		loseReply("cancel");
+		expect((await post(`/api/classifications/jobs/${id}/cancel`, {})).status).toBe(500);
+
+		await until(() => job(db).status === "cancelled");
+		expect(job(db).status).toBe("cancelled");
+		expect(await reads(call)).toBe("served");
+	} finally {
+		await resumption.stop();
+		db.close();
+	}
+});
+
+for (const route of ["apply", "remove"] as const)
+	test(`an admitted ${route} whose reply is lost is driven without a restart`, async () => {
+		const { db, carol, call, loseReply, post } = fixture();
+		const resumption = await idle(call);
+		try {
+			if (route === "remove") {
+				await call(mutation({ op: "enqueue", principal: carol, id: "cls_hr", target, remove: false }));
+				await executeClassificationJob(job(db).id, null, call);
+				db.exec("DELETE FROM org_jobs");
+			}
+			loseReply("enqueue");
+			expect((await post(`/api/classifications/cls_hr/${route}`, { target })).status).toBe(500);
+
+			await until(() => job(db).status === "complete");
+			expect(job(db).status).toBe("complete");
+			expect(await reads(call)).toBe("served");
+		} finally {
+			await resumption.stop();
+			db.close();
+		}
+	});
+
+test("the interval picks up a job nothing kicked", async () => {
+	const { db, carol, native } = fixture();
+	const resumption = startClassificationResumption(native, 10);
+	try {
+		await resumption.recovered;
+		await native(mutation({ op: "enqueue", principal: carol, id: "cls_hr", target, remove: false }));
+		await until(() => job(db).status === "complete");
+		expect(job(db).status).toBe("complete");
+	} finally {
+		await resumption.stop();
+		db.close();
+	}
+});
+
+test("one driver owns a job however many callers and sweeps ask for it", async () => {
+	const { db, carol, native } = fixture();
+	const gate = Promise.withResolvers<void>();
+	let jobId = "";
+	let inFlight = 0;
+	let peak = 0;
+	let turns = 0;
+	const gated: ClassificationCall = async (command) => {
+		if (command.op !== "classification.mutate" || command.payload.op !== "execute" || command.payload.jobId !== jobId)
+			return native(command);
+		turns++;
+		peak = Math.max(peak, ++inFlight);
+		await gate.promise;
+		try {
+			return await native(command);
+		} finally {
+			inFlight--;
+		}
+	};
+	try {
+		await native(mutation({ op: "enqueue", principal: carol, id: "cls_hr", target, remove: false }));
+		jobId = job(db).id;
+		const callers = [executeClassificationJob(jobId, null, gated), executeClassificationJob(jobId, "default", gated)];
+		const resumption = startClassificationResumption(gated, 5);
+		await Bun.sleep(40);
+		expect(turns).toBe(1);
+		gate.resolve();
+		await Promise.all([...callers, resumption.recovered]);
+		await resumption.stop();
+		expect(peak).toBe(1);
+		expect(job(db).status).toBe("complete");
+	} finally {
+		db.close();
+	}
+});
+
+test("stop ends a backing-off driver without recording the job as failed", async () => {
+	const { db, carol, native } = fixture();
+	let failures = 0;
+	const counted: ClassificationCall = async (command) => {
+		if (command.op === "classification.mutate" && command.payload.op === "record-error") failures++;
+		return native(command);
+	};
+	try {
+		const resumption = startClassificationResumption(counted, 5);
+		await resumption.recovered;
+		db.exec(
+			"CREATE TEMP TRIGGER fail_label BEFORE UPDATE OF compartment_id ON memories BEGIN SELECT RAISE(ABORT,'label_failed'); END",
+		);
+		await native(mutation({ op: "enqueue", principal: carol, id: "cls_hr", target, remove: false }));
+		await until(() => failures > 0);
+		await resumption.stop();
+		const stopped = failures;
+		await Bun.sleep(400);
+		expect(failures).toBe(stopped);
+		expect(job(db).status).not.toBe("failed");
+	} finally {
+		db.close();
+	}
+});

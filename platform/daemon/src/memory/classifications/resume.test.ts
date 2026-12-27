@@ -7,7 +7,12 @@ import { createDbOwnerClient } from "../../db/owner/client";
 import { repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { runStartupRecoveryAsync } from "../../db/integrity/startup-recovery";
 import type { DbAccessor } from "../../db/owner/accessor";
-import { classificationCall, mutation, startClassificationRecovery } from "./classifications";
+import {
+	classificationCall,
+	mutation,
+	ownerClassificationCall,
+	startClassificationResumption,
+} from "./classifications";
 import { classificationPrincipal } from "./test-support/native-classification.test";
 
 test("a fresh DB owner resumes the durable cursor while foreground reads interleave", async () => {
@@ -90,7 +95,8 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 				withWriteDbAsync: unavailable,
 				close: unavailable,
 			};
-			const classified = startClassificationRecovery(second);
+			const resumption = startClassificationResumption(ownerClassificationCall(second));
+			const classified = resumption.recovered;
 			const report = await runStartupRecoveryAsync(accessor, { owner: second });
 			expect(report.recoveryPhase).toBe("complete");
 			expect(await query(second)).toMatchObject({ status: "running" });

@@ -83,6 +83,14 @@ transition that retries or rearms a job with committed pages (`started_at` set)
 must leave it `running`; `pending` would open the barrier until the next worker
 turn.
 
+An unfinished job holds reads until something drives it, and a route can lose
+the reply to a mutation that committed. `startClassificationResumption`
+(`memory/classifications/classifications.ts`) sweeps for undriven jobs at boot,
+on an interval and after an unknown outcome. Every driver goes through
+`executeClassificationJob`, which admits one per job. A sweep releases a job
+that answers `pending` instead of polling it, so a queued job is not failed by
+the pending timeout.
+
 Core search and content reads call the check themselves. Daemon reads that run
 their own SQL do not inherit it: they must resolve their scope through
 `resolveRouteReadScope` or `resolvePrincipalReadScope`, or call
