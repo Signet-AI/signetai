@@ -1036,6 +1036,41 @@ describe("DB owner client", () => {
 		}
 	});
 
+	test.skipIf(process.platform === "win32" || process.env.SIGNET_CORE_ASAN === "1")(
+		"frees the statements of a job when the job ends",
+		async () => {
+			const fixture = makeDb();
+			const client = createDbOwnerClient({ dbPath: fixture.path });
+			const residentMegabytes = (): number =>
+				Number(execFileSync("ps", ["-o", "rss=", "-p", String(client.health().pid)], { encoding: "utf8" })) / 1024;
+			const columns = Array.from({ length: 1_500 }, (_, index) => `coalesce(m.content, ?1) || '${index}' AS c${index}`);
+			const sql = `SELECT count(*) AS total FROM (SELECT ${columns.join(",")} FROM memories m LIMIT 1) AS wide WHERE ${columns
+				.map((_, index) => `wide.c${index} <> ''`)
+				.slice(0, 900)
+				.join(" AND ")}`;
+			const read = async (count: number): Promise<void> => {
+				for (let index = 0; index < count; index++) {
+					const rows = await client.submit<readonly { readonly total: number }[]>(
+						{ kind: "query", statement: { sql, params: ["empty"], result: "all" } },
+						{ operation: "test.statement-release", lane: "read", deadlineMs: 10_000 },
+					).result;
+					expect(rows).toEqual([{ total: 1 }]);
+				}
+			};
+			try {
+				await client.initialize(fixture.directory);
+				await read(50);
+				const before = residentMegabytes();
+				await read(200);
+				expect(residentMegabytes() - before).toBeLessThan(60);
+			} finally {
+				await client.close();
+				rmSync(fixture.directory, { recursive: true, force: true });
+			}
+		},
+		60_000,
+	);
+
 	test("registered daemon owner starts and recovers after a mid-job process kill", async () => {
 		const database = makeDb();
 		directory = database.directory;

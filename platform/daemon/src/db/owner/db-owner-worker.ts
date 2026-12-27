@@ -226,6 +226,7 @@ export function runDbOwnerWorker(): void {
 		}
 	};
 	let headDataVersion: unknown;
+	let releaseStatements = (): void => {};
 	const headClassificationScopes = new Map<string, string>();
 	let parentWatch: ReturnType<typeof setInterval> | undefined;
 	let ftsRepairTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1635,7 +1636,10 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "initialize") {
 			const value = await executeInitialization(job.request.agentsDir, context);
-			db = withFtsAdmissionWrites(db);
+			const { statementOwner } = await import("./accessor");
+			const statements = statementOwner(coreConnection);
+			db = withFtsAdmissionWrites(db, statements);
+			releaseStatements = statements.release;
 			installAuthorityEpoch();
 			writeTemporary(installHeadInvalidation);
 			return value;
@@ -2215,6 +2219,7 @@ export function runDbOwnerWorker(): void {
 			}
 			if (ftsRepairDue) repairFtsBatch();
 			if (exiting) return;
+			releaseStatements();
 			const hold = maintenanceHoldMs();
 			if (hold > 0) {
 				draining = false;
