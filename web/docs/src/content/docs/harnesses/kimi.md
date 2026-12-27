@@ -3,7 +3,7 @@ title: "Kimi Code (Kimi CLI)"
 description: "Connect Signet to Kimi Code with hook entries in config.toml and an MCP server in mcp.json."
 ---
 
-The Kimi connector adds Signet hooks to Kimi's `config.toml`, registers the Signet MCP server in Kimi's `mcp.json`, and links your workspace skills. The hooks give Kimi your context at session start and recalled memory on each prompt. The MCP tools let the agent search and save memory when it decides to.
+The Kimi connector adds Signet hooks and the Signet MCP server to Kimi Code, and links your workspace skills. The hooks give Kimi your context at session start and recalled memory on each prompt. The MCP tools let the agent search and save memory when it decides to.
 
 ## Requirements
 
@@ -61,8 +61,6 @@ See the [MCP server reference](/mcp/) for the tools.
 
 Use Kimi Code 2.9 or later to get both session-start context and recall. Kimi Code 2.8 uses only recall. The older Kimi CLI uses neither, so ask it to use the Signet MCP tools instead.
 
-`SessionEnd` is a final boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
-
 ## Configuration
 
 `SIGNET_BYPASS=1` or `SIGNET_NO_HOOKS=1` in Kimi's environment turns off every Signet hook. See [Bypass](/hooks/#bypass). Hook timeout variables are on [Environment variables](/configuration/environment/#hook-timeouts); run `signet connect kimi` again after you change one.
@@ -81,7 +79,7 @@ Signet can also use Kimi for its own background model calls. See [ACPX targets](
 signet disconnect kimi
 ```
 
-Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill links it made. Your own files in the Kimi home and captured session evidence stay. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
+Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill links it made. Your own files in the Kimi home and captured session evidence stay.
 
 ## Troubleshooting
 

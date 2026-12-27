@@ -7,11 +7,7 @@ Background work is configured under `memory.pipelineV2` and `memory.dreaming` in
 
 Missing keys use their defaults, and out-of-range numbers are usually clamped to the nearest limit. [Retired keys](/configuration/#retired-keys) reject the whole file.
 
-Most of these settings need a restart. [When changes apply](/configuration/#when-changes-apply) lists the ones that apply live. After any other change, run:
-
-```bash
-signet daemon restart
-```
+Most of these settings need `signet daemon restart`. [When changes apply](/configuration/#when-changes-apply) lists the ones that apply live.
 
 ## Example
 
@@ -81,7 +77,7 @@ Cooldowns and hourly budgets limit repairs requested by agents. Operator request
 |---|---|---|---|
 | `documents.workerIntervalMs` | `10000` | 1000–300000 | Time between document worker polls |
 | `documents.chunkSize` | `2000` | 200–50000 | Characters per document chunk |
-| `documents.chunkOverlap` | `200` | 0–10000 | Characters shared by consecutive chunks. A value not smaller than `chunkSize` becomes half of `chunkSize`. |
+| `documents.chunkOverlap` | `200` | 0–10000 | Characters shared by consecutive chunks. |
 | `documents.maxContentBytes` | `10485760` | 1024–104857600 | Largest response body accepted when the worker fetches a URL document |
 
 See [Documents](/documents/) and [Sources](/sources/) for ingest behavior.
@@ -100,8 +96,8 @@ The tracker keeps memory embeddings current. It does not run when `embedding.pro
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
-| `guardrails.maxContentChars` | `800` | 50–100000 | `remember` content longer than this is split into several memories, unless the request has `structured` data. Oversized content cannot be combined with `supersedes`. |
-| `guardrails.chunkTargetChars` | `600` | 50–50000 | Target size for that split, which breaks on sentences |
+| `guardrails.maxContentChars` | `800` | 50–100000 | `remember` content longer than this is split into several memories, unless the request has `structured` data. |
+| `guardrails.chunkTargetChars` | `600` | 50–50000 | Target size for that split |
 | `guardrails.recallTruncateChars` | `500` | 50–100000 | Recall shortens result content to this many characters and appends `[truncated]` |
 
 ## Sub-agent context

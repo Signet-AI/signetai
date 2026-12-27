@@ -65,7 +65,7 @@ signet connect hermes-agent --agent hermes
 signet agent set hermes --memory isolated
 ```
 
-Restart Hermes Agent. The new agent reads only its own memories, so it no longer sees what Hermes saved as `default`.
+Restart Hermes Agent. The new agent no longer sees what Hermes saved as `default`.
 
 To share within a smaller set of agents, use a named group. See [Memory and recall](/memory/#who-can-see-what).
 

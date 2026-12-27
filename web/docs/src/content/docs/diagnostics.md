@@ -21,7 +21,7 @@ curl -fsS -H "Authorization: Bearer $SIGNET_API_KEY" http://127.0.0.1:3850/api/d
 |---|---|---|
 | `signet doctor [--json]` | Local checks with a suggested fix for each finding. Exit code `0` healthy, `2` degraded, `1` unavailable. | - |
 | `signet status [--json]` | Agent and daemon status, including memory queue counts. The JSON can also include probe and last-exit state. | - |
-| `signet daemon logs` | Recent daemon log lines. `-n` (default 50), `-f`, `-l <level>`, `-c <category>`. | - |
+| `signet daemon logs` | Recent daemon log lines. | - |
 | `/health/live` | The process answers. | None |
 | `/health` | HTTP 200 once started, even when degraded. Includes `status` and database, workspace, and integrity details. | None |
 | `/health/ready` | HTTP 200 when ready, or HTTP 503, usually with a `reasons` list. | None |
@@ -75,14 +75,12 @@ When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, 
 | Also in `databaseIntegrity` | Action |
 | --- | --- |
 | `repairGuidance` names `signet repair migration-verify` | Run [that command](/cli/operations/#signet-repair-migration-verify). |
-| `incrementalProgress.unverifiedIndexes` is not empty | Run [`POST /api/repair/integrity-check`](/api/operations/#post-apirepairintegrity-check) at a quiet time to check the whole database. See below. |
+| `incrementalProgress.unverifiedIndexes` is not empty | Run [`POST /api/repair/integrity-check`](/api/operations/#post-apirepairintegrity-check) at a quiet time to check the whole database. |
 | Neither | The check is still running or stopped early. Look at `phase`, `incrementalProgress`, and the daemon log. |
 
-Signet lists a table that failed a check until a check of it passes. After you fix the data, the next background check usually clears it. If it stays listed, run the full check. While that runs, other database work waits, up to 15 minutes on a large database.
+While the full check runs, other database work waits, up to 15 minutes on a large database. If the whole database passes, `clearedFindings` in the response names the tables it cleared.
 
-If the whole database passes, `clearedFindings` in the response names the tables it cleared. If anything still fails, every table stays listed. An index or row too large for the background check is listed again each time, even after a full check passes.
-
-After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If that check finds corruption, the daemon blocks writes, and API requests that change data return 503. Restore the database from a verified backup.
+If the full check after an upgrade finds corruption, the daemon blocks writes, and API requests that change data return 503. Restore the database from a verified backup.
 
 ## Work piles up or jobs die
 
@@ -107,7 +105,7 @@ Evidence: `GET /api/repair/embedding-gaps` (per agent) and the `index` domain of
 
 Run these in order. Each works on one agent unless noted; pass `agentId` to choose it.
 
-1. Fill missing embeddings with `POST /api/repair/re-embed`. Body fields: `batchSize` (default 20), `dryRun`, `fullSweep`, `agentId`.
+1. Fill missing embeddings with `POST /api/repair/re-embed`.
 2. Fill the vector index with `POST /api/repair/resync-vec`. Call it again while the response `status` is `running`.
 3. Check full-text search with `POST /api/repair/check-fts`; send `{"repair": true}` to rebuild it. This covers all agents.
 
@@ -123,12 +121,4 @@ Most repair actions, including the `signet repair queue` actions, pass a gate be
 - Callers are operators by default. A request with `x-signet-actor-type: agent` is refused when `memory.pipelineV2.autonomous.enabled` is false, and otherwise is limited by the cooldowns and hourly budgets in [Pipeline configuration](/configuration/pipeline/#maintenance).
 - `x-signet-reason`, `x-signet-actor`, and `x-signet-request-id` set the audit details for most repairs.
 
-A gated repair reports what happened in `outcome`. The status is 403 when policy refuses it, 429 for a cooldown or budget, 409 when another repair is running, and 500 when the repair failed. Read `outcome.reason` before you retry.
-
-## Escalation order
-
-1. Capture `signet doctor`, `/health/ready`, `/api/diagnostics`, and the daemon log.
-2. Fix an unavailable provider, invalid config, network bind, or permission problem.
-3. Restart only when the evidence points to a stuck process.
-4. Run one narrow repair whose precondition holds.
-5. Run the same checks again and record the result.
+A gated repair reports what happened in `outcome`. Read `outcome.reason` before you retry.

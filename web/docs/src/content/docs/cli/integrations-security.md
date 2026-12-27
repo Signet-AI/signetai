@@ -28,9 +28,7 @@ All three accept `--url` and `--json`.
 - Prints an approval URL and a code, and opens the URL in your browser. `--device-code` prints them without opening a browser.
 - Remembers the URL as your default target.
 - Offers to connect the harnesses it finds on this machine.
-- Refuses `--non-interactive`. In scripts, provide a credential through the environment instead. See [Environment variables](/configuration/environment/).
-
-`signet logout` always clears the local sign-in.
+- In scripts, provide a credential through the environment instead. See [Environment variables](/configuration/environment/).
 
 A personal workspace needs no login. To manage devices, sessions, and your password, see [`signet auth`](/cli/organization/#signet-auth).
 
@@ -65,9 +63,7 @@ What `enable` does:
 
 1. On a personal workspace, it offers to run [`signet org convert`](/cli/organization/#signet-org-convert) first. Without a terminal, pass `--yes --password-stdin`.
 2. With Tailscale, it shares the daemon through `tailscale serve` on port 443.
-3. It checks the HTTPS URL before it reports success. If the check fails, it undoes its remote-access changes but keeps the conversion from step 1; undo that with `signet org convert --revert`. If it fails with `remote_enable_rollback_failed`, run `signet remote disable`, then check `signet remote status`.
-
-It refuses while Tailscale Funnel forwards to Signet.
+3. It checks the HTTPS URL before it reports success. If the check fails, it undoes its remote-access changes but keeps the conversion from step 1; undo that with `signet org convert --revert`.
 
 See [Exit codes](/cli/environment/#exit-codes) for scripts, and [Remote connectors](/remote-connectors/) for connecting the other devices.
 
@@ -98,19 +94,19 @@ Options for `connect` and `install`:
 | Option | Meaning |
 |---|---|
 | `--url <url>` | Instance URL. |
-| `--agent <id-or-name>` | Agent the harness uses. Default: your own agent. `--agent-id` is an older spelling. |
+| `--agent <id-or-name>` | Agent the harness uses. Default: your own agent. |
 | `--profile <name>` | Hermes Agent profile. |
 | `--path <path>` | Workspace path. |
 | `--api-key-stdin` | Read an existing connector key from piped stdin. It must be a connector key for this harness. |
 | `--json` | Print JSON. |
 
-`rotate` takes the same options except `--url`. `disconnect` takes `--profile`, `--path`, `--json`, and `--purge-outbox`, which also deletes session evidence still waiting to upload. To purge after you have disconnected, add `--url`.
+`rotate` takes the same options except `--url`. `disconnect` takes `--profile`, `--path`, `--json`, and `--purge-outbox`, which also deletes session evidence still waiting to upload.
 
-Against an organization, run `signet login` before `connect`. The connector key it issues is bound to one agent. If several agents share the name you pass to `--agent`, the command lists their IDs and changes nothing.
+Against an organization, run `signet login` before `connect`. The connector key it issues is bound to one agent.
 
-The output of `connect`, `rotate`, and `disconnect` includes a `revocation` field: `revoked`, `pending`, or `none`. If it is `pending`, run `signet connector doctor` to retry. Never put a key on the command line or in harness settings.
+If the output of `connect`, `rotate`, or `disconnect` shows `revocation` as `pending`, run `signet connector doctor` to retry. Never put a key on the command line or in harness settings.
 
-`connect` lists files it left unchanged because they are yours, and other problems, under `warnings`. `disconnect` puts back what `connect` changed. In a config you edited since, it removes only Signet's entries. Its output lists the files it left in place under `kept`, with the saved copies of originals it did not put back; delete those copies when you no longer need them. It refuses to disconnect a harness that is connected to another workspace; pass that workspace with `--path`.
+`connect` lists files it left unchanged, and other problems, under `warnings`. `disconnect` puts back what `connect` changed. In a config you edited since, it removes only Signet's entries. To disconnect a harness that is connected to another workspace, pass that workspace with `--path`.
 
 See [Remote connectors](/remote-connectors/) for supported harnesses and recovery.
 
@@ -126,7 +122,7 @@ Harness integrations call these commands. You rarely run them yourself.
 | `signet hook wake` | Wait for a direct message and wake the session. See [Direct message wake](/hooks/#direct-message-wake). |
 | `signet hook stop` | Record the reply that ends a turn. |
 | `signet hook session-end` | Close the session and queue its transcript for Dreaming. |
-| `signet hook pre-compaction` | Record a checkpoint before the harness compacts the session. Prints nothing without `--json`. |
+| `signet hook pre-compaction` | Record a checkpoint before the harness compacts the session. |
 | `signet hook compaction-complete` | Save the summary after compaction. |
 | `signet hook synthesis` | Print the rendered `MEMORY.md` without writing it. To run Dreaming, use [`signet dream trigger`](/cli/knowledge/#signet-dream). |
 | `signet hook remember`, `signet hook recall` | Save or recall memories from a JSON payload on stdin, for older integrations. |

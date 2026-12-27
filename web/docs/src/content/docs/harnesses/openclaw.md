@@ -16,7 +16,7 @@ In OpenClaw, Signet runs as a memory plugin, `signet-memory-openclaw`. The plugi
 signet connect openclaw
 ```
 
-This installs the plugin package, configures OpenClaw, and makes your Signet workspace OpenClaw's agent workspace. If the package cannot be installed, the connect fails and undoes its changes. Flags are on [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
+This installs the plugin package, configures OpenClaw, and makes your Signet workspace OpenClaw's agent workspace. Flags are on [Integrations and security](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector). For a daemon on another machine, see [Remote harness connectors](/remote-connectors/).
 
 To keep OpenClaw's own agent workspace, run this instead. On an existing Signet workspace it keeps your other settings:
 
@@ -56,7 +56,7 @@ Before changing your config, connect saves a backup under `~/.config/signet/conn
 | `before_prompt_build`, `before_agent_start`, periodically | [`POST /api/hooks/session-checkpoint-extract`](/api/sessions-hooks/#post-apihookssession-checkpoint-extract) | Records a checkpoint |
 | `before_compaction` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint. OpenClaw compacts with its own prompt |
 | `after_compaction` | [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) | Sends the summary |
-| `agent_end` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records everything the assistant wrote since your last message. With a remote daemon, uploads a transcript snapshot to [`session-end`](/api/sessions-hooks/#post-apihookssession-end) instead |
+| `agent_end` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records everything the assistant wrote since your last message |
 | `session_end` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session. Skipped when the reason is `compaction` |
 
 `agent_end` is a turn boundary, not the end of the session. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
@@ -65,7 +65,7 @@ The plugin registers these tools: `memory_search`, `memory_store`, `memory_get`,
 
 ## Configuration
 
-The plugin uses the daemon and credential saved by `signet connect openclaw`. Without a saved connection, it uses `SIGNET_DAEMON_URL`, then `daemonUrl` under `plugins.entries.signet-memory-openclaw.config`.
+The plugin uses the daemon and credential saved by `signet connect openclaw`.
 
 To turn the plugin off, set `plugins.entries.signet-memory-openclaw.enabled` to `false`.
 
@@ -101,17 +101,9 @@ In OpenClaw's log, a loaded plugin prints `signet-memory: registered (daemon: <u
 signet disconnect openclaw
 ```
 
-An OpenClaw config that has not changed since you connected gets its earlier contents back. In a config that has changed, disconnect:
+Disconnect turns off the plugin and restores your earlier OpenClaw memory settings. If you edited an OpenClaw config after connecting, its `agents.defaults.workspace` stays set to the Signet workspace.
 
-- restores your earlier `plugins.slots.memory`, or sets it to `memory-core`
-- disables the Signet plugin entries and the legacy hook
-- restores `agents.defaults.memorySearch.enabled`, or sets it to `true`
-- removes `signet-memory-openclaw` from `plugins.allow`
-- leaves `plugins.load.paths` and `agents.defaults.workspace` as they are
-
-It also removes the extension link and the files Signet wrote to `<workspace>/hooks/agent-memory/`. It then deletes the stored connector credential, if any, and requests its revocation.
-
-It leaves the global plugin package. Memories and transcripts stay in Signet. Session evidence that has not been uploaded is kept unless you pass `--purge-outbox`.
+The global plugin package stays installed. Memories and transcripts stay in Signet.
 
 ## Troubleshooting
 

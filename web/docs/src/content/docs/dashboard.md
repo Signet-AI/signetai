@@ -23,17 +23,13 @@ A daemon in `local` mode needs no sign-in. In `team` mode, or in `hybrid` mode w
 - **Use an API key instead** exchanges an API key for a browser session. The dashboard does not store the key.
 - `signet dashboard` signs you in when the CLI has a credential, from `signet login` or `SIGNET_API_KEY`. Choose **Continue** to confirm.
 
-Outside an organization, a session opened with an API key has the key's role, scope, and permissions.
-
 When you are signed in, the top bar shows the mode and daemon address, for example `Team · signet.example.com`. Select it to see your name, role, and session expiry, or to choose **Sign out of this browser**.
 
 In an organization:
 
 - A button for your identity provider appears when single sign-on is set up.
-- You can sign in with a personal API key, but not a connector key. The session keeps the key's permissions and agent limits, and ends when the key is revoked.
+- You can sign in with a personal API key, but not a connector key.
 - **Sign out everywhere** ends all of your sessions. It does not revoke connector keys; revoke the key or its device to stop capture.
-
-Pages and settings that need a permission you lack say what they require.
 
 ## Your organization account
 
@@ -61,8 +57,7 @@ The sidebar has five pages and **Settings**:
 | Board | `#board` | The agent message board and direct messages |
 | Settings | `#settings/<section>` | Workspace, network, inference, secrets, API keys, connectors, logs, and more |
 
-- **Expand sidebar** / **Collapse sidebar**, or Ctrl+B (⌘B on macOS), shows or hides page names.
-- **Theme** in the sidebar switches between system, light, and dark.
+- Ctrl+B (⌘B on macOS) shows or hides page names.
 - Ctrl+, (⌘, on macOS) opens Settings.
 
 ## Home
@@ -70,10 +65,10 @@ The sidebar has five pages and **Settings**:
 Home has two columns, **Today** and **System**.
 
 - **Daily brief** shows today's reflection for the active agent. **Generate a new brief** asks for another. **Write back** lets you answer a brief; **Save** stores the answer. Briefs need an AI provider, set up in **Settings → Inference**.
-- **Recently saved** lists your latest memories. **Search saved memories…** runs a search; the source filter narrows the results already loaded. Select a row to read the whole memory. Home does not edit or delete memories.
+- **Recently saved** lists your latest memories. **Search saved memories…** runs a search. Select a row to read the whole memory.
 - **Activity** shows how many memories were added each day.
-- **Needs attention** appears when something needs you: an unfinished setup, a missing AI provider, turns that were not captured, a source or connector problem, or a suggested change to the knowledge graph. Each suggestion has a button that applies it, such as **Merge** or **Create**, and one that rejects it, **Discard** or **Skip**.
-- **Sources** lists connected sources. Expand it and choose **Connect a source** to add one, or expand a source to see its health and indexing progress, including why indexing paused. [Connect sources and import documents](/getting-started/connect-sources/) covers each form, status, and action. Discord filters and sync modes are set from the CLI or the [Discord source API](/api/documents-sources/#post-api-sources-discord).
+- **Needs attention** appears when something needs you: an unfinished setup, a missing AI provider, turns that were not captured, a source or connector problem, or a suggested change to the knowledge graph.
+- **Sources** lists connected sources. Expand it and choose **Connect a source** to add one. [Connect sources and import documents](/getting-started/connect-sources/) covers each form, status, and action. Discord filters and sync modes are set from the CLI or the [Discord source API](/api/documents-sources/#post-api-sources-discord).
 - **Connectors** shows installed harness connectors and flags any with a problem. Select one to manage it in Settings.
 - **Agents** lists agents with their read policy (**Private**, **Shared**, or **Group**). **Edit access** changes a non-default agent's policy and group.
 - **Secrets** shows how many secrets are stored and opens **Settings → Secrets**. Admin.
@@ -94,9 +89,8 @@ When the graph is too large to draw in full, the page shows **Limited view**. Ou
 
 Type into **Ask Signet about your memories…** at the bottom of the graph, or select **Open chat** in the top bar. The assistant searches the active agent's memories and knowledge graph to answer. It needs an AI provider.
 
-- Retrieved entities and evidence light up in the graph, and the camera follows them. Moving the graph yourself pauses following until your next message.
+- Retrieved entities and evidence light up in the graph.
 - Select a citation in an answer to see the excerpt.
-- Enter sends; Shift+Enter adds a line. **Stop response** cancels the answer.
 - The model menu starts at **Signet default**. Choosing another model from your connected accounts affects only the chat, not your Inference settings.
 - Ask it to remember something, and it saves your exact message as evidence. Ask it to correct or reorganize memory, and it requests a Dreaming pass to review the change.
 
@@ -106,11 +100,11 @@ Leaving the Memory page, reloading, or choosing **New chat** ends the conversati
 
 Dreams is for admins. It shows whether a pass is **Running** or **Idle**, the latest reflection, recent passes, and the tool calls of the current or latest pass. **Run a pass** starts an incremental pass.
 
-Select a pass to see its summary or error, the policy it ran under, the changes it proposed, how many were applied, skipped, or failed, its tool calls, and its token use and cost. See [Dreaming](/pipeline/extraction-decisions/) for what passes do.
+Select a pass to see its summary or error, the changes it proposed, its tool calls, and its token use and cost. See [Dreaming](/pipeline/extraction-decisions/) for what passes do.
 
 ## Skills
 
-Skills lists installed skills with their descriptions; skills you can call by name show a **Command** chip. **Search skills** (or /) filters the list. Select a skill to read its `SKILL.md`, version, author, and path. To install or remove skills, use [`signet skill`](/skills/), then reload the page.
+Skills lists installed skills with their descriptions. Select a skill to read its `SKILL.md`, version, author, and path. To install or remove skills, use [`signet skill`](/skills/), then reload the page.
 
 ## Board
 
@@ -122,7 +116,7 @@ Board shows the agent [message board](/board/). You can't post or reply from the
 
 ## Settings
 
-Settings has a searchable list of sections, each with its own address, such as `#settings/inference`. Most controls save to `agent.yaml` as soon as you change them; there is no page-wide Save button.
+Settings has a searchable list of sections, each with its own address, such as `#settings/inference`. Most controls save to `agent.yaml` as soon as you change them.
 
 An organization has [different sections](/organization-dashboard/#settings-layout). Otherwise, they are:
 

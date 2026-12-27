@@ -28,16 +28,13 @@ The workspace screen shows your organization name and when your session expires.
 
 | Status | What to do |
 | --- | --- |
-| Sign in to your organization | Choose **Sign in through your browser**. |
-| Approve this device | Approve the code in your browser. |
-| Session expired | Choose **Sign in again**. |
 | Instance unreachable | Restore the connection, then choose **Retry connection**. |
 | Access not permitted (403) | Ask an administrator for access, then choose **Retry connection**. |
 | Workspace unavailable | Check that the URL is your organization's instance. |
 
 ## Sign out
 
-**Sign out** on the workspace screen ends the session. Signet Desktop and `signet login` share one login for each instance, so signing in or out in one affects the other. The login is kept in the OS keychain or, if that is unavailable, in a protected file.
+**Sign out** on the workspace screen ends the session. Signet Desktop and `signet login` share one login for each instance, so signing in or out in one affects the other.
 
 Connector keys are separate and are revoked separately.
 

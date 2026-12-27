@@ -60,24 +60,19 @@ choose **Add & index**.
    **Choose from desktop** to pick files on the daemon's machine. With a remote
    daemon, upload from your browser.
 3. Pick an option under **If a content hash already exists**.
-4. Choose **Import & index**. The dialog shows a result for each file, or one
-   error if Signet rejects the whole import.
+4. Choose **Import & index**. The dialog shows a result for each file.
 5. If some files failed, fix the cause and choose **Retry failed imports**.
 
 The browser chooser accepts `.txt`, `.md`, `.markdown`, `.json`, `.html`, `.htm`,
 `.csv`, `.doc`, `.docx`, `.docm`, `.odt`, `.rtf`, `.pdf`, `.ppt`, `.pptx`, `.ppsx`,
 `.odp`, `.epub`, `.xls`, `.xlsx`, `.xlsm`, and `.ods`.
 
-Signet keeps the original file in the workspace, normally under `data/imports/`,
-and indexes a text version of it.
-
-### Limits and failures
+### Limits
 
 An import can have up to 25 files, 25 MiB per file, and 100 MiB in total.
 
 Import `.jsonl` exports through [**Agent transcripts**](#import-agent-transcripts)
-instead. An empty, unsupported, or unreadable file fails on its own and the
-others continue.
+instead.
 
 ### Duplicate handling
 
@@ -126,14 +121,12 @@ The job line shows one of:
 | `queued…` | The job is waiting to start. |
 | A percentage, then a path or `scanning` | The job is running. |
 | `indexed N` | The last job finished. |
-| `paused · …` | The last vault scan was incomplete. The text says why, for example `provider down` when the embedding provider is unavailable. Signet scans again on its own. |
+| `paused · …` | The last vault scan was incomplete. The text says why. Signet scans again on its own. |
 | `error` | The last job failed, or finished with items it could not fetch. |
 | `no job` | There is no recent job to show. This is normal after a restart, for imported files, and in an organization. |
 
 A row with a problem is labeled **Degraded**, **Unhealthy**, **Empty**, or
-**Couldn't check**, with the number of failures if there are any. A healthy row has
-no label. Problems you can act on also appear under **Needs attention** on Home,
-with **Re-index** or **Details**. [Health](/sources/#health) explains each status.
+**Couldn't check**. [Health](/sources/#health) explains each status.
 
 ## Re-index, move, or remove a source
 
@@ -141,11 +134,9 @@ Signet picks up changes in a connected Obsidian vault or Notion workspace on its
 own. Use **Re-index** to refresh a GitHub, Discord, or web source added from the
 dashboard.
 
-- **Re-index** queues a new index job with the source's saved settings. Imported
-  files and transcripts don't have this button.
 - **Choose vault folder** moves an Obsidian source to another folder. Signet
   removes the old folder's index and indexes the new one, keeping the name and
-  excluded paths. It refuses a folder that another source already indexes.
+  excluded paths.
 - **Snapshot** downloads the source's indexed artifacts as JSON. It is not a
   workspace backup.
 - **Remove** asks you to confirm with **Remove source**, then deletes what Signet

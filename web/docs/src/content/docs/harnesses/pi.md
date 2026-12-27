@@ -51,8 +51,6 @@ Start a new Pi process after connecting so it loads the extension.
 | `session_before_switch`, `session_before_fork` | Ends the previous session with its transcript. | [`session-end`](/api/sessions-hooks/#post-apihookssession-end) |
 | `session_shutdown` | Ends the current session with its transcript. | `session-end` |
 
-How these events count as turn and final boundaries is in [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
-
 If a local daemon is offline or times out at session start, the extension adds the identity files from your workspace as context instead.
 
 In interactive and RPC modes, a direct message from another agent wakes an idle session. See [Direct-message wake](/hooks/#direct-message-wake).
@@ -89,7 +87,7 @@ Set these variables in the environment Pi starts from:
 |---|---|
 | `SIGNET_ENABLED=false` | Loads nothing from Signet for this Pi process. |
 | `SIGNET_BYPASS=1` | Turns off lifecycle events, recall, wake, and the messaging tools. The commands and the four `signet_*` tools stay available. |
-| `SIGNET_PROMPT_SUBMIT_TIMEOUT` | How long Pi waits for recall on each prompt, in ms. Default `5000`. |
+| `SIGNET_PROMPT_SUBMIT_TIMEOUT` | How long Pi waits for recall on each prompt, in ms. |
 | `SIGNET_AGENT_ID` | Agent the extension acts for. Defaults to the daemon's default agent. |
 | `PI_CODING_AGENT_DIR` | Pi agent directory, used by the connector and the extension. |
 
@@ -102,8 +100,6 @@ To turn Signet off for every Pi session, create `<agent dir>/extensions/signet.j
   "enabled": false
 }
 ```
-
-The extension uses the daemon saved by `signet connect pi`. Without a saved connection, it uses `SIGNET_DAEMON_URL`, then `http://127.0.0.1:3850`.
 
 ## Check that it works
 
@@ -118,9 +114,9 @@ The extension uses the daemon saved by `signet connect pi`. Without a saved conn
 signet disconnect pi
 ```
 
-Disconnect removes the extension and `~/.config/signet/pi.json`. It then deletes the saved connection and its key file, and requests revocation of the key.
+Disconnect removes the extension and `~/.config/signet/pi.json`.
 
-It leaves `<agent dir>/extensions/signet.json`, your other Pi extensions, and everything stored in Signet. Session evidence still waiting to upload is kept unless you pass `--purge-outbox`.
+It leaves `<agent dir>/extensions/signet.json`, your other Pi extensions, and everything stored in Signet.
 
 ## Troubleshooting
 

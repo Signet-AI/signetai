@@ -9,7 +9,7 @@ Signet keeps three kinds of data, and treats them differently:
 - **Derived knowledge** is what [Dreaming](/pipeline/) concludes from evidence: entities, aspects, claims, and links in the [knowledge graph](/knowledge-graph/). Every claim points back to the evidence it came from.
 - **Indexes** make both searchable. They can be rebuilt.
 
-Everything lives in the workspace database, `data/signet.db` in a default workspace. The [daemon](/daemon/) owns every write; don't edit the database by hand.
+Everything lives in the workspace database, `data/signet.db` in a default workspace. Don't edit it by hand.
 
 ## How memory gets in
 
@@ -28,7 +28,7 @@ When you save a memory:
 - Keyword search can find it right away. Search by meaning also needs an embedding provider. If none is available, the save still succeeds, and Signet adds the embedding once one is.
 - Long text is split into linked chunks. To change the sizes, see [Guardrails](/configuration/pipeline/#guardrails).
 - Saving the same text again with the same settings doesn't create a second copy.
-- Importance is a number from 0 to 1. The API defaults to 0.8 and `signet remember` to 0.7. To pin a memory at full importance, use `--critical --importance 1`.
+- Importance is a number from 0 to 1. To pin a memory at full importance, use `--critical --importance 1`.
 
 A saved memory is evidence, so its content and type can't be changed later.
 
@@ -36,7 +36,7 @@ A saved memory is evidence, so its content and type can't be changed later.
 
 Recall finds the memory that is relevant right now and hands it to the agent. It happens in two ways.
 
-**Automatically.** At session start and on each prompt, connectors ask the daemon for context and add it to what the agent sees. On a prompt, recall runs only when the prompt names an entity the agent knows, so not every memory you can find is added. See [Hooks](/hooks/).
+**Automatically.** At session start and on each prompt, connectors ask the daemon for context and add it to what the agent sees. On a prompt, recall runs only when the prompt names an entity the agent knows. See [Hooks](/hooks/).
 
 **On request.** `signet recall`, the MCP tool `memory_search`, and `POST /api/memory/recall` all run the same search:
 
@@ -65,10 +65,10 @@ Within that view you can filter by `type`, `tags` (every listed tag must match),
 
 - Up to `limit` results: 10 by default, 50 at most.
 - Long memories are shortened, and `truncated` tells you when. Read the whole memory with `signet memory show <id>` or `GET /api/memory/:id`.
-- Some results are not saved memories: source content, a harness's own memory file, a claim from the knowledge graph, or an excerpt from one of the agent's own transcripts. They carry `supplementary: true`.
+- Some results are not saved memories: source content, a harness's own memory file, a claim from the knowledge graph, or an excerpt from one of the agent's own transcripts.
 - Within one session, recall skips memories it already gave that session. Pass `includeRecalled: true` to get them again.
 
-If embeddings, graph search, or the default reranker are unavailable, you still get results from the channels that work. The response fields that report this are in the [recall API](/api/memory/recall-search/).
+If embeddings, graph search, or the default reranker are unavailable, you still get results from the channels that work. For response fields, see the [recall API](/api/memory/recall-search/).
 
 For full transcript search, use `signet session search` or the MCP tool `session_search`.
 
@@ -78,7 +78,7 @@ To correct a memory, save what is true now and pass the old memory's ID as `supe
 
 You can still change a memory's `tags`, `importance`, and `pinned` with `PATCH /api/memory/:id`, `POST /api/memory/modify`, or the MCP tool `memory_modify`.
 
-To delete, use the MCP tool `memory_forget`, `POST /api/memory/forget`, or `DELETE /api/memory/:id`. Batch forget works in two steps: `preview` lists what would be removed, and `execute` removes it. Deleting more than 25 memories needs the confirmation token from the preview. Pinned memories need `force: true`.
+To delete, use the MCP tool `memory_forget`, `POST /api/memory/forget`, or `DELETE /api/memory/:id`. Batch forget works in two steps: `preview` lists what would be removed, and `execute` removes it. Pinned memories need `force: true`.
 
 To recover a deleted memory within 30 days, use the MCP tool `memory_recover` or `POST /api/memory/:id/recover` with the memory's ID and a reason.
 
@@ -86,11 +86,11 @@ To recover a deleted memory within 30 days, use the MCP tool `memory_recover` or
 
 ## Retention
 
-A deleted memory leaves recall at once. You can recover it for 30 days. Deletion is not secure erasure. Memory history is kept for 180 days. These periods can't be configured. See [Retention](/pipeline/workers-maintenance/#retention) for the rest.
+A deleted memory leaves recall at once. Deletion is not secure erasure. See [Retention](/pipeline/workers-maintenance/#retention) for how long Signet keeps data.
 
 ## Memory types
 
-`type` is a free-form label of up to 64 characters. These are the ones Signet uses:
+`type` is a free-form label. These are the ones Signet uses:
 
 | Type | Meaning | Example |
 |---|---|---|
@@ -103,4 +103,4 @@ A deleted memory leaves recall at once. You can recover it for 30 days. Deletion
 | `procedural` | How to do something | "Run bun install before building" |
 | `semantic` | A concept or definition | "BM25 is a term-frequency ranking function" |
 
-When you don't give a type, Signet guesses `preference`, `decision`, `learning`, `issue`, or `rule` from words such as "prefer", "decided", "learned", "bug", or "never", and otherwise uses `fact`. Pass `type` when it matters.
+When you don't give a type, Signet guesses one from the wording and otherwise uses `fact`. Pass `type` when it matters.

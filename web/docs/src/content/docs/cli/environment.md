@@ -41,8 +41,6 @@ These commands print "Daemon is not running" to stderr and exit `5`, so a script
 - `signet ontology`, every subcommand except `config`
 - `signet api-key create`, `list`, and `revoke`
 
-`signet repair migration-verify` also exits `5` when it targets a remote daemon that it cannot reach.
-
 Other commands that need the daemon exit `1` when it is down, including `signet session`, `signet dream`, `signet route` (except `pin` and `unpin`, which work offline), `signet repair queue`, `signet bypass`, and `signet export transcripts`.
 
 Against a signed-in organization, `signet api-key` and `signet embed` exit `1` when the instance cannot be reached.

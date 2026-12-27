@@ -42,11 +42,9 @@ Start a new Forge session after connecting so it loads the MCP server.
 
 ## Configuration
 
-`FORGE_CONFIG` sets the Forge config directory. Use the same value for Forge, `signet connect forge`, and the daemon. Other variables are in [Environment variables](/configuration/environment/). Which agent the MCP tools act for is in [Agent identity](/mcp/#agent-identity).
+`FORGE_CONFIG` sets the Forge config directory. Use the same value for Forge, `signet connect forge`, and the daemon.
 
 The daemon updates the generated `AGENTS.md` when your identity files change. After you add skills, run `signet sync`.
-
-To move to another workspace, connect again with `--path`.
 
 ## Check that it works
 
@@ -60,7 +58,7 @@ To move to another workspace, connect again with `--path`.
 signet disconnect forge
 ```
 
-Disconnect removes `mcpServers.signet`, the generated `AGENTS.md`, and the skill links it made. It then deletes the saved connection and its key file, and requests revocation of the key.
+Disconnect removes `mcpServers.signet`, the generated `AGENTS.md`, and the skill links it made.
 
 It leaves your other MCP servers, skills you added yourself, and everything stored in Signet.
 
@@ -70,6 +68,6 @@ It leaves your other MCP servers, skills you added yourself, and everything stor
 
 **`Failed to read ForgeCode MCP config`** or **`Forge MCP config field 'mcpServers' must be an object`.** `<forge dir>/.mcp.json` is not valid JSON or has an unexpected shape. Fix the file, then connect again.
 
-**Forge shows no `signet` server.** Check that Forge and `signet connect forge` used the same config directory. If you set `FORGE_CONFIG` for Forge, set it when you connect too.
+**Forge shows no `signet` server.** Check that Forge and `signet connect forge` used the same config directory.
 
 **Signet tools fail with an authorization error.** The saved credential was rejected. Run `signet login`, then `signet connect forge` again.

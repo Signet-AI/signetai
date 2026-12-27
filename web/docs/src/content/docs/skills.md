@@ -3,7 +3,7 @@ title: "Skills"
 description: "Install, inspect, search, and remove agent skills, and how Signet indexes them."
 ---
 
-Skills are directories under `$SIGNET_WORKSPACE/skills/` with a `SKILL.md` instruction file. A harness can surface installed skills to an agent. A skill is only instructions: it does not grant commands or permissions.
+Skills are directories under `$SIGNET_WORKSPACE/skills/` with a `SKILL.md` instruction file. A harness can surface installed skills to an agent.
 
 ## CLI commands
 
@@ -62,7 +62,7 @@ Skills can contain untrusted instructions. Install only sources you trust, read 
 
 ## How Signet indexes skills
 
-The daemon indexes each installed skill that has YAML frontmatter as a node in the [knowledge graph](/knowledge-graph/). The `SKILL.md` file stays the source; removing the skill removes its node.
+The daemon indexes each installed skill that has YAML frontmatter as a node in the [knowledge graph](/knowledge-graph/).
 
 Indexing is on by default. These settings are under `memory.pipelineV2` in `agent.yaml`:
 

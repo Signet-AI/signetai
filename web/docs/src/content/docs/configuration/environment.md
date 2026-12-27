@@ -22,7 +22,7 @@ Signet reads most settings from `agent.yaml`. The environment variables below ov
 | `XDG_CONFIG_HOME` | `~/.config` | Parent of `signet/workspace.json`, the saved workspace selection | CLI, daemon, connectors |
 | `SIGNET_AGENT_WORKSPACE` | `$SIGNET_PATH/agents/<agent>` | Named-agent workspace for the Hermes Agent plugin | Hermes Agent |
 
-The precedence among these is defined in [Workspace selection](/configuration/workspace-identity/#workspace-selection). Standalone connector installers (`npx @signetai/connector-<harness> install`) use the same order after `--path`.
+The precedence among these is defined in [Workspace selection](/configuration/workspace-identity/#workspace-selection).
 
 ## Network and client connection
 
@@ -70,7 +70,7 @@ pi uses only the prompt-submit wait, and OpenClaw uses only the session-start wa
 To change a timeout for Claude Code, Codex, Kimi, or Muse Code:
 
 1. Set the variable in the environment the harness starts from.
-2. Run `signet sync` with the variable set, so the timeouts in the generated hooks match. For a connector installed with `npx @signetai/connector-<harness> install`, rerun that install with the same options instead.
+2. Run `signet sync` with the variable set, so the timeouts in the generated hooks match.
 
 ## Hook and connector switches
 
@@ -94,7 +94,7 @@ Session bypass through the API is described in [Bypass](/hooks/#bypass).
 
 | Variable | Default | Effect | Read by |
 |---|---|---|---|
-| `CODEX_HOME` | `~/.codex` | Codex state folder the connector writes to. The daemon also reads Codex's memory files from it, and its `signet_save_note` MCP tool writes under it | Codex install, daemon |
+| `CODEX_HOME` | `~/.codex` | Codex state folder that Signet reads and writes | Codex install, daemon |
 | `CODEX_CLI_PATH` | unset | Codex executable to try first when the connector looks for one that supports `codex plugin` | Codex install |
 | `CODEX_APP_PATH`, `CHATGPT_APP_PATH` | unset | Extra desktop app folders to search for a bundled Codex executable | Codex install |
 
@@ -106,7 +106,7 @@ See [Codex](/harnesses/codex/).
 |---|---|---|
 | `SIGNET_LOG_FILE` | unset | Write daemon logs to this file. Takes precedence over `SIGNET_LOG_DIR` |
 | `SIGNET_LOG_DIR` | `logs` in the workspace runtime directory | Directory for daemon log files |
-| `SIGNET_DB_OWNER_START_TIMEOUT_MS` | `15000` | How long the daemon waits for its database process to start, in ms. Must be a positive integer |
+| `SIGNET_DB_OWNER_START_TIMEOUT_MS` | `15000` | How long the daemon waits for its database process to start, in ms |
 | `SIGNET_DAEMON_RUNTIME` | `compiled` | Daemon runtime for `signet daemon start`: `compiled` or `bun-js` |
 | `SIGNET_DAEMON_JS_PATH` | unset | `daemon.js` bundle to run with `bun-js`. The `--daemon-js-path` flag overrides it |
 | `SIGNET_INSPECTOR_PUBLIC` | unset | Public Bun inspector address, such as `127.0.0.1:9229/json`, for a daemon you start with the CLI. See [Profile the daemon](/cli/profiling/) |
@@ -114,14 +114,14 @@ See [Codex](/harnesses/codex/).
 | `SIGNET_FILE_PICKER`, `SIGNET_DIRECTORY_PICKER` | platform picker | Command the daemon runs to open a file or folder picker |
 | `SIGNET_DOWNLOAD_BASE` | GitHub release URL | Base URL for native update downloads |
 | `SIGNET_SOURCE_DIR` | unset | Source checkout used by `signet desktop` commands when `--repo` is not given |
-| `SIGNET_HOOK_HEAD_IDLE_TTL_MS` | `43200000` (12 hours) | How long an open turn-boundary session waits for a new transcript snapshot before it closes, in ms. An integer from 1 through 604800000 (7 days) |
+| `SIGNET_HOOK_HEAD_IDLE_TTL_MS` | `43200000` (12 hours) | How long an open turn-boundary session waits for a new transcript snapshot before it closes, in ms, up to 604800000 (7 days) |
 | `SIGNET_DB_PROFILE` | unset | `1` adds response headers that count database operations per request |
 
 ## Inference and providers
 
 | Variable | Default | Effect |
 |---|---|---|
-| `SIGNET_MAX_LLM_CONCURRENCY` | `memory.pipelineV2.worker.maxLlmConcurrency` (`2`) | Concurrent background LLM calls, 1–256. Set `worker.maxLlmConcurrency` in `agent.yaml` for a permanent change |
+| `SIGNET_MAX_LLM_CONCURRENCY` | `memory.pipelineV2.worker.maxLlmConcurrency` (`2`) | Concurrent background LLM calls, 1–256 |
 | `SIGNET_INFERENCE_MAX_CONCURRENT_EXECUTE` | `8` | Concurrent `POST /api/inference/execute` requests |
 | `SIGNET_INFERENCE_MAX_CONCURRENT_NATIVE_STREAMS` | `8` | Concurrent native streaming requests |
 | `SIGNET_INFERENCE_MAX_CONCURRENT_GATEWAY_STREAMS` | `16` | Concurrent OpenAI-compatible gateway streams |

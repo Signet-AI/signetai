@@ -64,10 +64,8 @@ The plugin reads these variables from the environment OpenCode starts in:
 
 | Variable | Effect |
 |---|---|
-| `SIGNET_ENABLED` | `false` turns off the whole plugin, including its tools |
-| `SIGNET_NO_HOOKS` | `1` turns off the whole plugin, including its tools |
+| `SIGNET_ENABLED=false` or `SIGNET_NO_HOOKS=1` | Turns off the whole plugin, including its tools |
 | `SIGNET_AGENT_ID` | Agent sent with each request |
-| `SIGNET_PATH` | Workspace whose identity files are used when a local daemon is offline at startup |
 | `SIGNET_SESSION_START_TIMEOUT`, `SIGNET_PROMPT_SUBMIT_TIMEOUT` | How long session start and prompt submit wait. See [Hook timeouts](/configuration/environment/#hook-timeouts) |
 
 Other variables are listed in [Environment variables](/configuration/environment/).
@@ -86,9 +84,7 @@ The output should include `opencode`. Your OpenCode config file should list `./p
 signet disconnect opencode
 ```
 
-Disconnect removes the plugin, the generated `AGENTS.md`, the skill links it made, and Signet's config entries. It then deletes the stored connector key, if there is one, and requests its revocation.
-
-It leaves everything already in Signet and any session evidence still waiting to upload. Pass `--purge-outbox` to delete that evidence.
+Disconnect removes the plugin, the generated `AGENTS.md`, the skill links it made, and Signet's config entries. Everything already in Signet stays.
 
 ## Troubleshooting
 
