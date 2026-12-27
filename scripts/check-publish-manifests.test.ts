@@ -788,4 +788,12 @@ describe("check-publish-manifests", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	test("daemon package scripts offer no option the daemon entry point ignores (#2691)", () => {
+		const manifest: { readonly scripts: Readonly<Record<string, string>> } = JSON.parse(
+			readFileSync(join(import.meta.dir, "..", "platform", "daemon", "package.json"), "utf-8"),
+		);
+		const misleading = Object.entries(manifest.scripts).filter(([, command]) => /src\/daemon\.ts\s+-/.test(command));
+		expect(misleading).toEqual([]);
+	});
 });
