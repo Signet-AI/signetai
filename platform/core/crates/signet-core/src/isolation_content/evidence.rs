@@ -28,7 +28,7 @@ const EXPORT_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const SOURCE_SNAPSHOT_VERSION: u32 = 1;
 const EXCERPT_SCAN_CHARS: i64 = 2 * 1024 * 1024;
 const PASSAGE_BYTES: usize = 160;
-const PASSAGE_LEAD_WORDS: usize = 5;
+const PASSAGE_LEAD_BYTES: usize = 40;
 
 pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<ContentReadResponse> {
     use ContentRead as R;
@@ -989,10 +989,17 @@ fn passage(text: &str, search: &str) -> String {
             start = matches[first].0;
         }
     }
-    let from = text[..start]
-        .rmatch_indices(char::is_whitespace)
-        .nth(PASSAGE_LEAD_WORDS)
-        .map_or(0, |(at, _)| at);
+    let mut lead = start.saturating_sub(PASSAGE_LEAD_BYTES);
+    while !text.is_char_boundary(lead) {
+        lead += 1;
+    }
+    let from = if lead == 0 {
+        0
+    } else {
+        text[lead..start]
+            .find(char::is_whitespace)
+            .map_or(lead, |at| lead + at)
+    };
     let mut to = (start + PASSAGE_BYTES).min(text.len());
     while !text.is_char_boundary(to) {
         to -= 1;
@@ -1100,14 +1107,15 @@ fn transcripts(
                 hits: hits(&exact)?,
             });
         }
-        let terms: Vec<String> = raw
-            .split_whitespace()
-            .take(32)
-            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
-            .collect();
-        if terms.is_empty() {
+        let words: Vec<&str> = raw.split_whitespace().take(32).collect();
+        if words.is_empty() {
             return Ok(TranscriptsResponse::Search { hits: Vec::new() });
         }
+        let searched = words.join(" ");
+        let terms: Vec<String> = words
+            .iter()
+            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+            .collect();
         let fts = terms.join(" OR ");
         let tables = fts_tables(tx, FtsBase::SessionTranscriptsFts, &reader.scope)?;
         if tables.is_empty() {
@@ -1144,7 +1152,7 @@ fn transcripts(
             .map(|(transcript, found)| {
                 Ok(TranscriptSearchHit {
                     transcript,
-                    excerpt: match_excerpt(tx, found.rowid, raw)?,
+                    excerpt: match_excerpt(tx, found.rowid, &searched)?,
                     rank: found.rank,
                 })
             })
