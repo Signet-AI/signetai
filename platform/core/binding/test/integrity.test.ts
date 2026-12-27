@@ -1843,43 +1843,53 @@ describe("Rust integrity operation owner", () => {
 			.run(key, `${table}:`, `${table}:table\u001f${JSON.stringify(state)}`, rowid);
 	}
 
-	it.each([false, true])(
-		"finishes the index lookups of one row over several slices (damaged: %s)",
-		(damaged) => {
+	it.each([
+		{ name: "healthy", missing: 0 },
+		{ name: "damaged", missing: 12 },
+		{ name: "row deleted between slices", missing: 6 },
+		{ name: "slice of an older build in between", missing: 12 },
+	])(
+		"counts the index lookups of one row over several slices once: $name",
+		({ name, missing }) => {
 			const handle = fixture();
 			const db = handle.connection();
 			const part = `(${Array.from({ length: 500 }, () => "a").join("||")})`;
 			const costly = Array.from({ length: 8 }, () => part).join("||");
 			const indexes = Array.from({ length: 6 }, (_, i) => `zzzz_row_${i}`);
 			db.exec(`CREATE TABLE zzzz_row(a TEXT, b TEXT); INSERT INTO zzzz_row VALUES('a','b'),('c','d');
-			${indexes.map((name) => `CREATE INDEX ${name} ON zzzz_row(${costly});`).join("")}`);
-			if (damaged)
+			${indexes.map((index) => `CREATE INDEX ${index} ON zzzz_row(${costly});`).join("")}`);
+			if (missing > 0)
 				db.exec(
 					"PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE TABLE zzzz_row(b TEXT, a TEXT)' WHERE name='zzzz_row'; PRAGMA writable_schema=RESET",
 				);
 			const key = "probe.row";
 			seedCheckpoint(handle, key, "zzzz_row", {}, null);
 			const payload = { checkpointKey: key, scope, largeTableRows: 1 };
-			let slices = 0;
-			let resumed = 0;
 			const messages: string[] = [];
+			let resumed = 0;
 			let last: IntegrityStepResponse | undefined;
-			while (slices < 400 && !last?.checkpoint.objectCursor.includes('"index":0')) {
-				last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${slices++}`, {
-					...payload,
-					limits: { ...budget, maxWorkUnits: 1_400 },
-				});
-				if (last.checkpoint.objectCursor.includes('"probed"')) resumed++;
-			}
 			for (let i = 0; i < 400 && last?.cursor !== "zzzz_row:table"; i++) {
-				last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-rest-${i}`, {
+				const probing = !last?.checkpoint.objectCursor.includes('"index":0');
+				last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, {
 					...payload,
-					limits: budget,
+					limits: probing ? { ...budget, maxWorkUnits: 1_400 } : budget,
 				});
 				messages.push(...last.messages);
+				const [cursor = "", encoded = "{}"] = last.checkpoint.objectCursor.split("\u001f");
+				const { probed, ...older } = JSON.parse(encoded);
+				if (!probed) continue;
+				resumed++;
+				if (resumed > 1) continue;
+				if (name === "row deleted between slices")
+					db.exec("PRAGMA writable_schema=ON; DELETE FROM zzzz_row WHERE rowid=1; PRAGMA writable_schema=OFF");
+				if (name === "slice of an older build in between")
+					db.prepare("UPDATE db_integrity_checkpoints SET object_cursor=? WHERE object_cursor=?").run(
+						`${cursor}\u001f${JSON.stringify(older)}`,
+						last.checkpoint.objectCursor,
+					);
 			}
-			expect(last).toMatchObject({ failedTables: damaged ? 1 : 0, unverifiedIndexes: [] });
-			if (damaged) expect(messages.join(" ")).toContain("12 rows missing index entries");
+			expect(last).toMatchObject({ failedTables: missing > 0 ? 1 : 0, unverifiedIndexes: [] });
+			if (missing > 0) expect(messages.join(" ")).toContain(` ${missing} rows missing index entries`);
 			expect(resumed).toBeGreaterThan(1);
 		},
 		60_000,
