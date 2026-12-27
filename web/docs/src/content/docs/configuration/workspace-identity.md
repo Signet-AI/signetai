@@ -172,9 +172,7 @@ Values outside these ranges reject the config file. Changes apply to the next re
 
 ### Git
 
-Back up an existing `.gitignore` before you run `signet setup`. A fresh setup can replace it with Signet's template, and your own exclusions are lost ([#2386](https://github.com/Signet-AI/signetai/issues/2386)).
-
-The template tracks Markdown, JSON, JSONL, HTML, and YAML files and the `skills/`, `tools/`, and `dreaming/` directories, and ignores everything else. When the workspace root is a Git repository, the daemon also adds `.secrets/`, `cache/`, `data/`, `files/`, and `runtime/` to Signet's block in the file at startup.
+Setup writes Signet's `.gitignore` template only when the workspace has no `.gitignore`. The template tracks Markdown, JSON, JSONL, HTML, and YAML files and the `skills/`, `tools/`, and `dreaming/` directories, and ignores everything else. When the workspace root is a Git repository, the daemon also adds `.secrets/`, `cache/`, `data/`, `files/`, and `runtime/` to Signet's block in the file at startup.
 
 `agent.yaml`, the identity files, and `transcripts/**/*.jsonl` are tracked. Transcripts contain full conversation text. Check what a remote can see before you push the workspace. Auto-commit and sync are set under `git`; see [Operations API](/api/operations/).
 
