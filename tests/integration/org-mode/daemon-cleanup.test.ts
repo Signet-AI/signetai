@@ -4,8 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "bun:test";
 import { buildHermeticEnvironment } from "../../../scripts/run-hermetic-tests";
-import { leaderStart, repo, terminateOwnedGroup, watchGroup } from "./daemon";
+import { leaderStart, repo, reservePort, terminateOwnedGroup, watchGroup } from "./daemon";
 import { record, until } from "./http";
+
+test("a reserved port is outside the range the system gives to other processes", async () => {
+	for (let attempt = 0; attempt < 20; attempt++) assert((await reservePort()) < 32_768);
+});
 
 async function groupExists(pid: number): Promise<boolean> {
 	const proc = Bun.spawn(["ps", "-eo", "pgid="], { stdout: "pipe" });
