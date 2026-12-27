@@ -677,6 +677,104 @@ describe("session-owner closure", () => {
 	});
 });
 
+describe("transcript search excerpts", () => {
+	function search(handle: CoreHandle, query: string, limit = 5) {
+		const found = answer(
+			read(handle, own(local), {
+				op: "transcripts",
+				mode: "search",
+				sessionKey: null,
+				query,
+				excludeSessionKey: null,
+				limit,
+			}),
+			"transcripts",
+		).result;
+		if (found.mode !== "search") throw new Error("search expected");
+		return found.hits.map((hit) => ({ key: hit.transcript.sessionKey, excerpt: hit.excerpt }));
+	}
+
+	function transcript(db: Db, key: string, content: string): void {
+		run(
+			db,
+			"INSERT INTO session_transcripts(session_key,content,agent_id,created_at,updated_at) VALUES(?,?,'agent-a',?,?)",
+			key,
+			content,
+			now,
+			now,
+		);
+	}
+
+	test("shows the matching passage of a transcript of normal size", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(db, "s-small", `${"filler words ".repeat(400)}the zebra crossed the road ${"more text ".repeat(400)}`);
+		const [hit] = search(handle, "zebra");
+		expect(hit?.key).toBe("s-small");
+		expect(hit?.excerpt).toContain("zebra crossed the road");
+	});
+
+	test("prefers the passage with the most search words", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(
+			db,
+			"s-best",
+			`the zebra slept ${"filler words ".repeat(400)}see content_read in #2674: the zebra crossed the café road ${"more text ".repeat(400)}`,
+		);
+		const [hit] = search(handle, "zebra crossed #2674 read");
+		expect(hit?.excerpt).toContain("content_read in #2674: the zebra crossed the café road");
+		expect(hit?.excerpt.length).toBeLessThan(260);
+	});
+
+	test("counts only words that are complete inside the excerpt", () => {
+		const { handle, db } = workspace({ claimed: false });
+		for (const gap of [155, 153])
+			transcript(db, `s-gap-${gap}`, `alpha${" ".repeat(gap)}beta${" ".repeat(200)}${"filler ".repeat(40)}alpha beta`);
+		const found = search(handle, "alpha beta");
+		expect(found).toHaveLength(2);
+		for (const hit of found) expect(hit.excerpt).toContain("alpha beta");
+	});
+
+	test("keeps combining marks inside a word", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(db, "s-marks", `क या ${"filler words ".repeat(400)}यह क्या है`);
+		expect(search(handle, "क्या")[0]?.excerpt).toContain("क्या");
+	});
+
+	test("keeps the excerpt short in text without spaces", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(db, "s-dense", `${"é,".repeat(100_000)}zebra${",é".repeat(100_000)}`);
+		const [hit] = search(handle, "zebra");
+		expect(hit?.excerpt).toContain("zebra");
+		expect(hit?.excerpt.length).toBeLessThan(260);
+	});
+
+	test("picks the passage by the words that were searched", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(db, "s-terms", `alpha opens ${"filler words ".repeat(400)}beta gamma`);
+		expect(search(handle, `${"alpha ".repeat(32)}beta gamma`)[0]?.excerpt).toContain("alpha opens");
+	});
+
+	test("shows the start of a very large transcript when the match is far behind it", () => {
+		const { handle, db } = workspace({ claimed: false });
+		transcript(db, "s-late", `opening line ${"more text ".repeat(300_000)} the walrus slept`);
+		expect(search(handle, "walrus")[0]?.excerpt).toStartWith("opening line");
+	});
+
+	test.skipIf(process.env.SIGNET_CORE_ASAN === "1")(
+		"finishes quickly when large transcripts match many times",
+		() => {
+			const { handle, db } = workspace({ claimed: false });
+			for (let i = 0; i < 6; i++) transcript(db, `s-huge-${i}`, "alpha filler words ".repeat(50_000));
+			const started = performance.now();
+			const found = search(handle, "alpha", 2);
+			const elapsed = performance.now() - started;
+			expect(found).toHaveLength(2);
+			expect(elapsed).toBeLessThan(1_500);
+		},
+		60_000,
+	);
+});
+
 describe("transcript evidence candidates", () => {
 	test("one read lists only the reader's transcript artifacts that match the project and date bounds", () => {
 		const { handle, db } = workspace({ claimed: false });

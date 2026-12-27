@@ -993,6 +993,58 @@ describe("telemetry collector", () => {
 		expect(plan.filter((step) => step.endsWith("(source=?)") || step.includes("TEMP B-TREE"))).toEqual([]);
 	});
 
+	it("finds claimed events without reading sent events", async () => {
+		installFetchMock();
+		const base = await getDbOwner(join(dir, "memory", "memories.db"));
+		const seen = new Map<string, string[]>();
+		const refused = ["telemetry.delivery.mark-sent", "telemetry.delivery.release-claim"];
+		const owner = new Proxy(base, {
+			get(target, property, receiver) {
+				if (property !== "submit") return Reflect.get(target, property, receiver);
+				return <Result>(
+					request: Parameters<DbOwnerClient["submit"]>[0],
+					options: Parameters<DbOwnerClient["submit"]>[1],
+				) => {
+					if (request.kind === "transaction" && options.operation.startsWith("telemetry.delivery."))
+						seen.set(
+							options.operation,
+							request.transaction.statements.map((statement) => statement.sql),
+						);
+					if (refused.includes(options.operation)) throw new Error("refused");
+					return target.submit<Result>(request, options);
+				};
+			},
+		});
+		const collector = createTelemetryCollector(getDbAccessor(), TELEMETRY_CONFIG, "0.0.0-test", { owner });
+		for (const status of [200, 503]) {
+			fetchStatus = status;
+			collector.record("daemon.heartbeat", { uptimeMs: 1 });
+			await collector.flush();
+		}
+		fetchStatus = 200;
+		await collector.stop();
+
+		expect([...seen.keys()].sort()).toEqual([
+			"telemetry.delivery.claim-unsent",
+			"telemetry.delivery.mark-sent",
+			"telemetry.delivery.mark-sent-fallback",
+			"telemetry.delivery.release-claim",
+			"telemetry.delivery.release-claim-fallback",
+		]);
+		const byToken = [...seen.values()].flat().filter((sql) => /WHERE claim_token = \?/.test(sql));
+		expect(byToken).toHaveLength(5);
+		const plans = getDbAccessor().withReadDb((db) =>
+			byToken.map((sql) =>
+				db
+					.prepare<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
+					.all()
+					.map((step) => step.detail)
+					.join("; "),
+			),
+		);
+		for (const plan of plans) expect(plan).toContain("USING INDEX idx_telemetry_events_unsent (sent_to_posthog=?)");
+	});
+
 	it("retains old unsent events during retention pruning", async () => {
 		const old = new Date(Date.now() - 91 * 24 * 60 * 60 * 1000).toISOString();
 		getDbAccessor().withWriteTx((w) => {

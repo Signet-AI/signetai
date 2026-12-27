@@ -1,8 +1,12 @@
 use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use regex::Regex;
 
 use super::credentials::redact_credentials;
 use super::named::scoped;
 use super::{Reader, count, decode, decode_one, limited, object, predicate, query};
+
 use crate::executor::Tx;
 use crate::isolation_contract::{
     AuthoredExportRow, AuthoredExportTable, CheckpointRow, ContentRead, ContentReadResponse,
@@ -26,6 +30,9 @@ use crate::{Error, Result, Rows, Value};
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const EXPORT_PAGE_BYTES: usize = 4 * 1024 * 1024;
 const SOURCE_SNAPSHOT_VERSION: u32 = 1;
+const EXCERPT_SCAN_CHARS: i64 = 2 * 1024 * 1024;
+const PASSAGE_BYTES: usize = 160;
+const PASSAGE_LEAD_BYTES: usize = 40;
 
 pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<ContentReadResponse> {
     use ContentRead as R;
@@ -935,6 +942,92 @@ struct HitMeta {
     rank: f64,
 }
 
+#[derive(serde::Deserialize)]
+struct RankedMatch {
+    rank: f64,
+    rowid: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct ScannedText {
+    head: Option<String>,
+}
+
+fn words() -> Result<&'static Regex> {
+    static WORDS: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
+    WORDS
+        .get_or_init(|| Regex::new(r"[\p{L}\p{M}\p{N}]+").map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(|error| Error::Invalid(error.clone()))
+}
+
+fn passage(text: &str, search: &str) -> Result<String> {
+    let words = words()?;
+    let mut wanted: HashMap<String, usize> = HashMap::new();
+    for word in words.find_iter(search) {
+        let next = wanted.len();
+        wanted.entry(word.as_str().to_lowercase()).or_insert(next);
+    }
+    let matches: Vec<(usize, usize, usize)> = words
+        .find_iter(text)
+        .filter_map(|word| {
+            let id = *wanted.get(&word.as_str().to_lowercase())?;
+            Some((word.start(), word.end(), id))
+        })
+        .collect();
+    let mut inside = vec![0_usize; wanted.len()];
+    let (mut first, mut distinct, mut best, mut start) = (0, 0, 0, 0);
+    for (at, &(_, end, id)) in matches.iter().enumerate() {
+        distinct += usize::from(inside[id] == 0);
+        inside[id] += 1;
+        while first < at && end - matches[first].0 > PASSAGE_BYTES {
+            let left = matches[first].2;
+            inside[left] -= 1;
+            distinct -= usize::from(inside[left] == 0);
+            first += 1;
+        }
+        if distinct > best {
+            best = distinct;
+            start = matches[first].0;
+        }
+    }
+    let mut lead = start.saturating_sub(PASSAGE_LEAD_BYTES);
+    while !text.is_char_boundary(lead) {
+        lead += 1;
+    }
+    let from = if lead == 0 {
+        0
+    } else {
+        text[lead..start]
+            .find(char::is_whitespace)
+            .map_or(lead, |at| lead + at)
+    };
+    let mut to = (start + PASSAGE_BYTES).min(text.len());
+    while !text.is_char_boundary(to) {
+        to -= 1;
+    }
+    Ok(format!(
+        "{}{}{}",
+        if from > 0 { " … " } else { "" },
+        text[from..to].trim(),
+        if to < text.len() { " … " } else { "" }
+    ))
+}
+
+fn match_excerpt(tx: &mut Tx<'_>, rowid: i64, search: &str) -> Result<String> {
+    let rows = query(
+        tx,
+        "SELECT substr(content,1,?) AS head FROM session_transcripts WHERE rowid=?",
+        &[EXCERPT_SCAN_CHARS.into(), rowid.into()],
+    )?;
+    let head = decode::<ScannedText>(&rows, &[])?
+        .into_iter()
+        .next()
+        .and_then(|found| found.head)
+        .unwrap_or_default();
+    passage(&head, search)
+}
+
 fn hits(rows: &Rows) -> Result<Vec<TranscriptSearchHit>> {
     let rows_out: Vec<TranscriptRow> = decode(rows, &[])?;
     let meta: Vec<HitMeta> = decode(rows, &[])?;
@@ -1016,15 +1109,15 @@ fn transcripts(
                 hits: hits(&exact)?,
             });
         }
-        let terms: Vec<String> = text
-            .unwrap_or_default()
-            .split_whitespace()
-            .take(32)
-            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
-            .collect();
-        if terms.is_empty() {
+        let words: Vec<&str> = raw.split_whitespace().take(32).collect();
+        if words.is_empty() {
             return Ok(TranscriptsResponse::Search { hits: Vec::new() });
         }
+        let searched = words.join(" ");
+        let terms: Vec<String> = words
+            .iter()
+            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+            .collect();
         let fts = terms.join(" OR ");
         let tables = fts_tables(tx, FtsBase::SessionTranscriptsFts, &reader.scope)?;
         if tables.is_empty() {
@@ -1039,22 +1132,34 @@ fn transcripts(
                 args.extend(keys.iter().cloned());
                 args.extend(excludes.iter().cloned());
                 format!(
-                    "SELECT {TRANSCRIPT_COLUMNS}, bm25({table}) AS rank, snippet({table},0,'','',' … ',18) AS excerpt FROM {table} JOIN session_transcripts t ON t.rowid={table}.rowid WHERE {table} MATCH ?{}{key_sql}{exclude_sql}",
+                    "SELECT {TRANSCRIPT_COLUMNS}, bm25({table}) AS rank, {table}.rowid AS rowid FROM {table} JOIN session_transcripts t ON t.rowid={table}.rowid WHERE {table} MATCH ?{}{key_sql}{exclude_sql}",
                     access.sql
                 )
             })
             .collect();
         args.push(i64::from(limit.clamp(1, 20)).into());
-        return Ok(TranscriptsResponse::Search {
-            hits: hits(&query(
-                tx,
-                &format!(
-                    "SELECT * FROM ({}) ORDER BY rank, updatedAt DESC, id LIMIT ?",
-                    branches.join(" UNION ALL ")
-                ),
-                &args,
-            )?)?,
-        });
+        let ranked = query(
+            tx,
+            &format!(
+                "SELECT * FROM ({}) ORDER BY rank, updatedAt DESC, id LIMIT ?",
+                branches.join(" UNION ALL ")
+            ),
+            &args,
+        )?;
+        let found: Vec<TranscriptRow> = decode(&ranked, &[])?;
+        let matches: Vec<RankedMatch> = decode(&ranked, &[])?;
+        let hits = found
+            .into_iter()
+            .zip(matches)
+            .map(|(transcript, found)| {
+                Ok(TranscriptSearchHit {
+                    transcript,
+                    excerpt: match_excerpt(tx, found.rowid, &searched)?,
+                    rank: found.rank,
+                })
+            })
+            .collect::<Result<_>>()?;
+        return Ok(TranscriptsResponse::Search { hits });
     }
     let detail = mode == TranscriptsMode::Detail;
     let mut args = access.params;
