@@ -6,7 +6,6 @@ import type {
 	IsolationPrincipal,
 	IsolationResponses,
 } from "@signet/core-binding";
-import { setTimeout as sleep } from "node:timers/promises";
 import { attemptAsync } from "@signet/core";
 import { IdentityError } from "../../auth/organization-store";
 import { isolationPrincipal, type Principal } from "../../auth/principal";
@@ -173,8 +172,17 @@ export interface DriveOptions {
 const drivers = new Map<string, Promise<DriveResult>>();
 const RELEASED: DriveResult = { kind: "released" };
 
-async function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
-	await attemptAsync(() => sleep(ms, undefined, { signal }));
+function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+	return new Promise<void>((resolve) => {
+		if (signal?.aborted) return resolve();
+		const done = () => {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", done);
+			resolve();
+		};
+		const timer = setTimeout(done, ms);
+		signal?.addEventListener("abort", done, { once: true });
+	});
 }
 
 async function unlessAborted(driver: Promise<DriveResult>, signal: AbortSignal | undefined): Promise<DriveResult> {
