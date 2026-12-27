@@ -1,5 +1,5 @@
 import type { Connection as Database } from "@signet/core-binding";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import { DbOwnerDeadlineError } from "../../db/owner/client";
 import { registerClassificationRoutes } from "../../http/routes/classification-routes";
@@ -7,6 +7,7 @@ import {
 	type ClassificationCall,
 	executeClassificationJob,
 	mutation,
+	rearmClassificationJob,
 	startClassificationResumption,
 } from "./classifications";
 import { currentClassificationFixture } from "./test-support/classification-fixture.test";
@@ -367,6 +368,77 @@ test("a queued job's pending timeout is not counted as a failure", async () => {
 			);
 		expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(queued)).toEqual({ status: "pending" });
 	} finally {
+		db.close();
+	}
+});
+
+test("every driver owner call waits for one of the four slots", async () => {
+	const { db, native } = fixture();
+	const gate = Promise.withResolvers<void>();
+	const held: Promise<void>[] = [];
+	const started: string[] = [];
+	let inFlight = 0;
+	let peak = 0;
+	let executes = 0;
+	let polls = 0;
+	const waiting = "job_recompute_waiting";
+	const counted: ClassificationCall = async (command) => {
+		if (command.op !== "classification.mutate") return native(command);
+		const { op } = command.payload;
+		started.push(op);
+		peak = Math.max(peak, ++inFlight);
+		try {
+			if (command.payload.op === "execute" && command.payload.jobId === waiting) {
+				if (++polls === 60) {
+					for (let index = 0; index < 4; index++)
+						held.push(executeClassificationJob(`job_recompute_${index}`, null, counted));
+					await until(() => executes === 3);
+				}
+				return { op: "execute", result: { jobId: waiting, status: "pending" } } as never;
+			}
+			if (command.payload.op === "execute" && command.payload.jobId.startsWith("job_recompute_")) {
+				executes++;
+				await gate.promise;
+			}
+			if (command.payload.op === "record-error")
+				return { op: "record-error", result: { status: "pending", failures: 0, followUp: null } } as never;
+			return await native(command);
+		} finally {
+			inFlight--;
+		}
+	};
+	const original = setTimeout;
+	const timer = spyOn(globalThis, "setTimeout").mockImplementation((callback, _delay, ...args) =>
+		original(callback, 0, ...args),
+	);
+	try {
+		const boot = startClassificationResumption(counted, 60_000);
+		await boot.recovered;
+		started.length = 0;
+		seedRecomputes(db, 4);
+		const timedOut = executeClassificationJob(waiting, null, counted).catch((error: unknown) => error);
+		await until(() => executes === 4);
+		timer.mockRestore();
+		const resumption = startClassificationResumption(counted, 5);
+		const rearmed = rearmClassificationJob("job_recompute_0", counted);
+		await Bun.sleep(40);
+		expect(peak).toBe(4);
+		expect(started).not.toContain("record-error");
+		expect(started).not.toContain("recover");
+		expect(started).not.toContain("rearm");
+		gate.resolve();
+		expect(await timedOut).toEqual(new Error("classification_pending_timeout"));
+		await Promise.all([...held, rearmed, resumption.recovered]);
+		await resumption.stop();
+		await boot.stop();
+		expect(polls).toBe(60);
+		expect(started).toContain("record-error");
+		expect(started).toContain("recover");
+		expect(started).toContain("rearm");
+		expect(peak).toBe(4);
+	} finally {
+		timer.mockRestore();
+		gate.resolve();
 		db.close();
 	}
 });

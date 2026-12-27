@@ -127,8 +127,11 @@ export function continuation(jobId: string, agentId: string | null): IsolationPr
 	return agentId === null ? { kind: "local" } : { kind: "systemJob", jobId, agentId };
 }
 
-export async function rearmClassificationJob(jobId: string): Promise<void> {
-	const response = await classificationCall(mutation({ op: "rearm", principal: { kind: "local" }, jobId }));
+export async function rearmClassificationJob(
+	jobId: string,
+	call: ClassificationCall = classificationCall,
+): Promise<void> {
+	const response = await admitted(() => call(mutation({ op: "rearm", principal: { kind: "local" }, jobId })));
 	if (response.op !== "rearm") throw new Error("classification_response_mismatch");
 }
 
@@ -303,7 +306,9 @@ async function driveClassificationJob(
 		if (progress.status === "pending") {
 			pendingPolls++;
 			if (pendingPolls >= 60) {
-				await call(mutation({ op: "record-error", principal, jobId, error: "classification_pending_timeout" }));
+				await admitted(() =>
+					call(mutation({ op: "record-error", principal, jobId, error: "classification_pending_timeout" })),
+				);
 				throw new Error("classification_pending_timeout");
 			}
 		} else pendingPolls = 0;
@@ -325,7 +330,7 @@ async function recoveryPage(
 	call: ClassificationCall,
 	cursor: string | null,
 ): Promise<ClassificationRecoveryPage> {
-	const response = await call(mutation({ op: "recover", principal, cursor }));
+	const response = await admitted(() => call(mutation({ op: "recover", principal, cursor })));
 	if (response.op !== "recover") throw new Error("classification_response_mismatch");
 	return response.result;
 }
