@@ -66,36 +66,31 @@ function printRisk(path: string): void {
 	console.log(chalk.dim("  If no remote backup exists, your Signet identity and memory history may be unrecoverable."));
 }
 
+function currentProtection(basePath: string, assumeOpenClawLinked = false): SetupProtectionResult | null {
+	const openclawLinked = assumeOpenClawLinked || hasOpenClawWorkspaceLink(basePath);
+	const { origin } = getGitRemoteState(basePath);
+	const snapshotPath = getSnapshotProtection(basePath);
+	if (!openclawLinked) return { state: "not-applicable", openclawLinked, origin, snapshotPath };
+	if (origin) return { state: "remote", openclawLinked, origin, snapshotPath: null };
+	if (snapshotPath) return { state: "snapshot", openclawLinked, origin: null, snapshotPath };
+	return null;
+}
+
+const UNPROTECTED =
+	"OpenClaw workspace is linked to this Signet path without an origin remote. Re-run setup with --create-local-backup or --allow-unprotected-workspace.";
+
+export function assertSetupProtection(
+	basePath: string,
+	flags: { readonly allowUnprotectedWorkspace?: boolean; readonly createLocalBackup?: boolean },
+	assumeOpenClawLinked?: boolean,
+): void {
+	if (flags.allowUnprotectedWorkspace || flags.createLocalBackup) return;
+	if (!currentProtection(basePath, assumeOpenClawLinked)) throw new Error(UNPROTECTED);
+}
+
 export async function enforceSetupProtection(opts: SetupProtectionOptions): Promise<SetupProtectionResult> {
-	const openclawLinked = opts.assumeOpenClawLinked === true || hasOpenClawWorkspaceLink(opts.basePath);
-	const remote = getGitRemoteState(opts.basePath);
-	const snapshot = getSnapshotProtection(opts.basePath);
-	if (!openclawLinked) {
-		return {
-			state: "not-applicable",
-			openclawLinked: false,
-			origin: remote.origin,
-			snapshotPath: snapshot,
-		};
-	}
-
-	if (remote.origin) {
-		return {
-			state: "remote",
-			openclawLinked: true,
-			origin: remote.origin,
-			snapshotPath: null,
-		};
-	}
-
-	if (snapshot) {
-		return {
-			state: "snapshot",
-			openclawLinked: true,
-			origin: null,
-			snapshotPath: snapshot,
-		};
-	}
+	const current = currentProtection(opts.basePath, opts.assumeOpenClawLinked);
+	if (current) return current;
 
 	if (opts.nonInteractive) {
 		if (opts.createLocalBackup) {
@@ -116,9 +111,7 @@ export async function enforceSetupProtection(opts: SetupProtectionOptions): Prom
 				snapshotPath: null,
 			};
 		}
-		throw new Error(
-			"OpenClaw workspace is linked to this Signet path without an origin remote. Re-run setup with --create-local-backup or --allow-unprotected-workspace.",
-		);
+		throw new Error(UNPROTECTED);
 	}
 
 	printRisk(opts.basePath);

@@ -30,6 +30,7 @@ const ENV_KEYS = [
 	"SIGNET_FETCH_TIMEOUT",
 	"SIGNET_PROMPT_SUBMIT_TIMEOUT",
 ] as const;
+const originalPath = process.env.PATH;
 
 let root = "";
 let saved: Record<string, string | undefined> = {};
@@ -93,6 +94,7 @@ afterEach(() => {
 		if (value === undefined) Reflect.deleteProperty(process.env, key);
 		else process.env[key] = value;
 	}
+	process.env.PATH = originalPath;
 	rmSync(root, { recursive: true, force: true });
 });
 
@@ -329,6 +331,7 @@ describe("MuseCodeConnector", () => {
 	});
 
 	test("detects Muse from its config or data directory", () => {
+		process.env.PATH = join(root, "bin");
 		const connector = new MuseCodeConnector();
 		expect(connector.isDetected()).toBe(false);
 		mkdirSync(join(root, "data", "muse"), { recursive: true });

@@ -6,20 +6,10 @@ import {
 	WORKSPACE_LAYOUT_V2,
 } from "@signet/core";
 import type { SetupDetection } from "../lib/setup-detection.js";
+import { type HarnessId, SUPPORTED_HARNESSES } from "../../../../platform/daemon/src/harness/install/registry.js";
 import chalk from "chalk";
 
-export type HarnessChoice =
-	| "claude-code"
-	| "opencode"
-	| "forge"
-	| "openclaw"
-	| "oh-my-pi"
-	| "pi"
-	| "codex"
-	| "kimi"
-	| "muse-code"
-	| "hermes-agent"
-	| "gemini";
+export type HarnessChoice = HarnessId;
 export type EmbeddingProviderChoice = "native" | "llama-cpp" | "ollama" | "openai" | "none";
 export type ExtractionProviderChoice =
 	| "acpx"
@@ -33,29 +23,8 @@ export type ExtractionProviderChoice =
 	| "none";
 export type OpenClawRuntimeChoice = "plugin" | "legacy";
 export type DeploymentTypeChoice = "local" | "vps" | "server";
-export interface ResolveSetupExtractionProviderOptions {
-	readonly deploymentType: DeploymentTypeChoice;
-	readonly requestedProvider: ExtractionProviderChoice | null;
-	readonly providerFromConfig: ExtractionProviderChoice | null;
-	readonly preserveExisting: boolean;
-	readonly detectedProvider: ExtractionProviderChoice;
-	readonly availableProviders?: readonly ExtractionProviderChoice[];
-	readonly preferredHarnesses?: readonly HarnessChoice[];
-}
 
-export const SETUP_HARNESS_CHOICES: readonly HarnessChoice[] = [
-	"claude-code",
-	"opencode",
-	"forge",
-	"openclaw",
-	"oh-my-pi",
-	"pi",
-	"codex",
-	"kimi",
-	"muse-code",
-	"hermes-agent",
-	"gemini",
-];
+export const SETUP_HARNESS_CHOICES = SUPPORTED_HARNESSES;
 export const EMBEDDING_PROVIDER_CHOICES: readonly EmbeddingProviderChoice[] = [
 	"native",
 	"llama-cpp",
@@ -96,17 +65,7 @@ interface PathDeps {
 	readonly normalizeAgentPath: (pathValue: string) => string;
 }
 
-interface HarnessDeps {
-	readonly normalizeChoice: <T extends string>(value: unknown, allowed: readonly T[]) => T | null;
-}
-
-export function hasExistingIdentityFiles(detection: SetupDetection): boolean {
-	const core = ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"];
-	const found = detection.identityFiles.filter((file) => core.includes(file));
-	return found.length >= 2;
-}
-
-export function formatDetectionSummary(detection: SetupDetection): string {
+export function formatDetectionSummary(detection: SetupDetection, harnesses: readonly HarnessChoice[]): string {
 	const lines = ["  Found:"];
 	for (const file of detection.identityFiles) {
 		lines.push(`    ✓ ${file}`);
@@ -114,18 +73,6 @@ export function formatDetectionSummary(detection: SetupDetection): string {
 	if (detection.hasMemoryDir) {
 		lines.push(`    ✓ memory/ (${detection.memoryLogCount} daily logs)`);
 	}
-	const harnesses = [];
-	if (detection.harnesses.claudeCode) harnesses.push("Claude Code");
-	if (detection.harnesses.openclaw) harnesses.push("OpenClaw");
-	if (detection.harnesses.opencode) harnesses.push("OpenCode");
-	if (detection.harnesses.forge) harnesses.push("ForgeCode");
-	if (detection.harnesses.ohMyPi) harnesses.push("Oh My Pi");
-	if (detection.harnesses.pi) harnesses.push("Pi");
-	if (detection.harnesses.codex) harnesses.push("Codex");
-	if (detection.harnesses.kimi) harnesses.push("Kimi");
-	if (detection.harnesses.museCode) harnesses.push("Muse Code");
-	if (detection.harnesses.hermesAgent) harnesses.push("Hermes Agent");
-	if (detection.harnesses.gemini) harnesses.push("Gemini");
 	if (harnesses.length > 0) {
 		lines.push(`    ✓ Harnesses: ${harnesses.join(", ")}`);
 	}
@@ -180,57 +127,12 @@ export function detectPreferredOpenClawWorkspace(defaultPath: string, deps: Path
 	return ranked.length === 1 ? ranked[0].workspacePath : null;
 }
 
-export function normalizeHarnessList(rawValues: readonly string[] | undefined, deps: HarnessDeps): HarnessChoice[] {
-	if (!rawValues || rawValues.length === 0) {
-		return [];
-	}
-
-	const harnesses: HarnessChoice[] = [];
-	for (const rawValue of rawValues) {
-		const parts = rawValue
-			.split(",")
-			.map((part) => part.trim())
-			.filter((part) => part.length > 0);
-
-		for (const part of parts) {
-			const harness = deps.normalizeChoice(part, SETUP_HARNESS_CHOICES);
-			if (harness && !harnesses.includes(harness)) {
-				harnesses.push(harness);
-			}
-		}
-	}
-
-	return harnesses;
-}
-
-export function findUnknownHarnessValues(rawValues: readonly string[] | undefined, deps: HarnessDeps): string[] {
-	if (!rawValues || rawValues.length === 0) {
-		return [];
-	}
-
-	return rawValues
-		.flatMap((value) =>
-			value
-				.split(",")
-				.map((part) => part.trim())
-				.filter(Boolean),
-		)
-		.filter((part) => !deps.normalizeChoice(part, SETUP_HARNESS_CHOICES));
-}
-
 export function failSetupValidation(message: string, hint?: string): never {
 	console.error(chalk.red(`  ${message}`));
 	if (hint) {
 		console.error(chalk.dim(`  ${hint}`));
 	}
 	process.exit(1);
-}
-
-export function failNonInteractiveSetup(message: string): never {
-	failSetupValidation(
-		message,
-		"Provide explicit CLI values, or pass --deployment-type to use inferred provider defaults.",
-	);
 }
 
 export function getEmbeddingDimensions(model: string): number {
@@ -246,10 +148,6 @@ export function getEmbeddingDimensions(model: string): number {
 		default:
 			return 768;
 	}
-}
-
-export function defaultEmbeddingProviderForDeployment(_deploymentType: DeploymentTypeChoice): EmbeddingProviderChoice {
-	return "native";
 }
 
 export function defaultExtractionProviderForDeployment(
@@ -289,27 +187,6 @@ export function detectExtractionProviderFromAvailable(
 		}
 	}
 	return "none";
-}
-
-export function resolveSetupExtractionProvider(
-	options: ResolveSetupExtractionProviderOptions,
-): ExtractionProviderChoice {
-	const inferred = defaultExtractionProviderForDeployment(
-		options.deploymentType,
-		options.detectedProvider,
-		options.availableProviders ?? [],
-		options.preferredHarnesses ?? [],
-	);
-	if (options.requestedProvider) {
-		return options.requestedProvider;
-	}
-	if (options.preserveExisting && options.providerFromConfig) {
-		return options.providerFromConfig;
-	}
-	if (options.deploymentType === "vps") {
-		return inferred;
-	}
-	return options.providerFromConfig ?? inferred;
 }
 
 function extractionProvidersFromHarnesses(harnesses: readonly HarnessChoice[]): ExtractionProviderChoice[] {

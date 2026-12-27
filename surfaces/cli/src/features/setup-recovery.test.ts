@@ -44,7 +44,7 @@ describe("setup recovery", () => {
 			db.prepare("INSERT INTO recovery_marker VALUES (?)").run("preserve-me");
 			db.close();
 
-			const startDaemon = mock(async () => false);
+			const startDaemon = mock(async () => true);
 			const detection = {
 				basePath,
 				agentsDir: true,
@@ -57,43 +57,21 @@ describe("setup recovery", () => {
 				memoryLogCount: 0,
 				hasClawdhub: false,
 				hasClaudeSkills: false,
-				harnesses: {
-					claudeCode: false,
-					openclaw: false,
-					opencode: false,
-					forge: false,
-					codex: false,
-					kimi: false,
-					museCode: false,
-					ohMyPi: false,
-					pi: false,
-					hermesAgent: false,
-					gemini: false,
-				},
 			};
 			const deps: SetupDeps = {
 				AGENTS_DIR: basePath,
 				DEFAULT_PORT: 4100,
 				configureHarnessHooks: async () => {},
+				connectedHarnesses: async () => [],
 				copyDirRecursive: () => {},
+				detectedHarnesses: async () => [],
 				detectExistingSetup: () => detection,
 				getSkillsSourceDir: () => join(root, "skills"),
 				getTemplatesDir: () => join(root, "templates"),
 				gitAddAndCommit: async () => false,
 				gitInit: async () => false,
-				importFromGitHub: async () => {},
-				isDaemonRunning: async () => false,
 				isGitRepo: () => true,
-				launchDashboard: async () => {},
 				normalizeAgentPath: (path) => path,
-				normalizeChoice: <T extends string>(value: unknown, allowed: readonly T[]) => {
-					const normalized = String(value);
-					return allowed.includes(normalized as T) ? (normalized as T) : null;
-				},
-				normalizeStringValue: (value) => (typeof value === "string" ? value : null),
-				parseIntegerValue: () => null,
-				parseSearchBalanceValue: () => null,
-				showStatus: async () => {},
 				signetLogo: () => "",
 				signetBanner: () => "",
 				startDaemon,

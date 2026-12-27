@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { OpenClawConnector } from "@signet/connector-openclaw";
 import type { WorkspaceSourceRepoSyncResult } from "@signet/core";
@@ -35,7 +35,6 @@ interface Deps {
 export async function syncTemplates(deps: Deps): Promise<void> {
 	console.log(deps.signetLogo());
 	const basePath = deps.agentsDir;
-	const templatesDir = deps.getTemplatesDir();
 
 	if (!existsSync(basePath)) {
 		console.log(chalk.red("  No Signet installation found. Run: signet setup"));
@@ -45,7 +44,10 @@ export async function syncTemplates(deps: Deps): Promise<void> {
 	console.log(chalk.bold("  Syncing template files...\n"));
 
 	let synced = 0;
-	synced += syncGitignore(basePath, templatesDir);
+	if (installGitignore(deps.getTemplatesDir(), basePath)) {
+		console.log(chalk.green("  ✓ .gitignore"));
+		synced += 1;
+	}
 	synced += await syncSourceRepo(basePath, deps);
 	synced += syncSkills(basePath, deps);
 	synced += await syncNative(basePath, deps);
@@ -59,16 +61,14 @@ export async function syncTemplates(deps: Deps): Promise<void> {
 	console.log(chalk.green("  Done!"));
 }
 
-function syncGitignore(basePath: string, templatesDir: string): number {
-	const src = join(templatesDir, "gitignore.template");
-	const dest = join(basePath, ".gitignore");
-	if (!existsSync(src) || existsSync(dest)) {
-		return 0;
+export function installGitignore(templatesDir: string, basePath: string): boolean {
+	try {
+		copyFileSync(join(templatesDir, "gitignore.template"), join(basePath, ".gitignore"), constants.COPYFILE_EXCL);
+		return true;
+	} catch (error) {
+		if (error instanceof Error && "code" in error && (error.code === "EEXIST" || error.code === "ENOENT")) return false;
+		throw error;
 	}
-
-	copyFileSync(src, dest);
-	console.log(chalk.green("  ✓ .gitignore"));
-	return 1;
 }
 
 export function copyDirRecursive(src: string, dest: string): void {

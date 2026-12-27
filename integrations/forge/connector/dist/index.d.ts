@@ -8,6 +8,7 @@ export declare class ForgeConnector extends BaseConnector {
     protected getForgeHome(): string;
     getConfigPath(): string;
     getConfigPaths(): readonly string[];
+    isDetected(): boolean;
     install(basePath: string): Promise<InstallResult>;
     protected configCleaners(): Readonly<Record<string, CleanConfig>>;
     protected removeSignatures(): UninstallResult;

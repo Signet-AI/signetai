@@ -36,7 +36,7 @@ Host setup:
 Errors you may see:
 
 - `workspace_exists`: the workspace is a personal one. Use [`signet org convert`](#convert-a-personal-workspace) instead.
-- `invalid_host_options`: you passed personal setup options such as `--harness` or `--embedding-provider`. Configure providers after claiming.
+- `invalid_host_options`: you passed personal setup options such as `--harness`, `--name`, or `--embedding-provider`. The message names them. Configure providers after claiming.
 - `public_url_unverified`: the public URL answered, but not as this daemon. Check your proxy.
 
 Before you run setup again, stop that workspace's daemon through its service manager.

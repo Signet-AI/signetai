@@ -184,12 +184,10 @@ export type SetupPlan = z.infer<typeof setupPlanSchema>;
 export interface SetupApplyContext {
 	readonly basePath: string;
 	readonly existingAgentsDir: boolean;
-	readonly nonInteractive: boolean;
 	readonly allowUnprotectedWorkspace: boolean;
 	readonly createLocalBackup: boolean;
 	readonly availableExtractionProviders: readonly ExtractionProviderChoice[];
 	readonly acpxBin?: string;
-	readonly openclawConfigCount: number;
 	readonly openDashboard: boolean;
 }
 export function parseSetupPlan(json: unknown): SetupPlan {

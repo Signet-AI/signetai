@@ -1710,6 +1710,9 @@ export class HermesAgentConnector extends BaseConnector {
 		const hermesHome = this.getHermesHome();
 		return resolveConfigPath(hermesHome, this.target?.profile ? hermesHome : undefined);
 	}
+	isDetected(): boolean {
+		return super.isDetected() || this.getHermesRepo() !== null;
+	}
 	private getPluginDirs(): readonly string[] {
 		const repo = this.getHermesRepo();
 		return [getUserPluginTargetDir(this.getHermesHome()), ...(repo ? [getRepoPluginTargetDir(repo)] : [])];
