@@ -91,6 +91,12 @@ on an interval and after an unknown outcome. Every driver goes through
 that answers `pending` instead of polling it, so a queued job is not failed by
 the pending timeout.
 
+The owner belongs to the daemon, not to the pipeline: a pause or an embedding
+promotion restarts the pipeline and must not stop it. Its `stop` waits for every
+driver, because the DB owner closes next; the daemon shutdown deadline bounds
+that wait. Driver turns share four slots, held only while an owner call runs, so
+a driver waiting on a queued job cannot block the job it waits for.
+
 Core search and content reads call the check themselves. Daemon reads that run
 their own SQL do not inherit it: they must resolve their scope through
 `resolveRouteReadScope` or `resolvePrincipalReadScope`, or call
