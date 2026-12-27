@@ -2378,3 +2378,68 @@ test("every retried label job stays fenced before its next turn", () => {
 		raw.close();
 	}
 });
+
+const failLabelAt = (id: string) =>
+	`CREATE TEMP TRIGGER fail_at BEFORE UPDATE OF compartment_id ON memories WHEN old.id='${id}' BEGIN SELECT RAISE(ABORT,'label_failed'); END`;
+
+function rearmLocally(db: object, jobId: string): void {
+	isolationCall(coreHandle(db), "classification.mutate", {
+		op: "rearm",
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		principal: { kind: "local" },
+		jobId,
+	});
+}
+
+const boundOfficer = (agentId: string): IsolationPrincipal => ({ ...officer, boundAgentId: agentId });
+
+test("an agent-bound compliance principal retries every failed job of its agent and no other", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(seedShared);
+		const target = '"target":{"kind":"agent","id":"alice","agentId":"alice"}';
+		const request = (remove: boolean) =>
+			`{"op":"enqueue","id":"cls_shared",${target},"previousAssignment":false,"remove":${remove},"actor":{"userId":"officer-user","groupIds":[],"local":false,"compliance":true,"boundAgentId":null,"allowedProjects":null,"credential":"session:officer-session"}}`;
+		const jobs = [
+			["classify", request(false), null],
+			["classify-preparing", request(false), null],
+			["classify-cancelling", request(false), '{"cancelling":true,"reversal":null}'],
+			["unclassify", request(true), null],
+			["recompute", '{"agentId":"alice"}', null],
+			[
+				"supersede-restore",
+				`{"since":"2026-12-01","until":"2026-12-09","cause":"classification_failed",${target}}`,
+				'{"cursor":null}',
+			],
+		] as const;
+		const cancel = (jobId: string, agentId: string) =>
+			outcome(() =>
+				isolationCall(coreHandle(raw), "classification.mutate", {
+					op: "cancel",
+					requestId: crypto.randomUUID(),
+					now: new Date().toISOString(),
+					principal: boundOfficer(agentId),
+					jobId,
+				}),
+			);
+		const seed = raw.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at,started_at,finished_at) VALUES(?,?,'failed',?,?,'2026-12-09','2026-12-09','2026-12-09')",
+		);
+		for (const [kind, params, progress] of jobs) {
+			const id = `job_bound_${kind}`;
+			seed.run(id, kind, params, progress);
+			expect([kind, cancel(id, "bob")]).toEqual([kind, "not_found"]);
+			expect(status(raw, id)).toBe("failed");
+			expect([kind, cancel(id, "alice")]).toEqual([kind, "served"]);
+			expect([kind, status(raw, id)]).not.toEqual([kind, "failed"]);
+			raw.prepare("UPDATE org_jobs SET status='complete' WHERE id=?").run(id);
+		}
+		seed.run("job_supersede_audience_repair", "supersede-audience-repair", "{}", '{"rowid":0}');
+		expect(cancel("job_supersede_audience_repair", "alice")).toBe("not_found");
+		officerJob(raw, "job_supersede_audience_repair", "cancel");
+		expect(status(raw, "job_supersede_audience_repair")).toBe("running");
+	} finally {
+		raw.close();
+	}
+});

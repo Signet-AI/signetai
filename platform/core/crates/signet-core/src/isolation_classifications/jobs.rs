@@ -4,6 +4,7 @@ use super::graph::Cursor;
 use super::store::{ContentRow, Row, Store, cell, denied, invalid, json, present, text};
 use super::supersede::{CLASSIFICATION_CANCELLED, CLASSIFICATION_FAILED, Turn, restore_job_id};
 use crate::executor::RepairTurn;
+use crate::isolation_authorization::JOB_AGENT;
 use crate::isolation_contract::{
     ClassificationJobFailure, ClassificationJobPhase, ClassificationJobProgress,
     ClassificationJobStatus, ClassificationRebuildPage, ClassificationRecoveryJob,
@@ -823,7 +824,7 @@ impl Store<'_, '_> {
         }
         let job = self
             .one(
-                "SELECT kind,status,params_json FROM org_jobs WHERE id=? AND (kind IN('classify','classify-preparing','classify-cancelling') OR (kind IN ('unclassify','recompute','supersede-audience-repair','supersede-restore') AND status='failed')) AND (? IS NULL OR COALESCE(json_extract(params_json,'$.target.agentId'),json_extract(params_json,'$.agentId'))=?)",
+                &format!("SELECT kind,status,params_json FROM org_jobs WHERE id=? AND (kind IN('classify','classify-preparing','classify-cancelling') OR (kind IN ('unclassify','recompute','supersede-audience-repair','supersede-restore') AND status='failed')) AND (? IS NULL OR {JOB_AGENT}=?)"),
                 &[job_id.into(), actor.bound_agent_id.clone().into(), actor.bound_agent_id.clone().into()],
             )?
             .ok_or_else(|| denied(IsolationErrorCode::NotFound))?;
@@ -864,7 +865,7 @@ impl Store<'_, '_> {
         }
         let job = self
             .one(
-                "SELECT * FROM org_jobs WHERE id=? AND (kind IN('classify','classify-preparing','classify-cancelling') OR (kind='unclassify' AND status='failed')) AND (? IS NULL OR json_extract(params_json,'$.target.agentId')=?)",
+                &format!("SELECT * FROM org_jobs WHERE id=? AND (kind IN('classify','classify-preparing','classify-cancelling') OR (kind='unclassify' AND status='failed')) AND (? IS NULL OR {JOB_AGENT}=?)"),
                 &[job_id.into(), actor.bound_agent_id.clone().into(), actor.bound_agent_id.clone().into()],
             )?
             .ok_or_else(|| denied(IsolationErrorCode::NotFound))?;
@@ -1063,7 +1064,7 @@ impl Store<'_, '_> {
         job_id: &str,
     ) -> Result<Option<ClassificationJobProgress>> {
         let Some(_) = self.one(
-            "SELECT 1 FROM org_jobs WHERE id=? AND status='failed' AND kind IN ('recompute','supersede-audience-repair','supersede-restore') AND (? IS NULL OR json_extract(params_json,'$.agentId')=?)",
+            &format!("SELECT 1 FROM org_jobs WHERE id=? AND status='failed' AND kind IN ('recompute','supersede-audience-repair','supersede-restore') AND (? IS NULL OR {JOB_AGENT}=?)"),
             &[
                 job_id.into(),
                 actor.bound_agent_id.clone().into(),
@@ -1131,7 +1132,7 @@ impl Store<'_, '_> {
         }
         let jobs: Vec<ClassificationRecoveryJob> = self
             .rows(
-                &format!("SELECT id,CASE WHEN json_valid(params_json) THEN COALESCE(json_extract(params_json,'$.target.agentId'),json_extract(params_json,'$.agentId')) END AS agent_id FROM org_jobs WHERE kind IN {JOB_KINDS} AND status IN ('pending','running') AND id>? ORDER BY id LIMIT ?"),
+                &format!("SELECT id,CASE WHEN json_valid(params_json) THEN {JOB_AGENT} END AS agent_id FROM org_jobs WHERE kind IN {JOB_KINDS} AND status IN ('pending','running') AND id>? ORDER BY id LIMIT ?"),
                 &[cursor.unwrap_or_default().into(), RECOVERY_PAGE.into()],
             )?
             .iter()

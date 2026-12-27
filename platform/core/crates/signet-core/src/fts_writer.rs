@@ -231,7 +231,10 @@ fn move_member(
 fn job_agent(tx: &mut Tx<'_>, job: &str) -> Result<String> {
     query(
         &mut *tx.conn,
-        "SELECT json_extract(params_json,'$.target.agentId') agent_id FROM org_jobs WHERE id=?",
+        &format!(
+            "SELECT {} agent_id FROM org_jobs WHERE id=?",
+            crate::isolation_authorization::JOB_AGENT
+        ),
         &[job.into()],
     )?
     .first("agent_id")

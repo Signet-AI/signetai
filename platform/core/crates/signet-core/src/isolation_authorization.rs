@@ -870,6 +870,9 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
     })
 }
 
+pub(crate) const JOB_AGENT: &str =
+    "COALESCE(json_extract(params_json,'$.target.agentId'),json_extract(params_json,'$.agentId'))";
+
 fn job_authority(tx: &mut Tx<'_>, job_id: &str, agent_id: &str) -> Result<Authority> {
     let job_id = identifier(job_id)?;
     if agent_id.is_empty() {
@@ -880,7 +883,9 @@ fn job_authority(tx: &mut Tx<'_>, job_id: &str, agent_id: &str) -> Result<Author
     }
     let job = rows(
         tx,
-        "SELECT COALESCE(json_extract(params_json,'$.target.agentId'),json_extract(params_json,'$.agentId')) AS agent_id FROM org_jobs WHERE id=? AND status IN ('pending','running') AND json_valid(params_json)",
+        &format!(
+            "SELECT {JOB_AGENT} AS agent_id FROM org_jobs WHERE id=? AND status IN ('pending','running') AND json_valid(params_json)"
+        ),
         &[job_id.into()],
     )?;
     if job.is_empty() {
