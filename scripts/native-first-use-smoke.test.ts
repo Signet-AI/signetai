@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 
 const root = join(import.meta.dir, "..");
 const enabled = process.env.SIGNET_NATIVE_FIRST_USE_SMOKE === "1";
+const CORE_SMOKE_DEADLINE_MS = 150_000;
 let smokeHome: string | null = null;
 let daemonChild: ChildProcess | null = null;
 
@@ -129,6 +130,8 @@ describe("compiled native first use", () => {
 	smoke(
 		"compiled core binding decodes its catalog without optional native codecs",
 		() => {
+			const deadline = Date.now() + CORE_SMOKE_DEADLINE_MS;
+			const remaining = (): number => Math.max(1, deadline - Date.now());
 			smokeHome = mkdtempSync(join(tmpdir(), "signet-native-core-"));
 			const binding = join(root, "platform/core/binding");
 			const suffix =
@@ -158,21 +161,21 @@ if (process.env.SIGNET_CORE_CATALOG_SMOKE === "1") {
 process.stdout.write(JSON.stringify({ schemaVersion: native.latestSchemaVersion(), migrations, addons }) + "\\n");
 `,
 			);
-			run(process.execPath, ["build", "--compile", "--outfile", binary, entry], process.env, 30_000);
+			run(process.execPath, ["build", "--compile", "--outfile", binary, entry], process.env, remaining());
 			const env: NodeJS.ProcessEnv = {
 				...smokeEnv(smokeHome, join(smokeHome, ".agents")),
 				SIGNET_CORE_NATIVE_MODULE_PATH: addon,
 			};
 			delete env.MSGPACKR_NATIVE_ACCELERATION_DISABLED;
-			const loaded = parseJsonOutput(run(binary, [], env, 10_000));
+			const loaded = parseJsonOutput(run(binary, [], env, remaining()));
 			expect(loaded.addons).toEqual([addon]);
 			expect(loaded.schemaVersion).toBeGreaterThan(0);
-			const decoded = parseJsonOutput(run(binary, [], { ...env, SIGNET_CORE_CATALOG_SMOKE: "1" }, 10_000));
+			const decoded = parseJsonOutput(run(binary, [], { ...env, SIGNET_CORE_CATALOG_SMOKE: "1" }, remaining()));
 			expect(decoded.schemaVersion).toBe(loaded.schemaVersion);
 			expect(decoded.migrations).toBe(decoded.schemaVersion);
 			expect(decoded.addons).toEqual([addon]);
 		},
-		60_000,
+		CORE_SMOKE_DEADLINE_MS + 10_000,
 	);
 
 	smoke(

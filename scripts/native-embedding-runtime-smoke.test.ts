@@ -494,6 +494,7 @@ describe("compiled native embedding runtime", () => {
 				stdio: ["pipe", "pipe", "pipe"],
 			});
 			children.push(child);
+			const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
 			let output = "";
 			child.stdout.setEncoding("utf8");
 			child.stdout.on("data", (chunk: string) => {
@@ -507,7 +508,6 @@ describe("compiled native embedding runtime", () => {
 
 			const result = await waitForJsonEvent(outputText, (event) => event.type === "client-result");
 			expect(result).toMatchObject({ type: "client-result", result: [{ value: 1 }] });
-			const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
 			const code = await closed;
 			expect(code, errors).toBe(0);
 
