@@ -59,3 +59,13 @@ test.each([false, true])("retains the host MCP launcher and other servers; overr
 	await connector.uninstall(root);
 	expect(JSON.parse(readFileSync(path, "utf-8")).mcpServers).toEqual({ other });
 });
+
+test.each<[string, unknown, string]>([
+	["a string", "CUSTOM.md", "CUSTOM.md"],
+	["a list", ["CUSTOM.md"], "CUSTOM.md"],
+	["a string that leaves the Gemini folder", "../OUTSIDE.md", "GEMINI.md"],
+])("context.fileName given as %s selects the identity file", (_name, fileName, expected) => {
+	writeFileSync(join(root, ".gemini", "settings.json"), JSON.stringify({ context: { fileName } }));
+
+	expect(new GeminiConnector().identityTarget()).toBe(join(root, ".gemini", expected));
+});
