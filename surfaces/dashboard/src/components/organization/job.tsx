@@ -6,11 +6,19 @@ import { type OrganizationJob, terminalJob } from "@/lib/organization";
 
 const LABELS: Readonly<Record<OrganizationJob["status"], { readonly text: string; readonly tone: StatusTone }>> = {
 	complete: { text: "Completed", tone: "ok" },
+	incomplete: { text: "Incomplete", tone: "warn" },
 	pending: { text: "Queued", tone: "neutral" },
 	running: { text: "In progress…", tone: "neutral" },
 	failed: { text: "Failed", tone: "error" },
 	cancelled: { text: "Cancelled", tone: "warn" },
 };
+
+function incompleteReason(job: OrganizationJob | null): string | null {
+	if (job?.status !== "incomplete") return null;
+	return job.progress_json?.includes("hidden_material_remains")
+		? "Some of this person's material is in a classification you are not in. Ask someone in its audience to purge it there."
+		: "Some of this person's material was not removed.";
+}
 
 export function TrackedJob({ id, onComplete }: { id: string; onComplete?: () => void }) {
 	const [job, setJob] = useState<OrganizationJob | null>(null);
@@ -46,7 +54,7 @@ export function TrackedJob({ id, onComplete }: { id: string; onComplete?: () => 
 		};
 	}, [id, attempt, onComplete]);
 	const label = job ? LABELS[job.status] : { text: "Checking progress…", tone: "neutral" as const };
-	const message = error ?? job?.error ?? null;
+	const message = error ?? job?.error ?? incompleteReason(job);
 	return (
 		<section aria-label="Tracked job" className="settings-reveal">
 			<div className="flex items-center justify-between gap-3">

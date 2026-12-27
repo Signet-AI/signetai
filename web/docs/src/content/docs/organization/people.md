@@ -268,7 +268,10 @@ signet org users deactivate usr_bob --mode transfer --transfer-to usr_alice --co
 signet org users reactivate usr_bob
 ```
 
-- The plan counts the memories, transcripts, documents, keys, sessions, and agents you can read.
+- The plan counts the memories, transcripts, documents, keys, sessions, and agents you can read. With `keep` and `transfer`, it counts the material the person wrote, up to 1,000 items of a kind. `truncatedCounts` names the kinds that have more. Keys, sessions, and agents are always counted in full.
+- The plan lists up to 1,000 agents by name. `transfer` still moves all of them.
+- `purge` refuses a person with too much material or more than 1,000 agents (`plan_limit`). Use `keep` or `transfer` for them.
+- `purge` can also delete what other people wrote in the same sessions, or derived only from the person's material ([#2701](https://github.com/Signet-AI/signetai/issues/2701)). Prefer `keep` or `transfer` until this is fixed.
 - Deactivation revokes the person's credentials before it returns. Their next request fails, including from a connector.
 - If `--wait` times out, the job keeps running. Check it with `signet org jobs <id>` before you retry.
 - A purge can end `incomplete`, for example with `hidden_material_remains` when some of their material is in a classification you are not in. Ask someone in that audience to purge it from the classification's page.
