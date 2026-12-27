@@ -336,7 +336,6 @@ export function runDbOwnerWorker(): void {
 
 	let relabelStateFailureReported = false;
 	function readRelabelState(): DbOwnerRelabelState | undefined {
-		if (coreConnection.inTransaction) return undefined;
 		try {
 			const state = coreCall<DbOwnerRelabelState>(db, "isolation.relabel_state", {});
 			relabelStateFailureReported = false;
