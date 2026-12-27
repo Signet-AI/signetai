@@ -166,6 +166,7 @@ type DriveResult =
 			readonly kind: "failed";
 			readonly error: unknown;
 			readonly followUp: string | null;
+			readonly pendingFailures: number;
 	  };
 
 export interface DriveOptions {
@@ -177,6 +178,7 @@ const RELEASED: DriveResult = { kind: "released" };
 const MAX_FAILURES = 5;
 const TURN_SLOTS = 4;
 const turnQueue: (() => void)[] = [];
+const backingOff = new Map<string, { readonly failures: number; readonly since: number }>();
 let turnsInFlight = 0;
 let lifetime = new AbortController();
 
@@ -225,7 +227,11 @@ export async function executeClassificationJob(
 			if (active) continue;
 			return;
 		}
-		if (result.kind !== "failed") return;
+		if (result.kind !== "failed") {
+			backingOff.delete(jobId);
+			return;
+		}
+		if (result.pendingFailures > 0) backingOff.set(jobId, { failures: result.pendingFailures, since: Date.now() });
 		if (result.followUp && result.followUp !== jobId)
 			await executeClassificationJob(result.followUp, null, call, options);
 		throw result.error;
@@ -284,6 +290,7 @@ async function driveClassificationJob(
 				kind: "failed",
 				error,
 				followUp: recorded.result.followUp ?? null,
+				pendingFailures: status === "pending" ? failures : 0,
 			};
 		}
 		if (settled(progress)) return { kind: "settled" };
@@ -380,7 +387,9 @@ export function startClassificationResumption(
 		const page = await recoveryPage(principal, call, cursor);
 		for (const job of page.jobs) {
 			if (signal.aborted) return;
-			if (drivers.has(job.jobId)) continue;
+			const backoff = backingOff.get(job.jobId);
+			const wait = backoff ? intervalMs * 2 ** (backoff.failures - 1) : 0;
+			if (drivers.has(job.jobId) || (backoff && Date.now() - backoff.since < wait)) continue;
 			void executeClassificationJob(job.jobId, job.agentId, call, { releaseWhenPending: true }).catch(
 				(error: unknown) => reportFailure(`Resumed classification job ${job.jobId} failed`, error),
 			);
@@ -418,6 +427,7 @@ export function startClassificationResumption(
 		recovered,
 		async stop() {
 			owned.abort();
+			backingOff.clear();
 			clearInterval(timer);
 			if (sweepNow === run) sweepNow = null;
 			await sweeping;

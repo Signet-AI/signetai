@@ -281,3 +281,92 @@ test("stop waits for the owner call a driver has in flight", async () => {
 		db.close();
 	}
 });
+
+for (const [kind, id, params] of [
+	["recompute", "job_stuck", '{"agentId":"default"}'],
+	["supersede-audience-repair", "job_supersede_audience_repair", "{}"],
+	[
+		"supersede-restore",
+		"job_stuck",
+		'{"since":"2026-12-01","until":"2026-12-09","cause":"classification_failed","target":{"kind":"agent","id":"default","agentId":"default"}}',
+	],
+] as const)
+	test(`a pending ${kind} job that keeps failing stops at the bound and can be retried`, async () => {
+		const { db, carol, native } = fixture();
+		let turns = 0;
+		const broken: ClassificationCall = async (command) => {
+			if (command.op !== "classification.mutate" || command.payload.op !== "execute" || command.payload.jobId !== id)
+				return native(command);
+			turns++;
+			throw new Error("boom");
+		};
+		db.prepare("DELETE FROM org_jobs").run();
+		db.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,?,'pending',?,?,'2026-12-01')",
+		).run(
+			id,
+			kind,
+			params,
+			kind === "recompute" ? null : kind === "supersede-restore" ? '{"cursor":null}' : '{"rowid":0}',
+		);
+		const state = () => db.prepare("SELECT status,error FROM org_jobs WHERE id=?").get(id);
+		try {
+			const resumption = startClassificationResumption(broken, 5);
+			await until(() => state()?.status === "failed");
+			await Bun.sleep(60);
+			await resumption.stop();
+			expect(state()).toEqual({ status: "failed", error: "boom" });
+			expect(turns).toBe(5);
+			expect(db.prepare("SELECT COUNT(*) n FROM org_jobs").get()?.n).toBeLessThanOrEqual(2);
+			await native(mutation({ op: "cancel", principal: carol, jobId: id }));
+			expect(state()?.status).not.toBe("failed");
+		} finally {
+			db.close();
+		}
+	});
+
+test("retries of a failing pending job back off", async () => {
+	const { db, native } = fixture();
+	const attempts: number[] = [];
+	const broken: ClassificationCall = async (command) => {
+		if (command.op !== "classification.mutate" || command.payload.op !== "execute") return native(command);
+		if (command.payload.jobId !== "job_recompute_0") return native(command);
+		attempts.push(performance.now());
+		throw new Error("boom");
+	};
+	db.prepare(
+		`INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('job_recompute_0','recompute','pending','{"agentId":"default"}','2026-12-01')`,
+	).run();
+	try {
+		const resumption = startClassificationResumption(broken, 40);
+		await until(() => attempts.length === 4);
+		await resumption.stop();
+		expect((attempts[2] ?? 0) - (attempts[1] ?? 0)).toBeGreaterThanOrEqual(75);
+		expect((attempts[3] ?? 0) - (attempts[2] ?? 0)).toBeGreaterThanOrEqual(155);
+	} finally {
+		db.close();
+	}
+});
+
+test("a queued job's pending timeout is not counted as a failure", async () => {
+	const { db, carol, native } = fixture();
+	try {
+		await native(mutation({ op: "enqueue", principal: carol, id: "cls_hr", target, remove: false }));
+		const running = job(db).id;
+		db.prepare("UPDATE org_jobs SET status='running',kind='classify' WHERE id=?").run(running);
+		await native(mutation({ op: "enqueue", principal: carol, id: "cls_hr", target, remove: false }));
+		const queued = String(db.prepare("SELECT id FROM org_jobs WHERE status='pending'").get()?.id);
+		for (let attempt = 0; attempt < 6; attempt++)
+			await native(
+				mutation({
+					op: "record-error",
+					principal: { kind: "local" },
+					jobId: queued,
+					error: "classification_pending_timeout",
+				}),
+			);
+		expect(db.prepare("SELECT status FROM org_jobs WHERE id=?").get(queued)).toEqual({ status: "pending" });
+	} finally {
+		db.close();
+	}
+});
