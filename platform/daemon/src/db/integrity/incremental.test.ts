@@ -33,9 +33,11 @@ const patient = { runBudgetMs: 60_000, ownerDeadlineMs: 5_000 };
 async function completeSweep(
 	options: Omit<Parameters<typeof runIncrementalDatabaseIntegrityCheck>[0], "runBudgetMs" | "ownerDeadlineMs">,
 ) {
+	const errors: string[] = [];
 	for (let turn = 0; turn < 32; turn++) {
 		const result = await runIncrementalDatabaseIntegrityCheck({ ...options, ...patient });
-		if (result.phase !== "running") return result;
+		errors.push(...result.errors);
+		if (result.phase !== "running") return { ...result, errors };
 	}
 	throw new Error("Integrity sweep exceeded the fixture's bounded frontier");
 }
