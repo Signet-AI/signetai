@@ -491,8 +491,8 @@ not the aliases `path`, `guildId`, `channels`, and `repo`. Omitted fields keep
 their stored values; the merged settings are validated before anything is
 saved. Unknown fields and wrong types return `400`.
 
-Changing a field the source ID is derived from, such as the GitHub repos or the
-Notion `tokenRef`, returns `409`; add a new source instead. A Discord source
+Other than an Obsidian `root`, changing a field the source ID is derived from,
+such as the GitHub repos or the Notion `tokenRef`, returns `409`; add a new source instead. A Discord source
 can switch between `rest` and `gateway-tail`, but not to or from
 `desktop-cache`.
 

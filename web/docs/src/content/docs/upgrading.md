@@ -94,7 +94,7 @@ updates:
   channel: stable
 ```
 
-Restart the daemon after editing the file by hand. Every update command is in [`signet update`](/cli/operations/#signet-update).
+Restart the daemon after editing the file by hand. The update commands are in [`signet update`](/cli/operations/#signet-update).
 
 ## Desktop app
 

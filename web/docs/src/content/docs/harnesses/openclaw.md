@@ -56,7 +56,7 @@ Before changing your config, connect saves a backup under `~/.config/signet/conn
 | `before_prompt_build`, `before_agent_start`, periodically | [`POST /api/hooks/session-checkpoint-extract`](/api/sessions-hooks/#post-apihookssession-checkpoint-extract) | Records a checkpoint |
 | `before_compaction` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint. OpenClaw compacts with its own prompt |
 | `after_compaction` | [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) | Sends the summary |
-| `agent_end` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records everything the assistant wrote since your last message |
+| `agent_end` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) on a local daemon | Records everything the assistant wrote since your last message |
 | `session_end` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session. Skipped when the reason is `compaction` |
 
 `agent_end` is a turn boundary, not the end of the session. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
@@ -101,7 +101,7 @@ In OpenClaw's log, a loaded plugin prints `signet-memory: registered (daemon: <u
 signet disconnect openclaw
 ```
 
-Disconnect turns off the plugin and restores your earlier OpenClaw memory settings. If you edited an OpenClaw config after connecting, its `agents.defaults.workspace` stays set to the Signet workspace.
+Disconnect turns off the plugin and restores your earlier OpenClaw memory settings. If you edited an OpenClaw config after connecting, disconnect leaves its `agents.defaults.workspace` setting as it is.
 
 The global plugin package stays installed. Memories and transcripts stay in Signet.
 

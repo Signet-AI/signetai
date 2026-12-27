@@ -60,7 +60,7 @@ choose **Add & index**.
    **Choose from desktop** to pick files on the daemon's machine. With a remote
    daemon, upload from your browser.
 3. Pick an option under **If a content hash already exists**.
-4. Choose **Import & index**. The dialog shows a result for each file.
+4. Choose **Import & index**. The dialog shows the result.
 5. If some files failed, fix the cause and choose **Retry failed imports**.
 
 The browser chooser accepts `.txt`, `.md`, `.markdown`, `.json`, `.html`, `.htm`,
