@@ -15,8 +15,7 @@ settings. The config has four layers:
 - **Workloads** bind Signet's own jobs (chat, Dreaming, recall aggregation) to a policy or a route
   ref. **Agents** add per-agent rosters and pins.
 
-The daemon watches `agent.yaml` and reloads the routing config when the file changes. No restart is
-needed.
+Changes to `inference` apply without a restart.
 
 ## Minimal example
 
@@ -127,9 +126,9 @@ synthesizes a `default` policy with `mode: automatic` and every route ref in bot
 and `fallbackTargets`.
 
 The config is invalid when `defaultPolicy` names a missing policy, a workload `target` names a
-missing route ref, or a target is incomplete, for example has no model. If it is invalid when the
-daemon starts, every routed call fails until you fix it. If you save an invalid change later, the
-last valid config stays in use. Other names that do not exist are logged as warnings.
+missing route ref, or a section or target is malformed, for example a target without a model. If it
+is invalid when the daemon starts, every routed call fails until you fix it. If you save an invalid
+change later, the last valid config stays in use. Other names that do not exist are logged as warnings.
 After you edit targets or workloads, run `signet route list` to check that each one appears as you
 expect.
 
@@ -327,7 +326,7 @@ codex-cli:
 |-------|---------|---------|
 | `agent` | required | ACPX agent name, for example `claude`, `codex`, `opencode`, `gemini`, `pi`, `openclaw`, or `kimi`. |
 | `version` | `0.12.0` | ACPX package version. Used only when `bin` is unset. |
-| `bin` | `npx` | Launcher. Set it to an installed `acpx` binary to skip the package fetch. A relative path starts at the daemon's working directory, not at `cwd`. |
+| `bin` | `npx` | Launcher. Set it to an installed `acpx` binary to skip the package fetch. |
 | `package` | `acpx@<version>` | Package ref passed to the launcher. |
 | `mode` | `exec` | `exec` or `session`. |
 | `session` | | ACPX session name for `mode: session`. |
@@ -344,8 +343,8 @@ codex-cli:
 
 An ACPX target is available only when its launcher (`npx` or `bin`) is on the daemon's `PATH` or at the path `bin` names.
 
-Signet recognizes its own runs only by the `acpx-background` directory. With a `cwd`, `hooks: inherit`, or
-`hooks: enabled`, a run can be captured as one of your sessions.
+If you set `cwd`, `hooks: inherit`, or `hooks: enabled`, Signet can capture the run as one of your
+sessions.
 
 ### Sterile ACPX target
 

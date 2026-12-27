@@ -215,7 +215,7 @@ if (!saved.chunked) {
 | `listMemories({ limit?, offset?, type? })` | `GET /api/memories` | `{ memories, stats }`. |
 | `modifyMemory(id, patch)` | `PATCH /api/memory/:id` | `patch.reason` is required. |
 | `forgetMemory(id, { reason, force?, ifVersion? })` | `DELETE /api/memory/:id` | `reason` is required. Soft delete. |
-| `recoverMemory(id, { reason?, ifVersion? })` | `POST /api/memory/:id/recover` | Restores a forgotten memory. |
+| `recoverMemory(id, { reason, ifVersion? })` | `POST /api/memory/:id/recover` | `reason` is required. Restores a forgotten memory. |
 | `getHistory(id, { limit? })` | `GET /api/memory/:id/history` | Change history. |
 | `batchForget(opts)` | `POST /api/memory/forget` | `mode: "preview"` returns candidates and a `confirmToken`; `mode: "execute"` deletes. See below. |
 | `batchModify(patches, { reason?, changed_by? })` | `POST /api/memory/modify` | Up to 200 patches, each with a `reason`. |

@@ -31,7 +31,7 @@ The connector writes into Forge's config directory: `FORGE_CONFIG` when set, oth
 |---|---|
 | `<forge dir>/.mcp.json` | Adds or replaces the `mcpServers.signet` entry. Other servers and keys stay. |
 | `<forge dir>/AGENTS.md` | Your identity files, combined. If you already have your own file there, it stays unchanged. See [Identity file sync](/harnesses/#identity-file-sync). |
-| `<forge dir>/skills/<name>` | A link to each directory in `<workspace>/skills`. Your own skills are kept. |
+| `<forge dir>/skills` | Links to your workspace skills. Your own skills are kept. |
 
 Start a new Forge session after connecting so it loads the MCP server.
 

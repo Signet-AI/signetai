@@ -93,7 +93,7 @@ signet disconnect codex
 | `signet connector doctor [--json]` | Check keys, key files, harness config, and pending session uploads. |
 | `signet connector mcp <harness>` | Run the MCP server for a harness using its stored key. Harness configs call this. |
 
-Options for `connect`, `install`, `rotate`, and `disconnect`:
+Options for `connect` and `install`:
 
 | Option | Meaning |
 |---|---|
@@ -103,13 +103,14 @@ Options for `connect`, `install`, `rotate`, and `disconnect`:
 | `--path <path>` | Workspace path. |
 | `--api-key-stdin` | Read an existing connector key from piped stdin. It must be a connector key for this harness. |
 | `--json` | Print JSON. |
-| `--purge-outbox` | `disconnect` only. Also delete session evidence still waiting to upload. |
+
+`rotate` takes the same options except `--url`. `disconnect` takes `--profile`, `--path`, `--json`, and `--purge-outbox`, which also deletes session evidence still waiting to upload.
 
 Against an organization, run `signet login` before `connect`. The connector key it issues is bound to one agent. If several agents share the name you pass to `--agent`, the command lists their IDs and changes nothing.
 
-The output of `connect`, `rotate`, and `disconnect` includes a `revocation` field: `revoked`, `pending`, or `none`. If it is `pending`, run `signet connector doctor` to retry. If a rotated key could not be installed, run `signet connect` again. Never put a key on the command line or in harness settings.
+The output of `connect`, `rotate`, and `disconnect` includes a `revocation` field: `revoked`, `pending`, or `none`. If it is `pending`, run `signet connector doctor` to retry. Never put a key on the command line or in harness settings.
 
-`connect` leaves your own files alone and names each one under `warnings`. `disconnect` puts back what `connect` changed. In a config you edited since, it removes only Signet's entries. Its output lists the files it left in place under `kept`, with the saved copies of originals it did not put back; delete those copies when you no longer need them. It refuses to disconnect a harness that is connected to another workspace; pass that workspace with `--path`.
+`connect` lists files it left unchanged because they are yours, and other problems, under `warnings`. `disconnect` puts back what `connect` changed. In a config you edited since, it removes only Signet's entries. Its output lists the files it left in place under `kept`, with the saved copies of originals it did not put back; delete those copies when you no longer need them. It refuses to disconnect a harness that is connected to another workspace; pass that workspace with `--path`.
 
 See [Remote connectors](/remote-connectors/) for supported harnesses and recovery.
 
@@ -136,14 +137,14 @@ Other options:
 
 | Option | Commands | Meaning |
 |---|---|---|
-| `--project <project>` | `session-start`, `user-prompt-submit`, `notifications`, `wake`, `pre-compaction`, `compaction-complete` | Project path. |
+| `--project <project>` | `session-start`, `user-prompt-submit`, `notifications`, `wake`, `compaction-complete` | Project path. |
 | `--agent-id <id>` | `session-start`, `notifications`, `wake`, `pre-compaction`, `compaction-complete` | Agent ID. |
 | `--context <context>` | `session-start` | Extra context. |
-| `--codex-json` | `session-start`, `user-prompt-submit`, `notifications` | Print Codex hook JSON. |
-| `--hook <hook>`, `--hook-json` | `notifications` | Native hook name; print native hook JSON. |
+| `--codex-json` | `session-start`, `user-prompt-submit` | Print Codex hook JSON. |
+| `--hook <hook>`, `--hook-json` | `notifications` | Native hook name (required); print native hook JSON. |
 | `--max-wait-seconds <n>`, `--no-wait`, `--hook-json` | `wake` | Seconds to wait (default 3300); try once; print Codex Stop hook JSON. |
 | `--message-count <count>` | `pre-compaction` | Messages in the session. |
-| `-s, --summary <summary>`, `--session-key <key>` | `compaction-complete` | Summary text and session key. |
+| `-s, --summary <summary>`, `--session-key <key>` | `compaction-complete` | Summary text (required) and session key. |
 | `--json` | most | Print JSON. On `signet hook` itself, print failures as JSON. |
 
 Hooks read the harness payload from stdin. See [Exit codes](/cli/environment/#exit-codes).
@@ -154,7 +155,7 @@ Hooks read the harness payload from stdin. See [Exit codes](/cli/environment/#ex
 signet sync
 ```
 
-Reinstalls built-in hooks, extensions, templates, and skills into the workspace, and re-registers hooks for every connected harness. Run it after an upgrade if skills or hooks look stale.
+Updates the built-in skills in the workspace and re-registers hooks for every connected harness. Run it after an upgrade if skills or hooks look stale.
 
 ## `signet secret`
 
@@ -210,7 +211,7 @@ The other local secret commands also work without the daemon. Against a signed-i
 
 ## `signet skill`
 
-Manages agent [skills](/skills/). Skills are installed in `$SIGNET_WORKSPACE/skills/`.
+Manages the agent [skills](/skills/) in the workspace's `skills/` directory.
 
 | Command | What it does |
 |---|---|
@@ -239,7 +240,7 @@ Syncs the workspace with a Git remote. SSH remotes use your SSH keys, and HTTPS 
 |---|---|
 | `signet api-key create --name <name>` | Create a key. The secret is shown once. |
 | `signet api-key list [--all]` | List keys without their secrets. `--all` lists everyone's keys (administrators). |
-| `signet api-key revoke <id-or-prefix>` | Revoke a key. |
+| `signet api-key revoke <id-or-prefix>` | Revoke a key. Against an organization, pass the ID. |
 
 All three accept `--json`.
 

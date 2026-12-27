@@ -31,7 +31,7 @@ Restart Codex after connecting. Codex asks you to review new plugin hooks at sta
 
 **Compatibility install.** Signet:
 
-- adds its hooks to `$CODEX_HOME/hooks.json` and their trust entries to `config.toml`. Hooks from other tools stay in place;
+- adds its hooks to `$CODEX_HOME/hooks.json` and marks them trusted in `config.toml`. Hooks from other tools stay in place;
 - links your workspace skills into `$CODEX_HOME/skills`. Your own skills are kept;
 - adds the MCP server to `config.toml`:
 
@@ -43,8 +43,6 @@ args = ['connector', 'mcp', 'codex']
 ```
 
 `signet` may be an absolute path or a Node or Bun command; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
-
-Signet rewrites its own entries on every `signet connect codex`, and on `signet sync`.
 
 ## What happens during a session
 
@@ -66,8 +64,7 @@ The `signet_save_note` MCP tool saves a note for Codex's memory; see [MCP](/mcp/
 |---|---|
 | `CODEX_HOME` | Codex state folder the connector writes to. Default `~/.codex` |
 | `CODEX_CLI_PATH` | Codex executable to try first |
-| `CODEX_APP_PATH`, `CHATGPT_APP_PATH` | Extra desktop app folders to search for a bundled Codex executable |
-| `SIGNET_CODEX_DISABLE_NATIVE_PLUGIN` | `1` always uses the compatibility install |
+| `SIGNET_CODEX_DISABLE_NATIVE_PLUGIN` | `1` uses the compatibility install |
 | `SIGNET_SESSION_START_TIMEOUT`, `SIGNET_PROMPT_SUBMIT_TIMEOUT` | How long the session-start and prompt hooks wait. See [Hook timeouts](/configuration/environment/#hook-timeouts) |
 | `SIGNET_BYPASS=1` or `SIGNET_NO_HOOKS=1` | Turns off every Signet hook |
 

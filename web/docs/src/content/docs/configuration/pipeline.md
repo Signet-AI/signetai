@@ -45,7 +45,6 @@ memory:
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | `worker.maxLlmConcurrency` | `2` | integer 1–256 | Shared limit on concurrent LLM calls. Also caps concurrent Dreaming passes. |
-| `worker.maxRetries` | `3` | 1–10 | Limit on attempts for a document ingest job |
 | `worker.leaseTimeoutMs` | `300000` | 10000–600000 | Age in ms after which the stale-lease repair returns a job to the queue |
 
 ## Maintenance
@@ -71,8 +70,8 @@ The maintenance worker runs diagnostics and repairs on a timer. [Diagnostics](/d
 | `requeueHourlyBudget` | `50` | 1–1000 | Runs per hour for those actions |
 | `dedupCooldownMs` | `600000` | 10000–3600000 | Deduplication |
 | `dedupHourlyBudget` | `3` | 1–100 | Deduplication runs per hour |
-| `dedupSemanticThreshold` | `0.92` | 0–1 | Similarity at which two memories count as duplicates |
-| `dedupBatchSize` | `100` | 10–1000 | Memories examined per deduplication run |
+| `dedupSemanticThreshold` | `0.92` | 0–1 | Similarity at which two memories count as duplicates, when a request turns on similarity matching |
+| `dedupBatchSize` | `100` | 10–1000 | Most groups of duplicates merged per run |
 
 Cooldowns and hourly budgets limit repairs requested by agents. Operator requests and the maintenance worker skip them, except that the `reembed` limits always apply to re-embedding.
 

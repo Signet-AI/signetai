@@ -34,7 +34,7 @@ If you build an integration, send `project` with [`POST /api/hooks/compaction-co
 
 ### Session end
 
-Signet recognizes these `reason` values: `clear`, `session.deleted`, `session_branch`, `session_fork`, `session_shutdown`, `session_switch`, and `stale-session-sweep`. With any other reason, or none, it captures a transcript only if the request references an [upload](/api/sessions-hooks/#post-apihookssession-enduploads). `clear` resets the session without capturing it; each of the other reasons queues transcript capture. The daemon closes abandoned sessions itself with `stale-session-sweep`.
+When a session ends, Signet queues capture of its transcript. Clearing a session resets it without capturing it. The daemon closes abandoned sessions itself. If you build an integration, send one of the [recognized reasons](/api/sessions-hooks/#post-apihookssession-end).
 
 `queued: true` in the response means capture was accepted, not finished. A capture that repeatedly crashes the daemon is quarantined, and its transcript is kept. After you fix the cause, retry it with `signet repair queue requeue --tables capture --apply`.
 
@@ -72,7 +72,7 @@ A transcript is evidence, not memory. Hooks do not extract memories from it, but
 
 Each connector maps its harness's own events to two kinds of boundary. A turn boundary marks the end of a reply. A final boundary closes the session, on a local or a remote daemon. In the table, the CLI session-end event is the event `signet hook session-end` assumes when the harness payload names none.
 
-Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-session-sweep` for lifecycle-capable connectors; these are not claims of native callbacks.
+Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-session-sweep` for lifecycle-capable connectors.
 
 | Connector | CLI session-end event | Turn boundary | Final boundary |
 | --- | --- | --- | --- |
@@ -89,7 +89,7 @@ Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-sessio
 | Gemini (`gemini`) | None | No lifecycle hook emitter | None |
 | Unreal (`unreal`) | None | No lifecycle hook emitter | None |
 
-Codex and Muse Code have no verified native final event. Their sessions close through the explicit Signet final reasons or the stale-session sweep.
+The Codex and Muse Code integrations get no session-end event, so Signet closes their sessions itself.
 
 What each integration handles during a session:
 

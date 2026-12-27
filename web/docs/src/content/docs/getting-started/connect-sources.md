@@ -36,11 +36,11 @@ signet secret put GITHUB_TOKEN
 2. Fill in its fields. **Name** is optional.
    - **Obsidian**: the absolute **Vault path** on the daemon's machine. Type it
      or use **Browse folders**.
-   - **GitHub**: a **Repository** as `owner/repo` or `owner/*`, and an optional
-     **Token secret**.
+   - **GitHub**: a **Repository** as `owner/repo` or `owner/*`. The **Token secret**
+     is optional for public repositories.
    - **Notion**: the **Token secret** for an internal integration. Share the
      pages you want indexed with that integration.
-   - **Discord**: a 17–20 digit **Guild ID** and the **Token secret** for a bot.
+   - **Discord**: a **Guild ID** and the **Token secret** for a bot.
 3. Choose **Connect & index**.
 4. Expand the source's row on Home to [follow the job](#check-a-source).
 
@@ -73,9 +73,7 @@ and indexes a text version of it.
 
 ### Limits and failures
 
-- 25 files per import.
-- 25 MiB per file, before and after conversion to text.
-- 100 MiB per import.
+An import can have up to 25 files, 25 MiB per file, and 100 MiB in total.
 
 Import `.jsonl` exports through [**Agent transcripts**](#import-agent-transcripts)
 instead. An empty, unsupported, or unreadable file fails on its own and the
@@ -100,10 +98,11 @@ Use this for Signet transcript exports in JSONL format. To create one, see
 2. Choose **Choose JSONL transcript files** and pick up to 25 files.
 3. Select the **Target agent**. In `local` mode, choose the daemon's own agent.
 4. Choose **Import & index**. Keep the dialog open until the "Importing" message
-   is gone, and check that no error replaced it.
+   is gone.
 
 Follow the job under **Settings → Data & files → File imports**. To pause, resume,
-retry, or cancel it, use [`signet sources imports`](/sources/#transcript-imports).
+retry, or cancel it, use
+[`signet sources imports`](/cli/data-portability/#import-exported-transcripts).
 
 ## Import into an organization
 
@@ -127,9 +126,9 @@ The job line shows one of:
 | `queued…` | The job is waiting to start. |
 | A percentage, then a path or `scanning` | The job is running. |
 | `indexed N` | The last job finished. |
-| `paused · …` | The last vault scan was incomplete, and Signet scans again on its own. The text says why, for example `provider down` when the embedding provider is unavailable. |
+| `paused · …` | The last vault scan was incomplete. The text says why, for example `provider down` when the embedding provider is unavailable. Signet scans again on its own. |
 | `error` | The last job failed, or finished with items it could not fetch. |
-| `no job` | The dashboard has no job status to show. This is normal after a restart, for imported files, and in an organization. |
+| `no job` | There is no recent job to show. This is normal after a restart, for imported files, and in an organization. |
 
 A row with a problem is labeled **Degraded**, **Unhealthy**, **Empty**, or
 **Couldn't check**, with the number of failures if there are any. A healthy row has

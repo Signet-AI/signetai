@@ -36,9 +36,9 @@ The maintenance worker checks the job queue, full-text index, embeddings, storag
 
 - re-embed memories with missing or outdated embeddings;
 - requeue dead jobs and release stale leases;
-- check the full-text index;
+- check and rebuild the full-text index;
 - run a retention sweep;
-- merge duplicate memories.
+- merge memories with the same content.
 
 Set `autonomous.maintenanceMode: observe` to log recommendations without running them. Settings are under [Maintenance](/configuration/pipeline/#maintenance), and [Diagnostics](/diagnostics/) covers running repairs by hand.
 
@@ -48,7 +48,7 @@ When [aspect decay](/knowledge-graph/#aspect-weights-and-maintenance) is enabled
 
 The embedding tracker finds memories that have no embedding, whose content changed, or that were embedded with a different model, and embeds them. A memory that fails is retried later.
 
-If you change to a model with different dimensions, the daemon recreates the vector index at startup. Settings are under [Embedding tracker](/configuration/pipeline/#embedding-tracker).
+After you change the embedding model and restart, the daemon builds a new index in the background. Recall uses the old index until the new one is ready. Settings are under [Embedding tracker](/configuration/pipeline/#embedding-tracker).
 
 ## Queue health and repair
 

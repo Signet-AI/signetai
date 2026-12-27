@@ -25,7 +25,7 @@ Shows the daemon state, the memory job queue, whether the workspace files and da
 - Counts that cannot be read show as unavailable, or `null` in JSON, not as zero.
 - If the database cannot be inspected, status exits `1` and `db.inspectionError` says why.
 - In JSON, `protectionStatus` is `available`, `unavailable` with a reason, or `not-applicable`.
-- In JSON, `daemon.running` tells you whether the daemon is up.
+- In JSON, `daemon.running` is `true` when the daemon serves requests. While it is `false`, `daemon.probe.status` says why, such as `starting`, `migrating`, or `absent`.
 
 ## `signet doctor`
 
@@ -128,16 +128,6 @@ signet daemon logs --follow --category memory
 | `--json` | off | JSON output. Organization targets only; NDJSON with `--follow`. |
 
 Against a signed-in organization, `--lines` must be 1 to 500.
-
-### Run the daemon as a service
-
-The daemon package has scripts that register it as a systemd or launchd service that starts at login. They are not `signet` commands. Run them from a source checkout:
-
-```bash
-cd platform/daemon
-bun run install:service
-bun run uninstall:service
-```
 
 ## `signet route`
 
@@ -249,11 +239,11 @@ If an update needs a migration while such a backup is waiting, the daemon refuse
 - If it finds corruption, writes are blocked and the backup is kept. Restore from a verified backup.
 - If it cannot finish, run the command again later.
 
-While the daemon runs the check, other database work waits, up to 15 minutes on a large database. With the daemon stopped, other local commands that need the database fail with `Workspace startup lock is owned or unavailable`. Run them again after the check finishes. Run this command on the instance host, with `--local` if the CLI there targets a remote instance.
+The command exits `0` only when the check passes.
 
-On Linux and macOS, if the daemon exits while the check runs, the owner rolls the result back and the checkpoint stays parked. The owner checks for the daemon one last time as its commit starts. If the daemon exits in the short window after that, the commit still completes. On Windows, the owner does not check for the daemon, so it can finish after the daemon exits. The backup is kept in every case.
+Other database work waits while the check runs, up to 15 minutes on a large database. With the daemon stopped, do not start it or run other `signet` commands until the check finishes. If the daemon exits during the check, start it and run the command again.
 
-To finish, start the daemon and run the command again. If the daemon refuses to start because an update needs a migration, leave it stopped, run the command, then run `signet daemon start`.
+Run this command on the instance host, with `--local` if the CLI there targets a remote instance.
 
 ```bash
 signet repair migration-verify

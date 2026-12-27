@@ -28,7 +28,7 @@ A session can have only one active runtime path, so install either a plugin or h
    | `name` | Display name, such as `"Gemini"` |
    | `harnessId` | The `<id>` users pass to `signet connect` |
    | `install(basePath)` | Writes hooks, plugin, MCP entry, and identity file through the install ledger. Returns `{ success, message, filesWritten, configsPatched?, warnings?, skipped? }`. `basePath` is the Signet workspace. |
-   | `removeSignatures(basePath)` | Removes an install made before the ledger existed. Recognize Signet's files by their contents, never by name. Use `removeFile()` and `this.cleanConfigs()`, so a failed connect can undo it. Returns `{ filesRemoved, configsPatched? }`. |
+   | `removeSignatures(basePath)` | Removes Signet's entries when there is no ledger. Recognize Signet's files by their contents, never by name. A new harness can return `{ filesRemoved: [], configsPatched: this.cleanConfigs() }`. |
    | `isInstalled()` | `true` while Signet's entries are present |
    | `getConfigPath()` | The harness's main config file |
 
@@ -61,7 +61,7 @@ A session can have only one active runtime path, so install either a plugin or h
 
 Use the `@signet/connector-base` helpers instead of writing config files by hand:
 
-- `this.ledger(basePath)` returns the install ledger. Change harness files only through it: `write()`, `link()`, `remove()`, and `adopt()` around a harness command that edits a file itself. It saves the previous contents first, and does not write if it cannot save them.
+- `this.ledger(basePath)` returns the install ledger. Change harness files only through it: `write()`, `link()`, `remove()`, and `adopt()` around a harness command that edits a file itself. It saves the previous contents, so disconnect can restore them.
 - `resolveSignetCliCommand()` finds the `signet` launcher. `readMcpLauncher()` and `cliFromMcp()` keep a launcher the user already registered.
 - `buildHookCommand()` builds hook commands, and `isSignetHookCommand()` recognizes them.
 - `this.stripLegacySignetBlock(basePath)` removes an old Signet block from the workspace `AGENTS.md`. Call it in `install()`.

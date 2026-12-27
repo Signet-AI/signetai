@@ -381,8 +381,8 @@ memories.
 
 ### session_bypass
 
-Turn hooks off or back on for one session. While bypassed, no memory is
-injected, extracted, or recalled automatically. MCP tools remain available.
+Turn hooks off or back on for one session. While bypassed, hooks add no context
+and record no turns. MCP tools remain available.
 
 **Permission:** `remember`
 
@@ -596,7 +596,7 @@ peers. See [Direct-message wake](/hooks/#direct-message-wake). Use
 | `via` | `local` \| `acp` | no | Delivery path. Default `local` |
 | `acp_base_url` | string | with `via=acp` | ACP server base URL |
 | `acp_target_agent_name` | string | with `via=acp` | ACP target agent name |
-| `acp_timeout_ms` | number | no | ACP request timeout. Default 20000, max 120000 |
+| `acp_timeout_ms` | number | no | ACP request timeout in milliseconds |
 
 **Returns:** the stored message, including delivery status. A full inbox returns
 `429`.
@@ -873,17 +873,18 @@ accepted, not when it finishes; poll `signet_org_job` for the result.
 
 Harness connectors register a stdio entry named `signet` that runs
 `signet connector mcp <harness>` through the installed Signet CLI launcher.
-Re-running setup refreshes only the Signet entry and keeps other MCP servers.
+Connecting again refreshes only the Signet entry and keeps other MCP servers.
+The table shows default paths.
 
 | Harness | Config file | Entry |
 |---------|-------------|-------|
 | [Claude Code](/harnesses/claude-code/) | `~/.claude.json` | `mcpServers.signet`, `type: "stdio"` |
 | [Codex](/harnesses/codex/) | Signet plugin `.mcp.json`, or `~/.codex/config.toml` | `mcpServers.signet`, or `[mcp_servers.signet]` |
-| [OpenCode](/harnesses/opencode/) | `~/.config/opencode/opencode.json` or `opencode.jsonc` | `mcp.signet`, `type: "local"` |
+| [OpenCode](/harnesses/opencode/) | `opencode.jsonc`, `opencode.json`, or `config.json` in `~/.config/opencode` | `mcp.signet`, `type: "local"` |
 | [Kimi Code](/harnesses/kimi/) | `mcp.json` in the Kimi home: `KIMI_SHARE_DIR`, `KIMI_CODE_HOME`, `~/.kimi`, or legacy `~/.kimi-code` | `mcpServers.signet` |
 | [Muse Code](/harnesses/muse-code/) | `~/.config/muse/settings.json` | `mcp_servers.signet` |
-| Gemini CLI | `~/.gemini/settings.json` | `mcpServers.signet` |
-| ForgeCode | `.mcp.json` in `FORGE_CONFIG`, `~/forge`, or `~/.forge` | `mcpServers.signet` |
+| [Gemini CLI](/harnesses/gemini/) | `~/.gemini/settings.json` | `mcpServers.signet` |
+| [ForgeCode](/harnesses/forge/) | `.mcp.json` in `FORGE_CONFIG`, `~/forge`, or `~/.forge` | `mcpServers.signet` |
 
 For example, the Claude Code entry looks like this, with `command` and `args`
 set to the launcher Signet finds at install time:

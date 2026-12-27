@@ -43,6 +43,6 @@ Your identity lives in the Signet workspace (`~/.agents` by default): `AGENTS.md
 signet sync
 ```
 
-`signet sync` runs the install again for every connected harness, which also refreshes hooks, built-in skills, and templates. A harness you disconnected stays disconnected.
+`signet sync` runs the install again for every connected harness, which also refreshes hooks, built-in skills, and templates.
 
 Signet writes identity files only when the identity mode is `managed`, the default. See [Workspace and identity](/configuration/workspace-identity/#identity-files).

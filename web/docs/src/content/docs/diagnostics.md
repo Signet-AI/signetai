@@ -20,8 +20,7 @@ curl -fsS -H "Authorization: Bearer $SIGNET_API_KEY" http://127.0.0.1:3850/api/d
 | Source | What it tells you | Credential |
 |---|---|---|
 | `signet doctor [--json]` | Local checks with a suggested fix for each finding. Exit code `0` healthy, `2` degraded, `1` unavailable. | - |
-| `signet status [--json]` | Agent and daemon status, including memory queue counts. | - |
-| `signet daemon status --json` | Process, probe, and last-exit state. | - |
+| `signet status [--json]` | Agent and daemon status, including memory queue counts. The JSON adds probe and last-exit state. | - |
 | `signet daemon logs` | Recent daemon log lines. `-n` (default 50), `-f`, `-l <level>`, `-c <category>`. | - |
 | `/health/live` | The process answers. | None |
 | `/health` | HTTP 200 once started, even when degraded. Includes `status` and database, workspace, and integrity details. | None |
@@ -76,10 +75,12 @@ When `databaseIntegrity.integrity` starts with `degraded:integrity-unverified`, 
 | Also in `databaseIntegrity` | Action |
 | --- | --- |
 | `repairGuidance` names `signet repair migration-verify` | Run [that command](/cli/operations/#signet-repair-migration-verify). |
-| `incrementalProgress.unverifiedIndexes` lists indexes, rows too large to read in one slice, or a damaged or repaired table that could not be checked again | Run [`POST /api/repair/integrity-check`](/api/operations/#post-apirepairintegrity-check) at a quiet time to check the whole database. See below. |
+| `incrementalProgress.unverifiedIndexes` is not empty | Run [`POST /api/repair/integrity-check`](/api/operations/#post-apirepairintegrity-check) at a quiet time to check the whole database. See below. |
 | Neither | The check is still running or stopped early. Look at `phase`, `incrementalProgress`, and the daemon log. |
 
-Signet remembers a table that failed a check until a check of that table passes. If you fix the data, the next background check usually clears it. If the table has since grown too large for the background check, or any table was created, renamed, or dropped, or the database was vacuumed, it stays listed. Run the full check to clear it. If the whole database passes, `clearedFindings` in the response names the tables it cleared, and the daemon starts a new background check to update `/health`. If anything still fails, every table stays listed. An index or row that is always too large for the background check is listed again by the next one, even though the full check passed. While the full check runs, other database work waits, up to 15 minutes on a large database.
+Signet lists a table that failed a check until a check of it passes. After you fix the data, the next background check usually clears it. If it stays listed, run the full check. While that runs, other database work waits, up to 15 minutes on a large database.
+
+If the whole database passes, `clearedFindings` in the response names the tables it cleared, and a new background check updates `/health`. If anything still fails, every table stays listed. An index or row too large for the background check is listed again each time, even after a full check passes.
 
 After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If that check finds corruption, the daemon blocks writes, and API requests that change data return 503. Restore the database from a verified backup.
 

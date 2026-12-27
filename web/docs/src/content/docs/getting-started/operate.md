@@ -29,14 +29,14 @@ signet daemon restart
 `start` waits for startup to finish, including any database migration.
 
 Restart after an update, or after changing a setting that is read only at startup;
-see [Configuration changes](/daemon/#configuration-changes). In a terminal,
+see [When changes apply](/configuration/#when-changes-apply). In a terminal,
 `restart` then offers to run `signet sync`. Pass `--no-sync` to skip the question.
 
 Whether the daemon comes back by itself depends on the system:
 
-- **Linux**: it does not start again after a crash or a reboot. To start it at
-  login, see
-  [Run the daemon as a service](/cli/operations/#run-the-daemon-as-a-service).
+- **Linux**: it does not start again after a crash or a reboot. Run
+  `signet daemon start` again. For a daemon that starts at boot, use the
+  [Docker stack](/self-hosting/).
 - **macOS**: launchd restarts the daemon if it exits and starts it at login. After
   `stop`, it stays stopped until you run `signet daemon start`.
 

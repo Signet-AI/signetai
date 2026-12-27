@@ -80,9 +80,9 @@ Profiling with a custom bundle is in [Profile the daemon](/cli/profiling/).
 
 ## Configuration changes
 
-The daemon watches `agent.yaml`. Valid changes to `auth`, inference configuration, and the telemetry switch apply without a restart. If you save an invalid file, the daemon keeps the last valid configuration and logs the error, and `/health` reports `degraded` until you fix it.
+The daemon watches `agent.yaml`. Some changes apply at once, and the rest need a restart. See [When changes apply](/configuration/#when-changes-apply).
 
-Restart after changing anything else, such as `network.mode` or pipeline worker settings.
+If you save an invalid file, the daemon keeps the last valid configuration and logs the error, and `/health` reports `degraded` until you fix it.
 
 ## Workspace state
 

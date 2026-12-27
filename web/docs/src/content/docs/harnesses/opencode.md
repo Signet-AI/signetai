@@ -25,7 +25,7 @@ The connector writes to `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode` whe
 | `plugins/signet.mjs` | The plugin. Overwritten on every connect |
 | `opencode.jsonc`, `opencode.json`, or `config.json` | Adds the plugin, `mcp.signet`, and a hidden `agent.signet-pipeline` entry to the first of these files that exists. Creates `opencode.jsonc` if there is none. Comments and other settings stay |
 | `AGENTS.md` | Generated from your workspace identity. If you already have your own file there, it stays unchanged. See [Identity file sync](/harnesses/#identity-file-sync) |
-| `skills/<name>` | One link per folder in the workspace `skills/` folder. Your own skills are kept |
+| `skills` | Links your workspace skills. Your own skills are kept |
 
 The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun command; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
 
@@ -49,10 +49,10 @@ The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun
 | `chat.message` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the user turn and fetches recall and the current time |
 | `experimental.chat.system.transform`, `tool.execute.before` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Fetches unread messages from other agents |
 | `tool.execute.after` for the `skill` tool | `POST /api/hooks/skill-invocation` | Records the skill use |
-| `experimental.session.compacting` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint. OpenCode compacts with its own prompt |
+| `experimental.session.compacting` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint |
 | `session.compacted` | [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) | Sends the summary OpenCode wrote |
-| `session.idle` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records everything the assistant wrote since your last message. With a remote daemon, uploads a transcript snapshot to [`session-end`](/api/sessions-hooks/#post-apihookssession-end) instead |
-| `session.deleted` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session. The daemon queues capture of the turns it recorded |
+| `session.idle` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records everything the assistant wrote since your last message |
+| `session.deleted` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session and queues capture of its transcript |
 
 `session.idle` is a turn boundary, not a session end. See [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 
@@ -66,7 +66,6 @@ The plugin reads these variables from the environment OpenCode starts in:
 |---|---|
 | `SIGNET_ENABLED` | `false` turns off the whole plugin, including its tools |
 | `SIGNET_NO_HOOKS` | `1` turns off the whole plugin, including its tools |
-| `SIGNET_DAEMON_URL` | Daemon URL, used only when `signet connect` has stored none for OpenCode. Default `http://127.0.0.1:3850` |
 | `SIGNET_AGENT_ID` | Agent sent with each request |
 | `SIGNET_PATH` | Workspace whose identity files are used when a local daemon is offline at startup |
 | `SIGNET_SESSION_START_TIMEOUT`, `SIGNET_PROMPT_SUBMIT_TIMEOUT` | How long session start and prompt submit wait. See [Hook timeouts](/configuration/environment/#hook-timeouts) |
@@ -94,7 +93,5 @@ It leaves everything already in Signet and any session evidence still waiting to
 ## Troubleshooting
 
 **Connect fails with "Cannot update OpenCode config".** One of `opencode.jsonc`, `opencode.json`, or `config.json` cannot be parsed. Fix or remove it, then connect again.
-
-**OpenCode does not load Signet.** Check that the plugin entry is in the config file OpenCode reads.
 
 **No Signet context at startup.** The plugin reached no daemon. Check `signet status`. Run `signet connector list` to see the daemon stored for `opencode`, and run `signet connect opencode --url <url>` if it is wrong.
