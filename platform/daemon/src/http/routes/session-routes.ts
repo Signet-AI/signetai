@@ -267,7 +267,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 
 	app.get("/api/sessions/:key{(?!summaries$)[^/]+}/transcript", async (c) => {
 		const key = normalizeSessionKey(c.req.param("key"));
-		const resolved = await resolveRouteReadScope(c, { allowAllAgents: true, coreGuarded: true });
+		const resolved = await resolveRouteReadScope(c, { allowAllAgents: true });
 		if (resolved instanceof Response) return resolved;
 		const row = await transcriptDetail(resolved.scope, key, c.req.raw.signal);
 		if (!row) return c.json({ error: "Transcript not found" }, 404);

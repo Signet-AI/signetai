@@ -8,6 +8,7 @@ import {
 } from "@signet/core-binding";
 import { isolationPrincipal, type Principal } from "../../auth/principal";
 import { hasDbAccessor } from "../../db/owner/accessor";
+import type { DbOwnerRelabelState } from "../../db/owner/protocol";
 export const readVisibilitySchema = z.object({
 	organizationMode: z.boolean().optional(),
 	compartments: z.union([z.literal("all"), z.array(z.number().int().positive())]),
@@ -119,6 +120,26 @@ export async function relabelMarker(
 	return answer.result;
 }
 
+async function observedRelabelState(): Promise<DbOwnerRelabelState | null> {
+	if (!hasDbAccessor()) return null;
+	const [{ getDbAccessor }, { getDbOwnerForAccessor }] = await Promise.all([
+		import("../../db/owner/accessor"),
+		import("../../db/owner/runtime"),
+	]);
+	return (await getDbOwnerForAccessor(getDbAccessor())).relabelState?.() ?? null;
+}
+
+export async function relabelCheckpoint(reader: ReaderInput, read: RelabelRead = {}): Promise<string> {
+	const state = await observedRelabelState();
+	if (state && !state.unsettled) return state.marker;
+	return (await relabelMarker(reader, read)).marker;
+}
+
+export async function relabeledSince(reader: ReaderInput, read: RelabelRead, marker: string): Promise<boolean> {
+	if ((await observedRelabelState())?.marker === marker) return false;
+	return (await relabelMarker(reader, read, marker)).changed;
+}
+
 export function relabelCode(error: unknown): RelabelCode | undefined {
 	if (!(error instanceof Error)) return undefined;
 	if (error.message === "classification_pending") return "classification_pending";
@@ -157,24 +178,28 @@ export async function watchRelabel(scope: ReadScope, read: RelabelRead = {}): Pr
 	if (!scope.source || !("reader" in scope.source))
 		return { held: undefined, marker: "", unchanged: null, changed: async () => undefined };
 	const reader = scopeReader(scope);
-	const look = async (since: string | null) => {
-		try {
-			return { ...(await relabelMarker(reader, read, since)), code: undefined };
-		} catch (error) {
-			const code = relabelCode(error);
-			if (!code) throw error;
-			return { marker: "", changed: false, unchanged: null, code };
-		}
+	const held = (error: unknown) => {
+		const code = relabelCode(error);
+		if (!code) throw error;
+		return { marker: "", unchanged: null, code };
 	};
-	const first = await look(null);
+	const look = async () => {
+		if (read.messageId === undefined)
+			return { marker: await relabelCheckpoint(reader, read), unchanged: null, code: undefined };
+		return { ...(await relabelMarker(reader, read)), code: undefined };
+	};
+	const first = await look().catch(held);
 	return {
 		held: first.code,
 		marker: first.marker,
 		unchanged: first.unchanged,
 		async changed() {
 			if (first.code) return first.code;
-			const now = await look(first.marker);
-			return now.code ?? (now.changed ? "classification_pending" : undefined);
+			try {
+				return (await relabeledSince(reader, read, first.marker)) ? "classification_pending" : undefined;
+			} catch (error) {
+				return held(error).code;
+			}
 		},
 	};
 }

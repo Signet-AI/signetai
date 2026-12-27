@@ -1,5 +1,5 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -152,6 +152,28 @@ const reads = [
 	"/api/memory/hr-note?agentId=default",
 ];
 
+function sessionApp(): Hono {
+	const hono = app(principals.localPrincipal());
+	const idle = async () => ({});
+	sessions.registerSessionRoutes(hono, {
+		gitConfig: {
+			enabled: false,
+			autoCommit: false,
+			autoSync: false,
+			syncInterval: 300,
+			remote: "origin",
+			branch: "main",
+		},
+		stopGitSyncTimer: async () => {},
+		startGitSyncTimer: () => {},
+		getGitStatus: idle,
+		gitPull: idle,
+		gitPush: idle,
+		gitSync: idle,
+	});
+	return hono;
+}
+
 describe("memory read routes while classification labels are changing", () => {
 	it("holds a stored transcript, which checks the barrier inside its own read", async () => {
 		db.getDbAccessor().withWriteTx((write) => {
@@ -161,24 +183,7 @@ describe("memory read routes while classification labels are changing", () => {
 				)
 				.run(NOW, NOW);
 		});
-		const hono = app(principals.localPrincipal());
-		const idle = async () => ({});
-		sessions.registerSessionRoutes(hono, {
-			gitConfig: {
-				enabled: false,
-				autoCommit: false,
-				autoSync: false,
-				syncInterval: 300,
-				remote: "origin",
-				branch: "main",
-			},
-			stopGitSyncTimer: async () => {},
-			startGitSyncTimer: () => {},
-			getGitStatus: idle,
-			gitPull: idle,
-			gitPush: idle,
-			gitSync: idle,
-		});
+		const hono = sessionApp();
 		const read = () => hono.request("http://localhost/api/sessions/held/transcript?agent_id=default");
 		relabelJob("running");
 		const held = await read();
@@ -225,9 +230,85 @@ describe("memory read routes while classification labels are changing", () => {
 		expect(await response.json()).toMatchObject({ reason: "classification_pending" });
 	});
 
+	it("discards a response when an unstarted repair appears while it is being built", async () => {
+		const response = await recall(
+			app(principals.localPrincipal(), () => {
+				db.getDbAccessor().withWriteTx((write) => {
+					write
+						.prepare(
+							"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('job_relabel','recompute','running','{}',?)",
+						)
+						.run(NOW);
+				});
+			}),
+		);
+		expect(response.status).toBe(503);
+	});
+
 	it("discards a response when a job starts and finishes while it is being built", async () => {
 		const response = await recall(app(principals.localPrincipal(), () => relabelJob("complete")));
 		expect(response.status).toBe(503);
 		expect(await response.json()).toMatchObject({ reason: "classification_pending" });
+	});
+});
+
+describe("barrier cost on gated reads", () => {
+	async function barrierReads(work: () => Promise<number>): Promise<{ status: number; calls: number }> {
+		const { getDbOwnerForAccessor } = await import("../../db/owner/runtime");
+		const owner = await getDbOwnerForAccessor(db.getDbAccessor());
+		const submit = spyOn(owner, "submit");
+		try {
+			const status = await work();
+			const calls = submit.mock.calls.filter(([, options]) => options.operation === "classification.read").length;
+			return { status, calls };
+		} finally {
+			submit.mockRestore();
+		}
+	}
+
+	afterEach(() => {
+		db.getDbAccessor().withWriteTx((write) => {
+			write.prepare("DELETE FROM org_jobs WHERE id='job_relabel'").run();
+		});
+	});
+
+	const gets = ["/api/sessions/held/transcript?agent_id=default", ...reads];
+
+	it("adds no owner call to a gated read or hook while no job is unfinished", async () => {
+		const hono = sessionApp();
+		await hono.request("http://localhost/api/memories?agentId=default");
+		for (const path of gets)
+			expect({
+				path,
+				...(await barrierReads(async () => (await hono.request(`http://localhost${path}`)).status)),
+			}).toEqual({
+				path,
+				status: 200,
+				calls: 0,
+			});
+		const { watchRelabel, resolveReadScope } = await import("../../recall/scope/read-scope");
+		const scope = await resolveReadScope(
+			{ reach: { kind: "own", agentId: "default" }, projects: null },
+			principals.localPrincipal(),
+		);
+		const hook = await barrierReads(async () => {
+			const watch = await watchRelabel(scope);
+			return watch.held === undefined && (await watch.changed()) === undefined ? 200 : 503;
+		});
+		expect(hook).toEqual({ status: 200, calls: 0 });
+	});
+
+	it("reads the marker once when another agent's job is unfinished", async () => {
+		const hono = sessionApp();
+		relabelJob("running", "someone-else");
+		for (const path of gets)
+			expect({
+				path,
+				...(await barrierReads(async () => (await hono.request(`http://localhost${path}`)).status)),
+			}).toEqual({
+				path,
+				status: 200,
+				calls: 1,
+			});
 	});
 });
