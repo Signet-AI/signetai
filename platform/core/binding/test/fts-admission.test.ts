@@ -2392,6 +2392,34 @@ function rearmLocally(db: object, jobId: string): void {
 	});
 }
 
+test("a re-armed failed removal keeps its rows hidden from outsiders until it completes", () => {
+	const { raw } = sessionFixture();
+	try {
+		const outsider = reader("alice");
+		const original = answers(raw, outsider);
+		raw.exec(seedShared);
+		const apply = stageClassification(raw, "cls_hidden", sessionTarget);
+		runJob(raw, apply, "alice");
+		drainAdmission(raw);
+		const hidden = settledView(raw, outsider);
+		const removal = stageRemoval(raw, sessionTarget);
+		raw.exec(slowLabelRow);
+		raw.exec(failLabelAt("S2"));
+		admit(raw, removal);
+		for (let turn = 0; turn < 40 && status(raw, removal) !== "failed"; turn++)
+			if (outcome(() => executeTurn(raw, removal, "alice")) !== "served") officerJob(raw, removal, "record-error");
+		expect(status(raw, removal)).toBe("failed");
+		raw.exec("DROP TRIGGER fail_at");
+		expect(answers(raw, outsider)).toEqual(hidden);
+		rearmLocally(raw, removal);
+		expect(status(raw, removal)).toBe("running");
+		expect(during(raw, removal, "complete", () => expect(answers(raw, outsider)).toEqual(hidden))).toBeGreaterThan(0);
+		expect(settledView(raw, outsider)).toEqual(original);
+	} finally {
+		raw.close();
+	}
+});
+
 const boundOfficer = (agentId: string): IsolationPrincipal => ({ ...officer, boundAgentId: agentId });
 
 test("an agent-bound compliance principal retries every failed job of its agent and no other", () => {
