@@ -1976,3 +1976,30 @@ describe("CodexConnector native plugin bundle ownership", () => {
 		expect(readFileSync(path, "utf-8")).toBe('{"mine":true}\n');
 	});
 });
+
+class NativePluginDisabledTempConnector extends NativePluginTempConnector {
+	protected override supportsNativePluginInstall(): boolean {
+		return false;
+	}
+}
+
+test.each([
+	["another plugin", '[plugins."other@elsewhere"]\nenabled = true\n'],
+	["an own server named signet", '# mine\nmodel = "gpt-6"\n\n[mcp_servers.signet]\ncommand = "my-server"\n'],
+	["no config", null],
+])("switching off the native plugin removes only Signet's entries: %s", async (_label, original) => {
+	if (original === null) rmSync(configPath, { force: true });
+	else writeFileSync(configPath, original);
+	await nativePluginConnector().install(tempHome);
+	expect(readFileSync(configPath, "utf-8")).toContain("signet@signet-local");
+	const connector = new NativePluginDisabledTempConnector(tempHome);
+	await connector.install(tempHome);
+
+	const config = readFileSync(configPath, "utf-8");
+	expect(config).not.toContain("signet@signet-local");
+	expect(config).not.toContain("[marketplaces.signet-local]");
+	expect(config.includes("other@elsewhere")).toBe(original?.includes("other@elsewhere") ?? false);
+
+	await connector.uninstall(tempHome);
+	expect(existsSync(configPath) ? readFileSync(configPath, "utf-8") : null).toBe(original);
+});
