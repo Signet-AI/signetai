@@ -7,7 +7,8 @@ import { EVERYONE_GROUP_ID, attemptAsync } from "@signet/core";
 import { z } from "zod";
 import { userLookupInput } from "./user-lookup-contract";
 import { readableClassificationsFor } from "../memory/classifications/classifications";
-import { resolveReadScope } from "../recall/scope/read-scope";
+import { type ReadScope, resolveReadScope } from "../recall/scope/read-scope";
+import { authoredMaterial, runOffboardPurge } from "./organization-purge";
 import { dbOwnerOrganizationPurgePlan } from "../db/owner/runtime";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { logger } from "../runtime/logging/logger";
@@ -1027,6 +1028,21 @@ export async function auditExport(p: Principal, filters: Record<string, string |
 	} while (cursor);
 	return `${lines.join("\n")}\n`;
 }
+function purgeTooLarge() {
+	return new IdentityError(
+		400,
+		"plan_limit",
+		"This person has too much material or too many agents for a purge. Offboard them with keep or transfer",
+	);
+}
+async function purgeImpact(userId: string, scope: ReadScope) {
+	try {
+		return await dbOwnerOrganizationPurgePlan(userId, scope);
+	} catch (error) {
+		if (error instanceof Error && error.message === "plan_limit") throw purgeTooLarge();
+		throw error;
+	}
+}
 export async function purgeClassificationAuthor(
 	p: Principal,
 	classificationId: string,
@@ -1066,7 +1082,6 @@ export async function purgeClassificationAuthor(
 			jobId,
 		}),
 	]);
-	const { runOffboardPurge } = await import("./organization-purge");
 	void settleOffboardPurge(runOffboardPurge(p, jobId, data.userId, basePath, classificationId), jobId);
 	return { jobId };
 }
@@ -1081,7 +1096,8 @@ export async function deactivate(p: Principal, userId: string, input: unknown, b
 			dryRun: z.boolean().default(true),
 		})
 		.parse(input);
-	if (!(await readUser(userId))) throw new IdentityError(404, "not_found");
+	const departing = await readUser(userId);
+	if (!departing) throw new IdentityError(404, "not_found");
 	let transferTarget: { userId: string; displayName: string } | null = null;
 	if (data.mode === "transfer") {
 		if (!data.transferTo || data.transferTo === userId) throw new IdentityError(400, "invalid_transfer");
@@ -1092,14 +1108,8 @@ export async function deactivate(p: Principal, userId: string, input: unknown, b
 		{ reach: p.boundAgentId ? { kind: "own", agentId: p.boundAgentId } : { kind: "all" }, projects: p.allowedProjects },
 		p,
 	);
-	let impact: Record<string, number>;
-	try {
-		impact = await dbOwnerOrganizationPurgePlan(userId, scope);
-	} catch (error) {
-		if (error instanceof Error && error.message === "plan_limit")
-			throw new IdentityError(400, "plan_limit", "Narrow the offboarding preview to an agent");
-		throw error;
-	}
+	const material = data.mode !== "purge" && data.dryRun ? await authoredMaterial(userId, scope) : null;
+	const impact = data.mode === "purge" ? await purgeImpact(userId, scope) : (material?.counts ?? {});
 	const visibility = visibleAgentSql(p);
 	const visibleAgents = `WITH visible_agents AS (SELECT a.id,a.name,a.kind,a.owner_user_id FROM agents a WHERE a.archived_at IS NULL AND ${visibility.sql})`;
 	const agentArgs = visibility.args;
@@ -1113,18 +1123,21 @@ export async function deactivate(p: Principal, userId: string, input: unknown, b
 	);
 	const owned = await organizationQuery<{ id: string; name: string; kind: string }[]>(
 		statement(
-			`${visibleAgents} SELECT id,name,kind FROM visible_agents WHERE owner_user_id=? ORDER BY id LIMIT 1001`,
+			`${visibleAgents} SELECT id,name,kind FROM visible_agents WHERE owner_user_id=? ORDER BY id LIMIT 1000`,
 			[...agentArgs, userId],
 			"all",
 		),
 	);
-	if (owned.length > 1000) throw new IdentityError(400, "plan_limit", "Narrow the offboarding preview to an agent");
+	const ownedAgentsTruncated = (counts.agents ?? 0) > owned.length;
+	if (data.mode === "purge" && ownedAgentsTruncated) throw purgeTooLarge();
 	const plan = {
 		userId,
 		mode: data.mode,
 		transferTo: data.transferTo ?? null,
 		counts: { ...counts, ...impact },
+		truncatedCounts: material?.truncatedCounts ?? [],
 		ownedAgents: owned.map((agent) => ({ ...agent, transferTo: transferTarget })),
+		ownedAgentsTruncated,
 	};
 	if (data.dryRun) {
 		await organizationWrite([auditStatement(p, "user.offboarding_previewed", "user", userId, plan)]);
@@ -1137,11 +1150,13 @@ export async function deactivate(p: Principal, userId: string, input: unknown, b
 			"INSERT INTO org_jobs (id,kind,status,params_json,created_by,created_at,started_at) VALUES (?,'offboard','running',?,?,?,?)",
 			[jobId, JSON.stringify(plan), p.userId, now, now],
 		),
-		statement("UPDATE users SET status = 'deactivated',deactivated_at = ?,updated_at = ? WHERE id = ?", [
-			now,
-			now,
-			userId,
-		]),
+		{
+			...statement(
+				"UPDATE users SET status = 'deactivated',deactivated_at = ?,updated_at = ? WHERE id = ? AND deactivated_at IS ? AND (? IS NULL OR EXISTS (SELECT 1 FROM users r WHERE r.id = ? AND r.status = 'active'))",
+				[now, now, userId, departing.deactivated_at, transferTarget?.userId ?? null, transferTarget?.userId ?? null],
+			),
+			requireChanges: true,
+		},
 		statement(
 			"UPDATE auth_sessions SET revoked_at = ?,revoked_reason = 'user_deactivated',refresh_retry_json = '[]' WHERE user_id = ? AND revoked_at IS NULL",
 			[now, userId],
@@ -1163,10 +1178,7 @@ export async function deactivate(p: Principal, userId: string, input: unknown, b
 				jobId,
 			]),
 		);
-	await organizationWrite(writes);
-	if (data.mode === "purge") {
-		const { runOffboardPurge } = await import("./organization-purge");
-		void settleOffboardPurge(runOffboardPurge(p, jobId, userId, basePath), jobId);
-	}
+	await organizationWrite(writes, 409);
+	if (data.mode === "purge") void settleOffboardPurge(runOffboardPurge(p, jobId, userId, basePath), jobId);
 	return { jobId };
 }

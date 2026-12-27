@@ -17,6 +17,7 @@ describe("organization controls", () => {
 		expect(terminalJob("running")).toBe(false);
 		expect(terminalJob("complete")).toBe(true);
 		expect(terminalJob("failed")).toBe(true);
+		expect(terminalJob("incomplete")).toBe(true);
 	});
 	test("admin is not compliance or break-glass", () => {
 		expect(rolePermissions("admin")).not.toContain("classify");

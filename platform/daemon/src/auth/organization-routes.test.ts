@@ -2674,6 +2674,80 @@ describe("organization HTTP flows", () => {
 			await (await call(`/api/classifications/${created.id}`, "GET", undefined, narrowed.secret)).json(),
 		).not.toHaveProperty("audience");
 	});
+	test.each(["keep", "transfer"])(
+		"offboarding with %s handles a person who owns more than 1,000 items",
+		async (mode: string) => {
+			const root = await claim();
+			const departed = await member("large-departed");
+			const count = async (table: string, where: string, ...args: string[]) =>
+				(
+					await organizationQuery<{ n: number }>(
+						statement(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`, args, "get"),
+					)
+				).n;
+			const now = new Date().toISOString();
+			await organizationWrite([
+				statement(
+					"INSERT INTO agents(id,name,kind,owner_user_id,read_policy,created_at,updated_at) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000) SELECT 'owned-'||i,'owned-'||i,'personal',?,'isolated',?,? FROM n",
+					[departed.userId, now, now],
+				),
+			]);
+			const path = `/api/org/users/${departed.userId}/deactivate`;
+			const refusePurge = async () => {
+				const refused = await call(path, "POST", { mode: "purge", dryRun: false });
+				expect(refused.status).toBe(400);
+				expect(await refused.json()).toMatchObject({ reason: "plan_limit", error: expect.stringContaining("keep") });
+				expect(await count("users", "id=? AND status='active'", departed.userId)).toBe(1);
+			};
+			await refusePurge();
+			await organizationWrite([
+				statement(
+					"INSERT INTO memories(id,agent_id,author_user_id,content,type,memory_kind,created_at,updated_at) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1200) SELECT 'large-'||i,?,?,'seeded '||i,'fact','episodic',?,? FROM n",
+					[departed.agentId, departed.userId, now, now],
+				),
+			]);
+			const body = { mode, ...(mode === "transfer" ? { transferTo: root.user.id } : {}) };
+			const preview = await call(path, "POST", body);
+			expect(preview.status).toBe(200);
+			const { plan } = await preview.json();
+			expect(plan).toMatchObject({
+				counts: { memories: 1000, documents: 0, transcripts: 0, agents: 1001 },
+				truncatedCounts: ["memories"],
+				ownedAgentsTruncated: true,
+			});
+			expect(plan.ownedAgents).toHaveLength(1000);
+
+			await refusePurge();
+
+			const received = await count("agents", "owner_user_id=?", root.user.id);
+			expect((await call(path, "POST", { ...body, dryRun: false })).status).toBe(202);
+			expect(await count("users", "id=? AND status='deactivated'", departed.userId)).toBe(1);
+			expect(await count("memories", "author_user_id=?", departed.userId)).toBe(1200);
+			expect(await count("agents", "owner_user_id=?", departed.userId)).toBe(mode === "keep" ? 1001 : 0);
+			expect(await count("agents", "owner_user_id=?", root.user.id)).toBe(received + (mode === "keep" ? 0 : 1001));
+		},
+		30_000,
+	);
+	test("two transfers of the same person cannot both complete", async () => {
+		await claim();
+		const departed = await member("contested");
+		const recipients = [await member("first-recipient"), await member("second-recipient")];
+		const responses = await Promise.all(
+			recipients.map((recipient) =>
+				call(`/api/org/users/${departed.userId}/deactivate`, "POST", {
+					mode: "transfer",
+					transferTo: recipient.userId,
+					dryRun: false,
+				}),
+			),
+		);
+		expect(responses.map((response) => response.status).sort()).toEqual([202, 409]);
+		const winner = recipients[responses.findIndex((response) => response.status === 202)];
+		const agent = await organizationQuery<{ owner_user_id: string }>(
+			statement("SELECT owner_user_id FROM agents WHERE id=?", [departed.agentId], "get"),
+		);
+		expect(agent.owner_user_id).toBe(winner?.userId ?? "");
+	});
 	test("offboarding retains derived knowledge citing surviving evidence", async () => {
 		await claim();
 		const departed = await member("mixed-departed");
@@ -2946,15 +3020,20 @@ describe("organization HTTP flows", () => {
 				)
 			).status,
 		).toBe(200);
-		const authorized = await (await call(`/api/org/users/${bob.userId}/deactivate`, "POST", { mode: "keep" })).json();
-		expect(authorized.plan.counts).toMatchObject({
-			memories: 4,
-			transcripts: 2,
-			artifacts: 2,
-			documents: 2,
-			sessions: 1,
-			agents: 2,
-		});
+		for (const [mode, memories] of [
+			["keep", 2],
+			["purge", 4],
+		]) {
+			const authorized = await (await call(`/api/org/users/${bob.userId}/deactivate`, "POST", { mode })).json();
+			expect(authorized.plan.counts).toMatchObject({
+				memories,
+				transcripts: 2,
+				artifacts: 2,
+				documents: 2,
+				sessions: 1,
+				agents: 2,
+			});
+		}
 		expect(
 			(await call(`/api/classifications/${hr.id}/audience`, "PUT", [{ kind: "user", id: bob.userId }], bob.token))
 				.status,

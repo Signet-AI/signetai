@@ -40,7 +40,7 @@ Open a person to see their role and what it allows, their teams, every agent the
 **Offboard…** opens a three-step dialog:
 
 1. **Material handling:** keep evidence and ownership, transfer agent ownership to someone else, or purge what they wrote.
-2. **Impact preview:** review what changes.
+2. **Impact preview:** review what changes. A number followed by `+` is a minimum.
 3. **Confirm:** type the person's display name exactly.
 
 Offboarding stops the person from signing in. Revoked keys and sessions cannot be restored. Transferring ownership keeps the original authorship.

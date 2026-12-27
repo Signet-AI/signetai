@@ -183,6 +183,7 @@ export interface UserRow {
 	role: TokenRole;
 	compliance: number;
 	status: "active" | "deactivated";
+	deactivated_at: string | null;
 	password_hash: string | null;
 	oidc_issuer?: string | null;
 	personal_agent_id: string | null;
