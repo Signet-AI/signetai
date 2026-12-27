@@ -247,6 +247,8 @@ export function startReconciler(deps: ReconcilerDeps): ReconcilerHandle {
 	let activePass: Promise<void> | null = null;
 	let stopped = false;
 
+	const isSkillFile = (path: string): boolean => basename(path) === "SKILL.md" && dirname(dirname(path)) === dir;
+
 	const directoryMtimeMs = async (): Promise<number | null> => {
 		try {
 			return (await stat(dir)).mtimeMs;
@@ -286,34 +288,35 @@ export function startReconciler(deps: ReconcilerDeps): ReconcilerHandle {
 	}, intervalMs);
 	let watcher: ReturnType<typeof watch> | null = null;
 
-	watcher = watch(join(dir, "*", "SKILL.md"), {
+	watcher = watch(dir, {
+		depth: 1,
+		ignored: (path, stats) => stats?.isFile() === true && !isSkillFile(path),
 		ignoreInitial: true,
 		awaitWriteFinish: { stabilityThreshold: 500 },
 	});
 
-	watcher.on("add", (filePath) => {
-		const skillName = basename(dirname(filePath));
-		logger.info("reconciler", "SKILL.md added", { skill: skillName });
-		reconcileSkillFile(skillName, filePath, deps, { forceInstall: true }).catch((e) => {
-			logger.error("reconciler", "Watcher reconciliation failed", e instanceof Error ? e : undefined, {
-				skill: skillName,
-				error: String(e),
-			});
+	watcher.on("error", (error) => {
+		logger.warn("reconciler", "Skill watcher failed; edited skills may stay stale until a restart", {
+			error: error instanceof Error ? error.message : String(error),
 		});
 	});
 
-	watcher.on("change", (filePath) => {
+	const reconcileWritten = (filePath: string, message: string): void => {
+		if (!isSkillFile(filePath)) return;
 		const skillName = basename(dirname(filePath));
-		logger.info("reconciler", "SKILL.md changed", { skill: skillName });
+		logger.info("reconciler", message, { skill: skillName });
 		reconcileSkillFile(skillName, filePath, deps, { forceInstall: true }).catch((e) => {
 			logger.error("reconciler", "Watcher reconciliation failed", e instanceof Error ? e : undefined, {
 				skill: skillName,
 				error: String(e),
 			});
 		});
-	});
+	};
+	watcher.on("add", (filePath) => reconcileWritten(filePath, "SKILL.md added"));
+	watcher.on("change", (filePath) => reconcileWritten(filePath, "SKILL.md changed"));
 
 	watcher.on("unlink", (filePath) => {
+		if (!isSkillFile(filePath)) return;
 		const skillName = basename(dirname(filePath));
 		logger.info("reconciler", "SKILL.md removed", { skill: skillName });
 		reconcileUnlinkedSkill(skillName, deps).catch((e) => {
