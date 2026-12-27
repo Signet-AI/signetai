@@ -362,21 +362,21 @@ fn in_flight(tx: &mut Tx<'_>, user_id: &str) -> Result<bool> {
     if !table_exists(tx, "org_jobs")? {
         return Ok(false);
     }
-    for predicate in [
-        crate::read_scope::in_flight_classification_sql("j")?,
-        crate::read_scope::in_flight_removal_sql("j")?,
-    ] {
-        if !rows(
-            tx,
-            &format!("SELECT 1 FROM org_jobs j WHERE {predicate} LIMIT 1"),
-            &[user_id.into(), user_id.into()],
-        )?
-        .is_empty()
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let applying = crate::read_scope::in_flight_classification_sql("j")?;
+    let removing = crate::read_scope::in_flight_removal_sql("j")?;
+    Ok(!rows(
+        tx,
+        &format!(
+            "SELECT 1 FROM org_jobs j WHERE {applying} UNION ALL SELECT 1 FROM org_jobs j WHERE {removing} LIMIT 1"
+        ),
+        &[
+            user_id.into(),
+            user_id.into(),
+            user_id.into(),
+            user_id.into(),
+        ],
+    )?
+    .is_empty())
 }
 
 pub fn resolve_scope_in_tx(
