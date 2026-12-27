@@ -4,7 +4,14 @@ import { getAgentScope } from "../../agents/identity/agent-id";
 import { principalAccess, resolveReadAgent } from "../../auth/agent-access";
 import { IdentityError } from "../../auth/organization-store";
 import { isolationPrincipal, type Principal } from "../../auth/principal";
-import { type AgentReach, type ReadScope, localAllReadScope, resolveReadScope } from "../../recall/scope/read-scope";
+import {
+	type AgentReach,
+	type ReadScope,
+	localAllReadScope,
+	resolveReadScope,
+	scopeReader,
+} from "../../recall/scope/read-scope";
+import { gateRelabelRead } from "../../recall/scope/relabel-gate";
 
 export function reachForPolicy(
 	agentId: string,
@@ -45,6 +52,12 @@ export async function resolveHookReadScope(
 }
 
 export async function resolvePrincipalReadScope(c: Context, reach: AgentReach): Promise<ReadScope> {
+	const scope = await principalReadScope(c, reach);
+	if (scope.source && "reader" in scope.source) await gateRelabelRead(c, scopeReader(scope));
+	return scope;
+}
+
+async function principalReadScope(c: Context, reach: AgentReach): Promise<ReadScope> {
 	const principal = c.get("principal");
 	const projects = principal?.allowedProjects ?? null;
 	if (principal && (principal.kind === "local" || principal.userId))

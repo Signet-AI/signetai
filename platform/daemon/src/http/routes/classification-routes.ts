@@ -13,6 +13,7 @@ import { isolationPrincipal } from "../../auth/principal";
 import {
 	classificationCall,
 	executeClassificationJob,
+	reportingUnknownOutcome,
 	mutation,
 	type ClassificationCall,
 } from "../../memory/classifications/classifications";
@@ -148,14 +149,21 @@ export function registerClassificationRoutes(parent: Hono, options: Classificati
 		if (!a.canClassify) throw Error("permission");
 		const jobId = z.string().min(1).max(200).parse(c.req.param("jobId"));
 		const cancel = async () => {
-			const response = await call(mutation({ op: "cancel", principal: a.principal, jobId }));
+			const response = await reportingUnknownOutcome(() =>
+				call(mutation({ op: "cancel", principal: a.principal, jobId })),
+			);
 			if (response.op !== "cancel") throw new Error("classification_response_mismatch");
 			return response.result;
 		};
 		const receipt = await cancel();
 		if (c.req.query("wait") === "1") {
 			await executeClassificationJob(receipt.jobId, null, call);
-			return reply(await cancel());
+			try {
+				return reply(await cancel());
+			} catch (error) {
+				if (!(error instanceof Error) || error.message !== "job_not_pending") throw error;
+				return reply({ ...receipt, status: "complete" });
+			}
 		}
 		void attemptAsync(() => executeClassificationJob(receipt.jobId, null, call));
 		return reply(receipt, 202);
@@ -240,8 +248,10 @@ export function registerClassificationRoutes(parent: Hono, options: Classificati
 				.object({ target })
 				.strict()
 				.parse(await c.req.json());
-			const response = await call(
-				mutation({ op: "enqueue", principal, id: c.req.param("id"), target: body.target, remove: op === "remove" }),
+			const response = await reportingUnknownOutcome(() =>
+				call(
+					mutation({ op: "enqueue", principal, id: c.req.param("id"), target: body.target, remove: op === "remove" }),
+				),
 			);
 			if (response.op !== "enqueue") throw new Error("classification_response_mismatch");
 			const job = { jobId: response.result.jobId };

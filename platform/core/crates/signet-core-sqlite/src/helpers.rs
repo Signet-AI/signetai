@@ -407,6 +407,7 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             text(p, "store")?,
             text(p, "wanted")?,
             optional_text(p, "preparingBase")?,
+            true,
         )?),
         "compartments.admission_fingerprint" => {
             value(c::admission_fingerprint(r::identifier(text(p, "alias")?)?))
@@ -421,6 +422,7 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                 preparing: boolean(p, "preparing", false)?,
                 fallback_table: text(p, "fallbackTable")?,
                 vector_bytes: optional_integer(p, "vectorBytes")?,
+                removals: true,
             })?)
         }
         "compartments.fts_admission_rows_sql" => value(c::fts_admission_rows_sql(
@@ -465,6 +467,7 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                 text(p, "alias")?,
                 &columns(p)?,
                 optional_text(p, "preparingJob")?,
+                true,
             )?)
         }
         "read_scope.in_flight_classification_labels_sql" => {
@@ -546,6 +549,14 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             value(signet_core::isolation_authorization::session_binding(
                 rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?,
             )?)
+        }
+        "isolation.relabel_state" => {
+            let (marker, unsettled) = signet_core::executor::on_connection(
+                db(conn)?,
+                false,
+                signet_core::isolation_relabel::relabel_state,
+            )?;
+            value(serde_json::json!({ "marker": marker, "unsettled": unsettled }))
         }
         "isolation.session_limits" => {
             let (session_id, now) = (text(p, "sessionId")?, text(p, "now")?);

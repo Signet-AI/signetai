@@ -1,5 +1,5 @@
 import { dreamingPassPartition } from "@signet/core-binding";
-import { dreamingReadScope } from "../../recall/scope/read-scope";
+import { watchAgentRelabel, dreamingReadScope } from "../../recall/scope/read-scope";
 import { attempt, redactCredentialsDeep } from "@signet/core";
 import { prepareTypedStatement } from "../../db/owner/accessor";
 import { readScopeSql } from "../../recall/scope/read-scope";
@@ -255,6 +255,23 @@ export interface DreamingCapabilityManifestEntry {
 	readonly description: string;
 	readonly readOnly: boolean;
 	readonly inputSchema: Record<string, unknown>;
+}
+
+function behindRelabelBarrier(
+	target: DreamingCapability,
+	agentId: string,
+	caller: ReadScope | undefined,
+): DreamingCapability {
+	return {
+		...target,
+		async invoke(input) {
+			const relabeled = await watchAgentRelabel(agentId, caller);
+			if (relabeled.held) return { tool: target.id, ok: false, error: relabeled.held };
+			const result = await target.invoke(input);
+			const after = target.readOnly ? await relabeled.changed() : undefined;
+			return after ? { tool: target.id, ok: false, error: after } : result;
+		},
+	};
 }
 
 function capability<T extends z.ZodType>(
@@ -760,7 +777,7 @@ export function createDreamingCapabilities(params: CreateDreamingCapabilitiesPar
 		if (params.passDeadline === undefined || lastQueueDeliveryAt === undefined) return false;
 		return at + 2 * (at - lastQueueDeliveryAt) >= params.passDeadline;
 	};
-	return [
+	const capabilities = [
 		capability(
 			"memory_head_read",
 			"Read curated memory head",
@@ -1102,6 +1119,7 @@ export function createDreamingCapabilities(params: CreateDreamingCapabilitiesPar
 			},
 		),
 	];
+	return capabilities.map((entry) => behindRelabelBarrier(entry, agentId, params.readScope));
 }
 
 export function getDreamingCapability(

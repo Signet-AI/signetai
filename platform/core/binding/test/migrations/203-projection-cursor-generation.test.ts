@@ -22,15 +22,15 @@ test("a database at artifact head freshness upgrades once to authority and curso
 		expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'authority_version'").get()).toBeNull();
 		expect(db.migrate({ now })).toEqual({
 			fromVersion: 201,
-			toVersion: 203,
-			applied: [202, 203],
+			toVersion: 204,
+			applied: [202, 203, 204],
 			repairedVersions: [],
 		});
 		const authority = db.prepare("SELECT version FROM authority_version WHERE id = 1").get();
 		expect(authority).not.toBeNull();
 		expect(freshness.get()).toEqual(before);
 		expect(cursorColumns(db)).toContainEqual({ name: "projection_cursor_generation" });
-		expect(db.migrate({ now })).toEqual({ fromVersion: 203, toVersion: 203, applied: [], repairedVersions: [] });
+		expect(db.migrate({ now })).toEqual({ fromVersion: 204, toVersion: 204, applied: [], repairedVersions: [] });
 		expect(db.prepare("SELECT version FROM authority_version WHERE id = 1").get()).toEqual(authority);
 	} finally {
 		db.close();

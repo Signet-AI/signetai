@@ -11,6 +11,7 @@ pub mod isolation_classifications;
 pub mod isolation_content;
 pub mod isolation_contract;
 pub mod isolation_index_profile;
+pub mod isolation_relabel;
 pub mod isolation_scope;
 pub mod isolation_search;
 pub mod isolation_shards;

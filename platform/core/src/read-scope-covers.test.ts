@@ -17,7 +17,7 @@ beforeAll(() => {
 		CREATE TABLE agents(id TEXT PRIMARY KEY,archived_at TEXT,policy_group TEXT);
 		CREATE TABLE memories(id TEXT PRIMARY KEY,agent_id TEXT,visibility TEXT,project TEXT,compartment_id INTEGER,source_id TEXT,superseded_by TEXT);
 		CREATE TABLE compartment_members(compartment_id INTEGER,classification_id TEXT);
-		CREATE TABLE org_jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,params_json TEXT);
+		CREATE TABLE org_jobs(id TEXT PRIMARY KEY,kind TEXT,status TEXT,params_json TEXT,started_at TEXT);
 		CREATE TABLE classification_assignments(agent_id TEXT,target_kind TEXT,target_id TEXT,classification_id TEXT);
 		CREATE TABLE classification_audience(classification_id TEXT,principal_kind TEXT,principal_id TEXT);
 		CREATE TABLE group_members(group_id TEXT,user_id TEXT);
@@ -43,7 +43,7 @@ beforeAll(() => {
 							compartment,
 						);
 						if (inFlight)
-							db.query("INSERT INTO org_jobs VALUES (?,'classify','pending',?)").run(
+							db.query("INSERT INTO org_jobs(id,kind,status,params_json) VALUES (?,'classify','pending',?)").run(
 								`job-${id}`,
 								JSON.stringify({ id: "l3", target: { kind: "memory", id, agentId: agent } }),
 							);

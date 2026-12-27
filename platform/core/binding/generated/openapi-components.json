@@ -1294,7 +1294,6 @@
     "ClassificationJobPhase": {
       "enum": [
         "preparing-shards",
-        "prepared-shards",
         "waiting-vector-projection",
         "cancelling-shards",
         "reversing",
@@ -1636,6 +1635,35 @@
         {
           "additionalProperties": false,
           "properties": {
+            "jobId": {
+              "type": "string"
+            },
+            "now": {
+              "type": "string"
+            },
+            "op": {
+              "const": "rearm",
+              "type": "string"
+            },
+            "principal": {
+              "$ref": "#/components/schemas/IsolationPrincipal"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "requestId",
+            "now",
+            "principal",
+            "jobId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "error": {
               "type": "string"
             },
@@ -1858,6 +1886,22 @@
         {
           "properties": {
             "op": {
+              "const": "rearm",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/components/schemas/ClassificationJobProgress"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
               "const": "record-error",
               "type": "string"
             },
@@ -1992,6 +2036,44 @@
             "op": {
               "const": "visibility",
               "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "memoryId": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "messageId": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "messages": {
+              "default": false,
+              "type": "boolean"
+            },
+            "op": {
+              "const": "settled",
+              "type": "string"
+            },
+            "since": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -2144,6 +2226,22 @@
             },
             "result": {
               "$ref": "#/components/schemas/ClassificationVisibility"
+            }
+          },
+          "required": [
+            "op",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "settled",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/components/schemas/ClassificationRelabelMarker"
             }
           },
           "required": [
@@ -2353,6 +2451,51 @@
         "jobs"
       ],
       "title": "ClassificationRecoveryPage",
+      "type": "object"
+    },
+    "ClassificationRelabelGuard": {
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sql": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sql",
+        "args"
+      ],
+      "title": "ClassificationRelabelGuard",
+      "type": "object"
+    },
+    "ClassificationRelabelMarker": {
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "marker": {
+          "type": "string"
+        },
+        "unchanged": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ClassificationRelabelGuard"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "marker",
+        "changed"
+      ],
+      "title": "ClassificationRelabelMarker",
       "type": "object"
     },
     "ClassificationTarget": {
@@ -7545,7 +7688,9 @@
         "supersede_restore_failed",
         "compartment_mismatch",
         "person_identity_immutable",
-        "project_scope_unsupported"
+        "project_scope_unsupported",
+        "classification_pending",
+        "classification_failed"
       ],
       "title": "IsolationErrorCode",
       "type": "string"

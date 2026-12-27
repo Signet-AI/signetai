@@ -48,11 +48,64 @@ pub struct ClassificationColumns<'a> {
     pub source: Option<Option<&'a str>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Jobs {
+    Applying,
+    ApplyingAndRemoving,
+}
+
+struct RowTargets {
+    memory: String,
+    session: String,
+    source: String,
+}
+
+impl RowTargets {
+    fn arms(&self, job: &str) -> Vec<(&'static str, String)> {
+        let target = job_text(job, "target.id");
+        let raw_target = job_value(job, "target.id");
+        let Self {
+            memory,
+            session,
+            source,
+        } = self;
+        [
+            ("agent", String::new(), "*"),
+            ("memory", format!(" AND {target}={memory}"), memory.as_str()),
+            (
+                "session",
+                format!(
+                    " AND {target} IN ({session},'session:'||{session},CASE WHEN substr({session},1,8)='session:' THEN substr({session},9) END)"
+                ),
+                session.as_str(),
+            ),
+            (
+                "source",
+                format!(
+                    " AND ({raw_target}={source} OR substr({source},1,length({raw_target})+1)={raw_target}||':')"
+                ),
+                source.as_str(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, _, column)| *column != "NULL")
+        .map(|(kind, matching, _)| (kind, matching))
+        .collect()
+    }
+}
+
+fn removing_jobs_sql(job: &str) -> String {
+    format!(
+        "({job}.status='running' OR {job}.status='failed') AND ({job}.kind='unclassify' OR {job}.kind='classify-cancelling')"
+    )
+}
+
 fn matching_classification_jobs_sql(
     alias: &str,
     cols: &ClassificationColumns<'_>,
     preparing: Option<&str>,
     cache_failed: bool,
+    jobs: Jobs,
 ) -> Result<String> {
     if let Some(p) = preparing {
         let Some((a, b)) = p.split_once('.') else {
@@ -77,27 +130,27 @@ fn matching_classification_jobs_sql(
     let c = format!("{j}_target");
     let kind = job_text(&c, "target.kind");
     let job_agent = job_text(&c, "target.agentId");
-    let target = job_text(&c, "target.id");
-    let raw_target = job_value(&c, "target.id");
     let own = |name: Option<&str>| -> Result<String> {
         match name {
             Some(s) => col(s),
             None => Ok("NULL".into()),
         }
     };
-    let memory = own(cols
-        .memory
-        .unwrap_or(if cols.checkpoint { None } else { Some("id") }))?;
-    let session = own(cols.session.unwrap_or(Some(if cols.checkpoint {
-        "session_key"
-    } else {
-        "source_id"
-    })))?;
-    let source = own(cols.source.unwrap_or(if cols.checkpoint {
-        None
-    } else {
-        Some("source_id")
-    }))?;
+    let targets = RowTargets {
+        memory: own(cols
+            .memory
+            .unwrap_or(if cols.checkpoint { None } else { Some("id") }))?,
+        session: own(cols.session.unwrap_or(Some(if cols.checkpoint {
+            "session_key"
+        } else {
+            "source_id"
+        })))?,
+        source: own(cols.source.unwrap_or(if cols.checkpoint {
+            None
+        } else {
+            Some("source_id")
+        }))?,
+    };
     let matches_agent = if cols.checkpoint {
         format!(
             "{job_agent} IN (SELECT {agent} WHERE {agent} IS NOT NULL UNION SELECT agent_id FROM session_transcripts WHERE {agent} IS NULL AND session_key={} UNION SELECT agent_id FROM session_claims WHERE {agent} IS NULL AND session_key={})",
@@ -108,52 +161,93 @@ fn matching_classification_jobs_sql(
         format!("{job_agent}={agent}")
     };
     let applicable = if cache_failed {
-        format!("{j}.kind='classify' AND {j}.status IN ('pending','running','failed')")
+        applying_cache_sql(j)
     } else {
-        active_classification_sql(j)
+        applying_classification_sql(j)
     };
     let active = preparing.map_or_else(
         || applicable.clone(),
         |p| format!("({applicable} OR ({j}.id={p} AND {j}.kind='classify-preparing'))"),
     );
-    let kinds = if preparing.is_some() {
-        "('classify','classify-preparing')"
-    } else {
-        "('classify')"
-    };
-    let targets = [
-        ("agent", String::new(), agent.as_str()),
-        ("memory", format!(" AND {target}={memory}"), memory.as_str()),
-        (
-            "session",
-            format!(
-                " AND {target} IN ({session},'session:'||{session},CASE WHEN substr({session},1,8)='session:' THEN substr({session},9) END)"
-            ),
-            session.as_str(),
-        ),
-        (
-            "source",
-            format!(
-                " AND ({raw_target}={source} OR substr({source},1,length({raw_target})+1)={raw_target}||':')"
-            ),
-            source.as_str(),
-        ),
-    ];
-    let candidates = targets.into_iter().filter(|(_, _, column)| *column != "NULL").map(|(target_kind, matching, _)| format!("SELECT {c}.id FROM org_jobs {c} WHERE {c}.kind IN {kinds} AND {kind}='{target_kind}' AND {matches_agent}{matching}")).collect::<Vec<_>>().join(" UNION ALL ");
-    let matching = format!(
-        "SELECT {j}.id job_id,{} classification_id FROM (SELECT id FROM ({candidates}) LIMIT -1) {c}_id CROSS JOIN org_jobs {j} ON {j}.id={c}_id.id WHERE {active} ORDER BY job_id",
-        job_value(j, "id")
+    let kinds = classification_kinds(preparing);
+    let candidates = targets
+        .arms(&c)
+        .into_iter()
+        .map(|(target_kind, matching)| format!("SELECT {c}.id FROM org_jobs {c} WHERE {c}.kind IN {kinds} AND {kind}='{target_kind}' AND {matches_agent}{matching}"))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    let classification = job_value(j, "id");
+    let applying = format!(
+        "SELECT {j}.id job_id,{classification} classification_id FROM (SELECT id FROM ({candidates}) LIMIT -1) {c}_id CROSS JOIN org_jobs {j} ON {j}.id={c}_id.id WHERE {active}"
     );
-    Ok(matching)
+    if jobs == Jobs::Applying {
+        return Ok(format!("{applying} ORDER BY job_id"));
+    }
+    let removed = targets
+        .arms(j)
+        .into_iter()
+        .map(|(target_kind, matching)| {
+            format!("({}='{target_kind}'{matching})", job_text(j, "target.kind"))
+        })
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let removing = format!(
+        "SELECT {j}.id job_id,{classification} classification_id FROM org_jobs {j} WHERE {} AND {} AND ({removed}) AND {}",
+        removing_jobs_sql(j),
+        matches_agent.replace(&job_agent, &job_text(j, "target.agentId")),
+        removing_classification_sql(j)
+    );
+    Ok(format!(
+        "SELECT job_id,classification_id FROM ({applying} UNION ALL {removing}) ORDER BY job_id"
+    ))
 }
 
-fn active_classification_sql(j: &str) -> String {
+fn removing_classification_sql(j: &str) -> String {
+    format!(
+        "(({j}.kind='unclassify' AND {}=1) OR ({j}.kind='classify-cancelling' AND {j}.started_at IS NOT NULL))",
+        job_value(j, "previousAssignment")
+    )
+}
+
+fn applying_cache_sql(j: &str) -> String {
+    format!("{j}.kind='classify' AND {j}.status IN ('pending','running','failed')")
+}
+
+pub fn caching_classification_sql(j: &str) -> String {
+    format!(
+        "(({}) OR ({} AND {}))",
+        applying_cache_sql(j),
+        removing_jobs_sql(j),
+        removing_classification_sql(j)
+    )
+}
+
+fn applying_classification_sql(j: &str) -> String {
     format!(
         "{j}.kind='classify' AND {j}.status IN ('pending','running','failed') AND ({j}.status!='failed' OR EXISTS(SELECT 1 FROM classification_assignments a WHERE a.agent_id={} AND a.target_kind={} AND a.target_id={} AND a.classification_id={}))",
         job_value(j, "target.agentId"),
         job_value(j, "target.kind"),
         job_value(j, "target.id"),
         job_value(j, "id")
+    )
+}
+
+fn unsettled_removal_sql(j: &str) -> String {
+    let same = ["target.kind", "target.agentId", "target.id", "id"]
+        .map(|key| format!("{}={}", job_value("_later_job", key), job_value(j, key)))
+        .join(" AND ");
+    format!(
+        "({j}.status!='failed' OR NOT EXISTS(SELECT 1 FROM org_jobs _later_job WHERE _later_job.kind IN ('classify','unclassify') AND _later_job.status='complete' AND _later_job.rowid>{j}.rowid AND {same}))"
+    )
+}
+
+fn active_classification_sql(j: &str) -> String {
+    format!(
+        "(({}) OR ({} AND {} AND {}))",
+        applying_classification_sql(j),
+        removing_jobs_sql(j),
+        removing_classification_sql(j),
+        unsettled_removal_sql(j)
     )
 }
 
@@ -165,15 +259,52 @@ fn classification_kinds(preparing: Option<&str>) -> &'static str {
     }
 }
 
+fn any_job_sql(preparing: Option<&str>, jobs: Jobs) -> String {
+    let applying = format!(
+        "EXISTS(SELECT 1 FROM org_jobs WHERE kind IN {})",
+        classification_kinds(preparing)
+    );
+    match jobs {
+        Jobs::Applying => applying,
+        Jobs::ApplyingAndRemoving => format!("{applying} OR EXISTS({})", removals_pending_sql()),
+    }
+}
+
+pub fn removals_pending_sql() -> String {
+    format!(
+        "SELECT 1 FROM org_jobs _removing WHERE {} LIMIT 1",
+        removing_jobs_sql("_removing")
+    )
+}
+
 pub fn in_flight_classification_jobs_sql(
     alias: &str,
     cols: &ClassificationColumns<'_>,
     preparing: Option<&str>,
+    removals: bool,
 ) -> Result<String> {
-    let matching = matching_classification_jobs_sql(alias, cols, preparing, true)?;
-    let kinds = classification_kinds(preparing);
+    let jobs = if removals {
+        Jobs::ApplyingAndRemoving
+    } else {
+        Jobs::Applying
+    };
+    let matching = matching_classification_jobs_sql(alias, cols, preparing, true, jobs)?;
+    let any = any_job_sql(preparing, jobs);
     Ok(format!(
-        "(CASE WHEN EXISTS(SELECT 1 FROM org_jobs WHERE kind IN {kinds}) THEN (SELECT json_group_array(job_id) FROM ({matching})) ELSE '[]' END)"
+        "(CASE WHEN {any} THEN (SELECT json_group_array(job_id) FROM ({matching})) ELSE '[]' END)"
+    ))
+}
+
+fn matched_labels_sql(
+    alias: &str,
+    cols: &ClassificationColumns<'_>,
+    preparing: Option<&str>,
+    jobs: Jobs,
+) -> Result<String> {
+    let matching = matching_classification_jobs_sql(alias, cols, preparing, false, jobs)?;
+    let any = any_job_sql(preparing, jobs);
+    Ok(format!(
+        "(CASE WHEN {any} THEN (SELECT json_group_array(classification_id) FROM (SELECT DISTINCT classification_id FROM ({matching}) ORDER BY classification_id)) ELSE '[]' END)"
     ))
 }
 
@@ -182,11 +313,7 @@ pub fn in_flight_classification_labels_sql(
     cols: &ClassificationColumns<'_>,
     preparing: Option<&str>,
 ) -> Result<String> {
-    let matching = matching_classification_jobs_sql(alias, cols, preparing, false)?;
-    let kinds = classification_kinds(preparing);
-    Ok(format!(
-        "(CASE WHEN EXISTS(SELECT 1 FROM org_jobs WHERE kind IN {kinds}) THEN (SELECT json_group_array(classification_id) FROM (SELECT DISTINCT classification_id FROM ({matching}) ORDER BY classification_id)) ELSE '[]' END)"
-    ))
+    matched_labels_sql(alias, cols, preparing, Jobs::ApplyingAndRemoving)
 }
 
 pub fn classification_labels_for_jobs_sql(alias: &str, field: &str) -> Result<String> {
@@ -208,7 +335,18 @@ pub fn in_flight_classification_sql(alias: &str) -> Result<String> {
     let j = identifier(alias)?;
     Ok(format!(
         "{} AND {}",
-        active_classification_sql(j),
+        applying_classification_sql(j),
+        missing_classification_audience_sql(&job_value(j, "id"))
+    ))
+}
+
+pub fn in_flight_removal_sql(alias: &str) -> Result<String> {
+    let j = identifier(alias)?;
+    Ok(format!(
+        "{} AND {} AND {} AND {}",
+        removing_jobs_sql(j),
+        removing_classification_sql(j),
+        unsettled_removal_sql(j),
         missing_classification_audience_sql(&job_value(j, "id"))
     ))
 }
@@ -259,7 +397,7 @@ fn read_labels_sql(alias: &str) -> Result<String> {
     let row = identifier(alias)?;
     Ok(format!(
         "SELECT classification_id AS label FROM compartment_members WHERE compartment_id={row}.compartment_id UNION SELECT value FROM json_each({})",
-        in_flight_classification_labels_sql(row, &ClassificationColumns::default(), None)?
+        matched_labels_sql(row, &ClassificationColumns::default(), None, Jobs::Applying)?
     ))
 }
 

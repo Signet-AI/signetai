@@ -7,7 +7,11 @@ import { abortHookUploadWork, purgeExpiredHookUploads } from "./transcripts/capt
 import type { Server } from "node:net";
 import { stopAuthObservations } from "./auth/observations";
 import { LOCAL_AUTHOR } from "./auth/audit-owner";
-import { startClassificationRecovery } from "./memory/classifications/classifications";
+import {
+	type ClassificationResumption,
+	ownerClassificationCall,
+	startClassificationResumption,
+} from "./memory/classifications/classifications";
 import { stopPiAgentWorkers } from "./inference/providers/pi-agent-client";
 
 import "./http/server/bun-socket-polyfill";
@@ -377,6 +381,7 @@ let reflectionWorkerHandle: ReflectionWorkerHandle | null = null;
 let embeddingTrackerHandle: EmbeddingTrackerHandle | null = null;
 let embeddingIndexMigrationHandle: EmbeddingIndexMigrationHandle | null = null;
 let vectorProjectionMaintenanceHandle: VectorProjectionMaintenanceHandle | null = null;
+let classificationResumption: ClassificationResumption | null = null;
 let vacuumConversionHandle: VacuumConversionHandle | null = null;
 let embeddingPromotionRestart: Promise<void> | null = null;
 let skillReconcilerHandle: ReturnType<typeof startReconciler> | null = null;
@@ -2029,6 +2034,8 @@ async function cleanup() {
 	}
 	await stopContentCompute();
 	await stopPipelineRuntime();
+	await classificationResumption?.stop();
+	classificationResumption = null;
 
 	const maintenanceHandle = dbOwnerMaintenanceHandle;
 	const ownerClient = dbOwnerClient;
@@ -2522,14 +2529,17 @@ async function main() {
 	if (!migrationIntegrityWritesBlocked) {
 		vectorProjectionMaintenanceHandle ??= startVectorProjectionMaintenance(owner);
 		runStartupRecovery(getDbAccessor(), { owner: dbOwnerClient });
-		void startClassificationRecovery(dbOwnerClient).then(() =>
-			resumeConversionAfterBoot(AGENTS_DIR, { workspace: AGENTS_DIR, port: PORT }).catch((error: unknown) =>
-				logger.warn(
-					"auth",
-					"Conversion settlement after boot did not finish",
-					error instanceof Error ? error : { error: String(error) },
-				),
-			),
+		classificationResumption = startClassificationResumption(ownerClassificationCall(dbOwnerClient));
+		void classificationResumption.recovered.then((recovered) =>
+			recovered
+				? resumeConversionAfterBoot(AGENTS_DIR, { workspace: AGENTS_DIR, port: PORT }).catch((error: unknown) =>
+						logger.warn(
+							"auth",
+							"Conversion settlement after boot did not finish",
+							error instanceof Error ? error : { error: String(error) },
+						),
+					)
+				: undefined,
 		);
 	}
 

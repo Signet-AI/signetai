@@ -1831,6 +1831,97 @@ describe("organization HTTP flows", () => {
 			expect((await denied.json()).items).toEqual([]);
 		}
 	});
+	test("classification jobs list only unfinished work the caller may see", async () => {
+		const { registerClassificationRoutes } = await import("../http/routes/classification-routes");
+		registerClassificationRoutes(app);
+		const root = await claim();
+		const alice = await member("job-alice");
+		const bob = await member("job-bob");
+		const mine = (await (await call("/api/agents", "POST", { name: "Job scope", kind: "personal" })).json()).agentId;
+		expect(mine).not.toBe(alice.agentId);
+		const insert = (
+			id: string,
+			kind: string,
+			status: string,
+			owner: string | null,
+			agentId: string,
+			day: number,
+			progress: object | null = null,
+			extra: object = {},
+		) =>
+			statement(
+				"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,error,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)",
+				[
+					id,
+					kind,
+					status,
+					JSON.stringify({ id: "cls_hr", target: { kind: "memory", id: `mem-${id}`, agentId }, ...extra }),
+					progress ? JSON.stringify(progress) : null,
+					status === "failed" ? "classification_failed" : null,
+					owner,
+					`2026-01-0${day}T00:00:00.000Z`,
+				],
+			);
+		await organizationWrite([
+			insert("job-queued", "classify", "pending", alice.userId, alice.agentId, 1),
+			insert("job-running", "classify", "running", root.user.id, mine, 2, { cancelling: true, reversal: "job-child" }),
+			insert("job-failed", "unclassify", "failed", alice.userId, alice.agentId, 3),
+			insert("job-done", "classify", "complete", alice.userId, alice.agentId, 4),
+			insert("job-cancelled", "classify-cancelling", "cancelled", alice.userId, alice.agentId, 5),
+			insert("job-child", "unclassify", "pending", root.user.id, mine, 6, null, { cancellationOf: "job-running" }),
+			insert("job-other", "offboard", "failed", root.user.id, mine, 7),
+		]);
+		const list = async (bearer: string, query = "") => {
+			const response = await call(`/api/classifications/jobs${query}`, "GET", undefined, bearer);
+			expect(response.status).toBe(200);
+			return response.json();
+		};
+		const ids = (page: { jobs: { id: string }[] }) => page.jobs.map((job) => job.id);
+		const everything = await list(admin);
+		expect(ids(everything)).toEqual(["job-failed", "job-running", "job-queued"]);
+		expect(everything.nextCursor).toBeNull();
+		expect(everything.jobs[0]).toEqual({
+			id: "job-failed",
+			kind: "unclassify",
+			status: "failed",
+			progress_json: '{"done":true}',
+			error: "classification_failed",
+			created_by: alice.userId,
+			created_at: "2026-01-03T00:00:00.000Z",
+			finished_at: null,
+			classification_id: "cls_hr",
+			target_kind: "memory",
+			target_id: "mem-job-failed",
+			agent_id: alice.agentId,
+		});
+		expect(everything.jobs[1].progress_json).toBe('{"done":false,"cancelling":true}');
+		expect((await (await call("/api/org/jobs/job-running")).json()).progress_json).toBe(
+			'{"done":false,"cancelling":true}',
+		);
+		expect(ids(await list(alice.token))).toEqual(["job-failed", "job-queued"]);
+		expect(ids(await list(bob.token))).toEqual([]);
+		expect((await call("/api/org/jobs/job-failed", "GET", undefined, bob.token)).status).toBe(403);
+		const first = await list(admin, "?limit=2");
+		expect(ids(first)).toEqual(["job-failed", "job-running"]);
+		expect(ids(await list(admin, `?limit=2&cursor=${first.nextCursor}`))).toEqual(["job-queued"]);
+		for (const query of ["?limit=0", "?limit=101", "?cursor=broken"])
+			expect((await call(`/api/classifications/jobs${query}`)).status).toBe(400);
+		const restricted = async (limits: object) => {
+			const response = await call("/api/auth/api-keys", "POST", {
+				name: "restricted-jobs",
+				permissions: ["admin"],
+				expiresAt: new Date(Date.now() + 60_000).toISOString(),
+				...limits,
+			});
+			const key = await response.json();
+			expect(key.secret, JSON.stringify(key)).toBeString();
+			return key.secret;
+		};
+		expect(ids(await list(await restricted({ agentId: mine })))).toEqual(["job-running"]);
+		const project = await restricted({ allowedProjects: ["unrelated"] });
+		expect((await call("/api/classifications/jobs", "GET", undefined, project)).status).toBe(403);
+		expect((await call("/api/classifications/jobs", "GET", undefined, "")).status).toBe(401);
+	});
 	test("Dreaming review metadata follows pass audience and agent scope", async () => {
 		const { registerPipelineRoutes } = await import("../http/routes/pipeline-routes");
 		const { registerClassificationRoutes } = await import("../http/routes/classification-routes");

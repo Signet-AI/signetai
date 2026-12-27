@@ -309,6 +309,8 @@ Classifications limit content to an audience. See [Classifications](/classificat
 | `signet classification list` | List classifications. |
 | `signet classification create <name> [--audience <principals...>]` | Create one. |
 | `signet classification audience <id> --audience <principals...>` | Replace its audience. |
+| `signet classification jobs [--limit <count>] [--cursor <cursor>]` | List queued, running, and failed jobs you started, or everyone's if you are an administrator. |
+| `signet classification cancel <job>` | Cancel a running job. On a failed job, retry a removal or undo a partial application. |
 
 An audience entry is `user:<id>` or `group:<id>`.
 

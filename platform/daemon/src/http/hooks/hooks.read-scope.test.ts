@@ -1,5 +1,5 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,9 @@ const memoryDbPath = join(agentsDir, "memory", "memories.db");
 process.env.SIGNET_PATH = agentsDir;
 mkdirSync(join(agentsDir, "memory"), { recursive: true });
 
-const { closeDbAccessor } = await import("../../db/owner/accessor");
+const { closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor");
+const { getState } = await import("../../sessions/continuity-state");
+const { runTranscriptCaptureOnce } = await import("../../transcripts/capture/worker");
 const { handlePreCompaction, handleSessionStart, handleUserPromptSubmit } = await import("./hooks");
 const { loadMemoryConfig } = await import("../../config/memory-config");
 const { resolveHookReadScope } = await import("./read-scope");
@@ -416,5 +418,82 @@ describe("hook injection read scope", () => {
 		};
 		expect(await start(user("usr_bob"), "route-bob")).not.toContain("HRSECRET");
 		expect(await start(user("usr_alice"), "route-alice")).toContain("HRSECRET");
+	});
+
+	const relabelJob = (id: string, status: "running" | "complete", finished: string | null) =>
+		write(
+			`INSERT INTO org_jobs(id,kind,status,params_json,created_at,started_at,finished_at) VALUES(?,'classify',?,'{"op":"enqueue","id":"cls_hr","target":{"kind":"agent","id":"default","agentId":"default"}}',?,?,?)`,
+			id,
+			status,
+			at(0),
+			at(0),
+			finished,
+		);
+	const dropRelabelJobs = () => write("DELETE FROM org_jobs WHERE id LIKE 'job_relabel%'");
+
+	async function duringFirstRead<T>(change: () => void, work: () => Promise<T>): Promise<T> {
+		const accessor = getDbAccessor();
+		const read = accessor.withReadDbAsync.bind(accessor);
+		let changed = false;
+		const spy = spyOn(accessor, "withReadDbAsync").mockImplementation((fn, options) => {
+			if (!changed) {
+				changed = true;
+				change();
+			}
+			return read(fn, options);
+		});
+		try {
+			return await work();
+		} finally {
+			spy.mockRestore();
+		}
+	}
+
+	it("withholds only memory while labels change and keeps capture and bookkeeping", async () => {
+		relabelJob("job_relabel", "running", null);
+		try {
+			const started = await sessionStart("start-relabel", inside());
+			expect(started).toContain("classification_pending");
+			expect(started).not.toContain("HRSECRET");
+			expect(getState("start-relabel")).toBeDefined();
+			const prompted = await prompt("prompt-relabel", "Tell me about Atlas relabel evidence", inside());
+			expect(prompted.warnings?.join(" ")).toContain("classification_pending");
+			expect(prompted.memoryCount).toBe(0);
+			expect(prompted.inject).not.toContain("HRSECRET");
+			while (await runTranscriptCaptureOnce(getDbAccessor(), agentsDir)) {}
+			const stored = getSyncDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT content FROM session_transcripts WHERE session_key='prompt-relabel'").all(),
+			);
+			expect(JSON.stringify(stored)).toContain("Atlas relabel evidence");
+			const compacted = await handlePreCompaction(
+				{ author: { userId: null, credential: "local" }, harness: "codex", sessionKey: "compact-relabel" },
+				inside(),
+				[],
+			);
+			expect(compacted.summaryPrompt).toContain("classification_pending");
+			expect(compacted.summaryPrompt).not.toContain("Recent memories");
+		} finally {
+			dropRelabelJobs();
+		}
+	});
+
+	it("withholds memory when a job starts or finishes while the session start is being assembled", async () => {
+		try {
+			for (const [suffix, status, finished] of [
+				["running", "running", null],
+				["finished", "complete", at(0)],
+			] as const) {
+				const started = await duringFirstRead(
+					() => relabelJob(`job_relabel_${suffix}`, status, finished),
+					() => sessionStart(`start-mid-${suffix}`, inside()),
+				);
+				expect(started).toContain("classification_pending");
+				expect(started).not.toContain("HRSECRET");
+				dropRelabelJobs();
+			}
+			expect(await sessionStart("start-once-settled", inside())).not.toContain("classification_pending");
+		} finally {
+			dropRelabelJobs();
+		}
 	});
 });

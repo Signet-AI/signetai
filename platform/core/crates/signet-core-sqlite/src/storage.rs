@@ -861,6 +861,11 @@ impl Sqlite {
 }
 
 impl Connection for Sqlite {
+    fn deadline(&self, budget: std::time::Duration) -> Result<Box<dyn Fn() -> bool>> {
+        let start = std::time::Instant::now();
+        Ok(Box::new(move || start.elapsed() >= budget))
+    }
+
     fn execute_batch(&mut self, sql: &str) -> Result<()> {
         if self.fence.is_none() {
             return self

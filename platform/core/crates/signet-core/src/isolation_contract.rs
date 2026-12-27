@@ -130,6 +130,8 @@ pub enum IsolationErrorCode {
     CompartmentMismatch,
     PersonIdentityImmutable,
     ProjectScopeUnsupported,
+    ClassificationPending,
+    ClassificationFailed,
 }
 
 impl IsolationErrorCode {
@@ -159,6 +161,8 @@ impl IsolationErrorCode {
             Self::CompartmentMismatch => "compartment_mismatch",
             Self::PersonIdentityImmutable => "person_identity_immutable",
             Self::ProjectScopeUnsupported => "project_scope_unsupported",
+            Self::ClassificationPending => "classification_pending",
+            Self::ClassificationFailed => "classification_failed",
         }
     }
 }
@@ -2232,6 +2236,20 @@ pub enum ClassificationRead {
     Readable,
     Visibility,
     #[serde(rename_all = "camelCase")]
+    Settled {
+        #[serde(default)]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+        memory_id: Option<String>,
+        #[serde(default)]
+        messages: bool,
+        #[serde(default)]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+        since: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+        message_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
     List {
         include_principals: bool,
     },
@@ -2277,6 +2295,23 @@ pub enum AllCompartments {
 pub enum CompartmentSet {
     All(AllCompartments),
     Ids(Vec<i64>),
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ClassificationRelabelGuard {
+    pub sql: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ClassificationRelabelMarker {
+    pub marker: String,
+    pub changed: bool,
+    pub unchanged: Option<ClassificationRelabelGuard>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2359,6 +2394,7 @@ pub struct ClassificationItemsPage {
 pub enum ClassificationReadResponse {
     Readable(CompartmentSet),
     Visibility(ClassificationVisibility),
+    Settled(ClassificationRelabelMarker),
     List(Vec<ClassificationDefinition>),
     Get(ClassificationDefinition),
     Preview(ClassificationPreview),
@@ -2448,6 +2484,13 @@ pub enum ClassificationMutateRequest {
         principal: IsolationPrincipal,
         job_id: String,
     },
+    #[serde(rename = "rearm", rename_all = "camelCase")]
+    Rearm {
+        request_id: String,
+        now: String,
+        principal: IsolationPrincipal,
+        job_id: String,
+    },
     #[serde(rename = "record-error", rename_all = "camelCase")]
     RecordError {
         request_id: String,
@@ -2489,7 +2532,6 @@ pub enum ClassificationJobStatus {
 #[serde(rename_all = "kebab-case")]
 pub enum ClassificationJobPhase {
     PreparingShards,
-    PreparedShards,
     WaitingVectorProjection,
     CancellingShards,
     Reversing,
@@ -2561,6 +2603,8 @@ pub enum ClassificationMutateResponse {
     Execute(ClassificationJobProgress),
     #[serde(rename = "cancel")]
     Cancel(ClassificationJobProgress),
+    #[serde(rename = "rearm")]
+    Rearm(ClassificationJobProgress),
     #[serde(rename = "record-error")]
     RecordError(ClassificationJobFailure),
     #[serde(rename = "rebuild")]
@@ -2952,6 +2996,9 @@ impl ClassificationMutateRequest {
                 request_id, now, ..
             }
             | Self::Cancel {
+                request_id, now, ..
+            }
+            | Self::Rearm {
                 request_id, now, ..
             }
             | Self::RecordError {

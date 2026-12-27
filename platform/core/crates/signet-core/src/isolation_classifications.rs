@@ -26,6 +26,7 @@ use crate::isolation_contract::{
     ClassificationTextUpdate, ClassificationVisibility, CompartmentSet, IdRow, IsolationErrorCode,
     IsolationPermission, IsolationPrincipal, IsolationRequest, IsolationRole, SupersedeOutcome,
 };
+use crate::isolation_relabel::{RelabelQuery, relabel_marker};
 use crate::isolation_scope::{Compartments, resolve_scope_in_tx};
 use crate::{Result, Value};
 
@@ -76,6 +77,12 @@ fn mutation_principal(request: &ClassificationMutateRequest) -> (&IsolationPrinc
             ..
         }
         | M::Cancel {
+            principal,
+            request_id,
+            now,
+            ..
+        }
+        | M::Rearm {
             principal,
             request_id,
             now,
@@ -147,7 +154,9 @@ fn check_mutation(
 ) -> Result<()> {
     use ClassificationMutateRequest as M;
     match request {
-        M::Create { .. } | M::Recover { .. } | M::Rebuild { .. } => compliance(&caller.actor),
+        M::Create { .. } | M::Rearm { .. } | M::Recover { .. } | M::Rebuild { .. } => {
+            compliance(&caller.actor)
+        }
         M::Update { id, .. } | M::Audience { id, .. } | M::Appliers { id, .. } => {
             compliance(&caller.actor)?;
             store.definition(id, &caller.actor).map(drop)
@@ -155,32 +164,7 @@ fn check_mutation(
         M::Enqueue {
             id, target, remove, ..
         } => store.authorize(target, id, &caller.actor, Some(caller), *remove, false),
-        M::Cancel { job_id, .. } => {
-            compliance(&caller.actor)?;
-            if caller.actor.allowed_projects.is_some() {
-                return Err(denied(IsolationErrorCode::Permission));
-            }
-            let job = store
-                .one(
-                    "SELECT params_json FROM org_jobs WHERE id=? AND kind IN('classify','classify-preparing','classify-cancelling') AND (? IS NULL OR json_extract(params_json,'$.target.agentId')=?)",
-                    &[
-                        job_id.as_str().into(),
-                        caller.actor.bound_agent_id.clone().into(),
-                        caller.actor.bound_agent_id.clone().into(),
-                    ],
-                )?
-                .ok_or_else(|| denied(IsolationErrorCode::NotFound))?;
-            let enqueued = jobs::Enqueued::parse(text(&job, "params_json"))
-                .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
-            store.authorize(
-                &enqueued.target,
-                &enqueued.id,
-                &caller.actor,
-                Some(caller),
-                true,
-                false,
-            )
-        }
+        M::Cancel { job_id, .. } => store.authorize_cancel(caller, job_id),
         M::Execute { job_id, .. } | M::RecordError { job_id, .. } => {
             require_job_principal(caller.authority, job_id)
         }
@@ -285,6 +269,26 @@ pub fn classification_read(
     Ok(match &request.read {
         ClassificationRead::Readable => {
             ClassificationReadResponse::Readable(compartment_set(&store.readable(&authority)?))
+        }
+        ClassificationRead::Settled {
+            memory_id,
+            messages,
+            since,
+            message_id,
+        } => {
+            resolve_scope_in_tx(store.tx, &authority, &request.reader)?;
+            let query = RelabelQuery {
+                memory_id: memory_id.as_deref(),
+                messages: *messages,
+                message_id: message_id.as_deref(),
+            };
+            ClassificationReadResponse::Settled(relabel_marker(
+                store.tx,
+                &authority,
+                &request.reader,
+                query,
+                since.as_deref(),
+            )?)
         }
         ClassificationRead::Visibility => {
             ClassificationReadResponse::Visibility(match authority.kind() {
@@ -503,7 +507,14 @@ pub fn classification_mutate(
         } => ClassificationMutateResponse::Enqueue(store.enqueue(&caller, id, target, *remove)?),
         M::Execute { job_id, .. } => ClassificationMutateResponse::Execute(store.execute(job_id)?),
         M::Cancel { job_id, .. } => {
-            ClassificationMutateResponse::Cancel(store.cancel_job(&caller, job_id)?)
+            let progress = store.cancel_job(&caller, job_id)?;
+            crate::isolation_shards::sync_removal_writers_in_tx(store.tx)?;
+            ClassificationMutateResponse::Cancel(progress)
+        }
+        M::Rearm { job_id, .. } => {
+            let progress = store.rearm(job_id)?;
+            crate::isolation_shards::sync_removal_writers_in_tx(store.tx)?;
+            ClassificationMutateResponse::Rearm(progress)
         }
         M::RecordError { job_id, error, .. } => {
             ClassificationMutateResponse::RecordError(store.record_error(job_id, error)?)

@@ -19,6 +19,8 @@ const statuses = new Map<string, IdentityError["status"]>([
 	["org_policy", 403],
 	["project_not_permitted", 403],
 	["not_found", 404],
+	["classification_pending", 503],
+	["classification_failed", 503],
 	["AUTHORITY_CHANGED", 409],
 ]);
 

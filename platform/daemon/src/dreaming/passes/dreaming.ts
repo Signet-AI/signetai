@@ -270,7 +270,7 @@ export async function readDreamingHistoryLinePage(
 }
 
 import type { Database } from "bun:sqlite";
-import { readScopeSql, scopeReader } from "../../recall/scope/read-scope";
+import { watchAgentRelabel, readScopeSql, scopeReader } from "../../recall/scope/read-scope";
 import { evidenceLeasedByOtherPassesInScopes, releaseDreamingEvidenceLeasesInTx } from "../evidence/leases";
 import { createHash, randomUUID } from "node:crypto";
 import { withWritePrincipal } from "@signet/core";
@@ -1856,6 +1856,10 @@ async function executeDreamingAgentPass(
 		{ deadlineMs: 10_000, estimatedWorkUnits: 1 },
 	);
 	if (excluded) throw new Error("org_policy");
+	for (const scope of new Set([agentId, ...scopes])) {
+		const { held } = await watchAgentRelabel(scope);
+		if (held) throw new Error(held);
+	}
 	for (const scope of scopes) invalidateDreamingEpisodicTokenBacklog(scope);
 	const policy = dreamingPassPolicy(cfg.policies, mode);
 	const passId =

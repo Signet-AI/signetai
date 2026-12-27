@@ -570,3 +570,30 @@ test("aspect claims and hydrated counts scope before pagination", async () => {
 		aspects: [{ attributeCount: 2 }],
 	});
 });
+
+test("Dreaming tools wait while a job relabels rows their scope can read", async () => {
+	getDbAccessor().withWriteTx((db) => {
+		db.prepare(
+			"INSERT INTO memories(id,type,content,agent_id,visibility,created_at,updated_at) VALUES('m-relabel','fact','relabel evidence','agent-b','global','2026-01-01','2026-01-01')",
+		).run();
+	});
+	const tools = createDreamingCapabilities({
+		accessor: getDbAccessor(),
+		agentId: "agent-b",
+		actor: "test",
+		mode: "incremental-content",
+	});
+	const search = () =>
+		tools.find((tool) => tool.id === "search_evidence")?.invoke({ agentId: "agent-b", query: "relabel" });
+	expect(await search()).toMatchObject({ ok: true });
+	getDbAccessor().withWriteTx((db) => {
+		db.prepare(
+			`INSERT INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES('job_relabel','classify','running','{"op":"enqueue","id":"cls_hidden","target":{"kind":"agent","id":"agent-b","agentId":"agent-b"}}','now','now')`,
+		).run();
+	});
+	expect(await search()).toMatchObject({ ok: false, error: "classification_pending" });
+	getDbAccessor().withWriteTx((db) => {
+		db.prepare("UPDATE org_jobs SET status='complete',finished_at='later' WHERE id='job_relabel'").run();
+	});
+	expect(await search()).toMatchObject({ ok: true });
+});

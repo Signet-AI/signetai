@@ -22,6 +22,7 @@ import { plainValueChars } from "../../transcripts/content/compute";
 import { computeContent } from "../../transcripts/content/client";
 import { MigrationControlBoundary } from "../maintenance/workspace-writer-barrier";
 import type {
+	DbOwnerRelabelState,
 	DbOwnerCommand,
 	DbOwnerEvent,
 	DbOwnerJob,
@@ -136,6 +137,7 @@ export interface DbOwnerClient {
 	cancel(jobId: string): void;
 	health(): DbOwnerHealth;
 	authorityVersion?(): string | null;
+	relabelState?(): DbOwnerRelabelState | null;
 	close(): Promise<void>;
 	migrationControl(): MigrationControlBoundary;
 }
@@ -332,6 +334,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	let lastError: string | null = null;
 	let lastMeasuredAtMs: number | null = null;
 	let authorityVersion: string | null = null;
+	let relabelState: DbOwnerRelabelState | null = null;
 	let livenessTimer: ReturnType<typeof setInterval> | null = null;
 	let livenessPending = false;
 	let initialization: DbOwnerInitializationState = "not_started";
@@ -679,6 +682,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	function handleEvent(owner: ChildProcess, event: DbOwnerEvent): void {
 		if (child !== owner) return;
 		if (event.type === "result") {
+			relabelState = event.relabelState ?? null;
 			coreEpoch =
 				Number.isSafeInteger(event.coreEpoch) && typeof event.coreEpoch === "number" && event.coreEpoch > 0
 					? event.coreEpoch
@@ -908,6 +912,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		if (reinitialize) initialization = "not_started";
 		state = "starting";
 		coreEpoch = undefined;
+		relabelState = null;
 		lastError = null;
 		stderr = "";
 		generation++;
@@ -1378,6 +1383,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		cancel,
 		health: currentHealth,
 		authorityVersion: () => (state === "ready" ? authorityVersion : null),
+		relabelState: () => (state === "ready" ? relabelState : null),
 		close,
 		migrationControl: () => migrationControl,
 	};

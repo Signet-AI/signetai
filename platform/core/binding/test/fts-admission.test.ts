@@ -4,9 +4,11 @@ import {
 	migrate,
 	open,
 	openConnection,
+	coreCall,
 	initializeFtsPartitionRepairs as partitionRepair,
 	type ClassificationJobProgress,
 	type ClassificationTarget,
+	type ContentRead,
 	type Connection as Database,
 	type CoreHandle,
 	type IsolationPrincipal,
@@ -129,10 +131,10 @@ const officer: IsolationPrincipal = {
 	boundAgentId: null,
 	allowedProjects: null,
 };
+const seedShared =
+	"INSERT OR IGNORE INTO users(id,username,display_name,role,compliance,status) VALUES('officer-user','officer','officer','admin',1,'active'); INSERT OR IGNORE INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('officer-session','officer-user','browser','h','2099-01-01T00:00:00.000Z'); INSERT OR IGNORE INTO classifications(id,name) VALUES('cls_hidden','Hidden'),('cls_shared','Shared'); INSERT OR IGNORE INTO classification_audience VALUES('cls_shared','user','alice-user')";
 function stageClassification(db: Database, id: "cls_hidden" | "cls_shared", target: ClassificationTarget): string {
-	db.exec(
-		"INSERT OR IGNORE INTO users(id,username,display_name,role,compliance,status) VALUES('officer-user','officer','officer','admin',1,'active'); INSERT OR IGNORE INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('officer-session','officer-user','browser','h','2099-01-01T00:00:00.000Z'); INSERT OR IGNORE INTO classifications(id,name) VALUES('cls_hidden','Hidden'),('cls_shared','Shared'); INSERT OR IGNORE INTO classification_audience VALUES('cls_shared','user','alice-user')",
-	);
+	db.exec(seedShared);
 	for (const [projection, store] of [
 		["vec_embeddings", "embeddings"],
 		["vec_embeddings_staging", "embeddings_staging"],
@@ -152,6 +154,9 @@ function stageClassification(db: Database, id: "cls_hidden" | "cls_shared", targ
 			}).phase;
 		expect(["ready", "unavailable"]).toContain(phase);
 	}
+	return enqueueClassification(db, id, target);
+}
+function enqueueClassification(db: Database, id: string, target: ClassificationTarget): string {
 	const queued = isolationCall(coreHandle(db), "classification.mutate", {
 		op: "enqueue",
 		requestId: crypto.randomUUID(),
@@ -187,7 +192,7 @@ function fence(raw: Database, jobId: string): string | undefined {
 		.get(jobId)?.phase;
 }
 function runJob(raw: Database, jobId: string, agentId: string, between: () => void = () => {}): number {
-	for (let turn = 1; turn <= 100; turn++) {
+	for (let turn = 1; turn <= 5000; turn++) {
 		const progress = executeTurn(raw, jobId, agentId);
 		if (progress.status === "complete") return turn;
 		if (progress.status !== "running" && progress.status !== "pending")
@@ -373,6 +378,43 @@ test("startup duplicate scanning does not schedule work while a fence owns the b
 	}
 });
 
+test("background repair commits progress on expired turns and resumes on the next owner", () => {
+	const dir = mkdtempSync(join(tmpdir(), "fts-deadline-"));
+	const path = join(dir, "index.db");
+	const { raw } = fixture(path);
+	const turn = (owner: Database) => {
+		owner.exec("BEGIN IMMEDIATE");
+		const result = repairFtsAdmissionStepInTx(owner, "memories_fts", 100, performance.now() - 1);
+		owner.exec("COMMIT");
+		return result;
+	};
+	const admitted = (owner: Database) =>
+		owner.prepare("SELECT count(*) n FROM fts_shard_members WHERE base='memories_fts'").get()?.n;
+	try {
+		bulk(raw, "deadline-", "alice", 100);
+		const partial = turn(raw);
+		expect(partial).toEqual({ phase: "copying", updated: 1 });
+		expect(admitted(raw)).toBe(partial.updated);
+		raw.close();
+		const restarted = connect(path);
+		try {
+			expect(admitted(restarted)).toBe(partial.updated);
+			let resumed = turn(restarted);
+			expect(resumed.updated).toBe(1);
+			for (let turns = 0; turns < 100 && resumed.phase !== "ready"; turns++) resumed = turn(restarted);
+			expect(resumed.phase).toBe("ready");
+			expect(hasPendingFtsAdmissionRepair(restarted, "memories_fts")).toBe(false);
+			expect(admitted(restarted)).toBe(100);
+			expect(keywordSearch(restarted, "filler", 100)).toHaveLength(100);
+		} finally {
+			restarted.close();
+		}
+	} finally {
+		raw.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("opening a writer repairs duplicate live partitions persisted by an earlier owner", () => {
 	const dir = mkdtempSync(join(tmpdir(), "fts-duplicate-"));
 	const path = join(dir, "index.db");
@@ -401,7 +443,7 @@ test("opening a writer repairs duplicate live partitions persisted by an earlier
 			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
 			owner.exec("BEGIN");
 			const expired = repairFtsAdmissionStepInTx(owner, "memories_fts", 1, performance.now() - 1);
-			expect(expired.updated).toBe(0);
+			expect(expired.updated).toBe(1);
 			expect(hasPendingFtsAdmissionRepair(owner, "memories_fts")).toBe(true);
 			expect(repairFtsAdmissionStepInTx(owner, "memories_fts", 1).updated).toBeLessThanOrEqual(1);
 			owner.exec("ROLLBACK");
@@ -632,6 +674,61 @@ test("classification publishes keyword membership without a shared-statistics wi
 	}
 });
 
+test("a slow publication commits with its label in the same turn", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha status','alice','global','2026-12-09','2026-12-09')",
+		).run();
+		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "V1", agentId: "alice" });
+		raw.exec(
+			"CREATE TEMP TRIGGER slow_publish AFTER UPDATE OF active_generation ON fts_shard_repairs WHEN old.job_id IS NOT NULL BEGIN SELECT (WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000000) SELECT max(i) FROM n); END",
+		);
+		const published = () =>
+			raw.query("SELECT active_generation FROM fts_shard_repairs WHERE base='memories_fts'").get();
+		const before = published();
+		let turn = executeTurn(raw, jobId, "alice");
+		for (let turns = 1; turns < 100 && turn.status !== "complete"; turns++) {
+			expect(turn.phase).toBe("preparing-shards");
+			expect(published()).toEqual(before);
+			turn = executeTurn(raw, jobId, "alice");
+		}
+		expect(turn.status).toBe("complete");
+		expect(published()).not.toEqual(before);
+		drainAdmission(raw);
+		expect(keywordSearch(raw, "alpha", 10)).toEqual([]);
+	} finally {
+		raw.close();
+	}
+});
+
+test("a keyword fence does not publish a job queued behind a running one", () => {
+	const { raw, db } = fixture();
+	try {
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha status','alice','global','2026-12-09','2026-12-09')",
+		).run();
+		const first = stageClassification(raw, "cls_shared", { kind: "agent", id: "alice", agentId: "alice" });
+		const second = stageClassification(raw, "cls_hidden", { kind: "memory", id: "V1", agentId: "alice" });
+		raw.prepare("UPDATE org_jobs SET kind='classify',status='running' WHERE id=?").run(first);
+		const published = () =>
+			raw.query("SELECT active_generation FROM fts_shard_repairs WHERE base='memories_fts'").get();
+		const before = published();
+		for (let turn = 0; turn < 30; turn++) {
+			executeTurn(raw, second, "alice");
+			expect(published()).toEqual(before);
+		}
+		expect(executeTurn(raw, second, "alice").status).toBe("pending");
+		raw.prepare("UPDATE org_jobs SET status='complete' WHERE id=?").run(first);
+		runJob(raw, second, "alice");
+		expect(published()).not.toEqual(before);
+		drainAdmission(raw);
+		expect(keywordSearch(raw, "alpha", 10)).toEqual([]);
+	} finally {
+		raw.close();
+	}
+});
+
 test("keyword BM25 and candidate order are independent of unreadable agents, projects, and compartments", () => {
 	const { raw, db } = fixture();
 	try {
@@ -829,6 +926,83 @@ test("a keyword fence drains a deferred bulk-write backlog before it publishes",
 		raw.close();
 	}
 });
+test("an expired fence turn leaves a prepared keyword base unpublished while rows are dirty", () => {
+	const { raw, db } = fixture();
+	try {
+		raw.exec(
+			"DELETE FROM embedding_index_state; DROP TABLE IF EXISTS vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+		);
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('V1','alpha status','alice','global','2026-12-09','2026-12-09')",
+		).run();
+		db.prepare(
+			"INSERT INTO embeddings(id,content_hash,source_id,source_type,agent_id,vector,dimensions,chunk_text,created_at) VALUES('E1','E1','V1','memory','alice',?,3,'','2026-12-09')",
+		).run(Buffer.from(new Float32Array([1, 0, 0]).buffer));
+		drainAdmission(raw);
+		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "V1", agentId: "alice" });
+		const repairState = () =>
+			raw
+				.query(
+					"SELECT phase,job_id,(SELECT count(*) FROM fts_shard_dirty WHERE base='memories_fts') dirty FROM fts_shard_repairs WHERE base='memories_fts'",
+				)
+				.get();
+		const prepared = { phase: "prepared", job_id: null, dirty: 0 };
+		const vectorState = () =>
+			raw.query("SELECT phase FROM vector_shard_repairs WHERE projection='vec_embeddings'").get();
+		raw.exec("UPDATE fts_shard_repairs SET phase='prepared',job_id='held' WHERE base='memories_fts'");
+		for (let turn = 0; turn < 20 && vectorState()?.phase !== "prepared"; turn++)
+			expect(executeTurn(raw, jobId, "alice").phase).toBe("preparing-shards");
+		raw.exec("UPDATE fts_shard_repairs SET phase='pending',job_id=NULL WHERE base='memories_fts'");
+		for (let turn = 0; turn < 10 && !Bun.deepEquals(repairState(), prepared); turn++)
+			repairFtsAdmissionStepInTx(raw, "memories_fts");
+		expect(repairState()).toEqual(prepared);
+		raw.exec("UPDATE memories SET content='fresh words' WHERE id='V1'");
+		raw.exec(
+			"CREATE TEMP VIEW fts_shard_pending_rows AS SELECT * FROM main.fts_shard_pending_rows WHERE (WITH RECURSIVE n(i) AS (VALUES(length(base)) UNION ALL SELECT i+1 FROM n WHERE i<1000000) SELECT max(i) FROM n)>0",
+		);
+		for (let turn = 0; turn === 0 || (turn < 20 && vectorState()?.phase !== "prepared"); turn++) {
+			raw.exec("UPDATE vector_shard_repairs SET phase='verify',cursor='' WHERE projection='vec_embeddings'");
+			expect(executeTurn(raw, jobId, "alice").phase).toBe("preparing-shards");
+			expect(repairState()).toEqual({ ...prepared, dirty: 1 });
+		}
+		expect(vectorState()?.phase).toBe("prepared");
+		raw.exec("DROP VIEW temp.fts_shard_pending_rows");
+		runJob(raw, jobId, "alice");
+		expect(
+			raw
+				.query(
+					"SELECT count(*) n FROM fts_shard_dirty d JOIN memories m ON m.rowid=d.rowid WHERE d.base='memories_fts' AND m.id<>'V1'",
+				)
+				.get(),
+		).toEqual({ n: 0 });
+	} finally {
+		raw.close();
+	}
+});
+
+test("a keyword fence drains rows dirtied in a base it already owns before it publishes", () => {
+	const { raw } = fixture();
+	try {
+		bulk(raw, "O", "alice", 250);
+		drainAdmission(raw);
+		const jobId = stageClassification(raw, "cls_hidden", { kind: "memory", id: "O1", agentId: "alice" });
+		for (let turn = 0; turn < 20 && fence(raw, jobId) === undefined; turn++) executeTurn(raw, jobId, "alice");
+		expect(fence(raw, jobId)).toBeDefined();
+		expect(preparing(raw, jobId)).toBe(true);
+		raw.exec("UPDATE memories SET content='fresh words' WHERE id='O2'");
+		runJob(raw, jobId, "alice");
+		expect(
+			raw
+				.query(
+					"SELECT count(*) n FROM fts_shard_dirty d JOIN memories m ON m.rowid=d.rowid WHERE d.base='memories_fts' AND m.id<>'O1'",
+				)
+				.get(),
+		).toEqual({ n: 0 });
+	} finally {
+		raw.close();
+	}
+});
+
 test("hidden classification does not reject a visible bulk write", () => {
 	const { raw, db } = fixture();
 	try {
@@ -870,33 +1044,61 @@ test("migration 189 converts a legacy base marker with active shards", () => {
 	}
 });
 test("a fence does identical work regardless of another agent's retired partitions", () => {
-	const now = performance.now;
-	const frozen = now.call(performance);
-	performance.now = () => frozen;
 	const run = (bobJob: boolean) => {
 		const { raw, db } = fixture();
 		try {
 			db.prepare(
 				"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('A1','alpha alice','alice','global','2026-12-09','2026-12-09')",
 			).run();
-			db.prepare(
-				"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<800) INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) SELECT 'B'||i,'alpha bob','bob','private','2026-12-09','2026-12-09' FROM n",
-			).run();
+			bulk(raw, "alice-", "alice", 120);
+			bulk(raw, "bob-", "bob", 800);
 			drainAdmission(raw);
 			if (bobJob)
 				runJob(raw, stageClassification(raw, "cls_shared", { kind: "agent", id: "bob", agentId: "bob" }), "bob");
+			const bobMembers = raw.query(`SELECT k.id,k.retired_generation,m.rowid FROM fts_shard_keys k
+				 JOIN fts_shard_members m ON m.partition_id=k.id WHERE k.base='memories_fts' AND k.agent_id='bob'
+				 ORDER BY k.id,m.rowid`);
+			const bobBefore = bobMembers.all();
+			expect(bobBefore.filter((row) => row.retired_generation !== null)).toHaveLength(bobJob ? 800 : 0);
 			const jobId = stageClassification(raw, "cls_shared", { kind: "agent", id: "alice", agentId: "alice" });
-			const work: string[] = [];
-			let fenced = false;
-			runJob(raw, jobId, "alice", () => {
-				work.push(
-					JSON.stringify(raw.query("SELECT base,phase FROM fts_shard_repairs WHERE job_id=? ORDER BY base").all(jobId)),
-				);
-				if (fence(raw, jobId) !== "prepared" || fenced) return;
-				fenced = true;
-				expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "alice")).toBe(false);
-			});
-			expect(fenced).toBe(true);
+			raw.exec(`CREATE TEMP TABLE fence_work(operation TEXT, base TEXT, unit INTEGER);
+				 CREATE TEMP TRIGGER fence_phase AFTER UPDATE ON fts_shard_repairs
+				 WHEN (old.job_id IS NOT NULL OR new.job_id IS NOT NULL) AND old.phase IS NOT new.phase
+				 BEGIN INSERT INTO fence_work VALUES(new.phase,new.base,0); END;
+				 CREATE TEMP TRIGGER fence_verify AFTER UPDATE OF cursor,partition_cursor ON fts_shard_repairs
+				 WHEN old.job_id IS NOT NULL AND old.phase='verify' AND new.phase='verify' AND
+				 (new.cursor IS NOT old.cursor OR new.partition_cursor IS NOT old.partition_cursor)
+				 BEGIN INSERT INTO fence_work
+				 SELECT 'verified',new.base,m.rowid FROM fts_shard_members m
+				 WHERE m.partition_id=CASE WHEN new.cursor=0 THEN new.partition_cursor-1 ELSE new.partition_cursor END
+				 AND m.rowid>CASE WHEN m.partition_id=old.partition_cursor THEN old.cursor ELSE 0 END
+				 AND (new.cursor=0 OR m.rowid<=new.cursor) ORDER BY m.rowid; END;
+				 CREATE TEMP TRIGGER fence_insert AFTER INSERT ON fts_shard_members
+				 BEGIN INSERT INTO fence_work VALUES(CASE WHEN EXISTS(
+				 SELECT 1 FROM fts_shard_repairs WHERE base=new.base AND building_generation=new.generation AND job_id IS NOT NULL
+				 ) THEN 'copy' ELSE 'insert' END,new.base,new.rowid); END;
+				 CREATE TEMP TRIGGER fence_delete AFTER DELETE ON fts_shard_members
+				 BEGIN INSERT INTO fence_work VALUES('delete',old.base,old.rowid); END;`);
+			runJob(raw, jobId, "alice");
+			const work = raw
+				.query<{ operation: string; base: string; unit: number }, []>(
+					"SELECT operation,base,unit FROM fence_work ORDER BY rowid",
+				)
+				.all();
+			const memoryWork = work.filter((row) => row.base === "memories_fts");
+			expect(memoryWork.filter((row) => row.operation === "copy")).toHaveLength(121);
+			expect(memoryWork.filter((row) => row.operation === "verified")).toHaveLength(121);
+			expect(memoryWork.filter((row) => row.operation === "prepared")).toHaveLength(1);
+			expect(bobMembers.all()).toEqual(bobBefore);
+			expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "bob")).toBe(bobJob);
+			const members = raw
+				.query(`SELECT m.id,k.visibility,k.project FROM fts_shard_members f
+				 JOIN fts_shard_keys k ON k.id=f.partition_id JOIN memories m ON m.rowid=f.rowid
+				 WHERE f.base='memories_fts' AND k.agent_id='alice' AND k.retired_generation IS NULL ORDER BY m.id`)
+				.all();
+			expect(members).toEqual(
+				raw.query("SELECT id,visibility,project FROM memories WHERE agent_id='alice' ORDER BY id").all(),
+			);
 			const plans = raw
 				.prepare<{ detail: string }, [string, string]>(
 					"EXPLAIN QUERY PLAN SELECT id FROM fts_shard_keys WHERE base=? AND retired_generation IS NOT NULL AND agent_id=? ORDER BY id LIMIT 1",
@@ -905,17 +1107,12 @@ test("a fence does identical work regardless of another agent's retired partitio
 				.map((row) => row.detail);
 			expect(plans.length).toBeGreaterThan(0);
 			expect(plans.every((detail) => detail.includes("base=? AND agent_id=?"))).toBe(true);
-			if (bobJob) expect(hasPendingFtsAdmissionRepair(raw, "memories_fts", "bob")).toBe(true);
-			return work;
+			return { work, members };
 		} finally {
 			raw.close();
 		}
 	};
-	try {
-		expect(run(true)).toEqual(run(false));
-	} finally {
-		performance.now = now;
-	}
+	expect(run(true)).toEqual(run(false));
 });
 
 test("a keyword fence leaves another agent's deferred backlog to the repair worker", () => {
@@ -1448,5 +1645,829 @@ setTimeout(() => db.exec("COMMIT"), 300);`,
 	} finally {
 		raw.close();
 		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+const slowLabelRow =
+	"CREATE TEMP TRIGGER slow_label AFTER UPDATE OF compartment_id ON memories BEGIN SELECT (WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000000) SELECT max(i) FROM n); END";
+
+function labeled(raw: Database): number {
+	return (
+		raw.query<{ n: number }, []>("SELECT count(*) n FROM memories WHERE compartment_id IS NOT NULL").get()?.n ?? -1
+	);
+}
+
+function stageRemoval(db: Database, target: ClassificationTarget, id = "cls_hidden"): string {
+	const queued = isolationCall(coreHandle(db), "classification.mutate", {
+		op: "enqueue",
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		principal: officer,
+		id,
+		target,
+		remove: true,
+	});
+	if (queued.op !== "enqueue") throw new Error(`classification.mutate answered ${queued.op}`);
+	return queued.result.jobId;
+}
+
+test("an expired label turn commits exactly one row and resumes after it", () => {
+	const { raw } = fixture();
+	try {
+		bulk(raw, "D", "alice", 6);
+		drainAdmission(raw);
+		const target: ClassificationTarget = { kind: "agent", id: "alice", agentId: "alice" };
+		const apply = stageClassification(raw, "cls_hidden", target);
+		raw.exec(slowLabelRow);
+		const steps = (jobId: string) => {
+			const counts = [labeled(raw)];
+			for (let turn = 0; turn < 100; turn++) {
+				const progress = executeTurn(raw, jobId, "alice");
+				const count = labeled(raw);
+				if (count !== counts.at(-1)) counts.push(count);
+				if (progress.status === "complete") return counts;
+			}
+			throw new Error("classification job did not finish");
+		};
+		expect(steps(apply)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+		expect(steps(stageRemoval(raw, target))).toEqual([6, 5, 4, 3, 2, 1, 0]);
+	} finally {
+		raw.close();
+	}
+});
+
+const agentTarget: ClassificationTarget = { kind: "agent", id: "alice", agentId: "alice" };
+
+function outcome(work: () => unknown): string {
+	try {
+		work();
+		return "served";
+	} catch (error) {
+		return error instanceof Error && "code" in error ? String(error.code) : String(error);
+	}
+}
+
+function readPaths(db: object, agentId = "alice"): Record<string, string> {
+	const as = () => reader(agentId);
+	const content = (read: ContentRead) => outcome(() => contentRead(db, as(), read));
+	return {
+		keyword: outcome(() => keywordSearch(db, "filler", 10, agentId)),
+		vector: outcome(() =>
+			isolationCall(coreHandle(db), "search.vector", {
+				reader: as(),
+				queryEmbedding: Array.from({ length: 768 }, () => 1),
+				filters: {},
+				currentOnly: true,
+				limit: 5,
+				maxScanRows: 1000,
+			}),
+		),
+		hybrid: outcome(() =>
+			isolationCall(coreHandle(db), "search.hybrid", {
+				reader: as(),
+				query: "filler",
+				queryEmbedding: Array.from({ length: 768 }, () => 1),
+				filters: {},
+				alpha: 0.5,
+				minScore: 0,
+				topK: 5,
+				limit: 5,
+			}),
+		),
+		list: content({
+			op: "memory_list",
+			limit: 10,
+			offset: 0,
+			type: null,
+			author: null,
+			team: null,
+			classification: null,
+		}),
+		continuity: content({ op: "continuity", latest: false, project: null, limit: 5 }),
+		timeline: content({ op: "timeline", tzOffsetMin: 0, now: new Date().toISOString() }),
+		projection: content({ op: "projection_rows", query: {} }),
+		settled: outcome(() =>
+			isolationCall(coreHandle(db), "classification.read", {
+				reader: as(),
+				read: { op: "settled", memoryId: null, messages: false },
+			}),
+		),
+	};
+}
+
+function contentRead(db: object, as: ReaderInput, read: ContentRead) {
+	return isolationCall(coreHandle(db), "content.read", { reader: as, read });
+}
+
+const readPathNames = [
+	"keyword",
+	"vector",
+	"hybrid",
+	"list",
+	"continuity",
+	"timeline",
+	"projection",
+	"settled",
+] as const;
+const everyPath = (answer: string) => Object.fromEntries(readPathNames.map((path) => [path, answer]));
+
+function relabelFixture(path = ":memory:") {
+	const opened = fixture(path);
+	bulk(opened.db, "R", "alice", 3);
+	drainAdmission(opened.raw);
+	return opened;
+}
+
+function officerJob(db: object, jobId: string, op: "cancel" | "record-error"): void {
+	const stamp = { requestId: crypto.randomUUID(), now: new Date().toISOString() };
+	isolationCall(
+		coreHandle(db),
+		"classification.mutate",
+		op === "cancel"
+			? { op, ...stamp, principal: officer, jobId }
+			: { op, ...stamp, principal: { kind: "systemJob", jobId, agentId: "alice" }, jobId, error: "label_failed" },
+	);
+}
+
+function status(raw: Database, jobId: string): string | undefined {
+	return raw.query<{ status: string }, [string]>("SELECT status FROM org_jobs WHERE id=?").get(jobId)?.status;
+}
+
+test("every read path answers classification_pending until the last relabel commits", () => {
+	const { raw } = relabelFixture();
+	try {
+		const apply = stageClassification(raw, "cls_shared", agentTarget);
+		raw.exec(slowLabelRow);
+		admit(raw, apply);
+		const untilComplete = (jobId: string) => {
+			let observed = 0;
+			for (let turn = 0; turn < 100 && status(raw, jobId) !== "complete"; turn++) {
+				executeTurn(raw, jobId, "alice");
+				if (status(raw, jobId) === "complete") break;
+				expect(readPaths(raw)).toEqual(everyPath("classification_pending"));
+				expect(readPaths(raw, "bob")).toEqual(everyPath("served"));
+				observed++;
+			}
+			drainAdmission(raw);
+			expect(readPaths(raw)).toEqual(everyPath("served"));
+			return observed;
+		};
+		expect(untilComplete(apply)).toBeGreaterThan(0);
+		const removal = stageRemoval(raw, agentTarget, "cls_shared");
+		expect(untilComplete(removal)).toBeGreaterThan(0);
+	} finally {
+		raw.close();
+	}
+});
+
+test("a reader outside the audience sees no sign of the running job", () => {
+	const { raw } = relabelFixture();
+	try {
+		const jobId = stageClassification(raw, "cls_hidden", agentTarget);
+		raw.exec(slowLabelRow);
+		admit(raw, jobId);
+		expect(Object.values(readPaths(raw))).not.toContain("classification_pending");
+		expect(readPaths(raw).list).toBe("not_found");
+		expect(readPaths(raw, "bob")).toEqual(everyPath("served"));
+	} finally {
+		raw.close();
+	}
+});
+
+function durable(path: string): Database {
+	const handle = open(path, {
+		networkFilesystem: false,
+		repair: true,
+		lock: "external",
+		now: new Date().toISOString(),
+	});
+	const raw = handle.connection();
+	handles.set(raw, handle);
+	coreCall(raw, "shards.bind_vector_writers", {});
+	fixtureConnections.push(raw);
+	return raw;
+}
+
+test("the relabel barrier survives a restart and clears when the resumed job completes", () => {
+	const root = mkdtempSync(join(tmpdir(), "relabel-restart-"));
+	const path = join(root, "memories.db");
+	try {
+		relabelFixture(path).raw.close();
+		const first = durable(path);
+		const jobId = stageClassification(first, "cls_shared", agentTarget);
+		first.exec(slowLabelRow);
+		admit(first, jobId);
+		expect(status(first, jobId)).toBe("running");
+		first.close();
+		const resumed = durable(path);
+		expect(readPaths(resumed)).toEqual(everyPath("classification_pending"));
+		runJob(resumed, jobId, "alice");
+		drainAdmission(resumed);
+		expect(readPaths(resumed)).toEqual(everyPath("served"));
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("a failed job keeps the barrier until another job settles the same label", () => {
+	const { raw } = relabelFixture();
+	try {
+		const jobId = stageClassification(raw, "cls_shared", agentTarget);
+		raw.exec(
+			`${slowLabelRow}; CREATE TEMP TRIGGER fail_label BEFORE UPDATE OF compartment_id ON memories WHEN old.id='R2' BEGIN SELECT RAISE(ABORT,'label_failed'); END`,
+		);
+		admit(raw, jobId);
+		for (let failure = 0; failure < 5; failure++) {
+			expect(() => executeTurn(raw, jobId, "alice")).toThrow("label_failed");
+			officerJob(raw, jobId, "record-error");
+		}
+		expect(status(raw, jobId)).toBe("failed");
+		expect(readPaths(raw)).toEqual(everyPath("classification_failed"));
+		raw.exec("DROP TRIGGER fail_label");
+		runJob(raw, stageClassification(raw, "cls_shared", agentTarget), "alice");
+		drainAdmission(raw);
+		expect(readPaths(raw)).toEqual(everyPath("served"));
+	} finally {
+		raw.close();
+	}
+});
+
+test("a job that rolls back before admission leaves no barrier", () => {
+	const { raw } = relabelFixture();
+	try {
+		const jobId = stageClassification(raw, "cls_shared", agentTarget);
+		raw.exec(
+			"CREATE TEMP TRIGGER fail_label BEFORE UPDATE OF compartment_id ON memories BEGIN SELECT RAISE(ABORT,'label_failed'); END",
+		);
+		let failures = 0;
+		for (let turn = 0; turn < 30 && status(raw, jobId) !== "failed"; turn++) {
+			if (outcome(() => executeTurn(raw, jobId, "alice")) === "served") continue;
+			officerJob(raw, jobId, "record-error");
+			failures++;
+		}
+		expect(failures).toBe(5);
+		expect(status(raw, jobId)).toBe("failed");
+		expect(Object.values(readPaths(raw))).not.toContain("classification_pending");
+		expect(Object.values(readPaths(raw))).not.toContain("classification_failed");
+	} finally {
+		raw.close();
+	}
+});
+
+test("cancelling a running job keeps the barrier until the reversal commits", () => {
+	const { raw } = relabelFixture();
+	try {
+		const jobId = stageClassification(raw, "cls_shared", agentTarget);
+		raw.exec(slowLabelRow);
+		admit(raw, jobId);
+		officerJob(raw, jobId, "cancel");
+		for (let turn = 0; turn < 100 && status(raw, jobId) !== "cancelled"; turn++) {
+			expect(readPaths(raw)).toEqual(everyPath("classification_pending"));
+			executeTurn(raw, jobId, "alice");
+		}
+		expect(status(raw, jobId)).toBe("cancelled");
+		expect(labeled(raw)).toBe(0);
+		drainAdmission(raw);
+		expect(readPaths(raw)).toEqual(everyPath("served"));
+	} finally {
+		raw.close();
+	}
+});
+
+function admit(raw: Database, jobId: string): void {
+	for (let turn = 0; turn < 100 && preparing(raw, jobId); turn++) executeTurn(raw, jobId, "alice");
+	expect(preparing(raw, jobId)).toBe(false);
+}
+
+const matrixNow = "2026-12-10T00:00:00.000Z";
+const sessionTarget: ClassificationTarget = { kind: "session", id: "sess", agentId: "alice" };
+
+function answers(db: object, as: ReaderInput): Record<string, unknown> {
+	const attempt = (work: () => unknown): unknown => {
+		try {
+			return work();
+		} catch (error) {
+			return error instanceof Error && "code" in error ? `error ${String(error.code)}` : String(error);
+		}
+	};
+	const content = (read: ContentRead) => attempt(() => contentRead(db, { ...as, now: matrixNow }, read));
+	return {
+		keyword: attempt(() =>
+			isolationCall(coreHandle(db), "search.keyword", { reader: as, query: "filler", filters: {}, limit: 20 }),
+		),
+		list: content({
+			op: "memory_list",
+			limit: 20,
+			offset: 0,
+			type: null,
+			author: null,
+			team: null,
+			classification: null,
+		}),
+		page: content({
+			op: "memory_list",
+			limit: 2,
+			offset: 2,
+			type: null,
+			author: null,
+			team: null,
+			classification: null,
+		}),
+		continuity: content({ op: "continuity", latest: false, project: null, limit: 5 }),
+		timeline: content({ op: "timeline", tzOffsetMin: 0, now: matrixNow }),
+		settled: attempt(() => {
+			const answer = isolationCall(coreHandle(db), "classification.read", {
+				reader: as,
+				read: { op: "settled", memoryId: null, messages: false, since: "0" },
+			});
+			return answer.op === "settled" ? answer.result.changed : answer.op;
+		}),
+	};
+}
+
+function sessionFixture() {
+	const opened = fixture();
+	opened.db
+		.prepare(
+			"INSERT INTO session_transcripts(session_key,content,agent_id,created_at) VALUES('sess','filler evidence','alice','2026-12-09')",
+		)
+		.run();
+	for (const [id, source] of [
+		["S1", "sess"],
+		["N1", null],
+		["S2", "sess"],
+		["N2", null],
+		["S3", "sess"],
+	] as const)
+		opened.db
+			.prepare(
+				"INSERT INTO memories(id,content,agent_id,visibility,source_id,created_at,updated_at) VALUES(?,?,'alice','private',?,'2026-12-09','2026-12-09')",
+			)
+			.run(id, `filler note ${id}`, source);
+	opened.db
+		.prepare(
+			"INSERT INTO memories(id,content,agent_id,visibility,created_at,updated_at) VALUES('B1','filler bob','bob','private','2026-12-09','2026-12-09')",
+		)
+		.run();
+	drainAdmission(opened.raw);
+	return opened;
+}
+
+function during(raw: Database, jobId: string, done: string, observe: () => void): number {
+	let observed = 0;
+	for (let turn = 0; turn < 200 && status(raw, jobId) !== done; turn++) {
+		executeTurn(raw, jobId, "alice");
+		if (status(raw, jobId) === done) break;
+		observe();
+		observed++;
+	}
+	expect(status(raw, jobId)).toBe(done);
+	return observed;
+}
+
+function settledView(raw: Database, as: ReaderInput): Record<string, unknown> {
+	drainAdmission(raw);
+	return answers(raw, as);
+}
+
+test("an outsider's answers never change while a label is applied, reversed or removed", () => {
+	const { raw } = sessionFixture();
+	try {
+		const outsider = reader("alice");
+		const bob = reader("bob");
+		const original = answers(raw, outsider);
+		const unrelated = answers(raw, bob);
+		expect(JSON.stringify(original)).toContain("S1");
+		raw.exec(seedShared);
+		const cancelled = stageClassification(raw, "cls_hidden", sessionTarget);
+		raw.exec(slowLabelRow);
+		admit(raw, cancelled);
+		const hidden = answers(raw, outsider);
+		expect(JSON.stringify(hidden.list)).not.toContain("S1");
+		expect(answers(raw, bob)).toEqual(unrelated);
+		officerJob(raw, cancelled, "cancel");
+		expect(
+			during(raw, cancelled, "cancelled", () => {
+				expect(answers(raw, outsider)).toEqual(hidden);
+				expect(answers(raw, bob)).toEqual(unrelated);
+			}),
+		).toBeGreaterThan(1);
+		expect(settledView(raw, outsider)).toEqual(original);
+		const apply = stageClassification(raw, "cls_hidden", sessionTarget);
+		for (let turn = 0; turn < 100 && preparing(raw, apply); turn++) {
+			expect([original, hidden]).toContainEqual(answers(raw, outsider));
+			executeTurn(raw, apply, "alice");
+		}
+		during(raw, apply, "complete", () => expect(answers(raw, outsider)).toEqual(hidden));
+		expect(settledView(raw, outsider)).toEqual(hidden);
+		const removal = stageRemoval(raw, sessionTarget);
+		expect(
+			during(raw, removal, "complete", () => {
+				expect(answers(raw, outsider)).toEqual(hidden);
+				expect(answers(raw, bob)).toEqual(unrelated);
+			}),
+		).toBeGreaterThan(1);
+		expect(settledView(raw, outsider)).toEqual(original);
+	} finally {
+		raw.close();
+	}
+});
+
+test("an entitled reader waits only for reads that can touch the job's target", () => {
+	const { raw } = sessionFixture();
+	try {
+		const insider = reader("alice");
+		const point = (memoryId: string) =>
+			outcome(() =>
+				isolationCall(coreHandle(raw), "classification.read", {
+					reader: insider,
+					read: { op: "settled", memoryId, messages: false },
+				}),
+			);
+		const jobId = stageClassification(raw, "cls_shared", sessionTarget);
+		raw.exec(slowLabelRow);
+		admit(raw, jobId);
+		expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_pending");
+		expect(point("S3")).toBe("classification_pending");
+		expect(point("N1")).toBe("served");
+		expect(outcome(() => keywordSearch(raw, "filler", 5, "bob"))).toBe("served");
+		expect(
+			outcome(() =>
+				contentRead(raw, reader("alice", ["elsewhere"]), {
+					op: "memory_list",
+					limit: 5,
+					offset: 0,
+					type: null,
+					author: null,
+					team: null,
+					classification: null,
+				}),
+			),
+		).toBe("served");
+	} finally {
+		raw.close();
+	}
+});
+
+function settledLook(raw: Database, agentId: string, memoryId: string | null, since: string | null = null) {
+	const answer = isolationCall(coreHandle(raw), "classification.read", {
+		reader: reader(agentId),
+		read: { op: "settled", memoryId, messages: false, since },
+	});
+	if (answer.op !== "settled") throw new Error(answer.op);
+	return answer.result;
+}
+
+test("the relabel marker reports a job that starts and finishes between two looks", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(seedShared);
+		const before = settledLook(raw, "alice", null).marker;
+		const unrelated = settledLook(raw, "bob", null).marker;
+		expect(settledLook(raw, "alice", null, before).changed).toBe(false);
+		runJob(raw, stageClassification(raw, "cls_shared", sessionTarget), "alice");
+		drainAdmission(raw);
+		expect(settledLook(raw, "alice", null, before).changed).toBe(true);
+		expect(settledLook(raw, "bob", null, unrelated).changed).toBe(false);
+		const applied = settledLook(raw, "alice", null).marker;
+		expect(settledLook(raw, "alice", null, applied).changed).toBe(false);
+		runJob(raw, stageClassification(raw, "cls_hidden", sessionTarget), "alice");
+		drainAdmission(raw);
+		expect(settledLook(raw, "alice", null, applied).changed).toBe(false);
+	} finally {
+		raw.close();
+	}
+});
+
+test("paged recompute and supersede repair count as relabeling for entitled readers only", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(`${seedShared}; DELETE FROM classification_audience WHERE principal_id='alice-user'`);
+		const job = raw.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES(?,?,'running',?,'2026-12-09','2026-12-09')",
+		);
+		for (const [id, kind, params] of [
+			["job_recompute", "recompute", '{"agentId":"alice"}'],
+			["job_repair", "supersede-audience-repair", "{}"],
+			["job_restore", "supersede-restore", '{"target":{"kind":"agent","id":"alice","agentId":"alice"}}'],
+		] as const) {
+			const outsider = answers(raw, reader("alice"));
+			job.run(id, kind, params);
+			expect(answers(raw, reader("alice"))).toEqual(outsider);
+			raw.exec("INSERT OR IGNORE INTO classification_audience VALUES('cls_shared','user','alice-user')");
+			expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_pending");
+			raw.prepare("UPDATE org_jobs SET status='failed' WHERE id=?").run(id);
+			expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_failed");
+			raw.prepare("UPDATE org_jobs SET status='complete' WHERE id=?").run(id);
+			expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("served");
+			raw.exec("DELETE FROM classification_audience WHERE principal_id='alice-user'");
+		}
+	} finally {
+		raw.close();
+	}
+});
+
+function failMidJob(raw: Database, jobId: string): void {
+	raw.exec(
+		`${slowLabelRow.replace("slow_label", "IF NOT EXISTS slow_label")}; CREATE TEMP TRIGGER fail_label BEFORE UPDATE OF compartment_id ON memories WHEN old.id='S2' BEGIN SELECT RAISE(ABORT,'label_failed'); END`,
+	);
+	admit(raw, jobId);
+	for (let turn = 0; turn < 40 && status(raw, jobId) !== "failed"; turn++)
+		if (outcome(() => executeTurn(raw, jobId, "alice")) !== "served") officerJob(raw, jobId, "record-error");
+	expect(status(raw, jobId)).toBe("failed");
+	raw.exec("DROP TRIGGER fail_label");
+}
+
+function recover(raw: Database, jobId: string, done: string): void {
+	officerJob(raw, jobId, "cancel");
+	for (let turn = 0; turn < 200 && status(raw, jobId) !== done; turn++) executeTurn(raw, jobId, "alice");
+	expect(status(raw, jobId)).toBe(done);
+	drainAdmission(raw);
+}
+
+function assignments(raw: Database): unknown {
+	return raw.query("SELECT target_id,classification_id FROM classification_assignments").all();
+}
+
+test("cancel is a way out of every failed label job", () => {
+	const { raw } = sessionFixture();
+	try {
+		const search = () => outcome(() => keywordSearch(raw, "filler", 5));
+		const apply = stageClassification(raw, "cls_shared", sessionTarget);
+		failMidJob(raw, apply);
+		expect(search()).toBe("classification_failed");
+		recover(raw, apply, "cancelled");
+		expect(search()).toBe("served");
+		expect(assignments(raw)).toEqual([]);
+		expect(labeled(raw)).toBe(0);
+		runJob(raw, stageClassification(raw, "cls_shared", sessionTarget), "alice");
+		drainAdmission(raw);
+		const removal = stageRemoval(raw, sessionTarget, "cls_shared");
+		failMidJob(raw, removal);
+		expect(search()).toBe("classification_failed");
+		recover(raw, removal, "complete");
+		expect(search()).toBe("served");
+		expect(labeled(raw)).toBe(0);
+	} finally {
+		raw.close();
+	}
+});
+
+test("a failed job whose target was purged cancels without a fence", () => {
+	const { raw } = sessionFixture();
+	try {
+		const jobs = [stageClassification(raw, "cls_shared", sessionTarget)];
+		failMidJob(raw, jobs[0]);
+		raw.exec("DELETE FROM memories WHERE source_id='sess'; DELETE FROM session_transcripts WHERE session_key='sess'");
+		drainAdmission(raw);
+		expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("served");
+		recover(raw, jobs[0], "cancelled");
+		expect(assignments(raw)).toEqual([]);
+	} finally {
+		raw.close();
+	}
+});
+
+test("cancel retries a failed recompute", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(seedShared);
+		raw.exec(
+			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('job_recompute','recompute','failed','{\"agentId\":\"alice\"}','2026-12-09')",
+		);
+		expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_failed");
+		officerJob(raw, "job_recompute", "cancel");
+		expect(status(raw, "job_recompute")).toBe("running");
+		expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_pending");
+		executeTurn(raw, "job_recompute", "alice");
+		expect(status(raw, "job_recompute")).toBe("complete");
+	} finally {
+		raw.close();
+	}
+});
+
+test("a failed repair is settled only by a later job of the same scope", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(seedShared);
+		const job = raw.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES(?,?,?,?,'2026-12-09','2026-12-09')",
+		);
+		const search = () => outcome(() => keywordSearch(raw, "filler", 5));
+		for (const [kind, own, other] of [
+			["recompute", '{"agentId":"alice"}', '{"agentId":"bob"}'],
+			[
+				"supersede-restore",
+				'{"since":"a","target":{"kind":"agent","id":"alice","agentId":"alice"}}',
+				'{"since":"b","target":{"kind":"agent","id":"alice","agentId":"alice"}}',
+			],
+		] as const) {
+			job.run(`${kind}_failed`, kind, "failed", own);
+			job.run(`${kind}_other`, kind, "complete", other);
+			expect(search()).toBe("classification_failed");
+			job.run(`${kind}_again`, kind, "complete", own);
+			expect(search()).toBe("served");
+		}
+	} finally {
+		raw.close();
+	}
+});
+
+test("a job on another target does not change a point read", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(seedShared);
+		const unrelated = settledLook(raw, "alice", "N1").marker;
+		const target = settledLook(raw, "alice", "S3").marker;
+		runJob(raw, stageClassification(raw, "cls_shared", sessionTarget), "alice");
+		drainAdmission(raw);
+		expect(settledLook(raw, "alice", "N1", unrelated).changed).toBe(false);
+		expect(settledLook(raw, "alice", "S3", target).changed).toBe(true);
+	} finally {
+		raw.close();
+	}
+});
+
+const restoreParams =
+	'{"since":"2026-12-01","until":"2026-12-09","cause":"classification_failed","target":{"kind":"agent","id":"alice","agentId":"alice"}}';
+
+function seedStartedRepair(raw: Database, id: string, kind: string, params: string, progress: string): void {
+	raw
+		.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at,started_at,finished_at) VALUES(?,?,'failed',?,?,'2026-12-09','2026-12-09','2026-12-09')",
+		)
+		.run(id, kind, params, progress);
+}
+
+test("a retried supersede repair stays fenced until it completes", () => {
+	for (const [id, kind, params, progress] of [
+		["job_restore", "supersede-restore", restoreParams, '{"cursor":null}'],
+		["job_supersede_audience_repair", "supersede-audience-repair", "{}", '{"rowid":0}'],
+	] as const) {
+		const { raw } = sessionFixture();
+		try {
+			raw.exec(seedShared);
+			const search = () => outcome(() => keywordSearch(raw, "filler", 5));
+			seedStartedRepair(raw, id, kind, params, progress);
+			expect(search()).toBe("classification_failed");
+			officerJob(raw, id, "cancel");
+			expect(search()).toBe("classification_pending");
+			for (let turn = 0; turn < 50 && status(raw, id) !== "complete"; turn++)
+				isolationCall(coreHandle(raw), "classification.mutate", {
+					op: "execute",
+					requestId: crypto.randomUUID(),
+					now: new Date().toISOString(),
+					principal:
+						kind === "supersede-restore" ? { kind: "systemJob", jobId: id, agentId: "alice" } : { kind: "local" },
+					jobId: id,
+				});
+			expect(status(raw, id)).toBe("complete");
+			expect(search()).toBe("served");
+		} finally {
+			raw.close();
+		}
+	}
+});
+
+test("a failed label job that rearms an unfinished audience repair keeps it fenced", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(seedShared);
+		const repair = "job_supersede_audience_repair";
+		seedStartedRepair(raw, repair, "supersede-audience-repair", "{}", '{"rowid":1}');
+		const apply = stageClassification(raw, "cls_shared", sessionTarget);
+		failMidJob(raw, apply);
+		recover(raw, apply, "cancelled");
+		expect(outcome(() => keywordSearch(raw, "filler", 5))).toBe("classification_pending");
+	} finally {
+		raw.close();
+	}
+});
+
+test("every retried label job stays fenced before its next turn", () => {
+	const { raw } = sessionFixture();
+	try {
+		const search = () => outcome(() => keywordSearch(raw, "filler", 5));
+		const retriedBeforeAnyTurn = (jobId: string) => {
+			expect(search()).toBe("classification_failed");
+			officerJob(raw, jobId, "cancel");
+			expect(search()).toBe("classification_pending");
+		};
+		const failAgain = (jobId: string) => {
+			for (let turn = 0; turn < 10 && status(raw, jobId) !== "failed"; turn++) officerJob(raw, jobId, "record-error");
+		};
+		const finish = (jobId: string, done: string) => {
+			for (let turn = 0; turn < 200 && status(raw, jobId) !== done; turn++) executeTurn(raw, jobId, "alice");
+			expect(status(raw, jobId)).toBe(done);
+			drainAdmission(raw);
+		};
+		const apply = stageClassification(raw, "cls_shared", sessionTarget);
+		failMidJob(raw, apply);
+		retriedBeforeAnyTurn(apply);
+		failAgain(apply);
+		retriedBeforeAnyTurn(apply);
+		finish(apply, "cancelled");
+		runJob(raw, stageClassification(raw, "cls_shared", sessionTarget), "alice");
+		drainAdmission(raw);
+		const removal = stageRemoval(raw, sessionTarget, "cls_shared");
+		failMidJob(raw, removal);
+		retriedBeforeAnyTurn(removal);
+		finish(removal, "complete");
+		expect(search()).toBe("served");
+	} finally {
+		raw.close();
+	}
+});
+
+const failLabelAt = (id: string) =>
+	`CREATE TEMP TRIGGER fail_at BEFORE UPDATE OF compartment_id ON memories WHEN old.id='${id}' BEGIN SELECT RAISE(ABORT,'label_failed'); END`;
+
+function rearmLocally(db: object, jobId: string): void {
+	isolationCall(coreHandle(db), "classification.mutate", {
+		op: "rearm",
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		principal: { kind: "local" },
+		jobId,
+	});
+}
+
+test("a re-armed failed removal keeps its rows hidden from outsiders until it completes", () => {
+	const { raw } = sessionFixture();
+	try {
+		const outsider = reader("alice");
+		const original = answers(raw, outsider);
+		raw.exec(seedShared);
+		const apply = stageClassification(raw, "cls_hidden", sessionTarget);
+		runJob(raw, apply, "alice");
+		drainAdmission(raw);
+		const hidden = settledView(raw, outsider);
+		const removal = stageRemoval(raw, sessionTarget);
+		raw.exec(slowLabelRow);
+		raw.exec(failLabelAt("S2"));
+		admit(raw, removal);
+		for (let turn = 0; turn < 40 && status(raw, removal) !== "failed"; turn++)
+			if (outcome(() => executeTurn(raw, removal, "alice")) !== "served") officerJob(raw, removal, "record-error");
+		expect(status(raw, removal)).toBe("failed");
+		raw.exec("DROP TRIGGER fail_at");
+		expect(answers(raw, outsider)).toEqual(hidden);
+		rearmLocally(raw, removal);
+		expect(status(raw, removal)).toBe("running");
+		expect(during(raw, removal, "complete", () => expect(answers(raw, outsider)).toEqual(hidden))).toBeGreaterThan(0);
+		expect(settledView(raw, outsider)).toEqual(original);
+	} finally {
+		raw.close();
+	}
+});
+
+const boundOfficer = (agentId: string): IsolationPrincipal => ({ ...officer, boundAgentId: agentId });
+
+test("an agent-bound compliance principal retries every failed job of its agent and no other", () => {
+	const { raw } = sessionFixture();
+	try {
+		raw.exec(seedShared);
+		const target = '"target":{"kind":"agent","id":"alice","agentId":"alice"}';
+		const request = (remove: boolean) =>
+			`{"op":"enqueue","id":"cls_shared",${target},"previousAssignment":false,"remove":${remove},"actor":{"userId":"officer-user","groupIds":[],"local":false,"compliance":true,"boundAgentId":null,"allowedProjects":null,"credential":"session:officer-session"}}`;
+		const jobs = [
+			["classify", request(false), null],
+			["classify-preparing", request(false), null],
+			["classify-cancelling", request(false), '{"cancelling":true,"reversal":null}'],
+			["unclassify", request(true), null],
+			["recompute", '{"agentId":"alice"}', null],
+			[
+				"supersede-restore",
+				`{"since":"2026-12-01","until":"2026-12-09","cause":"classification_failed",${target}}`,
+				'{"cursor":null}',
+			],
+		] as const;
+		const cancel = (jobId: string, agentId: string) =>
+			outcome(() =>
+				isolationCall(coreHandle(raw), "classification.mutate", {
+					op: "cancel",
+					requestId: crypto.randomUUID(),
+					now: new Date().toISOString(),
+					principal: boundOfficer(agentId),
+					jobId,
+				}),
+			);
+		const seed = raw.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at,started_at,finished_at) VALUES(?,?,'failed',?,?,'2026-12-09','2026-12-09','2026-12-09')",
+		);
+		for (const [kind, params, progress] of jobs) {
+			const id = `job_bound_${kind}`;
+			seed.run(id, kind, params, progress);
+			expect([kind, cancel(id, "bob")]).toEqual([kind, "not_found"]);
+			expect(status(raw, id)).toBe("failed");
+			expect([kind, cancel(id, "alice")]).toEqual([kind, "served"]);
+			expect([kind, status(raw, id)]).not.toEqual([kind, "failed"]);
+			raw.prepare("UPDATE org_jobs SET status='complete' WHERE id=?").run(id);
+		}
+		seed.run("job_supersede_audience_repair", "supersede-audience-repair", "{}", '{"rowid":0}');
+		expect(cancel("job_supersede_audience_repair", "alice")).toBe("not_found");
+		officerJob(raw, "job_supersede_audience_repair", "cancel");
+		expect(status(raw, "job_supersede_audience_repair")).toBe("running");
+	} finally {
+		raw.close();
 	}
 });

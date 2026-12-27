@@ -8,6 +8,7 @@ import { closeCrossAgentFixture, createAgentMessage } from "../../agents/cross-a
 import type { TokenClaims } from "../../auth";
 import { localPrincipal, legacyPrincipal } from "../../auth/principal";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
+import { dbOwnerBatch, ownerStatement } from "../../db/owner/runtime";
 import { resetBoardStateForTest } from "../../agents/board/board";
 import { resetCrossAgentStateForTest, upsertAgentPresence } from "../../agents/cross-agent/messages";
 import { consumeSessionEndWake, resetDirectMessageWakeStateForTest } from "../../agents/cross-agent/wake";
@@ -390,5 +391,171 @@ describe("message board routes", () => {
 			400,
 		);
 		expect((await send("POST", "/api/board/threads", { topic: "ok", title: "x" })).status).toBe(400);
+	});
+});
+
+async function relabelJob(sender: string, status: "running" | "complete"): Promise<void> {
+	const at = new Date().toISOString();
+	const params = { op: "enqueue", id: "cls_board", target: { kind: "agent", id: sender, agentId: sender } };
+	await dbOwnerBatch(
+		[
+			ownerStatement("INSERT OR IGNORE INTO classifications(id,name) VALUES('cls_board','Board')"),
+			ownerStatement(
+				"INSERT OR REPLACE INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES('job_board','classify',?,?,?,?)",
+				[status, JSON.stringify(params), at, at],
+			),
+		],
+		{ operation: "test.relabel-job" },
+	);
+}
+
+describe("board relabel barrier", () => {
+	it("holds promoted message content until the sender's job completes", async () => {
+		const message = await createAgentMessage({
+			fromAgentId: "alpha",
+			toAgentId: "default",
+			content: "promoted-secret",
+		});
+		const created = await send("POST", "/api/board/threads", {
+			agentId: "default",
+			topic: "notes",
+			title: "promoted-title",
+			fromMessageId: message.id,
+		});
+		expect(created.status).toBe(201);
+		const threadId = ((await created.json()) as { thread: { id: string } }).thread.id;
+		upsertAgentPresence({ agentId: "default", harness: "pi", sessionKey: "other" });
+		const reply = await send("POST", `/api/board/threads/${threadId}/posts`, {
+			agentId: "default",
+			sessionKey: "other",
+			body: "noted",
+		});
+		expect(reply.status).toBe(201);
+		const paths = [
+			"/api/board/topics?agent_id=default",
+			"/api/board/threads?agent_id=default",
+			`/api/board/threads/${threadId}?agent_id=default`,
+		];
+		const reads = async () => Promise.all(paths.map(async (path) => (await send("GET", path)).status));
+		const promote = async () =>
+			(await send("POST", "/api/board/threads", { agentId: "default", topic: "notes", fromMessageId: message.id }))
+				.status;
+		const notify = async () =>
+			(
+				await send("POST", "/api/hooks/user-prompt-submit", {
+					harness: "codex",
+					agentId: "default",
+					userMessage: "any board news?",
+				})
+			).text();
+
+		await relabelJob("alpha", "running");
+		expect(await reads()).toEqual([503, 503, 503]);
+		expect(await (await send("GET", paths[2] ?? "")).json()).toMatchObject({ reason: "classification_pending" });
+		expect(await promote()).toBe(503);
+		expect(await notify()).not.toContain("promoted-title");
+		await relabelJob("unrelated", "running");
+		expect(await reads()).toEqual([200, 200, 200]);
+		await relabelJob("alpha", "complete");
+		expect(await reads()).toEqual([200, 200, 200]);
+		expect(await notify()).toContain("promoted-title");
+	});
+
+	const admitDuring = async (event: string) => {
+		await relabelJob("alpha", "complete");
+		await dbOwnerBatch(
+			[
+				ownerStatement(
+					`CREATE TRIGGER admit_during AFTER ${event} BEGIN UPDATE org_jobs SET status='running', finished_at=NULL WHERE id='job_board'; END`,
+				),
+			],
+			{ operation: "test.admit-during" },
+		);
+	};
+	const promoted = async () => {
+		const message = await createAgentMessage({
+			fromAgentId: "alpha",
+			toAgentId: "default",
+			content: "promoted-secret",
+		});
+		const created = await send("POST", "/api/board/threads", {
+			agentId: "default",
+			topic: "notes",
+			title: "promoted-title",
+			fromMessageId: message.id,
+		});
+		expect(created.status).toBe(201);
+		return { message, threadId: ((await created.json()) as { thread: { id: string } }).thread.id };
+	};
+
+	it("refuses replies and edits that would echo a held thread", async () => {
+		const { threadId } = await promoted();
+		await relabelJob("alpha", "running");
+		const reply = await send("POST", `/api/board/threads/${threadId}/posts`, { agentId: "default", body: "noted" });
+		const edit = await send("PATCH", `/api/board/threads/${threadId}`, { agentId: "default", pinned: true });
+		for (const response of [reply, edit]) {
+			expect(response.status).toBe(503);
+			const text = await response.text();
+			expect(text).toContain("classification_pending");
+			expect(text).not.toContain("promoted-title");
+		}
+		await relabelJob("alpha", "complete");
+		const detail = await (await send("GET", `/api/board/threads/${threadId}?agent_id=default`)).json();
+		expect(detail).toMatchObject({ thread: { pinned: false, postCount: 1 } });
+	});
+
+	it("withholds content when a job starts during a committed reply or edit", async () => {
+		const { threadId } = await promoted();
+		await admitDuring("INSERT ON board_posts");
+		const reply = await send("POST", `/api/board/threads/${threadId}/posts`, { agentId: "default", body: "noted" });
+		expect(reply.status).toBe(201);
+		expect(await reply.text()).not.toContain("promoted-title");
+		await dbOwnerBatch([ownerStatement("DROP TRIGGER admit_during")], { operation: "test.admit-during" });
+		await admitDuring("UPDATE ON board_threads");
+		const edit = await send("PATCH", `/api/board/threads/${threadId}`, { agentId: "default", pinned: true });
+		expect(edit.status).toBe(200);
+		expect(await edit.text()).not.toContain("promoted-title");
+	});
+
+	it("copies nothing when a job starts between the promotion check and its write", async () => {
+		const { message } = await promoted();
+		await admitDuring("INSERT ON board_topics");
+		const raced = await send("POST", "/api/board/threads", {
+			agentId: "default",
+			topic: "raced",
+			fromMessageId: message.id,
+		});
+		expect(raced.status).toBe(503);
+		await relabelJob("alpha", "complete");
+		const list = await (await send("GET", "/api/board/threads?agent_id=default&topic=raced")).json();
+		expect(list).toMatchObject({ total: 0 });
+	});
+
+	it("promotes a message while another sender's job keeps changing state", async () => {
+		const secret = { fromAgentId: "alpha", toAgentId: "default", content: "promoted-secret" };
+		const message = await createAgentMessage(secret);
+		await createAgentMessage({ fromAgentId: "gamma", toAgentId: "default", content: "other-note" });
+		const at = new Date().toISOString();
+		await dbOwnerBatch(
+			[
+				ownerStatement("INSERT OR IGNORE INTO classifications(id,name) VALUES('cls_board','Board')"),
+				ownerStatement(
+					"INSERT INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES('job_other','classify','complete',?,?,?)",
+					[JSON.stringify({ id: "cls_board", target: { kind: "agent", id: "gamma", agentId: "gamma" } }), at, at],
+				),
+				ownerStatement(
+					"CREATE TRIGGER churn AFTER INSERT ON board_topics BEGIN UPDATE org_jobs SET status=CASE status WHEN 'complete' THEN 'running' ELSE 'complete' END WHERE id='job_other'; END",
+				),
+			],
+			{ operation: "test.unrelated-churn" },
+		);
+		const promote = (topic: string) =>
+			send("POST", "/api/board/threads", { agentId: "default", topic, fromMessageId: message.id });
+		const during = await promote("during");
+		expect(during.status).toBe(201);
+		expect(await during.text()).toContain("promoted-secret");
+		const whileRunning = await promote("running");
+		expect(whileRunning.status).toBe(201);
+		expect(await whileRunning.text()).toContain("promoted-secret");
 	});
 });

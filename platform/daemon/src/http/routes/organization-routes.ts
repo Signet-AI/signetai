@@ -503,6 +503,10 @@ export function registerOrganizationRoutes(
 		"/api/org/invites/:id",
 		active(async (c) => c.json(await admin.deleteInvite(user(c), c.req.param("id") ?? ""))),
 	);
+	app.get(
+		"/api/classifications/jobs",
+		active(async (c) => c.json(await admin.classificationJobs(user(c), c.req.query()))),
+	);
 	app.post(
 		"/api/classifications/:id/purge-author",
 		active(async (c) => {

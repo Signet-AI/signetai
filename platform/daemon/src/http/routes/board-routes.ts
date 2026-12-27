@@ -4,6 +4,7 @@ import { requirePermission, requireRateLimit } from "../../auth";
 import {
 	BOARD_THREAD_STATUSES,
 	type BoardAuthor,
+	BoardHeldError,
 	type BoardThreadStatus,
 	type BoardViewer,
 	createBoardEventVisibility,
@@ -22,6 +23,9 @@ import {
 } from "../../agents/board/board";
 import { logger } from "../../runtime/logging/logger";
 import { principalMessageReadScope } from "../../auth/message-read-scope";
+import { readPendingResponse } from "../../db/integrity/read-pending";
+import { watchRelabel } from "../../recall/scope/read-scope";
+import { gateMessageRead } from "../../recall/scope/relabel-gate";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { authConfig, authCrossAgentMessageLimiter } from "./state";
 import {
@@ -100,7 +104,7 @@ async function resolveAuthor(
 			viewer: await resolveBoardViewer(scoped.agentId),
 			author: {
 				principalAuthor: c.get("author"),
-				messageReadScope: await principalMessageReadScope(c.get("principal"), Boolean(c.get("organization"))),
+				messageReadScope: await messageReadScope(c),
 				agentId: scoped.agentId,
 				sessionKey: identity.sessionKey,
 				harness: parseOptionalString(payload?.harness),
@@ -109,7 +113,23 @@ async function resolveAuthor(
 	};
 }
 
+function messageReadScope(c: Context): ReturnType<typeof principalMessageReadScope> {
+	return principalMessageReadScope(c.get("principal"), Boolean(c.get("organization")));
+}
+
+async function relabelWrite(c: Context, messageId?: string) {
+	const watch = await watchRelabel(await messageReadScope(c), { messages: true, messageId });
+	const pending = watch.held && readPendingResponse(new Error(watch.held), c);
+	if (pending) return pending;
+	return async <Full, Ids extends object>(full: Full, ids: Ids) => {
+		const withheld = await watch.changed();
+		return withheld ? { ...ids, withheld } : full;
+	};
+}
+
 function boardErrorResponse(c: Context, error: unknown, action: string): Response {
+	const pending = error instanceof BoardHeldError && readPendingResponse(error, c);
+	if (pending) return pending;
 	if (isBoardError(error)) return c.json({ error: error.message }, error.status);
 	logger.error("board", `Board ${action} failed`, error instanceof Error ? error : new Error(String(error)));
 	return c.json({ error: `Board ${action} failed` }, 500);
@@ -144,6 +164,19 @@ export function registerBoardRoutes(app: Hono): void {
 			return;
 		}
 		return requireRateLimit("board-write", authCrossAgentMessageLimiter, authConfig)(c, next);
+	});
+
+	app.use("/api/board/*", async (c, next) => {
+		if (c.req.method === "GET" && c.req.path !== "/api/board/stream") {
+			try {
+				await gateMessageRead(c, await messageReadScope(c), undefined);
+			} catch (error) {
+				const pending = readPendingResponse(error, c);
+				if (!pending) throw error;
+				return pending;
+			}
+		}
+		await next();
 	});
 
 	app.get("/api/board/topics", async (c) => {
@@ -203,6 +236,8 @@ export function registerBoardRoutes(app: Hono): void {
 		if (!resolved.ok) return resolved.response;
 		const tags = parseTags(payload.tags);
 		if (tags === null) return c.json({ error: "tags must be an array of strings" }, 400);
+		const relabel = await relabelWrite(c, parseOptionalString(payload.fromMessageId));
+		if (relabel instanceof Response) return relabel;
 		try {
 			const result = await createBoardThread({
 				viewer: resolved.value.viewer,
@@ -213,7 +248,7 @@ export function registerBoardRoutes(app: Hono): void {
 				tags,
 				fromMessageId: parseOptionalString(payload.fromMessageId),
 			});
-			return c.json(result, 201);
+			return c.json(await relabel(result, { thread: { id: result.thread.id }, post: { id: result.post.id } }), 201);
 		} catch (error) {
 			return boardErrorResponse(c, error, "thread create");
 		}
@@ -256,6 +291,8 @@ export function registerBoardRoutes(app: Hono): void {
 		}
 		const tags = parseTags(payload.tags);
 		if (tags === null) return c.json({ error: "tags must be an array of strings" }, 400);
+		const relabel = await relabelWrite(c);
+		if (relabel instanceof Response) return relabel;
 		try {
 			const thread = await updateBoardThread({
 				viewer: viewer.value,
@@ -265,7 +302,7 @@ export function registerBoardRoutes(app: Hono): void {
 				title: typeof payload.title === "string" ? payload.title : undefined,
 				tags,
 			});
-			return c.json({ thread });
+			return c.json(await relabel({ thread }, { thread: { id: thread.id } }));
 		} catch (error) {
 			return boardErrorResponse(c, error, "thread update");
 		}
@@ -286,6 +323,8 @@ export function registerBoardRoutes(app: Hono): void {
 		if (payload === null) return c.json({ error: "invalid request body" }, 400);
 		const resolved = await resolveAuthor(c, payload);
 		if (!resolved.ok) return resolved.response;
+		const relabel = await relabelWrite(c);
+		if (relabel instanceof Response) return relabel;
 		try {
 			const result = await replyToBoardThread({
 				viewer: resolved.value.viewer,
@@ -294,7 +333,7 @@ export function registerBoardRoutes(app: Hono): void {
 				body: typeof payload.body === "string" ? payload.body : undefined,
 				replyToPostId: parseOptionalString(payload.replyToPostId),
 			});
-			return c.json(result, 201);
+			return c.json(await relabel(result, { thread: { id: result.thread.id }, post: { id: result.post.id } }), 201);
 		} catch (error) {
 			return boardErrorResponse(c, error, "reply");
 		}

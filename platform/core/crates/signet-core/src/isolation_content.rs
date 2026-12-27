@@ -14,6 +14,7 @@ use crate::isolation_contract::{
     ContentRedactPointersRequest, ProjectedValue, ProjectionQuery, ProjectionRowsResponse,
     ReaderInput, RedactedValue, RequestedReach, ScopeFingerprint,
 };
+use crate::isolation_relabel::{RelabelQuery, require_relabel_settled};
 use crate::isolation_scope::{ReadScope, resolve_scope_in_tx};
 use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
 use crate::{Error, Params, Result, Rows, Value};
@@ -34,6 +35,10 @@ impl Reader {
         let authority = require_principal_in_tx(tx, &input.principal, Some(&input.now))?;
         let scope = resolve_scope_in_tx(tx, &authority, input)?;
         Ok(Self { scope, authority })
+    }
+
+    fn require_settled(&self, tx: &mut Tx<'_>, input: &ReaderInput) -> Result<()> {
+        require_relabel_settled(tx, &self.authority, input, RelabelQuery::default())
     }
 
     pub fn audience(&self) -> Option<Option<&str>> {
@@ -162,8 +167,27 @@ pub(crate) fn limited(message: &str) -> Error {
     Error::LimitExceeded(message.into())
 }
 
+fn serves_content(read: &ContentRead) -> bool {
+    !matches!(
+        read,
+        ContentRead::ResultAttribution { .. }
+            | ContentRead::DreamPassReview { .. }
+            | ContentRead::ReadablePointers { .. }
+            | ContentRead::ForgetCandidates { .. }
+            | ContentRead::Shards { .. }
+            | ContentRead::ImportFile { .. }
+            | ContentRead::ImportBytes { .. }
+            | ContentRead::SourceSnapshot { .. }
+            | ContentRead::SourceAccess { .. }
+            | ContentRead::DreamingReviewed {}
+    )
+}
+
 pub fn content_read(tx: &mut Tx<'_>, request: &ContentReadRequest) -> Result<ContentReadResponse> {
     let reader = Reader::resolve(tx, &request.reader)?;
+    if serves_content(&request.read) {
+        reader.require_settled(tx, &request.reader)?;
+    }
     match &request.read {
         ContentRead::FtsCandidates { .. }
         | ContentRead::SourceVectorCandidates { .. }

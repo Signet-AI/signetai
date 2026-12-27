@@ -648,6 +648,7 @@ function registeredOwnerProxy(owner: DbOwnerClient): DbOwnerClient {
 		},
 		health: (): ReturnType<DbOwnerClient["health"]> => currentOwner().health(),
 		authorityVersion: () => currentOwner().authorityVersion?.() ?? null,
+		relabelState: () => currentOwner().relabelState?.() ?? null,
 		migrationControl: () => currentOwner().migrationControl(),
 		close: async (): Promise<void> => {
 			const maintenance = getDbOwnerMaintenance();

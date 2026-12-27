@@ -7,7 +7,13 @@ import { createDbOwnerClient } from "../../db/owner/client";
 import { repairVectorAdmissionThroughOwner } from "../../embeddings/vectors/projection";
 import { runStartupRecoveryAsync } from "../../db/integrity/startup-recovery";
 import type { DbAccessor } from "../../db/owner/accessor";
-import { classificationCall, mutation, startClassificationRecovery } from "./classifications";
+import {
+	classificationCall,
+	type ClassificationResumption,
+	mutation,
+	ownerClassificationCall,
+	startClassificationResumption,
+} from "./classifications";
 import { classificationPrincipal } from "./test-support/native-classification.test";
 
 test("a fresh DB owner resumes the durable cursor while foreground reads interleave", async () => {
@@ -34,6 +40,7 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 			},
 			{ operation: "test.foreground-state", lane: "read", workloadClass: "foreground", deadlineMs: 5000 },
 		).result;
+	let resumption: ClassificationResumption | undefined;
 	try {
 		await first.initialize(directory);
 		await repairVectorAdmissionThroughOwner(first);
@@ -54,11 +61,7 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 				mutation({ op: "execute", principal: { kind: "systemJob", jobId, agentId: "default" }, jobId }),
 				first,
 			);
-			if (
-				result.op !== "execute" ||
-				(result.result.phase !== "preparing-shards" && result.result.phase !== "prepared-shards")
-			)
-				break;
+			if (result.op !== "execute" || result.result.phase !== "preparing-shards") break;
 		}
 		expect(await query(first)).toMatchObject({ status: "running" });
 		await first.close();
@@ -94,7 +97,8 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 				withWriteDbAsync: unavailable,
 				close: unavailable,
 			};
-			const classified = startClassificationRecovery(second);
+			resumption = startClassificationResumption(ownerClassificationCall(second));
+			const classified = resumption.recovered;
 			const report = await runStartupRecoveryAsync(accessor, { owner: second });
 			expect(report.recoveryPhase).toBe("complete");
 			expect(await query(second)).toMatchObject({ status: "running" });
@@ -114,6 +118,7 @@ test("a fresh DB owner resumes the durable cursor while foreground reads interle
 		).toBe(true);
 		expect(await query(second)).toEqual({ status: "complete", remaining: 0 });
 	} finally {
+		await resumption?.stop();
 		await first.close();
 		await second.close();
 		rmSync(directory, { recursive: true, force: true });

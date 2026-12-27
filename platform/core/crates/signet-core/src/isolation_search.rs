@@ -12,7 +12,8 @@ use crate::isolation_contract::{
     SearchKeywordResponse, SearchResult, SearchSource, SearchVectorRequest, SearchVectorResponse,
 };
 use crate::isolation_index_profile::{ActiveIndex, active_index_in_tx};
-use crate::isolation_scope::{Compartments, ReadScope, resolve_reader_in_tx};
+use crate::isolation_relabel::resolve_settled_reader_in_tx;
+use crate::isolation_scope::{Compartments, ReadScope};
 use crate::isolation_shards::{
     PartitionFilter, VectorPartitions, admitted_fts_partitions, admitted_vector_partitions,
     fts_admission_reach, fts_base_name, physical_shard_tables,
@@ -477,7 +478,7 @@ pub fn search_keyword(
     tx: &mut Tx<'_>,
     request: &SearchKeywordRequest,
 ) -> Result<SearchKeywordResponse> {
-    let scope = resolve_reader_in_tx(tx, &request.reader)?;
+    let scope = resolve_settled_reader_in_tx(tx, &request.reader)?;
     let scored = keyword_candidates(tx, &scope, &request.query, request.limit, &request.filters)?
         .into_iter()
         .map(|row| (row, SearchSource::Keyword))
@@ -1389,7 +1390,7 @@ pub fn search_vector(
     tx: &mut Tx<'_>,
     request: &SearchVectorRequest,
 ) -> Result<SearchVectorResponse> {
-    let scope = resolve_reader_in_tx(tx, &request.reader)?;
+    let scope = resolve_settled_reader_in_tx(tx, &request.reader)?;
     vector_search_in_tx(
         tx,
         &scope,
@@ -1456,7 +1457,7 @@ pub fn search_hybrid(
     if !request.alpha.is_finite() || !request.min_score.is_finite() {
         return Err(Error::Invalid("Invalid hybrid weights".into()));
     }
-    let scope = resolve_reader_in_tx(tx, &request.reader)?;
+    let scope = resolve_settled_reader_in_tx(tx, &request.reader)?;
     let vector = match &request.query_embedding {
         Some(embedding) => vector_search_in_tx(
             tx,

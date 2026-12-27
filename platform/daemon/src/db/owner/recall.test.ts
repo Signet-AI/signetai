@@ -814,7 +814,16 @@ describe("DB owner recall lane", () => {
 				});
 				if (queued.op !== "enqueue") throw new Error(`unexpected ${queued.op}`);
 				const jobId = queued.result.jobId;
-				for (let turn = 0; turn < 100; turn++) {
+				const position = () =>
+					JSON.stringify(
+						db
+							.prepare(
+								"SELECT kind,status,progress_json FROM org_jobs WHERE id=? UNION ALL SELECT projection,phase,cursor FROM vector_shard_repairs UNION ALL SELECT base,phase,partition_cursor||':'||cursor FROM fts_shard_repairs UNION ALL SELECT (SELECT count(*) FROM fts_shard_dirty),(SELECT count(*) FROM vector_shard_dirty),(SELECT count(*) FROM fts_shard_members)",
+							)
+							.all(jobId),
+					);
+				let seen = position();
+				for (let stalled = 0; stalled < 5; ) {
 					isolationCall(handle, "classification.mutate", {
 						op: "execute",
 						requestId: crypto.randomUUID(),
@@ -823,6 +832,9 @@ describe("DB owner recall lane", () => {
 						jobId,
 					});
 					if (db.prepare("SELECT 1 FROM org_jobs WHERE id=? AND status='complete'").get(jobId)) return;
+					const next = position();
+					stalled = next === seen ? stalled + 1 : 0;
+					seen = next;
 				}
 				throw new Error("classification did not publish");
 			};

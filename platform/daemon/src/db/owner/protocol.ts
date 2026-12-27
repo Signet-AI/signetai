@@ -908,7 +908,16 @@ type DbOwnerEventPayload =
 	  }
 	| { readonly type: "fatal"; readonly error: DbOwnerSerializedError };
 
-export type DbOwnerEvent = DbOwnerEventPayload & { readonly authorityVersion?: string; readonly coreEpoch?: number };
+export interface DbOwnerRelabelState {
+	readonly marker: string;
+	readonly unsettled: boolean;
+}
+
+export type DbOwnerEvent = DbOwnerEventPayload & {
+	readonly authorityVersion?: string;
+	readonly coreEpoch?: number;
+	readonly relabelState?: DbOwnerRelabelState;
+};
 
 function serializedCauseFamily(error: unknown): DbOwnerFailureCause | undefined {
 	if (typeof error !== "object" || error === null) return undefined;

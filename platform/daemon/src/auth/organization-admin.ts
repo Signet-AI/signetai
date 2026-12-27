@@ -3,7 +3,7 @@ import { AuthRateLimiter } from "./rate-limiter";
 import { cancelInviteEmailStatement } from "./organization-email";
 import { oidcSchema, settingsSchema } from "./organization-settings-contract";
 import { operatorActor, operatorRequest } from "../runtime/operator/jobs";
-import { EVERYONE_GROUP_ID, attemptAsync } from "@signet/core";
+import { EVERYONE_GROUP_ID, attempt, attemptAsync } from "@signet/core";
 import { z } from "zod";
 import { userLookupInput } from "./user-lookup-contract";
 import { readableClassificationsFor } from "../memory/classifications/classifications";
@@ -891,13 +891,69 @@ const CLASSIFICATION_JOB_KINDS: ReadonlySet<string> = new Set([
 	"supersede-audience-repair",
 	"supersede-restore",
 ]);
-function jobView(
-	row: import("../runtime/operator/job-contract").OperatorJobRow,
-): import("../runtime/operator/job-contract").OperatorJobRow {
+const cancellingJob = z.object({ cancelling: z.literal(true) });
+interface JobProgressRow {
+	readonly kind: string;
+	readonly status: string;
+	readonly progress_json: string | null;
+}
+function jobView<T extends JobProgressRow>(row: T): T {
 	if (!CLASSIFICATION_JOB_KINDS.has(row.kind)) return row;
+	const progress = attempt((): unknown => JSON.parse(row.progress_json ?? "null"));
 	return {
 		...row,
-		progress_json: JSON.stringify({ done: ["complete", "failed", "cancelled"].includes(row.status) }),
+		progress_json: JSON.stringify({
+			done: ["complete", "failed", "cancelled"].includes(row.status),
+			...(cancellingJob.safeParse(progress).success ? { cancelling: true } : {}),
+		}),
+	};
+}
+interface ClassificationJobRow extends JobProgressRow {
+	readonly id: string;
+	readonly error: string | null;
+	readonly created_by: string | null;
+	readonly created_at: string;
+	readonly finished_at: string | null;
+	readonly classification_id: string | null;
+	readonly target_kind: string | null;
+	readonly target_id: string | null;
+	readonly agent_id: string | null;
+}
+const classificationJobPage = z.object({
+	limit: z.coerce.number().int().min(1).max(100).default(50),
+	cursor: z.string().max(512).optional(),
+});
+export async function classificationJobs(p: Principal, input: Record<string, string>) {
+	if (p.allowedProjects !== null) throw new IdentityError(403, "project_not_permitted");
+	const { limit, cursor } = classificationJobPage.parse(input);
+	const [at, after] = cursor
+		? z.tuple([z.string(), z.string()]).parse(JSON.parse(Buffer.from(cursor, "base64url").toString()))
+		: [null, null];
+	const rows = await organizationQuery<readonly ClassificationJobRow[]>(
+		statement(
+			"SELECT * FROM (SELECT id,kind,status,progress_json,error,created_by,created_at,finished_at,json_extract(params_json,'$.id') AS classification_id,json_extract(params_json,'$.target.kind') AS target_kind,json_extract(params_json,'$.target.id') AS target_id,COALESCE(json_extract(params_json,'$.target.agentId'),json_extract(params_json,'$.agentId')) AS agent_id FROM org_jobs WHERE kind IN (SELECT value FROM json_each(?)) AND status IN ('pending','running','failed') AND json_extract(params_json,'$.cancellationOf') IS NULL) WHERE (?=1 OR created_by=?) AND (? IS NULL OR agent_id=?) AND (? IS NULL OR (created_at,id)<(?,?)) ORDER BY created_at DESC,id DESC LIMIT ?",
+			[
+				JSON.stringify([...CLASSIFICATION_JOB_KINDS]),
+				Number(p.role === "admin" && p.permissions.has("admin")),
+				p.userId,
+				p.boundAgentId,
+				p.boundAgentId,
+				at,
+				at,
+				after,
+				limit + 1,
+			],
+			"all",
+		),
+	);
+	const page = rows.slice(0, limit);
+	const last = page.at(-1);
+	return {
+		jobs: page.map(jobView),
+		nextCursor:
+			rows.length > limit && last
+				? Buffer.from(JSON.stringify([last.created_at, last.id])).toString("base64url")
+				: null,
 	};
 }
 export async function jobs(p: Principal, kind?: string) {

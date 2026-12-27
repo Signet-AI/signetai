@@ -354,7 +354,7 @@ impl Store<'_, '_> {
             return Ok(());
         };
         self.run(
-            "INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_by,created_at) VALUES(?,'supersede-restore','pending',?,?,?,?) ON CONFLICT(id) DO UPDATE SET status='pending',params_json=excluded.params_json,progress_json=excluded.progress_json,error=NULL,finished_at=NULL",
+            "INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_by,created_at) VALUES(?,'supersede-restore','pending',?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=CASE WHEN org_jobs.status IN ('running','failed') AND org_jobs.started_at IS NOT NULL THEN 'running' ELSE 'pending' END,params_json=excluded.params_json,progress_json=excluded.progress_json,error=NULL,finished_at=NULL",
             &[
                 restore_job_id(job_id).into(),
                 json(&window)?.into(),
@@ -444,7 +444,7 @@ impl Store<'_, '_> {
         }
         let now = self.now.clone();
         self.run(
-            "INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,'supersede-audience-repair','pending','{}',?,?) ON CONFLICT(id) DO UPDATE SET status='pending',progress_json=excluded.progress_json,error=NULL,finished_at=NULL",
+            "INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_at) VALUES(?,'supersede-audience-repair','pending','{}',?,?) ON CONFLICT(id) DO UPDATE SET status=CASE WHEN org_jobs.status IN ('running','failed') AND org_jobs.started_at IS NOT NULL THEN 'running' ELSE 'pending' END,progress_json=excluded.progress_json,error=NULL,finished_at=NULL",
             &[SUPERSEDE_REPAIR_JOB.into(), json(&RepairProgress { rowid: 0 })?.into(), now.into()],
         )?;
         Ok(Some(SUPERSEDE_REPAIR_JOB.to_owned()))

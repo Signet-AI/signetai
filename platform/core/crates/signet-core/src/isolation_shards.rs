@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compartments::FTS_BASES;
-use crate::executor::Tx;
+use crate::executor::{RepairTurn, Tx};
 use crate::isolation_contract::{
     FtsBase, FtsPartitionAction, FtsPartitionRequest, FtsPartitionResponse, IndexProjectMode,
     IndexProjectRequest, IndexProjectResponse, IsolationErrorCode, IsolationPrincipal,
@@ -346,7 +346,10 @@ impl JobFence {
     pub fn open(tx: &mut Tx<'_>, job_id: &str) -> Result<Self> {
         let job = query(
             tx,
-            "SELECT json_extract(params_json,'$.target.agentId') agent_id FROM org_jobs WHERE id=?",
+            &format!(
+                "SELECT {} agent_id FROM org_jobs WHERE id=?",
+                crate::isolation_authorization::JOB_AGENT
+            ),
             &[job_id.into()],
         )?;
         if job
@@ -388,7 +391,11 @@ fn vector_roots(tx: &mut Tx<'_>) -> Result<Vec<(MaintenanceProjection, &'static 
     Ok(roots)
 }
 
-pub fn prepare_fence_in_tx(tx: &mut Tx<'_>, fence: &JobFence, rows: u32) -> Result<FencePhase> {
+pub(crate) fn prepare_fence_in_tx(
+    tx: &mut Tx<'_>,
+    fence: &JobFence,
+    turn: &mut RepairTurn,
+) -> Result<FencePhase> {
     let job = fence.job_id();
     let roots = vector_roots(tx)?;
     for (projection, store) in &roots {
@@ -407,11 +414,10 @@ pub fn prepare_fence_in_tx(tx: &mut Tx<'_>, fence: &JobFence, rows: u32) -> Resu
             return Ok(FencePhase::WaitingVectorProjection);
         }
     }
-    let mut remaining = i64::from(rows.min(100));
     for _ in 0..3 {
         let mut prepared = true;
         for (projection, store) in &roots {
-            if remaining == 0 {
+            if !turn.has_work() {
                 return Ok(FencePhase::Preparing);
             }
             let base = projection_name(projection);
@@ -427,19 +433,13 @@ pub fn prepare_fence_in_tx(tx: &mut Tx<'_>, fence: &JobFence, rows: u32) -> Resu
                 .and_then(Value::as_str)
                 != Some("prepared")
             {
-                let (phase, updated) = vectors::step_job(tx, base, remaining)?;
-                remaining -= i64::try_from(updated).map_err(|e| Error::Invalid(e.to_string()))?;
-                if !matches!(phase, VectorRepairPhase::Prepared) {
-                    prepared = false;
-                }
+                prepared &= matches!(
+                    vectors::step_job(tx, base, turn)?,
+                    VectorRepairPhase::Prepared
+                );
             }
         }
-        if !prepared {
-            continue;
-        }
-        let (fts_prepared, updated) = tx.fts_prepare_fence(job, remaining)?;
-        remaining -= updated;
-        if fts_prepared {
+        if prepared && tx.fts_prepare_fence(job, turn)? {
             return Ok(FencePhase::Prepared);
         }
     }
@@ -882,6 +882,7 @@ struct BridgeFts {
     base: FtsBase,
     limit: Option<i64>,
     agent_id: Option<String>,
+    budget_micros: Option<u64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -940,11 +941,18 @@ pub fn bridge(tx: &mut Tx<'_>, op: &str, payload: &serde_json::Value) -> Result<
         }
         "shards.fts_repair_step" => {
             let input: BridgeFts = decode(payload)?;
-            encode(tx.fts_repair_step(
-                fts_base_name(input.base),
-                input.limit.unwrap_or(PAGE),
-                input.agent_id.as_deref(),
-            )?)
+            let base = fts_base_name(input.base);
+            let limit = input.limit.unwrap_or(PAGE);
+            let agent = input.agent_id.as_deref();
+            encode(match input.budget_micros {
+                Some(micros) => tx.fts_repair_turn(
+                    base,
+                    limit,
+                    agent,
+                    std::time::Duration::from_micros(micros),
+                )?,
+                None => tx.fts_repair_step(base, limit, agent)?,
+            })
         }
         "shards.fts_has_pending" => {
             let input: BridgeFts = decode(payload)?;
@@ -989,6 +997,21 @@ fn vector_writer_fingerprint(tx: &mut Tx<'_>) -> Result<Value> {
         .first("fingerprint")
         .cloned()
         .ok_or_else(|| Error::Invalid("vector_writer_fingerprint_missing".into()))
+}
+
+pub(crate) fn sync_removal_writers_in_tx(tx: &mut Tx<'_>) -> Result<()> {
+    let pending = tx.removals_pending()?;
+    let installed = query(
+        tx,
+        "SELECT instr(sql,'classify-cancelling')>0 removing FROM sqlite_master WHERE type='trigger' AND name='fts_admission_memories_fts_au'",
+        &[],
+    )?
+    .first("removing")
+    .and_then(Value::as_i64);
+    if installed.is_some_and(|removing| (removing != 0) != pending) {
+        tx.prepare_fts_writer()?;
+    }
+    bind_vector_writers_in_tx(tx)
 }
 
 pub fn bind_vector_writers_in_tx(tx: &mut Tx<'_>) -> Result<()> {
