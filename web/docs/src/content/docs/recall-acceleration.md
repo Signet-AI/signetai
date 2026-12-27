@@ -11,7 +11,7 @@ Recall reranks its best candidates with a small local cross-encoder model. By de
 signet accelerate
 ```
 
-This prints the detected GPU, the installed runtime files, and the runtimes configured in your workspace. Add `--json` for machine-readable output.
+This prints the detected GPU, the installed runtime files, and the runtimes configured in your workspace.
 
 ## Pick a runtime
 
@@ -33,7 +33,7 @@ signet remember "signet accelerate verification test"
 signet accelerate verify
 ```
 
-`verify` runs a recall and waits for the cross-encoder to answer on the configured device, up to `--timeout` seconds (default 120). It needs a memory that matches its test query, which is why the example saves one first. "Not verified" with an empty recall means the runtime wasn't checked, not that it is broken.
+`verify` runs a recall and waits for the cross-encoder to answer on the configured device. It needs a memory that matches its test query, which is why the example saves one first. "Not verified" with an empty recall means the runtime wasn't checked, not that it is broken.
 
 If the cross-encoder can't start on the runtime you chose, it falls back to the default one and the daemon log says why.
 
@@ -76,6 +76,4 @@ The reranker lives under `memory.pipelineV2.reranker`:
 | `device` | `default` | `default`, `cpu`, `cuda`, `metal` | Where the cross-encoder runs |
 | `useExtractionModel` | `false` | | Rerank with your configured LLM instead. Errors from this reranker fail the recall. |
 
-While the model is loading, busy, or too slow, recall ranks without it. `meta.reranker` in the recall response says which reranker ran, on which device, and why it fell back.
-
-See [Memory and recall](/memory/) for how reranking fits into recall.
+While the model is loading, busy, or too slow, recall ranks without it.

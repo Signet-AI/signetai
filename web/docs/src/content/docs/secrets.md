@@ -46,11 +46,9 @@ With the daemon running, the CLI usually queues the command and prints a job ID.
 signet secret exec-status <job-id>
 ```
 
-Without the daemon, the command runs directly and prints its result.
-
 Any program that receives a secret can disclose it. Treat its output as sensitive.
 
-Agents can do the same through the MCP tools [`secret_list`](/mcp/#secret_list) and [`secret_exec`](/mcp/#secret_exec).
+Agents can do the same through the MCP tools [`secret_list`](/mcp/#secret_list) and [`secret_exec`](/mcp/#secret_exec). For HTTP, see the [secrets API](/api/runtime-extensions/#secrets).
 
 ## External providers
 
@@ -70,21 +68,11 @@ signet secret bitwarden use bitwarden
 
 ## Storage and recovery
 
-Secrets are stored in `$SIGNET_WORKSPACE/.secrets/`. Keep this directory private and out of source control. When a system keychain is available, the key that decrypts them is stored there as `ai.signet.secrets`:
-
-- macOS: Keychain.
-- Windows: Credential Manager.
-- Linux: Secret Service, such as GNOME Keyring or KWallet.
-
-Protect `.secrets/` and its backups as you would the secrets themselves.
+Secrets are stored in `$SIGNET_WORKSPACE/.secrets/`. Keep this directory and its backups private and out of source control. When a system keychain is available (Keychain, Credential Manager, or a Linux Secret Service such as GNOME Keyring or KWallet), the key that decrypts them is stored there as `ai.signet.secrets`.
 
 To back up your secrets, copy `.secrets/`. If the key is in your keychain, back up that entry too; the secrets can't be decrypted without it.
 
 A keychain entry works only for the workspace path it was made for. Before you move a workspace, back up `.secrets/` and have the secret values ready, because Signet doesn't print them. If Signet can't read the secrets at the new path, remove `.secrets/` there, add your secrets again, and sign in to your AI providers again.
-
-## Use secrets over HTTP
-
-The routes under `/api/secrets` list, store, and delete secrets, run commands, and manage providers. See the [secrets API](/api/runtime-extensions/#secrets).
 
 ## Troubleshooting
 
@@ -92,4 +80,4 @@ The routes under `/api/secrets` list, store, and delete secrets, run commands, a
 
 Unlock your system keychain, then retry.
 
-On macOS, if the login keychain is already unlocked, open Keychain Access and give the program that needs it access to the `ai.signet.secrets` item: the `signet` executable for the CLI, or the bundled Bun runtime for Signet Desktop. When you save an API key or sign in to a provider in the dashboard, Signet can ask for access itself. Choose **Always Allow**; a one-time **Allow** does not last.
+On macOS, if the login keychain is already unlocked, open Keychain Access and give the program that needs it access to the `ai.signet.secrets` item: the `signet` executable for the CLI, or the bundled Bun runtime for Signet Desktop. If macOS asks for access, choose **Always Allow**; a one-time **Allow** does not last.

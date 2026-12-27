@@ -63,8 +63,6 @@ The `signet_save_note` MCP tool saves a note for Codex's memory; see [MCP](/mcp/
 | Variable | Effect |
 |---|---|
 | `CODEX_HOME` | Codex state folder the connector writes to. Default `~/.codex` |
-| `CODEX_CLI_PATH` | Codex executable to try first |
-| `SIGNET_CODEX_DISABLE_NATIVE_PLUGIN` | `1` uses the compatibility install |
 | `SIGNET_SESSION_START_TIMEOUT`, `SIGNET_PROMPT_SUBMIT_TIMEOUT` | How long the session-start and prompt hooks wait. See [Hook timeouts](/configuration/environment/#hook-timeouts) |
 | `SIGNET_BYPASS=1` or `SIGNET_NO_HOOKS=1` | Turns off every Signet hook |
 
@@ -89,14 +87,12 @@ Start a Codex session and ask what it knows about you from Signet. The answer sh
 signet disconnect codex
 ```
 
-Disconnect removes the Signet plugin, hooks, MCP entry, and skill links from `$CODEX_HOME`. It then deletes the stored connector key, if there is one, and requests its revocation.
-
-It keeps Codex's own memory files, everything already in Signet, and any session evidence still waiting to upload. Pass `--purge-outbox` to delete that evidence.
+Disconnect removes the Signet plugin, hooks, MCP entry, and skill links from `$CODEX_HOME`. It keeps Codex's own memory files and everything already in Signet.
 
 ## Troubleshooting
 
 **Signet hooks do not run in Codex or ChatGPT.** Restart Codex and trust the Signet hooks in the review prompt.
 
-**Codex finds no Signet plugin.** The connector could not run `codex plugin` and used the compatibility install. Check for `[mcp_servers.signet]` in `config.toml`. To use the native plugin, set `CODEX_CLI_PATH` to a Codex executable that supports `codex plugin`, then run `signet connect codex` again.
+**Codex finds no Signet plugin.** The connector could not run `codex plugin` and used the compatibility install. To use the native plugin, set `CODEX_CLI_PATH` to a Codex executable that supports `codex plugin`, then run `signet connect codex` again.
 
 **Session start is slow or returns only identity files.** The daemon did not answer in time. Check `signet status`, or raise `SIGNET_SESSION_START_TIMEOUT` as described under [Configuration](#configuration).

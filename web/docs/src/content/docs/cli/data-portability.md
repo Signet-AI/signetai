@@ -27,9 +27,8 @@ Exports identity files, `agent.yaml`, memories, entities, relations, and install
 
 - You do not need to stop the daemon.
 - Use a new output path or, without `--json`, an empty directory.
-- If export fails with `EXPORT_PUBLISH_UNSUPPORTED`, write to a filesystem that supports hard links.
 
-In a claimed organization, an export through the running daemon contains only what the signed-in owner can read, and its manifest has `audienceScoped: true`. Run it on the instance host as `signet export --local`, after the owner runs `signet login` there. It is not a full backup.
+In a claimed organization, an export through the running daemon contains only what the signed-in owner can read. Run it on the instance host as `signet export --local`, after the owner runs `signet login` there. It is not a full backup.
 
 ### `signet export bundle` against an organization
 
@@ -42,7 +41,7 @@ Streams your organization evidence as newline-delimited JSON (`signet-org-ndjson
 | `--max-bytes <n>` | 64 MiB | Stop if the export grows past this size. |
 | `-o, --output <path>` | stdout | Write to a file. The file appears only when the export completes. |
 
-`--include-embeddings` is refused: organization exports contain evidence, not derived vectors. See [Administration](/organization/administration/) for evidence export and import.
+See [Administration](/organization/administration/) for evidence export and import.
 
 ### `signet import` on a personal workspace
 
@@ -55,8 +54,6 @@ Restores a bundle into the workspace database.
 
 - Stop the daemon first with `signet daemon stop`, and start it again after the import.
 - Identity files, `agent.yaml`, and skill files in the bundle replace the ones in the workspace. Back those up first.
-- A database that belongs to a claimed organization refuses offline import with `org_policy`.
-- If restoring records fails, none are imported. If writing a file fails afterward, the records stay.
 - A memory whose ID already exists is skipped.
 - Vectors that do not match the target's embedding model are skipped, but their memories are still imported. Run [`signet embed backfill`](#audit-embedding-coverage) afterward to create the missing ones.
 
@@ -72,7 +69,7 @@ Uploads source evidence. It never restores memories, entities, or relations as a
 | `--as-evidence` | Required for `.json`, `.jsonl`, and `.ndjson` files. Stores them as evidence. |
 | `--json` | Print a JSON acknowledgment. |
 
-- Pass `--classification` or `--unclassified`. With neither, the command asks in a terminal and fails with `classification_required` in scripts.
+- In scripts, pass `--classification` or `--unclassified`.
 - The input must be one file of at most 16 MiB, not a directory.
 
 Every export can contain private identity and memory data. Encrypt it at rest.
@@ -113,7 +110,7 @@ signet sources imports status <job-id> --agent <id> --watch
 | Command | What it does |
 |---|---|
 | `signet sources imports list` | List import jobs. |
-| `signet sources imports status <jobId>` | Show one job. `--watch` follows it for about a minute, or until it finishes. |
+| `signet sources imports status <jobId>` | Show one job. `--watch` follows its progress. |
 | `signet sources imports pause <jobId>` | Pause it. |
 | `signet sources imports resume <jobId>` | Resume it. |
 | `signet sources imports retry <jobId>` | Retry it. |
@@ -123,10 +120,9 @@ signet sources imports status <job-id> --agent <id> --watch
 All of them require `--agent <id>`. `list`, `status`, and the control commands also accept `--json`.
 
 - A conversation already imported with the same content is counted as `duplicate`. The same conversation with different content is rejected as `conversation_identity_conflict`.
-- Job states: `staging`, `inventorying`, `queued`, `running`, `paused`, `completed`, `completed_with_rejections`, `cancelled`, `failed`.
 - Removing the source also deletes its conversations, except ones another import contains.
 
-Size limits and disk-space rules are in the [import API](/api/documents-sources/#durable-transcript-imports).
+Job states, size limits, and disk-space rules are in the [import API](/api/documents-sources/#durable-transcript-imports).
 
 ## Schema and vector migrations
 
@@ -175,4 +171,4 @@ signet embed backfill --model-mismatch --dry-run
 | `--json` | off | Print JSON. |
 | `--wait` | off | Organization targets: wait for the job. |
 
-Locally, both commands exit `5` when the daemon is [not running](/cli/environment/#daemon-not-running). Against a signed-in organization they run as tracked jobs and refuse `--all` and `--model-mismatch`; run those on the host with `--local`.
+Against a signed-in organization, these commands run as tracked jobs and refuse `--all` and `--model-mismatch`; run those on the host with `--local`.

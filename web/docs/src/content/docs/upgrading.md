@@ -37,7 +37,7 @@ signet daemon restart
 
 If the check reports an error, fix that before you install. Always restart after installing. Until you do, the old version can keep running.
 
-`signet update install` installs the new version with npm, pnpm, Bun, or Yarn, or as a native download that it verifies first. It then refreshes built-in skills and the hooks of every connected harness.
+`signet update install` also refreshes built-in skills and the hooks of every connected harness.
 
 ## Verify the running daemon
 
@@ -47,7 +47,7 @@ signet status
 curl -sS http://127.0.0.1:3850/health/ready
 ```
 
-`signet --version` is the installed version. In the response to the last command, `version` is the version the daemon is running. If they differ, restart the daemon. `status` should be `ready`; if it is `not_ready`, `reasons` says why. Use your own address if the daemon is not on the default port.
+`signet --version` is the installed version. In the response to the last command, `version` is the version the daemon is running. If they differ, restart the daemon. `status` should be `ready`; if it is `not_ready`, `reasons` says why.
 
 Then save and recall a memory to confirm that it works end to end.
 
@@ -94,19 +94,7 @@ updates:
   channel: stable
 ```
 
-Restart the daemon after editing the file by hand.
-
-## Command reference
-
-| Command | What it does |
-|---|---|
-| `signet update` | Checks for an update now. |
-| `signet update check [-f, --force]` | Checks for an update. Without `--force`, the result can be up to an hour old. |
-| `signet update install` | Installs the newest version on your channel. |
-| `signet update status` | Shows automatic-install settings, a version waiting for a restart, and the last automatic install or error. |
-| `signet update channel [channel]` | Shows or sets the channel. |
-| `signet update enable [-i, --interval <seconds>]` | Turns on automatic installation. |
-| `signet update disable` | Turns it off. |
+Restart the daemon after editing the file by hand. Every update command is in [`signet update`](/cli/operations/#signet-update).
 
 ## Desktop app
 
@@ -135,7 +123,7 @@ If you relied on that, other devices can no longer connect after the update, and
 - For your own devices, run `signet remote enable`. See [Use Signet from another device](/getting-started/setup/#use-signet-from-another-device).
 - For a shared deployment, set `auth.mode: team`. See [Authentication](/auth/).
 
-The Docker image sets `auth.mode: team` for a new workspace. A mounted workspace whose `agent.yaml` says `local` is affected.
+A workspace mounted in Docker is affected too if its `agent.yaml` says `local`.
 
 ## Roll back
 

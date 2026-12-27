@@ -81,11 +81,9 @@ The daemon also reads `MEMORY.md` and `USER.md` from `<hermes home>/memories/`, 
 
 ## Configuration
 
-The provider uses the daemon, credential, and agent saved by `signet connect`. Without a saved connection, it uses `SIGNET_DAEMON_URL`, then `http://127.0.0.1:3850`. Without a saved agent, it uses the daemon's default agent. To change the agent, run `signet connect hermes-agent --agent <id-or-name>` again.
+The provider uses the daemon, credential, and agent saved by `signet connect`. To change the agent, run `signet connect hermes-agent --agent <id-or-name>` again.
 
-`SIGNET_AGENT_WORKSPACE` sets the project the provider reports for a session. When it is unset, the provider uses the agent's workspace directory if there is one, and otherwise the Hermes working directory.
-
-Installer variables such as `SIGNET_AGENT_READ_POLICY` are listed in [Environment variables](/configuration/environment/).
+`SIGNET_AGENT_WORKSPACE` sets the project the provider reports for a session. Other variables are listed in [Environment variables](/configuration/environment/).
 
 ## Check that it works
 
@@ -106,15 +104,14 @@ Add `--profile <name>` for a profile install. This:
 - removes the provider copies that Signet installed
 - restores the previous `memory.provider`
 - removes Signet's lines from `.env` and restores the `SIGNET_*` settings you had before, except Signet API keys
-- deletes the stored connector credential, if any, and requests its revocation
 
-Memories, transcripts, and the copies of Hermes memory files stay in Signet. Session evidence that has not been uploaded is kept unless you pass `--purge-outbox`.
+Memories, transcripts, and the copies of Hermes memory files stay in Signet.
 
 ## Troubleshooting
 
 **Connect fails with "not activated in Hermes config".** Signet could not safely edit `config.yaml`. Put `provider: signet` on its own indented line under `memory:`, then connect again.
 
-**Hermes reports an unknown tool for `memory_search` or another Signet tool.** The provider copy is stale or Hermes was not restarted. Run `signet connect hermes-agent` again, restart Hermes, and run `signet doctor hermes`.
+**Hermes reports an unknown tool for `memory_search` or another Signet tool.** Run `signet connect hermes-agent` again, restart Hermes, and run `signet doctor hermes`.
 
 **Install fails with a group policy error.** `SIGNET_AGENT_READ_POLICY` is `group` but no group is set. Set `SIGNET_AGENT_POLICY_GROUP`, or create the agent first with `signet agent create`.
 

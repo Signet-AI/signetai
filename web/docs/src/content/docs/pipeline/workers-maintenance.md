@@ -13,7 +13,7 @@ Most workers run when `memory.pipelineV2` is enabled and not paused. Retention r
 
 ## Document ingest
 
-The document worker fetches or reads each queued document, splits it into overlapping chunks, and saves the text chunks as memories linked to the document. If processing fails, the document's status is `failed` with the error text, even while another attempt is queued.
+The document worker fetches or reads each queued document, splits it into overlapping chunks, and saves the text chunks as memories linked to the document. If processing fails, the document's status is `failed` with the error text.
 
 See [Documents](/documents/) for submitting documents, statuses, and chunk settings.
 
@@ -32,7 +32,7 @@ When a soft-deleted memory expires, its embeddings and entity mentions are delet
 
 ## Maintenance
 
-The maintenance worker checks the job queue, full-text index, embeddings, storage, duplicates, and graph on a timer (every 30 minutes by default). It combines the results into a health score from 0 to 1 and, by default, runs recommended repairs. It can:
+The maintenance worker checks the job queue, full-text index, embeddings, storage, duplicates, and graph on a timer and, by default, runs recommended repairs. It can:
 
 - re-embed memories with missing or outdated embeddings;
 - requeue dead jobs and release stale leases;
@@ -42,11 +42,9 @@ The maintenance worker checks the job queue, full-text index, embeddings, storag
 
 Set `autonomous.maintenanceMode: observe` to log recommendations without running them. Settings are under [Maintenance](/configuration/pipeline/#maintenance), and [Diagnostics](/diagnostics/) covers running repairs by hand.
 
-When [aspect decay](/knowledge-graph/#aspect-weights-and-maintenance) is enabled, the worker also lowers the weight of stale aspects.
-
 ## Embedding tracker
 
-The embedding tracker finds memories that have no embedding, whose content changed, or that were embedded with a different model, and embeds them. A memory that fails is retried later.
+The embedding tracker finds memories that have no embedding, whose content changed, or that were embedded with a different model, and embeds them.
 
 After you change the embedding model and restart, the daemon builds a new index in the background. Recall uses the old index until the new one is ready. Settings are under [Embedding tracker](/configuration/pipeline/#embedding-tracker).
 

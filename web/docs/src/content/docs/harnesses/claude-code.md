@@ -55,8 +55,6 @@ See the [MCP server reference](/mcp/) for the tools.
 | `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session and normally queues capture of its transcript file. |
 | `SessionStart`, `Stop` | [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake) | Waits in the background and wakes an idle session when another agent sends it a direct message. See [Direct-message wake](/hooks/#direct-message-wake). |
 
-`Stop` is a turn boundary and `SessionEnd` is a final boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
-
 ## Configuration
 
 | Variable | Effect |
@@ -80,7 +78,7 @@ Set these in the environment Claude Code starts from. After you change a timeout
 signet disconnect claude-code
 ```
 
-Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill symlinks it made. Your own hooks and skills and captured session evidence stay. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
+Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill symlinks it made. Your own hooks and skills and captured session evidence stay.
 
 ## Troubleshooting
 

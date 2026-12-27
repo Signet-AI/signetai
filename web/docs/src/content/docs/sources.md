@@ -11,7 +11,7 @@ Signet also indexes some harnesses' own memory files without any setup: Codex's 
 
 To add a source from the dashboard, follow [Connect sources and import documents](/getting-started/connect-sources/). This page covers what each kind of source indexes, the CLI commands, and how updates and removal work. For every flag, see [`signet sources`](/cli/integrations-security/#signet-sources); for HTTP requests, see the [Documents and sources API](/api/documents-sources/).
 
-Start the daemon before you add a GitHub, Notion, or Discord source. If it was off, start it and run the same command again.
+Start the daemon before you add a GitHub, Notion, or Discord source.
 
 ## Obsidian
 
@@ -21,7 +21,7 @@ signet sources add obsidian /path/to/ObsidianVault --exclude "private/**" --excl
 signet sources list
 ```
 
-Signet indexes the Markdown files below the vault root. It skips hidden files and folders, including `.obsidian/` and `.trash/`. Repeat `--exclude` for anything else that should stay out of recall; the dashboard form has no exclude field. Attachments and other non-Markdown files are not indexed. If you connect a vault inside another vault, its notes belong only to the inner one.
+Signet indexes the Markdown files below the vault root. It skips hidden files and folders, including `.obsidian/` and `.trash/`. Repeat `--exclude` for anything else that should stay out of recall. Attachments and other non-Markdown files are not indexed.
 
 The vault's folders and files also become entities in the knowledge graph, and wiki links become links between them.
 
@@ -51,7 +51,7 @@ signet secret put NOTION_TOKEN
 signet sources add notion --token-ref NOTION_TOKEN --name "Team Notion"
 ```
 
-Signet indexes the pages the integration can read, most recently edited first, up to `--max-pages` per sync (default 500, maximum 10,000). Comments and file attachments are not indexed. A page you delete or stop sharing is removed on a later sync.
+Signet indexes the pages the integration can read, most recently edited first, up to `--max-pages` per sync (default 500). Comments and file attachments are not indexed. A page you delete or stop sharing is removed on a later sync.
 
 ## Discord
 
@@ -72,7 +72,7 @@ The dashboard form covers a single guild in `rest` mode. For the rest, use the [
 
 ## Web pages
 
-Add a public `http(s)` page from the dashboard (**Import → Web page**) or with [`POST /api/sources/web`](/api/documents-sources/#post-apisourcesweb). Signet stores the readable text as Markdown, with metadata such as title, author, and dates. The page must be HTML. Signet does not run its JavaScript.
+Add a public `http(s)` page from the dashboard (**Import → Web page**) or with [`POST /api/sources/web`](/api/documents-sources/#post-apisourcesweb). Signet stores the readable text as Markdown. The page must be HTML. Signet does not run its JavaScript.
 
 ## Imported files
 
@@ -86,7 +86,7 @@ Import agent transcripts written by [`signet export transcripts`](/cli/data-port
 signet sources import ./claude.jsonl ./codex.jsonl --kind transcripts --schema signet --agent default
 ```
 
-The agent you pass owns the imported conversations, whatever agent the file names. To follow, pause, retry, or cancel an import, see [Import exported transcripts](/cli/data-portability/#import-exported-transcripts).
+The agent you pass owns the imported conversations. To follow, pause, retry, or cancel an import, see [Import exported transcripts](/cli/data-portability/#import-exported-transcripts).
 
 ## Snapshots
 
@@ -100,15 +100,13 @@ A snapshot holds what Signet indexed from one source, so you can move it to anot
 ## Updates
 
 - **Obsidian vaults and harness memory files** are scanned continuously while the daemon runs.
-- **Notion sources** normally sync about every five minutes.
+- **Notion sources** sync on their own.
 - **GitHub, web, and Discord `rest` and `desktop-cache` sources** sync when you add them, change their settings, or re-index them. Re-index to pick up new content.
 - **Discord `gateway-tail`** follows changes while the daemon runs.
 
 Re-index a source from its row on the dashboard or with [`POST /api/sources/:sourceId/reindex`](/api/documents-sources/#post-apisourcessourceidreindex). To change its settings, use [`PATCH /api/sources/:sourceId`](/api/documents-sources/#patch-apisourcessourceid).
 
-A note you delete, empty, or exclude leaves the index after the next full scan of the vault. A renamed note is indexed under its new path.
-
-If a change removes text that a Dreaming claim quotes, the claim stays and is flagged for review.
+A note you delete, empty, or exclude leaves the index after the next full scan of the vault.
 
 ## Health
 
@@ -143,7 +141,7 @@ With authentication on:
 | Import files | `documents`; importing by filesystem path also needs an admin connection from the daemon's machine |
 | Import transcripts | `modify` for the target agent |
 
-In an organization, a source belongs to the agent and author that connected it. If an older source has no owner, an administrator can reconnect it to give it one.
+In an organization, a source belongs to the agent and author that connected it.
 
 ## Retired connectors API
 

@@ -5,7 +5,7 @@ description: "How the daemon talks to the process that owns the workspace databa
 
 The daemon sends database work as jobs to one child process, the DB owner. The owner holds the workspace file lock, opens the database through the Rust core binding, and runs each job. If the owner is down, the job fails; nothing runs it somewhere else.
 
-The code lives in `platform/daemon/src/db/owner/`. `protocol.ts` there is the authority for every type named on this page.
+The code lives in `platform/daemon/src/db/owner/`. `protocol.ts` there is the authority for every type named on this page, and `DbOwnerClient` is the daemon's only interface to the owner.
 
 ## Ownership and epochs
 
@@ -83,19 +83,6 @@ The owner sends:
 - If a running owner exits unexpectedly, unfinished jobs already sent to it fail with `DbOwnerDiedError`. The next submission can start a replacement.
 
 No dispatched job is replayed. An interrupted transaction rolls back; a write that committed just before the owner died can have an unknown outcome for its caller. When the owner is unavailable, HTTP routes return 503 with the error `code`, a `retryable` flag, and `Retry-After`.
-
-## Client surface
-
-`DbOwnerClient` is the daemon's only interface to the owner:
-
-- `start()` launches the process and waits for `ready`.
-- `initialize(agentsDir?)` runs the initialization job, including migrations. Its success establishes database readiness.
-- `submit(request, options)` returns the job envelope and a typed result handle.
-- `awaitResult(handle, timeoutMs?)` waits for a result and cancels on the optional timeout.
-- `cancel(jobId)` requests cancellation.
-- `health()` reports the owner's state, queues, and last error without touching SQLite.
-- `setWriteBlocked(blocked)` and `retireWrites()` send the matching commands.
-- `close()` sends `shutdown`.
 
 ## Migration startup
 

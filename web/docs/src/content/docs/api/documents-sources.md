@@ -53,8 +53,7 @@ in the request.
 
 When a `url` request matches an existing document in the same agent, project,
 and classification that is not `failed` or deleted, the route returns `200` with that
-document and its current status. If an unfinished document has no ingest job,
-the request queues one and also returns its `jobId`:
+document and its current status:
 
 ```json
 { "id": "existing-uuid", "status": "chunking", "deduplicated": true }
@@ -67,7 +66,7 @@ the request queues one and also returns its `jobId`:
 | `400` | Invalid JSON, invalid `source_type`, or missing `content`/`url`. |
 | `401` | No authenticated author. |
 | `403` | Agent or project scope refused. |
-| `500` | The request failed. If the daemon lost the reply, the document may still be stored; check `GET /api/documents` before you retry. |
+| `500` | The request failed. The document may still be stored; check `GET /api/documents` before you retry. |
 
 ### GET /api/documents
 
@@ -196,8 +195,8 @@ or update a source and queue an index job. They return `202`:
 
 Posting the same root, guild set, repo set, `tokenRef`, or URL again updates the
 existing source and returns `created: false`; omitted fields keep their stored
-values. If a job with the same settings is already queued or running, `job` is
-that job.
+values.
+
 Validation failures return `400` with an `error` message and do not change the
 source. Indexing runs after the response, so fetch and sync failures do not
 appear in it.
@@ -819,9 +818,7 @@ acknowledged byte count.
 
 Resending a stored chunk with identical bytes is safe and returns the current
 offset. An offset conflict or a stale generation returns `409`; read
-`upload_offset` from `GET /api/sources/imports/:jobId` to resume. A checksum
-mismatch, a negative offset, or an empty chunk returns `400`, and an oversized
-chunk returns `413`.
+`upload_offset` from `GET /api/sources/imports/:jobId` to resume.
 
 ### POST /api/sources/imports/:jobId/files/:fileId/finalize
 
@@ -935,9 +932,8 @@ Return the job's record counts by outcome.
 ### GET /api/sources/imports/export/transcripts
 
 Export the agent's stored conversations, one record at a time, in the
-`signet-export` shape. Text without role markers exports as one message with
-role `unknown`. Conversations with no message text are left out. Records over the
-import size limits are still exported, but an import rejects them.
+`signet-export` shape. Conversations with no message text are left out. Records
+over the import size limits are still exported, but an import rejects them.
 
 **Query parameters**
 
@@ -952,5 +948,5 @@ import size limits are still exported, but an import rejects them.
 | `json` | `false` | `true` returns a JSON array (`application/json`); otherwise NDJSON (`application/x-ndjson`). |
 | `agentId` | | Must match the resolved agent, or the route returns `403`. |
 
-Invalid bounds return `400 invalid export bounds`. A failure after streaming
+A failure after streaming
 starts ends the output with `{ "kind": "error", "error": "Transcript export failed" }`.

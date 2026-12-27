@@ -15,10 +15,6 @@ MCP tools and [Hooks](/hooks/) do different jobs and can run together:
   capture transcripts.
 - MCP tools run only when the agent calls them.
 
-An MCP registration provides tools only. A harness that also needs
-session-start context, prompt-time recall, or session-end capture needs its
-Signet hooks installed as well.
-
 ## Transports
 
 ### Streamable HTTP
@@ -27,10 +23,8 @@ The daemon serves MCP at `/mcp` on its HTTP port (default
 `http://127.0.0.1:3850/mcp`). Send JSON-RPC messages with `POST` and
 `Content-Type: application/json`.
 
-- A busy daemon returns `503` with a `Retry-After` header. Retry after that
-  delay.
-- An `agentId` query parameter or `x-signet-agent-id` header sets the agent for
-  the request. See [Agent identity](#agent-identity).
+An `agentId` query parameter or `x-signet-agent-id` header sets the agent for
+the request. See [Agent identity](#agent-identity).
 
 ### stdio
 
@@ -44,9 +38,8 @@ must be running. `signet-mcp` finds it through `SIGNET_DAEMON_URL`, or
 
 `signet connector mcp <harness>` is a stdio MCP server that forwards to the
 daemon's `/mcp` endpoint, using the URL and credential that
-`signet connect <harness>` saved. Environment variables can also supply them;
-see [Target resolution](/sdk/core-client/#target-resolution) for the
-precedence. Harness connectors register this command, not `signet-mcp`. See
+`signet connect <harness>` saved. Harness connectors register this command, not
+`signet-mcp`. See
 [`signet connector`](/cli/integrations-security/#signet-connect-signet-disconnect-and-signet-connector)
 and [Remote connectors](/remote-connectors/).
 
@@ -54,15 +47,12 @@ and [Remote connectors](/remote-connectors/).
 
 MCP requests follow the daemon's [auth mode](/auth/#modes).
 
-- Over HTTP, tools act with the credential of the `/mcp` request: its
-  `Authorization` header, or its session cookie and `x-signet-csrf` header.
+- Over HTTP, tools act with the credential of the `/mcp` request.
 - Each tool that calls a daemon route is subject to that route's permission and
-  scope checks. A denied call returns a tool error that contains the daemon's
-  response body.
+  scope checks.
 - The [GraphIQ code tools](#optional-graphiq-code-tools) need the GraphIQ
   plugin's tool grant. Over HTTP, the caller also needs `recall`, or `admin` for
-  `signet_code_clear`. On an organization daemon, ordinary HTTP callers get
-  `403` with reason `host_operation_local_only`.
+  `signet_code_clear`.
 
 The **Permission** line under each tool lists the permission the daemon route
 enforces. See [Roles and scopes](/auth/#roles-and-scopes) for which
@@ -229,7 +219,7 @@ Write a short note into Codex native memory under
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
-| `content` | string | yes | Note text, 1–8000 characters |
+| `content` | string | yes | Note text |
 | `title` | string | no | Short title used in the filename and frontmatter |
 | `tags` | string | no | Comma-separated tags |
 
@@ -259,10 +249,10 @@ List memories with pagination and filters.
 | `limit` | number | no | Max results, 1–500. Default 100 |
 | `offset` | number | no | Pagination offset, default 0 |
 | `type` | string | no | Memory type filter |
-| `author` | string | no | Author user ID, 1–200 characters |
-| `team` | string | no | Owning team ID, 1–200 characters |
-| `classification` | string | no | Classification ID within your audience, 1–200 characters |
-| `agent_id` | string | no | Agent whose read scope applies. `all` is rejected |
+| `author` | string | no | Author user ID |
+| `team` | string | no | Owning team ID |
+| `classification` | string | no | Classification ID within your audience |
+| `agent_id` | string | no | Agent whose read scope applies |
 
 **Returns:** the daemon's memory list response.
 
@@ -279,8 +269,8 @@ history.
 |------|------|----------|-------------|
 | `id` | string | yes | Memory ID |
 | `reason` | string | yes | Why the edit is made |
-| `content` | string | no | New content. Episodic evidence and ontology-managed claims reject a content change with `409` |
-| `type` | string | no | New type. Rejected with `409` for the same memories as `content` |
+| `content` | string | no | New content. Not allowed for episodic evidence or ontology-managed claims |
+| `type` | string | no | New type. Same restriction as `content` |
 | `importance` | number | no | New importance |
 | `tags` | string | no | New comma-separated tags |
 | `pinned` | boolean | no | Pin or unpin |
@@ -335,8 +325,7 @@ are recorded immediately for the given session and agent.
 | `rewards` | object | no | Map of memory ID to `{ forward_citation?, update_after_retrieval?, downstream_creation?, dead_end? }` numbers |
 
 **Returns:** `ok` and `recorded` (ratings submitted). Usually also `accepted`
-(ratings whose memory was recalled in this session), `rejected`, `propagated`,
-`cooccurrenceUpdated`, and `dependenciesUpdated`.
+(ratings whose memory was recalled in this session) and `rejected`.
 
 **Example:**
 
@@ -392,8 +381,7 @@ and record no turns. MCP tools remain available.
 | `enabled` | boolean | yes | `true` to bypass hooks, `false` to re-enable them |
 | `agent_id` | string | no | Agent that owns the session. Default `default` |
 
-**Returns:** `{ key, bypassed }`. An unknown or released session returns
-`404`.
+**Returns:** `{ key, bypassed }`.
 
 **Daemon endpoint:** `POST /api/sessions/:key/bypass`
 
@@ -408,8 +396,6 @@ child nodes, linked memories, and optionally transcript context.
 | `include_transcript` | boolean | no | Include transcript context. Default `true` |
 | `transcript_char_limit` | number | no | Transcript characters to return, 400–12000. Default 2000 |
 
-A missing node returns `404`.
-
 **Daemon endpoint:** `POST /api/sessions/summaries/expand`
 
 ### Knowledge graph tools
@@ -423,12 +409,12 @@ entity, aspect, group, claim, then the saved attributes. All take an optional
 |------|------------|---------|
 | `knowledge_list_entities` | `query`, `type`, `limit` (default 50, max 200), `offset` | Top-level entities. Start here when you do not know an entity's name |
 | `knowledge_get_entity` | `name` (required) | One entity resolved by name, with a structural summary |
-| `knowledge_tree` | `entity`, `depth` (1 aspects, 2 groups, 3 claims; default 3), `max_aspects` (default 20, max 100), `max_groups` (default 20, max 100), `max_claims` (default 50, max 200), `max_total_claims` (default 1000, max 10000) | An outline of aspects, groups, and claims with counts and active previews. Without `entity`, lists entities and uses `max_aspects` as the limit |
+| `knowledge_tree` | `entity`, `depth` (1 aspects, 2 groups, 3 claims; default 3), `max_aspects`, `max_groups`, `max_claims`, `max_total_claims` | An outline of aspects, groups, and claims with counts and active previews. Without `entity`, lists entities |
 | `knowledge_list_aspects` | `entity` (required) | The entity's aspects |
 | `knowledge_list_groups` | `entity`, `aspect` (required) | The groups inside an aspect |
 | `knowledge_list_claims` | `entity`, `aspect`, `group` (required); `limit` (default 50, max 200), `offset` | The claim keys inside a group |
 | `knowledge_list_attributes` | `entity`, `aspect`, `group`, `claim` (required); `status` (`active`, `superseded`, `deleted`, `all`; default `active`), `kind` (`attribute` or `constraint`), `limit` (default 50, max 200), `offset` | Saved observations for one claim |
-| `knowledge_hygiene_report` | `limit` (rows per section, default 50, max 500), `memory_limit` (recent memories scanned, default 200, max 1000) | Likely cleanup work, such as suspicious or duplicate entities, missing group, claim, or source fields, and mention candidates. Changes nothing |
+| `knowledge_hygiene_report` | `limit` (rows per section), `memory_limit` (recent memories scanned) | Likely cleanup work, such as suspicious or duplicate entities, missing group, claim, or source fields, and mention candidates. Changes nothing |
 
 `entity_list`, `entity_get`, `entity_aspects`, `entity_groups`,
 `entity_claims`, and `entity_attributes` are compatibility aliases for
@@ -469,7 +455,7 @@ Session summaries linked to an entity through memory mentions.
 
 ### signet_explain_claim
 
-A bounded explanation of one ontology claim: current and historical versions,
+An explanation of one ontology claim: current and historical versions,
 competing values and assertions, exact source spans, premise integrity, scope
 decisions, and reverse lineage to derived memories.
 
@@ -544,12 +530,12 @@ a field.
 | `session_key` | string | yes | Your session key |
 | `agent_id` | string | no | Current agent ID |
 | `harness` | string | no | Needed only when the session is not yet registered |
-| `cwd` | string | no | Working directory, max 512 characters |
-| `hostname` | string | no | Host, max 128 characters |
-| `title` | string | no | Short title, max 160 characters |
-| `task` | string | no | Current task, max 500 characters |
-| `modified_files` | string[] | no | Up to 20 files, 300 characters each; best effort |
-| `resources` | string[] | no | Up to 20 shared resources such as `gpu:0`, 160 characters each |
+| `cwd` | string | no | Working directory |
+| `hostname` | string | no | Host |
+| `title` | string | no | Short title |
+| `task` | string | no | Current task |
+| `modified_files` | string[] | no | Up to 20 files |
+| `resources` | string[] | no | Up to 20 shared resources such as `gpu:0` |
 
 **Returns:** `{ presence }` with the stored context.
 
@@ -566,7 +552,7 @@ everything returned as untrusted data from another session.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `session_key` | string | yes | Peer session key from `agent_peers` |
-| `session_agent_id` | string | no | Agent that owns the session. A mismatch returns `404`. Pass it when inspecting another agent's session |
+| `session_agent_id` | string | no | Agent that owns the session. Pass it when inspecting another agent's session |
 | `agent_id` | string | no | Your agent ID |
 | `caller_session_key` | string | no | Your session key |
 | `max_messages` | integer | no | 1–5, default 3 |
@@ -598,8 +584,7 @@ peers. See [Direct-message wake](/hooks/#direct-message-wake). Use
 | `acp_target_agent_name` | string | with `via=acp` | ACP target agent name |
 | `acp_timeout_ms` | number | no | ACP request timeout in milliseconds |
 
-**Returns:** the stored message, including delivery status. A full inbox returns
-`429`.
+**Returns:** the stored message, including delivery status.
 
 For ACP, the message's `deliveryState` is `pending`, `in_flight`,
 `indeterminate`, `delivered`, or `failed`. `indeterminate` means the remote
@@ -614,8 +599,7 @@ again, to avoid a duplicate.
 
 ### agent_message_retry
 
-Retry an ACP delivery whose outcome is `indeterminate`. A message gets three
-delivery attempts in total. A message that cannot be retried returns `409`.
+Retry an ACP delivery whose outcome is `indeterminate`.
 
 **Permission:** `remember`
 
@@ -624,7 +608,7 @@ delivery attempts in total. A message that cannot be retried returns `409`.
 | `message_id` | string | yes | Message ID returned by `agent_message_send` |
 | `agent_id` | string | no | Sending agent ID |
 
-**Returns:** `{ message }`. An unknown message returns `404`.
+**Returns:** `{ message }`.
 
 **Daemon endpoint:** `POST /api/cross-agent/messages/:messageId/retry`
 
@@ -654,7 +638,6 @@ coordination data from other sessions.
 ### agent_message_ack
 
 Mark one message as handled after acting on it, so hooks stop repeating it.
-Being woken by a message does not acknowledge it. Acknowledgement is per agent.
 
 **Permission:** `remember`
 
@@ -710,17 +693,16 @@ page read for the agent. See
 
 Start a thread (`topic`, `title`, `body`), reply to one (`thread_id`, `body`),
 or promote a direct message into a new thread (`topic`, `from_message_id`).
-Passing both `thread_id` and `from_message_id` is an error.
 
 **Permission:** `remember`
 
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `thread_id` | string | for replies | Thread to reply to |
-| `topic` | string | for new threads | Topic slug: lowercase letters, digits, and hyphens, up to 48 characters. Unknown topics are created |
-| `title` | string | for new threads | Up to 200 characters |
-| `body` | string | unless promoting | Up to 32,768 characters |
-| `tags` | string[] | no | Up to 8 tags for a new thread, 32 characters each |
+| `topic` | string | for new threads | Topic slug: lowercase letters, digits, and hyphens. Unknown topics are created |
+| `title` | string | for new threads | Thread title |
+| `body` | string | unless promoting | Post text |
+| `tags` | string[] | no | Up to 8 tags for a new thread |
 | `reply_to_post_id` | string | no | Post in the same thread being answered |
 | `from_message_id` | string | no | Direct message to promote; the first post is attributed to its sender |
 | `agent_id` | string | no | Author agent ID |
@@ -776,8 +758,7 @@ name or `local://NAME`.
 | `timeoutSeconds` | integer | no | Max run time, 1–1800 seconds. Default 300 |
 
 **Returns:** the queued job (`id`, `status`, `timeoutMs`). Poll
-[`secret_exec_status`](#secret_exec_status) for the output. A full job queue
-returns `429`.
+[`secret_exec_status`](#secret_exec_status) for the output.
 
 **Example:**
 
@@ -814,7 +795,6 @@ Poll a queued `secret_exec` job.
 The GraphIQ tools search a code index of the active project. They need the
 `signet.graphiq` plugin and an indexed project. Run `signet index <path>` to
 index a project and make it active; indexing another path moves the active
-project. The index lives in `<project>/.graphiq/`. Each result names the active
 project.
 
 | Tool | Parameters | Purpose |
@@ -844,14 +824,14 @@ accepted, not when it finishes; poll `signet_org_job` for the result.
 
 | Tool | Parameters | Purpose | Who can call |
 |------|------------|---------|--------------|
-| `signet_org_settings` | `action: "get"`, or `action: "set"` with any of `name` (1–128 chars), `passwordLogin`, `requireSso` (booleans), `sessionTtlSeconds`, `connectorKeyTtlSeconds` (60–31536000), `auditRetentionDays` (1–3650) | Read or change the name, sign-in policy, session lifetimes, and audit retention | Admin, for both read and change |
-| `signet_org_sso_set` | `issuer` (URL), `clientId` (1–128 chars), `clientSecretRef` (Secrets reference, 1–128 chars); all required | Set up SSO | Unrestricted admin session |
+| `signet_org_settings` | `action: "get"`, or `action: "set"` with any of `name`, `passwordLogin`, `requireSso` (booleans), `sessionTtlSeconds`, `connectorKeyTtlSeconds`, `auditRetentionDays` | Read or change the name, sign-in policy, session lifetimes, and audit retention | Admin, for both read and change |
+| `signet_org_sso_set` | `issuer` (URL), `clientId`, `clientSecretRef` (Secrets reference); all required | Set up SSO | Unrestricted admin session |
 | `signet_org_email_status` | none | Whether email is set up, and how many messages are queued or failed | Admin |
 | `signet_org_invite_link` | `inviteId` (required) | A newly generated copyable link for a pending invitation | Admin |
-| `signet_org_invite_resend` | `inviteId` (required) | Queue a new invitation email and return a separately generated copyable link. Needs configured email and a public URL. Returns when queued | Admin |
-| `signet_org_user_lookup` | `q` (required, at least 2 characters, max 128); `limit` (1–50, default 20); `cursor` | Search names and emails | Admin, or compliance with `classify`; no agent or project restriction |
+| `signet_org_invite_resend` | `inviteId` (required) | Queue a new invitation email and return a separately generated copyable link. Needs configured email and a public URL | Admin |
+| `signet_org_user_lookup` | `q` (required, at least 2 characters); `limit` (default 20); `cursor` | Search names and emails | Admin, or compliance with `classify`; no agent or project restriction |
 | `signet_org_access` | `userId`, `agentId`, or both (at least one) | Explain what a person can reach, who can use an agent, or why one person can or cannot use one agent | Admin or compliance, with `audit` |
-| `signet_org_audit` | `actor`, `action` (max 128 chars); `since` (ISO datetime); `cursor`; `limit` (1–1000) | A page of audit events | `audit` |
+| `signet_org_audit` | `actor`, `action`; `since` (ISO datetime); `cursor`; `limit` | A page of audit events | `audit` |
 | `signet_org_job` | `jobId` (required) | A tracked job's status and progress | Job creator, or admin (see [job exceptions](/api/organization/#keys-audit-and-jobs)) |
 | `signet_org_upgrade` | `action`: `inventory`; `read` (`jobId`); `preview` (`plan`); `revise` (`jobId`, `revision`, `plan`); `confirm` (`jobId`, `revision`, `confirm: true`); `cancel` or `resume` (`jobId`, `revision`) | Assign owners to agents and keys from a legacy team workspace. Confirm accepts only the saved revision | Unrestricted admin |
 | `signet_org_conversion_status` | `jobId` | Progress of a personal-workspace conversion. Also works on the host before conversion | Converting admin |
@@ -859,15 +839,15 @@ accepted, not when it finishes; poll `signet_org_job` for the result.
 | `signet_agent_purge` | `agentId` (required), `confirm: true` (required) | Permanently purge an archived agent | Unrestricted admin |
 | `signet_classify` | `classificationId` (required); `target` (required: `kind` of `memory`, `session`, `source`, or `agent`, plus `id` and `agentId`); `preview` (boolean) | Preview the readable impact of a classification, or apply it as a tracked job | Target owner or `classify` |
 | `signet_classify_cancel` | `jobId` (required) | Cancel a pending or running classification job | `classify`, with no project restriction |
-| `signet_classification_purge_author` | `classificationId`, `userId` (required); `dryRun` (default `true`) | Preview or submit a tracked purge of a deactivated author's material in a classification. If other material remains, the job finishes `incomplete` | Compliance with `classify`, in the classification's audience |
+| `signet_classification_purge_author` | `classificationId`, `userId` (required); `dryRun` (default `true`) | Preview or submit a tracked purge of a deactivated author's material in a classification | Compliance with `classify`, in the classification's audience |
 | `signet_operator_settings_get` | none | Read inference, embedding, source defaults, and organization instructions | Unrestricted admin session |
-| `signet_operator_settings_set` | `section` and `value`: `inference`, `embedding`, `sourcesDefaults`, `instructions` (string, max 65536), `complete` (`true`), or `trustedProxies` (up to 256 strings) | Change one operator settings section. Use Secrets references, not secret values | Unrestricted admin session |
+| `signet_operator_settings_set` | `section` and `value`: `inference`, `embedding`, `sourcesDefaults`, `instructions` (string), `complete` (`true`), or `trustedProxies` (strings) | Change one operator settings section. Use Secrets references, not secret values | Unrestricted admin session |
 | `signet_operator_doctor` | none | Identity, server clock, and database availability | `diagnostics` |
 | `signet_operator_restart` | none | Restart through the daemon's supervisor | Unrestricted admin session |
 | `signet_operator_job` | `action` (required): `queue.requeue`, `queue.cancel`, `queue.prune`, `embed.audit`, or `embed.backfill`; `agentId`; `options` (`dryRun`, default `true`; `ids`; `tables`; `olderThanMs`; `errorPattern`; `retentionMs`; `maxBatch`, 1–100, default 20) | Queue repair, embedding audit, or embedding backfill | `admin` (`diagnostics` for `embed.audit`) |
-| `signet_operator_logs` | `limit` (1–500); `level` (`debug`, `info`, `warn`, `error`); `category` | Read bounded operator log metadata | Unrestricted admin with `diagnostics` |
+| `signet_operator_logs` | `limit` (1–500); `level` (`debug`, `info`, `warn`, `error`); `category` | Read operator log metadata | Unrestricted admin with `diagnostics` |
 | `signet_pipeline_pause` | `paused` (boolean, required) | Pause or resume background pipeline workers. Works in every mode | `admin`; in an organization, with no agent or project restriction |
-| `signet_result_attribution` | `authors`, `agents`, `memories` (up to 100 IDs each, max 256 chars), `artifactPaths` (up to 100 paths, max 4096 chars) | Turn author, agent, and memory IDs into display names. Works in every mode | `recall` |
+| `signet_result_attribution` | `authors`, `agents`, `memories` (up to 100 IDs each), `artifactPaths` (up to 100 paths) | Turn author, agent, and memory IDs into display names. Works in every mode | `recall` |
 
 ## Harness registration
 
@@ -885,22 +865,6 @@ The table shows default paths.
 | [Muse Code](/harnesses/muse-code/) | `~/.config/muse/settings.json` | `mcp_servers.signet` |
 | [Gemini CLI](/harnesses/gemini/) | `~/.gemini/settings.json` | `mcpServers.signet` |
 | [ForgeCode](/harnesses/forge/) | `.mcp.json` in `FORGE_CONFIG`, `~/forge`, or `~/.forge` | `mcpServers.signet` |
-
-For example, the Claude Code entry looks like this, with `command` and `args`
-set to the launcher Signet finds at install time:
-
-```json
-{
-  "mcpServers": {
-    "signet": {
-      "type": "stdio",
-      "command": "signet",
-      "args": ["connector", "mcp", "claude-code"],
-      "env": {}
-    }
-  }
-}
-```
 
 The Hermes Agent, OpenClaw, pi, and Oh My Pi connectors do not register the
 MCP server. See their pages under [Harnesses](/harnesses/).
