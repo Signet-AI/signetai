@@ -1,5 +1,8 @@
 import "../../../../tests/support/connector-safety.js";
 import { expect, spyOn, test } from "bun:test";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Command } from "commander";
 import type { DaemonFetchResult } from "../lib/daemon.js";
 import { registerSkillCommands } from "./skill.js";
@@ -8,13 +11,19 @@ async function run(
 	args: readonly string[],
 	reply: unknown,
 	installed: DaemonFetchResult<never> = { ok: false, reason: "offline" },
-): Promise<{ output: string; requests: { path: string; body?: BodyInit | null; timeout?: number }[] }> {
+	running = true,
+): Promise<{
+	output: string;
+	exitCode: typeof process.exitCode;
+	requests: { path: string; body?: BodyInit | null; timeout?: number }[];
+}> {
 	const requests: { path: string; body?: BodyInit | null; timeout?: number }[] = [];
 	const lines: string[] = [];
 	const log = spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
 		lines.push(parts.join(" "));
 	});
 	const outside = spyOn(globalThis, "fetch").mockRejectedValue(new Error("no direct network access"));
+	process.exitCode = 0;
 	try {
 		const program = new Command();
 		registerSkillCommands(program, {
@@ -28,14 +37,15 @@ async function run(
 				requests.push({ path, body: opts?.body, timeout: opts?.timeout });
 				return installed;
 			},
-			isDaemonRunning: async () => true,
+			isDaemonRunning: async () => running,
 		});
 		await program.parseAsync(["skill", ...args], { from: "user" });
 		expect(outside).not.toHaveBeenCalled();
-		return { output: Bun.stripANSI(lines.join("\n")), requests };
+		return { output: Bun.stripANSI(lines.join("\n")), exitCode: process.exitCode, requests };
 	} finally {
 		log.mockRestore();
 		outside.mockRestore();
+		process.exitCode = 0;
 	}
 }
 
@@ -101,12 +111,16 @@ test.each<[string, DaemonFetchResult<never>, string]>([
 ])("skill install shows %s", async (_name, result, shown) => {
 	const stderr = spyOn(console, "error").mockImplementation(() => {});
 	const progress = spyOn(process.stderr, "write").mockReturnValue(true);
-	const { output, requests } = await run(["install", "clawhub@browser-use"], null, result);
+	const { output, requests, exitCode } = await run(["install", "clawhub@browser-use"], null, result);
+	const spun = Bun.stripANSI(progress.mock.calls.map(([chunk]) => String(chunk)).join(""));
 	const errors = Bun.stripANSI(stderr.mock.calls.flat().join("\n"));
 	stderr.mockRestore();
 	progress.mockRestore();
 
 	expect(errors).toContain(shown);
+	expect(spun.includes("Failed to install")).toBe(result.ok === false && result.reason !== "timeout");
+	expect(spun.includes("result is unknown")).toBe(result.ok === false && result.reason === "timeout");
+	expect(exitCode).toBe(1);
 	expect(output).not.toContain("provide full GitHub path");
 	expect(requests[0]?.timeout).toBeGreaterThan(60_000);
 });
@@ -122,4 +136,50 @@ test("skill install accepts an id printed by skill search", async () => {
 
 	expect(shown).toContain("Installed clawhub@browser-use to /nonexistent\n");
 	expect(requests[0]?.body).toBe(JSON.stringify({ name: "browser-use", source: "clawhub@browser-use" }));
+});
+
+test.each([true, false])(
+	"skill install refuses a bare name before any request (daemon running: %p)",
+	async (running) => {
+		const stderr = spyOn(console, "error").mockImplementation(() => {});
+		const progress = spyOn(process.stderr, "write").mockReturnValue(true);
+		const path = process.env.PATH;
+		process.env.PATH = "/nonexistent";
+		try {
+			const { requests, exitCode } = await run(["install", "browser-use"], null, undefined, running);
+
+			expect(requests).toEqual([]);
+			expect(exitCode).toBe(1);
+			expect(Bun.stripANSI(stderr.mock.calls.flat().join("\n"))).toContain("owner/repo or an id from");
+		} finally {
+			process.env.PATH = path;
+			stderr.mockRestore();
+			progress.mockRestore();
+		}
+	},
+);
+
+test.each([
+	["a failing skills runner", "#!/bin/sh\nexit 1\n"],
+	["a missing skills runner", null],
+])("skill install without a daemon exits nonzero for %s", async (_name, script) => {
+	const bin = mkdtempSync(join(tmpdir(), "signet-skill-runner-"));
+	for (const command of script ? ["bun", "bunx", "npm", "npx", "pnpm", "yarn"] : []) {
+		writeFileSync(join(bin, command), script ?? "");
+		chmodSync(join(bin, command), 0o755);
+	}
+	const stderr = spyOn(console, "error").mockImplementation(() => {});
+	const progress = spyOn(process.stderr, "write").mockReturnValue(true);
+	const path = process.env.PATH;
+	process.env.PATH = bin;
+	try {
+		const { exitCode } = await run(["install", "owner/repo"], null, undefined, false);
+
+		expect(exitCode).toBe(1);
+	} finally {
+		process.env.PATH = path;
+		rmSync(bin, { recursive: true, force: true });
+		stderr.mockRestore();
+		progress.mockRestore();
+	}
 });

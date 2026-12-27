@@ -74,6 +74,7 @@ interface CatalogSearch {
 const CATALOG_SEARCH_TIMEOUT_MS = 15_000;
 const INSTALL_TIMEOUT_MS = 75_000;
 const REPOSITORY_SKILL_ID = /^[\w-]+\/[\w.-]+@[\w\-./]+$/;
+const BARE_NAME = /^(?!\.{1,2}$)[\w.-]+$/;
 
 export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 	const skillCmd = program.command("skill").description("Manage agent skills");
@@ -102,9 +103,15 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 		});
 
 	skillCmd
-		.command("install <name>")
-		.description("Install a skill by name, owner/repo, or an id from skill search")
+		.command("install <source>")
+		.description("Install a skill from owner/repo or an id from skill search")
 		.action(async (name: string) => {
+			if (BARE_NAME.test(name)) {
+				console.error(chalk.red(`  '${name}' is not a skill source`));
+				console.error(chalk.dim("  Use owner/repo or an id from: signet skill search <query>"));
+				process.exitCode = 1;
+				return;
+			}
 			const spinner = ora(`Installing ${chalk.cyan(name)}...`).start();
 			if (await deps.isDaemonRunning()) {
 				const result = await deps.fetchDaemonResult<{ success: boolean }>("/api/skills/install", {
@@ -119,13 +126,13 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 					spinner.succeed(`Installed ${chalk.cyan(name)} to ${deps.SKILLS_DIR}`);
 					return;
 				}
-				spinner.fail(`Failed to install ${name}`);
+				process.exitCode = 1;
 				if (result.ok === false && result.reason === "timeout") {
-					console.error(
-						chalk.dim("  The daemon did not answer in time and may still finish. Check: signet skill list"),
-					);
+					spinner.warn(`Stopped waiting for ${name}; the result is unknown`);
+					console.error(chalk.dim("  The daemon may still finish. Check: signet skill list"));
 					return;
 				}
+				spinner.fail(`Failed to install ${name}`);
 				if (result.ok === false && result.error) {
 					console.error(chalk.dim(`  ${result.error}`));
 					return;
@@ -151,6 +158,7 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 					if (code === 0) {
 						spinner.succeed(`Installed ${chalk.cyan(name)}`);
 					} else {
+						process.exitCode = 1;
 						spinner.fail(`Failed to install ${name}`);
 						if (stderr) console.error(chalk.dim(`  ${stderr.trim()}`));
 						console.log(chalk.dim("\n  Tip: provide full GitHub path: signet skill install owner/repo"));
@@ -158,6 +166,7 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 					resolve();
 				});
 				proc.on("error", () => {
+					process.exitCode = 1;
 					spinner.fail(`${cmd.command} is not available`);
 					resolve();
 				});
@@ -275,7 +284,7 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 			const path = join(deps.SKILLS_DIR, name, "SKILL.md");
 			if (!existsSync(path)) {
 				console.log(chalk.red(`  Skill '${name}' is not installed`));
-				console.log(chalk.dim(`  Run: signet skill install ${name}`));
+				console.log(chalk.dim(`  Run: signet skill search ${name}`));
 				return;
 			}
 			console.log(readFileSync(path, "utf-8"));

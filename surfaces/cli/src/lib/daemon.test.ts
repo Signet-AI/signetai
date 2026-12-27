@@ -19,6 +19,33 @@ afterEach(() => {
 });
 
 describe("createDaemonClient", () => {
+	test.skipIf(process.platform === "win32")("a timeout over the local socket reads as a timeout", async () => {
+		const root = await mkdtemp(join(tmpdir(), ""));
+		const previousRuntime = process.env.XDG_RUNTIME_DIR;
+		const previousUrl = process.env.SIGNET_DAEMON_URL;
+		process.env.XDG_RUNTIME_DIR = root;
+		Reflect.deleteProperty(process.env, "SIGNET_DAEMON_URL");
+		const path = workspaceSocketPath(root);
+		await mkdir(join(root, "signet"), { mode: 0o700 });
+		const server = createServer(() => {});
+		try {
+			await new Promise<void>((resolve) => server.listen(path, resolve));
+			await chmod(path, 0o600);
+			const client = createDaemonClient(1, root);
+			expect(await client.fetchDaemonResult("/api/skills/install", { method: "POST", timeout: 100 })).toEqual({
+				ok: false,
+				reason: "timeout",
+			});
+		} finally {
+			server.closeAllConnections();
+			await new Promise((resolve) => server.close(resolve));
+			if (previousRuntime === undefined) Reflect.deleteProperty(process.env, "XDG_RUNTIME_DIR");
+			else process.env.XDG_RUNTIME_DIR = previousRuntime;
+			if (previousUrl !== undefined) process.env.SIGNET_DAEMON_URL = previousUrl;
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	test("a socket left behind by a stopped daemon reads as offline and never falls back to TCP", async () => {
 		const root = await mkdtemp(join(tmpdir(), ""));
 		const previousRuntime = process.env.XDG_RUNTIME_DIR;
