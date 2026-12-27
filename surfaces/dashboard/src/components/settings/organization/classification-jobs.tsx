@@ -21,6 +21,7 @@ import { QueryPanel } from "./shared";
 
 const PAGE_SIZE = 20;
 const REFRESH_MS = 3000;
+const IDLE_REFRESH_MS = 15_000;
 
 interface JobPage {
 	readonly jobs: readonly ClassificationJob[];
@@ -85,10 +86,25 @@ function JobList({
 					setFinished((current) => [done, ...current.filter((item) => item.id !== job.id)].slice(0, PAGE_SIZE));
 				},
 			);
-		if (page.jobs.every((job) => terminalJob(job.status))) return;
-		const timer = setTimeout(refresh, REFRESH_MS);
-		return () => clearTimeout(timer);
-	}, [page, refresh]);
+	}, [page]);
+	useEffect(() => {
+		if (!result) return;
+		const active = result.data?.jobs.some((job) => !terminalJob(job.status));
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const schedule = () => {
+			if (document.visibilityState !== "hidden") timer = setTimeout(refresh, active ? REFRESH_MS : IDLE_REFRESH_MS);
+		};
+		const onVisibility = () => {
+			clearTimeout(timer);
+			if (document.visibilityState !== "hidden") refresh();
+		};
+		schedule();
+		document.addEventListener("visibilitychange", onVisibility);
+		return () => {
+			clearTimeout(timer);
+			document.removeEventListener("visibilitychange", onVisibility);
+		};
+	}, [result, refresh]);
 	return (
 		<QueryPanel result={result} onRetry={refresh}>
 			{(data) => (

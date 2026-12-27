@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, jest, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { ClassificationJob } from "@/lib/organization";
@@ -24,6 +24,7 @@ const job = (id: string, kind: string, status: ClassificationJob["status"], canc
 
 let cleanup = async () => {};
 afterEach(async () => {
+	jest.useRealTimers();
 	await cleanup();
 	spyOn(globalThis, "fetch").mockRestore();
 });
@@ -78,7 +79,10 @@ async function render(
 			/>,
 		),
 	);
-	await act(async () => Bun.sleep(5));
+	await act(async () => {
+		if (jest.isFakeTimers()) for (let i = 0; i < 20; i++) await Promise.resolve();
+		else await Bun.sleep(5);
+	});
 	const rows = () => [...host.querySelectorAll("li")];
 	const click = async (label: string) => {
 		const button = [...host.querySelectorAll("button")].find((item) => item.textContent === label);
@@ -86,7 +90,16 @@ async function render(
 		await act(async () => button.click());
 		await act(async () => Bun.sleep(5));
 	};
-	return { host, calls, rows, click };
+	const external = (next: readonly ClassificationJob[]) => {
+		jobs = next;
+	};
+	const elapse = async (ms: number) => {
+		await act(async () => jest.advanceTimersByTime(ms));
+		await act(async () => {
+			for (let i = 0; i < 20; i++) await Promise.resolve();
+		});
+	};
+	return { host, calls, rows, click, external, elapse };
 }
 
 test("each unfinished or failed job shows its state and the one action it allows", async () => {
@@ -172,4 +185,33 @@ test("older jobs are reachable by page", async () => {
 	expect(view.calls.at(-1)).toBe("GET /api/classifications/jobs?limit=20&cursor=older");
 	await view.click("Previous page");
 	expect(view.rows()).toHaveLength(1);
+});
+
+for (const [shown, initial] of [
+	["an empty list", []],
+	["a list of failed jobs", [job("a", "unclassify", "failed")]],
+] as const)
+	test(`${shown} picks up a job that changes elsewhere`, async () => {
+		jest.useFakeTimers();
+		const view = await render(initial);
+		view.external([job("b", "classify", "running")]);
+		await view.elapse(15_000);
+		expect(view.rows()[0]?.querySelector(".dashboard-status")?.textContent).toBe("In progress…");
+	});
+
+test("a hidden tab stops asking and catches up when it is shown", async () => {
+	jest.useFakeTimers();
+	const visibility = spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+	const view = await render([]);
+	visibility.mockReturnValue("hidden");
+	await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+	const asked = view.calls.length;
+	view.external([job("b", "classify", "running")]);
+	await view.elapse(60_000);
+	expect(view.calls).toHaveLength(asked);
+	visibility.mockReturnValue("visible");
+	await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+	await view.elapse(0);
+	expect(view.rows()).toHaveLength(1);
+	visibility.mockRestore();
 });
