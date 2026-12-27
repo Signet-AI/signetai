@@ -2,8 +2,11 @@ import { describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CURRENT_CONFIG_VERSION } from "@signet/core";
 import { migrateAgentConfig } from "./migration";
 import { loadMemoryConfig, readRuntimeConfig } from "./memory-config";
+
+const VERSION_LINE = new RegExp(`^configVersion: ${CURRENT_CONFIG_VERSION}$`, "m");
 
 function setupDir(): string {
 	const dir = mkdtempSync(join(tmpdir(), "signet-legacy-routing-migration-"));
@@ -45,7 +48,7 @@ inference:
 
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 10$/m);
+			expect(after).toMatch(VERSION_LINE);
 			expect(after).not.toMatch(/^\s+synthesis:/m);
 			expect(after).not.toContain("writeGate:");
 			expect(after).not.toContain("durability:");
@@ -95,7 +98,7 @@ inference:
 			expect(after).not.toMatch(/memory.pipelineV2.synthesis/);
 			expect(after).toContain("timeout: 90000");
 			expect(after).not.toContain("maxTokens: 1024");
-			expect(after).toMatch(/^configVersion: 10$/m);
+			expect(after).toMatch(VERSION_LINE);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -127,7 +130,7 @@ memory:
 			);
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 10$/m);
+			expect(after).toMatch(VERSION_LINE);
 			expect(after).not.toContain("allowRemoteProviders");
 			expect(after).not.toContain("provider: openrouter");
 			expect(after).not.toMatch(/^\s+synthesis:/m);
@@ -138,7 +141,7 @@ memory:
 		}
 	});
 
-	it("preserves unsupported routing so strict loading reports the required reconfiguration", async () => {
+	it("removes unsupported settings, keeps them in the backup and starts", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -156,10 +159,11 @@ memory:
 
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 10$/m);
-			expect(after).toContain("provider: groq");
-			expect(after).toContain("model: llama-3");
-			expect(() => loadMemoryConfig(dir)).toThrow("is retired");
+			expect(after).toMatch(VERSION_LINE);
+			expect(after).not.toContain("groq");
+			expect(after).not.toContain("legacy-extraction");
+			expect(readFileSync(join(dir, "agent.yaml.v7.bak"), "utf-8")).toContain("provider: groq");
+			expect(() => loadMemoryConfig(dir)).not.toThrow();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -193,7 +197,7 @@ memory:
 		}
 	});
 
-	it("falls back to a valid nested route when flat routing is unsupported", async () => {
+	it("converts nothing when an unsupported flat provider differs from the nested one", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -212,10 +216,9 @@ memory:
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
-			expect(after).toContain("extractionProvider: groq");
-			expect(after).toMatch(/executor: openrouter/);
-			expect(after).toMatch(/target: legacy-extraction\/default/);
-			expect(after).not.toMatch(/provider: openrouter/);
+			expect(after).not.toContain("groq");
+			expect(after).not.toContain("openrouter");
+			expect(after).not.toContain("legacy-extraction");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -268,7 +271,7 @@ memory:
 		}
 	});
 
-	it("leaves the command provider intact for manual reconfiguration", async () => {
+	it("does not convert the command provider", async () => {
 		const dir = setupDir();
 		try {
 			writeFileSync(
@@ -283,8 +286,9 @@ memory:
 			);
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toContain("provider: command");
-			expect(after).toContain("bin: ./my-script");
+			expect(after).not.toContain("provider: command");
+			expect(after).not.toContain("my-script");
+			expect(() => loadMemoryConfig(dir)).not.toThrow();
 			expect(after).not.toMatch(/legacy-extraction:/);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -329,7 +333,7 @@ inference:
 			);
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 10$/m);
+			expect(after).toMatch(VERSION_LINE);
 			expect(after).toContain("background:");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -369,7 +373,7 @@ inference:
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
 
-			expect(after).toMatch(/^configVersion: 10$/m);
+			expect(after).toMatch(VERSION_LINE);
 			expect(after).not.toContain("extractionProvider:");
 			expect(after).not.toContain("extractionModel:");
 			expect(after).not.toContain("extractionStrength:");
@@ -424,6 +428,11 @@ memory:
 				`configVersion: 5
 inference:
   targets:
+    background:
+      executor: ollama
+      models:
+        default:
+          model: qwen3:4b
     legacy-synthesis:
       executor: llama-cpp
       models:
@@ -448,7 +457,7 @@ inference:
 			);
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 10$/m);
+			expect(after).toMatch(VERSION_LINE);
 			expect(after).not.toContain("sessionSynthesis");
 			expect(after).not.toContain("legacy-synthesis");
 			expect(after).not.toContain("session_synthesis");
@@ -509,7 +518,7 @@ memory:
 
 			await migrateAgentConfig(dir);
 			const after = readFileSync(join(dir, "agent.yaml"), "utf-8");
-			expect(after).toMatch(/^configVersion: 10$/m);
+			expect(after).toMatch(VERSION_LINE);
 			for (const key of [
 				"writeGate:",
 				"durability:",
