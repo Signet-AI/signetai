@@ -117,8 +117,8 @@ function messageReadScope(c: Context): ReturnType<typeof principalMessageReadSco
 	return principalMessageReadScope(c.get("principal"), Boolean(c.get("organization")));
 }
 
-async function relabelWrite(c: Context) {
-	const watch = await watchRelabel(await messageReadScope(c), { messages: true });
+async function relabelWrite(c: Context, messageId?: string) {
+	const watch = await watchRelabel(await messageReadScope(c), { messages: true, messageId });
 	const pending = watch.held && readPendingResponse(new Error(watch.held), c);
 	if (pending) return pending;
 	return async <Full, Ids extends object>(full: Full, ids: Ids) => {
@@ -236,7 +236,7 @@ export function registerBoardRoutes(app: Hono): void {
 		if (!resolved.ok) return resolved.response;
 		const tags = parseTags(payload.tags);
 		if (tags === null) return c.json({ error: "tags must be an array of strings" }, 400);
-		const relabel = await relabelWrite(c);
+		const relabel = await relabelWrite(c, parseOptionalString(payload.fromMessageId));
 		if (relabel instanceof Response) return relabel;
 		try {
 			const result = await createBoardThread({

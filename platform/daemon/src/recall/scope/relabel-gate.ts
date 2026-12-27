@@ -43,6 +43,7 @@ export async function watchMessages(scope: ReadScope, agentId: string): Promise<
 	return {
 		held: messages.held ?? memory.held,
 		marker: messages.marker,
+		unchanged: messages.unchanged,
 		changed: async () => (await messages.changed()) ?? (await memory.changed()),
 	};
 }

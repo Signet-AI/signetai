@@ -1,7 +1,8 @@
 use crate::executor::Tx;
 use crate::isolation_authorization::Authority;
 use crate::isolation_contract::{
-    ClassificationRelabelMarker, IsolationErrorCode, ReaderInput, RequestedReach,
+    ClassificationRelabelGuard, ClassificationRelabelMarker, IsolationErrorCode, ReaderInput,
+    RequestedReach,
 };
 use crate::isolation_scope::{ReadScope, resolve_reader_in_tx};
 use crate::{Error, Params, Result, Value};
@@ -13,6 +14,7 @@ const LABELING: &str = "j.kind IN ('classify','unclassify','classify-cancelling'
 pub struct RelabelQuery<'a> {
     pub memory_id: Option<&'a str>,
     pub messages: bool,
+    pub message_id: Option<&'a str>,
 }
 
 fn field(job: &str, path: &str) -> String {
@@ -129,9 +131,16 @@ fn visible_target(reader: &ReaderInput, query: RelabelQuery<'_>) -> Result<Filte
                 "(c.to_agent_id=? OR c.from_agent_id=? OR c.broadcast=1)".to_owned()
             }
         };
+        let message = match query.message_id {
+            None => "",
+            Some(id) => {
+                args.push(id.into());
+                " AND c.id=?"
+            }
+        };
         return Ok(Filter {
             sql: format!(
-                "EXISTS(SELECT 1 FROM cross_agent_messages c WHERE ({agent} IS NULL OR c.from_agent_id={agent}) AND (NOT {LABELING} OR {kind}='agent' OR ({kind}='session' AND c.from_session_key={id})) AND {own})"
+                "EXISTS(SELECT 1 FROM cross_agent_messages c WHERE ({agent} IS NULL OR c.from_agent_id={agent}) AND (NOT {LABELING} OR {kind}='agent' OR ({kind}='session' AND c.from_session_key={id})) AND {own}{message})"
             ),
             args,
         });
@@ -228,24 +237,55 @@ pub fn relabel_marker(
         .unwrap_or_default()
         .to_owned();
     let changed = match since {
-        Some(since) if since != marker => changed_since(tx, authority, reader, query, since)?,
+        Some(since) if since != marker => match events_after(authority, reader, query, since)? {
+            Some(events) => !tx
+                .query(
+                    &format!("SELECT 1 WHERE EXISTS({})", events.sql),
+                    Params::Positional(&events.args),
+                )?
+                .is_empty(),
+            None => false,
+        },
         _ => false,
     };
-    Ok(ClassificationRelabelMarker { marker, changed })
+    let unchanged = match query.message_id {
+        Some(_) => events_after(authority, reader, query, &marker)?,
+        None => None,
+    };
+    Ok(ClassificationRelabelMarker {
+        unchanged: unchanged.map(guard).transpose()?,
+        marker,
+        changed,
+    })
 }
 
-fn changed_since(
-    tx: &mut Tx<'_>,
+fn guard(events: Filter) -> Result<ClassificationRelabelGuard> {
+    let args = events
+        .args
+        .iter()
+        .map(|arg| {
+            arg.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Invalid("invalid_relabel_guard".into()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ClassificationRelabelGuard {
+        sql: format!("NOT EXISTS({})", events.sql),
+        args,
+    })
+}
+
+fn events_after(
     authority: &Authority,
     reader: &ReaderInput,
     query: RelabelQuery<'_>,
     since: &str,
-) -> Result<bool> {
-    let since: i64 = since
-        .parse()
-        .map_err(|_| Error::Invalid("invalid_relabel_marker".into()))?;
+) -> Result<Option<Filter>> {
+    if since.parse::<i64>().is_err() {
+        return Err(Error::Invalid("invalid_relabel_marker".into()));
+    }
     let Some(audience) = audience(authority) else {
-        return Ok(false);
+        return Ok(None);
     };
     let reach = reach_filter(&reader.requested_reach, query.messages);
     let target = visible_target(reader, query)?;
@@ -253,15 +293,13 @@ fn changed_since(
     for filter in [&audience, &reach, &target] {
         args.extend(filter.args.iter().cloned());
     }
-    Ok(!tx
-        .query(
-            &format!(
-                "SELECT 1 FROM org_job_events e CROSS JOIN org_jobs j ON j.id=e.job_id WHERE e.seq>? AND {KINDS} AND {} AND {} AND {} LIMIT 1",
-                audience.sql, reach.sql, target.sql
-            ),
-            Params::Positional(&args),
-        )?
-        .is_empty())
+    Ok(Some(Filter {
+        sql: format!(
+            "SELECT 1 FROM org_job_events e CROSS JOIN org_jobs j ON j.id=e.job_id WHERE e.seq>CAST(? AS INTEGER) AND {KINDS} AND {} AND {} AND {}",
+            audience.sql, reach.sql, target.sql
+        ),
+        args,
+    }))
 }
 
 pub fn resolve_settled_reader_in_tx(tx: &mut Tx<'_>, reader: &ReaderInput) -> Result<ReadScope> {

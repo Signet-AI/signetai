@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { dreamingCompartments, type ReaderInput, type ScopeSource } from "@signet/core-binding";
+import {
+	type ClassificationRelabelGuard,
+	type ClassificationRelabelMarker,
+	dreamingCompartments,
+	type ReaderInput,
+	type ScopeSource,
+} from "@signet/core-binding";
 import { isolationPrincipal, type Principal } from "../../auth/principal";
 import { hasDbAccessor } from "../../db/owner/accessor";
 export const readVisibilitySchema = z.object({
@@ -86,20 +92,27 @@ export type RelabelCode = "classification_pending" | "classification_failed";
 export interface RelabelRead {
 	readonly memoryId?: string | null;
 	readonly messages?: boolean;
+	readonly messageId?: string;
 }
 
 export async function relabelMarker(
 	reader: ReaderInput,
 	read: RelabelRead = {},
 	since: string | null = null,
-): Promise<{ readonly marker: string; readonly changed: boolean }> {
-	if (!hasDbAccessor()) return { marker: "", changed: false };
+): Promise<ClassificationRelabelMarker> {
+	if (!hasDbAccessor()) return { marker: "", changed: false, unchanged: null };
 	const { classificationCall } = await import("../../memory/classifications/classifications");
 	const answer = await classificationCall({
 		op: "classification.read",
 		payload: {
 			reader,
-			read: { op: "settled", memoryId: read.memoryId ?? null, messages: read.messages ?? false, since },
+			read: {
+				op: "settled",
+				memoryId: read.memoryId ?? null,
+				messages: read.messages ?? false,
+				since,
+				messageId: read.messageId ?? null,
+			},
 		},
 	});
 	if (answer.op !== "settled") throw new Error("classification_response_mismatch");
@@ -115,6 +128,7 @@ export function relabelCode(error: unknown): RelabelCode | undefined {
 export interface RelabelWatch {
 	readonly held: RelabelCode | undefined;
 	readonly marker: string;
+	readonly unchanged: ClassificationRelabelGuard | null;
 	changed(): Promise<RelabelCode | undefined>;
 }
 
@@ -141,7 +155,7 @@ export async function watchAgentRelabel(agentId: string, caller?: ReadScope): Pr
 
 export async function watchRelabel(scope: ReadScope, read: RelabelRead = {}): Promise<RelabelWatch> {
 	if (!scope.source || !("reader" in scope.source))
-		return { held: undefined, marker: "", changed: async () => undefined };
+		return { held: undefined, marker: "", unchanged: null, changed: async () => undefined };
 	const reader = scopeReader(scope);
 	const look = async (since: string | null) => {
 		try {
@@ -149,13 +163,14 @@ export async function watchRelabel(scope: ReadScope, read: RelabelRead = {}): Pr
 		} catch (error) {
 			const code = relabelCode(error);
 			if (!code) throw error;
-			return { marker: "", changed: false, code };
+			return { marker: "", changed: false, unchanged: null, code };
 		}
 	};
 	const first = await look(null);
 	return {
 		held: first.code,
 		marker: first.marker,
+		unchanged: first.unchanged,
 		async changed() {
 			if (first.code) return first.code;
 			const now = await look(first.marker);

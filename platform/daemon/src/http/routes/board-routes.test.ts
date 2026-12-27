@@ -530,4 +530,32 @@ describe("board relabel barrier", () => {
 		const list = await (await send("GET", "/api/board/threads?agent_id=default&topic=raced")).json();
 		expect(list).toMatchObject({ total: 0 });
 	});
+
+	it("promotes a message while another sender's job keeps changing state", async () => {
+		const secret = { fromAgentId: "alpha", toAgentId: "default", content: "promoted-secret" };
+		const message = await createAgentMessage(secret);
+		await createAgentMessage({ fromAgentId: "gamma", toAgentId: "default", content: "other-note" });
+		const at = new Date().toISOString();
+		await dbOwnerBatch(
+			[
+				ownerStatement("INSERT OR IGNORE INTO classifications(id,name) VALUES('cls_board','Board')"),
+				ownerStatement(
+					"INSERT INTO org_jobs(id,kind,status,params_json,created_at,started_at) VALUES('job_other','classify','complete',?,?,?)",
+					[JSON.stringify({ id: "cls_board", target: { kind: "agent", id: "gamma", agentId: "gamma" } }), at, at],
+				),
+				ownerStatement(
+					"CREATE TRIGGER churn AFTER INSERT ON board_topics BEGIN UPDATE org_jobs SET status=CASE status WHEN 'complete' THEN 'running' ELSE 'complete' END WHERE id='job_other'; END",
+				),
+			],
+			{ operation: "test.unrelated-churn" },
+		);
+		const promote = (topic: string) =>
+			send("POST", "/api/board/threads", { agentId: "default", topic, fromMessageId: message.id });
+		const during = await promote("during");
+		expect(during.status).toBe(201);
+		expect(await during.text()).toContain("promoted-secret");
+		const whileRunning = await promote("running");
+		expect(whileRunning.status).toBe(201);
+		expect(await whileRunning.text()).toContain("promoted-secret");
+	});
 });

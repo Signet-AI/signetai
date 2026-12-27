@@ -2008,6 +2008,13 @@
                 "null"
               ]
             },
+            "messageId": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "messages": {
               "default": false,
               "type": "boolean"
@@ -2401,6 +2408,25 @@
       "title": "ClassificationRecoveryPage",
       "type": "object"
     },
+    "ClassificationRelabelGuard": {
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sql": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sql",
+        "args"
+      ],
+      "title": "ClassificationRelabelGuard",
+      "type": "object"
+    },
     "ClassificationRelabelMarker": {
       "properties": {
         "changed": {
@@ -2408,6 +2434,16 @@
         },
         "marker": {
           "type": "string"
+        },
+        "unchanged": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ClassificationRelabelGuard"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

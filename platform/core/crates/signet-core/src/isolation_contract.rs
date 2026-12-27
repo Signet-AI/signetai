@@ -2245,6 +2245,9 @@ pub enum ClassificationRead {
         #[serde(default)]
         #[cfg_attr(feature = "typegen", ts(optional = nullable))]
         since: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "typegen", ts(optional = nullable))]
+        message_id: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     List {
@@ -2297,9 +2300,18 @@ pub enum CompartmentSet {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
+pub struct ClassificationRelabelGuard {
+    pub sql: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct ClassificationRelabelMarker {
     pub marker: String,
     pub changed: bool,
+    pub unchanged: Option<ClassificationRelabelGuard>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

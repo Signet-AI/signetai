@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentRosterReadPolicy } from "@signet/core";
 import { getAgentScope } from "../identity/agent-id";
+import type { ClassificationRelabelGuard } from "@signet/core-binding";
 import { agentMessageReadPredicate } from "../cross-agent/message-owner";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import { authoredAuditStatements, requireWriteAuthor } from "../../auth/audit-owner";
@@ -173,8 +174,6 @@ export class BoardHeldError extends Error {
 		this.name = "BoardHeldError";
 	}
 }
-
-const PROMOTION_ATTEMPTS = 3;
 
 export type BoardError = BoardValidationError | BoardNotFoundError | BoardForbiddenError | BoardConflictError;
 
@@ -745,20 +744,22 @@ interface CreateBoardThreadInput {
 
 export async function createBoardThread(input: CreateBoardThreadInput): Promise<BoardWriteResult> {
 	const scope = input.author.messageReadScope;
-	if (!input.fromMessageId || !scope) return insertBoardThread(input, "");
-	for (let attempt = 0; attempt < PROMOTION_ATTEMPTS; attempt++) {
-		const watch = await watchRelabel(scope, { messages: true });
-		if (watch.held) throw new BoardHeldError(watch.held);
-		try {
-			return await insertBoardThread(input, watch.marker);
-		} catch (error) {
-			if (!(error instanceof Error && /changed zero rows/.test(error.message))) throw error;
-		}
+	if (!input.fromMessageId || !scope) return insertBoardThread(input, null);
+	const source = { messages: true, messageId: input.fromMessageId };
+	const watch = await watchRelabel(scope, source);
+	if (watch.held) throw new BoardHeldError(watch.held);
+	try {
+		return await insertBoardThread(input, watch.unchanged);
+	} catch (error) {
+		if (!(error instanceof Error && /changed zero rows/.test(error.message))) throw error;
+		throw new BoardHeldError((await watchRelabel(scope, source)).held ?? "classification_pending");
 	}
-	throw new BoardHeldError("classification_pending");
 }
 
-async function insertBoardThread(input: CreateBoardThreadInput, relabelMarker: string): Promise<BoardWriteResult> {
+async function insertBoardThread(
+	input: CreateBoardThreadInput,
+	unchanged: ClassificationRelabelGuard | null,
+): Promise<BoardWriteResult> {
 	const topic = normalizeTopicSlug(input.topic);
 	const tags = normalizeBoardTags(input.tags);
 	const promoted = input.fromMessageId ? await readPromotableMessage(input.fromMessageId, input.author) : null;
@@ -793,7 +794,7 @@ async function insertBoardThread(input: CreateBoardThreadInput, relabelMarker: s
 					id, topic_slug, title, author_agent_id, author_session_key, author_harness,
 					status, pinned, source_message_id, post_count, created_at, updated_at, last_post_at
 				) SELECT ?, ?, ?, ?, ?, ?, 'open', 0, ?, 1, ?, ?, ?
-				WHERE ? = '' OR CAST(COALESCE((SELECT MAX(seq) FROM org_job_events), 0) AS TEXT) = ?`,
+				WHERE ${unchanged?.sql ?? "1"}`,
 					[
 						threadId,
 						topic,
@@ -805,8 +806,7 @@ async function insertBoardThread(input: CreateBoardThreadInput, relabelMarker: s
 						now,
 						now,
 						now,
-						relabelMarker,
-						relabelMarker,
+						...(unchanged?.args ?? []),
 					],
 				),
 				requireChanges: true,

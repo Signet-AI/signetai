@@ -266,11 +266,13 @@ pub fn classification_read(
             memory_id,
             messages,
             since,
+            message_id,
         } => {
             resolve_scope_in_tx(store.tx, &authority, &request.reader)?;
             let query = RelabelQuery {
                 memory_id: memory_id.as_deref(),
                 messages: *messages,
+                message_id: message_id.as_deref(),
             };
             ClassificationReadResponse::Settled(relabel_marker(
                 store.tx,
