@@ -66,6 +66,7 @@ async function submitOperatorRequest<T>(request: OperatorRequest): Promise<T> {
 									"protected_agent",
 									"purge_blocked",
 									"org_policy",
+									"settings_changed",
 									"upgrade_revision_conflict",
 									"upgrade_inventory_changed",
 									"upgrade_owner_unavailable",
@@ -79,7 +80,9 @@ async function submitOperatorRequest<T>(request: OperatorRequest): Promise<T> {
 					? "not found"
 					: reason === "permission"
 						? "Requires the admin role with permission for this operation and scope"
-						: reason,
+						: reason === "settings_changed"
+							? "The SSO settings changed meanwhile; check them and try again"
+							: reason,
 			);
 		}
 		throw error;

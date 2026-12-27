@@ -99,3 +99,51 @@ test.each(Object.keys(HOOK_FILES))("every %s hook command parses with the real C
 		expect(parsed?.args).not.toContain("--project");
 	}
 });
+
+test.each([
+	[{ success: true, memoryId: "0b7c" }, "✓ Summary saved\n  Memory ID: 0b7c"],
+	[{ success: true, bypassed: true }, "Summary not saved: this session is bypassed"],
+	[{ success: true, memoryId: null }, "Summary not saved: temporary sessions are not recorded"],
+	[
+		{ success: true, skipped: true, duplicateRuntimePath: true, claimedBy: "plugin" },
+		"Summary not saved: the plugin runtime path handles this session",
+	],
+	[{ success: false, saved: false, outcome: { reason: "refused" } }, "Summary not saved: refused"],
+	[{ success: true }, "Summary not saved: the daemon did not report a stored summary"],
+])("compaction-complete reports what the daemon stored for %j", async (data, expected) => {
+	const lines: string[] = [];
+	const log = console.log;
+	const exit = process.exit;
+	process.exit = (() => {}) as typeof process.exit;
+	console.log = (line: string) => lines.push(line);
+	try {
+		const program = new Command();
+		registerHookCommands(program, {
+			AGENTS_DIR: root,
+			fetchDaemonResult: async <T>() => ({ ok: true as const, data: data as T }),
+			readStaticIdentity: () => null,
+		});
+		await program.parseAsync(
+			[
+				"hook",
+				"compaction-complete",
+				"-H",
+				"codex",
+				"-s",
+				"x",
+				"--session-key",
+				"k",
+				"--project",
+				root,
+				"--agent-id",
+				"a",
+			],
+			{ from: "user" },
+		);
+	} finally {
+		console.log = log;
+		process.exit = exit;
+	}
+
+	expect(Bun.stripANSI(lines.join("\n"))).toBe(expected);
+});

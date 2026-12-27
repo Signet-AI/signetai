@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import { coreCall, userVisibility } from "@signet/core-binding";
-import { settingsSchema, settingsColumns } from "../../auth/organization-settings-contract";
+import { rollbackActiveTransaction, TransactionRollbackError, transactionActive } from "@signet/core";
+import { oidcSchema, settingsSchema, settingsColumns } from "../../auth/organization-settings-contract";
 import {
 	publicUrlChangeSql,
 	sessionLimitsSchema,
@@ -531,6 +533,7 @@ function advanceUpgrade(db: WriteDb, jobId: string): UpgradeView {
 		});
 		db.exec("RELEASE organization_upgrade_batch");
 	} catch (error) {
+		if (error instanceof TransactionRollbackError || transactionActive(db) === false) throw error;
 		db.exec("ROLLBACK TO organization_upgrade_batch");
 		db.exec("RELEASE organization_upgrade_batch");
 		const reason =
@@ -692,7 +695,7 @@ export function executeOperatorJob(db: WriteDb, request: OperatorRequest): unkno
 		db.exec("COMMIT");
 		return result;
 	} catch (error) {
-		db.exec("ROLLBACK");
+		rollbackActiveTransaction(db, error);
 		throw error;
 	}
 }
@@ -730,6 +733,9 @@ function operation(db: WriteDb, request: OperatorRequest): unknown {
 		const data = settingsSchema.parse(request.input);
 		const current = prepareTypedStatement<StoredOrganizationRow>(db, "SELECT * FROM organization WHERE id=1").get();
 		if (!current) deny("not_found");
+		const stored = current.oidc_json ? oidcSchema.parse(JSON.parse(current.oidc_json)) : null;
+		if (request.expectedOidc !== undefined && !isDeepStrictEqual(request.expectedOidc, stored))
+			deny("settings_changed");
 		const nextOidc = data.oidc === undefined ? current.oidc_json : data.oidc;
 		if (
 			((data.passwordLogin ?? Boolean(current.password_login)) === false ||

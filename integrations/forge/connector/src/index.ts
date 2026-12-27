@@ -98,6 +98,9 @@ export class ForgeConnector extends BaseConnector {
 	getConfigPaths(): readonly string[] {
 		return [this.getConfigPath(), this.identityTarget()];
 	}
+	isDetected(): boolean {
+		return super.isDetected() || existsSync(join(resolveHome(), ".forge.toml"));
+	}
 
 	async install(basePath: string): Promise<InstallResult> {
 		resolveSignetMcpCommand();

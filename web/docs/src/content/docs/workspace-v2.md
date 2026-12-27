@@ -69,14 +69,10 @@ imported as a transcript. Other files are imported as documents, if the
 Each file can be up to 25 MiB. Signet keeps the original under `data/imports/`,
 then tries to remove the file from `files/`. Keep your own copy elsewhere.
 
-- Files that were in `files/` before the inbox first turned on are not
-  imported. Move them out, wait a few seconds, then move them back.
-- A copy of an already imported file, with the same name and content, is removed
-  if the kept original matches it. Otherwise the copy stays in `files/`.
+- The inbox turns on the first time `files/` is empty. If older files are in
+  it, move them out, wait a few seconds, then move them back.
 - A folder, an empty, oversized, or unreadable file, or an unsupported format is
   rejected and stays in `files/`. Other files still import.
-- A file that fails for a temporary reason stays in `files/`, and the daemon
-  tries it again.
 
 For other ways to import, see
 [Connect sources and import documents](/getting-started/connect-sources/).
@@ -116,13 +112,11 @@ Overrides are kept. A database with its own `database` override does not move.
 
 #### The daemon starts on v1
 
-The upgrade could not run, or a move failed and the daemon put everything back.
-`signet status` shows the reason. Common reasons:
+The upgrade did not go through. `signet status` shows the reason. Common reasons:
 
 - A destination already exists, or `data/`, `transcripts/`, `cache/`, or
   `runtime/` exists and is not empty.
 - A v1 path is on a different filesystem from the workspace.
-- A v1 path is a relative symlink, or sits inside a symlinked directory.
 - A file cannot be read or renamed.
 
 Fix the cause and restart the daemon to try again.

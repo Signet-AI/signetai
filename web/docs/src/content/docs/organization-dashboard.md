@@ -40,7 +40,7 @@ Open a person to see their role and what it allows, their teams, every agent the
 **Offboard…** opens a three-step dialog:
 
 1. **Material handling:** keep evidence and ownership, transfer agent ownership to someone else, or purge what they wrote.
-2. **Impact preview:** review what changes.
+2. **Impact preview:** review what changes. A number followed by `+` is a minimum.
 3. **Confirm:** type the person's display name exactly.
 
 Offboarding stops the person from signing in. Revoked keys and sessions cannot be restored. Transferring ownership keeps the original authorship.
@@ -64,7 +64,7 @@ Offboarding and bulk key revocation run as tracked jobs. If tracking stops respo
 - **Transcript capture:** **Stuck sessions** (sessions with many live turns that were not captured) and **Quarantined captures**. Stuck sessions also appear under **Needs attention** on Home.
 - **Server tasks:** which host features are allowed remotely, and the command to change that on the server.
 - **Diagnostics:** **Run check** (database and server status), **Maintenance job** (preview by default), and **Restart** when a supported service manager runs the daemon.
-- **Export:** **Download** the organization evidence you can read as NDJSON. Material outside your classification audiences is left out. For a large organization, [export by author from the CLI](/organization/administration/#export-organization-evidence).
+- **Export:** **Download** the organization evidence you can read as NDJSON. Material outside your classification audiences is left out. Nothing is saved if the export does not finish within two minutes. For a large organization, [export by author from the CLI](/organization/administration/#export-organization-evidence).
 
 ## Reading shared memory
 

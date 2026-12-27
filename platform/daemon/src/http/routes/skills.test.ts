@@ -1,5 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, mock, setSystemTime } from "bun:test";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -12,7 +21,6 @@ import {
 	parseSkillFrontmatter,
 	readCatalogResponseJson,
 	readCatalogResponseText,
-	replaceSkillDirectoryAtomically,
 	validateClawhubZipEntryMetadata,
 	validateExtractedSkillTree,
 	withClawhubInstallLock,
@@ -776,20 +784,6 @@ describe("ClawHub skill archive validation", () => {
 		});
 	});
 
-	it("replaces target skill directories through a staging directory", () => {
-		const source = join(tmpRoot, "source");
-		const target = join(tmpRoot, "skills", "demo");
-		mkdirSync(source, { recursive: true });
-		mkdirSync(target, { recursive: true });
-		writeFileSync(join(source, "SKILL.md"), "# New\n");
-		writeFileSync(join(target, "SKILL.md"), "# Old\n");
-
-		replaceSkillDirectoryAtomically(source, target);
-
-		expect(readFileSync(join(target, "SKILL.md"), "utf-8")).toBe("# New\n");
-		expect(readdirSync(join(tmpRoot, "skills")).filter((name) => name.includes(".demo."))).toEqual([]);
-	});
-
 	it("serializes concurrent installs for the same ClawHub slug", async () => {
 		const order: string[] = [];
 		let releaseFirst: (() => void) | undefined;
@@ -817,5 +811,199 @@ describe("ClawHub skill archive validation", () => {
 		releaseFirst?.();
 		await Promise.all([first, second]);
 		expect(order).toEqual(["first:start", "first:end", "second:start", "second:end"]);
+	});
+});
+
+describe("skills catalog availability", () => {
+	const app = new Hono();
+	mountSkillsRoutes(app);
+	const originalFetch = globalThis.fetch;
+	let clock = Date.now();
+
+	const item = (slug: string) => ({
+		slug,
+		displayName: slug,
+		summary: "",
+		tags: { latest: "1" },
+		stats: { downloads: 1, installsAllTime: 1, stars: 0, versions: 1 },
+	});
+
+	async function search(clawhub: (cursor: string | null) => Response) {
+		globalThis.fetch = mock(async (input: string | URL | Request) => {
+			const url = new URL(input instanceof Request ? input.url : input);
+			return url.hostname === "clawhub.ai" ? clawhub(url.searchParams.get("cursor")) : Response.json({ skills: [] });
+		}) as unknown as typeof fetch;
+		const res = await app.request("/api/skills/search?q=probe");
+		return (await res.json()) as { results: Array<{ name: string }>; unavailable: string[] };
+	}
+
+	const found = (body: { results: Array<{ name: string }> }) => body.results.map((result) => result.name);
+
+	beforeEach(() => {
+		clock += 3_600_000;
+		setSystemTime(new Date(clock));
+	});
+	afterEach(() => {
+		globalThis.fetch = originalFetch;
+		setSystemTime();
+	});
+
+	it("reports a registry that answers with nothing as available", async () => {
+		const body = await search(() => Response.json({ items: [], nextCursor: null }));
+
+		expect(body.unavailable).toEqual([]);
+	});
+
+	it("serves older cached items and reports the registry when a refresh fails", async () => {
+		await search(() => Response.json({ items: [item("probe-cached")], nextCursor: null }));
+		setSystemTime(new Date((clock += 3_600_000)));
+
+		const body = await search(() => new Response("down", { status: 503 }));
+
+		expect(found(body)).toEqual(["probe-cached"]);
+		expect(body.unavailable).toEqual(["ClawHub"]);
+	});
+
+	it("keeps the pages before a failed one without caching them as the catalog", async () => {
+		const partial = await search((cursor) =>
+			cursor ? new Response("down", { status: 503 }) : Response.json({ items: [item("probe-first")], nextCursor: "2" }),
+		);
+
+		expect(found(partial)).toEqual(["probe-first"]);
+		expect(partial.unavailable).toEqual(["ClawHub"]);
+
+		const retried = await search(() => Response.json({ items: [item("probe-whole")], nextCursor: null }));
+
+		expect(found(retried)).toEqual(["probe-whole"]);
+		expect(retried.unavailable).toEqual([]);
+	});
+
+	it("reports pages cut off by the fetch deadline and does not cache them", async () => {
+		const partial = await search(() => {
+			setSystemTime(new Date((clock += 60_000)));
+			return Response.json({ items: [item("probe-slow")], nextCursor: "2" });
+		});
+		expect(found(partial)).toEqual(["probe-slow"]);
+		expect(partial.unavailable).toEqual(["ClawHub"]);
+
+		const retried = await search(() => Response.json({ items: [item("probe-whole")], nextCursor: null }));
+		expect(found(retried)).toEqual(["probe-whole"]);
+		expect(retried.unavailable).toEqual([]);
+	});
+
+	it("keeps the complete cached catalog when a refresh ends early", async () => {
+		await search(() => Response.json({ items: [item("probe-one"), item("probe-two")], nextCursor: null }));
+		setSystemTime(new Date((clock += 3_600_000)));
+
+		const body = await search((cursor) =>
+			cursor ? new Response("down", { status: 503 }) : Response.json({ items: [item("probe-one")], nextCursor: "2" }),
+		);
+
+		expect(found(body).sort()).toEqual(["probe-one", "probe-two"]);
+		expect(body.unavailable).toEqual(["ClawHub"]);
+	});
+
+	it("loads a catalog whose ten pages take longer than one page may", async () => {
+		const body = await search((cursor) => {
+			const page = Number(cursor ?? 1);
+			setSystemTime(new Date((clock += 700)));
+			return Response.json({ items: [item(`probe-${page}`)], nextCursor: page < 10 ? String(page + 1) : null });
+		});
+
+		expect(found(body)).toHaveLength(10);
+		expect(body.unavailable).toEqual([]);
+	});
+
+	it("names every catalog it could not reach", async () => {
+		globalThis.fetch = mock(async () => new Response("down", { status: 503 })) as unknown as typeof fetch;
+
+		const res = await app.request("/api/skills/search?q=probe");
+
+		expect(await res.json()).toMatchObject({ unavailable: ["skills.sh", "ClawHub"] });
+	});
+});
+
+const ONE_FILE_ZIP =
+	"UEsDBBQAAAAAAAAAIVy1KAjrDwAAAA8AAAAIAAAAU0tJTEwubWQjIEZyb20gQ2xhd0h1YgpQSwECFAMUAAAAAAAAACFctSgI6w8AAAAPAAAACAAAAAAAAAAAAAAApIEAAAAAU0tJTEwubWRQSwUGAAAAAAEAAQA2AAAANQAAAAAA";
+
+describe("installing an id that skill search prints", () => {
+	const app = new Hono();
+	mountSkillsRoutes(app);
+	const originalFetch = globalThis.fetch;
+	const originalPath = process.env.PATH;
+	const root = join(tmpdir(), `signet-skills-runner-${process.pid}`);
+	const calls = join(root, "calls");
+
+	beforeEach(() => {
+		mkdirSync(root, { recursive: true });
+		for (const name of ["npm", "pnpm", "yarn", "bun", "bunx"]) {
+			writeFileSync(join(root, name), `#!/bin/sh\n[ "$1" = --version ] || echo "$@" >> "${calls}"\n`, { mode: 0o755 });
+		}
+		process.env.PATH = `${root}:${originalPath}`;
+	});
+	afterEach(() => {
+		process.env.PATH = originalPath;
+		globalThis.fetch = originalFetch;
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	const install = (name: string, source: string) =>
+		app.request("/api/skills/install", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ name, source }),
+		});
+
+	it.skipIf(process.platform === "win32").each([
+		["web-search", "acme/skills@web-search"],
+		["web-search", "other/skills@web-search"],
+		["dreaming", "Signet-AI/signetai@dreaming"],
+	])("runs the skills runner for %s from %s only", async (name, source) => {
+		const res = await install(name, source);
+
+		expect(res.status).toBe(200);
+		expect(readFileSync(calls, "utf8").trim()).toEndWith(`skills add ${source} --global --yes`);
+		expect(readFileSync(calls, "utf8").trim().split("\n")).toHaveLength(1);
+	});
+
+	it("refuses a ClawHub id whose name is already installed and keeps the existing skill", async () => {
+		const workspace = mkdtempSync(join(tmpdir(), "signet-skills-taken-"));
+		const previous = process.env.SIGNET_PATH;
+		process.env.SIGNET_PATH = workspace;
+		const skill = join(workspace, "skills", "web-search");
+		const zip = Buffer.from(ONE_FILE_ZIP, "base64");
+		globalThis.fetch = mock(async () => new Response(zip)) as unknown as typeof fetch;
+		try {
+			expect((await install("web-search", "clawhub@web-search")).status).toBe(200);
+			expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe("# From ClawHub\n");
+			writeFileSync(join(skill, "SKILL.md"), "# Mine\n");
+
+			const res = await install("web-search", "clawhub@web-search");
+
+			expect(res.status).toBe(500);
+			expect(await res.json()).toEqual({
+				success: false,
+				error: "A skill named web-search is already installed. Remove it first: signet skill uninstall web-search",
+			});
+			expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe("# Mine\n");
+			expect(readdirSync(join(workspace, "skills"))).toEqual(["web-search"]);
+		} finally {
+			if (previous === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
+			else process.env.SIGNET_PATH = previous;
+			rmSync(workspace, { recursive: true, force: true });
+		}
+	});
+
+	it("downloads a ClawHub id by its slug without the skills runner", async () => {
+		const requested: string[] = [];
+		globalThis.fetch = mock(async (input: string | URL | Request) => {
+			requested.push(String(input));
+			return new Response("missing", { status: 404 });
+		}) as unknown as typeof fetch;
+
+		await install("web-search", "clawhub@web-search");
+
+		expect(requested).toEqual(["https://clawhub.ai/api/v1/download?slug=web-search"]);
+		expect(existsSync(calls)).toBe(false);
 	});
 });

@@ -15,31 +15,17 @@ import {
 import { detectExistingSetup, type SetupDetection } from "../lib/setup-detection.js";
 import { defaultBackupRoot, getSnapshotProtection } from "../lib/workspace-protection.js";
 import * as openUrl from "../lib/open-url.js";
-import { detectedHarnessesForExistingSetup, runExistingSetupWizard } from "./setup-migrate.js";
 import { readSetupCorePluginEnabled } from "./setup-plugins.js";
 import { runDashboardSetupBootstrap } from "./setup-fresh.js";
-import type { SetupDeps } from "./setup-types.js";
+import type { SetupDeps, SetupWizardOptions } from "./setup-types.js";
 import { setupWizard } from "./setup.js";
-
-const NO_HARNESSES = {
-	claudeCode: false,
-	openclaw: false,
-	opencode: false,
-	forge: false,
-	codex: false,
-	kimi: false,
-	museCode: false,
-	ohMyPi: false,
-	pi: false,
-	hermesAgent: false,
-	gemini: false,
-};
 
 const originalTestEnv = { ...process.env };
 let testHome = "";
 beforeEach(() => {
 	testHome = mkdtempSync(join(tmpdir(), "setup-home-"));
 	process.env.HOME = testHome;
+	process.env.PATH = testHome;
 	process.env.HERMES_HOME = join(testHome, "hermes");
 	process.env.XDG_CONFIG_HOME = join(testHome, "config");
 	delete process.env.HERMES_REPO;
@@ -69,8 +55,12 @@ function fakeDetection(basePath = "/tmp/agents"): SetupDetection {
 		memoryLogCount: 0,
 		hasClawdhub: false,
 		hasClaudeSkills: false,
-		harnesses: { ...NO_HARNESSES },
 	};
+}
+
+function installedDetection(basePath: string): SetupDetection {
+	writeFileSync(join(basePath, "agent.yaml"), "version: 1\n");
+	return { ...fakeDetection(basePath), agentYaml: true };
 }
 
 function stubDeps(overrides: Partial<SetupDeps> = {}): SetupDeps {
@@ -78,24 +68,15 @@ function stubDeps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 		AGENTS_DIR: "/tmp/agents",
 		DEFAULT_PORT: 4100,
 		configureHarnessHooks: mock(async () => {}),
+		connectedHarnesses: async () => [],
 		copyDirRecursive: mock(() => {}),
+		detectedHarnesses: async () => [],
 		detectExistingSetup: mock(() => fakeDetection()),
 		gitAddAndCommit: mock(async () => false),
 		getTemplatesDir: mock(() => "/tmp/templates"),
 		gitInit: mock(async () => false),
-		importFromGitHub: mock(async () => {}),
-		isDaemonRunning: mock(async () => true),
 		isGitRepo: mock(() => false),
-		launchDashboard: mock(async () => {}),
 		normalizeAgentPath: mock((p: string) => p),
-		normalizeChoice: mock(<T extends string>(value: unknown, allowed: readonly T[]) => {
-			const s = String(value);
-			return (allowed as readonly string[]).includes(s) ? (s as T) : null;
-		}),
-		normalizeStringValue: mock((v: unknown) => (typeof v === "string" ? v : null)),
-		parseIntegerValue: mock(() => null),
-		parseSearchBalanceValue: mock(() => null),
-		showStatus: mock(async () => {}),
 		signetLogo: mock(() => ""),
 		signetBanner: mock(() => ""),
 		startDaemon: mock(async () => true),
@@ -156,7 +137,7 @@ describe("setupWizard non-interactive harness hooks", () => {
 			AGENTS_DIR: basePath,
 			configureHarnessHooks,
 			normalizeAgentPath: mock((p: string) => p),
-			detectExistingSetup: mock(() => fakeDetection(basePath)),
+			detectExistingSetup: mock(() => installedDetection(basePath)),
 		});
 
 		await setupWizard({ nonInteractive: true, harness: ["pi", "claude-code"] }, deps);
@@ -182,7 +163,7 @@ describe("setupWizard non-interactive harness hooks", () => {
 				AGENTS_DIR: basePath,
 				configureHarnessHooks,
 				normalizeAgentPath: mock((p: string) => p),
-				detectExistingSetup: mock(() => fakeDetection(basePath)),
+				detectExistingSetup: mock(() => installedDetection(basePath)),
 			});
 
 			await setupWizard({ nonInteractive: true, harness: ["pi"] }, deps);
@@ -213,7 +194,7 @@ describe("setupWizard non-interactive harness hooks", () => {
 				AGENTS_DIR: basePath,
 				configureHarnessHooks,
 				normalizeAgentPath: mock((p: string) => p),
-				detectExistingSetup: mock(() => fakeDetection(basePath)),
+				detectExistingSetup: mock(() => installedDetection(basePath)),
 			});
 
 			await setupWizard({ nonInteractive: true, harness: ["pi", "claude-code"] }, deps);
@@ -242,7 +223,7 @@ describe("setupWizard non-interactive harness hooks", () => {
 			AGENTS_DIR: basePath,
 			configureHarnessHooks,
 			normalizeAgentPath: mock((p: string) => p),
-			detectExistingSetup: mock(() => fakeDetection(basePath)),
+			detectExistingSetup: mock(() => installedDetection(basePath)),
 		});
 
 		await setupWizard({ nonInteractive: true }, deps);
@@ -371,7 +352,7 @@ memory:
 		const deps = stubDeps({
 			AGENTS_DIR: basePath,
 			normalizeAgentPath: mock((p: string) => p),
-			detectExistingSetup: mock(() => fakeDetection(basePath)),
+			detectExistingSetup: mock(() => installedDetection(basePath)),
 		});
 
 		await setupWizard({ nonInteractive: true, disableSignetSecrets: true }, deps);
@@ -395,7 +376,7 @@ memory:
 		const deps = stubDeps({
 			AGENTS_DIR: basePath,
 			normalizeAgentPath: mock((p: string) => p),
-			detectExistingSetup: mock(() => fakeDetection(basePath)),
+			detectExistingSetup: mock(() => installedDetection(basePath)),
 		});
 
 		await setupWizard({ nonInteractive: true, disableGraphiq: true }, deps);
@@ -426,13 +407,10 @@ memory:
 			isGitRepo: mock(() => true),
 		});
 
-		await runExistingSetupWizard(basePath, fakeDetection(basePath), {}, deps, {
-			nonInteractive: true,
-			skipGit: true,
-			allowUnprotectedWorkspace: true,
-			signetSecretsEnabled: true,
-			graphiqEnabled: false,
-		});
+		await setupWizard(
+			{ path: basePath, nonInteractive: true, skipGit: true, allowUnprotectedWorkspace: true, disableGraphiq: true },
+			deps,
+		);
 
 		const state = readGraphiqState(basePath);
 		expect(state.enabled).toBe(false);
@@ -460,11 +438,7 @@ memory:
 		});
 		const deps = stubDeps({ AGENTS_DIR: basePath, getTemplatesDir: mock(() => templatesPath) });
 		await expect(
-			runExistingSetupWizard(basePath, fakeDetection(basePath), {}, deps, {
-				nonInteractive: true,
-				skipGit: true,
-				allowUnprotectedWorkspace: true,
-			}),
+			setupWizard({ path: basePath, nonInteractive: true, skipGit: true, allowUnprotectedWorkspace: true }, deps),
 		).rejects.toThrow("setup exited");
 		const reopened = openConnection(dbPath, {
 			deferMigrations: true,
@@ -478,11 +452,7 @@ memory:
 		} finally {
 			reopened.close();
 		}
-		await runExistingSetupWizard(basePath, fakeDetection(basePath), {}, deps, {
-			nonInteractive: true,
-			skipGit: true,
-			allowUnprotectedWorkspace: true,
-		});
+		await setupWizard({ path: basePath, nonInteractive: true, skipGit: true, allowUnprotectedWorkspace: true }, deps);
 		const recovered = openConnection(dbPath, { networkFilesystem: false, now: new Date().toISOString(), ...{} });
 		try {
 			expect(recovered.prepare("SELECT MAX(version) version FROM schema_migrations").get()).toEqual({
@@ -510,11 +480,10 @@ memory:
 			normalizeAgentPath: mock((p: string) => p),
 		});
 
-		await runExistingSetupWizard(basePath, { ...fakeDetection(basePath), memoryDb: false }, {}, deps, {
-			nonInteractive: true,
-			skipGit: true,
-			allowUnprotectedWorkspace: true,
-		});
+		await setupWizard(
+			{ path: basePath, nonInteractive: true, skipGit: true, allowUnprotectedWorkspace: true },
+			{ ...deps, detectExistingSetup },
+		);
 
 		expect(readFileSync(join(basePath, "DREAMING.md"), "utf-8")).toBe("user content");
 		expect(JSON.parse(readFileSync(join(basePath, "workspace-layout.json"), "utf-8")).version).toBe(2);
@@ -566,201 +535,11 @@ memory:
 			normalizeAgentPath: mock((p: string) => p),
 		});
 
-		await runExistingSetupWizard(basePath, fakeDetection(basePath), {}, deps, {
-			nonInteractive: true,
-			skipGit: true,
-			allowUnprotectedWorkspace: true,
-		});
+		await setupWizard({ path: basePath, nonInteractive: true, skipGit: true, allowUnprotectedWorkspace: true }, deps);
 
 		expect(existsSync(join(basePath, "workspace-layout.json"))).toBe(false);
 		expect(existsSync(join(basePath, "data"))).toBe(false);
 		expect(existsSync(join(basePath, "memory", "scripts"))).toBe(false);
-	});
-
-	it("enables Dreaming defaults and removes retired routing during existing setup", async () => {
-		root = mkdtempSync(join(tmpdir(), "setup-migrate-dreaming-defaults-"));
-		const basePath = join(root, "agents");
-		const templatesPath = join(root, "templates");
-		mkdirSync(basePath, { recursive: true });
-		mkdirSync(join(basePath, "memory"), { recursive: true });
-		writeIdentityTemplates(templatesPath);
-		writeFileSync(join(basePath, "agent.yaml"), "version: 1\n");
-
-		const existingConfig = {
-			memory: {
-				dreaming: { enabled: true },
-				synthesis: { harness: "openclaw" },
-				pipelineV2: {
-					enabled: false,
-					writeGate: { threshold: 0.4 },
-					durability: "transient",
-					extraction: { provider: "claude-code", model: "haiku" },
-					graph: { enabled: false },
-					reranker: { enabled: false },
-					autonomous: { enabled: false, allowUpdateDelete: false, maintenanceMode: "observe" },
-				},
-			},
-		};
-		const deps = stubDeps({
-			AGENTS_DIR: basePath,
-			getTemplatesDir: mock(() => templatesPath),
-			normalizeAgentPath: mock((p: string) => p),
-		});
-
-		await runExistingSetupWizard(basePath, fakeDetection(basePath), existingConfig, deps, {
-			nonInteractive: true,
-			skipGit: true,
-			allowUnprotectedWorkspace: true,
-			extractionProvider: "none",
-			signetSecretsEnabled: true,
-		});
-
-		const agentYaml = readFileSync(join(basePath, "agent.yaml"), "utf-8");
-		expect(agentYaml).toContain("dreaming:\n    enabled: true");
-		expect(agentYaml).toContain("pipelineV2:\n    enabled: true");
-		expect(agentYaml).toContain("graph:\n      enabled: false");
-		expect(agentYaml).toContain("reranker:\n      enabled: false");
-		expect(agentYaml).toContain("rehearsal_enabled: true");
-		expect(agentYaml).not.toContain("synthesis:");
-		expect(agentYaml).not.toContain("writeGate:");
-		expect(agentYaml).not.toContain("durability:");
-		expect(agentYaml).not.toContain("provider: claude-code");
-		expect(agentYaml).not.toContain("model: haiku");
-	});
-
-	it("removes retired pipeline settings from existing setup even when Dreaming is off", async () => {
-		root = mkdtempSync(join(tmpdir(), "setup-migrate-retired-settings-"));
-		const basePath = join(root, "agents");
-		const templatesPath = join(root, "templates");
-		mkdirSync(basePath, { recursive: true });
-		mkdirSync(join(basePath, "memory"), { recursive: true });
-		writeIdentityTemplates(templatesPath);
-		writeFileSync(join(basePath, "agent.yaml"), "version: 1\n");
-
-		const deps = stubDeps({
-			AGENTS_DIR: basePath,
-			getTemplatesDir: mock(() => templatesPath),
-			normalizeAgentPath: mock((p: string) => p),
-		});
-		await runExistingSetupWizard(
-			basePath,
-			fakeDetection(basePath),
-			{
-				memory: {
-					synthesis: { harness: "openclaw" },
-					pipelineV2: {
-						extractionProvider: "claude-code",
-						extraction: { provider: "claude-code", model: "legacy-model" },
-						writeGate: { threshold: 0.4 },
-					},
-				},
-			},
-			deps,
-			{
-				nonInteractive: true,
-				skipGit: true,
-				allowUnprotectedWorkspace: true,
-				signetSecretsEnabled: true,
-			},
-		);
-
-		const agentYaml = readFileSync(join(basePath, "agent.yaml"), "utf-8");
-		expect(agentYaml).not.toContain("synthesis:");
-		expect(agentYaml).not.toContain("pipelineV2:");
-		expect(agentYaml).not.toContain("claude-code");
-		expect(agentYaml).not.toContain("legacy-model");
-	});
-
-	it("does not carry retired fields into a new manifest when existing setup lacks agent.yaml", async () => {
-		root = mkdtempSync(join(tmpdir(), "setup-migrate-new-manifest-"));
-		const basePath = join(root, "agents");
-		const templatesPath = join(root, "templates");
-		mkdirSync(basePath, { recursive: true });
-		mkdirSync(join(basePath, "memory"), { recursive: true });
-		writeIdentityTemplates(templatesPath);
-
-		const deps = stubDeps({
-			AGENTS_DIR: basePath,
-			getTemplatesDir: mock(() => templatesPath),
-			normalizeAgentPath: mock((p: string) => p),
-		});
-		await runExistingSetupWizard(
-			basePath,
-			fakeDetection(basePath),
-			{
-				memory: {
-					synthesis: { harness: "openclaw" },
-					pipelineV2: { extractionProvider: "claude-code", writeGate: { threshold: 0.4 } },
-				},
-			},
-			deps,
-			{
-				nonInteractive: true,
-				skipGit: true,
-				allowUnprotectedWorkspace: true,
-				signetSecretsEnabled: true,
-			},
-		);
-
-		const agentYaml = readFileSync(join(basePath, "agent.yaml"), "utf-8");
-		expect(agentYaml).not.toContain("synthesis:");
-		expect(agentYaml).not.toContain("pipelineV2:");
-		expect(agentYaml).not.toContain("claude-code");
-	});
-
-	it("applies an explicit extraction provider to an existing manifest", async () => {
-		root = mkdtempSync(join(tmpdir(), "setup-migrate-extraction-provider-"));
-		const basePath = join(root, "agents");
-		const templatesPath = join(root, "templates");
-		mkdirSync(basePath, { recursive: true });
-		mkdirSync(join(basePath, "memory"), { recursive: true });
-		writeIdentityTemplates(templatesPath);
-		writeFileSync(join(basePath, "agent.yaml"), "version: 1\n");
-
-		const deps = stubDeps({
-			AGENTS_DIR: basePath,
-			getTemplatesDir: mock(() => templatesPath),
-			normalizeAgentPath: mock((p: string) => p),
-		});
-		await runExistingSetupWizard(basePath, fakeDetection(basePath), {}, deps, {
-			nonInteractive: true,
-			skipGit: true,
-			allowUnprotectedWorkspace: true,
-			extractionProvider: "ollama",
-			extractionModel: "qwen3:4b",
-			signetSecretsEnabled: true,
-		});
-
-		const agentYaml = readFileSync(join(basePath, "agent.yaml"), "utf-8");
-		expect(agentYaml).toContain("executor: ollama");
-		expect(agentYaml).toContain("model: qwen3:4b");
-	});
-
-	it("includes Hermes in migration harnesses when detected in ~/.hermes", () => {
-		root = mkdtempSync(join(tmpdir(), "setup-migrate-hermes-default-"));
-		const basePath = join(root, "agents");
-		mkdirSync(basePath, { recursive: true });
-		mkdirSync(join(root, ".hermes", "plugins", "memory"), { recursive: true });
-		process.env.HOME = root;
-		delete process.env.HERMES_REPO;
-		delete process.env.HERMES_HOME;
-
-		const detection = detectExistingSetup(basePath);
-		expect(detection.harnesses.hermesAgent).toBe(true);
-		expect(detectedHarnessesForExistingSetup(detection, [])).toContain("hermes-agent");
-	});
-
-	it("includes ForgeCode in migration harnesses when detected in ~/.forge", () => {
-		root = mkdtempSync(join(tmpdir(), "setup-migrate-forge-default-"));
-		const basePath = join(root, "agents");
-		mkdirSync(basePath, { recursive: true });
-		mkdirSync(join(root, ".forge"), { recursive: true });
-		writeFileSync(join(root, ".forge", ".mcp.json"), "{}\n");
-		process.env.HOME = root;
-
-		const detection = detectExistingSetup(basePath);
-		expect(detection.harnesses.forge).toBe(true);
-		expect(detectedHarnessesForExistingSetup(detection, [])).toContain("forge");
 	});
 
 	it("writes minimal identity preset without a dreaming special file", async () => {
@@ -1002,6 +781,105 @@ memory:
 		}
 	});
 
+	it.each<{ label: string; flags: SetupWizardOptions; names: string }>([
+		{
+			label: "name, provider, and remote",
+			flags: {
+				name: "Changed",
+				embeddingProvider: "openai",
+				extractionProvider: "ollama",
+				remoteUrl: "http://127.0.0.1:9999",
+			},
+			names: "--name, --embedding-provider, --extraction-provider, --remote-url",
+		},
+		{
+			label: "repeatable and boolean",
+			flags: {
+				agent: ["researcher:isolated"],
+				obsidianSource: [tmpdir()],
+				identityPreset: "minimal",
+				dryRun: true,
+			},
+			names: "--agent, --obsidian-source, --identity-preset, --dry-run",
+		},
+	])("refuses $label flags on an existing installation without changing it", async ({ flags, names }) => {
+		root = mkdtempSync(join(tmpdir(), "setup-ni-existing-flags-"));
+		const basePath = join(root, "agents");
+		mkdirSync(join(basePath, "memory"), { recursive: true });
+		writeFileSync(join(basePath, "memory", "memories.db"), "");
+		const manifest =
+			"name: Original\nembedding:\n  provider: native\nmemory:\n  pipelineV2:\n    extractionProvider: none\n";
+		writeFileSync(join(basePath, "agent.yaml"), manifest);
+		const before = readdirSync(basePath, { recursive: true }).sort();
+		const configureHarnessHooks = mock(async () => {});
+		const startDaemon = mock(async () => true);
+		const deps = stubDeps({
+			AGENTS_DIR: basePath,
+			configureHarnessHooks,
+			detectExistingSetup,
+			startDaemon,
+		});
+		const exitSpy = spyOn(process, "exit").mockImplementation((code) => {
+			throw new Error(`process.exit:${code ?? ""}`);
+		});
+		const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+
+		try {
+			await expect(
+				setupWizard({ nonInteractive: true, skipGit: true, harness: ["pi"], ...flags }, deps),
+			).rejects.toThrow("process.exit:1");
+			expect(errorSpy.mock.calls.map((call) => String(call[0] ?? "")).join("\n")).toContain(
+				`not supported on an existing installation: ${names}.`,
+			);
+		} finally {
+			errorSpy.mockRestore();
+			exitSpy.mockRestore();
+		}
+
+		expect(readFileSync(join(basePath, "agent.yaml"), "utf-8")).toBe(manifest);
+		expect(readdirSync(basePath, { recursive: true }).sort()).toEqual(before);
+		expect(configureHarnessHooks).not.toHaveBeenCalled();
+		expect(startDaemon).not.toHaveBeenCalled();
+	});
+
+	it("accepts supported flags on an existing installation", async () => {
+		root = mkdtempSync(join(tmpdir(), "setup-ni-existing-supported-"));
+		const basePath = join(root, "agents");
+		mkdirSync(basePath, { recursive: true });
+		writeFileSync(join(basePath, "agent.yaml"), "name: Original\n");
+		const configureHarnessHooks = mock(async () => {});
+		const deps = stubDeps({
+			AGENTS_DIR: basePath,
+			configureHarnessHooks,
+			detectExistingSetup: mock(() => ({ ...fakeDetection(basePath), agentYaml: true })),
+		});
+
+		await setupWizard(
+			{
+				path: basePath,
+				nonInteractive: true,
+				harness: ["pi"],
+				agent: [],
+				obsidianSource: [],
+				identityMode: "off",
+				skipGit: true,
+				openDashboard: false,
+				allowUnprotectedWorkspace: true,
+				createLocalBackup: true,
+				disableSignetSecrets: true,
+				disableGraphiq: true,
+				enableDreaming: true,
+			},
+			deps,
+		);
+
+		expect(configureHarnessHooks).toHaveBeenCalledWith("pi", basePath);
+		const agentYaml = readFileSync(join(basePath, "agent.yaml"), "utf-8");
+		expect(agentYaml).toContain("name: Original");
+		expect(agentYaml).toContain("mode: off");
+		expect(readSetupCorePluginEnabled(basePath)).toBe(false);
+	});
+
 	it("scaffolds identity files when switching from off to managed", async () => {
 		root = mkdtempSync(join(tmpdir(), "setup-ni-off-to-managed-"));
 		const basePath = join(root, "agents");
@@ -1055,9 +933,8 @@ memory:
 				...fakeDetection(basePath),
 				agentYaml: true,
 				memoryDb: true,
-				harnesses: { ...NO_HARNESSES, forge: true, opencode: true },
 			})),
-			loadConfiguredHarnesses: mock(() => ["opencode"]),
+			connectedHarnesses: async () => ["forge"],
 		});
 
 		await setupWizard({ nonInteractive: true, identityMode: "off", skipGit: true }, deps);
@@ -1809,22 +1686,20 @@ describe("first-run setup migration onboarding handoff", () => {
 		try {
 			console.error("Unrelated logger diagnostic before workspace refusal");
 			await expect(
-				runExistingSetupWizard(
-					basePath,
-					fakeDetection(basePath),
-					{},
+				setupWizard(
+					{
+						path: basePath,
+						nonInteractive: true,
+						openDashboard: true,
+						skipGit: true,
+						allowUnprotectedWorkspace: true,
+					},
 					stubDeps({
 						AGENTS_DIR: basePath,
 						DEFAULT_PORT: 4217,
 						getTemplatesDir: mock(() => templatesPath),
 						normalizeAgentPath: mock((path: string) => path),
 					}),
-					{
-						nonInteractive: true,
-						openDashboard: true,
-						skipGit: true,
-						allowUnprotectedWorkspace: true,
-					},
 				),
 			).rejects.toThrow("process.exit:1");
 			expect(error.mock.calls.some((call) => String(call[0] ?? "").includes("Another workspace"))).toBe(true);

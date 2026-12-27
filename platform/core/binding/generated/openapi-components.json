@@ -7134,17 +7134,28 @@
         "checkpoint": {
           "$ref": "#/components/schemas/IntegrityCheckpoint"
         },
+        "clearedFindings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "messages": {
           "items": {
             "type": "string"
           },
           "type": "array"
+        },
+        "sweepRestarted": {
+          "type": "boolean"
         }
       },
       "required": [
         "checkpoint",
         "messages",
-        "checked"
+        "checked",
+        "clearedFindings",
+        "sweepRestarted"
       ],
       "title": "IntegrityCheckpointResolveParkedResponse",
       "type": "object"
@@ -7204,6 +7215,63 @@
         "checkpoint"
       ],
       "title": "IntegrityCheckpointTerminalResponse",
+      "type": "object"
+    },
+    "IntegrityFullCheckRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "budget": {
+          "$ref": "#/components/schemas/MaintenanceBudget"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "principal",
+        "actor",
+        "reason",
+        "budget"
+      ],
+      "title": "IntegrityFullCheckRequest",
+      "type": "object"
+    },
+    "IntegrityFullCheckResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "check": {
+          "$ref": "#/components/schemas/IntegrityCheckResponse"
+        },
+        "clearedFindings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sweepRestarted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "check",
+        "clearedFindings",
+        "sweepRestarted"
+      ],
+      "title": "IntegrityFullCheckResponse",
       "type": "object"
     },
     "IntegrityPhase": {
@@ -9548,6 +9616,27 @@
       ],
       "title": "Outcome",
       "type": "string"
+    },
+    "OwnerAdmission": {
+      "additionalProperties": false,
+      "properties": {
+        "grantedMs": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waitedMs": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "grantedMs",
+        "waitedMs"
+      ],
+      "title": "OwnerAdmission",
+      "type": "object"
     },
     "PathRange": {
       "additionalProperties": false,

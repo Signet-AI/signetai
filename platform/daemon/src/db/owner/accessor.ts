@@ -43,6 +43,10 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
+	attempt,
+	rollbackActiveTransaction,
+	TransactionRollbackError,
+	transactionActive,
 	activeVectorProjectionTable,
 	withFtsAdmissionWrites,
 	resolveSqliteJournalConfig,
@@ -116,7 +120,7 @@ type StatementOwner = {
 	readonly lend: (statement: BorrowedStatement) => void;
 };
 const connectionStatementOwners = new WeakMap<SqliteDatabase, StatementOwner>();
-function statementOwner(connection: SqliteDatabase): StatementOwner {
+export function statementOwner(connection: SqliteDatabase): StatementOwner {
 	const owner = connectionStatementOwners.get(connection);
 	if (!owner) throw new Error("SQLite statement owner is missing");
 	return owner;
@@ -1497,7 +1501,7 @@ function finishDbAccessorInit(
 	const vecDimensions = embeddingIndexState.active.dimensions;
 	ensureVecTable(writeConn, vecDimensions);
 	const pendingVecBackfill = hasMissingVecEmbeddings(writeConn, vecDimensions);
-	accessor = createAccessor(writeConn);
+	accessor = createAccessor(writeConn, { sharedWriter: opts?.connection === writeConn });
 	return { pendingVecBackfill, extensionPath: "builtin:sqlite-vec", deferredMigrationVerification: false };
 }
 
@@ -1532,7 +1536,7 @@ export function initDbAccessorLite(
 	const writeConn = openJoinedWriter();
 	accessor = createAccessor(
 		writeConn,
-		false,
+		{},
 		() => {
 			const health = ownerHealth();
 			if (health.staleEpoch) throw new DbOwnerEpochRetiredError();
@@ -1557,7 +1561,7 @@ export function initDbAccessorReadOnly(
 			readonly: true,
 		}),
 	);
-	accessor = createAccessor(readConn, true);
+	accessor = createAccessor(readConn, { readonly: true });
 }
 export function ensureFtsTable(db: SqliteDatabase, options: { readonly deferBackfill?: boolean } = {}): void {
 	const sql = readMemoriesFtsSql(db);
@@ -1805,9 +1809,7 @@ export function backfillVecEmbeddings(
 				try {
 					db.exec("COMMIT");
 				} catch (commitError) {
-					try {
-						db.exec("ROLLBACK");
-					} catch {}
+					rollbackActiveTransaction(db, commitError);
 					throw commitError;
 				}
 				lastId = batchLastId;
@@ -1815,9 +1817,7 @@ export function backfillVecEmbeddings(
 				stopForBudget(e, Math.max(1, rows.length - processedRows));
 				break;
 			}
-			try {
-				db.exec("ROLLBACK");
-			} catch {}
+			rollbackActiveTransaction(db, e);
 			throw e;
 		}
 		if (sliced) {
@@ -1919,7 +1919,7 @@ function yieldToEventLoop(): Promise<void> {
 
 function createAccessor(
 	rawWriteConn: SqliteDatabase,
-	readonly = false,
+	{ readonly = false, sharedWriter = false }: { readonly readonly?: boolean; readonly sharedWriter?: boolean } = {},
 	ownerEpoch?: () => number | undefined,
 	rejoin?: () => Connection,
 	retireWrites?: () => void,
@@ -1948,6 +1948,16 @@ function createAccessor(
 		}
 	}
 	function retireStaleWriter(error: unknown): unknown {
+		if (
+			error instanceof TransactionRollbackError ||
+			(error instanceof Error && "code" in error && error.code === "ROLLBACK_FAILED")
+		) {
+			if (writerAvailable) {
+				writerAvailable = false;
+				if (!sharedWriter) writeConn.close(true);
+			}
+			return error;
+		}
 		if (!(error instanceof Error) || !("code" in error) || error.code !== "STALE_EPOCH") return error;
 		if (!retireWrites) return new DbOwnerEpochRetiredError();
 		retireWrites();
@@ -1991,11 +2001,12 @@ function createAccessor(
 		return session.conn;
 	}
 
-	function endSessionTransaction(): void {
+	function endSessionTransaction(failure?: { readonly error: unknown }): void {
 		if (readSession === null || readSession.forget === null) return;
 		readSession.forget();
 		readSession.forget = null;
-		if (readSession.conn.inTransaction) readSession.conn.exec("COMMIT");
+		if (failure !== undefined) rollbackActiveTransaction(readSession.conn, failure.error);
+		else if (readSession.conn.inTransaction) readSession.conn.exec("COMMIT");
 	}
 
 	function updateQueueTelemetry(): void {
@@ -2145,13 +2156,24 @@ function createAccessor(
 		});
 	}
 
-	function releaseRead(conn: SqliteDatabase): void {
-		if (conn === readSession?.conn) {
+	function releaseRead(released: SqliteDatabase): void {
+		if (released === readSession?.conn) {
 			if (readSession.externalWaits > 0) endSessionTransaction();
 			return;
 		}
-		releaseConnectionStatements(conn);
-		readInUse.delete(conn);
+		releaseConnectionStatements(released);
+		readInUse.delete(released);
+		let conn = released;
+		if (transactionActive(released) === true) {
+			released.close(true);
+			const replacement = readWaiters.length === 0 ? undefined : attempt(openReadConnection);
+			if (replacement === undefined) {
+				updateQueueTelemetry();
+				return;
+			}
+			readInUse.delete(replacement);
+			conn = replacement;
+		}
 		const waiter = readWaiters.shift();
 		if (waiter) {
 			clearTimeout(waiter.timer);
@@ -2220,7 +2242,7 @@ function createAccessor(
 				writeConn.exec("COMMIT");
 				return result;
 			} catch (err) {
-				writeConn.exec("ROLLBACK");
+				rollbackActiveTransaction(writeConn, err);
 				throw err;
 			}
 		}, meta);
@@ -2650,12 +2672,19 @@ function createAccessor(
 			if (readSession !== null) throw new Error("A scoped read session is already open");
 			const { conn } = await acquireRead(options);
 			readSession = { conn, forget: null, externalWaits: 0 };
+			let failure: { readonly error: unknown } | undefined;
 			try {
 				return await fn();
+			} catch (error) {
+				failure = { error };
+				throw error;
 			} finally {
-				endSessionTransaction();
-				readSession = null;
-				releaseRead(conn);
+				try {
+					endSessionTransaction(failure);
+				} finally {
+					readSession = null;
+					releaseRead(conn);
+				}
 			}
 		},
 

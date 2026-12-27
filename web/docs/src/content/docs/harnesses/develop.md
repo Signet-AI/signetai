@@ -3,7 +3,7 @@ title: "Develop a harness integration"
 description: "Add a connector that installs Signet into a new harness, register it, and test it."
 ---
 
-A connector is a package that installs Signet into one harness and removes it again. It does not run during sessions. At runtime, the harness calls Signet through hook commands, an in-process plugin, or an MCP server that the connector installed. This page covers adding a connector in the Signet repository. The existing connectors under `integrations/` are working examples.
+A connector is a package that installs Signet into one harness and removes it again. It does not run during sessions. At runtime, the harness calls Signet through hook commands, an in-process plugin, or an MCP server that the connector installed. This page covers adding a connector in the Signet repository.
 
 Read `integrations/AGENTS.md` before you start. Check every event, payload, and config format against the harness's own source, not against another connector.
 
@@ -28,7 +28,7 @@ A session can have only one active runtime path, so install either a plugin or h
    | `name` | Display name, such as `"Gemini"` |
    | `harnessId` | The `<id>` users pass to `signet connect` |
    | `install(basePath)` | Writes hooks, plugin, MCP entry, and identity file through the install ledger. Returns `{ success, message, filesWritten, configsPatched?, warnings?, skipped? }`. `basePath` is the Signet workspace. |
-   | `removeSignatures(basePath)` | Removes an install made before the ledger existed. Recognize Signet's files by their contents, never by name. Use `removeFile()` and `this.cleanConfigs()`, so a failed connect can undo it. Returns `{ filesRemoved, configsPatched? }`. |
+   | `removeSignatures(basePath)` | Removes Signet's entries when there is no ledger. Recognize Signet's files by their contents, never by name. A new harness can return `{ filesRemoved: [], configsPatched: this.cleanConfigs() }`. |
    | `isInstalled()` | `true` while Signet's entries are present |
    | `getConfigPath()` | The harness's main config file |
 
@@ -61,14 +61,14 @@ A session can have only one active runtime path, so install either a plugin or h
 
 Use the `@signet/connector-base` helpers instead of writing config files by hand:
 
-- `this.ledger(basePath)` returns the install ledger. Change harness files only through it: `write()`, `link()`, `remove()`, and `adopt()` around a harness command that edits a file itself. It saves the previous contents first, and does not write if it cannot save them.
+- `this.ledger(basePath)` returns the install ledger. Change harness files only through it: `write()`, `link()`, `remove()`, and `adopt()` around a harness command that edits a file itself. Disconnect uses it to undo Signet's changes.
 - `resolveSignetCliCommand()` finds the `signet` launcher. `readMcpLauncher()` and `cliFromMcp()` keep a launcher the user already registered.
 - `buildHookCommand()` builds hook commands, and `isSignetHookCommand()` recognizes them.
 - `this.stripLegacySignetBlock(basePath)` removes an old Signet block from the workspace `AGENTS.md`. Call it in `install()`.
 - `this.linkWorkspaceSkills(ledger, basePath, harnessHome)` links the workspace skills into `<harnessHome>/skills`.
 - `projectIdentity(ledger, basePath, this.identityTarget())` writes the identity file. It does not replace a file Signet did not generate.
 
-Do not write your own uninstall. Disconnect replays the ledger: it removes what Signet created and restores what it changed. A file the user changed since stays, except that `configCleaners()` takes Signet's entries out of a config. It then checks that the harness is no longer connected.
+Do not write your own uninstall. Disconnect replays the ledger: it removes what Signet created and restores what it changed. A file the user changed since stays, except that `configCleaners()` takes Signet's entries out of a config.
 
 Keep other tools' hooks and MCP servers when you merge entries. Return `success: false` for problems the user can fix, or list the step in `skipped` with `required: true`. Either one fails the connect and restores the files.
 
@@ -116,12 +116,3 @@ Then add a page at `web/docs/src/content/docs/harnesses/<id>.md`, a row on [Harn
 - Run `bun run test:hermetic tests/integration/hook-lifecycle.test.ts tests/integration/hook-contract.test.ts`.
 - Point `HOME` and the harness's own config variable at a temporary directory before you connect or disconnect in a test. Never test against your real harness config.
 - Run the real harness against a test daemon. Start a session, send a prompt, and end the session. Confirm the session appears in `GET /api/sessions` and the transcript in `GET /api/sessions/:key/transcript`. If you cannot run the real harness, say so in the pull request.
-
-To see what is connected, run:
-
-```bash
-signet connector list
-signet connector doctor
-```
-
-`signet connector list` shows connected harnesses. `signet connector doctor` checks each registered connector's credential and outbox, and exits with status `1` if any check fails.

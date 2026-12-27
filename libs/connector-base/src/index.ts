@@ -57,7 +57,7 @@ export {
 } from "./ledger";
 import { existsSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { attempt } from "@signet/core/attempt";
 import {
 	expandHome,
@@ -313,6 +313,11 @@ export const MANAGED_AGENT_ID_DEFAULT = "default";
 export function isChildOf(candidate: string, parent: string): boolean {
 	const rel = relative(parent, candidate);
 	return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+export function isCommandOnPath(command: string): boolean {
+	return (process.env.PATH ?? "")
+		.split(delimiter)
+		.some((directory) => directory.length > 0 && existsSync(join(directory, command)));
 }
 function isExistingDirectory(path: string): boolean {
 	try {

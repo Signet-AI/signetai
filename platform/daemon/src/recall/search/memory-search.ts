@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { recallAgentId } from "./filters";
 import {
 	type AccountingProvenance,
+	TransactionRollbackError,
 	type AccountingSummaryProvenance,
 	type AgentRosterReadPolicy,
 	LEGACY_OBSIDIAN_CHUNK_SOURCE_TYPE,
@@ -2405,7 +2406,9 @@ async function scopedHybridRecall(
 				});
 			}
 		} catch (e) {
-			logger.warn("memory", "Failed to update access tracking", e as Error);
+			if (e instanceof TransactionRollbackError) throw e;
+			if (e instanceof Error && "code" in e && e.code === "ROLLBACK_FAILED") throw e;
+			logger.warn("memory", "Failed to update access tracking", e instanceof Error ? e : new Error(String(e)));
 		}
 		const recallTimings = timings.finish();
 		recordRecallPerformed(

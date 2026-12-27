@@ -11,12 +11,15 @@ import {
 	recordConnection,
 	resolveSignetCliCommand,
 } from "@signet/connector-base";
-import { SUPPORTED_HARNESSES, createHarnessConnector } from "../../../platform/daemon/src/harness/install/registry.js";
+import {
+	SUPPORTED_HARNESSES,
+	createHarnessConnector,
+	detectHarnesses,
+} from "../../../platform/daemon/src/harness/install/registry.js";
 
 import { OpenClawConnector, ensureOpenClawPluginPackage } from "@signet/connector-openclaw";
 import {
 	expandHome,
-	loadConfiguredHarnesses,
 	LOOPBACK_HOST,
 	preflightWorkspace,
 	readStaticIdentity,
@@ -160,14 +163,6 @@ function listConnectedHarnesses(): Promise<readonly string[]> {
 	return connectedHarnesses(SUPPORTED_HARNESSES, (harness) => createHarnessConnector(harness, { version: VERSION }));
 }
 
-async function listDetectedHarnesses(): Promise<readonly string[]> {
-	const detected: string[] = [];
-	for (const harness of SUPPORTED_HARNESSES) {
-		if ((await createHarnessConnector(harness, { version: VERSION }))?.isDetected()) detected.push(harness);
-	}
-	return detected;
-}
-
 async function configureHarnessHooks(
 	harness: string,
 	basePath: string,
@@ -249,15 +244,6 @@ function signetLogo() {
 `;
 }
 
-function collectListOption(value: string, previous: string[]): string[] {
-	const parts = value
-		.split(",")
-		.map((part) => part.trim())
-		.filter((part) => part.length > 0);
-
-	return [...previous, ...parts];
-}
-
 function normalizeStringValue(value: unknown): string | null {
 	if (typeof value !== "string") {
 		return null;
@@ -288,21 +274,6 @@ function extractPathOption(value: unknown): string | null {
 	return null;
 }
 
-function normalizeChoice<T extends string>(value: unknown, allowed: readonly T[]): T | null {
-	const normalized = normalizeStringValue(value);
-	if (!normalized) {
-		return null;
-	}
-
-	for (const candidate of allowed) {
-		if (candidate === normalized) {
-			return candidate;
-		}
-	}
-
-	return null;
-}
-
 function parseNumericValue(value: unknown): number | null {
 	if (typeof value === "number" && Number.isFinite(value)) {
 		return value;
@@ -323,15 +294,6 @@ function parseIntegerValue(value: unknown): number | null {
 	}
 
 	return Number.isInteger(parsed) ? parsed : Math.trunc(parsed);
-}
-
-function parseSearchBalanceValue(value: unknown): number | null {
-	const parsed = parseNumericValue(value);
-	if (parsed === null || parsed < 0 || parsed > 1) {
-		return null;
-	}
-
-	return parsed;
 }
 
 function normalizeAgentPath(pathValue: string): string {
@@ -595,7 +557,7 @@ const runSyncTemplates = (basePath = AGENTS_DIR): Promise<void> => {
 		agentsDir: basePath,
 		configureHarnessHooks,
 		connectedHarnesses: listConnectedHarnesses,
-		detectedHarnesses: listDetectedHarnesses,
+		detectedHarnesses: detectHarnesses,
 		getSkillsSourceDir,
 		getTemplatesDir,
 		signetLogo,
@@ -644,37 +606,24 @@ const setupDeps: import("./features/setup-types.js").SetupDeps = {
 	AGENTS_DIR,
 	DEFAULT_PORT,
 	configureHarnessHooks,
+	connectedHarnesses: listConnectedHarnesses,
 	copyDirRecursive,
+	detectedHarnesses: detectHarnesses,
 	detectExistingSetup,
 	getSkillsSourceDir,
 	getTemplatesDir,
 	gitAddAndCommit,
 	gitInit,
-	importFromGitHub: async (basePath) =>
-		(await import("./features/import.js")).importFromGitHub(basePath, {
-			copyDirRecursive,
-			gitAddAndCommit,
-			isGitRepo,
-		}),
-	isDaemonRunning,
 	isGitRepo,
-	launchDashboard: (options) => showTargetDashboard(options),
 	normalizeAgentPath,
-	normalizeChoice,
-	normalizeStringValue,
-	parseIntegerValue,
-	parseSearchBalanceValue,
-	showStatus: (statusOptions) => showStatus(statusOptions, healthDeps),
 	signetLogo,
 	signetBanner: () => signetBanner({ version: VERSION }),
 	startDaemon,
 	syncBuiltinSkills,
 	syncNativeEmbeddingModel,
-	loadConfiguredHarnesses,
 };
 
 registerAppCommands(program, {
-	collectListOption,
 	configureAgent: () => setupWizard({}, setupDeps),
 	installNative: async (options) => {
 		const result = installNativeBinary(options);
@@ -798,6 +747,7 @@ registerSkillCommands(program, {
 	AGENTS_DIR,
 	SKILLS_DIR,
 	fetchFromDaemon,
+	fetchDaemonResult,
 	isDaemonRunning,
 });
 

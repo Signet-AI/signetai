@@ -27,11 +27,8 @@ Exports identity files, `agent.yaml`, memories, entities, relations, and install
 
 - You do not need to stop the daemon.
 - Use a new output path or, without `--json`, an empty directory.
-- If export fails with `EXPORT_PUBLISH_UNSUPPORTED`, write to a filesystem that supports hard links.
 
-In a claimed organization, an export through the running daemon contains only what the signed-in owner can read, and its manifest has `audienceScoped: true`. Run it on the instance host as `signet export --local`, after the owner runs `signet login` there. It is not a full backup.
-
-If the owner's permissions change during export, the CLI discards the partial output and starts over, up to twice. A third change stops the export without publishing it.
+In a claimed organization, an export through the running daemon contains only what the signed-in owner can read. Run it on the instance host as `signet export --local`, after the owner runs `signet login` there. It is not a full backup.
 
 ### `signet export bundle` against an organization
 
@@ -44,7 +41,7 @@ Streams your organization evidence as newline-delimited JSON (`signet-org-ndjson
 | `--max-bytes <n>` | 64 MiB | Stop if the export grows past this size. |
 | `-o, --output <path>` | stdout | Write to a file. The file appears only when the export completes. |
 
-`--include-embeddings` is refused: organization exports contain evidence, not derived vectors. See [Administration](/organization/administration/) for evidence export and import.
+See [Administration](/organization/administration/) for evidence export and import.
 
 ### `signet import` on a personal workspace
 
@@ -56,9 +53,8 @@ Restores a bundle into the workspace database.
 | `--agent <id>` | Put every memory and entity under this agent. Required for bundles from older releases, which carry no agent; those memories become `private` to that agent. |
 
 - Stop the daemon first with `signet daemon stop`, and start it again after the import.
-- A database that belongs to a claimed organization refuses offline import with `org_policy`.
-- If the import fails while restoring records, none are imported. If writing identity or skill files fails afterward, the command reports a partial import and the database records stay.
-- Existing memories are never changed. A memory whose ID already exists is skipped.
+- Identity files, `agent.yaml`, and skill files in the bundle replace the ones in the workspace. Back those up first.
+- A memory whose ID already exists is skipped.
 - Vectors that do not match the target's embedding model are skipped, but their memories are still imported. Run [`signet embed backfill`](#audit-embedding-coverage) afterward to create the missing ones.
 
 ### `signet import` against an organization
@@ -73,16 +69,16 @@ Uploads source evidence. It never restores memories, entities, or relations as a
 | `--as-evidence` | Required for `.json`, `.jsonl`, and `.ndjson` files. Stores them as evidence. |
 | `--json` | Print a JSON acknowledgment. |
 
-- Pass `--classification` or `--unclassified`. With neither, the command asks in a terminal and fails with `classification_required` in scripts.
+- In scripts, pass `--classification` or `--unclassified`.
 - The input must be one file of at most 16 MiB, not a directory.
 
-Treat every export as sensitive. It can contain private identity and memory data. Encrypt it at rest.
+Every export can contain private identity and memory data. Encrypt it at rest.
 
 ## Export transcripts
 
 ```bash
 signet export transcripts --output ./conversations.jsonl
-signet export transcripts --harness hermes-agent --agent ant
+signet export transcripts --harness hermes-agent
 signet export transcripts --since 2026-06-01 --until 2026-07-01
 signet export transcripts --limit 5000 --offset 5000 --output ./part-2.jsonl
 ```
@@ -93,11 +89,11 @@ Writes one conversation per line as JSONL. Needs the daemon. Exports only transc
 |---|---|---|
 | `-o, --output <path>` | stdout | Output file. It must not exist yet. |
 | `--harness <name>` | all | Only this harness. Repeatable. |
-| `--agent <name>` | your default agent | The agent to export. One export covers one agent. |
+| `--agent <id>` | your default agent | The agent to export. In `local` auth mode it must be the daemon's own agent. |
 | `--since <iso>`, `--until <iso>` | | Only transcripts created in this range. |
 | `--limit <n>` | all | Most conversations. |
-| `--offset <n>` | `0` | Skip this many, to resume an export. |
-| `--messages-only` | off | Leave out system and tool messages. |
+| `--offset <n>` | `0` | Skip this many, up to 10000. For later conversations, use `--since`. |
+| `--messages-only` | off | Keep only user and assistant messages. |
 | `--json` | off | Write a JSON array instead of JSONL. |
 
 Transcripts can contain credentials and personal data. Check who can read an export before you share it.
@@ -109,25 +105,24 @@ signet sources import ./conversations.jsonl --kind transcripts --schema signet -
 signet sources imports status <job-id> --agent <id> --watch
 ```
 
-`signet sources import` uploads files from `signet export transcripts` as a durable import job. `--agent` is the target agent.
+`signet sources import` uploads files from `signet export transcripts` as a durable import job. `--agent` is the target agent; in `local` auth mode it must be the daemon's own agent, which is `default` unless you changed it.
 
 | Command | What it does |
 |---|---|
 | `signet sources imports list` | List import jobs. |
-| `signet sources imports status <jobId>` | Show one job. `--watch` follows it for about a minute, or until it finishes. |
+| `signet sources imports status <jobId>` | Show one job. `--watch` follows its progress. |
 | `signet sources imports pause <jobId>` | Pause it. |
 | `signet sources imports resume <jobId>` | Resume it. |
 | `signet sources imports retry <jobId>` | Retry it. |
 | `signet sources imports cancel <jobId>` | Cancel it. |
 | `signet sources imports upload <jobId> <fileId> <file>` | Resume an interrupted upload. |
 
-All of them accept `--agent <id>`. `list`, `status`, and the control commands also accept `--json`.
+All of them require `--agent <id>`. `list`, `status`, and the control commands also accept `--json`.
 
 - A conversation already imported with the same content is counted as `duplicate`. The same conversation with different content is rejected as `conversation_identity_conflict`.
-- Job states: `staging`, `inventorying`, `queued`, `running`, `paused`, `completed`, `completed_with_rejections`, `cancelled`, `failed`.
-- Removing the source deletes the imported files.
+- Removing the source also deletes its conversations, except ones another import contains.
 
-Size limits and disk-space rules are in the [import API](/api/documents-sources/#durable-transcript-imports).
+Job states, size limits, and disk-space rules are in the [import API](/api/documents-sources/#durable-transcript-imports).
 
 ## Schema and vector migrations
 
@@ -176,4 +171,4 @@ signet embed backfill --model-mismatch --dry-run
 | `--json` | off | Print JSON. |
 | `--wait` | off | Organization targets: wait for the job. |
 
-Locally, both commands exit `5` when the daemon is [not running](/cli/environment/#daemon-not-running). Against a signed-in organization they run as tracked jobs and refuse `--all` and `--model-mismatch`; run those on the host with `--local`.
+Against a signed-in organization, these commands run as tracked jobs and refuse `--all` and `--model-mismatch`; run those on the host with `--local`.

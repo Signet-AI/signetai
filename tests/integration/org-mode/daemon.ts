@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomInt } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,16 +11,20 @@ import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-lay
 import { record, request, until } from "./http";
 
 export const repo = resolve(import.meta.dir, "../../..");
-export async function reservePort(): Promise<number> {
-	return new Promise((accept, reject) => {
+const belowEphemeralRange = { min: 20_000, max: 32_768 };
+async function available(port: number): Promise<boolean> {
+	return new Promise((accept) => {
 		const server = createServer();
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const address = server.address();
-			assert(address && typeof address !== "string");
-			server.close((error) => (error ? reject(error) : accept(address.port)));
-		});
+		server.once("error", () => accept(false));
+		server.listen(port, "127.0.0.1", () => server.close(() => accept(true)));
 	});
+}
+export async function reservePort(): Promise<number> {
+	for (let attempt = 0; attempt < 100; attempt++) {
+		const port = randomInt(belowEphemeralRange.min, belowEphemeralRange.max);
+		if (await available(port)) return port;
+	}
+	throw new Error("No free port below the ephemeral range");
 }
 interface Proc {
 	pid: number;

@@ -311,7 +311,6 @@ describe("sources CLI commands", () => {
 					state: "all",
 					includeComments: true,
 					labels: [],
-					docPaths: [],
 					maxItemsPerRepo: 50,
 				},
 			},
@@ -519,6 +518,37 @@ describe("sources CLI commands", () => {
 		expect(calls).toEqual([{ method: "GET", path: "/api/sources/discord%3Asource/snapshot?includeLocalDiscord=true" }]);
 		expect(existsSync(out)).toBe(true);
 		expect(process.exitCode).not.toBe(1);
+	});
+
+	it.each([
+		["without a token", [], ["issues", "pulls", "docs"]],
+		["with a token", ["--token-ref", "GITHUB_TOKEN"], ["issues", "pulls", "discussions", "docs"]],
+	])("adds a GitHub source with the default types and doc paths %s", async (_name, flags, resourceTypes) => {
+		const program = new Command();
+		registerSourcesCommands(program, { agentsDir: dir });
+
+		await program.parseAsync(["node", "test", "sources", "add", "github", "--repo", "Signet-AI/signetai", ...flags]);
+
+		const settings = loadSourcesConfig(dir).sources[0]?.providerSettings;
+		expect(settings).toMatchObject({ resourceTypes });
+		expect(settings).not.toMatchObject({ docPaths: [] });
+	});
+
+	it("leaves unpassed GitHub lists out of the daemon request", async () => {
+		const bodies: unknown[] = [];
+		const program = new Command();
+		registerSourcesCommands(program, {
+			agentsDir: dir,
+			secretApiCall: async (_method, _path, body) => {
+				bodies.push(JSON.parse(JSON.stringify(body)));
+				return { ok: false, data: { error: "refused" } };
+			},
+		});
+
+		await program.parseAsync(["node", "test", "sources", "add", "github", "--repo", "Signet-AI/signetai"]);
+
+		expect(bodies[0]).not.toHaveProperty("resourceTypes");
+		expect(bodies[0]).not.toHaveProperty("docPaths");
 	});
 });
 

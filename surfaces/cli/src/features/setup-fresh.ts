@@ -1,5 +1,4 @@
-import { createDaemonClient } from "../lib/daemon.js";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { OpenClawConnector } from "@signet/connector-openclaw";
 import {
@@ -18,10 +17,9 @@ import { offlineCoreOptions, openOfflineCoreHost } from "../lib/offline-core.js"
 import chalk from "chalk";
 import ora from "ora";
 import { daemonAccessLines } from "../lib/network.js";
-import { openDashboardWithDesktopFallback, openUrlWithFallback } from "../lib/open-url.js";
-import { isDesktopWorkspacePath } from "../lib/workspace.js";
 
 import { installGraphiqPlugin } from "./graphiq.js";
+import { openSetupDashboard, startSetupDaemon } from "./setup-dashboard.js";
 import {
 	applyAggregateRecallRoute,
 	applySetupInferenceRoute,
@@ -34,14 +32,24 @@ import { writeSetupCorePluginRegistry } from "./setup-plugins.js";
 import { enforceSetupProtection, printSetupProtectionSummary, refreshSnapshotProtection } from "./setup-protection.js";
 import { readErr, readRecord } from "./setup-shared.js";
 import { withSetupPrompt } from "./setup-terminal.js";
+import { installGitignore } from "./sync.js";
 import type { SetupDeps } from "./setup-types.js";
 
-function assertNoExistingWorkspaceDatabase(basePath: string): void {
+export function assertNoExistingWorkspaceDatabase(basePath: string): void {
 	const existingDatabase =
 		findExistingWorkspaceDatabase(basePath) ?? resolveWorkspaceLayoutAs(basePath, WORKSPACE_LAYOUT_V2).database;
 	if (existsSync(existingDatabase)) {
 		throw new Error(`Refusing to replace an existing database at ${existingDatabase}.`);
 	}
+}
+
+export async function ensureGitRepo(
+	basePath: string,
+	deps: Pick<SetupDeps, "isGitRepo" | "gitInit">,
+): Promise<boolean> {
+	if (deps.isGitRepo(basePath) || (await deps.gitInit(basePath))) return true;
+	console.warn(chalk.yellow("\n  ⚠ Could not initialize git"));
+	return false;
 }
 
 export async function runDashboardSetupBootstrap(
@@ -63,9 +71,7 @@ export async function runDashboardSetupBootstrap(
 	});
 	assertNoExistingWorkspaceDatabase(basePath);
 	const workspaceLayout = createFreshWorkspaceV2(basePath);
-	const gitignorePath = join(basePath, ".gitignore");
-	const gitignoreSource = join(deps.getTemplatesDir(), "gitignore.template");
-	if (!existsSync(gitignorePath) && existsSync(gitignoreSource)) copyFileSync(gitignoreSource, gitignorePath);
+	installGitignore(deps.getTemplatesDir(), basePath);
 	if (existsSync(workspaceLayout.database)) {
 		throw new Error(`Refusing to replace an existing database at ${workspaceLayout.database}.`);
 	}
@@ -104,31 +110,13 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 	let graphiqInstalled = false;
 
 	try {
-		if (context.nonInteractive && !context.allowUnprotectedWorkspace && !context.createLocalBackup) {
-			await enforceSetupProtection({
-				basePath: context.basePath,
-				nonInteractive: true,
-				allowUnprotectedWorkspace: false,
-				createLocalBackup: false,
-				assumeOpenClawLinked: plan.configureOpenClawWs && context.openclawConfigCount > 0,
-			});
-		}
-
 		const templatesDir = deps.getTemplatesDir();
 		mkdirSync(context.basePath, { recursive: true });
 		const workspaceLayout = createFreshWorkspaceV2(context.basePath);
+		installGitignore(templatesDir, context.basePath);
 
-		const gitignoreSource = join(templatesDir, "gitignore.template");
-		if (existsSync(gitignoreSource)) {
-			copyFileSync(gitignoreSource, join(context.basePath, ".gitignore"));
-		}
-
-		if (plan.gitEnabled && !deps.isGitRepo(context.basePath)) {
-			spinner.text = "Initializing git...";
-			await deps.gitInit(context.basePath);
-		}
-
-		if (plan.gitEnabled && context.existingAgentsDir) {
+		const gitEnabled = plan.gitEnabled && (await ensureGitRepo(context.basePath, deps));
+		if (gitEnabled && context.existingAgentsDir) {
 			spinner.text = "Creating backup commit...";
 			const date = new Date().toISOString().split("T")[0];
 			await deps.gitAddAndCommit(context.basePath, `${date}_pre-signet-backup`);
@@ -145,7 +133,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 
 		spinner.text = "Installing built-in skills...";
 		deps.syncBuiltinSkills(deps.getSkillsSourceDir(), context.basePath);
-		if (plan.gitEnabled) {
+		if (gitEnabled) {
 			const { initializeSkillsRepository } = await import("../lib/git.js");
 			await initializeSkillsRepository(context.basePath);
 		}
@@ -315,10 +303,10 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		let protection = await withSetupPrompt(spinner, () =>
 			enforceSetupProtection({
 				basePath: context.basePath,
-				nonInteractive: context.nonInteractive,
+				nonInteractive: true,
 				allowUnprotectedWorkspace: context.allowUnprotectedWorkspace,
 				createLocalBackup: context.createLocalBackup,
-				assumeOpenClawLinked: plan.configureOpenClawWs && context.openclawConfigCount > 0,
+				assumeOpenClawLinked: plan.configureOpenClawWs,
 			}),
 		);
 
@@ -349,23 +337,18 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 		}
 
 		let committed = false;
-		if (plan.gitEnabled) {
+		if (gitEnabled) {
 			const date = new Date().toISOString().split("T")[0];
 			committed = await deps.gitAddAndCommit(context.basePath, `${date}_signet-setup`);
 		}
 
 		const remoteDaemon = Boolean(plan.daemonUrl);
-		let daemonStarted: boolean;
-		if (remoteDaemon) {
-			daemonStarted = true;
-		} else {
+		if (!remoteDaemon) {
 			spinner.text = "Starting daemon...";
-			daemonStarted = await deps.startDaemon(context.basePath);
-			if (!daemonStarted)
-				throw new Error("Could not start Signet. Your workspace was saved; run signet doctor, then retry setup.");
+			await startSetupDaemon(context.basePath, configuredHarnesses, deps);
 		}
 
-		if (!remoteDaemon && daemonStarted && plan.embeddingProvider === "native") {
+		if (!remoteDaemon && plan.embeddingProvider === "native") {
 			spinner.text = "Warming native embedding model...";
 			const nativeResult = await deps.syncNativeEmbeddingModel(context.basePath);
 			if (nativeResult.status === "error") {
@@ -413,15 +396,13 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 			}
 		}
 
-		if (daemonStarted) {
-			console.log();
-			if (remoteDaemon) {
-				console.log(chalk.green(`  Remote daemon configured (not verified): ${plan.daemonUrl}`));
-			} else {
-				console.log(chalk.green("  ● Daemon running"));
-				for (const line of daemonAccessLines(deps.DEFAULT_PORT, plan.networkMode)) {
-					console.log(chalk.dim(`    ${line}`));
-				}
+		console.log();
+		if (remoteDaemon) {
+			console.log(chalk.green(`  Remote daemon configured (not verified): ${plan.daemonUrl}`));
+		} else {
+			console.log(chalk.green("  ● Daemon running"));
+			for (const line of daemonAccessLines(deps.DEFAULT_PORT, plan.networkMode)) {
+				console.log(chalk.dim(`    ${line}`));
 			}
 		}
 
@@ -430,14 +411,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 			console.log(chalk.dim("  ✓ Changes committed to git"));
 		}
 
-		if (context.openDashboard) {
-			const url = `${createDaemonClient(deps.DEFAULT_PORT, context.basePath).url}/#setup/personal`;
-			if (!remoteDaemon && isDesktopWorkspacePath(context.basePath)) {
-				await openDashboardWithDesktopFallback(url, "setup");
-			} else {
-				await openUrlWithFallback(url);
-			}
-		}
+		if (context.openDashboard) await openSetupDashboard(context.basePath, plan.daemonUrl, "setup", deps);
 		if (failedHarnesses.length)
 			throw new Error(
 				`Workspace saved, but these agent integrations failed: ${failedHarnesses.join(", ")}. Run signet connect <harness> for each, then signet setup.`,

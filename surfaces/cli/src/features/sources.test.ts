@@ -67,7 +67,7 @@ describe("sources CLI features", () => {
 		expect(errors.join("\n")).not.toContain("unchanged");
 		expect(errors.join("\n")).toContain("signet daemon start");
 		expect(logs).toHaveLength(0);
-		expect(process.exitCode).toBe(1);
+		expect(process.exitCode).toBe(5);
 	});
 
 	it("uses daemon-first source removal when the daemon purge succeeds", async () => {

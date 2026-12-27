@@ -152,7 +152,6 @@ parentPort.postMessage({ type: "worker-thread-smoke", pid: process.pid, threadId
 );
 
 const workerEntries = [
-	["database-integrity-worker", "platform/daemon/src/db/integrity/database-integrity-worker.ts"],
 	["db-owner-worker", "platform/daemon/src/db/owner/db-owner-worker.ts"],
 	["native-memory-source-worker", "platform/daemon/src/sources/providers/native-memory/native-memory-source-worker.ts"],
 	["harness-install-worker", "platform/daemon/src/harness/install/harness-install-worker.ts"],
@@ -729,9 +728,6 @@ if (process.env.SIGNET_KEYRING_HELPER) {
 } else if (process.env.SIGNET_DB_OWNER_DB_PATH) {
 	const { runDbOwnerWorker } = await import("../platform/daemon/src/db/owner/db-owner-worker");
 	runDbOwnerWorker();
-} else if (process.env.SIGNET_DATABASE_INTEGRITY_DB_PATH) {
-	const { runDatabaseIntegrityWorker } = await import("../platform/daemon/src/db/integrity/database-integrity-worker");
-	runDatabaseIntegrityWorker();
 } else if (process.env.SIGNET_TRANSCRIPT_RECOVERY_PROCESS === "supervisor") {
 	await import("../platform/daemon/src/transcripts/recovery/transcript-recovery-supervisor");
 } else if (process.env.SIGNET_TRANSCRIPT_RECOVERY_PROCESS === "child") {

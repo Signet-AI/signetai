@@ -1,10 +1,11 @@
 import type { SetupDetection } from "../lib/setup-detection.js";
-import type { OpenClawRuntimeChoice } from "./setup-shared.js";
+import type { HarnessChoice, OpenClawRuntimeChoice } from "./setup-shared.js";
 
 export interface SetupWizardOptions {
+	join?: string;
+	deviceCode?: boolean;
 	host?: boolean;
 	port?: string;
-
 	publicUrl?: string;
 	path?: string;
 	nonInteractive?: boolean;
@@ -34,7 +35,7 @@ export interface SetupWizardOptions {
 	identityMode?: string;
 	schema?: boolean;
 	file?: string;
-	json?: string;
+	json?: string | boolean;
 	dryRun?: boolean;
 	enableDreaming?: boolean;
 	agent?: string[];
@@ -53,21 +54,15 @@ export interface SetupDeps {
 			openclawRuntimePath?: OpenClawRuntimeChoice;
 		},
 	) => Promise<void>;
+	readonly connectedHarnesses: () => Promise<readonly string[]>;
 	readonly copyDirRecursive: (src: string, dest: string) => void;
+	readonly detectedHarnesses: () => Promise<readonly HarnessChoice[]>;
 	readonly detectExistingSetup: (basePath: string) => SetupDetection;
 	readonly gitAddAndCommit: (dir: string, message: string) => Promise<boolean>;
 	readonly getTemplatesDir: () => string;
 	readonly gitInit: (dir: string) => Promise<boolean>;
-	readonly importFromGitHub: (basePath: string) => Promise<void>;
-	readonly isDaemonRunning: () => Promise<boolean>;
 	readonly isGitRepo: (dir: string) => boolean;
-	readonly launchDashboard: (options: { path?: string }) => Promise<void>;
 	readonly normalizeAgentPath: (pathValue: string) => string;
-	readonly normalizeChoice: <T extends string>(value: unknown, allowed: readonly T[]) => T | null;
-	readonly normalizeStringValue: (value: unknown) => string | null;
-	readonly parseIntegerValue: (value: unknown) => number | null;
-	readonly parseSearchBalanceValue: (value: unknown) => number | null;
-	readonly showStatus: (options: { path?: string; json?: boolean }) => Promise<void>;
 	readonly signetLogo: () => string;
 	readonly signetBanner: () => string;
 	readonly startDaemon: typeof import("../lib/runtime.js").startDaemon;
@@ -79,5 +74,4 @@ export interface SetupDeps {
 	readonly syncNativeEmbeddingModel: (
 		basePath: string,
 	) => Promise<{ readonly status: "updated" | "current" | "skipped" | "error"; readonly message: string }>;
-	readonly loadConfiguredHarnesses?: (basePath: string) => readonly string[];
 }

@@ -98,7 +98,7 @@ test("sources remove refuses and keeps local config when the daemon cannot be re
 	const id = source();
 	await run("remove", id);
 	expect(loadSourcesConfig(dir).sources.map((entry) => entry.id)).toEqual([id]);
-	expect(process.exitCode).toBe(1);
+	expect(process.exitCode).toBe(5);
 	expect(lines.join("\n")).toContain("not reachable");
 });
 

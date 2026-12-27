@@ -36,6 +36,8 @@ npm install -g signetai
 bun add -g signetai
 ```
 
+On npm 12, allow the native package and its install script: `npm install -g --allow-remote=all --allow-scripts=signetai signetai`.
+
 On Windows x64, run this in PowerShell, then open a new window to get the updated `PATH`:
 
 ```powershell

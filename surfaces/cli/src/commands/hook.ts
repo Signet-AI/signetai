@@ -804,7 +804,10 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 			const data = await fetchHookData<{
 				success?: boolean;
 				saved?: boolean;
-				memoryId?: number;
+				memoryId?: string | null;
+				bypassed?: boolean;
+				duplicateRuntimePath?: boolean;
+				claimedBy?: string;
 				error?: string;
 				outcome?: { status?: string; reason?: string };
 			}>(deps, "compaction-complete", "/api/hooks/compaction-complete", {
@@ -822,12 +825,21 @@ export function registerHookCommands(program: Command, deps: HookDeps): void {
 				console.error(chalk.red(`Error: ${data.error}`));
 				process.exit(1);
 			}
-			if (data?.success) {
+			if (data.success && typeof data.memoryId === "string") {
 				console.log(chalk.green("✓ Summary saved"));
-				if (typeof data.memoryId === "number") console.log(chalk.dim(`  Memory ID: ${data.memoryId}`));
-			} else if (data?.saved === false) {
-				console.log(chalk.dim(`Summary not saved: ${data.outcome?.reason ?? "skipped"}`));
+				console.log(chalk.dim(`  Memory ID: ${data.memoryId}`));
+				return;
 			}
+			const reason = data.bypassed
+				? "this session is bypassed"
+				: data.duplicateRuntimePath
+					? `the ${data.claimedBy} runtime path handles this session`
+					: data.memoryId === null
+						? "temporary sessions are not recorded"
+						: data.saved === false
+							? (data.outcome?.reason ?? "skipped")
+							: "the daemon did not report a stored summary";
+			console.log(chalk.dim(`Summary not saved: ${reason}`));
 		});
 
 	hookCmd

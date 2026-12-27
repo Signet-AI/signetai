@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { Hono } from "hono";
 import { parseAuthConfig } from "./config";
 import { createIdentityMiddleware } from "./identity-middleware";
+import { acceptRequestOrigin } from "./origins";
 import { AuthRateLimiter } from "./rate-limiter";
+import { parse } from "yaml";
 
 function app(raw: unknown) {
 	const app = new Hono();
@@ -123,3 +128,61 @@ test("mapped IPv4 and IPv6 /64 addresses share rate limit buckets", async () => 
 	expect((await request(server, "/api/auth/device/start", "127.0.0.1", "2001:db8:1:2:abcd::1")).status).toBe(429);
 	expect((await request(server, "/api/auth/device/start", "127.0.0.1", "2001:db8:1:3::1")).status).toBe(200);
 });
+test.skipIf(process.platform === "win32")(
+	"a fresh Docker volume trusts the bundled proxy and no other peer, and an existing one keeps its settings",
+	async () => {
+		const deploy = resolve(import.meta.dir, "../../../../deploy/docker");
+		const compose = readFileSync(join(deploy, "compose.yml"), "utf8").replaceAll(/\$\{\w+:-([^}]*)\}/g, "$1");
+		const { services, networks } = parse(compose);
+		const proxy: string = services.caddy.networks?.proxy.ipv4_address ?? "10.213.87.6";
+		const workspace = mkdtempSync(join(tmpdir(), "docker-entrypoint-"));
+		const file = join(workspace, "agent.yaml");
+		const start = async () => {
+			const child = Bun.spawn(["sh", join(deploy, "entrypoint.sh")], {
+				env: {
+					PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter),
+					SIGNET_PATH: workspace,
+					SIGNET_PROXY_ADDRESS: services.signet.environment.SIGNET_PROXY_ADDRESS,
+				},
+				stdout: "pipe",
+				stderr: "ignore",
+			});
+			const output = await new Response(child.stdout).text();
+			await child.exited;
+			return output;
+		};
+		const signIn = async (peer: string, origin: string, host: string) => {
+			const server = new Hono();
+			const config = parseAuthConfig(parse(readFileSync(file, "utf8")).auth, "/unused");
+			server.post("*", (c) => c.json(acceptRequestOrigin(c, config, null)));
+			const headers = { origin, "x-forwarded-proto": "https", "x-forwarded-host": host };
+			const reply = await server.fetch(new Request("http://signet:3850/api/auth/login", { method: "POST", headers }), {
+				incoming: { socket: { remoteAddress: peer } },
+			});
+			return reply.json();
+		};
+		try {
+			expect(existsSync("/app/bin/signet")).toBe(false);
+			await start();
+			expect(await signIn(proxy, "https://signet.example", "signet.example")).toBe(true);
+			expect(await signIn(proxy, "https://evil.example", "signet.example")).toBe(false);
+			for (const peer of ["10.213.87.1", "10.213.87.2", "172.18.0.3", "127.0.0.1"])
+				expect(await signIn(peer, "https://evil.example", "evil.example"), peer).toBe(false);
+			expect(services.signet.networks).toContain("proxy");
+			expect(networks.proxy.ipam.config).toEqual([{ subnet: "10.213.87.0/29" }]);
+
+			for (const entry of ["[192.0.2.7]", `["${proxy}0"]`, `[] # ${proxy}`, `[]\n  note: "${proxy}"`]) {
+				const own = `auth:\n  mode: team\n  trustedProxies: ${entry}\n`;
+				writeFileSync(file, own);
+				expect(await start(), entry).toContain(`add ${proxy} to auth.trustedProxies`);
+				expect(readFileSync(file, "utf8")).toBe(own);
+			}
+			for (const entry of [`[${proxy}]`, `\n    - "${proxy}/32"`]) {
+				writeFileSync(file, `auth:\n  mode: team\n  trustedProxies: ${entry}\n`);
+				expect(await start(), entry).not.toContain("auth.trustedProxies");
+			}
+		} finally {
+			rmSync(workspace, { recursive: true, force: true });
+		}
+	},
+);

@@ -2,11 +2,72 @@ use crate::{Error, Params, Result, Rows, Value, executor::Tx};
 
 const STATE_SEPARATOR: char = '\u{1f}';
 const MAX_FINDINGS: usize = 16;
+const MAX_STALLS: u32 = 16;
+const OTHER_TABLES: &str = "(other tables)";
+pub(crate) const MIN_INDEX_PAGE: u32 = 64;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct IntegrityFinding {
+    pub(crate) table: String,
+    #[serde(default)]
+    pub(crate) rootpage: i64,
+    #[serde(default)]
+    pub(crate) schema_version: i64,
+    pub(crate) messages: Vec<String>,
+}
+
+impl IntegrityFinding {
+    pub(crate) fn overflow(messages: Vec<String>) -> Self {
+        Self {
+            table: OTHER_TABLES.into(),
+            rootpage: 0,
+            schema_version: 0,
+            messages,
+        }
+    }
+
+    pub(crate) fn is_overflow(&self) -> bool {
+        self.rootpage == 0 && self.table == OTHER_TABLES
+    }
+
+    pub(crate) fn names(&self, table: &str) -> bool {
+        self.rootpage != 0 && self.table == table
+    }
+
+    pub(crate) fn clearable_by(&self, table: &str, rootpage: i64, schema_version: i64) -> bool {
+        self.names(table) && self.rootpage == rootpage && self.schema_version == schema_version
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct IndexRepair {
+    pub(crate) messages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) next: Option<String>,
+    #[serde(default)]
+    pub(crate) reindexed: Vec<String>,
+    #[serde(default)]
+    pub(crate) chunked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) carried: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Stall {
+    size: u32,
+    count: u32,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ChunkState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chunk: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stall: Option<Stall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) repair: Option<IndexRepair>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -26,6 +87,13 @@ pub(crate) struct ChunkState {
 }
 
 impl ChunkState {
+    pub(crate) fn repairing(repair: Option<IndexRepair>) -> Self {
+        Self {
+            repair,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn decode(object_cursor: &str, cursor: &str) -> Option<Self> {
         if object_cursor == cursor {
             return Some(Self::default());
@@ -55,6 +123,7 @@ impl ChunkState {
         }
         *self = Self {
             coverage: Some(names.cloned().collect()),
+            repair: self.repair.take(),
             ..Self::default()
         };
         false
@@ -74,8 +143,26 @@ impl ChunkState {
                 .push(format!("{}.{}", plan.table, plan.name));
         }
         self.index = next;
+        self.chunk = None;
         self.key = None;
         self.pending_key = None;
+    }
+
+    pub(crate) fn grow_chunk(&mut self, normal: u32) {
+        self.chunk = self
+            .chunk
+            .map(|chunk| chunk.saturating_mul(2))
+            .filter(|chunk| *chunk < normal);
+    }
+
+    pub(crate) fn stalled_out(&mut self, size: u32) -> bool {
+        let count = self
+            .stall
+            .filter(|stall| stall.size == size)
+            .map_or(0, |stall| stall.count)
+            + 1;
+        self.stall = (count < MAX_STALLS).then_some(Stall { size, count });
+        self.stall.is_none()
     }
 
     pub(crate) fn problems(&self) -> u64 {
@@ -114,6 +201,13 @@ pub(crate) struct IndexPlan {
     partial: Option<String>,
     unique: bool,
     prefix_orders: Vec<(PageShape, usize)>,
+}
+
+impl IndexPlan {
+    pub(crate) fn admitted_rows(&self, page: u32, max_work_units: u64) -> u32 {
+        let affordable = (max_work_units / (self.terms.len() as u64 + 1)).max(1);
+        page.min(u32::try_from(affordable).unwrap_or(u32::MAX))
+    }
 }
 
 type PageShape = (usize, Option<After>, bool);
@@ -1089,12 +1183,9 @@ pub(crate) fn page_index(
     tx: &mut Tx<'_>,
     plan: &IndexPlan,
     page: u32,
-    max_work_units: u64,
     state: &mut ChunkState,
 ) -> Result<PageOutcome> {
     let n = plan.terms.len();
-    let work_limited_rows = max_work_units / (n as u64 + 1);
-    let page = page.min(u32::try_from(work_limited_rows.max(1)).unwrap_or(u32::MAX));
     let cursor = state
         .key
         .as_ref()

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chmod, mkdtemp, mkdir, rm } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, rename, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { workspaceSocketPath } from "@signet/core/local-endpoint";
 import { Command } from "commander";
@@ -19,6 +19,37 @@ afterEach(() => {
 });
 
 describe("createDaemonClient", () => {
+	test("a socket left behind by a stopped daemon reads as offline and never falls back to TCP", async () => {
+		const root = await mkdtemp(join(tmpdir(), ""));
+		const previousRuntime = process.env.XDG_RUNTIME_DIR;
+		const previousUrl = process.env.SIGNET_DAEMON_URL;
+		process.env.XDG_RUNTIME_DIR = root;
+		Reflect.deleteProperty(process.env, "SIGNET_DAEMON_URL");
+		const path = workspaceSocketPath(root);
+		await mkdir(join(root, "signet"), { mode: 0o700 });
+		const server = createServer();
+		let tcp = 0;
+		globalThis.fetch = async () => {
+			tcp++;
+			return Response.json({});
+		};
+		try {
+			await new Promise<void>((resolve) => server.listen(`${path}.live`, resolve));
+			await rename(`${path}.live`, path);
+			await chmod(path, 0o600);
+			await new Promise((resolve) => server.close(resolve));
+			const client = createDaemonClient(1, root);
+			expect(await client.fetchDaemonResult("/api/sources")).toEqual({ ok: false, reason: "offline", refused: true });
+			expect(await client.secretApiCall("GET", "/api/sources")).toMatchObject({ ok: false, unreachable: true });
+			expect(tcp).toBe(0);
+		} finally {
+			if (previousRuntime === undefined) Reflect.deleteProperty(process.env, "XDG_RUNTIME_DIR");
+			else process.env.XDG_RUNTIME_DIR = previousRuntime;
+			if (previousUrl !== undefined) process.env.SIGNET_DAEMON_URL = previousUrl;
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	test("all shared request forms automatically use the owned workspace socket", async () => {
 		const root = await mkdtemp(join(tmpdir(), ""));
 		const previousRuntime = process.env.XDG_RUNTIME_DIR;

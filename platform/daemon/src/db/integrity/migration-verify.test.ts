@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawn as spawnChild } from "node:child_process";
 import { migrate, openConnection } from "@signet/core-binding";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -328,6 +329,54 @@ describe("migration integrity verify gate", () => {
 			{ state: "degraded", messages: ["degraded:integrity-unverified"] },
 			{ state: "healthy", messages: undefined },
 		]);
+	});
+
+	test.each([
+		{ damage: "only the sweep", global: false, after: { state: "healthy", integrity: null, repairGuidance: null } },
+		{ damage: "the whole database", global: true, after: { state: "corrupt", integrity: "global damage" } },
+	])("publishes the right verdict after a pass when $damage was corrupt", async ({ global, after }) => {
+		const progress = {
+			checkpointKey: "database.quick-check",
+			phase: "complete",
+			checkedObjects: 1,
+			skippedObjects: 0,
+			failedObjects: 1,
+			remainingObjects: 0,
+			lastObject: null,
+			databasePagesObserved: 0,
+			databaseBytesObserved: 0,
+			elapsedMs: 1,
+			ownerQueueAdmissionMs: 0,
+			ownerExecutionMs: 1,
+			cancellationReason: null,
+			degradationReason: null,
+		} as const;
+		resetGlobalIntegrityLatch();
+		try {
+			publishDatabaseIntegrityStatus("degraded", ["degraded:integrity-unverified"], undefined, "parked guidance");
+			if (global) publishDatabaseIntegrityStatus("corrupt", ["global damage"]);
+			updateDatabaseIntegrityStatus(progress);
+			expect(getDatabaseIntegrityStatus().state).toBe("corrupt");
+			let resets = 0;
+			const result = await runMigrationIntegrityVerifyGate({
+				owner,
+				backupPath: "/tmp/memories.db.bak-v151-1234",
+				checkpointStore: fakeStore().store,
+				runAttempt: async () => attempt("pass"),
+				pruneBackup: () => {},
+				resetGlobalLatch: () => {
+					resets++;
+					resetGlobalIntegrityLatch();
+				},
+				publishStatus: (state, messages) => publishDatabaseIntegrityStatus(state, messages),
+			});
+			expect(result.phase).toBe("pass");
+			expect(getDatabaseIntegrityStatus()).toMatchObject(after);
+			expect(resets).toBe(global ? 0 : 1);
+		} finally {
+			resetGlobalIntegrityLatch();
+			updateDatabaseIntegrityStatus({ ...progress, failedObjects: 0 });
+		}
 	});
 
 	test("records the pass checkpoint before rollback pruning", async () => {
@@ -898,6 +947,76 @@ describe("manual verification of a parked migration checkpoint", () => {
 		expect(fixture.settled).toEqual([]);
 	}, 60_000);
 
+	test("restarts the sweep when the owner commits a resolution but its reply is lost", async () => {
+		const fixture = parkedFixture();
+		await registerFixture(fixture);
+		let resweeps = 0;
+		registerParkedMigrationReverify({
+			owner: new Proxy(fixture.owner, {
+				get(target, property) {
+					if (property === "submit")
+						return (
+							request: Parameters<DbOwnerClient["submit"]>[0],
+							options: Parameters<DbOwnerClient["submit"]>[1],
+						) => {
+							const handle = target.submit(request, options);
+							if (request.kind !== "integrity" || request.command.op !== "integrity.checkpointResolveParked")
+								return handle;
+							return {
+								...handle,
+								result: handle.result.then(() => {
+									throw new Error("owner reply lost");
+								}),
+							};
+						};
+					const value = Reflect.get(target, property, target);
+					return typeof value === "function" ? value.bind(target) : value;
+				},
+			}),
+			pendingBackupPath: () => pendingMigrationBackupPath(fixture.dbPath),
+			databaseSizeBytes: async () => statSync(fixture.dbPath).size,
+			pruneBackup: (backup) => pruneMigrationBackupsAfterIntegrity(fixture.dbPath, undefined, backup),
+			resweep: () => {
+				resweeps++;
+			},
+		});
+		const result = await reverifyParkedMigration({ actor: "operator", reason: "lost reply" });
+		expect(result).toMatchObject({ status: "pass", checkpointStatus: "complete" });
+		expect(resweeps).toBe(1);
+	}, 60_000);
+
+	test("schedules no sweep when the owner refuses a resolution at admission", async () => {
+		const fixture = parkedFixture();
+		await registerFixture(fixture);
+		let resweeps = 0;
+		registerParkedMigrationReverify({
+			owner: new Proxy(fixture.owner, {
+				get(target, property) {
+					if (property === "submit")
+						return (
+							request: Parameters<DbOwnerClient["submit"]>[0],
+							options: Parameters<DbOwnerClient["submit"]>[1],
+						) => {
+							if (request.kind === "integrity" && request.command.op === "integrity.checkpointResolveParked")
+								throw new DbOwnerAdmissionError("DB_OWNER_QUEUE_FULL", "full");
+							return target.submit(request, options);
+						};
+					const value = Reflect.get(target, property, target);
+					return typeof value === "function" ? value.bind(target) : value;
+				},
+			}),
+			pendingBackupPath: () => pendingMigrationBackupPath(fixture.dbPath),
+			databaseSizeBytes: async () => statSync(fixture.dbPath).size,
+			pruneBackup: () => {},
+			resweep: () => {
+				resweeps++;
+			},
+		});
+		const result = await reverifyParkedMigration({ actor: "operator", reason: "refused" });
+		expect(result).toMatchObject({ status: "incomplete", messages: ["full"] });
+		expect(resweeps).toBe(0);
+	}, 60_000);
+
 	test("records a real integrity failure as terminal failed and keeps the backup", async () => {
 		const fixture = parkedFixture({ corruptIndex: true });
 		await registerFixture(fixture);
@@ -917,7 +1036,7 @@ describe("manual verification of a parked migration checkpoint", () => {
 		});
 	}, 60_000);
 
-	test("stays parked when the full check misses its deadline or the daemon shuts down", async () => {
+	test("cancels only the caller and reports the durable parked state when the owner job ends without committing", async () => {
 		const fixture = parkedFixture();
 		let cancelled = 0;
 		const blocking = new Proxy(fixture.owner, {
@@ -956,4 +1075,105 @@ describe("manual verification of a parked migration checkpoint", () => {
 		expect(auditRows(fixture)).toHaveLength(0);
 		expect(fixture.settled).toEqual(["start", "settle"]);
 	}, 60_000);
+
+	test.skipIf(process.platform === "win32")(
+		"an owner whose parent exits mid-check rolls back the resolution and exits",
+		async () => {
+			const fixture = parkedFixture();
+			const now = new Date().toISOString();
+			const database = openConnection(fixture.dbPath, {
+				repair: true,
+				networkFilesystem: false,
+				lock: "external",
+				now,
+			});
+			database.exec(
+				"CREATE TABLE heavy_parent(a TEXT,b TEXT,c TEXT); CREATE INDEX heavy_parent_a ON heavy_parent(a); CREATE INDEX heavy_parent_b ON heavy_parent(b,a); CREATE INDEX heavy_parent_c ON heavy_parent(c,b); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1500000) INSERT INTO heavy_parent SELECT 'a'||i,'b'||(i%97),'c'||(i%13) FROM n",
+			);
+			database.close();
+			const alive = (pid: number): boolean => {
+				try {
+					process.kill(pid, 0);
+					return true;
+				} catch {
+					return false;
+				}
+			};
+			const entered = join(fixture.directory, "resolution-entered");
+			const parent = spawnChild(
+				process.execPath,
+				[
+					join(import.meta.dir, "../../../test-support/parked-resolution-parent.ts"),
+					fixture.dbPath,
+					fixture.directory,
+					fixture.key,
+				],
+				{
+					detached: true,
+					env: { ...process.env, SIGNET_TEST_RESOLUTION_ENTERED: entered },
+					stdio: ["ignore", "pipe", "inherit"],
+				},
+			);
+			const parentExited = new Promise<void>((resolve) => parent.once("exit", () => resolve()));
+			const group = parent.pid;
+			let ownerPid = 0;
+			try {
+				const line = await new Promise<string>((resolve, reject) => {
+					let buffered = "";
+					parent.stdout?.on("data", (chunk: Buffer) => {
+						buffered += chunk.toString("utf8");
+						const end = buffered.indexOf("\n");
+						if (end !== -1) resolve(buffered.slice(0, end));
+					});
+					parent.once("exit", (code) =>
+						reject(new Error(`parked resolution parent exited before its job was active (code ${code})`)),
+					);
+				});
+				const event: unknown = JSON.parse(line);
+				if (typeof event !== "object" || event === null || !("ownerPid" in event) || typeof event.ownerPid !== "number")
+					throw new Error("Expected the parked resolution owner PID");
+				ownerPid = event.ownerPid;
+				expect(ownerPid).toBeGreaterThan(0);
+				expect(alive(ownerPid)).toBe(true);
+				expect(existsSync(entered)).toBe(true);
+				expect(existsSync(`${entered}.error`)).toBe(false);
+				const killedAt = Date.now();
+				parent.kill("SIGKILL");
+				await parentExited;
+				while (alive(ownerPid) && Date.now() - killedAt < 60_000) await Bun.sleep(25);
+				expect(alive(ownerPid)).toBe(false);
+				expect(Date.now() - killedAt).toBeLessThan(5_000);
+				expect(readFileSync(`${entered}.error`, "utf8")).toBe("OWNER_ORPHANED");
+				const after = openConnection(fixture.dbPath, {
+					repair: true,
+					networkFilesystem: false,
+					lock: "external",
+					readonly: true,
+					now,
+				});
+				try {
+					expect(
+						after
+							.query("SELECT status FROM db_integrity_checkpoints WHERE checkpoint_key=?")
+							.get<{ status: string }>(fixture.key),
+					).toEqual({ status: MIGRATION_VERIFY_PARKED_STATUS });
+				} finally {
+					after.close();
+				}
+				expect(auditRows(fixture)).toHaveLength(0);
+				expect(existsSync(fixture.backupPath)).toBe(true);
+			} finally {
+				for (const target of [group === undefined ? 0 : -group, ownerPid]) {
+					if (target === 0) continue;
+					try {
+						process.kill(target, "SIGKILL");
+					} catch {}
+				}
+				await Promise.race([parentExited, Bun.sleep(10_000)]);
+				const reapedBy = Date.now() + 10_000;
+				while (ownerPid > 0 && alive(ownerPid) && Date.now() < reapedBy) await Bun.sleep(25);
+			}
+		},
+		120_000,
+	);
 });

@@ -49,6 +49,7 @@ import { refuseOutsideLocalAuthority } from "./http/server/local-authority";
 import { migrateAgentConfig } from "./config/migration";
 import { openRuntimeConfig, reloadRuntimeConfig } from "./config/runtime-config-store";
 import { clearAllPresence, reconcileAcpDeliveries } from "./agents/cross-agent/messages";
+import { createIntegritySweepScheduler } from "./db/integrity/sweep-scheduler";
 import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-startup";
 import { initializeOperatorRestart, reconcileSupervisedRestart } from "./runtime/operator/restart";
 import {
@@ -157,6 +158,7 @@ import { DbOwnedImportAdmissionLedger } from "./sources/imports/admission-ledger
 import { admitImport, documentOutcome } from "./sources/imports/inbox";
 import { createManualInboxAdmission } from "./sources/imports/manual-inbox-admission";
 import {
+	INTEGRITY_SWEEP_CHECKPOINT_KEY,
 	MIGRATION_VERIFY_FAILED_STATUS,
 	MIGRATION_VERIFY_PARKED_STATUS,
 	nextIncrementalIntegrityRetryDelay,
@@ -2952,7 +2954,7 @@ async function main() {
 			});
 		}
 		let retainedCorruptMaintenanceLogged = false;
-		const registerManualMigrationVerify = (onStart?: () => void, onSettle?: () => void): void => {
+		const registerManualMigrationVerify = (onStart?: () => void, onSettle?: () => void, resweep?: () => void): void => {
 			const owner = dbOwnerClient;
 			if (owner === null) return;
 			registerParkedMigrationReverify({
@@ -2967,6 +2969,7 @@ async function main() {
 				log: (message, details) => logger.info("startup-recovery", message, details),
 				onStart,
 				onSettle,
+				resweep,
 			});
 		};
 		deferredRuntimeScheduler.scheduleIntegrity(async (): Promise<void> => {
@@ -2997,13 +3000,32 @@ async function main() {
 			}
 			const migrationBackupPending = migrationBackupPath !== null;
 			if (owner === null) throw new Error("DB owner is unavailable for incremental integrity maintenance");
-			let integritySliceTimer: ReturnType<typeof setTimeout> | null = null;
-			let integritySlicePending = false;
 			let integrityRetryDelayMs = 0;
 			let migrationIntegrityGateActive = false;
 			let integrityGateCompleted = false;
-			let runIntegritySlice: () => Promise<void>;
-			const scheduleIntegritySlice = (delayMs: number): void => {
+			let runIntegritySlice: () => Promise<number | null>;
+			const integritySweep = createIntegritySweepScheduler({
+				stopped: () => shuttingDown,
+				paused: () => globalVerifyInFlight,
+				runBatch: async () => {
+					try {
+						return await runIntegritySlice();
+					} catch (error) {
+						logger.error(
+							"startup-recovery",
+							"Incremental database integrity continuation rejected",
+							error instanceof Error ? error : undefined,
+						);
+						integrityRetryDelayMs = nextIncrementalIntegrityRetryDelay("unavailable", integrityRetryDelayMs);
+						if (!migrationIntegrityGateActive && !integrityGateCompleted) {
+							integrityGateCompleted = true;
+							deferredRuntimeGate.completeIntegrity();
+						}
+						return integrityRetryDelayMs;
+					}
+				},
+			});
+			const scheduleIntegritySlice = (): void => {
 				if (retainedMigrationCorrupt) {
 					if (!retainedCorruptMaintenanceLogged) {
 						retainedCorruptMaintenanceLogged = true;
@@ -3014,24 +3036,7 @@ async function main() {
 					}
 					return;
 				}
-				if (shuttingDown) return;
-				integritySlicePending = true;
-				if (globalVerifyInFlight || integritySliceTimer !== null) return;
-				integritySliceTimer = setTimeout(() => {
-					integritySliceTimer = null;
-					if (shuttingDown || globalVerifyInFlight) return;
-					integritySlicePending = false;
-					void runIntegritySlice().catch((error) => {
-						logger.error("startup-recovery", "Incremental database integrity continuation rejected", error);
-						integrityRetryDelayMs = nextIncrementalIntegrityRetryDelay("unavailable", integrityRetryDelayMs);
-						if (!migrationIntegrityGateActive && !integrityGateCompleted) {
-							integrityGateCompleted = true;
-							deferredRuntimeGate.completeIntegrity();
-						}
-						scheduleIntegritySlice(integrityRetryDelayMs);
-					});
-				}, delayMs);
-				integritySliceTimer.unref?.();
+				integritySweep.request();
 			};
 			let scheduledVerifyRuntimeGateReleased = false;
 			registerManualMigrationVerify(
@@ -3040,8 +3045,9 @@ async function main() {
 				},
 				() => {
 					globalVerifyInFlight = false;
-					if (integritySlicePending) scheduleIntegritySlice(0);
+					integritySweep.resume();
 				},
+				scheduleIntegritySlice,
 			);
 			const publishMigrationVerifyStatus = (
 				state: "healthy" | "corrupt" | "degraded",
@@ -3060,7 +3066,7 @@ async function main() {
 				const releaseVerifyLatch = (): void => {
 					if (!globalVerifyInFlight) return;
 					globalVerifyInFlight = false;
-					if (integritySlicePending) scheduleIntegritySlice(0);
+					integritySweep.resume();
 				};
 				const migrationVerifyGateOptions: Parameters<typeof runMigrationIntegrityVerifyGate>[0] = {
 					owner,
@@ -3139,7 +3145,7 @@ async function main() {
 				setupRetry.run();
 			}
 
-			runIntegritySlice = async (): Promise<void> => {
+			runIntegritySlice = async () => {
 				if (retainedMigrationCorrupt) {
 					if (!retainedCorruptMaintenanceLogged) {
 						retainedCorruptMaintenanceLogged = true;
@@ -3149,16 +3155,12 @@ async function main() {
 						);
 					}
 					deferredRuntimeGate.completeVerifiedIntegrity(false);
-					integritySlicePending = false;
-					return;
+					return null;
 				}
-				if (globalVerifyInFlight) {
-					integritySlicePending = true;
-					return;
-				}
+				let nextDelayMs: number | null = null;
 				const result = await runIncrementalDatabaseIntegrityCheck({
 					owner,
-					checkpointKey: "database.quick-check",
+					checkpointKey: INTEGRITY_SWEEP_CHECKPOINT_KEY,
 					tablesPerRun: INCREMENTAL_INTEGRITY_TABLES_PER_RUN,
 					runBudgetMs: INCREMENTAL_INTEGRITY_RUN_BUDGET_MS,
 					ownerDeadlineMs: INCREMENTAL_INTEGRITY_OWNER_DEADLINE_MS,
@@ -3188,7 +3190,7 @@ async function main() {
 							foregroundQueuedJobs: ownerHealth.foregroundQueuedJobs,
 						});
 					}
-					scheduleIntegritySlice(integrityRetryDelayMs);
+					nextDelayMs = integrityRetryDelayMs;
 				}
 				if (result.phase !== "running" && result.phase !== "timed_out" && result.phase !== "unavailable") {
 					deferredRuntimeGate.completeVerifiedIntegrity(result.phase === "complete" && result.failedObjects === 0);
@@ -3197,8 +3199,9 @@ async function main() {
 					integrityGateCompleted = true;
 					deferredRuntimeGate.completeIntegrity();
 				}
+				return nextDelayMs;
 			};
-			scheduleIntegritySlice(0);
+			scheduleIntegritySlice();
 			if (owner.health().state === "failed") {
 				logger.error("startup-recovery", "DB owner failed during incremental integrity maintenance", undefined, {
 					ownerState: owner.health().state,

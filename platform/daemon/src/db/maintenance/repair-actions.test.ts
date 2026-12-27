@@ -30,6 +30,7 @@ import {
 	getEmbeddingGapStats,
 	pruneGenericEntities,
 	pruneTerminalJobs,
+	type RebuildIndexesResult,
 	rebuildDerivedIndexes,
 	reembedMissingMemories,
 	reembedModelMigration,
@@ -1324,8 +1325,8 @@ describe("rebuildDerivedIndexes", () => {
 		embedded.push(content);
 		return [0.1, 0.2, 0.3];
 	};
-	const rebuild = () =>
-		rebuildDerivedIndexes(accessor, TEST_CFG, CTX_OPERATOR, createRateLimiter(), embed, TEST_EMBEDDING_CFG);
+	const rebuild = (integrity: RebuildIndexesResult["integrity"]) =>
+		rebuildDerivedIndexes(accessor, TEST_CFG, CTX_OPERATOR, createRateLimiter(), embed, TEST_EMBEDDING_CFG, integrity);
 
 	beforeEach(() => {
 		db = createMigrationDb(":memory:");
@@ -1344,7 +1345,7 @@ describe("rebuildDerivedIndexes", () => {
 	});
 
 	it("repairs the full-text index when the integrity check passes", async () => {
-		const result = await rebuild();
+		const result = await rebuild({ ok: true, messages: [] });
 		expect(result.integrity.ok).toBe(true);
 		expect(result.fts.repaired).toBe(true);
 		expect(result.summary).toStartWith("integrity: ok · FTS: repaired");
@@ -1352,14 +1353,9 @@ describe("rebuildDerivedIndexes", () => {
 	});
 
 	it("writes nothing when the integrity check fails", async () => {
-		db.exec("CREATE TABLE broken (value INTEGER CHECK (value > 0))");
-		db.exec("PRAGMA ignore_check_constraints = ON");
-		db.exec("INSERT INTO broken (value) VALUES (-1)");
-		db.exec("PRAGMA ignore_check_constraints = OFF");
-
-		const result = await rebuild();
-		expect(result.integrity.ok).toBe(false);
-		expect(result.integrity.messages).not.toEqual([]);
+		const integrity = { ok: false, messages: ["CHECK constraint failed in broken"] };
+		const result = await rebuild(integrity);
+		expect(result.integrity).toEqual(integrity);
 		expect(result.fts.repaired).toBe(false);
 		expect(result.summary).toStartWith("blocked: integrity check found 1 issue(s)");
 		expect(embedded).toEqual([]);

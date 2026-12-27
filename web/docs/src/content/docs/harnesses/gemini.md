@@ -24,8 +24,8 @@ Selecting Gemini CLI during `signet setup` installs the same files. See [Headles
 | Path | Change |
 |---|---|
 | `~/.gemini/settings.json` | Adds `mcpServers.signet`. Creates the file if it is missing |
-| `~/.gemini/GEMINI.md` | Generated from your workspace identity. See [Identity file sync](/harnesses/#identity-file-sync). If `settings.json` sets `context.fileName`, Signet writes to the first name in that list instead. If you already have your own file there, it stays unchanged |
-| `~/.gemini/skills/<name>` | One link per folder in the workspace `skills/` folder. Your own skills are kept |
+| `~/.gemini/GEMINI.md` | Generated from your workspace identity. If you already have your own file there, it stays unchanged. See [Identity file sync](/harnesses/#identity-file-sync) |
+| `~/.gemini/skills` | Links your workspace skills. Your own skills are kept |
 
 The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun command; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
 
@@ -64,12 +64,12 @@ The output should include `gemini`, and `~/.gemini/settings.json` should contain
 signet disconnect gemini
 ```
 
-Disconnect removes `mcpServers.signet`, the generated `GEMINI.md`, and the skill links it made. It then deletes the stored connector key, if there is one, and requests its revocation. Everything already in Signet stays.
+Disconnect removes `mcpServers.signet`, the generated `GEMINI.md`, and the skill links it made. Everything already in Signet stays.
 
 ## Troubleshooting
 
-**No Signet tools in Gemini CLI.** Check `~/.gemini/settings.json` for `mcpServers.signet`. If it is missing, make sure the file is valid JSON, then run `signet connect gemini` again.
+**Connect fails with "could not parse".** Signet could not read `~/.gemini/settings.json` as a JSON object, and connect changed nothing. Fix the file and connect again.
 
 **Connect fails with "No valid Signet identity found".** The workspace is missing required identity files. Run `signet setup`, or connect with `--path` pointing at your workspace.
 
-**Gemini CLI uses old identity text.** The daemon updates `GEMINI.md` only while it runs. Check `signet status`, or run `signet sync`. Signet never changes a `GEMINI.md` you wrote yourself.
+**Gemini CLI uses old identity text.** The daemon updates `GEMINI.md` only while it runs. Check `signet status`, or run `signet sync`.

@@ -250,6 +250,14 @@ impl NativeHandle {
     }
 
     #[napi]
+    pub fn retire_writes(&self) -> napi::Result<()> {
+        if let Some(instance) = lock(&self.shared)?.as_mut() {
+            instance.retire_writes().map_err(error)?;
+        }
+        Ok(())
+    }
+
+    #[napi]
     pub fn begin(&self, mode: String) -> napi::Result<u32> {
         live(&mut *lock(&self.shared)?)?.begin(&mode).map_err(error)
     }
@@ -505,6 +513,11 @@ fn make_row(
         array.set(i as u32, CellValue(row.get(i).map_err(error)?, safe))?;
     }
     Ok(Either::B(array))
+}
+
+#[napi]
+pub fn owner_orphaned() -> bool {
+    signet_core_sqlite::storage::owner_orphaned()
 }
 
 #[napi]

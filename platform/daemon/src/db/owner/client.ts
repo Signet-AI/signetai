@@ -61,7 +61,7 @@ const dbOwnerWallClockNow = Date.now.bind(Date);
 export const DB_OWNER_LIVENESS_STALE_MS = 5_000;
 export const DB_OWNER_HARD_DEADLINE_GRACE_MS = 1_000;
 export const DB_OWNER_MIGRATION_STALL_MS = 30_000;
-const DB_OWNER_CLOSE_WAIT_MS = 1_000;
+const DB_OWNER_CLOSE_WAIT_MS = 5_000;
 const DB_OWNER_CLOSE_FORCE_KILL_AFTER_MS = 250;
 
 export interface DbOwnerLaneHealth {
@@ -115,6 +115,7 @@ export interface DbOwnerJobHandle<Result> {
 	readonly job: DbOwnerJob;
 	readonly result: Promise<Result>;
 	readonly metrics?: Promise<DbOwnerJobMetrics | undefined>;
+	readonly dispatched?: () => boolean;
 	readonly cancel: () => void;
 }
 
@@ -217,6 +218,7 @@ const DB_OWNER_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
 	"DB_OWNER_WRITES_BLOCKED",
 	"DB_OWNER_MIGRATION_STALLED",
 	"DB_OWNER_NOT_INITIALIZED",
+	"DB_OWNER_RETIRING",
 	"STALE_EPOCH",
 ]);
 
@@ -352,14 +354,21 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		dirname(options.dbPath),
 		`${CANCEL_REGISTRY_PREFIX}${process.pid}-${randomUUID()}`,
 	);
+	const retirementPath = `${cancellationRegistryPath}.retired`;
 	const pending = new Map<string, PendingJob<unknown>>();
 	const abandonedMetrics = new Map<string, (value: DbOwnerJobMetrics | undefined) => void>();
 	const abandonedWorkloadClasses = new Map<string, DbOwnerWorkloadClass>();
 
 	function unlinkCancellationRegistry(): void {
-		try {
-			unlinkSync(cancellationRegistryPath);
-		} catch {}
+		const paths =
+			staleEpoch && child === null && retiredChildClose === null
+				? [cancellationRegistryPath, retirementPath]
+				: [cancellationRegistryPath];
+		for (const path of paths) {
+			try {
+				unlinkSync(path);
+			} catch {}
+		}
 	}
 
 	function recordCancellation(jobId: string): void {
@@ -911,6 +920,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				SIGNET_DB_OWNER_WORKER: "1",
 				...(options.sqlitePath === undefined ? {} : { SIGNET_DB_OWNER_SQLITE_PATH: options.sqlitePath }),
 				SIGNET_DB_OWNER_CANCEL_REGISTRY: cancellationRegistryPath,
+				SIGNET_DB_OWNER_RETIREMENT_PATH: retirementPath,
+				SIGNET_DB_OWNER_PARENT_PID: String(process.pid),
 			};
 			delete workerEnv.SIGNET_DAEMON_ENTRYPOINT;
 			const owner = spawn(process.execPath, workerArguments(options.workerPath), {
@@ -1193,6 +1204,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				throw error;
 			}),
 			metrics,
+			dispatched: () => pendingJob !== null && (pendingJob.dispatched || pendingJob.dispatching),
 			cancel: () => cancel(job.id),
 		};
 	}
@@ -1349,6 +1361,12 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			lastError = "another owner took over this workspace";
 			if (child !== null) {
 				const owner = child;
+				try {
+					appendFileSync(retirementPath, "", { mode: 0o600 });
+				} catch (error) {
+					retireOwner(error instanceof Error ? error : new Error(String(error)), owner, "dead", true);
+					return;
+				}
 				void write(owner, { type: "retire_writes" }).catch((error: unknown) => {
 					if (child === owner)
 						retireOwner(error instanceof Error ? error : new Error(String(error)), owner, "dead", true);

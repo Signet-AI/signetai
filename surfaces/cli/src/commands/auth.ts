@@ -37,6 +37,7 @@ interface AuthOptions {
 	clientId?: string;
 	clientSecretRef?: string;
 	clientSecretStdin?: boolean;
+	allowedDomain?: string[];
 	url?: string;
 	json?: boolean;
 	all?: boolean;
@@ -277,8 +278,16 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 	options(auth.command("sso").command("set").description("Configure organization SSO without putting a secret in argv"))
 		.requiredOption("--issuer <url>", "OIDC issuer")
 		.requiredOption("--client-id <id>", "OIDC client ID")
-		.option("--client-secret-ref <name>", "Secret-store reference (default: SIGNET_OIDC_CLIENT_SECRET)")
+		.option(
+			"--client-secret-ref <name>",
+			"Secret-store reference (default: the current one for this issuer; SIGNET_OIDC_CLIENT_SECRET on first setup)",
+		)
 		.option("--client-secret-stdin", "Read the client secret from a bounded stdin pipe")
+		.option(
+			"--allowed-domain <domain>",
+			"Email domain that may sign in and join without an invitation (repeatable; replaces the current list)",
+			(domain: string, domains: string[] = []) => [...domains, domain],
+		)
 		.action(
 			action(async (opts) => {
 				if (opts.clientSecretStdin && opts.clientSecretRef)
@@ -287,9 +296,8 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 				const result = await (await authTransport(opts, deps)).post("/api/org/sso", {
 					issuer: opts.issuer,
 					clientId: opts.clientId,
-					...(secret
-						? { clientSecret: secret }
-						: { clientSecretRef: opts.clientSecretRef ?? "SIGNET_OIDC_CLIENT_SECRET" }),
+					allowedDomains: opts.allowedDomain,
+					...(secret ? { clientSecret: secret } : { clientSecretRef: opts.clientSecretRef }),
 				});
 				print(JSON.stringify(result, null, opts.json ? undefined : 2));
 			}),

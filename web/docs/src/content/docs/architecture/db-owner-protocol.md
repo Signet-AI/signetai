@@ -5,11 +5,11 @@ description: "How the daemon talks to the process that owns the workspace databa
 
 The daemon sends database work as jobs to one child process, the DB owner. The owner holds the workspace file lock, opens the database through the Rust core binding, and runs each job. If the owner is down, the job fails; nothing runs it somewhere else.
 
-The code lives in `platform/daemon/src/db/owner/`. `protocol.ts` there is the authority for every type named on this page.
+The code lives in `platform/daemon/src/db/owner/`. `protocol.ts` there is the authority for every type named on this page, and `DbOwnerClient` is the daemon's only interface to the owner.
 
 ## Ownership and epochs
 
-The owner advances a durable epoch when it starts. Writes check that epoch inside their transaction, so a stale owner cannot commit after a replacement takes over.
+The owner advances a durable epoch when it starts. Writes check that epoch inside their transaction, so a stale owner cannot commit after a replacement takes over. On Linux and macOS, the owner is also bound to the daemon that started it: once that daemon exits, the owner refuses to start a commit, and it exits.
 
 The move to the owner is not complete. The daemon still has a transitional writer connection of its own, which joins the current owner's epoch and cannot write while the owner is unavailable. Do not add new uses of it. Offline CLI maintenance takes the same file lock and never races a live daemon. See `docs/rust-core-sqlite-boundary.md` in the repository for the reasoning.
 
@@ -73,33 +73,16 @@ The owner sends:
 | `started` | A job began executing. |
 | `migration_progress` | Sequenced progress from a running migration. |
 | `migrations_complete` | Migrations finished for the initialization job. |
-| `result` | A job ended with outcome `completed`, `cancelled`, `timed_out`, or `failed`, plus a result or a serialized error. |
+| `result` | A job ended with outcome `completed`, `cancelled`, `timed_out`, `failed`, or `owner_died`, plus a result or a serialized error. `owner_died` means the owner shut down after the job committed but before it reported a result. |
 | `fatal` | Construction or protocol handling failed. |
-
-`owner_died` is a fifth outcome that only the daemon can observe, because a dead owner cannot report it.
 
 ## Cancellation and failure
 
 - Cancelling a queued job removes it from the queue. Cancelling a job inside a native SQLite call is best effort, because the owner cannot read stdin until that call returns.
 - If a running job stays stuck past its deadline, the supervisor kills the owner, fails its dispatched jobs with `owner_retired`, and starts one replacement. Jobs that were never dispatched can still run on the replacement.
-- If the owner exits, every pending job is rejected with `DbOwnerDiedError` and health becomes `dead`. The next submission starts a new owner.
+- If a running owner exits unexpectedly, unfinished jobs already sent to it fail with `DbOwnerDiedError`. The next submission can start a replacement.
 
 No dispatched job is replayed. An interrupted transaction rolls back; a write that committed just before the owner died can have an unknown outcome for its caller. When the owner is unavailable, HTTP routes return 503 with the error `code`, a `retryable` flag, and `Retry-After`.
-
-## Client surface
-
-`DbOwnerClient` is the daemon's only interface to the owner:
-
-- `start()` launches the process and waits for `ready`.
-- `initialize(agentsDir?)` runs the initialization job, including migrations. Its success establishes database readiness.
-- `submit(request, options)` returns the job envelope and a typed result handle.
-- `awaitResult(handle, timeoutMs?)` waits for a result and cancels on the optional timeout.
-- `cancel(jobId)` requests cancellation.
-- `health()` reports the owner's state, queues, and last error without touching SQLite.
-- `setWriteBlocked(blocked)` and `retireWrites()` send the matching commands.
-- `close()` sends `shutdown`.
-
-No callback ever receives a database handle, and the client exports no synchronous SQLite function.
 
 ## Migration startup
 

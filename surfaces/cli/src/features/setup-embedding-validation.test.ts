@@ -1,5 +1,5 @@
 import "../../../../tests/support/connector-safety.js";
-import { afterEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,17 +8,8 @@ import { validateOllamaModelNonInteractive } from "./setup-providers.js";
 import type { SetupDeps } from "./setup-types.js";
 import { setupWizard } from "./setup.js";
 
-const NO_HARNESSES = {
-	claudeCode: false,
-	openclaw: false,
-	opencode: false,
-	codex: false,
-	ohMyPi: false,
-	pi: false,
-	hermesAgent: false,
-};
-
 const ORIGINAL_HOME = process.env.HOME;
+const ORIGINAL_PATH = process.env.PATH;
 
 function freshDetection(basePath = "/tmp/agents"): SetupDetection {
 	return {
@@ -33,7 +24,6 @@ function freshDetection(basePath = "/tmp/agents"): SetupDetection {
 		memoryLogCount: 0,
 		hasClawdhub: false,
 		hasClaudeSkills: false,
-		harnesses: { ...NO_HARNESSES },
 	};
 }
 
@@ -42,24 +32,15 @@ function stubDeps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 		AGENTS_DIR: "/tmp/agents",
 		DEFAULT_PORT: 4100,
 		configureHarnessHooks: mock(async () => {}),
+		connectedHarnesses: async () => [],
 		copyDirRecursive: mock(() => {}),
+		detectedHarnesses: async () => [],
 		detectExistingSetup: mock(() => freshDetection()),
 		gitAddAndCommit: mock(async () => false),
 		getTemplatesDir: mock(() => "/tmp/templates"),
 		gitInit: mock(async () => false),
-		importFromGitHub: mock(async () => {}),
-		isDaemonRunning: mock(async () => true),
 		isGitRepo: mock(() => false),
-		launchDashboard: mock(async () => {}),
 		normalizeAgentPath: mock((p: string) => p),
-		normalizeChoice: mock(<T extends string>(value: unknown, allowed: readonly T[]) => {
-			const s = String(value);
-			return (allowed as readonly string[]).includes(s) ? (s as T) : null;
-		}),
-		normalizeStringValue: mock((v: unknown) => (typeof v === "string" ? v : null)),
-		parseIntegerValue: mock(() => null),
-		parseSearchBalanceValue: mock(() => null),
-		showStatus: mock(async () => {}),
 		signetLogo: mock(() => ""),
 		startDaemon: mock(async () => true),
 		getSkillsSourceDir: mock(() => "/tmp/skills"),
@@ -75,7 +56,12 @@ function stubDeps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 describe("fresh setup embedding model validation", () => {
 	let root: string;
 
+	beforeEach(() => {
+		process.env.PATH = tmpdir();
+	});
+
 	afterEach(() => {
+		process.env.PATH = ORIGINAL_PATH;
 		if (ORIGINAL_HOME === undefined) {
 			delete process.env.HOME;
 		} else {

@@ -1,4 +1,4 @@
-import type { MigrateResult } from "./generated/index.ts";
+import type { MigrateResult, OwnerAdmission } from "./generated/index.ts";
 export type * from "./generated/index.ts";
 import { ClassifiedDestinationError } from "./write-principal.ts";
 import { pack } from "msgpackr/pack";
@@ -48,6 +48,8 @@ export interface OpenOptions {
 	readonly lock?: "file" | "external";
 	readonly joinEpoch?: number;
 	readonly maintenance?: boolean;
+	readonly bindToParent?: number;
+	readonly retirementPath?: string;
 	readonly strict?: boolean;
 	readonly safeIntegers?: boolean;
 	readonly create?: boolean;
@@ -80,6 +82,9 @@ export function detectSchemaType(columns: readonly string[]): import("./schema.t
 	return decode(native.detectSchemaType(columns));
 }
 export const LATEST_SCHEMA_VERSION = native.latestSchemaVersion();
+export function ownerOrphaned(): boolean {
+	return native.ownerOrphaned();
+}
 export const MAINTENANCE_CAPS: import("./generated/index.ts").MaintenanceCaps = pure("maintenance.caps", {});
 export const MIGRATIONS: readonly Migration[] = decode(native.migrationCatalog());
 export function runMigrations(connection: Connection, progress?: (event: MigrationProgress) => void): void {
@@ -222,7 +227,10 @@ export class CoreHandle {
 	connection(): Connection {
 		return this.sql;
 	}
-	call<T>(op: string, payload: unknown, requestId?: string): T {
+	retireWrites(): void {
+		invoke(() => this.native.retireWrites());
+	}
+	call<T>(op: string, payload: unknown, requestId?: string, admission?: OwnerAdmission): T {
 		const projection = op === "content.redactPointers" || op === "content.publicResponse";
 		const encoded = projection ? pointerWirePayload(payload) : { payload: wirePayload(payload), escaped: false };
 		const result = decode<T>(
@@ -232,6 +240,7 @@ export class CoreHandle {
 						op,
 						payload: encoded.payload,
 						...(requestId === undefined ? {} : { requestId }),
+						...(admission === undefined ? {} : { admission }),
 						...(encoded.escaped && op === "content.redactPointers" ? { escapedUtf16: true } : {}),
 					}),
 				),

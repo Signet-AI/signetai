@@ -18,6 +18,14 @@ test("daemon-backed commands exit 5 when the daemon is unavailable", async () =>
 			["knowledge", "entities"],
 			["ontology", "proposals"],
 			["api-key", "list"],
+			["sources", "list", "--json"],
+			["sources", "imports", "list", "--agent", "default"],
+			["sources", "imports", "status", "abc", "--agent", "default"],
+			["sources", "imports", "status", "abc", "--agent", "default", "--watch"],
+			["sources", "imports", "upload", "job", "file", "package.json", "--agent", "default"],
+			["sources", "import", "package.json", "--kind", "transcripts", "--schema", "signet", "--agent", "default"],
+			["sources", "snapshot", "export", "abc"],
+			["sources", "snapshot", "import", "abc", "package.json"],
 		]) {
 			const child = Bun.spawn([process.execPath, join(repo, "surfaces/cli/src/cli.ts"), ...args], {
 				cwd: repo,

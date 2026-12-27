@@ -3,7 +3,7 @@ title: "Harnesses"
 description: "Choose a harness to connect to Signet and see what each integration provides."
 ---
 
-A harness is the tool you run agents in, such as Claude Code, Codex, or OpenCode. A harness integration (a connector) installs Signet into that tool. Depending on the harness, it adds hook commands or a plugin that call the Signet daemon at session events, a `signet` MCP server entry, and an identity file.
+A harness is the tool you run agents in, such as Claude Code, Codex, or OpenCode. A harness integration (a connector) installs Signet into that tool.
 
 ## Choose a harness
 
@@ -27,7 +27,7 @@ What the columns mean:
 
 - **Session-start context**: when a session starts, the daemon returns identity, `MEMORY.md`, and ranked memory previews, and the harness adds them to the agent's context. See [Hooks](/hooks/#session-start).
 - **Prompt recall**: on each prompt, the daemon records the turn and adds memories when the prompt names a known person, project, or alias. See [Hooks](/hooks/#prompt-submit).
-- **Transcript capture**: the integration sends session evidence to the daemon, turn by turn or as a transcript. Capture writes no memories; [Dreaming](/pipeline/) later derives memory from it. When each harness's sessions close is in [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
+- **Transcript capture**: the integration sends the session to the daemon. Capture writes no memories; [Dreaming](/pipeline/) later derives memory from it. When each harness's sessions close is in [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
 - **MCP server**: the connector registers a `signet` MCP server, so the agent can call tools such as `memory_search` and `memory_store`. See [MCP](/mcp/).
 - **Identity file**: a file the connector writes into the harness's own config directory. Harnesses without one get identity through session-start context.
 
@@ -37,12 +37,12 @@ For a harness that is not listed, see [Develop a harness integration](/harnesses
 
 Your identity lives in the Signet workspace (`~/.agents` by default): `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, and `MEMORY.md`. The identity files for OpenCode, ForgeCode, and Gemini CLI are generated from them and start with a "DO NOT EDIT" header. Signet overwrites them, so edit the workspace files, not the generated copies. If you already have your own file at one of these paths, Signet leaves it unchanged.
 
-`signet connect` and `signet setup` write the identity file. While the daemon runs, it updates the file for each connected harness a few seconds after you edit your identity. To refresh it yourself:
+`signet connect` and `signet setup` write the identity file. While the daemon runs, it updates the file for each connected harness after you edit your identity. To refresh it yourself:
 
 ```bash
 signet sync
 ```
 
-`signet sync` runs the install again for every connected harness, which also refreshes hooks, built-in skills, and templates. A harness you disconnected stays disconnected.
+`signet sync` also refreshes the built-in skills and reinstalls the integration for every connected harness.
 
 Signet writes identity files only when the identity mode is `managed`, the default. See [Workspace and identity](/configuration/workspace-identity/#identity-files).

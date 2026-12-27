@@ -100,7 +100,7 @@ been, and labeling is done. Otherwise it returns `409 conversion_has_members` or
 | Status | Reason | Meaning |
 |---|---|---|
 | `503` | `remote_teardown_failed` | Signet could not remove its remote access. Nothing changed. |
-| `503` | `conversion_unlabeling` | Removing private labels did not finish. The mode has not switched. |
+| `503` | `conversion_unlabeling` | Removing private labels did not finish. The mode has not switched. Running revert again retries the removal. |
 | `503` | `revert_incomplete` | Revert did not finish. The message gives the reason. Fix the cause and run revert again. |
 
 A successful revert returns `{ phase, mode, modeApplied, changedFiles }`.
@@ -226,7 +226,7 @@ returns `409 username_taken` and the invitation stays usable.
 | GET | `/api/org/users` | Admin | Filters: `status`, `role`, `group`, `q`. |
 | GET | `/api/org/users/lookup` | Admin or compliance, unrestricted | Required `q`, 2 to 128 characters, matched against active names and emails. Optional `limit` (1 to 50, default 20) and `cursor`. Returns `{ users: [{ id, displayName, email }], nextCursor }`. `429` with `Retry-After` when rate limited. |
 | PATCH | `/api/org/users/:id` | Admin | `{ role?, compliance?, displayName?, email? }`. An address another account uses returns `409 email_in_use`. You cannot demote yourself. |
-| POST | `/api/org/users/:id/deactivate` | Admin | `{ mode: "keep" \| "transfer" \| "purge", transferTo?, dryRun? }`. `dryRun` defaults to `true` and returns the plan. `dryRun: false` returns `202 { jobId }`. You cannot deactivate yourself. |
+| POST | `/api/org/users/:id/deactivate` | Admin | `{ mode: "keep" \| "transfer" \| "purge", transferTo?, dryRun? }`. `dryRun` defaults to `true` and returns the plan. `dryRun: false` returns `202 { jobId }`. With `keep` and `transfer`, the plan counts material up to 1,000 items of a kind; `truncatedCounts` names the kinds in `counts` whose number is only a minimum. It lists up to 1,000 owned agents, and `ownedAgentsTruncated` is `true` when there are more. A purge of too much material or more than 1,000 agents returns `400 plan_limit`. Returns `409` if the person was offboarded or the recipient deactivated during the request. You cannot deactivate yourself. |
 | POST | `/api/org/users/:id/reactivate` | Admin | Revoked credentials stay revoked. |
 | GET | `/api/org/access/:userId` | Admin, or compliance, with `audit` | Roles, teams, agents the person can use, and readable classifications. Lists include only what the caller can read. |
 | GET | `/api/org/access/:userId/agents/:agentId` | Same | `{ allowed, reason, summary, team, permissions }` for one person and one agent. |
@@ -392,8 +392,11 @@ Exports contributions as NDJSON (`application/x-ndjson`). Needs `recall`.
 Each line has `kind` (`memories`, `session_transcripts`, or
 `memory_artifacts`) and public fields, including `authorUserId`. Credentials
 in content are redacted. Documents and content you cannot read are left out.
-If the export fails partway, the last line is `{"kind":"error"}`; treat the
-file as incomplete. Errors: `400` without `author` or `all`, `403 not_owner`.
+The last line is `{"kind":"complete","counts":{...}}` with the number of lines
+of each kind. If the export fails partway or runs longer than two minutes, the
+last line is `{"kind":"error","reason":"..."}` instead (`export_timeout` for the
+time limit). If it stops inside a record, the connection breaks without a last
+line. Treat a file without the `complete` line as incomplete. Errors: `400` without `author` or `all`, `403 not_owner`.
 
 ### POST /api/result-attribution
 
@@ -408,7 +411,7 @@ compliance officer. Missing and unreadable IDs look the same.
 |---|---|---|---|
 | GET | `/api/org/settings` | Admin | Policy and OIDC settings. Never returns client secrets. |
 | PATCH | `/api/org/settings` | Admin | Name, agent model, self-service, login policy, lifetimes, legacy key deadline, retention, public URL, and OIDC. |
-| POST | `/api/org/sso` | Unrestricted admin session | Issuer, client ID, and exactly one of `clientSecretRef` or `clientSecret`. Never returns the secret. |
+| POST | `/api/org/sso` | Unrestricted admin session | Issuer, client ID, and at most one of `clientSecretRef` or `clientSecret`. Without either, the reference already set for this issuer stays, and a first setup uses `SIGNET_OIDC_CLIENT_SECRET`. Changing the issuer requires one of them. Answers `409 settings_changed` if the SSO settings changed during the request. Optional `allowedDomains`, `scopes`, `groupClaim`, and `groupMap` keep their value when omitted; `PATCH /api/org/settings` replaces `oidc` as a whole. Never returns the secret. |
 
 `publicUrl` must be an `https://` origin, or `http://` on a loopback host, with
 no credentials, path, query, or fragment (`400 invalid_public_url`). A stored

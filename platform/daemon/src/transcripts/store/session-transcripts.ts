@@ -480,6 +480,7 @@ export async function captureSessionTranscriptOwned(
 	db: ReadDb,
 	input: TranscriptCaptureInput,
 	basePath: string,
+	requireOwner?: () => void,
 ): Promise<TranscriptCaptureAdmission> {
 	if (input.kind === "promotion") {
 		const replacements = input.input.replacements
@@ -498,19 +499,22 @@ export async function captureSessionTranscriptOwned(
 	)
 		return null;
 	if (input.kind === "audit")
-		return writeTranscriptAudit({
-			...input.input,
-			preview:
-				input.input.preview === undefined
-					? undefined
-					: filterTranscriptRecordsInDb(db, {
-							...input.input,
-							harness: "unknown",
-							transcript: input.input.preview,
-							rawTranscript: input.input.preview,
-						}),
-			basePath,
-		});
+		return writeTranscriptAudit(
+			{
+				...input.input,
+				preview:
+					input.input.preview === undefined
+						? undefined
+						: filterTranscriptRecordsInDb(db, {
+								...input.input,
+								harness: "unknown",
+								transcript: input.input.preview,
+								rawTranscript: input.input.preview,
+							}),
+				basePath,
+			},
+			requireOwner,
+		);
 	if (input.kind === "turns") return { status: "admitted", capture: { ...input, input: { ...input.input, basePath } } };
 	if (input.textDeferred === true) {
 		if (transcriptFilterWatermark(db, input.input)) return { status: "text_required" };

@@ -11,7 +11,7 @@ import {
 	rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
 	getSkillsRunnerCommand,
@@ -111,6 +111,7 @@ let clawhubCache: ClawhubItem[] = [];
 let clawhubFetchedAt = 0;
 const CATALOG_TTL = 10 * 60 * 1000;
 const CATALOG_FETCH_TIMEOUT_MS = 1500;
+const CLAWHUB_CATALOG_TIMEOUT_MS = 8000;
 const CLAWHUB_DOWNLOAD_BASE = process.env.CLAWHUB_DOWNLOAD_BASE ?? "https://clawhub.ai/api/v1/download";
 const MAX_CLAWHUB_ZIP_BYTES = 50 * 1024 * 1024;
 const MAX_CLAWHUB_ZIP_ENTRIES = 500;
@@ -322,20 +323,26 @@ async function fetchCatalog(): Promise<CatalogEntry[]> {
 	}
 }
 
-async function fetchClawhubCatalog(): Promise<ClawhubItem[]> {
+interface ClawhubCatalog {
+	readonly items: ClawhubItem[];
+	readonly answered: boolean;
+}
+
+async function fetchClawhubCatalog(): Promise<ClawhubCatalog> {
 	const now = Date.now();
-	if (clawhubCache.length > 0 && now - clawhubFetchedAt < CATALOG_TTL) {
-		return clawhubCache;
+	if (clawhubFetchedAt > 0 && now - clawhubFetchedAt < CATALOG_TTL) {
+		return { items: clawhubCache, answered: true };
 	}
 	logger.info("skills", "Fetching ClawHub catalog");
+	const items: ClawhubItem[] = [];
+	const deadline = now + CLAWHUB_CATALOG_TIMEOUT_MS;
 	try {
-		const items: ClawhubItem[] = [];
 		let cursor: string | undefined;
 		const MAX_ITEMS = 500;
 		const MAX_PAGES = 10;
-		const deadline = now + CATALOG_FETCH_TIMEOUT_MS;
 		let page = 0;
-		while (page < MAX_PAGES && items.length < MAX_ITEMS && Date.now() < deadline) {
+		while (page < MAX_PAGES && items.length < MAX_ITEMS) {
+			if (Date.now() >= deadline) throw new Error("ClawHub catalog fetch ran out of time");
 			const url = new URL("https://clawhub.ai/api/v1/skills");
 			url.searchParams.set("sort", "downloads");
 			url.searchParams.set("limit", "50");
@@ -352,15 +359,13 @@ async function fetchClawhubCatalog(): Promise<ClawhubItem[]> {
 			cursor = data.nextCursor;
 			page++;
 		}
-		if (items.length > 0) {
-			clawhubCache = items;
-			clawhubFetchedAt = now;
-			logger.info("skills", `Cached ${items.length} ClawHub skills`);
-		}
-		return items.length > 0 ? items : clawhubCache;
+		clawhubCache = items;
+		clawhubFetchedAt = now;
+		logger.info("skills", `Cached ${items.length} ClawHub skills`);
+		return { items, answered: true };
 	} catch (err) {
 		logger.error("skills", "ClawHub catalog fetch failed", err as Error);
-		return clawhubCache;
+		return { items: items.length >= clawhubCache.length ? items : clawhubCache, answered: false };
 	}
 }
 
@@ -698,30 +703,17 @@ export async function withClawhubInstallLock<T>(slug: string, fn: () => Promise<
 	}
 }
 
-export function replaceSkillDirectoryAtomically(sourceDir: string, targetDir: string): void {
-	const skillsDir = dirname(targetDir);
-	const targetName = targetDir.split(/[\\/]/).pop() ?? "skill";
-	const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-	const stagingDir = join(skillsDir, `.${targetName}.${suffix}.tmp`);
-	const backupDir = join(skillsDir, `.${targetName}.${suffix}.bak`);
-	let movedTarget = false;
-
+function placeSkillDirectory(sourceDir: string, targetDir: string): void {
+	const name = basename(targetDir);
+	if (existsSync(targetDir)) {
+		throw new Error(`A skill named ${name} is already installed. Remove it first: signet skill uninstall ${name}`);
+	}
+	const stagingDir = join(dirname(targetDir), `.${name}.${crypto.randomUUID()}.tmp`);
 	try {
-		rmSync(stagingDir, { recursive: true, force: true });
-		rmSync(backupDir, { recursive: true, force: true });
 		cpSync(sourceDir, stagingDir, { recursive: true });
-		if (existsSync(targetDir)) {
-			renameSync(targetDir, backupDir);
-			movedTarget = true;
-		}
 		renameSync(stagingDir, targetDir);
-		rmSync(backupDir, { recursive: true, force: true });
 	} catch (err) {
 		rmSync(stagingDir, { recursive: true, force: true });
-		if (movedTarget && existsSync(backupDir) && !existsSync(targetDir)) {
-			renameSync(backupDir, targetDir);
-		}
-		rmSync(backupDir, { recursive: true, force: true });
 		throw err;
 	}
 }
@@ -770,7 +762,7 @@ async function installClawhubSkill(
 			return { success: false, error: "Invalid ClawHub install target" };
 		}
 
-		await withClawhubInstallLock(slug, async () => replaceSkillDirectoryAtomically(extractDir, targetDir));
+		await withClawhubInstallLock(slug, async () => placeSkillDirectory(extractDir, targetDir));
 		return { success: true, output: `Installed ClawHub skill ${slug}` };
 	} catch (err) {
 		return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -830,7 +822,7 @@ export function mountSkillsRoutes(app: Hono, _authMode: AuthMode = "local"): voi
 		}
 	});
 	app.get("/api/skills/browse", async (c) => {
-		const [skillsShCatalog, clawhubItems, signetSkills] = await Promise.all([
+		const [skillsShCatalog, clawhub, signetSkills] = await Promise.all([
 			fetchCatalog(),
 			fetchClawhubCatalog(),
 			Promise.resolve(listSignetOfficialSkills()),
@@ -854,7 +846,7 @@ export function mountSkillsRoutes(app: Hono, _authMode: AuthMode = "local"): voi
 			}),
 		);
 
-		const clawhubResults: SkillBrowseResult[] = clawhubItems.map((s) =>
+		const clawhubResults: SkillBrowseResult[] = clawhub.items.map((s) =>
 			createSkillBrowseResult({
 				name: s.slug,
 				fullName: `clawhub@${s.slug}`,
@@ -892,6 +884,7 @@ export function mountSkillsRoutes(app: Hono, _authMode: AuthMode = "local"): voi
 		logger.info("skills", "Searching skills", { query });
 		const installed = listInstalledSkills().map((s) => s.name);
 		const lowerQuery = query.toLowerCase();
+		const unavailable: string[] = [];
 		const [skillsShResults, clawhubFiltered] = await Promise.all([
 			(async (): Promise<SkillBrowseResult[]> => {
 				try {
@@ -926,12 +919,14 @@ export function mountSkillsRoutes(app: Hono, _authMode: AuthMode = "local"): voi
 					);
 				} catch (err) {
 					logger.error("skills", "skills.sh search failed", err as Error);
+					unavailable.push("skills.sh");
 					return [];
 				}
 			})(),
 			(async (): Promise<SkillBrowseResult[]> => {
-				const cached = await fetchClawhubCatalog();
-				return cached
+				const catalog = await fetchClawhubCatalog();
+				if (!catalog.answered) unavailable.push("ClawHub");
+				return catalog.items
 					.filter(
 						(s) =>
 							s.slug.toLowerCase().includes(lowerQuery) ||
@@ -971,7 +966,7 @@ export function mountSkillsRoutes(app: Hono, _authMode: AuthMode = "local"): voi
 		const results = dedupeSkillBrowseResults([...signetFiltered, ...external]).sort(
 			(a, b) => b.popularityScore - a.popularityScore,
 		);
-		return c.json({ results });
+		return c.json({ results, unavailable });
 	});
 	app.get("/api/skills/:name", async (c) => {
 		const name = c.req.param("name");

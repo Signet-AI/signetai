@@ -117,7 +117,7 @@ To change an existing workspace, use the dashboard. In a terminal, `signet setup
 
 Use this on a new workspace when no terminal or browser is available.
 
-If the directory already has a `.gitignore`, back it up first. Setup can replace it with Signet's template ([#2386](https://github.com/Signet-AI/signetai/issues/2386)).
+If the directory already has a `.gitignore`, setup keeps it as it is.
 
 ```bash
 signet setup --non-interactive \
@@ -131,7 +131,9 @@ signet setup --non-interactive \
 
 This creates the workspace, connects Claude Code, starts the daemon, and prepares the built-in embedding model. If the model is not ready, setup still finishes and prints a warning.
 
-To see the resolved configuration without changing anything, add `--dry-run`. For every flag and accepted value, run `signet setup --help` or see [`signet setup`](/cli/getting-started/#signet-setup).
+Setup checks every flag before it writes anything. If a value is empty or not valid, or a flag has no effect on this kind of workspace, setup names it, exits `1`, and changes nothing.
+
+To see the resolved configuration without changing anything, add `--dry-run`. It runs the same checks as a real setup and exits `1` where that would refuse. It looks for provider programs on your `PATH` but does not run them, so a program that is installed but broken shows up only in the real setup. It works for a new directory; for an existing one, setup refuses it unless you pass `--host`. For every flag and accepted value, run `signet setup --help` or see [`signet setup`](/cli/getting-started/#signet-setup).
 
 ### Defaults
 
@@ -146,7 +148,7 @@ Headless defaults differ from dashboard onboarding. Set these explicitly in scri
 | Inference | Detected | See [Inference provider](#inference-provider). |
 | Dreaming | On | Waits for a working inference route. To turn it off, use a [setup plan](#setup-plans) with `"dreamingEnabled": false`. |
 | Network mode | `localhost` | |
-| Git | On | Creates a repository and commits the setup. With `--skip-git`, setup does not create one. |
+| Git | On | Creates a repository and commits the setup. With `--skip-git`, setup creates no repository and makes no commits, even in a directory that already has one. |
 
 If OpenClaw uses the workspace and the workspace has no Git `origin`, setup stops until you choose a protection option. `--create-local-backup` saves a snapshot outside the workspace. `--allow-unprotected-workspace` continues without one.
 
@@ -164,6 +166,7 @@ If you omit it, setup uses the first match on this machine:
 With `--deployment-type vps`, setup never picks a local model server by itself. An explicit `--extraction-provider` always wins.
 
 - `acpx`, `claude-code`, `codex`, and `opencode` run through ACPX and need `bunx` or `npx` on `PATH`. Without one, setup finishes but writes no route.
+- `--extraction-model` and `--aggregate-recall-provider` need an explicit `--extraction-provider`.
 - `openrouter` expects its key as `OPENROUTER_API_KEY`.
 - `openai-compatible` uses `--extraction-endpoint`, or `http://127.0.0.1:1234/v1` if you omit it.
 
@@ -204,11 +207,13 @@ signet setup --path ~/signet-workspace --file plan.json
 
 `--json '<plan>'` takes the plan inline. `signet setup --schema` prints the JSON Schema. An incomplete plan exits `1` and lists each invalid field.
 
-Applying a plan to an existing workspace, or running a flags-based `--dry-run` against one, exits `1` and changes nothing.
+Put every setting in the plan. Next to `--file` or `--json`, setup accepts only `--path`, `--skip-git`, `--dry-run`, `--open-dashboard`, and the workspace protection options.
+
+Applying a plan to an existing workspace exits `1` and changes nothing.
 
 ### Existing workspaces
 
-On a workspace that already has a database, `signet setup --non-interactive` applies only these flags:
+On a workspace that already has `agent.yaml` and a database, `signet setup --non-interactive` applies only these flags:
 
 - `--harness`, to connect more harnesses
 - `--identity-mode`
@@ -217,11 +222,15 @@ On a workspace that already has a database, `signet setup --non-interactive` app
 - `--create-local-backup` and `--allow-unprotected-workspace`
 - `--open-dashboard`
 
-Change other settings in the dashboard or in [`agent.yaml`](/configuration/).
+`--path` and `--skip-git` are also accepted. Settings you do not pass stay as they are. Any other flag, including `--dry-run`, exits with an error that names it, and nothing changes. Change other settings in the dashboard or in [`agent.yaml`](/configuration/).
 
-On a directory that has identity files or `agent.yaml` but no database, setup works in place. It creates or updates `agent.yaml`, adds missing workspace files, and can connect harnesses it finds on this machine.
+On a directory that has identity files, `agent.yaml`, or a database, but not both of the last two, setup works in place. It creates or updates `agent.yaml` and adds missing workspace files. It also accepts the name, description, identity preset, network, remote, deployment type, embedding, and extraction options.
 
-1. Stop any daemon that uses the directory, and back up the files you need to keep unchanged.
+Settings you do not pass stay as they are in `agent.yaml`. If you pass the embedding provider it already has, setup keeps the model and the other embedding settings.
+
+Without `--harness`, it connects the harnesses it finds on this machine and the ones `agent.yaml` lists. With `--harness`, it connects only those.
+
+1. Stop any daemon that uses the directory with `signet daemon stop --path <dir>`. While one runs, setup refuses and changes nothing. Back up the files you need to keep unchanged.
 2. Run setup.
 3. Run `signet connect <harness>` for any other harness you want to use.
 
@@ -280,7 +289,7 @@ Good to know:
 |---|---|
 | `signet setup is interactive and requires a TTY.` | Use an interactive terminal or [headless setup](#headless-setup). |
 | `Another workspace is running at this address.` | Stop that daemon, or select its workspace, before you continue. |
-| `Could not start Signet.` or `Signet is not ready` | Run `signet doctor`. Setup keeps the workspace. |
+| `Could not start Signet.` or `Signet is not ready` | Setup keeps the workspace and exits `1`. Run `signet doctor`, then `signet daemon start`. |
 | `Workspace saved, but these agent integrations failed` | Run `signet connect <harness>` for each one, then `signet setup`. |
 | `Could not load the daemon or provider catalog.` | Check `signet status`, then select **Retry**. |
 

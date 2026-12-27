@@ -51,6 +51,8 @@ pub struct OpenOptions {
     #[serde(default)]
     pub maintenance: bool,
     pub resource_idle_ms: Option<u64>,
+    pub bind_to_parent: Option<u32>,
+    pub retirement_path: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -217,12 +219,44 @@ impl Instance {
         }
     }
 
+    fn in_job<R>(
+        &mut self,
+        budget: &signet_core::maintenance_contract::MaintenanceBudget,
+        f: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
+        self.conn.inner_mut().begin_job_budget(budget)?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        let cleanup = self.conn.end_maintenance_budget();
+        match result {
+            Ok(result) => result.or_else(|error| cleanup.and(Err(error))),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
     pub fn maintenance_call(
         &mut self,
         op: &str,
         payload: serde_json::Value,
         envelope_id: Option<&str>,
         fingerprint: &str,
+        admission: Option<&signet_core::maintenance_contract::OwnerAdmission>,
+    ) -> Result<serde_json::Value> {
+        if envelope_id.is_some() || op == "offline.importOpen" {
+            self.guard_maintenance(|instance| {
+                instance.execute_maintenance_call(op, payload, envelope_id, fingerprint, admission)
+            })
+        } else {
+            self.execute_maintenance_call(op, payload, envelope_id, fingerprint, admission)
+        }
+    }
+
+    fn execute_maintenance_call(
+        &mut self,
+        op: &str,
+        payload: serde_json::Value,
+        envelope_id: Option<&str>,
+        fingerprint: &str,
+        admission: Option<&signet_core::maintenance_contract::OwnerAdmission>,
     ) -> Result<serde_json::Value> {
         use signet_core::maintenance_contract::*;
         match op {
@@ -363,7 +397,7 @@ impl Instance {
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "integrity.check" => {
-                let request: IntegrityCheckRequest = serde_json::from_value(payload)
+                let mut request: IntegrityCheckRequest = serde_json::from_value(payload)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
                 if envelope_id.is_some() {
                     return Err(signet_core::Error::Invalid(
@@ -372,6 +406,7 @@ impl Instance {
                 }
                 request.principal.require_workspace()?;
                 request.budget.validate_check(&request.mode)?;
+                request.budget = request.budget.admitted(admission)?;
                 serde_json::to_value(signet_core::executor::run_read(&mut self.conn, |tx| {
                     tx.with_maintenance_budget(&request.budget, |tx| {
                         signet_core::integrity_ops::check(tx, &request)
@@ -391,16 +426,25 @@ impl Instance {
                 }
                 request.scope.validate()?;
                 request.principal.require_workspace()?;
-                request.limits.validate()?;
+                let slice =
+                    signet_core::integrity_ops::IntegritySlice::admit(&request.limits, admission)?;
+                let limits = slice.limits.clone();
                 time::OffsetDateTime::parse(
                     &request.now,
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                let started = Instant::now();
+                let deadline = limits.deadline_ms;
+                let reserve = (deadline / 8).max(1);
+                let within = |deadline_ms: u64| MaintenanceBudget {
+                    deadline_ms: deadline_ms.max(1),
+                    ..limits.clone()
+                };
                 let mut scan = None;
                 let read = signet_core::executor::run_read(&mut self.conn, |tx| {
-                    tx.with_maintenance_budget(&request.limits, |tx| {
-                        scan = signet_core::integrity_ops::step_scan(tx, &request)?;
+                    tx.with_maintenance_budget(&within(deadline - deadline / 8), |tx| {
+                        scan = signet_core::integrity_ops::step_scan(tx, &request, &slice)?;
                         match &scan {
                             Some(scan) => scan.read_result(),
                             None => Ok(()),
@@ -408,26 +452,42 @@ impl Instance {
                     })
                 });
                 if let Err(error) = read
-                    && !scan
-                        .as_ref()
-                        .is_some_and(|scan| scan.witnessed_error(&error))
+                    && !scan.as_ref().is_some_and(|scan| {
+                        scan.witnessed_error(&error) || signet_core::integrity_ops::paused(&error)
+                    })
                 {
                     return Err(error);
                 }
-                serde_json::to_value(signet_core::executor::run_write(
-                    &mut self.conn,
-                    self.epoch,
-                    Some(&request.request_id),
-                    op,
-                    fingerprint,
-                    &request.now,
-                    |tx| {
-                        tx.with_maintenance_budget(&request.limits, |tx| {
-                            signet_core::integrity_ops::step_commit(tx, &request, scan)
+                let left = deadline
+                    .saturating_sub(started.elapsed().as_millis().try_into().unwrap_or(u64::MAX));
+                let mut commit =
+                    |budget: MaintenanceBudget,
+                     scan: Option<&signet_core::integrity_ops::StepScan>| {
+                        self.in_job(&budget, |instance| {
+                            signet_core::executor::run_write(
+                                &mut instance.conn,
+                                instance.epoch,
+                                Some(&request.request_id),
+                                op,
+                                fingerprint,
+                                &request.now,
+                                |tx| signet_core::integrity_ops::step_commit(tx, &request, scan),
+                            )
                         })
-                    },
-                )?)
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                    };
+                let budget = if scan.as_ref().is_some_and(|scan| scan.repairs()) {
+                    within(left.saturating_sub(reserve))
+                } else {
+                    within(left.max(reserve))
+                };
+                let response = commit(budget, scan.as_ref()).or_else(|error| {
+                    match scan.as_ref().and_then(|scan| scan.without_repair(&error)) {
+                        Some(checkpoint) => commit(within(reserve), Some(&checkpoint)),
+                        None => Err(error),
+                    }
+                })?;
+                serde_json::to_value(response)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "integrity.checkpointGet" => {
                 let request: IntegrityCheckpointGetRequest = serde_json::from_value(payload)
@@ -521,21 +581,117 @@ impl Instance {
                 }
                 request.principal.require_workspace()?;
                 request.budget.validate_check(&IntegrityCheckMode::Full)?;
+                let window =
+                    signet_core::integrity_ops::JobWindow::open(&request.budget, admission)?;
                 time::OffsetDateTime::parse(
                     &request.now,
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                serde_json::to_value(signet_core::executor::run_write(
-                    &mut self.conn,
-                    self.epoch,
-                    Some(&request.request_id),
-                    op,
-                    fingerprint,
+                let response = self.in_job(&window.job()?, |instance| {
+                    signet_core::executor::run_write(
+                        &mut instance.conn,
+                        instance.epoch,
+                        Some(&request.request_id),
+                        op,
+                        fingerprint,
+                        &request.now,
+                        |tx| {
+                            signet_core::integrity_ops::checkpoint_resolve_parked(
+                                tx, &request, &window,
+                            )
+                        },
+                    )
+                })?;
+                serde_json::to_value(response)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+            }
+            "integrity.fullCheck" => {
+                let request: IntegrityFullCheckRequest = serde_json::from_value(payload)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                if request.request_id.trim().is_empty()
+                    || envelope_id != Some(request.request_id.as_str())
+                {
+                    return Err(signet_core::Error::Invalid(
+                        "Request id disagrees with payload".into(),
+                    ));
+                }
+                request.principal.require_workspace()?;
+                request.budget.validate_check(&IntegrityCheckMode::Full)?;
+                let window =
+                    signet_core::integrity_ops::JobWindow::open(&request.budget, admission)?;
+                signet_core::integrity_ops::attributed(&request.actor, &request.reason)?;
+                time::OffsetDateTime::parse(
                     &request.now,
-                    |tx| signet_core::integrity_ops::checkpoint_resolve_parked(tx, &request),
-                )?)
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                let budget = window.scan(&request.budget)?;
+                let recorded = signet_core::executor::run_read(&mut self.conn, |tx| {
+                    tx.with_maintenance_budget(&budget, |tx| {
+                        signet_core::executor::replay::<IntegrityFullCheckResponse>(
+                            tx,
+                            self.epoch,
+                            &request.request_id,
+                            op,
+                            fingerprint,
+                            &request.now,
+                        )
+                    })
+                });
+                let recorded = match recorded {
+                    Err(error) if signet_core::integrity_ops::damaged(&error) => None,
+                    recorded => recorded?,
+                };
+                if let Some(response) = recorded {
+                    return serde_json::to_value(response)
+                        .map_err(|e| signet_core::Error::Invalid(e.to_string()));
+                }
+                let budget = window.scan(&request.budget)?;
+                let mut scan = None;
+                let read = signet_core::executor::run_read(&mut self.conn, |tx| {
+                    tx.with_maintenance_budget(&budget, |tx| {
+                        scan = Some(signet_core::integrity_ops::full_check_scan(tx, &budget)?);
+                        Ok(())
+                    })
+                });
+                let check = match (read, scan) {
+                    (Ok(()), Some(check)) => check,
+                    (Err(error), Some(check))
+                        if !check.ok && signet_core::integrity_ops::damaged(&error) =>
+                    {
+                        check
+                    }
+                    (Err(error), _) => return Err(error),
+                    (Ok(()), None) => {
+                        return Err(signet_core::Error::Invalid(
+                            "Integrity check returned no result".into(),
+                        ));
+                    }
+                };
+                let response = if check.ok && matches!(check.phase, IntegrityPhase::Complete) {
+                    self.in_job(&window.job()?, |instance| {
+                        signet_core::executor::run_write(
+                            &mut instance.conn,
+                            instance.epoch,
+                            Some(&request.request_id),
+                            op,
+                            fingerprint,
+                            &request.now,
+                            |tx| {
+                                signet_core::integrity_ops::full_check_commit(tx, &request, &check)
+                            },
+                        )
+                    })?
+                } else {
+                    IntegrityFullCheckResponse {
+                        check,
+                        cleared_findings: Vec::new(),
+                        sweep_restarted: false,
+                    }
+                };
+                serde_json::to_value(response)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "integrity.telemetryRepair" => {
                 let request: IntegrityTelemetryRepairRequest = serde_json::from_value(payload)
@@ -553,20 +709,20 @@ impl Instance {
                     &time::format_description::well_known::Rfc3339,
                 )
                 .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                serde_json::to_value(signet_core::executor::run_write(
-                    &mut self.conn,
-                    self.epoch,
-                    Some(&request.request_id),
-                    op,
-                    fingerprint,
-                    &request.now,
-                    |tx| {
-                        tx.with_maintenance_budget(&MaintenanceBudget::default(), |tx| {
-                            signet_core::integrity_ops::telemetry_repair(tx, &request)
-                        })
-                    },
-                )?)
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                let budget = MaintenanceBudget::default().admitted(admission)?;
+                let response = self.in_job(&budget, |instance| {
+                    signet_core::executor::run_write(
+                        &mut instance.conn,
+                        instance.epoch,
+                        Some(&request.request_id),
+                        op,
+                        fingerprint,
+                        &request.now,
+                        |tx| signet_core::integrity_ops::telemetry_repair(tx, &request),
+                    )
+                })?;
+                serde_json::to_value(response)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             "recovery.startupStep" => {
                 let request: RecoveryStartupStepRequest = serde_json::from_value(payload)
@@ -721,21 +877,8 @@ impl Instance {
                         "Read/resource operation must not carry a request id".into(),
                     ));
                 }
-                request.principal.require_workspace()?;
-                request.budget.validate()?;
-                time::OffsetDateTime::parse(
-                    &request.now,
-                    &time::format_description::well_known::Rfc3339,
-                )
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
-                serde_json::to_value(
-                    self.conn
-                        .inner_mut()
-                        .with_maintenance_budget(&request.budget, |db| {
-                            crate::snapshot::snapshot(db, &request)
-                        })?,
-                )
-                .map_err(|e| signet_core::Error::Invalid(e.to_string()))
+                serde_json::to_value(crate::snapshot::snapshot(self.conn.inner_mut(), &request)?)
+                    .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
             _ => Err(signet_core::Error::Invalid(
                 "Unknown maintenance operation".into(),
@@ -806,15 +949,17 @@ impl Instance {
             signet_core::Error::Invalid(format!("Unknown offline store operation: {operation}"))
         })?;
         if mutation {
-            signet_core::executor::run_write(
-                &mut self.conn,
-                self.epoch,
-                Some(&request.request_id),
-                &format!("offline_store.{operation}"),
-                fingerprint,
-                &request.now,
-                |tx| tx.offline_store(operation, request),
-            )
+            self.guard_maintenance(|instance| {
+                signet_core::executor::run_write(
+                    &mut instance.conn,
+                    instance.epoch,
+                    Some(&request.request_id),
+                    &format!("offline_store.{operation}"),
+                    fingerprint,
+                    &request.now,
+                    |tx| tx.offline_store(operation, request),
+                )
+            })
         } else {
             signet_core::executor::run_read(&mut self.conn, |tx| {
                 tx.offline_store(operation, request)
@@ -863,6 +1008,11 @@ impl Instance {
                 "Schema migration requires a staged or repair-open connection".into(),
             ));
         }
+        self.guard_maintenance(|instance| instance.write_legacy_schema(operation, now))
+    }
+
+    fn write_legacy_schema(&mut self, operation: &str, now: &str) -> Result<Vec<u8>> {
+        use signet_core::migrations::legacy;
         match operation {
             "ensure" => Ok(crate::dispatch::encode(Ok(legacy::ensure_unified_schema(
                 &mut self.conn,
@@ -895,6 +1045,15 @@ impl Instance {
         now: &str,
         progress: &mut dyn FnMut(signet_core::migrations::runner::Progress),
     ) -> Result<signet_core::migrations::runner::Outcome> {
+        self.guard_maintenance(|instance| instance.migrate_guarded(target, now, progress))
+    }
+
+    fn migrate_guarded(
+        &mut self,
+        target: Option<u32>,
+        now: &str,
+        progress: &mut dyn FnMut(signet_core::migrations::runner::Progress),
+    ) -> Result<signet_core::migrations::runner::Outcome> {
         if self.readonly {
             return Err(signet_core::Error::Sqlite {
                 code: 8,
@@ -902,7 +1061,10 @@ impl Instance {
             });
         }
         if self.repair && self.epoch == 0 && target.is_none() {
-            policy::configure(&mut self.conn, false, self.network_filesystem, false)?;
+            let check = Box::new(self.conn.inner().owner_check());
+            crate::maintenance_io::run(check, || {
+                policy::configure(&mut self.conn, false, self.network_filesystem, false)
+            })?;
         }
         if self.epoch != 0 {
             signet_core::ordering::check_epoch(&mut self.conn, self.epoch)?;
@@ -923,6 +1085,12 @@ impl Instance {
     }
 
     pub fn cursor(&mut self, sql: &str, params: Params<'_>) -> Result<u64> {
+        self.admit_maintenance(sql)?;
+        if maintenance_write(sql) {
+            return Err(signet_core::Error::Invalid(
+                "Maintenance requires a non-streaming statement".into(),
+            ));
+        }
         self.conn.inner_mut().cursor(sql, params)
     }
     pub fn cursor_next<R>(
@@ -937,6 +1105,7 @@ impl Instance {
     }
 
     pub fn retain(&mut self, sql: &str) -> Result<u64> {
+        self.admit_maintenance(sql)?;
         self.conn.inner_mut().retain(sql)
     }
     pub fn retained_metadata(&self, id: u64) -> Result<(bool, Vec<Option<String>>, Vec<String>)> {
@@ -953,10 +1122,10 @@ impl Instance {
         params: Params<'_>,
         readonly: bool,
     ) -> Result<Changes> {
-        let own = self.start(sql, readonly)?;
-        self.conn.invalidate_for_sql(sql);
-        let result = self.conn.inner_mut().retained_execute(id, params);
-        self.finish(own, result)
+        self.execute_statement(sql, readonly, |instance| {
+            instance.conn.invalidate_for_sql(sql);
+            instance.conn.inner_mut().retained_execute(id, params)
+        })
     }
 
     pub fn retained_each(
@@ -967,12 +1136,16 @@ impl Instance {
         readonly: bool,
         visit: impl FnMut(crate::storage::RowView<'_>) -> Result<bool>,
     ) -> Result<()> {
-        let own = self.start(sql, readonly)?;
-        if !readonly {
-            self.conn.invalidate_for_sql(sql);
-        }
-        let result = self.conn.inner_mut().retained_each(id, params, visit);
-        self.finish(own, result)
+        self.execute_statement(sql, readonly, |instance| {
+            if !readonly {
+                instance.conn.invalidate_for_sql(sql);
+            }
+            instance.conn.inner_mut().retained_each(id, params, visit)
+        })
+    }
+
+    pub fn retire_writes(&mut self) -> Result<()> {
+        self.conn.inner_mut().retire_writes()
     }
 
     pub fn begin(&mut self, mode: &str) -> Result<u32> {
@@ -1050,7 +1223,7 @@ impl Instance {
             }
             return Ok(StatementStart::Read);
         }
-        if readonly || self.epoch == 0 || self.checked {
+        if readonly || self.epoch == 0 || self.checked || self.conn.inner().writes_retired() {
             return Ok(StatementStart::Read);
         }
         if matches!(
@@ -1117,9 +1290,56 @@ impl Instance {
     }
 
     pub fn execute(&mut self, sql: &str, params: Params<'_>, readonly: bool) -> Result<Changes> {
-        let own = self.start(sql, readonly)?;
-        let result = self.conn.execute(sql, params);
-        self.finish(own, result)
+        self.execute_statement(sql, readonly, |instance| instance.conn.execute(sql, params))
+    }
+
+    fn admit_maintenance(&self, sql: &str) -> Result<()> {
+        if maintenance_write(sql) {
+            self.conn.inner().require_live_owner()?;
+        }
+        Ok(())
+    }
+
+    fn guard_maintenance<T>(&mut self, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let guarded = self.conn.inner_mut().begin_guarded_maintenance()?;
+        let result = run(self);
+        self.conn
+            .inner_mut()
+            .end_guarded_maintenance(guarded, result)
+    }
+
+    fn execute_statement<T>(
+        &mut self,
+        sql: &str,
+        readonly: bool,
+        run: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let guarded = if maintenance_write(sql) {
+            self.conn.inner_mut().begin_guarded_maintenance()?
+        } else {
+            false
+        };
+        let start = self.start(sql, readonly);
+        let start = match start {
+            Ok(start) => start,
+            Err(error) => {
+                return self
+                    .conn
+                    .inner_mut()
+                    .end_guarded_maintenance(guarded, Err(error));
+            }
+        };
+        let result = if guarded && (first_keyword(sql) == "VACUUM" || nontransactional_pragma(sql))
+        {
+            crate::maintenance_io::run(Box::new(self.conn.inner().owner_check()), || run(self))
+        } else {
+            run(self)
+        };
+        let result = self
+            .conn
+            .inner_mut()
+            .end_guarded_maintenance(guarded, result);
+        self.finish(start, result)
     }
 
     pub fn exec(&mut self, sql: &str) -> Result<()> {
@@ -1127,6 +1347,7 @@ impl Instance {
             .map_err(|error| signet_core::Error::Invalid(error.to_string()))?;
         let mut offset = 0;
         while offset < sql.len() {
+            self.admit_maintenance(&sql[offset..])?;
             let length = self.conn.inner_mut().statement_prefix(&source, offset)?;
             if length == 0 {
                 break;
@@ -1187,23 +1408,35 @@ fn prepare(
             "repairWrite requires a file-locked writable repair open".into(),
         ));
     }
-    let mut conn = Sqlite::open(
+    if options.bind_to_parent.is_none() && options.retirement_path.is_some() {
+        return Err(signet_core::Error::Invalid(
+            "Owner retirement path requires a parent-bound connection".into(),
+        ));
+    }
+    let mut conn = Sqlite::open_with_owner_io(
         path,
         options.readonly,
         options.lock == Some(Lock::External),
         options.create.unwrap_or(!options.repair_write),
         options.require_workspace_lock,
+        options.bind_to_parent.is_some(),
     )?;
+    if let Some(expected) = options.bind_to_parent {
+        conn.bind_maintenance_to_parent(expected, options.retirement_path.clone())?;
+    }
     if let Some(epoch) = options.join_epoch {
         signet_core::ordering::check_epoch(&mut conn, epoch)?;
     }
     signet_core::migrations::configure_evidence_purge_connection(&mut conn)?;
-    policy::configure(
-        &mut conn,
-        options.readonly,
-        options.network_filesystem,
-        options.repair,
-    )?;
+    let check = Box::new(conn.owner_check());
+    crate::maintenance_io::run(check, || {
+        policy::configure(
+            &mut conn,
+            options.readonly,
+            options.network_filesystem,
+            options.repair,
+        )
+    })?;
     if options.join_epoch.is_some() && !options.network_filesystem {
         conn.execute_batch("PRAGMA synchronous=NORMAL")?;
     }
@@ -1262,7 +1495,30 @@ pub fn migrate(
     drop(conn);
     Ok(outcome)
 }
+fn maintenance_write(sql: &str) -> bool {
+    match first_keyword(sql).as_str() {
+        "VACUUM" | "ANALYZE" | "REINDEX" => true,
+        "PRAGMA" => {
+            let (name, argument) = pragma_head(sql);
+            match name.to_ascii_lowercase().as_str() {
+                "wal_checkpoint" | "incremental_vacuum" | "optimize" => true,
+                "journal_mode" | "auto_vacuum" | "application_id" | "user_version"
+                | "schema_version" | "default_cache_size" | "page_size" | "max_page_count" => {
+                    sql_head(argument).starts_with(['=', '('])
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 fn nontransactional_pragma(sql: &str) -> bool {
+    let (name, _) = pragma_head(sql);
+    name.eq_ignore_ascii_case("journal_mode") || name.eq_ignore_ascii_case("wal_checkpoint")
+}
+
+fn pragma_head(sql: &str) -> (&str, &str) {
     let remaining = sql_head(sql).get(6..).unwrap_or("");
     fn word(sql: &str) -> (&str, &str) {
         let sql = sql_head(sql);
@@ -1283,17 +1539,16 @@ fn nontransactional_pragma(sql: &str) -> bool {
         (&sql[..length], &sql[length..])
     }
     let (name, remaining) = word(remaining);
-    let name = if let Some(remaining) = sql_head(remaining).strip_prefix('.') {
-        word(remaining).0
+    if let Some(remaining) = sql_head(remaining).strip_prefix('.') {
+        word(remaining)
     } else {
-        name
-    };
-    name.eq_ignore_ascii_case("journal_mode") || name.eq_ignore_ascii_case("wal_checkpoint")
+        (name, remaining)
+    }
 }
 
 fn sql_head(mut sql: &str) -> &str {
     loop {
-        sql = sql.trim_start();
+        sql = sql.trim_start_matches(|c: char| c.is_whitespace() || c == ';' || c == '\u{feff}');
         if let Some(rest) = sql.strip_prefix("--") {
             sql = rest.split_once('\n').map_or("", |(_, tail)| tail);
         } else if let Some(rest) = sql.strip_prefix("/*") {

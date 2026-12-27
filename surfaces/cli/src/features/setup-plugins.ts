@@ -12,6 +12,11 @@ export interface CorePluginSetupConfig {
 	readonly graphiqEnabled?: boolean;
 }
 
+export interface CorePlugins {
+	readonly signetSecretsEnabled: boolean;
+	readonly graphiqEnabled: boolean;
+}
+
 interface PersistedPluginStateV1 {
 	readonly [key: string]: unknown;
 	readonly enabled?: boolean;
@@ -40,6 +45,13 @@ export function readSetupCorePluginEnabled(basePath: string, pluginId = SIGNET_S
 	const store = readPluginRegistryOrDefault(basePath);
 	const plugin = store.plugins[pluginId];
 	return typeof plugin?.enabled === "boolean" ? plugin.enabled : null;
+}
+
+export function resolveCorePlugins(basePath: string, given: Partial<CorePlugins>): CorePlugins {
+	return {
+		signetSecretsEnabled: given.signetSecretsEnabled ?? readSetupCorePluginEnabled(basePath) ?? true,
+		graphiqEnabled: given.graphiqEnabled ?? readSetupCorePluginEnabled(basePath, SIGNET_GRAPHIQ_PLUGIN_ID) ?? false,
+	};
 }
 
 export function writeSetupCorePluginRegistry(

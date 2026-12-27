@@ -24,8 +24,7 @@ The command changes these files. When `CLAUDE_CONFIG_DIR` is set, they are all i
 |---|---|
 | `~/.claude/settings.json` | Adds Signet hooks for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PreCompact`, `Stop`, and `SessionEnd`. Your own hooks stay in place. |
 | `~/.claude.json` | Sets `mcpServers.signet`. Other servers are kept. |
-| `~/.claude/skills/<name>` | Adds one symlink for each skill directory in `<workspace>/skills`. A real directory with the same name is left alone. |
-| `~/.claude/CLAUDE.md` | Deleted only if an older Signet version generated it. A file you wrote is not touched. |
+| `~/.claude/skills` | Links your workspace skills. Your own skills are kept. |
 
 The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun command; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).
 
@@ -51,14 +50,10 @@ See the [MCP server reference](/mcp/) for the tools.
 | `SessionStart` | [`POST /api/hooks/session-start`](/api/sessions-hooks/#post-apihookssession-start) | Adds identity and memory context to the session. When a local daemon is offline or times out, the hook adds the workspace identity files instead. |
 | `UserPromptSubmit` | [`POST /api/hooks/user-prompt-submit`](/api/sessions-hooks/#post-apihooksuser-prompt-submit) | Records the prompt and adds recalled memory and the current time. |
 | `PreToolUse` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Adds unread messages from other agents. |
-| `PreCompact` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint. Claude Code compacts with its own instructions. |
+| `PreCompact` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint. |
 | `Stop` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records the turn's final reply. |
-| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session and queues capture of its transcript file. After `/clear`, a local daemon captures nothing. |
+| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session and normally queues capture of its transcript file. |
 | `SessionStart`, `Stop` | [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake) | Waits in the background and wakes an idle session when another agent sends it a direct message. See [Direct-message wake](/hooks/#direct-message-wake). |
-
-`Stop` is a turn boundary and `SessionEnd` is a final boundary; see [Turn and final boundaries](/hooks/#turn-and-final-boundaries).
-
-The `Stop` hook runs in the background. In print mode (`claude -p`), Claude Code can exit before it finishes, so the last reply can be missing until Signet reads the transcript file.
 
 ## Configuration
 
@@ -83,12 +78,10 @@ Set these in the environment Claude Code starts from. After you change a timeout
 signet disconnect claude-code
 ```
 
-Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill symlinks it made. Your own hooks and skills and captured session evidence stay. Add `--purge-outbox` to also delete session evidence that has not been delivered yet.
+Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill symlinks it made. Your own hooks and skills and captured session evidence stay.
 
 ## Troubleshooting
 
-**Connect fails with "could not parse".** `~/.claude.json` is not valid JSON. Connect undoes its changes. Fix the file and run the command again.
+**Connect fails with "could not parse" or "Refusing to modify".** Signet could not use the settings file named in the message, and connect changed nothing. Fix the file and run the command again.
 
 **A session opens with only your identity files.** The local daemon was offline or slow. Check `signet status`. If it is slow, raise `SIGNET_SESSION_START_TIMEOUT` as described under [Configuration](#configuration).
-
-**Connect fails with "Refusing to modify".** `~/.claude/settings.json` is not valid JSON or its `hooks` value is not an object. Fix the file and run the command again.

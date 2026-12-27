@@ -161,9 +161,8 @@ Change update settings and persist them to `agent.yaml`.
 }
 ```
 
-The settings are saved first and take effect only after that, so `persisted` is
-always `true` in a successful response. Errors have `success: false` and an
-`error` message, and change nothing:
+`persisted` is always `true` in a successful response. Errors have
+`success: false` and an `error` message, and change nothing:
 
 | Status | When |
 |---|---|
@@ -227,7 +226,7 @@ cannot act for that agent.
 
 ### GET /api/diagnostics
 
-Full diagnostic report from the cached report.
+Full diagnostic report.
 
 **Query parameters**: `agentId` (selects the agent for `workloads`).
 
@@ -451,9 +450,6 @@ one:
 | `unavailable` | `503` | Retry later, after `Retry-After` when it is present. |
 | `failed` | `500` | `code` and `reason` describe the failure. `affected` counts changes already committed. |
 
-When a `429` has a `Retry-After` header, wait that long; otherwise read
-`message`.
-
 relink-entities, backfill-hints, dead-memories/forget, cluster-entities,
 rebuild-indexes, and the `GET` routes return their own shapes, without
 `outcome` or `success`. Some errors return only `error`.
@@ -462,11 +458,9 @@ rebuild-indexes, and the `GET` routes return their own shapes, without
 other agent-scoped routes, except backfill-hints and rebuild-indexes, which
 cover every agent. Pruning, deduplicate, and dead-memories/forget never remove
 pinned rows. deduplicate, prune-chunk-groups, and prune-singleton-entities
-also accept `"scope": "all"`, without `agentId`, to run once per agent. With
-several agents, the result sums `affected`, joins the messages, and sets
-`details.agents` to their number. If one agent's run fails, the loop stops:
-`outcome` is that agent's, `details.failedAgent` names it, and
-`details.agentsNotReached` lists the rest. Earlier agents' changes are kept.
+also accept `"scope": "all"`, without `agentId`, to run once per agent. If one
+agent's run fails, the request stops there: `details.failedAgent` names it, and
+earlier agents' changes are kept.
 
 **Resumable cursors.** relink-entities, backfill-hints, re-embed-migration, and
 prune-generic-entities return an opaque `cursor` string. Send it back unchanged
@@ -584,17 +578,9 @@ batches.
 
 Each request runs one batch. With `fullSweep: true`, `details` has the
 `operationId`, `status`, and `remaining`. While `details.status` is `running`,
-repeat the request with that `operationId` to process the next batch. An
-unknown `operationId` returns `400`. A `failed` operation cannot be resumed;
-start a new sweep without an `operationId`.
-
-| Result | HTTP | `outcome` |
-|---|---|---|
-| The batch ran, or nothing is missing | `200` | `completed` |
-| Stopped by the time or byte limit, or by the client disconnecting, with no failures | `200` | `partial` |
-| Another embedding repair is running | `409` | `refused`, `conflict` |
-| The repair's cooldown or hourly budget is used up, or every remaining memory is waiting out a retry delay | `429` | `refused`, `cooldown` or `budget` |
-| Some memories could not be embedded or saved | `500` | `failed`, `code: "repair_incomplete"`. Memories already embedded are kept and counted in `affected`. |
+repeat the request with that `operationId` to process the next batch. A
+`failed` operation cannot be resumed; start a new sweep without an
+`operationId`.
 
 ```json
 {
@@ -634,8 +620,6 @@ is `0`. Other results:
   again.
 - `200` with `outcome.status: "skipped"`: the configured embedding profile is
   not the active one, or stopped being active during the batch.
-  `details.cursor` is `null`. Memories already re-embedded are kept and
-  counted in `affected`.
 
 `dryRun: true` returns `totalMatching` and `details`: `selected`,
 `selectedThisBatch`, `agentId`, `sources` (source model and dimensions),
@@ -704,7 +688,6 @@ Values above a maximum are reduced to it.
 
 - Repeat the request while `outcome.status` is `partial`. `success` is `true`
   only when the repair is complete.
-- A failure returns `500` with `code: "vector_repair_failed"`.
 - `remainingStatus` is `none` or `some`. `remaining` is `0` or `1`, not a
   count.
 - `skipped` counts embeddings that cannot be indexed. `failed` counts write
@@ -753,17 +736,14 @@ soft-deleted. Pinned memories and memories with a manual override are excluded.
 | `semanticThreshold` | number | `memory.pipelineV2.repair.dedupSemanticThreshold` (0.92) | 0–1. |
 
 If a request finds exact duplicates, it merges those and leaves the similarity
-search to the next request. A dry run counts both. The search starts from up to
-100 embedded memories, newest first, stops after about 10 seconds, and skips
-memories in a compartment.
+search to the next request. A dry run counts both. The similarity search starts
+with the newest memories.
 
 While work remains, `details.semanticStoppedEarly` is `true`. Send
 `details.cursor` as `cursor` in the next request; if it is `null`, repeat the
 same request. `cursor` needs `semanticEnabled` and a single agent. With
 `"scope": "all"`, `details.cursors` maps agents to their cursors. Continue each
-one in its own request, with its `agentId` and without `scope`. An agent that
-timed out before it compared anything has no entry; repeat the `"scope": "all"`
-request for it.
+one in its own request, with its `agentId` and without `scope`.
 
 Returns `RepairResult` plus `clusters` when it covers one agent.
 
@@ -863,9 +843,8 @@ too.
 
 **Request body** (optional): `agentId`, `batchSize` (1–500, default 50),
 `dryRun` (default `true`). A dry run lists up to `batchSize` session keys in
-`preview` and the full count in `totalMatching`. A live run stops after about
-60 seconds and returns `partial` while sessions remain, including unfinished
-purges. Repeat it to continue.
+`preview` and the full count in `totalMatching`. A live run returns `partial`
+while sessions remain. Repeat it to continue.
 
 ### POST /api/repair/prune-chunk-groups
 
@@ -962,22 +941,33 @@ outcome, success }`. Refusals give `error`, `reason`, `outcome`, and `success: f
 | `404` | `reason: "no_backup"`. No rollback backup is waiting for verification. |
 | `409` | `reason: "not_parked"` (the daemon is usually still verifying automatically) or `"in_progress"` (another manual verification is running). |
 
-### GET /api/repair/integrity-check
+### POST /api/repair/integrity-check
 
-Run SQLite `quick_check` and `integrity_check`.
+Run SQLite `integrity_check` on the whole database. If it finds a problem, also
+run `quick_check`. Takes no body.
 
-**Response**: `{ ok, messages, quickCheck, fullCheck }`. `quickCheck` and
-`fullCheck` are each `{ ok, messages }`; the top-level `ok` and `messages`
-repeat `fullCheck`.
+**Response**: `{ ok, messages, quickCheck, fullCheck, clearedFindings }`.
+`quickCheck` and `fullCheck` are each `{ ok, messages }`; the top-level `ok` and
+`messages` repeat `fullCheck`. A result with problems is still `200`.
 
-Both checks scan the whole database. For routine checks, read
-`databaseIntegrity` in [`GET /health`](/api/health-status/#get-health).
+If the whole database passes, `clearedFindings` lists the tables that failed an
+earlier background check. If anything fails, nothing is cleared.
+
+| Status | Meaning |
+|---|---|
+| `503` | `reason: "unavailable"`. The check could not start, or its result did not arrive in time; try again. |
+| `409` | `reason: "in_progress"`. Another manual integrity check or migration verification is running. |
+
+While the check runs, other database work waits, up to 15 minutes on a large
+database. For routine checks, read `databaseIntegrity` in
+[`GET /health`](/api/health-status/#get-health).
 
 ### POST /api/repair/rebuild-indexes
 
-Run the integrity check, a full-text index check with repair, and a re-embed
+Run the integrity check above, a full-text index check with repair, and a re-embed
 pass of up to 200 memories missing embeddings, across all agents. Takes no
-body.
+body. If the integrity check returns `503` or `409`, the request fails the same
+way.
 
 **Response** (`200`, also when a step finds a problem)
 
@@ -1037,12 +1027,13 @@ a missing `signet` executable returns `500`.
 | `type` | Fields |
 |---|---|
 | `started` | `key`, `command` |
+| `accepted` | `action`, `mode`, `pid`. `daemon-stop` and `daemon-restart` only. |
 | `stdout`, `stderr` | `data` |
 | `exit` | `code` |
 | `error` | `message` |
 
-The command is stopped after 60 seconds. `daemon-stop` and `daemon-restart`
-send `exit` before the daemon stops.
+The command is stopped after 60 seconds. `daemon-stop` and `daemon-restart` end
+the stream without `exit`, before the daemon stops.
 
 ## Local core maintenance
 
@@ -1082,7 +1073,7 @@ copy under the workspace's `backups/core` directory and returns
 **Export.** `offline.exportOpen` returns a token. Send it with each
 `offline.exportPage`, then close the export. If you send a `clientNonce` on
 open, repeat it on page and close. Every page reads the same database version.
-Too many open exports return `429` with `Retry-After`. A token expires after
+A token expires after
 five minutes without a page, and six hours after open in any case. On
 `SNAPSHOT_EXPIRED` or `RESTART_REQUIRED` (both `503`), open a new export. On
 `409 AUTHORITY_CHANGED`, discard the partial export and start a new one.
@@ -1166,7 +1157,7 @@ must not be bound to an agent or limited to projects.
 | `409` | `config_symlink` | The config file is a symbolic link; it is not changed. |
 | `413` | `config_too_large` | The config file is too large. |
 | `503` | `pipeline_unavailable`, `config_read_deadline`, `config_busy` | The pipeline runtime is not initialized, the config read timed out, or another change to `agent.yaml` is still in progress. |
-| `500` | `pipeline_transition_failed` | The transition failed. The daemon tries to restore the previous file and runtime; the rollback can also fail. |
+| `500` | `pipeline_transition_failed` | The transition failed. |
 
 ### POST /api/pipeline/resume
 

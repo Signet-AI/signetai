@@ -392,7 +392,12 @@ describe("compiled native embedding runtime", () => {
 			const database = createMigrationDb(dbPath);
 			database.close();
 			const child = spawn(binary, [], {
-				env: { ...process.env, SIGNET_DB_OWNER_DB_PATH: dbPath, SIGNET_TELEMETRY_OPTOUT: "1" },
+				env: {
+					...process.env,
+					SIGNET_DB_OWNER_DB_PATH: dbPath,
+					SIGNET_DB_OWNER_PARENT_PID: String(process.pid),
+					SIGNET_TELEMETRY_OPTOUT: "1",
+				},
 				stdio: ["pipe", "pipe", "pipe"],
 			});
 			children.push(child);

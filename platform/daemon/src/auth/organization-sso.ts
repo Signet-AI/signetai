@@ -1,15 +1,18 @@
 import { z } from "zod";
 import { attemptAsync } from "@signet/core";
 import { oidcSchema } from "./organization-settings-contract";
-import { updateSettings, settings } from "./organization-admin";
+import { settings } from "./organization-admin";
 import { IdentityError } from "./organization-store";
 import { type Principal, unrestrictedAdministratorSession } from "./principal";
 import { operatorActor, operatorRequest } from "../runtime/operator/jobs";
 import { putSecret, getSecret, deleteSecretFromActiveProvider } from "../secrets/secrets";
 const inputSchema = oidcSchema
-	.extend({ clientSecret: z.string().min(1).max(16384).optional() })
+	.extend({
+		clientSecret: z.string().min(1).max(16384).optional(),
+		allowedDomains: oidcSchema.shape.allowedDomains.unwrap().optional(),
+	})
 	.superRefine((value, context) => {
-		if (Boolean(value.clientSecret) === Boolean(value.clientSecretRef))
+		if (value.clientSecret && value.clientSecretRef)
 			context.addIssue({ code: "custom", message: "Provide a secret reference or stdin secret, not both" });
 	});
 export async function setOrganizationSso(p: Principal, input: unknown) {
@@ -19,8 +22,11 @@ export async function setOrganizationSso(p: Principal, input: unknown) {
 	await operatorRequest({ op: "authorize-global", actor });
 	const { clientSecret, ...data } = inputSchema.parse(input);
 	const generated = clientSecret ? `SIGNET_OIDC_${crypto.randomUUID().replaceAll("-", "")}` : undefined;
-	const reference = generated ?? data.clientSecretRef;
-	if (!reference) throw new IdentityError(400, "invalid_request");
+	const { oidc } = await settings(p);
+	const kept = oidc ? oidc.issuer === data.issuer && oidc.clientSecretRef : "SIGNET_OIDC_CLIENT_SECRET";
+	const reference = generated ?? data.clientSecretRef ?? kept;
+	if (!reference)
+		throw new IdentityError(400, "invalid_request", "A new issuer needs its own client secret or secret reference");
 	try {
 		const stored = await attemptAsync(async () => {
 			if (clientSecret)
@@ -41,7 +47,13 @@ export async function setOrganizationSso(p: Principal, input: unknown) {
 				"secret_store_unavailable",
 				"SSO secret storage is unavailable; unlock or configure the instance secret store on its host",
 			);
-		return await updateSettings(p, { oidc: { ...data, clientSecretRef: reference } });
+		await operatorRequest({
+			op: "settings",
+			actor,
+			input: { oidc: { ...oidc, ...data, clientSecretRef: reference } },
+			expectedOidc: oidc,
+		});
+		return await settings(p);
 	} catch (error) {
 		if (generated) {
 			const current = await attemptAsync(() => settings(p));

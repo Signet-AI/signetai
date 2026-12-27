@@ -210,6 +210,37 @@ function planAuthoredMemoryPurgeInTx(
 	if (options.preview && nodes.length > 1000) throw new Error("plan_limit");
 	return { cold, rows, retainedMixed, documents, artifacts, affectedSummaries, transcripts, blocked };
 }
+const PREVIEW_LIMIT = 1000;
+export async function authoredMaterial(userId: string, scope: ReadScope) {
+	const counters = (
+		[
+			["cold", "memories_cold", "author_user_id", "cold"],
+			["memories", "memories", "author_user_id", "memory"],
+			["documents", "documents", "author_user_id", "document"],
+			["artifacts", "memory_artifacts", "author_user_id", "artifact"],
+			["summaries", "session_summaries", "author_user_id", "summary"],
+			["transcripts", "session_transcripts", "speaker_user_id", "transcript"],
+		] as const
+	).map(([name, table, column, kind]) => {
+		const clause = purgeReadClause(scope, kind, "r");
+		return {
+			sql: `(SELECT COUNT(*) FROM (SELECT 1 FROM ${table} r WHERE r.${column}=?${clause.sql} LIMIT ${PREVIEW_LIMIT + 1})) AS ${name}`,
+			args: [userId, ...clause.args],
+		};
+	});
+	const found = await organizationQuery<Record<string, number>>(
+		statement(
+			`SELECT ${counters.map((counter) => counter.sql).join(",")}`,
+			counters.flatMap((counter) => counter.args),
+			"get",
+		),
+	);
+	const entries = Object.entries(found);
+	return {
+		counts: Object.fromEntries(entries.map(([name, count]) => [name, Math.min(count, PREVIEW_LIMIT)])),
+		truncatedCounts: entries.filter(([, count]) => count > PREVIEW_LIMIT).map(([name]) => name),
+	};
+}
 export function planOffboardPurgeInTx(
 	db: WriteDb,
 	userId: string,

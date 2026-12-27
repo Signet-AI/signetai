@@ -1,61 +1,50 @@
 ---
 title: "Documents"
-description: "Ingest documents into linked, searchable memory chunks."
+description: "Add text or a web page to recall over the HTTP API, check the outcome, and remove it."
 ---
 
-The documents API ingests text and web pages in the background and splits them into linked memories that recall can find. To import files such as PDFs or Word documents, use [file imports](/getting-started/connect-sources/#import-local-documents) instead. For permissions and every field, see the [Documents and sources API](/api/documents-sources/#documents).
+Use the documents API when a script or an app should add text or a web page to an agent's memory. Signet splits each document into chunks that recall can find.
 
-## Submit a document
+To add files such as PDFs, or a web page you want to refresh later, [use the dashboard](/getting-started/connect-sources/) instead.
 
-Send `POST /api/documents` with `source_type: "text"` and `content`, or with `source_type: "url"` and `url`. A new document returns `201 Created`:
+With authentication on, these requests need a credential with the `documents` permission. The [Documents API](/api/documents-sources/#documents) describes each endpoint.
 
-```json
-{
-  "id": "<document-id>",
-  "status": "queued",
-  "jobId": "<memory-job-id>"
-}
+## Add a document
+
+Send the text itself:
+
+```bash
+curl -s http://localhost:3850/api/documents \
+  -H 'Content-Type: application/json' \
+  -d '{"source_type": "text", "title": "Release checklist", "content": "Tag the release, then publish the notes."}'
 ```
 
-If Signet already has a matching document for that URL, the response is `200` with its ID and status, and `deduplicated: true`.
+To add a public web page, send `"source_type": "url"` and its `url` instead.
 
-## Follow its progress
+The response contains the document's `id`. Signet processes the document in the background.
 
-Poll `GET /api/documents/:id`. The status moves through:
+If Signet already has a matching document for that URL, it returns the existing one. To fetch the page again, remove the document first.
 
-```text
-queued → extracting → chunking → embedding → indexing → done
+## Check the outcome
+
+```bash
+curl -s 'http://localhost:3850/api/documents/<document-id>'
 ```
 
-A document that can't be processed ends as `failed`.
+- `done`: recall can find the document.
+- `failed`: Signet couldn't process it, for example because the page didn't load or had no text. If the status stays `failed`, fix the cause and add the document again.
+- Any other status: Signet is still working on it.
 
-Each chunk is a memory with `type: "document_chunk"`. `GET /api/documents/:id/chunks` returns them in order.
+## Remove a document
 
-## Delete a document
+A `reason` is required:
 
-`DELETE /api/documents/:id?reason=<reason>` removes the document from recall and returns:
-
-```json
-{ "deleted": true, "memoriesRemoved": 3 }
+```bash
+curl -s -X DELETE 'http://localhost:3850/api/documents/<document-id>?reason=outdated'
 ```
 
-## Configuration
+This removes the document and its chunks from recall. A chunk that another document also uses stays.
 
-Document settings are under `memory.pipelineV2.documents` in `agent.yaml`:
+## Change the chunk size
 
-| Key | Default | Range | Meaning |
-|---|---:|---:|---|
-| `chunkSize` | `2000` | 200–50000 | Characters per chunk |
-| `chunkOverlap` | `200` | 0–10000 | Characters shared by consecutive chunks. A value not smaller than `chunkSize` becomes half of `chunkSize`. |
-| `workerIntervalMs` | `10000` | 1000–300000 | Time between checks for new documents |
-| `maxContentBytes` | `10485760` | 1024–104857600 | Largest page accepted from a URL |
-
-```yaml
-memory:
-  pipelineV2:
-    documents:
-      chunkSize: 2000
-      chunkOverlap: 200
-```
-
-Chunk settings affect new documents only. To apply them to an existing document, delete it and submit it again.
+Set `chunkSize` and `chunkOverlap` under [`memory.pipelineV2.documents`](/configuration/pipeline/#documents). They apply to new documents only. To apply them to an existing document, remove it and add it again.
