@@ -61,7 +61,7 @@ const dbOwnerWallClockNow = Date.now.bind(Date);
 export const DB_OWNER_LIVENESS_STALE_MS = 5_000;
 export const DB_OWNER_HARD_DEADLINE_GRACE_MS = 1_000;
 export const DB_OWNER_MIGRATION_STALL_MS = 30_000;
-const DB_OWNER_CLOSE_WAIT_MS = 1_000;
+const DB_OWNER_CLOSE_WAIT_MS = 5_000;
 const DB_OWNER_CLOSE_FORCE_KILL_AFTER_MS = 250;
 
 export interface DbOwnerLaneHealth {
