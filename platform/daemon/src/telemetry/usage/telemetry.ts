@@ -968,7 +968,7 @@ export function createTelemetryCollector(
 				"telemetry.delivery.mark-sent",
 				[
 					ownerStatement(
-						"UPDATE telemetry_events SET sent_to_posthog = 1, sent_at = ?, claim_token = NULL, claimed_at = NULL WHERE claim_token = ?",
+						"UPDATE telemetry_events SET sent_to_posthog = 1, sent_at = ?, claim_token = NULL, claimed_at = NULL WHERE claim_token = ? AND sent_to_posthog = 0",
 						[now, token],
 					),
 					ownerStatement(
@@ -1001,7 +1001,7 @@ export function createTelemetryCollector(
 					"telemetry.delivery.mark-sent-fallback",
 					[
 						ownerStatement(
-							"UPDATE telemetry_events SET sent_to_posthog = 1, claim_token = NULL, claimed_at = NULL WHERE claim_token = ?",
+							"UPDATE telemetry_events SET sent_to_posthog = 1, claim_token = NULL, claimed_at = NULL WHERE claim_token = ? AND sent_to_posthog = 0",
 							[token],
 						),
 					],
@@ -1037,7 +1037,7 @@ export function createTelemetryCollector(
 				"telemetry.delivery.release-claim",
 				[
 					ownerStatement(
-						"UPDATE telemetry_events SET last_attempt_at = ?, last_failure_code = ?, claim_token = NULL, claimed_at = NULL WHERE claim_token = ?",
+						"UPDATE telemetry_events SET last_attempt_at = ?, last_failure_code = ?, claim_token = NULL, claimed_at = NULL WHERE claim_token = ? AND sent_to_posthog = 0",
 						[now, code, token],
 					),
 					ownerStatement(
@@ -1069,9 +1069,10 @@ export function createTelemetryCollector(
 					await owner(),
 					"telemetry.delivery.release-claim-fallback",
 					[
-						ownerStatement("UPDATE telemetry_events SET claim_token = NULL, claimed_at = NULL WHERE claim_token = ?", [
-							token,
-						]),
+						ownerStatement(
+							"UPDATE telemetry_events SET claim_token = NULL, claimed_at = NULL WHERE claim_token = ? AND sent_to_posthog = 0",
+							[token],
+						),
 					],
 					{ deadlineMs: 5_000, estimatedWorkUnits: 1 },
 				);
@@ -1120,7 +1121,7 @@ export function createTelemetryCollector(
 					ownerStatement(
 						`SELECT id, event, timestamp, properties
 						 FROM telemetry_events
-						 WHERE claim_token = ?
+						 WHERE claim_token = ? AND sent_to_posthog = 0
 						 ORDER BY timestamp ASC, rowid ASC`,
 						[token],
 						"all",
