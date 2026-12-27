@@ -15,8 +15,7 @@ settings. The config has four layers:
 - **Workloads** bind Signet's own jobs (chat, Dreaming, recall aggregation) to a policy or a route
   ref. **Agents** add per-agent rosters and pins.
 
-The daemon watches `agent.yaml` and reloads the routing config when the file changes. No restart is
-needed.
+Changes to `inference` apply without a restart.
 
 ## Minimal example
 
@@ -100,12 +99,10 @@ For each request the router:
 5. Blocks candidates that cannot serve the request: privacy, tool use, streaming, multimodal input,
    context window, cost ceiling, latency, an unavailable executor, or a missing, expired, or
    rate-limited account.
-6. Selects a candidate. `strict` takes the first one in order. `automatic` takes the highest score,
-   which favors earlier preference order, a reasoning depth that fits the task, local executors,
-   healthy targets, and fitting the latency and cost limits.
+6. Selects a candidate. `strict` takes the first one in order. `automatic` scores them,
+   favoring your preference order, fit for the task, local executors, and healthy targets.
 
-If the selected route fails when it runs, the router tries the remaining candidates in order. A
-streaming request that has already opened its stream returns the error instead.
+If the selected route fails when it runs, the router can try the remaining candidates in order.
 
 ## Reference
 
@@ -122,16 +119,10 @@ streaming request that has already opened its stream returns the error instead.
 | `workloads` | none | [Workload bindings](#inferenceworkloads). |
 | `agents` | none | [Per-agent routing](#inferenceagents). |
 
-When `targets` has entries and neither `policies` nor `defaultPolicy` is set, the router
-synthesizes a `default` policy with `mode: automatic` and every route ref in both `defaultTargets`
-and `fallbackTargets`.
-
 The config is invalid when `defaultPolicy` names a missing policy, a workload `target` names a
-missing route ref, or a target is incomplete, for example has no model. If it is invalid when the
-daemon starts, every routed call fails until you fix it. If you save an invalid change later, the
-last valid config stays in use. Other names that do not exist are logged as warnings.
-After you edit targets or workloads, run `signet route list` to check that each one appears as you
-expect.
+missing route ref, or a section or target is malformed, for example a target without a model.
+[Validation](/configuration/#validation) describes what happens then. After you edit targets or
+workloads, run `signet route list` to check that each one appears as you expect.
 
 ### inference.accounts
 
@@ -180,9 +171,8 @@ A `local_only` task only runs on a target whose `kind` is `local`.
 | `acpx` | A harness CLI through ACPX. See [ACPX targets](#acpx-targets). |
 | any other pi-ai provider id | That pi-ai provider. `GET /api/inference/catalog` lists the ids under `providers` and their models under `models`. |
 
-For a pi-ai provider id outside the first five, a `model` that is not in the pi-ai catalog for that
-provider needs an `endpoint`, which Signet calls as an OpenAI-compatible server. Without one, the
-target fails with `Unknown pi-ai model`.
+For any other pi-ai provider id, a `model` that is not in that provider's catalog needs an
+`endpoint`, which Signet calls as an OpenAI-compatible server.
 
 #### Model entries
 
@@ -196,7 +186,7 @@ target fails with `Unknown pi-ai model`.
 | `streaming` | no | undeclared | Only `true` passes a streaming requirement. |
 | `multimodal` | no | undeclared | Only `true` passes a multimodal requirement. |
 | `costTier` | no | | `low`, `medium`, or `high`. Compared with cost ceilings. |
-| `averageLatencyMs` | no | by kind | Latency estimate for routing. Without it: `local` 50, `gateway` 250, `api` 350, `subscription_session` 900. |
+| `averageLatencyMs` | no | by kind | Latency estimate for routing. |
 
 #### OpenRouter
 
@@ -206,12 +196,12 @@ For `executor: openrouter`, an `openrouter` block sets reasoning and OpenRouter 
 |-------|---------|
 | `reasoning.enabled` | `true` requests `medium` reasoning, whatever the model's `reasoning` value. |
 | `reasoning.maxTokens` | Turns reasoning on with this token limit. |
-| `provider.order`, `provider.only`, `provider.ignore` | Non-empty arrays of non-empty strings. |
-| `provider.allowFallbacks`, `provider.requireParameters` | `true` or `false`, unquoted. |
+| `provider.order`, `provider.only`, `provider.ignore` | Non-empty lists of names. |
+| `provider.allowFallbacks`, `provider.requireParameters` | `true` or `false`. |
 | `provider.dataCollection` | `allow` or `deny`. |
 | `provider.quantizations` | Non-empty array of `fp32`, `fp16`, `bf16`, `fp8`, `fp6`, `int8`, `int4`, `fp4`. |
-| `provider.sort` | A non-empty string, or an object with `by` (non-empty string), `partition` (non-empty string or `null`), or both. |
-| `provider.maxPrice.prompt`, `provider.maxPrice.completion` | Non-negative numbers or numeric strings. |
+| `provider.sort` | A string, or an object with `by`, `partition`, or both. |
+| `provider.maxPrice.prompt`, `provider.maxPrice.completion` | Non-negative numbers. |
 
 #### Local thinking
 
@@ -286,9 +276,6 @@ targets, routing is off and background model work has no provider.
 
 `aggregateRecall` cannot use an `acpx` target.
 
-The Dashboard inference settings write targets named `background` and `aggregation`, bind
-`memoryExtraction` and `aggregateRecall` to them, and add a `default` policy when none exists.
-
 ### inference.agents
 
 Per-agent routing, keyed by Signet agent id. All fields are optional.
@@ -303,8 +290,7 @@ Per-agent routing, keyed by Signet agent id. All fields are optional.
 ### Dashboard chat
 
 Dashboard chat runs as the `interactive` workload with tools required. The selected route must be a Pi provider target
-(not `acpx`) whose model does not set `toolUse: false`. An ACPX route fails with
-`ACPX agent target requires the scoped Signet MCP binding`.
+(not `acpx`) whose model does not set `toolUse: false`.
 
 ## ACPX targets
 
@@ -327,11 +313,11 @@ codex-cli:
 |-------|---------|---------|
 | `agent` | required | ACPX agent name, for example `claude`, `codex`, `opencode`, `gemini`, `pi`, `openclaw`, or `kimi`. |
 | `version` | `0.12.0` | ACPX package version. Used only when `bin` is unset. |
-| `bin` | `npx` | Launcher. Set it to an installed `acpx` binary to skip the package fetch. A relative path starts at the daemon's working directory, not at `cwd`. |
+| `bin` | `npx` | Launcher. Set it to an installed `acpx` binary to skip the package fetch. |
 | `package` | `acpx@<version>` | Package ref passed to the launcher. |
 | `mode` | `exec` | `exec` or `session`. |
 | `session` | | ACPX session name for `mode: session`. |
-| `cwd` | | Working directory. Without one, and with `hooks` unset or `disabled`, Signet uses an `acpx-background` directory in the workspace runtime directory. |
+| `cwd` | | Working directory. |
 | `permissions` | not passed | `inherit`, `deny-all`, `approve-reads`, or `approve-all`. |
 | `hooks` | not set | `inherit`, `enabled`, or `disabled`. Unset and `disabled` turn off Signet hooks in the harness. `disabled` also defaults `allowedTools` to an empty list. |
 | `terminal` | `inherit` | `inherit`, `true`, or `false`. `false` turns off terminal access. |
@@ -339,13 +325,13 @@ codex-cli:
 | `format` | depends on the target | `quiet` or `json`. |
 | `emptyResponseRetries` | `1` | Retries in a fresh session after an empty reply, up to 3. Applies only to [sterile targets](#sterile-acpx-target). |
 | `modelSelection` | `agent` for OpenCode, `acp` otherwise | `acp` passes the route's model to ACPX. `agent` does not. |
-| `timeoutMs` | `60000` | Deadline per call when the caller sets none. A caller deadline, such as the Dreaming pass timeout, takes precedence. |
-| `extraArgs` | | Extra ACPX arguments, placed after Signet's flags and before the agent name. |
+| `timeoutMs` | `60000` | Deadline per call when the caller sets none. |
+| `extraArgs` | | Extra ACPX arguments. |
 
 An ACPX target is available only when its launcher (`npx` or `bin`) is on the daemon's `PATH` or at the path `bin` names.
 
-Signet recognizes its own runs only by the `acpx-background` directory. With a `cwd`, `hooks: inherit`, or
-`hooks: enabled`, a run can be captured as one of your sessions.
+If you set `cwd`, `hooks: inherit`, or `hooks: enabled`, Signet can capture the run as one of your
+sessions.
 
 ### Sterile ACPX target
 
@@ -411,16 +397,9 @@ has no direct replacement. See [Upgrading](/upgrading/).
 
 ## Inspect routes
 
-`signet route` talks to the running daemon.
+Every option is in [`signet route`](/cli/operations/#signet-route).
 
-| Command | Does |
-|---------|------|
-| `signet route list` | Shows policies, task classes, workload bindings, targets, and runtime health. `--json` for raw output. |
-| `signet route doctor` | Lists unavailable route refs with the reason, ACPX targets with agent-managed model selection, and a warning when routing relies on the synthesized `default` policy. With or without `--json`, exits 1 when a route ref is unavailable or the daemon cannot be reached. Warnings alone exit 0. |
-| `signet route explain <prompt>` | Dry-runs a decision and shows each candidate's reasons and blocks. Options: `--agent`, `--task-class`, `--operation` (default `interactive`), `--privacy`, `--policy`, `--target`, `--refresh`, `--debug`, `--json`. |
-| `signet route test <prompt>` | Runs a real routed prompt. Same options as `explain`, plus `--max-tokens` and `--timeout <ms>` (up to 600000). |
-| `signet route pin <targetRef>` | Writes `inference.agents.<agent>.pinnedTargets.<taskClass>`. `--agent` and `--task-class` default to `default`. |
-| `signet route unpin` | Removes that pin. |
-
-`pin` and `unpin` rewrite `agent.yaml` and may change comments and formatting. If the file exists,
-they refuse unless you pass `--rewrite-agent-yaml`.
+- `signet route list` shows policies, workload bindings, targets, and their health.
+- `signet route doctor` lists unavailable targets with the reason.
+- `signet route explain <prompt>` dry-runs a decision and shows each candidate's reasons and blocks.
+- `signet route pin <targetRef>` pins an agent and task class to a target.

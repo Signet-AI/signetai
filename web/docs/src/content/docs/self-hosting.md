@@ -37,7 +37,7 @@ docker compose up -d
 
 A later `docker compose pull` replaces a locally built image with the published one.
 
-On a fresh volume, the container creates an `agent.yaml` with `auth.mode: team`. It does not replace an existing `agent.yaml`. A volume from an older image is upgraded in place when the daemon starts.
+On a fresh volume, the container creates an `agent.yaml` with `auth.mode: team` that trusts the bundled Caddy proxy, and nothing else, for forwarded headers. It does not change an existing `agent.yaml`. A volume from an older image is upgraded in place when the daemon starts.
 
 ## Check health
 
@@ -59,30 +59,15 @@ To investigate a daemon that is up but not ready, see [Diagnostics](/diagnostics
 
 A fresh volume starts an unclaimed `team` daemon. Claim it as an [organization](/organization/) so each person gets an account and can connect harnesses:
 
-1. Let the daemon trust Caddy's forwarded headers, so it accepts browser sign-in from your `https://` origin. Find the Compose network's subnet:
-
-   ```bash
-   docker network inspect signet_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
-   ```
-
-   Add it to the workspace `agent.yaml` (`/data/agents/agent.yaml` in the volume), and restart the `signet` service:
-
-   ```yaml
-   auth:
-     mode: team
-     trustedProxies:
-       - 172.18.0.0/16   # your Compose network's subnet
-   ```
-
-2. Read the one-time setup token from the container. Keep it private:
+1. Read the one-time setup token from the container. Keep it private:
 
    ```bash
    docker compose exec signet cat /data/agents/runtime/setup-token
    ```
 
-3. Open `https://<SIGNET_DOMAIN>/auth/setup`, enter the token, and create the first administrator. See [Claim the organization](/organization/setup/#claim-the-organization).
-4. Set the organization's public URL to `https://<SIGNET_DOMAIN>` before you set up SSO, email, or invitations. Send `PATCH /api/org/settings` with `{ "publicUrl": "https://<SIGNET_DOMAIN>" }` as an administrator.
-5. Invite people as described in [Manage people](/organization/people/).
+2. Open `https://<SIGNET_DOMAIN>/auth/setup`, enter the token, and create the first administrator. See [Claim the organization](/organization/setup/#claim-the-organization).
+3. Set the organization's public URL to `https://<SIGNET_DOMAIN>` before you set up SSO, email, or invitations. Send `PATCH /api/org/settings` with `{ "publicUrl": "https://<SIGNET_DOMAIN>" }` as an administrator.
+4. Invite people as described in [Manage people](/organization/people/).
 
 Restarting the container before you claim replaces the token.
 
@@ -110,7 +95,7 @@ The script prints the token. Use it as a bearer credential:
 curl -fsS -H "Authorization: Bearer $SIGNET_API_KEY" https://signet.example.com/api/status
 ```
 
-To use the dashboard, first add Caddy's network to `auth.trustedProxies` as in [Claim the organization](#claim-the-organization), step 1. Then open your domain, choose **Use an API key instead**, and paste the token.
+To use the dashboard, open your domain, choose **Use an API key instead**, and paste the token.
 
 Then create one named API key per client and stop using the bootstrap token. See [Teams](/teams/#4-create-a-key-for-each-person-and-device) and [Authentication](/auth/).
 
@@ -124,6 +109,8 @@ Set these values in `deploy/docker/.env`. Do not commit a populated `.env`.
 | `SIGNET_IMAGE_TAG`        | `latest`                  | Tag of `ghcr.io/signet-ai/signet` to run.                                                                 |
 | `SIGNET_HTTP_PORT`        | `80`                      | Host port for Caddy's HTTP listener.                                                                      |
 | `SIGNET_HTTPS_PORT`       | `443`                     | Host port for Caddy's HTTPS listener.                                                                     |
+| `SIGNET_PROXY_SUBNET`     | `10.213.87.0/29`          | Private network between Caddy and Signet. Change it only if another network uses this range.              |
+| `SIGNET_PROXY_ADDRESS`    | `10.213.87.6`             | Caddy's fixed address in that network. Must be inside `SIGNET_PROXY_SUBNET`.                              |
 | `OPENAI_API_KEY`          | empty                     | Passed to the daemon environment.                                                                         |
 | `OPENROUTER_API_KEY`      | empty                     | Passed to the daemon environment.                                                                         |
 | `SIGNET_CODEX_HOME`       | empty                     | Host Codex config directory. Used only with the `compose.codex.yml` overlay.                              |
@@ -161,9 +148,10 @@ docker compose start signet
 
 If the backup command fails, fix the cause before you upgrade.
 
-Upgrade with the published image:
+Upgrade with the published image. Update the checkout too, because a release can change `compose.yml`:
 
 ```bash
+git pull
 docker compose pull
 docker compose up -d
 ```
@@ -175,7 +163,7 @@ git pull
 docker compose up -d --build
 ```
 
-After the restart, check `/health/ready` and the `version` field in `/health`. Follow the release checks in [Upgrading](/upgrading/). Do not remove the volume to get past a migration error; restore the backup instead.
+After the restart, check `/health/ready` and the `version` field in `/health`. If you added the Compose network's subnet to `auth.trustedProxies` for an earlier version of the stack, replace it with Caddy's address: it now has its own network and a fixed address, `10.213.87.6` unless you set `SIGNET_PROXY_ADDRESS`. First check that `docker compose exec signet printenv SIGNET_PROXY_ADDRESS` prints it; if it prints nothing, `compose.yml` is still the old one. Follow the release checks in [Upgrading](/upgrading/). Do not remove the volume to get past a migration error; restore the backup instead.
 
 ## Run the daemon without Docker
 
@@ -206,4 +194,14 @@ For a supervised daemon that starts at boot on Linux, use the Docker stack. Do n
 ## Troubleshooting
 
 **Claiming or signing in from the browser fails with `403 org_policy`.**
-The daemon does not trust the bundled Caddy proxy until you add its network to `auth.trustedProxies` ([#2402](https://github.com/Signet-AI/signetai/issues/2402)). Follow step 1 of [Claim the organization](#claim-the-organization).
+The workspace's `agent.yaml` does not trust Caddy. This happens with a volume created by an older version of the stack, or after you change `SIGNET_PROXY_ADDRESS`. The container log names the address. Add it to `/data/agents/agent.yaml` in the volume, and restart the `signet` service:
+
+```yaml
+auth:
+  mode: team
+  trustedProxies:
+    - 10.213.87.6
+```
+
+**`docker compose up` fails with "Pool overlaps with other one on this address space".**
+Another Docker network uses the proxy network's range. Set `SIGNET_PROXY_SUBNET` and `SIGNET_PROXY_ADDRESS` in `.env` to a free range.

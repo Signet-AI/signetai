@@ -577,7 +577,9 @@ invalid value returns `400 invalid_log_query`.
 
 Entries have `timestamp`, `level`, `category`, `message`, and
 `redacted: true`. `GET /api/logs` returns
-`{ logs, count, redacted: true }` from recent entries only.
+`{ logs, count, redacted: true }` from recent entries only. Signet keeps the
+last 500 entries for each of the 1,024 most recently logged pairs of agent and
+classification set.
 
 `GET /api/logs/stream` first sends
 `{ "type": "connected", "redacted": true, "maxDurationMs": 60000, "maxEvents": <limit> }`.

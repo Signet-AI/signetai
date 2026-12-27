@@ -389,7 +389,7 @@ It signs out your other sessions on every device and keeps the one that made the
 ### `signet auth sso set`
 
 ```bash
-signet auth sso set --issuer https://id.example.com --client-id signet
+signet auth sso set --issuer https://id.example.com --client-id signet --allowed-domain example.com
 printf '%s' "$SECRET" | signet auth sso set --issuer https://id.example.com --client-id signet --client-secret-stdin
 ```
 
@@ -397,10 +397,11 @@ printf '%s' "$SECRET" | signet auth sso set --issuer https://id.example.com --cl
 |---|---|
 | `--issuer <url>` | OIDC issuer. Required. |
 | `--client-id <id>` | OIDC client ID. Required. |
-| `--client-secret-ref <name>` | Name of the secret in Signet Secrets that holds the client secret. Default `SIGNET_OIDC_CLIENT_SECRET`. |
+| `--client-secret-ref <name>` | Name of the secret in Signet Secrets that holds the client secret. Default: the one already set for this issuer, or `SIGNET_OIDC_CLIENT_SECRET` on first setup. Changing the issuer requires this option or `--client-secret-stdin`. |
 | `--client-secret-stdin` | Read the client secret from stdin instead. Cannot be combined with `--client-secret-ref`. |
+| `--allowed-domain <domain>` | Email domain that may sign in with SSO; its people can join without an invitation. Repeatable. Replaces the current list; without it the list stays as it is. |
 
-After this command, set the allowed email domains in **Settings → Security** in the dashboard. See [People and access](/organization/people/) for the full SSO setup.
+Settings you do not pass, such as allowed domains and the group map, keep their value. See [People and access](/organization/people/) for the full SSO setup.
 
 ## Troubleshooting
 
@@ -408,6 +409,6 @@ After this command, set the allowed email domains in **Settings → Security** i
 
 Some organization and account commands, such as `org settings` and `auth password`, refuse a remote organization. Run them on the instance host, or use the dashboard ([#2405](https://github.com/Signet-AI/signetai/issues/2405)).
 
-### Every SSO sign-in is refused
+### New people cannot sign in with SSO
 
-Signet refuses every SSO sign-in until allowed email domains are set, and `signet auth sso set` clears them. Add your domains in **Settings → Security** in the dashboard after each run ([#2401](https://github.com/Signet-AI/signetai/issues/2401)).
+Without allowed email domains, SSO admits only linked accounts and invited people: invite the person. With allowed domains, everyone needs an address in one of them: add the domain with `--allowed-domain`, together with the ones to keep.

@@ -17,10 +17,9 @@ signet daemon resume
 signet daemon logs
 ```
 
-`signet start`, `stop`, `restart`, `pause`, `resume`, and `logs` are top-level aliases that take the same options. Options for each command are in [Daemon commands](/cli/operations/#daemon-commands).
+Aliases and options for each command are in [Daemon commands](/cli/operations/#daemon-commands).
 
 - `start` launches the daemon and waits until it is ready. If a daemon is already running for the workspace, `start` keeps it unless you request a different [runtime](#daemon-runtime-selection).
-- `stop` stops the workspace's daemon.
 - `pause` and `resume` pause and resume the background pipeline. The setting is saved, and the daemon keeps serving requests while paused.
 
 ## Health and readiness
@@ -33,7 +32,7 @@ signet daemon logs
 
 While the database is starting, `/health` and `/health/ready` return `503`, and only the health and status endpoints answer.
 
-A daemon that answers `/health/live` can still be not ready. After a restart, check readiness:
+After a restart, check readiness:
 
 ```bash
 curl -sS http://127.0.0.1:3850/health/ready
@@ -43,7 +42,7 @@ Response fields are in [Health and status API](/api/health-status/).
 
 ## Network binding
 
-The daemon listens on port `3850` by default. `SIGNET_PORT` changes the port, `SIGNET_BIND` sets the listen address, `SIGNET_HOST` is the host the daemon and CLI use for local calls, and `SIGNET_PATH` selects the workspace. See [Network and client connection](/configuration/environment/#network-and-client-connection).
+The daemon listens on port `3850` by default. `SIGNET_PORT` changes the port and `SIGNET_BIND` sets the listen address. See [Network and client connection](/configuration/environment/#network-and-client-connection).
 
 `network.mode` in `agent.yaml` is `localhost` (the default) or `tailscale`.
 
@@ -56,14 +55,14 @@ auth:
   mode: team
 ```
 
-Restart after changing `network.mode`, then check the `binding` field of `GET /health`. `binding.addresses` lists the addresses actually bound, `binding.unbound` lists any that could not be bound, and `binding.status` is `loopback`, `tailnet`, `open`, `unavailable`, or `refused`.
+Restart after changing `network.mode`, then check the `binding` field of `GET /health`. `binding.addresses` lists the addresses actually bound.
 
 ```bash
 signet daemon restart
 curl -fsS http://127.0.0.1:3850/health
 ```
 
-A listen address is not an authentication setting. Use `auth.mode: team` for any daemon reachable from other machines; `hybrid` is not a boundary for a public reverse proxy. See [Tailscale serve and network binding](/auth/#tailscale-serve-and-network-binding), [Authentication](/auth/), and [Self-Hosting](/self-hosting/).
+Use `auth.mode: team` for any daemon reachable from other machines. See [Tailscale serve and network binding](/auth/#tailscale-serve-and-network-binding), [Authentication](/auth/), and [Self-Hosting](/self-hosting/).
 
 ## Daemon runtime selection
 
@@ -74,15 +73,13 @@ signet daemon restart --runtime bun-js
 SIGNET_DAEMON_RUNTIME=compiled signet daemon restart
 ```
 
-`bun-js` needs a complete daemon bundle and does not fall back to the compiled executable. The `runtime` field of `GET /health` reports which one is running.
+The `runtime` field of `GET /health` reports which one is running.
 
 Profiling with a custom bundle is in [Profile the daemon](/cli/profiling/).
 
 ## Configuration changes
 
-The daemon watches `agent.yaml`. Valid changes to `auth`, inference configuration, and the telemetry switch apply without a restart. If you save an invalid file, the daemon keeps the last valid configuration and logs the error, and `/health` reports `degraded` until you fix it.
-
-Restart after changing anything else, such as `network.mode` or pipeline worker settings.
+The daemon watches `agent.yaml`. Some changes apply at once, and the rest need a restart. See [When changes apply](/configuration/#when-changes-apply).
 
 ## Workspace state
 

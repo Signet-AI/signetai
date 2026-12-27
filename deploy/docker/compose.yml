@@ -11,6 +11,7 @@ services:
       SIGNET_BIND: 0.0.0.0
       SIGNET_PORT: 3850
       SIGNET_PATH: /data/agents
+      SIGNET_PROXY_ADDRESS: ${SIGNET_PROXY_ADDRESS:-10.213.87.6}
       SIGNET_TELEMETRY_OPTOUT: ${SIGNET_TELEMETRY_OPTOUT:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
@@ -18,6 +19,9 @@ services:
       - signet_data:/data/agents
     expose:
       - "3850"
+    networks:
+      - default
+      - proxy
     healthcheck:
       test: ["CMD", "bun", "/app/deploy/docker/scripts/healthcheck.mjs"]
       interval: 30s
@@ -40,6 +44,15 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      proxy:
+        ipv4_address: ${SIGNET_PROXY_ADDRESS:-10.213.87.6}
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: ${SIGNET_PROXY_SUBNET:-10.213.87.0/29}
 
 volumes:
   signet_data:

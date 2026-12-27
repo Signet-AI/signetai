@@ -22,10 +22,9 @@ signet status --path /custom/path
 
 Shows the daemon state, the memory job queue, whether the workspace files and database exist, and memory, session, and ontology counts. Without a daemon it still checks the files and an existing database.
 
-- Counts that cannot be read show as unavailable, or `null` in JSON, not as zero.
+- Counts that cannot be read show as unavailable, or `null` in JSON.
 - If the database cannot be inspected, status exits `1` and `db.inspectionError` says why.
-- In JSON, `protectionStatus` is `available`, `unavailable` with a reason, or `not-applicable`.
-- In JSON, `daemon.running` tells you whether the daemon is up.
+- In JSON, outside an organization, `daemon.running` is `true` when the daemon serves requests. While it is `false`, `daemon.probe.status` says why, such as `starting`, `migrating`, or `absent`.
 
 ## `signet doctor`
 
@@ -41,7 +40,7 @@ signet doctor hermes
 | `-p, --path <path>` | Workspace to check. |
 | `--json` | Print the report and findings as JSON. |
 
-Doctor checks the workspace, daemon, and installation, and suggests fixes. The `database_inspection_unavailable` finding means the database could not be read, not that it is empty.
+Doctor checks the workspace, daemon, and installation, and suggests fixes.
 
 | Exit code | Status |
 |---:|---|
@@ -85,7 +84,7 @@ signet daemon start --runtime bun-js
 
 | Option | Meaning |
 |---|---|
-| `--runtime <runtime>` | `compiled` (default) or `bun-js`. A different runtime than the running one stops the daemon first. `SIGNET_DAEMON_RUNTIME` sets the same value. |
+| `--runtime <runtime>` | `compiled` (default) or `bun-js`. A different runtime than the running one stops the daemon first. |
 | `--daemon-js-path <path>` | Built `daemon.js` to run. Requires `bun-js`. See [Profile the daemon](/cli/profiling/). |
 
 The daemon listens on `SIGNET_PORT`, or on 3850 when it is not set. Start fails if another workspace's daemon already answers on that port.
@@ -97,7 +96,7 @@ Start also fails when the workspace is missing or incomplete. Run `signet setup`
 | Option | Meaning |
 |---|---|
 | `--runtime <runtime>`, `--daemon-js-path <path>` | Same as `start`. |
-| `--no-sync` | Skip the `signet sync` prompt. `--no-openclaw` is an old spelling. |
+| `--no-sync` | Skip the `signet sync` prompt. |
 | `--json` | Print the result as JSON. |
 | `--wait` | Wait for a supervised organization restart to finish. |
 
@@ -107,7 +106,7 @@ Against a signed-in organization, restart runs as a tracked job. If it fails wit
 
 ### `signet daemon pause` and `resume`
 
-`pause` stops extraction workers and unloads the Ollama models configured for Signet. `resume` starts the workers again. With the daemon stopped, the commands save the setting in `agent.yaml`.
+`pause` stops extraction workers. `resume` starts them again.
 
 `--json` prints the result as JSON for organization targets.
 
@@ -126,18 +125,6 @@ signet daemon logs --follow --category memory
 | `-l, --level <level>` | all | `debug`, `info`, `warn`, or `error`. |
 | `-c, --category <category>` | all | For example `daemon`, `api`, `memory`, `sync`, `git`, or `watcher`. |
 | `--json` | off | JSON output. Organization targets only; NDJSON with `--follow`. |
-
-Against a signed-in organization, `--lines` must be 1 to 500.
-
-### Run the daemon as a service
-
-The daemon package has scripts that register it as a systemd or launchd service that starts at login. They are not `signet` commands. Run them from a source checkout:
-
-```bash
-cd platform/daemon
-bun run install:service
-bun run uninstall:service
-```
 
 ## `signet route`
 
@@ -197,11 +184,11 @@ Repairs the memory job queue. Every subcommand only previews until you pass `--a
 | Option | Applies to | Default | Meaning |
 |---|---|---|---|
 | `--apply` | all | off | Make the change. Without it, the command previews. |
-| `--ids <list>` | all | | Comma-separated job IDs. At most 500 locally, 100 against an organization. |
+| `--ids <list>` | all | | Comma-separated job IDs. |
 | `--tables <list>` | all | `memory` | `memory`, or `capture` (`requeue` only) for quarantined captures. |
 | `--older-than <duration>` | all | none for `requeue`, `30d` for `cancel`, `90d` for `prune` | Age, such as `7d`, `12h`, `30m`, or `60000ms`. |
 | `--error-pattern <pattern>` | `requeue`, `cancel` | | Match the error text. |
-| `--max-batch <n>` | `requeue`, `prune` | `50` for `requeue`, `1000` for `prune`; `20` against an organization | Most rows to change. Maximum 1000 locally, 100 against an organization. |
+| `--max-batch <n>` | `requeue`, `prune` | `50` for `requeue`, `1000` for `prune`; `20` against an organization | Most rows to change. |
 | `--wait` | all | off | Organization targets: wait for the job. |
 | `--json` | all | off | Organization targets: print the job as JSON. |
 
@@ -225,9 +212,9 @@ Earlier versions could capture Signet's own background agent runs, such as Dream
 | `--apply` | off | Purge. Without it, the command previews. |
 | `--json` | off | Print the daemon response, including session keys in a preview. |
 
-Only the stored directory decides. A session matches when it is stored with this workspace's `acpx-background` directory, its older `.daemon` location, or the directory either one links to. If one is a symlink, check that you do not work in its target. Sessions stored without a directory, as earlier versions did for many Claude Code runs, are kept.
+A session matches when it is stored with this workspace's `acpx-background` directory, its older `.daemon` location, or the directory either one links to. If one is a symlink, check that you do not work in its target.
 
-Each run purges up to 50 sessions and says how many remain. With `--apply`, it exits `1` until none do, or when the repair is refused. A preview exits `0` even when it finds sessions.
+Each run with `--apply` purges up to 50 sessions and says how many remain. Repeat it until none do.
 
 ```bash
 signet repair background-sessions
@@ -238,22 +225,22 @@ signet repair background-sessions --apply
 
 After an upgrade migrates the database, the daemon keeps a rollback backup until a full integrity check passes. If the automatic checks cannot finish, `/health` reports `degraded:integrity-unverified`, and the backup and the next migration wait. Run this command to repeat the check.
 
-If an update needs a migration while such a backup is waiting, the daemon refuses to start. The database is not changed. Leave the daemon stopped, run this command, then run `signet daemon start`. With the daemon stopped, the command checks the local database directly.
+If an update needs a migration while such a backup is waiting, the daemon refuses to start. Leave it stopped, run this command, then run `signet daemon start`.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--reason <text>` | `manual migration verification` | Reason recorded in the audit log. |
 | `--json` | off | Print the result as JSON. |
 
-- If the check passes, the daemon deletes the backup and clears this degraded state. It also clears any table that failed an earlier background check.
+- If the check passes, the backup is deleted and the degraded state clears.
 - If it finds corruption, writes are blocked and the backup is kept. Restore from a verified backup.
 - If it cannot finish, run the command again later.
 
-While the daemon runs the check, other database work waits, up to 15 minutes on a large database. With the daemon stopped, other local commands that need the database fail with `Workspace startup lock is owned or unavailable`. Run them again after the check finishes. Run this command on the instance host, with `--local` if the CLI there targets a remote instance.
+The command exits `0` only when the check passes.
 
-On Linux and macOS, if the daemon exits while the check runs, the owner rolls the result back and the checkpoint stays parked. The owner checks for the daemon one last time as its commit starts. If the daemon exits in the short window after that, the commit still completes. On Windows, the owner does not check for the daemon, so it can finish after the daemon exits. The backup is kept in every case.
+Other database work waits while the check runs, up to 15 minutes on a large database. With the daemon stopped, do not start it or run other `signet` commands until the check finishes. If the daemon exits during the check, run the command again.
 
-To finish, start the daemon and run the command again. If the daemon refuses to start because an update needs a migration, leave it stopped, run the command, then run `signet daemon start`.
+Run this command on the instance host, with `--local` if the CLI there targets a remote instance.
 
 ```bash
 signet repair migration-verify
@@ -271,8 +258,6 @@ signet repair migration-verify
 | `signet update disable` | Stop background installs. |
 
 After an install, run `signet daemon restart` to use the new version.
-
-If you have both a native install and an npm, Bun, pnpm, or Yarn one, the updater updates the native binary, and `signet doctor` reports the duplicate. Do not uninstall the whole package, because it may also provide `signet-mcp`.
 
 ## `signet telemetry`
 
@@ -302,8 +287,6 @@ signet bypass                     # list active sessions and their bypass state
 signet bypass <session-key>       # bypass one session
 signet bypass --off <session-key> # turn hooks back on
 ```
-
-`--list` is the same as no argument.
 
 To skip hooks for a whole process, set `SIGNET_BYPASS=1`. See [Environment variables](/configuration/environment/).
 

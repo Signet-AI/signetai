@@ -204,9 +204,12 @@ export async function oidcCallback(
 	if (Array.isArray(claims.aud) && claims.aud.length > 1 && claims.azp !== config.clientId)
 		throw new IdentityError(401, "invalid_credential");
 	const email = z.email().parse(claims.email).toLowerCase();
+	if (claims.email_verified !== true)
+		throw new IdentityError(403, "org_policy", "Your identity provider has not verified your email address");
 	const domain = email.split("@")[1];
-	if (!domain || !config.allowedDomains.some((d) => d.toLowerCase() === domain) || claims.email_verified !== true)
-		throw new IdentityError(403, "org_policy", "Your verified email domain is not allowed");
+	const open = config.allowedDomains.length === 0;
+	if (!open && !config.allowedDomains.some((allowed) => allowed.toLowerCase() === domain))
+		throw new IdentityError(403, "org_policy", "Your email domain is not allowed");
 	const invite = entry.invite ? await readInvite(entry.invite) : null;
 	if (invite?.email && invite.email.toLowerCase() !== email)
 		throw new IdentityError(403, "org_policy", "Invitation email does not match");
@@ -216,8 +219,14 @@ export async function oidcCallback(
 	const now = new Date().toISOString();
 	const writes: DbOwnerStatement[] = [];
 	const userId = user?.id ?? id("usr");
-	if (!user) await requireConversionSettled();
 	if (!user) {
+		if (!invite && open)
+			throw new IdentityError(
+				403,
+				"org_policy",
+				"No account is linked to this sign-in; ask an administrator for an invitation",
+			);
+		await requireConversionSettled();
 		const taken = emailInUseSql(email);
 		const existing = await organizationQuery<{ taken: number } | null>(
 			statement(`SELECT ${taken.sql} AS taken`, [...taken.args], "get"),

@@ -28,15 +28,11 @@ Prompt submit runs on every user turn but adds memory only when it has a reason 
 
 ### Compaction
 
-When a harness compacts its context, the agent loses earlier turns. Pre-compaction records a checkpoint first. The harness then writes its summary with its own prompt; Signet adds nothing to it. Compaction complete saves that summary as a `session_summary` memory linked to the session.
-
-If you build an integration, send `project` with [`POST /api/hooks/compaction-complete`](/api/sessions-hooks/#post-apihookscompaction-complete) so the summary is filed under the right project.
+When a harness compacts its context, the agent loses earlier turns. Pre-compaction records a checkpoint first. The harness then writes its summary. Compaction complete saves that summary as a `session_summary` memory linked to the session.
 
 ### Session end
 
-Signet recognizes these `reason` values: `clear`, `session.deleted`, `session_branch`, `session_fork`, `session_shutdown`, `session_switch`, and `stale-session-sweep`. With any other reason, or none, it captures a transcript only if the request references an [upload](/api/sessions-hooks/#post-apihookssession-enduploads). `clear` resets the session without capturing it; each of the other reasons queues transcript capture. The daemon closes abandoned sessions itself with `stale-session-sweep`.
-
-`queued: true` in the response means capture was accepted, not finished. A capture that repeatedly crashes the daemon is quarantined, and its transcript is kept. After you fix the cause, retry it with `signet repair queue requeue --tables capture --apply`.
+Session end can queue capture of the session's transcript. The daemon closes abandoned sessions itself. If you build an integration, send one of the [recognized reasons](/api/sessions-hooks/#post-apihookssession-end).
 
 ## Stable and dynamic context
 
@@ -54,7 +50,7 @@ Automatic recall competes with the user's prompt for the model's attention, so p
 
 - **Entity-gated.** Recall runs only when the prompt names a known entity or alias.
 - **Bounded.** Results must clear `hooks.userPromptSubmit.minScore`, and the rendered block must fit `maxInjectChars`.
-- **Deduplicated.** A session receives each memory at most once until it is cleared or compacted. A request with no session key gets no automatic recall.
+- **Deduplicated.** A session receives each memory at most once until it is cleared or compacted.
 
 An empty `inject` means Signet chose not to add context. It does not mean no evidence exists. Agents can still search with `memory_search`, `recall`, or `session_search`.
 
@@ -72,7 +68,7 @@ A transcript is evidence, not memory. Hooks do not extract memories from it, but
 
 Each connector maps its harness's own events to two kinds of boundary. A turn boundary marks the end of a reply. A final boundary closes the session, on a local or a remote daemon. In the table, the CLI session-end event is the event `signet hook session-end` assumes when the harness payload names none.
 
-Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-session-sweep` for lifecycle-capable connectors; these are not claims of native callbacks.
+Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-session-sweep` for lifecycle-capable connectors.
 
 | Connector | CLI session-end event | Turn boundary | Final boundary |
 | --- | --- | --- | --- |
@@ -89,7 +85,7 @@ Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-sessio
 | Gemini (`gemini`) | None | No lifecycle hook emitter | None |
 | Unreal (`unreal`) | None | No lifecycle hook emitter | None |
 
-Codex and Muse Code have no verified native final event. Their sessions close through the explicit Signet final reasons or the stale-session sweep.
+The Codex and Muse Code integrations get no session-end event, so Signet closes their sessions itself.
 
 What each integration handles during a session:
 
@@ -117,7 +113,7 @@ A connector that targets a remote instance reads the transcript file on your mac
 
 ## Cross-agent notifications
 
-Agent sessions can send each other messages. A message stays unread for a recipient until that agent acknowledges it or seven days pass. Acknowledgement is per agent, so one agent acknowledging a broadcast does not hide it from others.
+Agent sessions can send each other messages. A message stays unread for a recipient until that agent acknowledges it or it expires. Acknowledgement is per agent, so one agent acknowledging a broadcast does not hide it from others.
 
 Session start and prompt submit append unread messages to their response. A harness can also check at other points, such as before a tool call, through [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications). The [harness table](#harness-capabilities) lists the extra hooks each integration uses.
 
@@ -126,8 +122,6 @@ Delivery is not acknowledgement. An agent must call `agent_message_ack` after it
 ## Direct-message wake
 
 Hooks run only while a session is working, so an idle session would not see a message until its user came back. A direct message, sent to an agent or to a session, can wake the recipient when the harness supports it. Broadcasts never wake a session.
-
-A message sent to an agent can wake its most recently active waiting session.
 
 To support wake in your own integration, see [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake).
 
@@ -147,8 +141,6 @@ Connectors that write hook commands or MCP entries (Claude Code, Codex, Gemini, 
 3. The installed Signet package or runtime.
 4. `signet` from `PATH`.
 
-The npm connector installers do not include the Signet CLI. Install the CLI first, or set one of the two variables.
-
 `signet sync` keeps other tools' hooks and MCP servers. It also keeps an existing Signet launcher that it cannot verify, so syncing from a container does not overwrite a working host path.
 
 To set a host path explicitly:
@@ -158,7 +150,7 @@ SIGNET_CLI_PATH='/host/bin/signet' signet sync
 SIGNET_HOOK_COMMAND='["/host/bin/node","/host/signetai/bin/signet.js"]' signet sync
 ```
 
-`SIGNET_CLI_PATH` is a single executable path. `SIGNET_HOOK_COMMAND` is an executable path without spaces or a JSON argv array. Neither is a shell expression, and Signet does not check that the path exists. For remote daemons and connector keys, see [Remote harness connectors](/remote-connectors/).
+`SIGNET_CLI_PATH` is a single executable path. `SIGNET_HOOK_COMMAND` is an executable path without spaces or a JSON argv array.
 
 ## Harness capabilities
 

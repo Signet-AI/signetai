@@ -27,6 +27,10 @@ export type ConversionPhase = (typeof CONVERSION_PHASES)[number];
 export const LOCAL_DEFAULT_AGENT = "default";
 const EVIDENCE_TABLES = ["memories", "session_transcripts", "memory_artifacts"] as const;
 const LABELING_KINDS = "('classify','classify-preparing','classify-cancelling')";
+const UNLABELING_SQL = "kind='unclassify' AND json_extract(params_json,'$.actor.credential')='conversion-revert:'||?";
+function conversionJobs(conversionJobId: string, remove: boolean): { readonly sql: string; readonly args: string[] } {
+	return remove ? { sql: UNLABELING_SQL, args: [conversionJobId] } : { sql: `kind IN ${LABELING_KINDS}`, args: [] };
+}
 
 export const conversionFileSchema = z.object({
 	name: z.string(),
@@ -477,11 +481,16 @@ export async function labelingState(classificationId: string): Promise<LabelingS
 	};
 }
 
-export async function rearmLabeling(classificationId: string, conversionJobId: string): Promise<number> {
+export async function rearmLabeling(
+	classificationId: string,
+	conversionJobId: string,
+	remove: boolean,
+): Promise<number> {
+	const owned = conversionJobs(conversionJobId, remove);
 	const rows = await organizationWrite([
 		statement(
-			`UPDATE org_jobs SET status=CASE WHEN started_at IS NULL THEN 'pending' ELSE 'running' END,error=NULL,finished_at=NULL,progress_json=CASE WHEN json_valid(progress_json) THEN json_remove(progress_json,'$.failures') ELSE progress_json END WHERE kind IN ${LABELING_KINDS} AND status='failed' AND json_extract(params_json,'$.id')=? RETURNING id`,
-			[classificationId],
+			`UPDATE org_jobs SET status=CASE WHEN started_at IS NULL THEN 'pending' ELSE 'running' END,error=NULL,finished_at=NULL,progress_json=CASE WHEN json_valid(progress_json) THEN json_remove(progress_json,'$.failures') ELSE progress_json END WHERE ${owned.sql} AND status='failed' AND json_extract(params_json,'$.id')=? RETURNING id`,
+			[...owned.args, classificationId],
 			"all",
 		),
 		statement("UPDATE org_jobs SET error=NULL WHERE id=? AND kind=? AND status='running' AND error='labeling_failed'", [
@@ -493,26 +502,40 @@ export async function rearmLabeling(classificationId: string, conversionJobId: s
 	const count = Array.isArray(rearmed) ? rearmed.length : 0;
 	if (count > 0)
 		await organizationWrite([
-			auditStatement(null, "conversion.labeling_retried", "job", conversionJobId, { jobs: count }),
+			auditStatement(
+				null,
+				remove ? "conversion.unlabeling_retried" : "conversion.labeling_retried",
+				"job",
+				conversionJobId,
+				{ jobs: count },
+			),
 		]);
 	return count;
 }
-export async function labelingJobIds(classificationId: string, remove: boolean): Promise<string[]> {
+export async function labelingJobIds(
+	classificationId: string,
+	conversionJobId: string,
+	remove: boolean,
+): Promise<string[]> {
+	const owned = conversionJobs(conversionJobId, remove);
 	const rows = await organizationQuery<{ id: string }[]>(
 		statement(
-			`SELECT id FROM org_jobs WHERE kind IN ${remove ? "('unclassify')" : LABELING_KINDS} AND status IN ('pending','running') AND json_extract(params_json,'$.id')=? ORDER BY id`,
-			[classificationId],
+			`SELECT id FROM org_jobs WHERE ${owned.sql} AND status IN ('pending','running') AND json_extract(params_json,'$.id')=? ORDER BY id`,
+			[...owned.args, classificationId],
 			"all",
 		),
 	);
 	return rows.map((row) => row.id);
 }
 
-export async function unlabelingState(classificationId: string): Promise<{ pending: number; failed: number }> {
+export async function unlabelingState(
+	classificationId: string,
+	conversionJobId: string,
+): Promise<{ pending: number; failed: number }> {
 	return organizationQuery(
 		statement(
-			"SELECT coalesce(sum(status IN ('pending','running')),0) AS pending,coalesce(sum(status='failed'),0) AS failed FROM org_jobs WHERE kind='unclassify' AND json_extract(params_json,'$.id')=?",
-			[classificationId],
+			`SELECT coalesce(sum(status IN ('pending','running')),0) AS pending,coalesce(sum(status='failed'),0) AS failed FROM org_jobs WHERE ${UNLABELING_SQL} AND json_extract(params_json,'$.id')=?`,
+			[conversionJobId, classificationId],
 			"get",
 		),
 	);

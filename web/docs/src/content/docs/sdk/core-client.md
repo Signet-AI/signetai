@@ -115,8 +115,6 @@ Credential files live under the configuration directory: `~/.config/signet` on m
 - `writeKeyFile(origin, harness, credential, { env? })` writes a key file and returns its path. `connectorKeyFilePath` returns the same path without writing.
 - `readKeyFile(path)` returns the key. It throws when the file is missing, empty, spans more than one line, or has insecure permissions.
 
-Harness names use letters, digits, `.`, `_`, and `-`, and start with a letter or digit.
-
 ### LoginStore
 
 `new LoginStore(origin, { env?, keyring? })` stores a login (`{ accessToken, refreshToken, accessExpiresAt, refreshExpiresAt }`, timestamps as ISO strings) for one origin.
@@ -130,7 +128,7 @@ Harness names use letters, digits, `.`, `_`, and `-`, and start with a letter or
 | `refresh(rejectedToken?)` | Returns a usable access token, calling `POST /api/auth/refresh` when the stored one has expired or equals `rejectedToken`. |
 | `source`, `reason` | Last observed source and a diagnostic such as `keyring_unavailable` when the file fallback is in use. |
 
-`NodeTransport` refreshes an expired login and repeats the request once. When the refresh token has expired too, the call rejects with `SignetUnauthorizedError`; tell the user to run `signet login`. Network and server errors during a refresh keep their own error types and do not mean the login is invalid.
+`NodeTransport` refreshes an expired login and repeats the request once. When the refresh token has expired too, the call rejects with `SignetUnauthorizedError`; tell the user to run `signet login`.
 
 ## Durable hook delivery
 
@@ -151,7 +149,7 @@ const status = await transport.outbox.status();
 `createNodeClient(target, options)` builds the transport and client in one call. `NodeTransportOptions` accepts `env`, `fetch`, `timeoutMs`, `retries`, `retryDelayMs`, `headers`, `deliveryPaths` (extra POST paths to deliver durably), `hookLifecycle`, and `onTranscriptFailure`.
 
 - `onTranscriptFailure(message, details)` is called when a hook call that carries a transcript fails, including during a later flush, or when its transcript file is gone or empty. `details` has `route`, `agentId`, `sessionKey`, `byteSize`, and `error`. Without it, the transport logs a warning.
-- `hookLifecycle` maps native hook event names to a `turn` or `final` boundary for session-end calls. A `final` call closes the session. A `turn` call keeps it open: it uploads the transcript to a remote daemon, or sends `lastAssistantMessage` to `/api/hooks/stop`. With neither, nothing is sent. If the mapping sets `sessionExit: null`, local `turn` calls go to session-end unchanged. `nativeHookBoundary(mapping, event)` returns the boundary for an event.
+- `hookLifecycle` maps native hook event names to a `turn` or `final` boundary for session-end calls. A `final` call closes the session. A `turn` call keeps it open: it uploads the transcript to a remote daemon, or sends `lastAssistantMessage` to `/api/hooks/stop`. `nativeHookBoundary(mapping, event)` returns the boundary for an event.
 
 ### Delivery
 
@@ -160,7 +158,7 @@ The transport writes the request to the outbox, sends it, and removes the entry 
 - If the request cannot be queued, the call rejects with `SignetOutboxAdmissionError`. It may still be delivered later, so a retry can create a duplicate.
 - Put scope such as the agent and session in the JSON body. Query parameters and most per-call headers reject with `TypeError`.
 
-On a remote target, the transport reads `transcriptPath` and uploads the transcript, up to 256 MiB for `sessionEnd`, `checkpointExtract`, and `preCompaction`, and up to 4 MiB for other hooks that accept transcripts. If the file is gone or empty, the hook is sent without it, so `sessionEnd` still closes the session. A file that cannot be read, or that changed during an upload, is an error.
+On a remote target, the transport reads `transcriptPath` and uploads the transcript. If the file is gone or empty, the hook is sent without it, so `sessionEnd` still closes the session.
 
 ### Outbox rules
 
@@ -184,7 +182,7 @@ The outbox holds at most 200 entries and 64 MiB. When it is full, the oldest pen
 | `transport.outbox.purge({ includeLegacy? })` | Deletes every entry, quarantine file, and counter for this outbox. `includeLegacy: true` also deletes shared records from older SDK versions. |
 | `transport.outbox.recoverLegacy(file, harness)` | Moves one quarantined `legacy_unattributed` record from an older SDK version into this outbox. |
 
-`flush` returns `OutboxFlushResult`: `{ state, pending, sent, failure, quarantined?, dropped? }`, where `state` is `complete`, `deferred` (work remains, such as quarantined entries), or `failed`. `failure` is `{ code, status, reason }` or `null`. `pending: null` means the outbox could not be read; it does not mean zero.
+`flush` returns `OutboxFlushResult`: `{ state, pending, sent, failure, quarantined?, dropped? }`, where `state` is `complete`, `deferred` (work remains, such as quarantined entries), or `failed`. `failure` is `{ code, status, reason }` or `null`. `pending: null` means the outbox could not be read.
 
 A successful delivery also flushes older entries. Ordinary requests do not, so call `flush()` yourself after login or reconnect.
 
@@ -215,7 +213,7 @@ if (!saved.chunked) {
 | `listMemories({ limit?, offset?, type? })` | `GET /api/memories` | `{ memories, stats }`. |
 | `modifyMemory(id, patch)` | `PATCH /api/memory/:id` | `patch.reason` is required. |
 | `forgetMemory(id, { reason, force?, ifVersion? })` | `DELETE /api/memory/:id` | `reason` is required. Soft delete. |
-| `recoverMemory(id, { reason?, ifVersion? })` | `POST /api/memory/:id/recover` | Restores a forgotten memory. |
+| `recoverMemory(id, { reason?, ifVersion? })` | `POST /api/memory/:id/recover` | The daemon requires `reason`. Restores a forgotten memory. |
 | `getHistory(id, { limit? })` | `GET /api/memory/:id/history` | Change history. |
 | `batchForget(opts)` | `POST /api/memory/forget` | `mode: "preview"` returns candidates and a `confirmToken`; `mode: "execute"` deletes. See below. |
 | `batchModify(patches, { reason?, changed_by? })` | `POST /api/memory/modify` | Up to 200 patches, each with a `reason`. |

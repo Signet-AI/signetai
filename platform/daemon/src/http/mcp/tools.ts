@@ -484,9 +484,14 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 		{
 			title: "Configure Organization SSO",
 			description:
-				"Configure SSO using an existing Signet secret-store reference. Requires unrestricted admin. Secret values are never returned.",
+				"Configure SSO using an existing Signet secret-store reference. allowedDomains limits SSO to these email domains, whose people may join without an invitation; omit it to keep the current list. Omit clientSecretRef to keep the current reference for the same issuer. Requires unrestricted admin. Secret values are never returned.",
 			inputSchema: z
-				.object({ issuer: z.url(), clientId: z.string().min(1).max(128), clientSecretRef: z.string().min(1).max(128) })
+				.object({
+					issuer: z.url(),
+					clientId: z.string().min(1).max(128),
+					clientSecretRef: z.string().min(1).max(128).optional(),
+					allowedDomains: z.array(z.string().min(1).max(128)).max(100).optional(),
+				})
 				.strict(),
 		},
 		async (input) => organizationResult("/api/org/sso", "POST", input),
