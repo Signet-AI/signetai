@@ -156,7 +156,7 @@ export function createDaemonClient(
 		try {
 			return await socketFetch(socket, requestUrl, { ...options, headers });
 		} catch (error) {
-			if (isConnectionRefused(error)) throw error;
+			if (isConnectionRefused(error) || options.signal?.aborted) throw error;
 			throw new SignetError(
 				error instanceof Error ? error.message : "Local socket unavailable",
 				"local_socket_unavailable",
