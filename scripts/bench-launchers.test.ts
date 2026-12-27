@@ -584,6 +584,13 @@ ${extraTarget}`,
 		60_000,
 	);
 
+	test("a preview of list-questions needs no inference key", () => {
+		const result = wrapper(["list-questions", "-b", "dreaming-scenarios", "--dry-run"]);
+
+		expect(result.status, result.output).toBe(0);
+		expect(result.output).toContain("MemoryBench command: bun src/index.ts list-questions");
+	}, 60_000);
+
 	test("a reused Ollama workspace on its default endpoint needs no key", () => {
 		const account =
 			"  accounts:\n    memorybench:\n      kind: api\n      providerFamily: ollama\n      credentialRef: SIGNET_BENCH_DREAMING_API_KEY\n";
