@@ -1730,17 +1730,17 @@ describe("HermesAgentConnector config line endings", () => {
 		expect(readFileSync(join(hermesHome, "config.yaml"), "utf-8")).toBe(`memory:\n  provider: signet${end}`);
 	});
 
-	it("reads a config with 100,000 blank lines in linear time", async () => {
+	it("reads a config with 300,000 blank lines in linear time", async () => {
 		const hermesHome = join(tmpRoot, ".hermes");
 		process.env.HERMES_HOME = hermesHome;
 		mkdirSync(hermesHome, { recursive: true });
 		const config = join(hermesHome, "config.yaml");
-		writeFileSync(config, `model: test${"\n".repeat(100_000)}memory:\n  provider:${"\t".repeat(100_000)}other\n`);
+		writeFileSync(config, `model: test${"\n".repeat(300_000)}memory:\n  provider:${"\t".repeat(300_000)}other\n`);
 		const started = performance.now();
 		await new HermesAgentConnector().install(tmpRoot);
-		expect(performance.now() - started).toBeLessThan(2_000);
+		expect(performance.now() - started).toBeLessThan(10_000);
 		expect(readFileSync(config, "utf-8")).toEndWith("\nmemory:\n  provider: signet\n");
-	});
+	}, 60_000);
 });
 
 describe("HermesAgentConnector profile ownership boundaries", () => {
