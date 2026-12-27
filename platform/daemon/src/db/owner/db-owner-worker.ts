@@ -53,6 +53,7 @@ import { vectorToBlob } from "./helpers";
 import type {
 	DbOwnerCommand,
 	DbOwnerEvent,
+	DbOwnerRelabelState,
 	DbOwnerJob,
 	DbOwnerJobMetrics,
 	DbOwnerNativeMemoryIndex,
@@ -335,6 +336,7 @@ export function runDbOwnerWorker(): void {
 
 	function send(event: DbOwnerEvent): void {
 		if (exiting) return;
+		let relabelState: DbOwnerRelabelState | undefined;
 		if (authorityEpochReady && event.type === "result" && !orphanedBy(undefined) && !ownerWritesRetired()) {
 			const epoch = db.prepare("SELECT epoch FROM temp.signet_authority_epoch WHERE id=1").get()?.epoch;
 			if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 0)
@@ -358,6 +360,7 @@ export function runDbOwnerWorker(): void {
 					retireWrites();
 				}
 			}
+			relabelState = coreCall<DbOwnerRelabelState>(db, "isolation.relabel_state", {});
 		}
 		let frames: Iterable<string>;
 		try {
@@ -365,6 +368,7 @@ export function runDbOwnerWorker(): void {
 				JSON.stringify({
 					...event,
 					coreEpoch: event.type === "result" ? coreConnection.epoch : undefined,
+					relabelState,
 					authorityVersion: `${authorityInstance}:${authorityEpoch}`,
 				}),
 			);

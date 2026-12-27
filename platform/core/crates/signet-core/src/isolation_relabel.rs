@@ -227,15 +227,7 @@ pub fn relabel_marker(
     since: Option<&str>,
 ) -> Result<ClassificationRelabelMarker> {
     require_relabel_settled(tx, authority, reader, query)?;
-    let marker = tx
-        .query(
-            "SELECT CAST(COALESCE(MAX(seq),0) AS TEXT) marker FROM org_job_events",
-            Params::Positional(&[]),
-        )?
-        .first("marker")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+    let marker = latest_event(tx)?;
     let changed = match since {
         Some(since) if since != marker => match events_after(authority, reader, query, since)? {
             Some(events) => !tx
@@ -300,6 +292,22 @@ fn events_after(
         ),
         args,
     }))
+}
+
+pub fn relabel_state(tx: &mut Tx<'_>) -> Result<(String, bool)> {
+    Ok((latest_event(tx)?, unsettled(tx)?))
+}
+
+fn latest_event(tx: &mut Tx<'_>) -> Result<String> {
+    Ok(tx
+        .query(
+            "SELECT CAST(COALESCE(MAX(seq),0) AS TEXT) marker FROM org_job_events",
+            Params::Positional(&[]),
+        )?
+        .first("marker")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned())
 }
 
 pub fn resolve_settled_reader_in_tx(tx: &mut Tx<'_>, reader: &ReaderInput) -> Result<ReadScope> {

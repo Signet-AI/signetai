@@ -550,6 +550,14 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                 rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?,
             )?)
         }
+        "isolation.relabel_state" => {
+            let (marker, unsettled) = signet_core::executor::on_connection(
+                db(conn)?,
+                false,
+                signet_core::isolation_relabel::relabel_state,
+            )?;
+            value(serde_json::json!({ "marker": marker, "unsettled": unsettled }))
+        }
         "isolation.session_limits" => {
             let (session_id, now) = (text(p, "sessionId")?, text(p, "now")?);
             let outcome = signet_core::executor::on_connection(db(conn)?, false, |tx| {
