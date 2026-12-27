@@ -23,6 +23,7 @@ const CLASSIFICATION_TURN_MS: u64 = 20;
 const REBUILD_PAGE: usize = 2000;
 const RECOVERY_PAGE: i64 = 100;
 const MAX_FAILURES: u64 = 5;
+const PENDING_TIMEOUT: &str = "classification_pending_timeout";
 const MAX_ERROR_CHARS: usize = 1000;
 const JOB_KINDS: &str = "('classify','unclassify','classify-preparing','classify-cancelling','recompute','supersede-audience-repair','supersede-restore')";
 
@@ -38,6 +39,25 @@ pub(super) struct Enqueued {
     pub remove: bool,
     pub target: ClassificationTarget,
     pub actor: Actor,
+}
+
+fn count_failure(job: &Row) -> Result<(serde_json::Map<String, serde_json::Value>, u64)> {
+    let start = if text(job, "kind") == Some("recompute") {
+        serde_json::to_value(Cursor::START).map_err(|e| invalid(&e.to_string()))?
+    } else {
+        serde_json::Value::Null
+    };
+    let mut progress = match text(job, "progress_json").and_then(|p| serde_json::from_str(p).ok()) {
+        Some(serde_json::Value::Object(progress)) => progress,
+        _ => start.as_object().cloned().unwrap_or_default(),
+    };
+    let failures = progress
+        .get("failures")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_default()
+        + 1;
+    progress.insert("failures".into(), failures.into());
+    Ok((progress, failures))
 }
 
 impl Enqueued {
@@ -652,6 +672,12 @@ impl Store<'_, '_> {
             "UPDATE org_jobs SET status='failed',error=?,finished_at=? WHERE id=? AND status='pending'",
             &[reason.into(), now.into(), job_id.into()],
         )?;
+        if !self.exists(
+            "SELECT 1 FROM org_jobs WHERE id=? AND kind IN ('classify','unclassify','classify-preparing')",
+            &[job_id.into()],
+        )? {
+            return Ok(());
+        }
         self.restore_after_classification(job_id, CLASSIFICATION_FAILED)
     }
 
@@ -710,29 +736,27 @@ impl Store<'_, '_> {
                         self.fail_pending(job_id, &denial)?;
                         current = ClassificationJobStatus::Failed;
                     }
-                    None if matches!(text(&job, "kind"), Some("classify" | "unclassify"))
-                        && !self.waiting(job_id, &job)? =>
-                    {
-                        failures = text(&job, "progress_json")
-                            .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-                            .and_then(|p| p.get("failures").and_then(serde_json::Value::as_u64))
-                            .unwrap_or_default()
-                            + 1;
-                        if failures >= MAX_FAILURES {
-                            self.fail_pending(job_id, &error)?;
-                            current = ClassificationJobStatus::Failed;
-                        } else {
-                            self.run(
-                                "UPDATE org_jobs SET error=?,progress_json=json_set(COALESCE(progress_json,'{}'),'$.failures',?) WHERE id=?",
-                                &[error.into(), i64::try_from(failures).unwrap_or(i64::MAX).into(), job_id.into()],
-                            )?;
-                        }
-                    }
-                    None => {
+                    None if error == PENDING_TIMEOUT && self.waiting(job_id, &job)? => {
                         self.run(
                             "UPDATE org_jobs SET error=? WHERE id=?",
                             &[error.into(), job_id.into()],
                         )?;
+                    }
+                    None => {
+                        let (progress, counted) = count_failure(&job)?;
+                        failures = counted;
+                        self.run(
+                            "UPDATE org_jobs SET error=?,progress_json=? WHERE id=?",
+                            &[
+                                error.as_str().into(),
+                                json(&progress)?.into(),
+                                job_id.into(),
+                            ],
+                        )?;
+                        if failures >= MAX_FAILURES {
+                            self.fail_pending(job_id, &error)?;
+                            current = ClassificationJobStatus::Failed;
+                        }
                     }
                 }
             }
@@ -745,16 +769,7 @@ impl Store<'_, '_> {
                 follow_up,
             });
         }
-        let mut progress: serde_json::Map<String, serde_json::Value> = text(&job, "progress_json")
-            .and_then(|p| serde_json::from_str(p).ok())
-            .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?;
-        let failures = match progress.get("failures") {
-            None => 0,
-            Some(value) => value
-                .as_u64()
-                .ok_or_else(|| denied(IsolationErrorCode::InvalidJob))?,
-        } + 1;
-        progress.insert("failures".into(), failures.into());
+        let (progress, failures) = count_failure(&job)?;
         let failed = failures >= MAX_FAILURES;
         self.run(
             "UPDATE org_jobs SET status=?,progress_json=?,error=?,finished_at=? WHERE id=?",

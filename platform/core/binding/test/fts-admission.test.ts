@@ -1900,14 +1900,15 @@ test("a job that rolls back before admission leaves no barrier", () => {
 			"CREATE TEMP TRIGGER fail_label BEFORE UPDATE OF compartment_id ON memories BEGIN SELECT RAISE(ABORT,'label_failed'); END",
 		);
 		let failures = 0;
-		for (let turn = 0; turn < 30 && failures < 6; turn++) {
+		for (let turn = 0; turn < 30 && status(raw, jobId) !== "failed"; turn++) {
 			if (outcome(() => executeTurn(raw, jobId, "alice")) === "served") continue;
 			officerJob(raw, jobId, "record-error");
 			failures++;
 		}
-		expect(failures).toBe(6);
-		expect(status(raw, jobId)).toBe("pending");
+		expect(failures).toBe(5);
+		expect(status(raw, jobId)).toBe("failed");
 		expect(Object.values(readPaths(raw))).not.toContain("classification_pending");
+		expect(Object.values(readPaths(raw))).not.toContain("classification_failed");
 	} finally {
 		raw.close();
 	}
