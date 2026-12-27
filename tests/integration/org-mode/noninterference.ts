@@ -214,7 +214,7 @@ export function catalogue(fixture: Fixture): Surface[] {
 						: surface.name.startsWith("source")
 							? [fixture.hrSource]
 							: surface.name.startsWith("session")
-								? [fixture.hrSession, "73000", "74000"]
+								? [fixture.hrSession, "73,000", "74,000"]
 								: surface.name.includes("aspects")
 									? [fixture.hrAspect, "HR"]
 									: surface.name === "navigation groups"
@@ -226,8 +226,8 @@ export function catalogue(fixture: Fixture): Surface[] {
 													fixture.hrEntity,
 													fixture.hrRelatedEntity,
 													fixture.hrAttribute,
-													"73000",
-													"74000",
+													"73,000",
+													"74,000",
 												],
 	}));
 }
@@ -300,8 +300,8 @@ export async function snapshot(
 function privateTokens(fixture: Fixture): string[] {
 	return [
 		hrMarker,
-		"73000",
-		"74000",
+		"73,000",
+		"74,000",
 		fixture.hrEntity,
 		fixture.hrRelatedEntity,
 		fixture.hrAspect,
@@ -316,6 +316,13 @@ function privateTokens(fixture: Fixture): string[] {
 		"org-hr-",
 		"org-read-vector-hidden-",
 	];
+}
+const plainFigure = /(?<![0-9a-z-])7[34]000(?![0-9a-z-])/i;
+export function findLeak(body: string, tokens: string[]): string | undefined {
+	const token = tokens.find((candidate) => body.includes(candidate));
+	const at = token === undefined ? body.search(plainFigure) : body.indexOf(token);
+	if (at < 0) return undefined;
+	return `${token ?? "a plain salary figure"} in ${body.slice(Math.max(0, at - 80), at + 80)}`;
 }
 function replaceTokens(value: string, tokens: string[], absent: boolean): string {
 	let result = value;
@@ -465,10 +472,8 @@ export async function checkNoninterference(fixture: Fixture): Promise<void> {
 						`${surface.name}: hidden detail must equal absent`,
 					);
 				} else {
-					assert(
-						!tokens.some((token) => JSON.stringify(outside).includes(token)),
-						`${surface.name}: private HR identifier or content leaked`,
-					);
+					const leak = findLeak(JSON.stringify(outside), tokens);
+					assert(leak === undefined, `${surface.name}: private HR identifier or content leaked: ${leak}`);
 				}
 				const positive = audienceAfter[surface.name];
 				assert(
