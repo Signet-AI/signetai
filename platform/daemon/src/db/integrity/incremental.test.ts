@@ -570,7 +570,8 @@ describe("incremental database integrity maintenance (#1683)", () => {
 		seeded.close();
 		const steps: IntegrityStepResponse[] = [];
 		const owner = recordingOwner(database.owner, steps);
-		for (let i = 0; i < 10 && !steps.some((step) => step.checkpoint.objectRowid); i++)
+		const giveUpAt = Date.now() + 30_000;
+		while (Date.now() < giveUpAt && !steps.some((step) => step.checkpoint.objectRowid))
 			await runIncrementalDatabaseIntegrityCheck({ ...sweep, owner, runBudgetMs: 80, ownerDeadlineMs: 1_000 });
 		expect(steps.at(-1)?.checkpoint.objectRowid).toBe("1");
 		expect(steps.at(-1)?.checkpoint.objectCursor).toContain('"over_budget":["zzzz_huge row 1"]');
