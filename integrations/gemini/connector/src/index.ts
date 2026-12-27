@@ -72,8 +72,9 @@ export class GeminiConnector extends BaseConnector {
 		const contextConfig = settings?.context;
 		if (isJsonObject(contextConfig)) {
 			const fileNames = contextConfig.fileName;
-			if (Array.isArray(fileNames) && typeof fileNames[0] === "string") {
-				const candidate = resolve(geminiHome, fileNames[0]);
+			const first: unknown = Array.isArray(fileNames) ? fileNames[0] : fileNames;
+			if (typeof first === "string") {
+				const candidate = resolve(geminiHome, first);
 				if (isChildOf(candidate, geminiHome)) {
 					return candidate;
 				}
