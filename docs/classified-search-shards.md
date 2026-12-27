@@ -78,6 +78,11 @@ get the same answer as before, so removals and cancellations keep their rows in
 the in-flight label set (`read_scope.rs`) until they finish. Refusing an outsider
 instead would reveal the job.
 
+The barrier and the unfinished-job index see `running` and `failed` only. A
+transition that retries or rearms a job with committed pages (`started_at` set)
+must leave it `running`; `pending` would open the barrier until the next worker
+turn.
+
 Core search and content reads call the check themselves. Daemon reads that run
 their own SQL do not inherit it: they must resolve their scope through
 `resolveRouteReadScope` or `resolvePrincipalReadScope`, or call
