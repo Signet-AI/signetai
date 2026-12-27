@@ -1598,9 +1598,9 @@ export class CodexConnector extends BaseConnector {
 					warnings,
 				};
 			}
-			if (rewrite(configPath, withoutNativePlugin, fs) && !configsPatched.includes(configPath)) {
-				configsPatched.push(this.getConfigPath());
-			}
+		}
+		if (rewrite(configPath, withoutNativePlugin, fs) && !configsPatched.includes(configPath)) {
+			configsPatched.push(configPath);
 		}
 		if (windowsHookCommand && !filesWritten.includes(windowsHookCommand)) filesWritten.push(windowsHookCommand);
 		this.installCompatibilityHooks(
