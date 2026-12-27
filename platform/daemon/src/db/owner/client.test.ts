@@ -528,11 +528,9 @@ describe("DB owner client", () => {
 				items: [{ sourceRef: "memory:capability-evidence", speaker: { kind: "local_anonymous" } }],
 			});
 			expect(jobs).toEqual([
-				{ kind: "classification", lane: "read" },
 				{ kind: "dreaming_evidence_search", lane: "read" },
 				{ kind: "dreaming_evidence_prepare", lane: "write" },
 				{ kind: "dreaming_evidence_prepare", lane: "write" },
-				{ kind: "classification", lane: "read" },
 			]);
 			expect(
 				await recallThroughDbOwner<{ readonly pass_id: string }>(owner, "SELECT pass_id FROM dreaming_evidence_leases"),
