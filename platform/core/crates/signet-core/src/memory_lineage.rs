@@ -905,13 +905,9 @@ fn detach_transcript(
         .and_then(Value::as_str)
         .ok_or(Error::AuthorityChanged)?;
     let hard = receipt.first("hard").and_then(Value::as_i64) == Some(1);
-    if hard {
-        let principal = permit.principal().ok_or(Error::AuthorityChanged)?;
-        crate::isolation_authorization::require_permission(
-            principal,
-            crate::isolation_contract::IsolationPermission::Admin,
-        )?;
-    }
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    use crate::isolation_contract::IsolationPermission::{Admin, Forget};
+    crate::isolation_authorization::require_permission(actor, if hard { Admin } else { Forget })?;
     let mut counts: std::collections::BTreeMap<String, u64> = serde_json::from_str(
         receipt
             .first("counts")
@@ -920,7 +916,6 @@ fn detach_transcript(
     )
     .map_err(|err| Error::Invalid(err.to_string()))?;
     let limit = i64::from(input.page.limit);
-    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
     let user = actor.audience_user().flatten();
     let labels = if actor.audience_user().is_some() {
         crate::read_scope::in_flight_classification_labels_sql(
@@ -941,6 +936,7 @@ fn detach_transcript(
         i64::from(actor.local()).into(),
         user.into(),
         i64::from(actor.audience_user().is_none()).into(),
+        i64::from(actor.allowed_projects().is_none()).into(),
     ];
     let mut changed = 0;
     for _ in 0..limit {
@@ -960,7 +956,7 @@ fn detach_transcript(
                      OR EXISTS (SELECT 1 FROM aggregate_evidence_sources a WHERE a.agent_id=?1 AND a.aggregate_memory_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE (kind,id)=(a.source_kind,a.source_id)))
                      OR EXISTS (SELECT 1 FROM aggregate_memory_sources a WHERE a.agent_id=?1 AND a.aggregate_memory_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE kind='memory' AND id=a.source_memory_id)) AS independent
                 FROM memories m LEFT JOIN session_transcript_deleted_sources previous ON previous.agent_id=?1 AND previous.session_key=?2 AND previous.generation=?3 AND previous.kind='memory' AND previous.id=m.id
-                WHERE m.agent_id=?1 AND m.project IS ?4 AND (?6 IS NULL OR m.compartment_id IS ?6)
+                WHERE m.agent_id=?1 AND (m.project IS ?4 OR (?10 AND m.project IS NULL)) AND (?6 IS NULL OR m.compartment_id IS ?6)
                 AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?7 OR m.author_user_id=?8)
                 AND (?9 OR NOT EXISTS (SELECT 1 FROM (SELECT value AS label FROM json_each({labels}) UNION SELECT classification_id FROM compartment_members WHERE compartment_id=m.compartment_id) required
                     WHERE NOT EXISTS (SELECT 1 FROM classification_audience a WHERE a.classification_id=required.label AND ((a.principal_kind='user' AND a.principal_id=?8) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?8))))))
@@ -983,7 +979,7 @@ fn detach_transcript(
             .and_then(|n| u64::try_from(n).ok())
             .ok_or(Error::AuthorityChanged)?;
         let member = permit
-            .for_row(
+            .for_transcript_memory(
                 tx,
                 candidate
                     .first("project")

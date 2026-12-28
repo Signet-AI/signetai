@@ -108,12 +108,35 @@ impl Permit<'_> {
         project: Option<String>,
         compartment_id: Option<i64>,
     ) -> Result<Permit<'_>> {
+        self.admit_row(tx, project, compartment_id, false)
+    }
+    pub(crate) fn for_transcript_memory(
+        &self,
+        tx: &mut Tx<'_>,
+        project: Option<String>,
+        compartment_id: Option<i64>,
+    ) -> Result<Permit<'_>> {
+        let unresolved_project = self.scope()?.session_key.is_some()
+            && project.is_none()
+            && self
+                .principal()
+                .is_some_and(|actor| actor.allowed_projects().is_none());
+        self.admit_row(tx, project, compartment_id, unresolved_project)
+    }
+    fn admit_row(
+        &self,
+        tx: &mut Tx<'_>,
+        project: Option<String>,
+        compartment_id: Option<i64>,
+        unresolved_project: bool,
+    ) -> Result<Permit<'_>> {
         let current = self.scope()?;
         let authority = self.principal().ok_or(Error::AuthorityChanged)?;
-        if current
-            .project
-            .as_ref()
-            .is_some_and(|p| Some(p) != project.as_ref())
+        if (!unresolved_project
+            && current
+                .project
+                .as_ref()
+                .is_some_and(|p| Some(p) != project.as_ref()))
             || current
                 .compartment_id
                 .is_some_and(|c| Some(c) != compartment_id)
@@ -864,6 +887,7 @@ pub enum MixedParent {
     BoardDeletion,
     SourceDeletion,
     TranscriptDeletion,
+    TranscriptDetach,
 }
 
 pub fn authorize_parent_in_tx(
@@ -885,6 +909,10 @@ pub fn authorize_parent_in_tx(
             MixedParent::BoardDeletion => IsolationPermission::Forget,
             MixedParent::SourceDeletion => IsolationPermission::Connectors,
             MixedParent::TranscriptDeletion => IsolationPermission::Forget,
+            MixedParent::TranscriptDetach if authority.has(IsolationPermission::Admin) => {
+                IsolationPermission::Admin
+            }
+            MixedParent::TranscriptDetach => IsolationPermission::Forget,
         },
     )?;
     require_agent_in_tx(tx, &authority, &scope.agent_id)?;

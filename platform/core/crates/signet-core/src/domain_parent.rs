@@ -186,7 +186,7 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
             ))
         }
         DetachTranscript(input) => {
-            let permit = principal(tx, &header, MixedParent::TranscriptDeletion)?;
+            let permit = principal(tx, &header, MixedParent::TranscriptDetach)?;
             result(crate::memory_lineage::detach_transcript_in_tx(
                 tx, &permit, &input,
             ))
