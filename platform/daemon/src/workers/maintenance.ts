@@ -396,6 +396,7 @@ export function startMaintenanceWorker(
 			actor: "maintenance-worker",
 			actorType: "daemon",
 			dedupActor: { kind: "scheduler" },
+			principal: { kind: "local" },
 		};
 
 		const preScore = report.composite.score;

@@ -1,9 +1,14 @@
-import type {
-	DeduplicateMemoryPayload,
-	DomainActor,
-	DomainScope,
-	MemoryDedupResult,
-	OperationOutcome,
+import {
+	type DeduplicateMemoryPayload,
+	type DomainActor,
+	domainParentCall,
+	type DomainRequests,
+	type DomainScope,
+	type DomainWriteHeader,
+	type IsolationPrincipal,
+	type JobRepairResult,
+	type MemoryDedupResult,
+	type OperationOutcome,
 } from "@signet/core-binding";
 import { QUEUE_BATCH } from "../../runtime/operator/queue-batch";
 import { linkMemoryToEntities, previewMemoryEntityLinks } from "../../recall/graph/inline-entity-linker.js";
@@ -33,11 +38,9 @@ import {
 } from "@signet/core-binding";
 import { activeVectorProjectionTable } from "@signet/core";
 
-import type { ReadScope } from "../../recall/scope/read-scope";
-import { readableJobPredicate } from "../../telemetry/diagnostics/queue";
+import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
 import { type QuarantinedCaptureFilter, requeueQuarantinedCapturesInTx } from "../../transcripts/capture/owner";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";
-import type { IntegrityCheckStatus } from "../integrity/integrity";
 import type { DbAccessor, ReadDb, SyncDbCallSiteToken, WriteDb } from "../owner/accessor";
 import { toFtsSchemaQueryDb } from "../owner/accessor";
 import { getDbOwnerForAccessor } from "../owner/runtime";
@@ -51,7 +54,6 @@ import {
 } from "./maintenance";
 import { DbOwnerDeadlineError, type DbOwnerError, isDbOwnerUnavailable } from "../owner/client";
 import {
-	countChanges,
 	evidenceCompartmentInTx,
 	readLiveVecDimensions,
 	syncVecDeleteBySourceExceptHash,
@@ -103,6 +105,7 @@ import { runVectorRepair, type VectorRepairOptions, type VectorRepairResult } fr
 import { yieldEvery } from "../../runtime/concurrency/async-yield";
 
 export interface RepairContext {
+	readonly principal?: IsolationPrincipal;
 	readonly reason: string;
 	readonly actor: string;
 	readonly actorType: "operator" | "agent" | "daemon";
@@ -315,11 +318,9 @@ export async function requeueDeadJobs(
 		return { action, outcome: refusal(gate), affected: 0, message: gate.reason ?? "denied by policy gate" };
 	}
 
-	const result = await withRepairWriteTx(
-		accessor,
-		(db) => requeueDeadJobsInTx(db, ctx, options),
-		"db:repair.requeue-dead.write",
-	);
+	const result = options.tables?.includes("capture")
+		? await withRepairWriteTx(accessor, (db) => requeueDeadJobsInTx(db, ctx, options), "db:repair.requeue-dead.write")
+		: await repairMemoryJobs(accessor, "job.requeue", ctx, options);
 
 	if (!dryRun) limiter.record(action);
 	const capturesAffected = "capturesAffected" in result ? result.capturesAffected : undefined;
@@ -3240,65 +3241,102 @@ export async function rebuildDerivedIndexes(
 	};
 }
 
-export function requeueDeadJobsInTx(db: WriteDb, ctx: RepairContext, options: JobFilterOptions = {}) {
-	const action = "requeueDeadJobs";
-	const dryRun = options.dryRun === true;
-	const maxBatch = options.maxBatch ?? DEFAULT_REQUEUE_BATCH;
+type MemoryJobRepair = "job.requeue" | "job.cancel" | "job.prune";
 
-	const wantsMemory = !options.tables || options.tables.includes("memory");
-	const selected = wantsMemory
-		? buildDeadRequeueSql(db, "memory_jobs", maxBatch, options)
-		: { sql: "", params: [], ids: [], totalMatching: 0 };
-	const ids = selected.ids;
-	const wantsCapture = options.tables?.includes("capture") === true;
-	const captures = wantsCapture
-		? requeueQuarantinedCapturesInTx(db, quarantinedCaptureFilter(options, dryRun, maxBatch), new Date().toISOString())
-		: { affected: 0, preview: [] as readonly string[], totalMatching: 0 };
-	const totalMatching = selected.totalMatching + captures.totalMatching;
-	if (dryRun) {
-		return {
-			affected: 0,
-			preview: [...ids.map((row) => row.id), ...captures.preview].slice(0, PREVIEW_CAP),
-			totalMatching,
-			...(wantsCapture ? { capturesAffected: 0 } : {}),
-		};
-	}
-	if (ids.length === 0) {
-		if (captures.affected > 0)
-			writeRepairAudit(
-				db,
-				action,
-				ctx,
-				captures.affected,
-				`requeued ${captures.affected} quarantined transcript capture(s) to pending`,
-			);
-		return {
-			affected: captures.affected,
-			preview: [] as readonly string[],
-			totalMatching,
-			...(wantsCapture ? { capturesAffected: captures.affected } : {}),
-		};
-	}
-	const placeholders = ids.map(() => "?").join(", ");
-	const now = new Date().toISOString();
-	const changed = db
-		.prepare(`UPDATE memory_jobs SET status = 'pending', attempts = 0, updated_at = ? WHERE id IN (${placeholders})`)
-		.run(now, ...ids.map((row) => row.id));
-	const affected = countChanges(changed);
-	writeRepairAudit(
-		db,
-		action,
-		ctx,
-		affected + captures.affected,
-		captures.affected > 0
-			? `requeued ${affected} dead memory job(s) and ${captures.affected} quarantined transcript capture(s) to pending`
-			: `requeued ${affected} dead memory job(s) to pending`,
+function memoryJobRepairPayload(
+	op: MemoryJobRepair,
+	ctx: RepairContext,
+	options: JobFilterOptions,
+	now: string,
+): DomainRequests["job.requeue"] {
+	const readScope = options.readScope ? { ...scopeReader(options.readScope), now } : undefined;
+	const principal = readScope?.principal ?? ctx.principal;
+	if (!principal) throw new Error("Repair principal required");
+	const header: DomainWriteHeader = {
+		requestId: ctx.requestId ?? randomUUID(),
+		now,
+		deadlineMs: 10_000,
+		actor: { kind: "principal", principal },
+		target: { kind: "workspace" },
+	};
+	const limit = Math.min(
+		options.maxBatch ?? (op === "job.requeue" ? DEFAULT_REQUEUE_BATCH : MAX_BATCH_HARD_CAP),
+		MAX_BATCH_HARD_CAP,
 	);
 	return {
-		affected: affected + captures.affected,
-		preview: [] as readonly string[],
-		totalMatching,
-		...(wantsCapture ? { capturesAffected: captures.affected } : {}),
+		...header,
+		input: {
+			audit: { actor: ctx.actor, actorType: ctx.actorType, reason: ctx.reason },
+			page: { limit, cursor: null },
+			filter: {
+				readScope,
+				dryRun: options.dryRun,
+				ids: options.ids?.length ? [...options.ids] : undefined,
+				tables: ["memory"],
+				olderThanMs: options.olderThanMs,
+				retentionMs: options.retentionMs,
+				errorPattern: options.errorPattern,
+			},
+		},
+	};
+}
+
+function repairMemoryJobsInTx(
+	db: WriteDb,
+	op: MemoryJobRepair,
+	ctx: RepairContext,
+	options: JobFilterOptions,
+	now: string,
+): JobRepairResult {
+	if (options.tables && !options.tables.includes("memory")) return { affected: 0, preview: [], totalMatching: 0 };
+	const { input, ...header } = memoryJobRepairPayload(op, ctx, options, now);
+	return domainParentCall(db, op, header, input);
+}
+
+async function repairMemoryJobs(
+	accessor: DbAccessor,
+	op: MemoryJobRepair,
+	ctx: RepairContext,
+	options: JobFilterOptions,
+): Promise<JobRepairResult> {
+	if (options.tables && !options.tables.includes("memory")) return { affected: 0, preview: [], totalMatching: 0 };
+	const payload = memoryJobRepairPayload(op, ctx, options, new Date().toISOString());
+	const owner = await getDbOwnerForAccessor(accessor);
+	return await owner.submit<JobRepairResult>(
+		{ kind: "domain", ownerKind: "operator_job", command: { op, payload } },
+		{
+			operation: op,
+			lane: "maintenance",
+			deadlineMs: payload.deadlineMs,
+			estimatedWorkUnits: payload.input.page.limit,
+		},
+	).result;
+}
+
+export function requeueDeadJobsInTx(db: WriteDb, ctx: RepairContext, options: JobFilterOptions = {}) {
+	const now = new Date().toISOString();
+	const dryRun = options.dryRun === true;
+	const memory = repairMemoryJobsInTx(db, "job.requeue", ctx, options, now);
+	if (!options.tables?.includes("capture")) return memory;
+	const captures = requeueQuarantinedCapturesInTx(
+		db,
+		quarantinedCaptureFilter(options, dryRun, options.maxBatch ?? DEFAULT_REQUEUE_BATCH),
+		now,
+	);
+	if (captures.affected > 0) {
+		writeRepairAudit(
+			db,
+			"requeueDeadJobs",
+			ctx,
+			captures.affected,
+			`requeued ${captures.affected} quarantined transcript capture(s) to pending`,
+		);
+	}
+	return {
+		affected: memory.affected + captures.affected,
+		preview: [...memory.preview, ...captures.preview].slice(0, PREVIEW_CAP),
+		totalMatching: memory.totalMatching + captures.totalMatching,
+		capturesAffected: captures.affected,
 	};
 }
 
@@ -3324,309 +3362,13 @@ function quarantinedCaptureFilter(
 }
 
 export function cancelObsoleteJobsInTx(db: WriteDb, ctx: RepairContext, options: JobFilterOptions = {}) {
-	const action = "cancelObsoleteJobs";
-	const dryRun = options.dryRun === true;
-	const olderThanMs = options.olderThanMs ?? 30 * 24 * 60 * 60 * 1000;
-	const wantsMemory = !options.tables || options.tables.includes("memory");
-
-	if (!tableExists(db, "job_cancellations")) {
-		throw new Error("job_cancellations table missing; run migrations");
-	}
-
-	const selection = {
-		...options,
-		olderThanMs,
-		maxBatch: options.maxBatch ?? MAX_BATCH_HARD_CAP,
-	};
-	const targets: Array<{
-		readonly table: "memory_jobs";
-		readonly rows: readonly CancelPruneMatchRow[];
-		readonly totalMatching: number;
-	}> = [];
-	const remaining = Math.min(selection.maxBatch ?? MAX_BATCH_HARD_CAP, MAX_BATCH_HARD_CAP);
-	if (wantsMemory) {
-		const r = buildCancelPruneSql(db, "memory_jobs", ["dead", "completed"], {
-			...selection,
-			maxBatch: remaining,
-		});
-		targets.push({ table: "memory_jobs", rows: r.rows, totalMatching: r.totalMatching });
-	}
-
-	const totalMatching = targets.reduce((acc, t) => acc + t.totalMatching, 0);
-
-	if (dryRun) {
-		const previewIds: string[] = [];
-		for (const t of targets) {
-			for (const r of t.rows) previewIds.push(`${t.table}:${r.id}`);
-			if (previewIds.length >= PREVIEW_CAP) break;
-		}
-		return {
-			affected: 0,
-			preview: previewIds.slice(0, PREVIEW_CAP),
-			totalMatching,
-		};
-	}
-
-	let affected = 0;
-	const previewIds: string[] = [];
-	for (const t of targets) {
-		for (const row of t.rows) {
-			const cancellationId = `cancel-${t.table}-${row.id}-${Date.now()}`;
-			const now = new Date().toISOString();
-			db.prepare(
-				`INSERT INTO job_cancellations
-					 (id, source_table, source_id, status_before, payload_json,
-					  reason, actor, actor_type, request_id, created_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			).run(
-				cancellationId,
-				t.table,
-				row.id,
-				String(row.payload.status ?? ""),
-				JSON.stringify(row.payload),
-				ctx.reason,
-				ctx.actor,
-				ctx.actorType,
-				ctx.requestId ?? null,
-				now,
-			);
-
-			db.prepare(`UPDATE ${t.table} SET status = 'cancelled' WHERE id = ?`).run(row.id);
-			affected += 1;
-			if (previewIds.length < PREVIEW_CAP) previewIds.push(`${t.table}:${row.id}`);
-		}
-	}
-	writeRepairAudit(db, action, ctx, affected, `cancelled ${affected} obsolete job(s)`);
-	return { affected, preview: previewIds, totalMatching };
+	return repairMemoryJobsInTx(db, "job.cancel", ctx, options, new Date().toISOString());
 }
 
 export function pruneTerminalJobsInTx(db: WriteDb, ctx: RepairContext, options: JobFilterOptions = {}) {
-	const action = "pruneTerminalJobs";
-	const dryRun = options.dryRun === true;
-	const wantsMemory = !options.tables || options.tables.includes("memory");
-
-	if (!tableExists(db, "job_archive")) {
-		throw new Error("job_archive table missing; run migrations");
-	}
-
-	const targets: Array<{
-		readonly table: "memory_jobs";
-		readonly statusList: readonly string[];
-		readonly cutoff: number;
-	}> = [];
-	if (wantsMemory) {
-		targets.push({
-			table: "memory_jobs",
-			statusList: ["dead", "cancelled", "completed"],
-			cutoff: options.retentionMs ?? 90 * 24 * 60 * 60 * 1000,
-		});
-	}
-
-	const perTable: Array<{
-		readonly rows: readonly CancelPruneMatchRow[];
-		readonly totalMatching: number;
-	}> = [];
-	let totalMatching = 0;
-	let remaining = Math.min(options.maxBatch ?? MAX_BATCH_HARD_CAP, MAX_BATCH_HARD_CAP);
-	for (const t of targets) {
-		const selection: JobFilterOptions = {
-			...options,
-			olderThanMs: t.cutoff,
-			maxBatch: remaining,
-		};
-		const r = buildCancelPruneSql(db, t.table, t.statusList, selection);
-		perTable.push({ rows: r.rows, totalMatching: r.totalMatching });
-		totalMatching += r.totalMatching;
-		remaining = Math.max(0, remaining - r.rows.length);
-	}
-
-	if (dryRun) {
-		const previewIds: string[] = [];
-		for (let i = 0; i < perTable.length; i += 1) {
-			const t = targets[i];
-			if (!t) continue;
-			const pt = perTable[i];
-			if (!pt) continue;
-			for (const row of pt.rows) previewIds.push(`${t.table}:${row.id}`);
-			if (previewIds.length >= PREVIEW_CAP) break;
-		}
-		return {
-			affected: 0,
-			preview: previewIds.slice(0, PREVIEW_CAP),
-			totalMatching,
-		};
-	}
-
-	let affected = 0;
-	const previewIds: string[] = [];
-	for (let i = 0; i < perTable.length; i += 1) {
-		const t = targets[i];
-		if (!t) continue;
-		const pt = perTable[i];
-		if (!pt) continue;
-		for (const row of pt.rows) {
-			const archiveId = `archive-${t.table}-${row.id}-${Date.now()}`;
-			const now = new Date().toISOString();
-			db.prepare(
-				`INSERT INTO job_archive
-					 (id, source_table, source_id, status, payload_json,
-					  archived_at, archived_by, reason, created_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			).run(
-				archiveId,
-				t.table,
-				row.id,
-				String(row.payload.status ?? ""),
-				JSON.stringify(row.payload),
-				now,
-				ctx.actor,
-				ctx.reason,
-				now,
-			);
-			db.prepare(`DELETE FROM ${t.table} WHERE id = ?`).run(row.id);
-			affected += 1;
-			if (previewIds.length < PREVIEW_CAP) previewIds.push(`${t.table}:${row.id}`);
-		}
-	}
-	writeRepairAudit(db, action, ctx, affected, `pruned ${affected} terminal job(s)`);
-	return { affected, preview: previewIds, totalMatching };
+	return repairMemoryJobsInTx(db, "job.prune", ctx, options, new Date().toISOString());
 }
 
-interface DeadMatchRow {
-	readonly id: string;
-}
-
-interface BuiltSql {
-	readonly sql: string;
-	readonly params: readonly unknown[];
-	readonly ids: readonly DeadMatchRow[];
-	readonly totalMatching: number;
-}
-function buildDeadRequeueWhere(
-	db: ReadDb,
-	table: "memory_jobs",
-	options: JobFilterOptions,
-): { where: string[]; params: unknown[] } | null {
-	if (!tableExists(db, table)) {
-		return null;
-	}
-
-	const where: string[] = ["status = 'dead'"];
-	const params: unknown[] = [];
-	if (options.readScope) {
-		const scope = readableJobPredicate(options.readScope);
-		where.push(`1=1 ${scope.sql}`);
-		params.push(...scope.args);
-	}
-	if (table === "memory_jobs") {
-		where.push("job_type <> 'extract'");
-	}
-
-	if (options.ids && options.ids.length > 0) {
-		const placeholders = options.ids.map(() => "?").join(", ");
-		where.push(`id IN (${placeholders})`);
-		params.push(...options.ids);
-	}
-	if (options.olderThanMs !== undefined && options.olderThanMs > 0) {
-		const cutoff = new Date(Date.now() - options.olderThanMs).toISOString();
-		where.push("created_at < ?");
-		params.push(cutoff);
-	}
-	if (options.errorPattern !== undefined && options.errorPattern !== "") {
-		where.push("error LIKE ?");
-		params.push(`%${options.errorPattern}%`);
-	}
-
-	return { where, params };
-}
-
-function countDeadRequeueMatches(db: ReadDb, table: "memory_jobs", options: JobFilterOptions): number {
-	const built = buildDeadRequeueWhere(db, table, options);
-	if (!built) return 0;
-	const countStmt = db.prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE ${built.where.join(" AND ")}`);
-	const row = countStmt.get(...built.params) as { cnt: number } | undefined;
-	return row?.cnt ?? 0;
-}
-
-function buildDeadRequeueSql(db: ReadDb, table: "memory_jobs", limit: number, options: JobFilterOptions): BuiltSql {
-	const totalMatching = countDeadRequeueMatches(db, table, options);
-	if (limit <= 0) {
-		return { sql: "", params: [], ids: [], totalMatching };
-	}
-	const built = buildDeadRequeueWhere(db, table, options);
-	if (!built) {
-		return { sql: "", params: [], ids: [], totalMatching };
-	}
-	const baseWhere = `WHERE ${built.where.join(" AND ")}`;
-	const stmt = db.prepare(`SELECT id FROM ${table} ${baseWhere} ORDER BY created_at ASC LIMIT ?`);
-	const ids = stmt.all(...built.params, limit) as unknown as DeadMatchRow[];
-	return { sql: "", params: [...built.params, limit], ids, totalMatching };
-}
-
-interface CancelPruneMatchRow {
-	readonly id: string;
-	readonly payload: Record<string, unknown>;
-}
-
-interface CancelPruneBuilt {
-	readonly rows: readonly CancelPruneMatchRow[];
-	readonly totalMatching: number;
-}
-function buildCancelPruneSql(
-	db: ReadDb,
-	table: "memory_jobs",
-	statusList: readonly string[],
-	options: JobFilterOptions & { retentionMsByStatus?: Record<string, number> },
-): CancelPruneBuilt {
-	if (!tableExists(db, table)) {
-		return { rows: [], totalMatching: 0 };
-	}
-	if (statusList.length === 0) return { rows: [], totalMatching: 0 };
-
-	const placeholders = statusList.map(() => "?").join(", ");
-	const where: string[] = [`status IN (${placeholders})`];
-	const params: unknown[] = [...statusList];
-	if (options.readScope) {
-		const scope = readableJobPredicate(options.readScope);
-		where.push(`1=1 ${scope.sql}`);
-		params.push(...scope.args);
-	}
-
-	if (options.ids && options.ids.length > 0) {
-		const ph = options.ids.map(() => "?").join(", ");
-		where.push(`id IN (${ph})`);
-		params.push(...options.ids);
-	}
-	if (options.olderThanMs !== undefined && options.olderThanMs > 0) {
-		const cutoff = new Date(Date.now() - options.olderThanMs).toISOString();
-		where.push("created_at < ?");
-		params.push(cutoff);
-	}
-	if (options.errorPattern !== undefined && options.errorPattern !== "") {
-		where.push("error LIKE ?");
-		params.push(`%${options.errorPattern}%`);
-	}
-
-	const baseWhere = `WHERE ${where.join(" AND ")}`;
-
-	const countStmt = db.prepare(`SELECT COUNT(*) AS cnt FROM ${table} ${baseWhere}`);
-	const totalMatching = (countStmt.get(...params) as { cnt: number } | undefined)?.cnt ?? 0;
-
-	const limit = Math.min(options.maxBatch ?? MAX_BATCH_HARD_CAP, MAX_BATCH_HARD_CAP);
-	const stmt = db.prepare(`SELECT * FROM ${table} ${baseWhere} ORDER BY created_at ASC LIMIT ?`);
-	const rawRows = stmt.all(...params, limit) as Array<Record<string, unknown>>;
-	const rows: CancelPruneMatchRow[] = rawRows.map((r) => ({
-		id: String(r.id ?? ""),
-		payload: r,
-	}));
-	return { rows, totalMatching };
-}
-
-interface CancelResultMeta {
-	readonly affected: number;
-	readonly preview: readonly string[];
-	readonly totalMatching: number;
-}
 export async function cancelObsoleteJobs(
 	accessor: DbAccessor,
 	cfg: PipelineV2Config,
@@ -3650,11 +3392,7 @@ export async function cancelObsoleteJobs(
 		};
 	}
 
-	const result = await withRepairWriteTx<CancelResultMeta>(
-		accessor,
-		(db) => cancelObsoleteJobsInTx(db, ctx, options),
-		"db:repair.cancel-obsolete-jobs.write",
-	);
+	const result = await repairMemoryJobs(accessor, "job.cancel", ctx, options);
 
 	if (!dryRun) limiter.record(action);
 	logger.info("pipeline", "repair: cancelled obsolete jobs", {
@@ -3678,11 +3416,6 @@ export async function cancelObsoleteJobs(
 	};
 }
 
-interface PruneResultMeta {
-	readonly affected: number;
-	readonly preview: readonly string[];
-	readonly totalMatching: number;
-}
 export async function pruneTerminalJobs(
 	accessor: DbAccessor,
 	cfg: PipelineV2Config,
@@ -3706,11 +3439,7 @@ export async function pruneTerminalJobs(
 		};
 	}
 
-	const result = await withRepairWriteTx<PruneResultMeta>(
-		accessor,
-		(db) => pruneTerminalJobsInTx(db, ctx, options),
-		"db:repair.prune-terminal-jobs.write",
-	);
+	const result = await repairMemoryJobs(accessor, "job.prune", ctx, options);
 
 	if (!dryRun) limiter.record(action);
 	logger.info("pipeline", "repair: pruned terminal jobs", {

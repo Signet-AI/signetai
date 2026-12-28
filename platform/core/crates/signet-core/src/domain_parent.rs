@@ -43,6 +43,12 @@ pub enum DomainParentOperation {
     ApplyDocumentChunk(ApplyDocumentChunkPayload),
     #[serde(rename = "job.purgeDocument")]
     PurgeDocument(DocumentDeletion),
+    #[serde(rename = "job.cancel")]
+    CancelJobRepair(CancelDomainJobsPayload),
+    #[serde(rename = "job.requeue")]
+    RequeueJobRepair(RequeueDomainJobsPayload),
+    #[serde(rename = "job.prune")]
+    PruneJobRepair(PruneDomainJobsPayload),
     #[serde(rename = "job.cancelBoardProjection")]
     CancelBoardProjection(BoardProjectionDeletion),
     #[serde(rename = "capture.purgeSession")]
@@ -203,6 +209,21 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
         PurgeDocument(input) => {
             let permit = principal(tx, &header, MixedParent::SourceDeletion)?;
             result(crate::jobs::purge_document_in_tx(tx, &permit, &input))
+        }
+        CancelJobRepair(input) => {
+            let permit = authorize_write_in_tx(tx, DomainOperation::CancelDomainJobs, &header)?;
+            crate::jobs::authorize_cancel(tx, &permit, &input)?;
+            result(crate::jobs::cancel(tx, &permit, &input))
+        }
+        RequeueJobRepair(input) => {
+            let permit = authorize_write_in_tx(tx, DomainOperation::RequeueDomainJobs, &header)?;
+            crate::jobs::authorize_requeue(tx, &permit, &input)?;
+            result(crate::jobs::requeue(tx, &permit, &input))
+        }
+        PruneJobRepair(input) => {
+            let permit = authorize_write_in_tx(tx, DomainOperation::PruneDomainJobs, &header)?;
+            crate::jobs::authorize_prune(tx, &permit, &input)?;
+            result(crate::jobs::prune(tx, &permit, &input))
         }
         CancelBoardProjection(input) => {
             let permit = principal(tx, &header, MixedParent::BoardDeletion)?;

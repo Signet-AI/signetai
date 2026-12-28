@@ -1103,7 +1103,10 @@ fn authorize_repair(permit: &Permit, data: &RepairInput<'_>, action: RepairActio
         || data.audit.actor.len() > 4096
         || data.audit.reason.trim().is_empty()
         || data.audit.reason.len() > 4096
-        || job_scope(permit).is_some_and(|scope| scope.session_key.is_some())
+        || permit
+            .scope()
+            .ok()
+            .is_some_and(|scope| scope.session_key.is_some())
         || data.filter.is_some_and(|f| {
             f.ids.as_ref().is_some_and(|ids| {
                 ids.len() > 1000 || ids.iter().any(|id| id.trim().is_empty() || id.len() > 4096)
@@ -1143,7 +1146,7 @@ fn repair_scope(
     where_sql: &mut String,
     args: &mut Vec<Value>,
 ) -> Result<()> {
-    if let Some(scope) = job_scope(permit) {
+    if let Some(scope) = permit.scope().ok() {
         where_sql.push_str(" AND ((j.job_type='document_ingest' AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ?) OR (j.job_type<>'document_ingest' AND m.agent_id=? AND m.project IS ? AND m.compartment_id IS ?))");
         for _ in 0..2 {
             args.extend([
@@ -1230,7 +1233,7 @@ fn repair_scope(
             args.extend(citation.params);
         }
         where_sql.push_str(" ELSE 1 END)");
-    } else if job_scope(permit).is_some() {
+    } else if permit.scope().ok().is_some() {
         where_sql.push_str(" AND NOT EXISTS(SELECT 1 FROM evidence_citations c WHERE c.derived_kind='memory' AND c.derived_id=m.id AND c.agent_id=m.agent_id)");
     }
     Ok(())
@@ -1367,7 +1370,7 @@ fn repair_jobs(
             tx.execute("UPDATE memory_jobs SET status='pending',attempts=0,updated_at=?2,leased_at=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,failed_at=NULL,completed_at=NULL,lease_generation=lease_generation+1 WHERE id IN (SELECT value FROM json_each(?1))",Params::Positional(&[id_arg.into(), now.into()]))?;
         }
         RepairAction::Cancel => {
-            tx.execute(&format!("INSERT INTO job_cancellations(id,source_table,source_id,status_before,payload_json,reason,actor,actor_type,created_at) SELECT lower(hex(randomblob(16))),'memory_jobs',id,status,{snapshot},?2,?3,?4,?5 FROM memory_jobs WHERE id IN (SELECT value FROM json_each(?1))"),Params::Positional(&[id_arg.into(),reason.into(),actor.into(),actor_type.into(),now.into()]))?;
+            tx.execute(&format!("INSERT INTO job_cancellations(id,source_table,source_id,status_before,payload_json,reason,actor,actor_type,created_at,request_id) SELECT lower(hex(randomblob(16))),'memory_jobs',id,status,{snapshot},?2,?3,?4,?5,?6 FROM memory_jobs WHERE id IN (SELECT value FROM json_each(?1))"),Params::Positional(&[id_arg.into(),reason.into(),actor.into(),actor_type.into(),now.into(),permit.request_id().into()]))?;
             tx.execute("UPDATE memory_jobs SET status='cancelled',updated_at=?2,leased_at=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,lease_generation=lease_generation+1 WHERE id IN (SELECT value FROM json_each(?1))",Params::Positional(&[id_arg.into(),now.into()]))?;
         }
         RepairAction::Prune => {
@@ -1384,7 +1387,7 @@ fn repair_jobs(
         RepairAction::Cancel => format!("cancelled {page_len} obsolete job(s)"),
         RepairAction::Prune => format!("pruned {page_len} terminal job(s)"),
     };
-    tx.execute("INSERT INTO memory_history(id,memory_id,event,changed_by,reason,metadata,created_at,actor_type) VALUES(lower(hex(randomblob(16))),'system','none',?1,?2,json_object('repairAction',?3,'affected',?4,'message',?5),?6,?7)",Params::Positional(&[actor.into(),reason.into(),action.label().into(),(page_len as i64).into(),message.into(),now.into(),actor_type.into()]))?;
+    tx.execute("INSERT INTO memory_history(id,memory_id,event,changed_by,reason,metadata,created_at,actor_type,request_id) VALUES(lower(hex(randomblob(16))),'system','none',?1,?2,json_object('repairAction',?3,'affected',?4,'message',?5),?6,?7,?8)",Params::Positional(&[actor.into(),reason.into(),action.label().into(),(page_len as i64).into(),message.into(),now.into(),actor_type.into(),permit.request_id().into()]))?;
     Ok(result)
 }
 
@@ -1401,12 +1404,20 @@ macro_rules! job_repair {
                 }
             }
         }
-        fn $authorize(tx: &mut Tx<'_>, permit: &Permit, payload: &$payload) -> Result<()> {
+        pub(crate) fn $authorize(
+            tx: &mut Tx<'_>,
+            permit: &Permit,
+            payload: &$payload,
+        ) -> Result<()> {
             let input = RepairInput::from(payload);
             authorize_repair(permit, &input, RepairAction::$operation)?;
             repair_scope(tx, permit, &input, &mut String::new(), &mut Vec::new())
         }
-        fn $apply(tx: &mut Tx<'_>, permit: &Permit, payload: &$payload) -> Result<JobRepairResult> {
+        pub(crate) fn $apply(
+            tx: &mut Tx<'_>,
+            permit: &Permit,
+            payload: &$payload,
+        ) -> Result<JobRepairResult> {
             repair_jobs(
                 tx,
                 permit,

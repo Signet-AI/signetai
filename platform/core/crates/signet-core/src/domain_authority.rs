@@ -45,6 +45,7 @@ pub struct Permit {
     continuation: Option<DomainContinuation>,
     now: String,
     reader: Option<ReadScope>,
+    request_id: Option<String>,
     continuation_use: ContinuationUse,
 }
 
@@ -96,6 +97,9 @@ impl Permit {
     pub fn reader(&self) -> Option<&ReadScope> {
         self.reader.as_ref()
     }
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
+    }
     pub fn now(&self) -> &str {
         &self.now
     }
@@ -139,6 +143,7 @@ fn permit(
         principal,
         continuation,
         reader: None,
+        request_id: None,
         continuation_use: ContinuationUse::Live,
     }
 }
@@ -669,19 +674,23 @@ fn authorize_write(
                 {
                     return Err(Error::Isolation(IsolationErrorCode::Permission));
                 }
-            } else if !authority.local()
+            } else if !matches!(
+                op,
+                DomainOperation::CancelDomainJobs
+                    | DomainOperation::RequeueDomainJobs
+                    | DomainOperation::PruneDomainJobs
+            ) && (!authority.local()
                 || !matches!(
                     op,
                     DomainOperation::RetireLegacyExtraction
-                        | DomainOperation::CancelDomainJobs
-                        | DomainOperation::RequeueDomainJobs
-                        | DomainOperation::PruneDomainJobs
                         | DomainOperation::RequeueQuarantinedCaptures
-                )
+                ))
             {
                 return Err(Error::Isolation(IsolationErrorCode::AgentRequired));
             }
-            Ok(permit(&header.target, &header.now, Some(authority), None))
+            let mut admitted = permit(&header.target, &header.now, Some(authority), None);
+            admitted.request_id = Some(header.request_id.clone());
+            Ok(admitted)
         }
         _ => Err(Error::Isolation(IsolationErrorCode::Permission)),
     }

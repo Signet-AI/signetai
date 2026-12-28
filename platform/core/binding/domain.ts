@@ -33,6 +33,9 @@ export function domainCommand(handle: CoreHandle, command: DomainCommand, admiss
 }
 
 export interface DomainParentResponses {
+	readonly "job.cancel": Wire.JobRepairResult;
+	readonly "job.requeue": Wire.JobRepairResult;
+	readonly "job.prune": Wire.JobRepairResult;
 	readonly "memory.applySemanticEffect": Wire.MemoryRevision;
 	readonly "memory.answerReflection": boolean;
 	readonly "memory.insert": Wire.MemoryRevision;

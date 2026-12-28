@@ -65,7 +65,8 @@ function resolveRepairContext(c: Context): RepairContext {
 	const reason = c.req.header("x-signet-reason") ?? "manual repair";
 	const { actor, actorType } = resolveOperationalActor(c);
 	const requestId = c.req.header("x-signet-request-id") ?? crypto.randomUUID();
-	return { reason, actor, actorType, requestId };
+	const resolved = c.get("principal");
+	return { reason, actor, actorType, requestId, principal: resolved ? isolationPrincipal(resolved) : undefined };
 }
 
 const INCOMPLETE_CHECK_CODES: ReadonlySet<string> = new Set(["DB_OWNER_DEADLINE", "DEADLINE", "LIMIT_EXCEEDED"]);

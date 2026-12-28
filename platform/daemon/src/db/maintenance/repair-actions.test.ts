@@ -158,6 +158,7 @@ const TEST_EMBEDDING_CFG: EmbeddingConfig = {
 };
 
 const CTX_OPERATOR = {
+	principal: { kind: "local" } as const,
 	reason: "test run",
 	actor: "test-operator",
 	actorType: "operator" as const,

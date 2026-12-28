@@ -24,6 +24,7 @@ import { decodeBody } from "../server/request-body";
 import { nudgeTranscriptCaptureWorker } from "../../transcripts/capture/worker.js";
 import { AGENTS_DIR, authConfig as daemonAuthConfig, repairLimiter } from "./state.js";
 import { resolveOperationalActor } from "./utils";
+import { isolationPrincipal } from "../../auth/principal";
 
 function loadThresholds(): QueueThresholds {
 	return loadMemoryConfig(AGENTS_DIR).pipelineV2.health.queue;
@@ -33,7 +34,8 @@ function resolveRepairContext(c: Context): RepairContext {
 	const reason = c.req.header("x-signet-reason") ?? "queue repair";
 	const { actor, actorType } = resolveOperationalActor(c);
 	const requestId = c.req.header("x-signet-request-id") ?? crypto.randomUUID();
-	return { reason, actor, actorType, requestId };
+	const resolved = c.get("principal");
+	return { reason, actor, actorType, requestId, principal: resolved ? isolationPrincipal(resolved) : undefined };
 }
 
 export function registerQueueDiagnosticsRoutes(
