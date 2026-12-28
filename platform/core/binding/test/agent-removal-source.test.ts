@@ -41,6 +41,12 @@ test("agent purge drains shared-source projections by page without deleting a pe
 				agentId,
 				now,
 			);
+			db.prepare(
+				"INSERT INTO source_lifecycle_state(agent_id,source_key,source_class,mode) VALUES (?,'shared-source','document','one_shot')",
+			).run(agentId);
+			db.prepare(
+				"INSERT INTO imported_source_lifecycle(id,source_id,agent_id,status,reason,removed_at,created_at,updated_at) VALUES (?1||'-lifecycle','shared-source',?1,'unsupported','source removed',?2,?2,?2)",
+			).run(agentId, now);
 		}
 		const header = { now, deadlineMs: 5000, target };
 		const jobId = "source-projections";
@@ -85,7 +91,13 @@ test("agent purge drains shared-source projections by page without deleting a pe
 			{ agent_id: "peer", session_key: "path-a" },
 			{ agent_id: "peer", session_key: "path-b" },
 		]);
-		expect(next(10, secondReference.cursor)).toMatchObject({
+		const sourceReference = next(10, secondReference.cursor);
+		expect(sourceReference).toMatchObject({ phase: "references", cursor: "reference:source_lifecycle_state" });
+		expect(db.prepare("SELECT agent_id FROM source_lifecycle_state").all()).toEqual([{ agent_id: "peer" }]);
+		const importReference = next(11, sourceReference.cursor);
+		expect(importReference).toMatchObject({ phase: "references", cursor: "reference:imported_source_lifecycle" });
+		expect(db.prepare("SELECT agent_id FROM imported_source_lifecycle").all()).toEqual([{ agent_id: "peer" }]);
+		expect(next(12, importReference.cursor)).toMatchObject({
 			phase: "references",
 			cursor: "reference:embeddings_staging",
 		});

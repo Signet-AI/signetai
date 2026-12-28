@@ -601,6 +601,8 @@ fn purge_scoped_reference_page(
         "memory_history",
         "memory_hints",
         "memory_search_telemetry",
+        "source_lifecycle_state",
+        "imported_source_lifecycle",
     ] {
         let removed = tx.execute(
             &format!("DELETE FROM {table} WHERE agent_id=?1 AND rowid IN (SELECT rowid FROM {table} WHERE agent_id=?1 LIMIT ?2)"),
