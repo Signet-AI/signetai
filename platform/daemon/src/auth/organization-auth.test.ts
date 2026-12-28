@@ -642,7 +642,7 @@ describe("organization credential boundary", () => {
 		).toEqual({ author_user_id: userId });
 	});
 	test("board projections retain their principal author across projection retries", async () => {
-		const { createBoardThread, projectBoardPost } = await import("../agents/board/board");
+		const { createBoardThread, drainBoardProjections } = await import("../agents/board/board");
 		const author = { userId, credential: "session:test" };
 		const result = await createBoardThread({
 			viewer: { kind: "operator" },
@@ -651,7 +651,7 @@ describe("organization credential boundary", () => {
 			title: "Authored thread",
 			body: "Principal-authored board evidence",
 		});
-		await projectBoardPost(result.post.id);
+		await drainBoardProjections();
 		expect(
 			await organizationQuery(
 				statement("SELECT author_user_id FROM memory_artifacts WHERE source_external_id = ?", [result.post.id], "get"),
