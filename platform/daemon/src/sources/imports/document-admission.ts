@@ -26,13 +26,6 @@ export interface DocumentAdmissionInput {
 	readonly metadataJson: string | null;
 }
 
-export interface DocumentAdmissionResult {
-	readonly deduplicated: boolean;
-	readonly id: string;
-	readonly status: string;
-	readonly jobId?: string;
-}
-
 export function decodeDocumentSource(body: Record<string, unknown>): DocumentSource | { readonly error: string } {
 	if (body.source_type === "text")
 		return typeof body.content === "string"

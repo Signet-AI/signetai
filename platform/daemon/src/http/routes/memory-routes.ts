@@ -4018,23 +4018,27 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 			const resolved = await resolveRouteReadScope(c, { project: documentProject ?? undefined });
 			if (resolved instanceof Response) return resolved;
-			const result = await admitDocument(accessor, {
-				id,
-				source,
-				agentId: scopedAgent.agentId,
-				project: documentProject,
-				author,
-				scope: resolved.scope,
-				writeScope: {
+			const result = await admitDocument(
+				accessor,
+				{
+					id,
+					source,
 					agentId: scopedAgent.agentId,
-					sessionKey: c.req.header("x-signet-session-key") ?? null,
-					sourceId: parseOptionalString(body.connector_id) ?? id,
+					project: documentProject,
+					author,
+					scope: resolved.scope,
+					writeScope: {
+						agentId: scopedAgent.agentId,
+						sessionKey: c.req.header("x-signet-session-key") ?? null,
+						sourceId: parseOptionalString(body.connector_id) ?? id,
+					},
+					contentType: (body.content_type as string | undefined) ?? null,
+					title: (body.title as string | undefined) ?? null,
+					connectorId: (body.connector_id as string | undefined) ?? null,
+					metadataJson,
 				},
-				contentType: (body.content_type as string | undefined) ?? null,
-				title: (body.title as string | undefined) ?? null,
-				connectorId: (body.connector_id as string | undefined) ?? null,
-				metadataJson,
-			});
+				loadMemoryConfig(AGENTS_DIR).pipelineV2.worker.maxRetries,
+			);
 			const { deduplicated, ...document } = result;
 			return deduplicated ? c.json({ ...document, deduplicated }) : c.json(document, 201);
 		} catch (e) {
