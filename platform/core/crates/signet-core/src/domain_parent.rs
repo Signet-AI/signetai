@@ -163,6 +163,18 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
         }
         DeleteSourceLineage(input) => {
             let permit = principal(tx, &header, MixedParent::SourceDeletion)?;
+            let scope = permit.scope()?;
+            let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+            if scope.project.is_some()
+                || scope.compartment_id.is_some()
+                || scope.session_key.is_some()
+                || authority.allowed_projects().is_some()
+            {
+                return Err(Error::Isolation(IsolationErrorCode::Permission));
+            }
+            if input.generation.trim().is_empty() || input.generation.len() > 4096 {
+                return Err(Error::Invalid("Invalid configured source generation".into()));
+            }
             result(crate::memory_lineage::delete_source_lineage_in_tx(
                 tx, &permit, &input,
             ))

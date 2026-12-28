@@ -20435,9 +20435,7 @@
       "additionalProperties": false,
       "properties": {
         "generation": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "type": "string"
         },
         "page": {
           "$ref": "#/components/schemas/DomainPage"

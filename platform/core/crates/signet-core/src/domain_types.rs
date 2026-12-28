@@ -704,7 +704,7 @@ pub struct CaptureCompletion {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceDeletion {
     pub source_id: String,
-    pub generation: u64,
+    pub generation: String,
     pub page: DomainPage,
 }
 
