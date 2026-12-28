@@ -13,6 +13,82 @@ const header = {
 	},
 } satisfies DomainWriteHeader;
 
+test("native quarantine repair previews and requeues only its exact scope", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const insert = db.prepare(
+			`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,status,captured_at,created_at,updated_at,error) VALUES (?,'capture-agent','codex',?,'session','session','evidence',?,?,?,?,'crash')`,
+		);
+		insert.run("matching", "/repo", "quarantined", now, now, now);
+		insert.run("foreign", "/other", "quarantined", now, now, now);
+		insert.run("dead", "/repo", "dead", now, now, now);
+		const input = { page: { limit: 8, cursor: null }, dryRun: true, maxBatch: 8, errorPattern: "crash" };
+		expect(domainCall(handle, "capture.requeueQuarantined", { ...header, requestId: "preview", input })).toMatchObject({
+			affected: 0,
+			preview: ["matching"],
+			totalMatching: 1,
+		});
+		const readScope = {
+			principal: { kind: "local" },
+			requestedReach: { kind: "own", agentId: "capture-agent" },
+			projects: ["/other"],
+			now,
+		} as const;
+		expect(
+			domainCall(handle, "capture.requeueQuarantined", {
+				...header,
+				requestId: "reader-denied",
+				input: { ...input, readScope: { ...readScope, projects: [...readScope.projects] } },
+			}),
+		).toMatchObject({ affected: 0, preview: [], totalMatching: 0 });
+		const apply = { ...header, requestId: "repair", input: { ...input, dryRun: false } };
+		const repaired = domainCall(handle, "capture.requeueQuarantined", apply);
+		expect(repaired).toMatchObject({ affected: 1, preview: [], totalMatching: 1 });
+		expect(domainCall(handle, "capture.requeueQuarantined", apply)).toEqual(repaired);
+		expect(db.prepare("SELECT id,status FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
+			{ id: "dead", status: "dead" },
+			{ id: "foreign", status: "quarantined" },
+			{ id: "matching", status: "pending" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("native speaker conflict removes the foreign turn but preserves its generation and stops at the project boundary", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,project,speaker_user_id,created_at,updated_at) VALUES ('capture-agent','session','existing','codex','/repo','speaker',?,?)",
+		).run(now, now);
+		const raw = JSON.stringify({
+			schema: "signet.live-turns.v1",
+			author: { userId: null, credential: "local" },
+			turns: [{ role: "user", content: "foreign" }],
+		});
+		db.prepare(
+			"INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,raw_transcript,source_identity,source_sha256,status,captured_at,created_at,updated_at) VALUES ('other','capture-agent','codex','/repo','session','session','foreign',?,'live-turns:other','original','pending',?,?,?)",
+		).run(raw, now, now, now);
+		const request = { ...header, requestId: "drop-speaker", input: { jobId: "other" } };
+		expect(() =>
+			domainCall(handle, "capture.dropConflictingTurn", {
+				...request,
+				target: { kind: "agent", scope: { ...header.target.scope, project: "/other" } },
+			}),
+		).toThrow();
+		expect(domainCall(handle, "capture.dropConflictingTurn", request)).toBe("speaker_conflict");
+		const row = db
+			.prepare("SELECT transcript,raw_transcript,source_sha256 FROM transcript_capture_jobs WHERE id='other'")
+			.get();
+		expect(row).toMatchObject({ transcript: "", source_sha256: "original" });
+		expect(row?.raw_transcript).not.toContain("foreign");
+	} finally {
+		handle.close();
+	}
+});
+
 test("native prompt admission persists evidence before returning and replays once", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {

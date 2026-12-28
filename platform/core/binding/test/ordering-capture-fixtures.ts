@@ -62,6 +62,23 @@ export function captureFixtures({ handle, now }: Context): Fixtures {
 		comparison: null,
 	});
 	return {
+		"capture.dropConflictingTurn": () => {
+			const jobId = "ordering-speaker";
+			db.prepare(
+				"INSERT INTO transcript_capture_jobs(id,agent_id,harness,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at) VALUES (?,'fixture','codex',?,?,'evidence',?,'pending',?,?,?)",
+			).run(jobId, jobId, jobId, `live-turns:${jobId}`, now, now, now);
+			return payload({ op: "capture.dropConflictingTurn", input: { jobId } }, undefined, destination(jobId));
+		},
+		"capture.requeueQuarantined": () => {
+			const jobId = "ordering-quarantine";
+			seed(jobId);
+			db.prepare("UPDATE transcript_capture_jobs SET status='quarantined' WHERE id=?").run(jobId);
+			return payload(
+				{ op: "capture.requeueQuarantined", input: { page, dryRun: false, maxBatch: 1, ids: [jobId] } },
+				undefined,
+				destination(jobId),
+			);
+		},
 		"capture.enqueue": () =>
 			payload(
 				{ op: "capture.enqueue", input: { prepared: snapshot("ordering-snapshot") } },

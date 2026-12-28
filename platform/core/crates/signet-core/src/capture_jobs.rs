@@ -1414,6 +1414,258 @@ fn commit_live(
     Ok(0)
 }
 
+fn authorize_conflict(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &DropConflictingCapturePayload,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    let session = live_session(scope)?;
+    let row = tx.query(
+        "SELECT 1 FROM transcript_capture_jobs WHERE id=? AND agent_id=? AND session_key=? AND project IS ? AND compartment_id IS ?
+         AND source_identity>='live-turns:' AND source_identity<'live-turns;'",
+        Params::Positional(&[input.job_id.as_str().into(), scope.agent_id.as_str().into(), session.into(),
+            scope.project.as_deref().into(), scope.compartment_id.into()]),
+    )?;
+    if row.is_empty() || !live_session_open(tx, scope, permit.now())? {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn drop_conflicting_turn(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &DropConflictingCapturePayload,
+) -> Result<Option<CaptureDropReason>> {
+    drop_speaker_conflict(tx, permit.scope()?, &input.job_id)
+}
+
+fn drop_speaker_conflict(
+    tx: &mut Tx<'_>,
+    scope: &DomainScope,
+    id: &str,
+) -> Result<Option<CaptureDropReason>> {
+    let row = tx.query(
+        "SELECT j.raw_transcript,t.speaker_user_id FROM transcript_capture_jobs j
+         LEFT JOIN session_transcripts t ON t.agent_id=j.agent_id AND t.session_key=j.session_key
+           AND t.project IS j.project AND t.compartment_id IS j.compartment_id
+         WHERE j.id=? AND j.agent_id=? AND j.session_key IS ? AND j.project IS ? AND j.compartment_id IS ?
+           AND j.source_identity>='live-turns:' AND j.source_identity<'live-turns;' AND j.status IN ('pending','processing','deferred','failed')",
+        Params::Positional(&[id.into(),scope.agent_id.as_str().into(),scope.session_key.as_deref().into(),scope.project.as_deref().into(),scope.compartment_id.into()]),
+    )?;
+    let Some(mut raw) = row
+        .first("raw_transcript")
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+    else {
+        return Ok(None);
+    };
+    match raw.get("dropped").and_then(serde_json::Value::as_str) {
+        Some("backlog_full") => return Ok(Some(CaptureDropReason::BacklogFull)),
+        Some("speaker_conflict") => return Ok(Some(CaptureDropReason::SpeakerConflict)),
+        _ => {}
+    }
+    let Some(speaker) = row.first("speaker_user_id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(author) = raw
+        .get("author")
+        .cloned()
+        .and_then(|a| serde_json::from_value::<DomainWriteAuthor>(a).ok())
+    else {
+        return Ok(None);
+    };
+    if author.user_id.as_deref() == Some(speaker) {
+        return Ok(None);
+    }
+    let turns = raw
+        .get("turns")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(
+            |t| match t.get("role").and_then(serde_json::Value::as_str) {
+                Some(role @ ("user" | "assistant")) => {
+                    Some(serde_json::json!({"role":role,"content":""}))
+                }
+                _ => None,
+            },
+        )
+        .collect::<Vec<_>>();
+    let turns = if turns.is_empty() {
+        vec![serde_json::json!({"role":"user","content":""})]
+    } else {
+        turns
+    };
+    raw = serde_json::json!({"schema":"signet.live-turns.v1","author":author,"dropped":"speaker_conflict","turns":turns});
+    tx.execute(
+        "UPDATE transcript_capture_jobs SET transcript='',raw_transcript=?2 WHERE id=?1",
+        Params::Positional(&[id.into(), raw.to_string().into()]),
+    )?;
+    Ok(Some(CaptureDropReason::SpeakerConflict))
+}
+
+fn authorize_quarantine_repair(
+    _: &mut Tx<'_>,
+    permit: &Permit,
+    input: &RequeueQuarantinedCapturesPayload,
+) -> Result<()> {
+    validate_page(&input.page)?;
+    if !(1..=256).contains(&input.max_batch)
+        || input.ids.as_ref().is_some_and(|ids| {
+            ids.len() > 256 || ids.iter().any(|id| id.is_empty() || id.len() > 512)
+        })
+        || input.projects.as_ref().is_some_and(|projects| {
+            projects.len() > 256 || projects.iter().any(|project| project.len() > 4096)
+        })
+        || input
+            .error_pattern
+            .as_ref()
+            .is_some_and(|pattern| pattern.len() > 2000)
+        || (input.read_scope.is_none() && !permit.principal().is_some_and(|a| a.local()))
+    {
+        return Err(Error::Invalid(
+            "Invalid capture quarantine repair filter".into(),
+        ));
+    }
+    if let Some(at) = &input.older_than {
+        parse_time(at)?;
+    }
+    Ok(())
+}
+
+fn requeue_quarantined(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &RequeueQuarantinedCapturesPayload,
+) -> Result<JobRepairResult> {
+    use crate::isolation_authorization::require_principal_in_tx;
+    use crate::isolation_scope::resolve_reader_in_tx;
+    use crate::read_scope::{ScopeColumns, read_scope_sql};
+    let mut clauses = vec!["j.status='quarantined'".to_owned(),
+        "NOT EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=j.agent_id)".into(),
+        "NOT EXISTS(SELECT 1 FROM agents a WHERE a.id=j.agent_id AND a.archived_at IS NOT NULL)".into(),
+        "NOT EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0)".into()];
+    let mut params = Vec::new();
+    if let DomainTarget::Agent { scope } = permit.target() {
+        clauses.push(
+            "j.agent_id=? AND j.project IS ? AND j.compartment_id IS ? AND j.session_key IS ?"
+                .into(),
+        );
+        params.extend([
+            scope.agent_id.as_str().into(),
+            scope.project.as_deref().into(),
+            scope.compartment_id.into(),
+            scope.session_key.as_deref().into(),
+        ]);
+    }
+    if let Some(reader) = &input.read_scope {
+        let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+        let read_actor = require_principal_in_tx(tx, &reader.principal, Some(permit.now()))?;
+        if actor.kind() != read_actor.kind()
+            || actor.user_id() != read_actor.user_id()
+            || actor.credential() != read_actor.credential()
+        {
+            return Err(Error::Isolation(IsolationErrorCode::Permission));
+        }
+        let mut reader = reader.clone();
+        reader.now = permit.now().to_owned();
+        let scope = resolve_reader_in_tx(tx, &reader)?;
+        let predicate = read_scope_sql(
+            "j",
+            &scope,
+            &ScopeColumns {
+                visibility: Some(None),
+                memory: Some(None),
+                session: Some(Some("session_key")),
+                source: Some(None),
+                ..Default::default()
+            },
+        )?;
+        if let Some(session) = &reader.session_key {
+            clauses.push("j.session_key=?".into());
+            params.push(session.as_str().into());
+        }
+        if let Some(predicate) = predicate.sql.strip_prefix(" AND ") {
+            clauses.push(predicate.to_owned());
+        }
+        params.extend(predicate.params);
+    }
+    if let Some(ids) = input.ids.as_ref().filter(|ids| !ids.is_empty()) {
+        clauses.push("j.id IN (SELECT value FROM json_each(?))".into());
+        params.push(serde_json::json!(ids).to_string().into());
+    }
+    if let Some(projects) = &input.projects {
+        clauses.push("j.project IN (SELECT value FROM json_each(?))".into());
+        params.push(serde_json::json!(projects).to_string().into());
+    }
+    if let Some(at) = &input.older_than {
+        clauses.push("julianday(j.updated_at)<julianday(?)".into());
+        params.push(at.as_str().into());
+    }
+    if let Some(pattern) = input
+        .error_pattern
+        .as_ref()
+        .filter(|pattern| !pattern.is_empty())
+    {
+        clauses.push("j.error LIKE ?".into());
+        params.push(format!("%{pattern}%").into());
+    }
+    let filter = clauses.join(" AND ");
+    let count = tx.query(
+        &format!("SELECT COUNT(*) AS total FROM transcript_capture_jobs j WHERE {filter}"),
+        Params::Positional(&params),
+    )?;
+    let total_matching = count
+        .first("total")
+        .and_then(Value::as_i64)
+        .and_then(|n| u64::try_from(n).ok())
+        .ok_or(Error::AuthorityChanged)?;
+    if let Some(cursor) = &input.page.cursor {
+        let (at, id): (String, String) = serde_json::from_str(cursor)
+            .map_err(|_| Error::Invalid("Invalid capture repair cursor".into()))?;
+        params.extend([at.into(), id.into()]);
+    }
+    let cursor_filter = if input.page.cursor.is_some() {
+        " AND (j.updated_at,j.id)>(?,?)"
+    } else {
+        ""
+    };
+    let limit = input.max_batch.min(input.page.limit);
+    params.push(i64::from(limit + 1).into());
+    let rows = tx.query(&format!("SELECT j.id,j.updated_at FROM transcript_capture_jobs j WHERE {filter}{cursor_filter} ORDER BY j.updated_at,j.id LIMIT ?"),Params::Positional(&params))?;
+    let mut ids = Vec::new();
+    let mut cursor = None;
+    for i in 0..rows.len().min(limit as usize) {
+        let id = rows
+            .value(i, "id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let at = rows
+            .value(i, "updated_at")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        ids.push(id.to_owned());
+        if rows.len() > limit as usize {
+            cursor = Some(serde_json::json!([at, id]).to_string());
+        }
+    }
+    let affected = if input.dry_run || ids.is_empty() {
+        0
+    } else {
+        tx.query("UPDATE transcript_capture_jobs SET status='pending',attempts=0,error=NULL,failure_phase=NULL,next_attempt_at=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,updated_at=? WHERE id IN (SELECT value FROM json_each(?)) AND status='quarantined' RETURNING id",
+            Params::Positional(&[permit.now().into(),serde_json::json!(ids).to_string().into()]))?.len() as u64
+    };
+    Ok(JobRepairResult {
+        affected,
+        preview: if input.dry_run { ids } else { Vec::new() },
+        total_matching,
+        captures_affected: Some(affected),
+        cursor,
+    })
+}
+
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(
         Write,
@@ -1471,9 +1723,13 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         schedule_index
     ),
     domain_registration!(
+        Write,
+        DomainWriteOperation,
         DropConflictingCapture,
         Option<CaptureDropReason>,
-        "transcript_capture_transition"
+        "transcript_capture_transition",
+        authorize_conflict,
+        drop_conflicting_turn
     ),
     domain_registration!(
         Write,
@@ -1494,9 +1750,13 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         reconcile_uploads
     ),
     domain_registration!(
+        Write,
+        DomainWriteOperation,
         RequeueQuarantinedCaptures,
         JobRepairResult,
-        "transcript_capture_transition"
+        "transcript_capture_transition",
+        authorize_quarantine_repair,
+        requeue_quarantined
     ),
     domain_registration!(
         Write,
