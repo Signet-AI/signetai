@@ -258,8 +258,8 @@ export async function readTranscriptSource(
 				const labelBytes = turn.role === "user" ? 6 : turn.role === "assistant" ? 11 : 0;
 				const separatorBytes = evidence.empty ? 0 : 1;
 				evidence.write(
-					`${JSON.stringify([turn.role, turn.timestamp ?? null, turn.content, ...(turn.digestWithToolOutput ? [turn.digestWithToolOutput] : [])])}\n`,
-					Buffer.byteLength(turn.content) + (turn.digestWithToolOutput?.length ?? 0) + labelBytes + separatorBytes,
+					`${JSON.stringify([turn.role, turn.timestamp ?? null, turn.content, ...(turn.otherDigest === undefined ? [] : [turn.otherDigest])])}\n`,
+					Buffer.byteLength(turn.content) + (turn.otherDigest?.length ?? 0) + labelBytes + separatorBytes,
 				);
 			};
 			let skills = file.sizeBytes <= CLIENT_TRANSCRIPT_MAX_BYTES ? new TranscriptSkillParser() : null;
@@ -283,17 +283,12 @@ export async function readTranscriptSource(
 					if (line) generic.line(line);
 					if (codexLine !== null) codex?.line(codexLine);
 					if (rawJson) {
-						for (const turn of recordEvidenceTurns(value, codexLine, line)) retainEvidence(turn);
+						for (const turn of recordEvidenceTurns(value, harness, toolOutput)) retainEvidence(turn);
 					}
 				} else if (rawJson && Array.isArray(value)) {
 					for (const record of value) {
 						if (!isTranscriptRecord(record)) continue;
-						for (const turn of recordEvidenceTurns(
-							record,
-							codex ? codexTranscriptLine(record) : null,
-							normalizeJsonConversationRecord(record, toolOutput),
-						))
-							retainEvidence(turn);
+						for (const turn of recordEvidenceTurns(record, harness, toolOutput)) retainEvidence(turn);
 					}
 				}
 			});
