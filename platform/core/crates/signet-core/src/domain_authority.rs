@@ -166,7 +166,7 @@ fn checked_time(value: &str) -> Result<chrono::DateTime<chrono::FixedOffset>> {
 pub fn require_writable_agent_in_tx(tx: &mut Tx<'_>, scope: &DomainScope) -> Result<()> {
     if !tx
         .query(
-            "SELECT 1 FROM agent_purge_progress WHERE agent_id=?1 UNION ALL SELECT 1 FROM agents WHERE id=?1 AND archived_at IS NOT NULL LIMIT 1",
+            "SELECT 1 FROM agent_write_fence WHERE agent_id=? LIMIT 1",
             Params::Positional(&[scope.agent_id.as_str().into()]),
         )?
         .is_empty()

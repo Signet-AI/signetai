@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { domainCall, open, type DomainWriteHeader } from "@signet/core-binding";
+import { domainCall, migrate, open, openConnection, type DomainWriteHeader } from "@signet/core-binding";
 
 const now = "2026-12-28T00:00:00.000Z";
 const scope = { agentId: "fixture-agent", project: null, compartmentId: null, sessionKey: null };
@@ -98,6 +98,84 @@ test("legacy removal archives memory, removes roster, and refuses stale registra
 		);
 	} finally {
 		core.close();
+	}
+});
+
+test("the migration fences late inserts in every write family on the owner connection", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agent-write-fence-"));
+	const path = join(dir, "core.db");
+	const opts = { now, networkFilesystem: false };
+	const fenced = scope.agentId;
+	const peer = "other-agent";
+	const statements = [
+		["memory", "INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES (?1||'-late',?1,'body',?2,?2)"],
+		[
+			"capture",
+			"INSERT INTO transcript_capture_jobs(id,agent_id,harness,session_id,transcript,captured_at,created_at,updated_at) VALUES (?1||'-capture',?1,'codex','session','body',?2,?2,?2)",
+		],
+		[
+			"document",
+			"INSERT INTO documents(id,agent_id,source_type,created_at,updated_at) VALUES (?1||'-document',?1,'text',?2,?2)",
+		],
+		[
+			"board thread",
+			"INSERT INTO board_threads(id,author_agent_id,topic_slug,title,created_at,updated_at,last_post_at) VALUES (?1||'-thread',?1,'topic','title',?2,?2,?2)",
+		],
+		[
+			"board reply",
+			"INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at) VALUES (?1||'-post',CASE ?1 WHEN 'other-agent' THEN 1 ELSE 2 END,?1||'-parent',?1,'post',?2)",
+		],
+		[
+			"head",
+			"INSERT INTO memory_head_revisions(id,agent_id,revision,content,content_hash,rendered_token_count,pass_id,base_revision,base_hash,created_at) VALUES (?1||'-revision',?1,1,'head','hash',1,'pass',0,'',?2)",
+		],
+		[
+			"memory job",
+			"INSERT INTO memory_jobs(id,memory_id,job_type,created_at,updated_at) VALUES (?1||'-job',?1||'-parent-memory','prospective_index',?2,?2)",
+		],
+	];
+	try {
+		migrate(path, { ...opts, targetVersion: 205 });
+		const before = openConnection(path, { ...opts, repair: true });
+		try {
+			const db = before;
+			for (const id of [fenced, peer]) {
+				db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(id, now);
+				db.prepare(
+					"INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES (?1||'-parent-memory',?1,'body',?2,?2)",
+				).run(id, now);
+				db.prepare(
+					"INSERT INTO board_threads(id,author_agent_id,topic_slug,title,created_at,updated_at,last_post_at) VALUES (?1||'-parent',?1,'topic','title',?2,?2,?2)",
+				).run(id, now);
+			}
+			db.prepare(
+				"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES (?,'job-fence',1,'fenced',?)",
+			).run(fenced, now);
+		} finally {
+			before.close();
+		}
+		const upgraded = open(path, opts);
+		try {
+			const db = upgraded.connection();
+			const admitted: string[] = [];
+			for (const [kind, sql] of statements) {
+				if (kind === undefined || sql === undefined) throw new Error("missing fixture");
+				const insert = db.prepare(sql);
+				insert.run(peer, now);
+				try {
+					insert.run(fenced, now);
+					admitted.push(kind);
+				} catch (error) {
+					expect(error).toBeInstanceOf(Error);
+					expect(String(error)).toContain("agent_write_fenced");
+				}
+			}
+			expect(admitted).toEqual([]);
+		} finally {
+			upgraded.close();
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
 

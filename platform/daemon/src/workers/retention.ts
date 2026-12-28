@@ -111,6 +111,7 @@ function purgeGraphLinks(db: WriteDb, cutoff: string, limit: number): number {
 		.prepare(
 			`SELECT id FROM memories
 			 WHERE is_deleted = 1 AND deleted_at IS NOT NULL AND deleted_at < ?
+			 AND NOT EXISTS (SELECT 1 FROM agent_write_fence f WHERE f.agent_id=memories.agent_id)
 			 LIMIT ?`,
 		)
 		.all(cutoff, limit) as Array<{ id: string }>;
@@ -133,6 +134,7 @@ function purgeEmbeddings(db: WriteDb, cutoff: string, limit: number): number {
 		.prepare(
 			`SELECT id FROM memories
 			 WHERE is_deleted = 1 AND deleted_at IS NOT NULL AND deleted_at < ?
+			 AND NOT EXISTS (SELECT 1 FROM agent_write_fence f WHERE f.agent_id=memories.agent_id)
 			 LIMIT ?`,
 		)
 		.all(cutoff, limit) as Array<{ id: string }>;
@@ -234,6 +236,7 @@ function purgeTombstones(db: WriteDb, cutoff: string, limit: number): number {
 		.prepare(
 			`SELECT id FROM memories
 			 WHERE is_deleted = 1 AND deleted_at IS NOT NULL AND deleted_at < ?
+			 AND NOT EXISTS (SELECT 1 FROM agent_write_fence f WHERE f.agent_id=memories.agent_id)
 			 LIMIT ?`,
 		)
 		.all(cutoff, limit) as Array<{ id: string }>;

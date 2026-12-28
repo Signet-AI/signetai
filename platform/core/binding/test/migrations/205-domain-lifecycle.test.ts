@@ -30,8 +30,8 @@ test("v205 preserves existing attempt caps and rows on upgrade and repeat", () =
 				"INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_id, transcript, captured_at, status, error, created_at, updated_at) VALUES ('capture', 'other', 'codex', 'session', 'evidence', ?, 'dead', 'legacy error', ?, ?)",
 			)
 			.run(now, now, now);
-		expect(upgraded.migrate({ now }).applied).toEqual([205]);
-		fresh.migrate({ now });
+		expect(upgraded.migrate({ targetVersion: 205, now }).applied).toEqual([205]);
+		fresh.migrate({ targetVersion: 205, now });
 		const once = artifacts(upgraded);
 		expect(once).toEqual(artifacts(fresh));
 		upgraded
@@ -51,7 +51,7 @@ test("v205 preserves existing attempt caps and rows on upgrade and repeat", () =
 				.get(),
 		).toEqual({ artifact_key: "head", path: "MEMORY.md", removed_at: null });
 		expect(artifacts(upgraded)).toEqual(once);
-		expect(upgraded.migrate({ now }).applied).toEqual([]);
+		expect(upgraded.migrate({ targetVersion: 205, now }).applied).toEqual([]);
 		expect(
 			upgraded
 				.prepare(

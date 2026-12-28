@@ -281,8 +281,7 @@ fn lease_document(
          WHERE id=(SELECT j.id FROM memory_jobs j JOIN documents d ON d.id=j.document_id
          WHERE j.job_type='document_ingest' AND j.status='pending' AND j.attempts<j.max_attempts
          AND d.status NOT IN ('done','completed','deleted') AND length(trim(d.agent_id))>0
-         AND NOT EXISTS(SELECT 1 FROM agents WHERE id=d.agent_id AND archived_at IS NOT NULL)
-         AND NOT EXISTS(SELECT 1 FROM agent_purge_progress WHERE agent_id=d.agent_id)
+         AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=d.agent_id)
          AND (?4 OR (d.agent_id=?5 AND d.project IS ?6 AND d.compartment_id IS ?7 AND ?8 IS NULL))
          ORDER BY j.created_at, j.id LIMIT 1) RETURNING id",
         Params::Positional(&[
@@ -802,8 +801,7 @@ fn lease_hint(
          WHERE j.job_type='prospective_index' AND j.status='pending' AND j.attempts<j.max_attempts
          AND (j.failed_at IS NULL OR unixepoch(?1)-unixepoch(j.failed_at)>MIN((1 << MIN(j.attempts,5))*5,120))
          AND m.is_deleted=0 AND m.superseded_by IS NULL AND m.visibility<>'archived' AND trim(m.agent_id)<>''
-         AND NOT EXISTS(SELECT 1 FROM agents WHERE id=m.agent_id AND archived_at IS NOT NULL)
-         AND NOT EXISTS(SELECT 1 FROM agent_purge_progress WHERE agent_id=m.agent_id)
+         AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=m.agent_id)
          AND (?4 IS NULL OR (m.agent_id=?4 AND m.project IS ?5 AND m.compartment_id IS ?6 AND ?7 IS NULL))
          ORDER BY j.created_at,j.id LIMIT 1) RETURNING id",
         Params::Positional(&[permit.now().into(),payload.lease.token.as_str().into(),payload.lease.expires_at.as_str().into(),scope.map(|s|s.agent_id.as_str()).into(),scope.and_then(|s|s.project.as_deref()).into(),scope.and_then(|s|s.compartment_id).into(),scope.and_then(|s|s.session_key.as_deref()).into()]),
@@ -1263,7 +1261,7 @@ fn repair_jobs(
         " FROM memory_jobs j LEFT JOIN memories m ON m.id=j.memory_id LEFT JOIN documents d ON d.id=j.document_id WHERE ",
     );
     from.push_str(match action {
-        RepairAction::Requeue => "j.status='dead' AND j.job_type<>'extract' AND COALESCE(d.status,'')<>'deleted' AND COALESCE(m.is_deleted,0)=0 AND NOT EXISTS(SELECT 1 FROM agent_purge_progress WHERE agent_id=COALESCE(d.agent_id,m.agent_id))",
+        RepairAction::Requeue => "j.status='dead' AND j.job_type<>'extract' AND COALESCE(d.status,'')<>'deleted' AND COALESCE(m.is_deleted,0)=0 AND NOT EXISTS(SELECT 1 FROM agent_write_fence WHERE agent_id=COALESCE(d.agent_id,m.agent_id))",
         RepairAction::Cancel => "j.status IN ('dead','completed')",
         RepairAction::Prune => "j.status IN ('dead','cancelled','completed')",
     });

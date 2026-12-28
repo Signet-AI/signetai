@@ -21,7 +21,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198, 199, 200, 201, 202, 203, 204, 205] as const;
+const addedVersions = [197, 198, 199, 200, 201, 202, 203, 204, 205, 206] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",
@@ -102,7 +102,8 @@ export function referenceCatalog(actual: Catalog): Catalog {
 				(object) =>
 					!owned.has(object.name) &&
 					!owned.has(object.tbl_name) &&
-					!(object.type === "trigger" && /^(authority_version|org_job_events)_/.test(object.name)),
+					!(object.type === "trigger" && /^(authority_version|org_job_events|agent_write_fence)_/.test(object.name)) &&
+					!(object.type === "view" && object.name === "agent_write_fence"),
 			)
 			.map((object) => {
 				if (object.name === "memory_artifacts_head_freshness_au")
