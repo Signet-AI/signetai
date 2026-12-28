@@ -190,7 +190,9 @@ Owner: `platform/daemon/src/transcripts/capture/owner.ts` (`record-turn`, `plan-
 
 A session that ends without a transcript file is finished from its stored text. That text is not a new snapshot: the row keeps its content unchanged, and only its completion is recorded. Normalizing it and merging it back made the two copies differ in one turn, and the merge then stored both. The session doubled on every end.
 
-A real snapshot is merged turn by turn (`mergeTranscriptContent`). Every stored turn and every snapshot turn stays, in order, and a turn both hold is stored once. A turn counts as the same only when a neighboring turn matches too, because a short reply such as "done" can occur in two different places. When it is unclear, both stay. Merging the same snapshot again changes nothing.
+A real snapshot is merged turn by turn (`mergeTranscriptContent`). Every stored turn and every snapshot turn stays, in order, and a turn both hold is stored once. A snapshot whose turns are all stored already, in the same order, changes nothing, so merging it again is safe. Otherwise a turn counts as the same only when a neighboring turn matches too, because a short reply such as "done" can occur in two different places. When it is unclear, both stay. Two replies that differ only in line breaks are the same turn, and the one with line breaks is kept.
+
+Text before the first role label has no label of its own, so it is merged separately and stays at the top. Anywhere else it would become part of the turn above it when the row is read again.
 
 Trap: never fall back to appending a whole snapshot. One differing turn is then enough to double the session, and the next merge starts from the doubled text.
 
