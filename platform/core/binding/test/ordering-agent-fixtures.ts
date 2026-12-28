@@ -1,4 +1,4 @@
-import { domainCall } from "@signet/core-binding";
+import { domainCall, type PurgeProgress } from "@signet/core-binding";
 import { type Context, type Fixtures, local, page, payload, scheduler, scope } from "./ordering-domain-fixtures";
 
 export function agentFixtures({ handle, now }: Context): Fixtures {
@@ -33,6 +33,25 @@ export function agentFixtures({ handle, now }: Context): Fixtures {
 			advancing = begin("next-fixture");
 			const { target, jobId, generation } = advancing;
 			return payload({ op: "agent.purgeNext", input: { jobId, generation, page } }, local, target);
+		},
+		"agent.purgeFinish": () => {
+			const { target, jobId, generation } = (advancing ??= begin("finish-fixture"));
+			db.prepare("UPDATE agent_purge_progress SET phase='artifacts',cursor=NULL WHERE job_id=?").run(jobId);
+			const progress: PurgeProgress = domainCall(handle, "agent.purgeNext", {
+				actor: scheduler,
+				target,
+				deadlineMs: 5000,
+				requestId: "plan-head-for-replay",
+				now,
+				input: { jobId, generation, page },
+			});
+			const head = progress.artifacts.find((artifact) => artifact.kind === "generatedHead");
+			if (!head) throw new Error("Head acknowledgement fixture did not reach a durable plan");
+			return payload(
+				{ op: "agent.purgeFinish", input: { jobId, generation, removedArtifacts: [head.key] } },
+				scheduler,
+				target,
+			);
 		},
 		"agent.purgeFail": () => {
 			const { target, jobId, generation } = advancing ?? begin("fail-fixture");
