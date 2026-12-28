@@ -8,10 +8,7 @@ import type {
 	TranscriptDeleteInput,
 	TranscriptLifecycleInput,
 } from "../../transcripts/store/lifecycle";
-import type {
-	CompactionSummaryOwnerInput,
-	SessionTranscriptWriteInput,
-} from "../../transcripts/store/session-transcripts";
+import type { SessionTranscriptWriteInput } from "../../transcripts/store/session-transcripts";
 import type { InventoryRecord, TranscriptCheckpoint } from "../../transcripts/import/scan";
 
 export type DbOwnerLane = "read" | "write" | "maintenance" | "verify";
@@ -630,10 +627,6 @@ export type DbOwnerRequest =
 	| {
 			readonly kind: "session_transcript_write";
 			readonly input: SessionTranscriptWriteInput;
-	  }
-	| {
-			readonly kind: "session_compaction_summary";
-			readonly input: CompactionSummaryOwnerInput;
 	  }
 	| { readonly kind: "dreaming_hygiene_attention"; readonly input: DbOwnerDreamingHygieneAttention }
 	| { readonly kind: "dreaming_surprisal_attention"; readonly input: DbOwnerDreamingSurprisalAttention }

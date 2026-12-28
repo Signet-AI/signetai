@@ -49,7 +49,6 @@ import type {
 	DbOwnerWorkloadClass,
 } from "./protocol";
 import type {
-	CompactionSummaryInput,
 	SessionTranscriptWriteInput,
 	writeSessionTranscriptRow,
 } from "../../transcripts/store/session-transcripts";
@@ -57,7 +56,6 @@ import { purgeAdmittedSourceLineageInTx, purgeSourceOwnedRowsInTx } from "../../
 import { commitTranscriptImportBatchInTx, purgeTranscriptImportSourceInTx } from "../../transcripts/import/commit";
 import { applyVectorRepairBatch } from "../../embeddings/vectors/repair-owner";
 import { MigrationControlBoundary } from "../maintenance/workspace-writer-barrier";
-import { requireWriteProject } from "../../memory/write-project";
 
 let isolatedTestAccessor: DbAccessor | null = null;
 export function registerDbOwnerIsolatedTestAccessor(accessor: DbAccessor): void {
@@ -278,13 +276,6 @@ async function executeInlineOwnerRequest(
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) =>
 			writeSessionTranscriptRow(db as WriteDb, request.input),
 		);
-	}
-	if (request.kind === "session_compaction_summary") {
-		const { commitCompactionSummaryInTx } = await import("../../transcripts/store/session-transcripts");
-		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			if (!("exec" in db)) throw new Error("Compaction summary requires owner write access");
-			return commitCompactionSummaryInTx(db, request.input);
-		});
 	}
 	if (request.kind === "transcript_bulk_commit") {
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
@@ -886,21 +877,6 @@ export async function dbOwnerTranscriptOperation<Result>(
 	options: DbOwnerSqlOptions,
 ): Promise<Result> {
 	return await submitWithAdmission<Result>(owner, request, { ...options, lane: "write" });
-}
-
-export async function dbOwnerCommitCompactionSummary(
-	owner: DbOwnerClient,
-	input: CompactionSummaryInput,
-	options: DbOwnerSqlOptions,
-): Promise<boolean> {
-	return await submitWithAdmission(
-		owner,
-		{
-			kind: "session_compaction_summary",
-			input: { ...input, project: requireWriteProject(input.project).toOwnerMessage() },
-		},
-		{ ...options, lane: "write", workloadClass: "foreground", estimatedWorkUnits: 1 },
-	);
 }
 
 export async function dbOwnerWriteSessionTranscript(

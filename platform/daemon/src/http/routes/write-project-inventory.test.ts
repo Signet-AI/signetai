@@ -31,10 +31,6 @@ const isUpdateFlag = 0x04;
 
 const memoryInsertSites: Readonly<Record<string, { readonly count: number; readonly reason: string }>> = {
 	"platform/daemon/src/memory/transactions.ts": { count: 1, reason: "txIngestEnvelope requires a WriteProject" },
-	"platform/daemon/src/transcripts/store/session-transcripts.ts": {
-		count: 1,
-		reason: "commitCompactionSummaryInTx revalidates the WriteProject message the owner receives",
-	},
 
 	"platform/core/crates/signet-core/src/migrations/legacy.rs": {
 		count: 2,
@@ -406,22 +402,11 @@ describe("memory-creating write route inventory", () => {
 
 		const sources = await daemonSources();
 		expect(sources.size).toBeGreaterThan(200);
-		expect(filesMatching(sources, /\bcommitCompactionSummaryInTx\b/)).toEqual(
-			["db/owner/runtime.ts", "db/owner/db-owner-worker.ts", "transcripts/store/session-transcripts.ts"].sort(),
-		);
-		expect(filesMatching(sources, /\bdbOwnerCommitCompactionSummary\b/)).toEqual(
-			["db/owner/runtime.ts", "transcripts/store/session-transcripts.ts"].sort(),
-		);
-		expect(filesMatching(sources, /\bsession_compaction_summary\b/)).toEqual(
-			["db/owner/protocol.ts", "db/owner/runtime.ts", "db/owner/db-owner-worker.ts"].sort(),
-		);
+		expect(filesMatching(sources, /\bcommitCompactionSummaryInTx\b/)).toEqual([]);
+		expect(filesMatching(sources, /\bdbOwnerCommitCompactionSummary\b/)).toEqual([]);
 		expect(filesMatching(sources, /\bnew WriteProject\b/)).toEqual(["memory/write-project.ts"]);
-		expect(filesMatching(sources, /\btoOwnerMessage\b/)).toEqual(
-			["db/owner/runtime.ts", "memory/write-project.ts"].sort(),
-		);
-		expect(filesMatching(sources, /\bfromOwnerMessage\b/)).toEqual(
-			["transcripts/store/session-transcripts.ts", "memory/write-project.ts"].sort(),
-		);
+		expect(filesMatching(sources, /\btoOwnerMessage\b/)).toEqual(["memory/write-project.ts"]);
+		expect(filesMatching(sources, /\bfromOwnerMessage\b/)).toEqual(["memory/write-project.ts"]);
 		expect(filesMatching(sources, /\bresolved_write_project\b/)).toEqual(["memory/write-project.ts"]);
 		expect(filesMatching(sources, /\bfromPrincipal\b/)).toEqual(
 			[...Object.keys(principalProjects), "memory/write-project.ts"].sort(),

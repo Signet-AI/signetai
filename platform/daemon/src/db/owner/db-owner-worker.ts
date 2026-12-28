@@ -767,14 +767,6 @@ export function runDbOwnerWorker(): void {
 		}
 	}
 
-	async function executeSessionCompactionSummary(
-		request: Extract<DbOwnerJob["request"], { readonly kind: "session_compaction_summary" }>,
-		context: JobExecutionContext,
-	): Promise<boolean> {
-		const { commitCompactionSummaryInTx } = await import("../../transcripts/store/session-transcripts");
-		return withBusyRetry(() => commitCompactionSummaryInTx(db, request.input), context);
-	}
-
 	function executeTranscriptBulkCommit(
 		request: Extract<DbOwnerJob["request"], { readonly kind: "transcript_bulk_commit" }>,
 		context: JobExecutionContext,
@@ -2045,8 +2037,6 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "session_transcript_write")
 			return await executeSessionTranscriptWrite(job.request, context);
-		if (job.request.kind === "session_compaction_summary")
-			return await executeSessionCompactionSummary(job.request, context);
 		if (job.request.kind === "dreaming_hygiene_attention") return executeDreamingHygieneAttention(job.request, context);
 		if (job.request.kind === "dreaming_surprisal_attention")
 			return executeDreamingSurprisalAttention(job.request, context);
