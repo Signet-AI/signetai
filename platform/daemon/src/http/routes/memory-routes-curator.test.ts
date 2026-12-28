@@ -462,13 +462,51 @@ describe("agents registered by memory writes", () => {
 	});
 });
 
-function postRemember(app: Hono, body: Record<string, unknown>): Promise<Response> | Response {
-	return app.request("/api/memory/remember", {
+function postRemember(
+	app: Hono,
+	body: Record<string, unknown>,
+	sessionKey?: string,
+	path = "/api/memory/remember",
+): Promise<Response> | Response {
+	return app.request(path, {
 		method: "POST",
-		headers: { "content-type": "application/json" },
+		headers: { "content-type": "application/json", ...(sessionKey ? { "x-signet-session-key": sessionKey } : {}) },
 		body: JSON.stringify(body),
 	});
 }
+
+it.each([
+	["hash", {}, {}, "/api/memory/remember", "session-a", "session-a"],
+	[
+		"source",
+		{ sourceId: "evidence-1" },
+		{ content: "Updated evidence" },
+		"/api/memory/remember",
+		"session-a",
+		"session-b",
+	],
+	[
+		"key",
+		{ sourceId: "evidence-1", idempotencyKey: "once" },
+		{ sourceId: "evidence-2" },
+		"/api/memory/remember",
+		"session-a",
+		"session-b",
+	],
+	["save alias", {}, {}, "/api/memory/save", undefined, "session-b"],
+] as const)("preserves Remember %s replay across session provenance", async (_, input, override, path, from, to) => {
+	const app = makeApp();
+	const body = { content: "A calibration checklist is kept by the door.", ...input };
+	const first = await postRemember(app, body, from, path);
+	expect(first.status).toBe(200);
+	const saved = await first.json();
+	const retry = await postRemember(app, { ...body, ...override }, to, path);
+	expect(retry.status).toBe(200);
+	expect(await retry.json()).toMatchObject({ id: saved.id, deduped: true });
+	expect(await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT id FROM memories").all())).toEqual([
+		{ id: saved.id },
+	]);
+});
 
 for (const [key, input, replay] of [
 	["content hash", {}, {}],
@@ -580,6 +618,23 @@ const rememberLongContent = Array.from(
 	{ length: 53 },
 	(_, index) => `Paragraph ${index} records the observed color of the calibration panel at the research station.`,
 ).join("\n\n");
+
+it("replays chunked Remember under session provenance without adding rows", async () => {
+	const app = makeApp();
+	const body = { content: rememberLongContent, idempotencyKey: "chunked-session-replay" };
+	const first = await postRemember(app, body, "session-a");
+	expect(first.status).toBe(200);
+	const saved = await first.json();
+	expect(saved).toMatchObject({ chunked: true });
+	expect(saved.ids.length).toBeGreaterThan(1);
+	for (const session of ["session-a", "session-b"]) {
+		const retry = await postRemember(app, body, session);
+		expect(retry.status).toBe(200);
+		expect(await retry.json()).toMatchObject({ ids: saved.ids, group_id: saved.group_id, deduped: true });
+	}
+	const stored = await getDbAccessor().withReadDbAsync((db) => db.prepare("SELECT id FROM memories ORDER BY id").all());
+	expect(stored).toEqual([...saved.ids].sort().map((id: string) => ({ id })));
+});
 
 it("retains dates and hints for every chunk and attaches one source transcript (#2440)", async () => {
 	const app = makeApp();

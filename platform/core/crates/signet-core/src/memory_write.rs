@@ -1109,17 +1109,16 @@ fn stored_revisions(
         text(partition.memory_scope),
         text(authority.user_id()),
         Value::Integer(i64::from(authority.local())),
-        text(scope.session_key.as_deref()),
         partition.source_type.into(),
     ];
     params.extend_from_slice(values);
     let predicate = match kind {
-        "key" => "m.idempotency_key=?10 AND (?6 IS NULL OR m.author_user_id=?6)",
+        "key" => "m.idempotency_key=?9 AND (?6 IS NULL OR m.author_user_id=?6)",
         "chunks" => {
-            "m.source_type='chunk' AND substr(m.idempotency_key,1,length(?10)+7)=?10||':chunk:' AND (?6 IS NULL OR m.author_user_id=?6)"
+            "m.source_type='chunk' AND substr(m.idempotency_key,1,length(?9)+7)=?9||':chunk:' AND (?6 IS NULL OR m.author_user_id=?6)"
         }
-        "source" => "m.source_id=?10 AND m.source_type=?9",
-        "hash" => "m.content_hash IN (SELECT value FROM json_each(?10))",
+        "source" => "m.source_id=?9 AND m.source_type=?8",
+        "hash" => "m.content_hash IN (SELECT value FROM json_each(?9))",
         _ => return Err(Error::Invalid("Invalid remember lookup".into())),
     };
     let labels = if authority.audience_user().is_some() {
@@ -1139,16 +1138,11 @@ fn stored_revisions(
     } else {
         1
     };
-    let session_match = if kind == "key" {
-        "(?8 IS NULL OR m.source_id IS NULL OR m.source_id IN (?8,'session:'||?8))"
-    } else {
-        "(?8 IS NULL OR m.source_id IN (?8,'session:'||?8))"
-    };
     tx.query(&format!("SELECT m.id,m.content,m.type,m.tags,m.pinned,m.importance,m.version,m.source_id,m.idempotency_key,m.content_hash,
         EXISTS(SELECT 1 FROM {store} e WHERE e.source_type='memory' AND e.source_id=m.id AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id
           AND e.content_hash IN (m.content_hash,m.content_hash||':'||m.scope) AND typeof(e.vector)='blob' AND e.dimensions>0 AND length(e.vector)=4*e.dimensions) AS embedded
         FROM memories m WHERE m.agent_id=?1 AND m.project IS ?2 AND m.compartment_id IS ?3 AND COALESCE(m.visibility,'global')=?4 AND m.scope IS ?5
-          AND (COALESCE(m.visibility,'global')='global' OR ?7 OR m.author_user_id=?6) AND m.is_deleted=0 AND {session_match}
+          AND (COALESCE(m.visibility,'global')='global' OR ?7 OR m.author_user_id=?6) AND m.is_deleted=0
           AND {predicate}{labels} ORDER BY m.id LIMIT {limit}"),Params::Positional(&params))
 }
 
@@ -1162,9 +1156,6 @@ fn opaque_author_replay(
     let Some(user) = permit.principal().and_then(|principal| principal.user_id()) else {
         return Ok(None);
     };
-    if scope.session_key.is_some() {
-        return Ok(None);
-    }
     let prior=tx.query("SELECT id FROM memories WHERE agent_id=?1 AND project IS ?2 AND COALESCE(visibility,'global')=?3 AND scope IS ?4
         AND idempotency_key=?5 AND author_user_id=?6 AND is_deleted=0 ORDER BY id LIMIT 1",Params::Positional(&[
         scope.agent_id.as_str().into(),text(scope.project.as_deref()),partition.visibility.into(),text(partition.memory_scope),key.into(),user.into(),
