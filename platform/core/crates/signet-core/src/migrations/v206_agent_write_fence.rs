@@ -1,4 +1,4 @@
-use super::{Artifacts, Context};
+use super::{Artifacts, Context, helpers::has_table};
 use crate::{Connection, Params, Result};
 
 pub(crate) const VIEW: &str = "agent_write_fence";
@@ -63,6 +63,9 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &Context) -> Result<()> {
          UNION ALL SELECT id AS agent_id FROM agents WHERE archived_at IS NOT NULL;"
     ))?;
     for (table, columns, targets) in conditions() {
+        if table == "embeddings" && !has_table(conn, table)? {
+            continue;
+        }
         let changed = columns
             .split(',')
             .map(|column| format!("NEW.{column} IS NOT OLD.{column}"))
@@ -117,6 +120,9 @@ fn verify(conn: &mut dyn Connection) -> Result<Option<String>> {
         Params::None,
     )?;
     for (table, _, _) in conditions() {
+        if table == "embeddings" && !has_table(conn, table)? {
+            continue;
+        }
         for action in ["insert", "retarget"] {
             let expected = trigger_name(table, action);
             if !(0..triggers.len()).any(|index| {
