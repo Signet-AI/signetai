@@ -245,7 +245,7 @@ export async function enqueueTranscriptCaptureJob(
 				{
 					input,
 					source,
-					stored: stored ?? null,
+					stored: stored ? { content: stored.content } : null,
 					sourceIdentity,
 					sourceSha256,
 					id,

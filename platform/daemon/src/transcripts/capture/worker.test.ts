@@ -783,9 +783,25 @@ describe("transcript capture worker", () => {
 			for (let index = 0; index < 3; index++) row("agent-b", "patient", "deferred");
 			for (let index = 0; index < 3; index++) row("agent-a", "quiet", "deferred");
 		});
-		await getDbAccessor().withWriteTxAsync((db) => {
-			transitionTranscriptCaptureInTx(db, { action: "promote", at: new Date().toISOString() });
-		});
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		await owner.submit(
+			{
+				kind: "domain",
+				ownerKind: "transcript_capture_transition",
+				command: {
+					op: "capture.promote",
+					payload: {
+						requestId: crypto.randomUUID(),
+						now: new Date().toISOString(),
+						deadlineMs: 5000,
+						actor: { kind: "scheduler" },
+						target: { kind: "workspace" },
+						input: { page: { limit: 32, cursor: null } },
+					},
+				},
+			},
+			{ lane: "write", operation: "capture.promote.fixture", deadlineMs: 5000 },
+		).result;
 		const statuses = getDbAccessor().withReadDb(
 			(db) =>
 				db
@@ -2048,6 +2064,7 @@ describe("transcript capture worker", () => {
 	it("replaces a changed generation instead of appending a second session row", async () => {
 		const base = {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "claude-code",
 			sessionKey: "session-ordered",
@@ -2799,6 +2816,7 @@ describe("transcript capture worker", () => {
 	it("recovery preserves durable outputs and provenance after a lease crashes before completion", async () => {
 		const capture = {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "session-restart",
@@ -3107,7 +3125,9 @@ describe("transcript capture worker", () => {
 	it("refuses a comparison proof when hashless finalized evidence changes before commit", async () => {
 		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 		const { prepareHookSnapshotComparison } = await import("./hook-uploads");
-		const { enqueueTranscriptCaptureInTx } = await import("./owner");
+		const { dbOwnerEnqueueTranscriptCapture } = await import("../../db/owner/runtime");
+		const { prepareCaptureAdmission } = await import("./owner");
+		const captureOwner = await getDbOwnerForAccessor(getDbAccessor());
 		const principalId = JSON.stringify(["local", "hashless-owner"]);
 		const stored = "User: original q\nAssistant: original a";
 		const body = Buffer.from(`${stored}\nUser: next turn\n`);
@@ -3166,6 +3186,7 @@ describe("transcript capture worker", () => {
 		const prepared = (comparison: Awaited<ReturnType<typeof prepareHookSnapshotComparison>>) => ({
 			input: {
 				basePath: dir,
+				workspaceRoots: [dir],
 				agentId: upload.agentId,
 				harness: upload.harness,
 				sessionKey: upload.sessionKey,
@@ -3197,13 +3218,13 @@ describe("transcript capture worker", () => {
 			});
 		await rewrite("User: ORIGINAL q\nAssistant: ORIGINAL a");
 		await expect(
-			getDbAccessor().withWriteTxAsync((db) => enqueueTranscriptCaptureInTx(db, prepared(stale))),
+			getDbAccessor().withWriteTxAsync((db) => prepareCaptureAdmission(db, prepared(stale))),
 		).rejects.toMatchObject({ code: "transcript_base_mismatch" });
 		await rewrite(stored);
 		const fresh = await prepareHookSnapshotComparison(upload);
 		expect(fresh?.result).toBe("extends");
 		expect(
-			typeof (await getDbAccessor().withWriteTxAsync((db) => enqueueTranscriptCaptureInTx(db, prepared(fresh)))),
+			typeof (await dbOwnerEnqueueTranscriptCapture(captureOwner, prepared(fresh), { operation: "capture.fixture" })),
 		).toBe("string");
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
@@ -3215,7 +3236,7 @@ describe("transcript capture worker", () => {
 	});
 	it("ends a snapshot whose JSON record exceeds the comparison cap with a durable receipt", async () => {
 		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
-		const { discardRejectedHookSnapshotInTx, enqueueTranscriptCaptureInTx } = await import("./owner");
+		const { discardRejectedHookSnapshotInTx, prepareCaptureAdmission } = await import("./owner");
 		const { cleanupRejectedHookSnapshot } = await import("./hook-uploads");
 		const principalId = JSON.stringify(["local", "record-owner"]);
 		const stored = "User: original q\nAssistant: original a";
@@ -3277,6 +3298,7 @@ describe("transcript capture worker", () => {
 		const prepared = {
 			input: {
 				basePath: dir,
+				workspaceRoots: [dir],
 				agentId: upload.agentId,
 				harness: upload.harness,
 				sessionKey: upload.sessionKey,
@@ -3304,7 +3326,7 @@ describe("transcript capture worker", () => {
 		};
 		const refused = await getDbAccessor().withWriteTxAsync((db) => {
 			try {
-				enqueueTranscriptCaptureInTx(db, prepared);
+				prepareCaptureAdmission(db, prepared);
 				return null;
 			} catch (error) {
 				if (!discardRejectedHookSnapshotInTx(db, prepared, error)) throw error;
@@ -3314,7 +3336,7 @@ describe("transcript capture worker", () => {
 		expect(refused).toMatchObject({ code: "transcript_record_too_large" });
 		await cleanupRejectedHookSnapshot(upload);
 		await expect(
-			getDbAccessor().withWriteTxAsync((db) => enqueueTranscriptCaptureInTx(db, { ...prepared, comparison: null })),
+			getDbAccessor().withWriteTxAsync((db) => prepareCaptureAdmission(db, { ...prepared, comparison: null })),
 		).rejects.toMatchObject({ code: "transcript_record_too_large" });
 		expect(
 			await getDbAccessor().withReadDbAsync((db) => ({

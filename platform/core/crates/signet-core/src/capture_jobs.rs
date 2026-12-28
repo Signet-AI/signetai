@@ -654,6 +654,302 @@ fn reconcile_uploads(
     })
 }
 
+fn authorize_enqueue(
+    _: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &EnqueueCaptureJobPayload,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    let p = &payload.prepared;
+    let input = &p.input;
+    if input.agent_id != scope.agent_id
+        || input.session_key != scope.session_key
+        || input.project != scope.project
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    if p.id.trim().is_empty()
+        || p.id.len() > 512
+        || p.source_identity.trim().is_empty()
+        || p.source_identity.len() > 4096
+        || p.source_identity.starts_with("live-turns:")
+        || p.source_identity.starts_with("live-index:")
+        || !(1..=20).contains(&p.max_attempts)
+        || input.harness.trim().is_empty()
+        || input.session_id.trim().is_empty()
+        || input.upload.is_some()
+        || p.source
+            .as_ref()
+            .is_some_and(|source| source.path.starts_with("signet-upload:"))
+    {
+        return Err(Error::Invalid("Invalid snapshot capture enqueue".into()));
+    }
+    parse_time(&input.captured_at)?;
+    parse_time(&p.created_at)?;
+    Ok(())
+}
+
+fn enqueue_snapshot(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &EnqueueCaptureJobPayload,
+) -> Result<Option<String>> {
+    let mut scope = permit.scope()?.clone();
+    let p = &payload.prepared;
+    let session = scope.session_key.as_deref().unwrap_or(&p.input.session_id);
+    if !capture_session_open(tx, &scope.agent_id, session, &p.input.captured_at, false)? {
+        return Ok(None);
+    }
+    scope.compartment_id = tx.portable_compartment(
+        &crate::compartments::CompartmentWriteScope {
+            agent_id: &scope.agent_id,
+            session_key: scope.session_key.as_deref(),
+            parent_compartment: scope.compartment_id,
+            principal_user_id: permit
+                .principal()
+                .and_then(|authority| authority.audience_user()),
+            ..Default::default()
+        },
+        permit.now(),
+    )?;
+    enqueue_row(tx, &scope, p)
+}
+
+fn authorize_hook_enqueue(
+    _: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &EnqueueHookCapturePayload,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    let p = &payload.prepared;
+    let input = &p.input;
+    let upload = input.upload.as_ref().ok_or(Error::AuthorityChanged)?;
+    let source = p.source.as_ref().ok_or(Error::AuthorityChanged)?;
+    if input.agent_id != scope.agent_id
+        || input.session_key != scope.session_key
+        || input.project != scope.project
+        || upload.agent_id != scope.agent_id
+        || Some(upload.session_key.as_str()) != scope.session_key.as_deref()
+        || upload.harness != input.harness
+        || source.path != format!("signet-upload:{}", upload.file_id)
+        || p.source_identity.starts_with("live-turns:")
+        || p.source_identity.starts_with("live-index:")
+        || !(1..=20).contains(&p.max_attempts)
+        || p.id.trim().is_empty()
+        || p.source_identity.trim().is_empty()
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    parse_time(&input.captured_at)?;
+    parse_time(&p.created_at)?;
+    Ok(())
+}
+
+fn enqueue_hook(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &EnqueueHookCapturePayload,
+) -> Result<Option<String>> {
+    let mut scope = permit.scope()?.clone();
+    let p = &payload.prepared;
+    let upload = p.input.upload.as_ref().ok_or(Error::AuthorityChanged)?;
+    let source = p.source.as_ref().ok_or(Error::AuthorityChanged)?;
+    let sha = p.source_sha256.as_deref().ok_or(Error::AuthorityChanged)?;
+    let bind = [
+        upload.file_id.as_str().into(),
+        upload.agent_id.as_str().into(),
+        upload.principal_id.as_str().into(),
+        upload.credential_kind.as_str().into(),
+        upload.credential_id.as_str().into(),
+        upload.harness.as_str().into(),
+        upload.session_key.as_str().into(),
+    ];
+    let rows = tx.query("SELECT u.storage_state,u.result_json,u.boundary,u.base_offset,u.base_sha256,u.sha256,u.upload_size,u.upload_generation,
+      h.generation AS head_generation,h.upload_id AS head_upload_id,h.size_bytes AS head_size,h.sha256 AS head_sha,h.principal_id AS head_principal,h.harness AS head_harness
+      FROM hook_transcript_uploads u LEFT JOIN hook_transcript_heads h ON h.agent_id=u.agent_id AND h.session_key=u.session_key
+      WHERE u.id=?1 AND u.agent_id=?2 AND u.principal_id=?3 AND u.credential_kind=?4 AND u.credential_id=?5 AND u.harness=?6 AND u.session_key=?7",
+      Params::Positional(&bind))?;
+    let text = |name| rows.first(name).and_then(Value::as_str);
+    let int = |name| rows.first(name).and_then(Value::as_i64);
+    if let Some(receipt) = text("result_json") {
+        let receipt: serde_json::Value =
+            serde_json::from_str(receipt).map_err(|_| Error::AuthorityChanged)?;
+        return Ok(receipt
+            .get("transcriptCaptureJobId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned));
+    }
+    let base = int("base_offset").ok_or(Error::AuthorityChanged)?;
+    let size = int("upload_size")
+        .and_then(|n| n.checked_add(base))
+        .ok_or(Error::AuthorityChanged)?;
+    let generation = int("head_generation")
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(Error::AuthorityChanged)?;
+    if text("storage_state") != Some("sealed")
+        || Some(source.size_bytes) != u64::try_from(size).ok()
+        || source.mtime_ms != generation as f64
+        || (base == 0 && text("sha256") != Some(sha))
+        || (base > 0 && (int("head_size") != Some(base) || text("head_sha") != text("base_sha256")))
+        || int("head_generation").is_some()
+            && (text("head_principal") != Some(upload.principal_id.as_str())
+                || text("head_harness") != Some(upload.harness.as_str()))
+        || p.snapshot_base_id
+            .as_deref()
+            .is_some_and(|expected| text("head_upload_id") != Some(expected))
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    if !capture_session_open(
+        tx,
+        &scope.agent_id,
+        &upload.session_key,
+        &p.input.captured_at,
+        false,
+    )? {
+        return Ok(None);
+    }
+    scope.compartment_id = tx.portable_compartment(
+        &crate::compartments::CompartmentWriteScope {
+            agent_id: &scope.agent_id,
+            session_key: scope.session_key.as_deref(),
+            parent_compartment: scope.compartment_id,
+            principal_user_id: permit
+                .principal()
+                .and_then(|authority| authority.audience_user()),
+            ..Default::default()
+        },
+        permit.now(),
+    )?;
+    let id = enqueue_row(tx, &scope, p)?.ok_or(Error::AuthorityChanged)?;
+    let mut receipt = serde_json::json!({"memoriesSaved":0,"queued":true,"preserveFinalizedHistory":p.preserve_finalized_history==Some(true),
+        "transcriptOffset":size,"transcriptSha256":sha,"transcriptCaptureJobId":&id});
+    if p.canonical_base == Some(true) {
+        receipt["canonicalBase"] = true.into();
+    }
+    if let Some(base) = &p.snapshot_base_id {
+        receipt["baseUploadId"] = base.as_str().into();
+    }
+    let params = [
+        bind.as_slice(),
+        &[size.into(), sha.into(), receipt.to_string().into()],
+    ]
+    .concat();
+    let changed = tx.query("UPDATE hook_transcript_uploads SET snapshot_generation=upload_generation,snapshot_size=?8,snapshot_sha256=?9,
+      content_hash=?9,size_bytes=?8,storage_state='consumed',result_json=?10,
+      reserved_bytes=(SELECT COALESCE(SUM(length(content)),0) FROM hook_transcript_chunks WHERE file_id=?1 AND agent_id=?2), updated_at=datetime('now')
+      WHERE id=?1 AND agent_id=?2 AND principal_id=?3 AND credential_kind=?4 AND credential_id=?5 AND harness=?6 AND session_key=?7
+      AND storage_state='sealed' RETURNING id",Params::Positional(&params))?;
+    if changed.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    tx.execute("INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed)
+      VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(agent_id,session_key) DO UPDATE SET upload_id=excluded.upload_id,size_bytes=excluded.size_bytes,
+      sha256=excluded.sha256,generation=excluded.generation,closed=excluded.closed",
+      Params::Positional(&[upload.agent_id.as_str().into(),upload.session_key.as_str().into(),upload.principal_id.as_str().into(),upload.harness.as_str().into(),
+          upload.file_id.as_str().into(),size.into(),sha.into(),generation.into(),i64::from(text("boundary")==Some("final")).into()]))?;
+    Ok(Some(id))
+}
+
+fn enqueue_row(tx: &mut Tx<'_>, scope: &DomainScope, p: &CaptureEnqueue) -> Result<Option<String>> {
+    let input = &p.input;
+    let old = tx.query("SELECT id,status,source_size_bytes,source_mtime_ms,source_sha256,completed_at,ended_at,session_key,project,compartment_id
+      FROM transcript_capture_jobs WHERE agent_id=? AND source_identity=? ORDER BY created_at,id LIMIT 1",
+      Params::Positional(&[scope.agent_id.as_str().into(),p.source_identity.as_str().into()]))?;
+    let text = |name| old.first(name).and_then(Value::as_str);
+    let status = text("status");
+    if !old.is_empty()
+        && (text("session_key") != scope.session_key.as_deref()
+            || text("project") != scope.project.as_deref()
+            || old.first("compartment_id").and_then(Value::as_i64) != scope.compartment_id)
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    let prior = text("id");
+    let id = prior.unwrap_or(&p.id);
+    let size = p
+        .source
+        .as_ref()
+        .map(|s| i64::try_from(s.size_bytes))
+        .transpose()
+        .map_err(|_| Error::Invalid("Invalid snapshot size".into()))?;
+    let mtime = p.source.as_ref().map(|s| s.mtime_ms);
+    let old_mtime = old.first("source_mtime_ms").and_then(|v| match v {
+        Value::Real(n) => Some(*n),
+        Value::Integer(n) => Some(*n as f64),
+        _ => None,
+    });
+    let same = prior.is_some()
+        && if p.source.is_some() {
+            matches!(status, Some("pending" | "processing"))
+                && old.first("source_size_bytes").and_then(Value::as_i64) == size
+                && old_mtime == mtime
+        } else {
+            text("source_sha256") == p.source_sha256.as_deref()
+        };
+    if status == Some("dead") || same {
+        return Ok(Some(id.to_owned()));
+    }
+    let raw = input.raw_transcript.as_ref().and_then(|t| t.as_deref());
+    let canonical = input.transcript.trim().is_empty()
+        && raw.is_none_or(|s| s.trim().is_empty())
+        && p.stored.as_ref().is_some_and(|s| !s.content.is_empty());
+    let (transcript, raw) = if p.source.is_some() || canonical {
+        ("", None)
+    } else {
+        (input.transcript.as_str(), raw)
+    };
+    let payload_bytes = transcript.len() + raw.map_or(0, str::len);
+    if payload_bytes > 4 * 1024 * 1024 {
+        return Err(Error::Invalid(
+            "inline transcript capture exceeds 4194304 bytes; provide transcriptPath".into(),
+        ));
+    }
+    let budget = tx.query("SELECT COALESCE(SUM(length(CAST(transcript AS BLOB))+length(CAST(COALESCE(raw_transcript,'') AS BLOB))),0) AS bytes
+      FROM transcript_capture_jobs WHERE agent_id=?1 AND id<>?2 AND (status IN ('pending','deferred','processing') OR (status='failed' AND attempts<max_attempts))",
+      Params::Positional(&[scope.agent_id.as_str().into(),id.into()]))?;
+    if usize::try_from(
+        budget
+            .first("bytes")
+            .and_then(Value::as_i64)
+            .ok_or(Error::AuthorityChanged)?,
+    )
+    .unwrap_or(usize::MAX)
+    .saturating_add(payload_bytes)
+        > 64 * 1024 * 1024
+    {
+        return Err(Error::Invalid(
+            "inline transcript capture budget exceeded (67108864 bytes)".into(),
+        ));
+    }
+    let completed = if p.source.is_some() && (input.upload.is_none() || text("ended_at").is_some())
+    {
+        text("completed_at")
+    } else {
+        None
+    };
+    let rows = tx.query("INSERT INTO transcript_capture_jobs(id,agent_id,harness,session_key,session_id,project,compartment_id,transcript,raw_transcript,transcript_path,
+      source_identity,source_sha256,source_size_bytes,source_mtime_ms,captured_at,ended_at,status,max_attempts,created_at,updated_at,lifecycle_token)
+      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,'pending',?17,?18,?18,
+        lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' ||
+          substr('89ab',1+(random() & 3),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6))))
+      ON CONFLICT(id) DO UPDATE SET harness=excluded.harness,session_id=excluded.session_id,transcript=excluded.transcript,raw_transcript=excluded.raw_transcript,
+        transcript_path=excluded.transcript_path,source_sha256=excluded.source_sha256,source_size_bytes=excluded.source_size_bytes,source_mtime_ms=excluded.source_mtime_ms,
+        source_format=NULL,audit_path=NULL,captured_at=excluded.captured_at,ended_at=excluded.ended_at,summary_status='not_requested',
+        status=CASE WHEN status='quarantined' THEN status ELSE 'pending' END, attempts=CASE WHEN status='quarantined' THEN attempts ELSE 0 END,
+        max_attempts=excluded.max_attempts,completed_at=?19,next_attempt_at=NULL,failure_phase=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,
+        error=CASE WHEN instr(error,'crashed_daemon (')=1 THEN error END,updated_at=excluded.updated_at
+      WHERE agent_id=excluded.agent_id AND source_identity=excluded.source_identity AND session_key IS excluded.session_key AND project IS excluded.project AND compartment_id IS excluded.compartment_id RETURNING id",
+      Params::Positional(&[id.into(),scope.agent_id.as_str().into(),input.harness.as_str().into(),scope.session_key.as_deref().into(),input.session_id.as_str().into(),scope.project.as_deref().into(),scope.compartment_id.into(),
+         transcript.into(),raw.into(),p.source.as_ref().map(|s|s.path.as_str()).into(),p.source_identity.as_str().into(),p.source_sha256.as_deref().into(),size.into(),mtime.map_or(Value::Null,Value::Real),
+         input.captured_at.as_str().into(),input.ended_at.as_deref().into(),i64::from(p.max_attempts).into(),p.created_at.as_str().into(),completed.into()]))?;
+    if rows.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(Some(id.to_owned()))
+}
+
 fn live_session(scope: &DomainScope) -> Result<&str> {
     scope
         .session_key
@@ -662,21 +958,25 @@ fn live_session(scope: &DomainScope) -> Result<&str> {
 }
 
 fn live_session_open(tx: &mut Tx<'_>, scope: &DomainScope, at: &str) -> Result<bool> {
-    let session = live_session(scope)?;
+    capture_session_open(tx, &scope.agent_id, live_session(scope)?, at, true)
+}
+
+fn capture_session_open(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    session: &str,
+    at: &str,
+    live: bool,
+) -> Result<bool> {
     let normalized = session
         .trim()
         .strip_prefix("session:")
         .unwrap_or(session.trim());
     let row = tx.query(
-        "SELECT blocked=0 AND ended=0 AND phase='complete' AND julianday(?3)>julianday(watermark)
+        "SELECT blocked=0 AND (?5=0 OR ended=0) AND phase='complete' AND julianday(?3)>julianday(watermark)
           AND julianday(?3)>=julianday(opened_at) AS allowed FROM session_transcript_deletions
           WHERE agent_id=?1 AND session_key IN (?2,?4) ORDER BY session_key=?2 DESC LIMIT 1",
-        Params::Positional(&[
-            scope.agent_id.as_str().into(),
-            session.into(),
-            at.into(),
-            normalized.into(),
-        ]),
+        Params::Positional(&[agent.into(),session.into(),at.into(),normalized.into(),i64::from(live).into()]),
     )?;
     Ok(row.is_empty() || row.first("allowed").and_then(Value::as_i64) == Some(1))
 }
@@ -1126,14 +1426,22 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         rehydrate_lease
     ),
     domain_registration!(
+        Write,
+        DomainWriteOperation,
         EnqueueCaptureJob,
         Option<String>,
-        "transcript_capture_enqueue"
+        "transcript_capture_enqueue",
+        authorize_enqueue,
+        enqueue_snapshot
     ),
     domain_registration!(
+        Write,
+        DomainWriteOperation,
         EnqueueHookCapture,
         Option<String>,
-        "transcript_capture_enqueue"
+        "transcript_capture_enqueue",
+        authorize_hook_enqueue,
+        enqueue_hook
     ),
     domain_registration!(
         Write,

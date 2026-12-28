@@ -39,7 +39,70 @@ export function captureFixtures({ handle, now }: Context): Fixtures {
 			{ kind: "agent", scope: grant.scope },
 		);
 	};
+	const snapshot = (sessionKey: string) => ({
+		input: {
+			agentId: "fixture",
+			sessionId: sessionKey,
+			sessionKey,
+			harness: "codex",
+			project: null,
+			transcript: "evidence",
+			capturedAt: now,
+			endedAt: now,
+			basePath: "/scratch",
+			workspaceRoots: ["/scratch"],
+		},
+		source: null,
+		stored: null,
+		sourceIdentity: `snapshot:${sessionKey}`,
+		sourceSha256: "evidence-hash",
+		id: `capture-${sessionKey}`,
+		createdAt: now,
+		maxAttempts: 5,
+		comparison: null,
+	});
 	return {
+		"capture.enqueue": () =>
+			payload(
+				{ op: "capture.enqueue", input: { prepared: snapshot("ordering-snapshot") } },
+				undefined,
+				destination("ordering-snapshot"),
+			),
+		"capture.enqueueHook": () => {
+			const sessionKey = "ordering-upload";
+			const hash = "a".repeat(64);
+			db.prepare(
+				"INSERT INTO hook_transcript_uploads(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,storage_state) VALUES ('ordering-upload','fixture','principal','local','local','codex',?,?,4,'sealed')",
+			).run(sessionKey, hash);
+			const prepared = snapshot(sessionKey);
+			return payload(
+				{
+					op: "capture.enqueueHook",
+					input: {
+						prepared: {
+							...prepared,
+							source: { path: "signet-upload:ordering-upload", sizeBytes: 4, mtimeMs: 1 },
+							sourceSha256: hash,
+							input: {
+								...prepared.input,
+								upload: {
+									kind: "hook",
+									agentId: "fixture",
+									fileId: "ordering-upload",
+									principalId: "principal",
+									credentialKind: "local",
+									credentialId: "local",
+									harness: "codex",
+									sessionKey,
+								},
+							},
+						},
+					},
+				},
+				undefined,
+				destination(sessionKey),
+			);
+		},
 		"capture.recordLivePrompt": () =>
 			payload(
 				{

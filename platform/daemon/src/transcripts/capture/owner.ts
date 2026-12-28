@@ -34,15 +34,10 @@ export interface CaptureEnqueueInput {
 		readonly result: "extends" | "rewrite" | "unavailable" | "record_too_large";
 	} | null;
 }
-const MAX_INLINE_CAPTURE_BYTES = 4 * 1024 * 1024;
 const MAX_INLINE_CAPTURE_TOTAL_BYTES = 64 * 1024 * 1024;
 export const CAPTURE_LOCK_BACKOFF_MS = 5_000;
 export const LIVE_INDEX_IDENTITY_PREFIX = "live-index:";
 export const LIVE_INDEX_RANGE_SQL = "source_identity >= 'live-index:' AND source_identity < 'live-index;'";
-const CRASH_REASON_PREFIX = "crashed_daemon (";
-export const CRASH_MARKER_SQL = `substr(COALESCE(error, ''), 1, ${CRASH_REASON_PREFIX.length}) = '${CRASH_REASON_PREFIX}'`;
-const scalarString = (value: unknown): string | null =>
-	typeof value === "string" && value.trim().length > 0 ? value : null;
 function inlineBytes(transcript: string, raw: string | null): number {
 	return Buffer.byteLength(transcript) + Buffer.byteLength(raw ?? "");
 }
@@ -63,114 +58,6 @@ export class TranscriptCaptureBacklogFullError extends Error {
 		super(`inline transcript capture budget exceeded (${limitBytes} bytes)`);
 		this.name = "TranscriptCaptureBacklogFullError";
 	}
-}
-function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
-	const { input, source, stored, sourceIdentity, sourceSha256, id, createdAt, maxAttempts } = prepared;
-	const rawTranscript = input.rawTranscript ?? null;
-	let resolvedId: string | null = id;
-	const existing = prepareTypedStatement<{
-		id: string;
-		status: string;
-		source_sha256: string | null;
-		source_size_bytes: number | null;
-		source_mtime_ms: number | null;
-		completed_at: string | null;
-		ended_at: string | null;
-	}>(
-		db,
-		`SELECT id, status, source_sha256, source_size_bytes, source_mtime_ms, completed_at, ended_at FROM transcript_capture_jobs WHERE agent_id = ? AND source_identity = ? ORDER BY created_at ASC LIMIT 1`,
-	).get(input.agentId, sourceIdentity);
-	resolvedId = scalarString(existing?.id) ?? id;
-	if (existing?.status === "dead") return resolvedId;
-	const sameGeneration =
-		Boolean(existing?.id) &&
-		(source
-			? (existing?.status === "pending" || existing?.status === "processing") &&
-				existing?.source_size_bytes === source.sizeBytes &&
-				existing?.source_mtime_ms === source.mtimeMs
-			: existing?.source_sha256 === sourceSha256);
-	if (sameGeneration) return resolvedId;
-
-	const canonicalAvailable =
-		!source && input.transcript.trim().length === 0 && !rawTranscript?.trim() && Boolean(stored?.content);
-	const storedTranscript = source || canonicalAvailable ? "" : input.transcript;
-	const storedRaw = source || canonicalAvailable ? null : rawTranscript;
-	const payloadBytes = inlineBytes(storedTranscript, storedRaw);
-	if (payloadBytes > MAX_INLINE_CAPTURE_BYTES) {
-		throw new Error(`inline transcript capture exceeds ${MAX_INLINE_CAPTURE_BYTES} bytes; provide transcriptPath`);
-	}
-	if (
-		existingInlineBytes(db, input.agentId, existing?.id ? String(existing.id) : null) + payloadBytes >
-		MAX_INLINE_CAPTURE_TOTAL_BYTES
-	) {
-		throw new TranscriptCaptureBacklogFullError(MAX_INLINE_CAPTURE_TOTAL_BYTES);
-	}
-	const preservedCompletedAt =
-		source && (!input.upload || existing?.ended_at !== null) ? scalarString(existing?.completed_at) : null;
-
-	const capturedAt = input.capturedAt;
-	if (existing?.id) {
-		db.prepare(
-			`UPDATE transcript_capture_jobs
-		 SET harness = ?, session_key = ?, session_id = ?, project = ?,
-		     transcript = ?, raw_transcript = ?, transcript_path = ?,
-		     source_sha256 = ?, source_size_bytes = ?, source_mtime_ms = ?,
-		     source_format = NULL, audit_path = NULL, captured_at = ?, ended_at = ?,
-		     summary_status = 'not_requested',
-		     status = CASE WHEN status = 'quarantined' THEN 'quarantined' ELSE 'pending' END,
-		     attempts = CASE WHEN status = 'quarantined' THEN attempts ELSE 0 END,
-		     max_attempts = ?, completed_at = ?, next_attempt_at = NULL, failure_phase = NULL,
-		     error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE NULL END, updated_at = ?
-		 WHERE id = ?`,
-		).run(
-			input.harness,
-			input.sessionKey,
-			input.sessionId,
-			input.project,
-			storedTranscript,
-			storedRaw,
-			source?.path ?? null,
-			sourceSha256,
-			source?.sizeBytes ?? null,
-			source?.mtimeMs ?? null,
-			capturedAt,
-			input.endedAt,
-			maxAttempts,
-			preservedCompletedAt,
-			createdAt,
-			resolvedId,
-		);
-		return resolvedId;
-	}
-	db.prepare(
-		`INSERT INTO transcript_capture_jobs (
-		id, agent_id, harness, session_key, session_id, project, transcript, raw_transcript,
-		transcript_path, source_identity, source_sha256, source_size_bytes, source_mtime_ms,
-		source_format, audit_path, captured_at, ended_at, summary_status, status, attempts,
-		max_attempts, created_at, updated_at, lifecycle_token
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'not_requested', 'pending', 0, ?, ?, ?, ?)`,
-	).run(
-		id,
-		input.agentId,
-		input.harness,
-		input.sessionKey,
-		input.sessionId,
-		input.project,
-		storedTranscript,
-		storedRaw,
-		source?.path ?? null,
-		sourceIdentity,
-		sourceSha256,
-		source?.sizeBytes ?? null,
-		source?.mtimeMs ?? null,
-		capturedAt,
-		input.endedAt,
-		maxAttempts,
-		createdAt,
-		createdAt,
-		randomUUID(),
-	);
-	return resolvedId;
 }
 function distinctLiveTimes(
 	db: WriteDb,
@@ -399,22 +286,6 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 	if (row.base_offset > 0) copyChunks(scope.fileId, row.upload_generation, row.upload_size);
 	const sha256 = row.base_offset > 0 ? hash.digest("hex") : prepared.sourceSha256;
 	if (!sha256) throw new Error("Missing snapshot checksum");
-	db.prepare(
-		`UPDATE hook_transcript_uploads SET snapshot_generation = ?,snapshot_size = ?,snapshot_sha256 = ?,content_hash = ?,size_bytes = ? WHERE ${filter.sql}`,
-	).run(row.upload_generation, fullSize, sha256, sha256, fullSize, ...filter.params);
-	db.prepare(
-		"INSERT INTO hook_transcript_heads(agent_id,session_key,principal_id,harness,upload_id,size_bytes,sha256,generation,closed) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(agent_id,session_key) DO UPDATE SET upload_id = excluded.upload_id,size_bytes = excluded.size_bytes,sha256 = excluded.sha256,generation = excluded.generation,closed = excluded.closed",
-	).run(
-		scope.agentId,
-		scope.sessionKey,
-		scope.principalId,
-		scope.harness,
-		scope.fileId,
-		fullSize,
-		sha256,
-		version,
-		row.boundary === "final" ? 1 : 0,
-	);
 	return {
 		...prepared,
 		source: { ...prepared.source, sizeBytes: fullSize, mtimeMs: version },
@@ -440,7 +311,12 @@ export function discardRejectedHookSnapshotInTx(db: WriteDb, prepared: CaptureEn
 	return true;
 }
 
-export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
+export function prepareCaptureAdmission(
+	db: WriteDb,
+	prepared: CaptureEnqueueInput,
+):
+	| { readonly kind: "prepared"; readonly prepared: CaptureEnqueueInput }
+	| { readonly kind: "receipt"; readonly id: string | null } {
 	const scope = prepared.input.upload;
 	const filter = scope ? stagedScopeFilter(scope, "") : null;
 	if (
@@ -467,36 +343,16 @@ export function enqueueTranscriptCaptureInTx(db: WriteDb, prepared: CaptureEnque
 			if (typeof result !== "object" || result === null || !("queued" in result))
 				throw new Error("Invalid upload receipt");
 			if ("reason" in result) throwRejectedSnapshotReason(result.reason);
-			if (result.queued === false) return null;
+			if (result.queued === false) return { kind: "receipt", id: null };
 			if ("transcriptCaptureJobId" in result && typeof result.transcriptCaptureJobId === "string")
-				return result.transcriptCaptureJobId;
+				return { kind: "receipt", id: result.transcriptCaptureJobId };
 			throw new Error("Invalid upload receipt");
 		}
 		if (row.storage_state !== "sealed") throw new Error("Transcript upload is not sealed");
 		if (row.sha256 !== prepared.sourceSha256 || row.upload_size !== prepared.source?.sizeBytes)
 			throw new Error("Transcript upload metadata mismatch");
 	}
-	if (!admitSessionTranscriptInDb(db, prepared.input)) return null;
-	prepared = composeHookSnapshot(db, prepared);
-	const id = enqueue(db, prepared);
-	if (filter) {
-		const receipt = JSON.stringify({
-			memoriesSaved: 0,
-			queued: Boolean(id),
-			...(prepared.canonicalBase ? { canonicalBase: true } : {}),
-			preserveFinalizedHistory: prepared.preserveFinalizedHistory === true,
-			...(prepared.snapshotBaseId ? { baseUploadId: prepared.snapshotBaseId } : {}),
-			transcriptOffset: prepared.source?.sizeBytes,
-			transcriptSha256: prepared.sourceSha256,
-			...(id ? { transcriptCaptureJobId: id } : {}),
-		});
-		const published = prepareTypedStatement<{ id: string }>(
-			db,
-			`UPDATE hook_transcript_uploads SET storage_state = CASE WHEN ? IS NULL THEN 'sealed' ELSE 'consumed' END, result_json = ?, reserved_bytes = CASE WHEN ? IS NULL THEN reserved_bytes ELSE (SELECT COALESCE(SUM(length(content)),0) FROM hook_transcript_chunks WHERE file_id = hook_transcript_uploads.id AND agent_id = hook_transcript_uploads.agent_id) END, updated_at = datetime('now') WHERE ${filter.sql} AND storage_state = 'sealed' RETURNING id`,
-		).get(id, receipt, id, ...filter.params);
-		if (!published) throw new Error("Transcript upload receipt was not published");
-	}
-	return id;
+	return { kind: "prepared", prepared: composeHookSnapshot(db, prepared) };
 }
 
 interface HookUploadPurgeBatch {
@@ -635,7 +491,6 @@ function recordLiveTurnInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRe
 		})
 	)
 		return "rejected";
-	promoteDeferredLiveTurnsInTx(db, intent.agentId, at);
 	const dropped =
 		existingInlineBytes(db, intent.agentId, null) + inlineBytes(intent.transcript, intent.rawTranscript) >
 		MAX_INLINE_CAPTURE_TOTAL_BYTES;
@@ -679,73 +534,6 @@ function recordLiveTurnInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRe
 	if (dropped) return "dropped";
 	if (deferred) return "deferred";
 	return status === "processing" ? "inline" : "pending";
-}
-const PROMOTE_AGENTS_PER_PASS = 32;
-const PROMOTE_PER_AGENT = 32;
-const PROMOTE_AGENT_SCAN = 4096;
-const PROMOTE_WINDOW = 256;
-function deferredLiveTurnAgentsInDb(db: WriteDb): string[] {
-	return prepareTypedStatement<{ id: string }>(
-		db,
-		`WITH RECURSIVE ids(id) AS (
-			SELECT (SELECT MIN(agent_id) FROM transcript_capture_jobs)
-			UNION ALL
-			SELECT (SELECT MIN(agent_id) FROM transcript_capture_jobs WHERE agent_id > ids.id) FROM ids WHERE ids.id IS NOT NULL
-			LIMIT ${PROMOTE_AGENT_SCAN}
-		)
-		SELECT id FROM ids
-		WHERE id IS NOT NULL
-			AND EXISTS (SELECT 1 FROM transcript_capture_jobs d WHERE d.agent_id = ids.id AND d.status = 'deferred' AND ${LIVE_TURNS_RANGE_SQL})
-			AND (SELECT COUNT(*) FROM transcript_capture_jobs p WHERE p.agent_id = ids.id AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL}) < ${LIVE_TURN_AGENT_LIMIT}
-		ORDER BY (SELECT MIN(created_at) FROM transcript_capture_jobs d WHERE d.agent_id = ids.id AND d.status = 'deferred' AND ${LIVE_TURNS_RANGE_SQL}), id
-		LIMIT ${PROMOTE_AGENTS_PER_PASS}`,
-	)
-		.all()
-		.map((row) => row.id);
-}
-function promoteAgentDeferredLiveTurnsInDb(db: WriteDb, agentId: string, at: string): number {
-	const counts = prepareTypedStatement<{ session_key: string | null; count: number }>(
-		db,
-		`SELECT session_key, COUNT(*) AS count FROM transcript_capture_jobs WHERE agent_id = ? AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL} GROUP BY session_key`,
-	).all(agentId);
-	let agentLoad = counts.reduce((total, entry) => total + entry.count, 0);
-	if (agentLoad >= LIVE_TURN_AGENT_LIMIT) return 0;
-	const sessions = new Map(counts.map((entry) => [entry.session_key, entry.count]));
-	const rows = prepareTypedStatement<{ id: string; session_key: string | null }>(
-		db,
-		`SELECT id, session_key FROM (
-			SELECT id, session_key, created_at, ROW_NUMBER() OVER (PARTITION BY session_key ORDER BY created_at ASC, id ASC) AS position
-			FROM transcript_capture_jobs WHERE agent_id = ? AND status = 'deferred' AND ${LIVE_TURNS_RANGE_SQL}
-		) WHERE position <= ${LIVE_TURN_SESSION_LIMIT} ORDER BY created_at ASC, id ASC LIMIT ${PROMOTE_WINDOW}`,
-	).all(agentId);
-	const blocked = new Set<string | null>();
-	let promoted = 0;
-	for (const row of rows) {
-		if (promoted >= PROMOTE_PER_AGENT || agentLoad >= LIVE_TURN_AGENT_LIMIT) break;
-		if (blocked.has(row.session_key)) continue;
-		const session = sessions.get(row.session_key) ?? 0;
-		if (session >= LIVE_TURN_SESSION_LIMIT) {
-			blocked.add(row.session_key);
-			continue;
-		}
-		if (
-			!prepareTypedStatement<{ id: string }>(
-				db,
-				"UPDATE transcript_capture_jobs SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'deferred' RETURNING id",
-			).get(at, row.id)
-		) {
-			blocked.add(row.session_key);
-			continue;
-		}
-		agentLoad++;
-		sessions.set(row.session_key, session + 1);
-		promoted++;
-	}
-	return promoted;
-}
-export function promoteDeferredLiveTurnsInTx(db: WriteDb, agentId: string | null, at: string): number {
-	const agents = agentId === null ? deferredLiveTurnAgentsInDb(db) : [agentId];
-	return agents.reduce((total, agent) => total + promoteAgentDeferredLiveTurnsInDb(db, agent, at), 0);
 }
 export const LIVE_TURNS_RANGE_SQL = "source_identity >= 'live-turns:' AND source_identity < 'live-turns;'";
 export const PROGRESSING_LIVE_TURN_SQL =
@@ -979,7 +767,6 @@ export type CaptureTransitionInput =
 	| ({ readonly action: "quarantined" } & CaptureCountInput)
 	| ({ readonly action: "stuck-sessions" } & CaptureCountInput)
 	| ({ readonly action: "dropped" } & CaptureCountInput)
-	| { readonly action: "promote"; readonly at: string }
 	| ({ readonly action: "waiting"; readonly olderThan: string } & CaptureCountInput)
 	| { readonly action: "abandon-turn"; readonly job: CaptureGeneration }
 	| { readonly action: "defer-turn"; readonly job: CaptureGeneration; readonly at: string }
@@ -1259,7 +1046,6 @@ export function transitionTranscriptCaptureInTx(
 	if (input.action === "waiting") return countWaitingCapturesInDb(db, input);
 	if (input.action === "dropped") return countDroppedCapturesInDb(db, input);
 	if (input.action === "record-turn") return recordLiveTurnInTx(db, input);
-	if (input.action === "promote") return promoteDeferredLiveTurnsInTx(db, null, input.at);
 	if (input.action === "session-pending") {
 		const target = input.clear ? clearTargetInDb(db, input.agentId, input.sessionKey, input.clear) : null;
 		return prepareTypedStatement<{ id: string }>(

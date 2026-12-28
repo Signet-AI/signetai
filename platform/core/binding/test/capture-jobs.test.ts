@@ -212,6 +212,109 @@ test("terminal failure and upload receipt change commit together", () => {
 	}
 });
 
+test("native enqueue coalesces identical source generations without rearming a dead capture", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const prepared = {
+			input: {
+				agentId: "capture-agent",
+				harness: "codex",
+				sessionKey: "session",
+				sessionId: "session",
+				project: "/repo",
+				transcript: "User: original",
+				basePath: "/scratch",
+				workspaceRoots: ["/scratch"],
+				capturedAt: now,
+				endedAt: now,
+			},
+			source: null,
+			stored: null,
+			sourceIdentity: "session:session",
+			sourceSha256: "original",
+			id: "plain",
+			createdAt: now,
+			maxAttempts: 5,
+			comparison: null,
+		};
+		const enqueue = (requestId: string, sourceSha256: string) =>
+			domainCall(handle, "capture.enqueue", {
+				...header,
+				requestId,
+				input: { prepared: { ...prepared, sourceSha256 } },
+			});
+		expect(enqueue("enqueue", "original")).toBe("plain");
+		expect(enqueue("repeat-enqueue", "original")).toBe("plain");
+		db.exec("UPDATE transcript_capture_jobs SET status='dead',error='operator must inspect'");
+		expect(enqueue("new-generation", "changed")).toBe("plain");
+		expect(db.prepare("SELECT id,status,error,source_sha256 FROM transcript_capture_jobs").all()).toEqual([
+			{ id: "plain", status: "dead", error: "operator must inspect", source_sha256: "original" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("native hook admission rolls back enqueue when publishing the sealed upload fails", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const sha256 = "a".repeat(64);
+		db.prepare(`INSERT INTO hook_transcript_uploads(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,storage_state)
+			VALUES ('sealed','capture-agent','principal','local','local','codex','session',?,4,'sealed')`).run(sha256);
+		const enqueue = () =>
+			domainCall(handle, "capture.enqueueHook", {
+				...header,
+				requestId: "hook",
+				input: {
+					prepared: {
+						input: {
+							agentId: "capture-agent",
+							harness: "codex",
+							sessionId: "session",
+							sessionKey: "session",
+							project: "/repo",
+							basePath: "/scratch",
+							workspaceRoots: ["/scratch"],
+							transcript: "",
+							capturedAt: now,
+							endedAt: now,
+							upload: {
+								kind: "hook",
+								agentId: "capture-agent",
+								fileId: "sealed",
+								principalId: "principal",
+								credentialKind: "local",
+								credentialId: "local",
+								harness: "codex",
+								sessionKey: "session",
+							},
+						},
+						source: { path: "signet-upload:sealed", sizeBytes: 4, mtimeMs: 1 },
+						stored: null,
+						sourceIdentity: "upload-test",
+						sourceSha256: sha256,
+						id: "hook-job",
+						createdAt: now,
+						maxAttempts: 5,
+						comparison: null,
+					},
+				},
+			});
+		db.exec(
+			"CREATE TRIGGER reject_hook_publish BEFORE UPDATE OF storage_state ON hook_transcript_uploads BEGIN SELECT RAISE(ABORT,'publish refused'); END",
+		);
+		expect(enqueue).toThrow();
+		expect(db.prepare("SELECT id FROM transcript_capture_jobs").all()).toEqual([]);
+		db.exec("DROP TRIGGER reject_hook_publish");
+		expect(enqueue()).toBe("hook-job");
+		expect(db.prepare("SELECT id FROM hook_transcript_receipts").get()).toEqual({ id: "sealed" });
+	} finally {
+		handle.close();
+	}
+});
+
 test("capture leases preserve session order and durable obstruction backoff", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {
