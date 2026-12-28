@@ -1094,7 +1094,9 @@ fn authorize_prompt(
     let session = live_session(scope)?;
     let input = &payload.input;
     let author = permit.principal().ok_or(Error::AuthorityChanged)?;
-    if author.user_id() != input.author.user_id.as_deref() {
+    if author.user_id() != input.author.user_id.as_deref()
+        || (input.author.credential == "local" && !author.local())
+    {
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
     let labels = crate::isolation_admission::classifications_for_write_in_tx(
@@ -1359,26 +1361,67 @@ fn commit_live(
         .and_then(Value::as_str)
         .unwrap_or("");
     let rebuild = outcome.rebuild.as_ref().filter(|r| r.from == existing);
+    let mut index_scope = scope.clone();
     if rebuild.is_some() || !(outcome.present || outcome.superseded == Some(true)) {
-        let author = raw
+        let persisted_author = raw
             .as_ref()
             .and_then(|v| v.get("author"))
             .cloned()
             .and_then(|v| serde_json::from_value::<DomainWriteAuthor>(v).ok());
-        let author = author
+        let author = persisted_author
             .as_ref()
             .or(projection.author.as_ref())
             .ok_or(Error::AuthorityChanged)?;
-        if stored
-            .first("speaker_user_id")
-            .and_then(Value::as_str)
-            .is_some_and(|s| Some(s) != author.user_id.as_deref())
+        let speaker = stored.first("speaker_user_id").and_then(Value::as_str);
+        if speaker.is_some_and(|s| Some(s) != author.user_id.as_deref())
             || (!stored.is_empty()
-                && (stored.first("project").and_then(Value::as_str) != scope.project.as_deref()
-                    || stored.first("compartment_id").and_then(Value::as_i64)
-                        != scope.compartment_id))
+                && stored.first("compartment_id").and_then(Value::as_i64) != scope.compartment_id)
         {
             return Err(Error::AuthorityChanged);
+        }
+        let previous_project = stored.first("project").and_then(Value::as_str);
+        if !stored.is_empty() && previous_project != scope.project.as_deref() {
+            let assistant_stop = raw
+                .as_ref()
+                .and_then(|v| v.get("turns"))
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|turns| {
+                    turns.len() == 1
+                        && turns[0].get("role").and_then(serde_json::Value::as_str)
+                            == Some("assistant")
+                });
+            let local = persisted_author
+                .as_ref()
+                .is_some_and(|a| a.user_id.is_none() && a.credential == "local");
+            if !assistant_stop
+                || !local
+                || speaker.is_some()
+                || scope.compartment_id.is_some()
+                || stored
+                    .first("completed_at")
+                    .and_then(Value::as_str)
+                    .is_some()
+                || crate::isolation_authorization::organization_agent_in_tx(tx)?.is_some()
+                || !crate::isolation_admission::classifications_for_write_in_tx(
+                    tx,
+                    &crate::compartments::CompartmentWriteScope {
+                        agent_id: &scope.agent_id,
+                        session_key: Some(session),
+                        ..Default::default()
+                    },
+                )?
+                .is_empty()
+            {
+                return Err(Error::AuthorityChanged);
+            }
+            index_scope.project = scope
+                .project
+                .clone()
+                .or_else(|| previous_project.map(str::to_owned));
+            if index_scope.project.as_deref() != previous_project {
+                tx.execute("UPDATE transcript_capture_jobs SET project=?4 WHERE agent_id=?1 AND session_key=?2 AND project IS ?3 AND compartment_id IS NULL AND source_identity=?5",
+                    Params::Positional(&[scope.agent_id.as_str().into(),session.into(),previous_project.into(),index_scope.project.as_deref().into(),format!("live-index:{session}").into()]))?;
+            }
         }
         let own = job
             .first("transcript")
@@ -1402,17 +1445,17 @@ fn commit_live(
         }
         tx.execute("INSERT INTO session_transcripts(agent_id,session_key,content,harness,project,compartment_id,speaker_user_id,created_at,updated_at,completed_at,content_hash)
           VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10)
-          ON CONFLICT(agent_id,session_key) DO UPDATE SET content=excluded.content,harness=excluded.harness,
+          ON CONFLICT(agent_id,session_key) DO UPDATE SET content=excluded.content,harness=excluded.harness,project=excluded.project,
             speaker_user_id=COALESCE(session_transcripts.speaker_user_id,excluded.speaker_user_id),
             updated_at=CASE WHEN session_transcripts.content_hash IS excluded.content_hash OR session_transcripts.content=excluded.content THEN session_transcripts.updated_at ELSE excluded.updated_at END,
             completed_at=CASE WHEN session_transcripts.content_hash IS excluded.content_hash OR session_transcripts.content=excluded.content THEN session_transcripts.completed_at ELSE excluded.completed_at END,
             content_hash=excluded.content_hash",
             Params::Positional(&[scope.agent_id.as_str().into(),session.into(),retained.as_str().into(),projection.harness.as_str().into(),
-                scope.project.as_deref().into(),scope.compartment_id.into(),author.user_id.as_deref().into(),at.into(),completed.into(),capture_hash(&retained).into()]))?;
+                index_scope.project.as_deref().into(),scope.compartment_id.into(),author.user_id.as_deref().into(),at.into(),completed.into(),capture_hash(&retained).into()]))?;
     }
     set_live_index(
         tx,
-        scope,
+        &index_scope,
         &outcome.index.harness,
         at,
         outcome.index.answered,

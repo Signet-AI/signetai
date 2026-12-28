@@ -235,6 +235,60 @@ test("native live commit records projection and index before removing its intent
 	}
 });
 
+test.each(["local", "token:bound"])("stop project changes follow the persisted authority (%s)", (credential) => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,project,created_at,updated_at) VALUES ('capture-agent','session','User: first','codex','/old',?,?)",
+		).run(now, now);
+		const raw = JSON.stringify({
+			author: { userId: null, credential },
+			turns: [{ role: "assistant", content: "next" }],
+		});
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,raw_transcript,source_identity,status,captured_at,created_at,updated_at,lease_token,lease_generation,lease_expires_at,lifecycle_token)
+			VALUES ('stop','capture-agent','codex','/repo','session','session','Assistant: next',?,'live-turns:stop','processing',?,?,?,'token',1,'2026-12-27T00:05:00.000Z','life')`).run(
+			raw,
+			now,
+			now,
+			now,
+		);
+		const target = { agentId: "capture-agent", sessionKey: "session", project: "/repo", harness: "codex" };
+		const commit = () =>
+			domainCall(handle, "capture.commitLiveTurn", {
+				...header,
+				requestId: "stop-project",
+				actor: {
+					kind: "continuation",
+					continuation: {
+						kind: "capture",
+						lease: { jobId: "stop", leaseToken: "token", generation: 1, targetId: "live-turns:stop" },
+						lifecycleToken: "life",
+						source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
+					},
+				},
+				input: {
+					outcome: {
+						index: { ...target, answered: true },
+						projection: { ...target, transcript: "Assistant: next", author: { userId: null, credential: "local" } },
+						present: false,
+						rebuild: null,
+					},
+				},
+			});
+		if (credential === "local") expect(commit()).toBe(0);
+		else expect(commit).toThrow();
+		const row = db.prepare("SELECT project, content FROM session_transcripts").get();
+		expect(row).toEqual(
+			credential === "local"
+				? { project: "/repo", content: "User: first\nAssistant: next" }
+				: { project: "/old", content: "User: first" },
+		);
+	} finally {
+		handle.close();
+	}
+});
+
 test("native upload reconciliation releases completed storage without changing unrelated receipts", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {
