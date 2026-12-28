@@ -474,6 +474,7 @@ function detachTranscriptLineage(
 	limit: number,
 	deadlineAt: number,
 	admitHard?: boolean,
+	cleanup?: boolean,
 ) {
 	const principal = input.principal;
 	if (!principal) throw new Error("Transcript deletion requires an authenticated principal");
@@ -496,6 +497,7 @@ function detachTranscriptLineage(
 			changedBy: input.changedBy,
 			purge: input.purge,
 			admitHard,
+			cleanup,
 			page: { limit, cursor: null },
 		},
 	);
@@ -766,7 +768,23 @@ export function deleteSessionTranscriptInTx(
 	}
 	if (Date.now() >= deadlineAt - 100) budget = 0;
 	if (phase === "cleanup" && budget > 0) {
-		for (const key of keys) purgeColdEvidenceInTx(db, key, input.agentId, input.readScope);
+		if (input.principal) {
+			const projections = detachTranscriptLineage(
+				db,
+				input,
+				row.project,
+				generation,
+				budget,
+				deadlineAt,
+				undefined,
+				true,
+			);
+			const updated = transcriptDeletion(db, input.agentId, input.sessionKey);
+			if (!updated) throw new Error("Deletion state disappeared");
+			if (!projections.complete) return deletionResult(updated);
+			budget -= projections.changed;
+			Object.assign(counts, deletionCounts(updated.counts));
+		} else for (const key of keys) purgeColdEvidenceInTx(db, key, input.agentId, input.readScope);
 		const skills = prepareTypedStatement<{ skill_name: string }>(
 			db,
 			"DELETE FROM skill_invocations WHERE id IN (SELECT id FROM skill_invocations WHERE agent_id = ? AND session_id IN (?,?) AND source = 'agent' AND origin = 'scan' LIMIT ?) RETURNING skill_name",
@@ -816,6 +834,7 @@ export function deleteSessionTranscriptInTx(
 			["summaries", "session_summaries", "id"],
 		]) {
 			if (budget === 0) break;
+			if (input.principal && table === "session_summaries") continue;
 			const items = prepareTypedStatement<{ id: string }>(
 				db,
 				`SELECT ${column} AS id FROM ${table} t WHERE agent_id = ? AND ${table === "memory_artifacts" ? "COALESCE(NULLIF(session_key, ''),session_id)" : "session_key"} IN (?,?) ${table === "memory_artifacts" ? "AND source_kind IN ('transcript','summary','compaction','manifest')" : ""}${evidenceRead("t").sql} LIMIT ?`,
