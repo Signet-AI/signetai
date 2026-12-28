@@ -677,6 +677,7 @@ fn insert_row(
     permit: &Permit,
     item: &MemoryInsert,
     compartment: Option<i64>,
+    audit_action: &str,
 ) -> Result<MemoryRevision> {
     let input = &item.input;
     let created_at = input.created_at.as_deref().map(timestamp).transpose()?;
@@ -711,7 +712,7 @@ fn insert_row(
             SELECT 'memory',?1,?2,json_extract(value,'$.kind'),json_extract(value,'$.id') FROM json_each(?3)",
             Params::Positional(&[item.id.as_str().into(),permit.scope()?.agent_id.as_str().into(),json_param(&item.evidence)?]))?;
     }
-    audit_memory(tx, permit, &item.author, "memory.created", &item.id)?;
+    audit_memory(tx, permit, &item.author, audit_action, &item.id)?;
     Ok(MemoryRevision {
         id: item.id.clone(),
         version: 1,
@@ -725,6 +726,23 @@ fn insert_row(
 }
 
 fn insert_memory(tx: &mut Tx<'_>, permit: &Permit, item: &MemoryInsert) -> Result<MemoryRevision> {
+    insert_memory_for_action(tx, permit, item, "memory.created")
+}
+
+pub(crate) fn insert_compaction_memory_in_tx(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    item: &MemoryInsert,
+) -> Result<MemoryRevision> {
+    insert_memory_for_action(tx, permit, item, "summary.created")
+}
+
+fn insert_memory_for_action(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    item: &MemoryInsert,
+    audit_action: &str,
+) -> Result<MemoryRevision> {
     let actual = author(permit)?;
     if !permit
         .principal()
@@ -749,7 +767,7 @@ fn insert_memory(tx: &mut Tx<'_>, permit: &Permit, item: &MemoryInsert) -> Resul
     }
     let parent = evidence_compartment(tx, permit, &item.evidence, permit.scope()?.compartment_id)?;
     let compartment = write_compartment(tx, permit, item.input.source_id.as_deref(), parent)?;
-    let revision = insert_row(tx, permit, item, compartment)?;
+    let revision = insert_row(tx, permit, item, compartment, audit_action)?;
     remember_metadata(tx, permit, &item.input, &item.id, compartment, true)?;
     Ok(revision)
 }
@@ -842,7 +860,7 @@ pub fn write_document_memory_in_tx(
         memory_kind: Some("episodic".into()),
         evidence_meta: None,
     };
-    let mut revision = insert_row(tx, &live, &item, compartment)?;
+    let mut revision = insert_row(tx, &live, &item, compartment, "memory.created")?;
     if let Some(embedding) = &chunk.embedding
         && embedding.store_id == "embeddings"
     {
@@ -1479,7 +1497,9 @@ fn remember(
         } else {
             part.normalized_content
         });
-        saved.memories.push(insert_row(tx, permit, &item, comp)?);
+        saved
+            .memories
+            .push(insert_row(tx, permit, &item, comp, "memory.created")?);
         *saved.hints_written.get_or_insert(0) +=
             remember_metadata(tx, permit, &item.input, &item.id, comp, true)?;
     }

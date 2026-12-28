@@ -728,7 +728,7 @@ fn commit_compaction(
         memory_kind: None,
         evidence_meta: None,
     };
-    crate::memory_write::insert_memory_in_tx(tx, permit, &item)?;
+    crate::memory_write::insert_compaction_memory_in_tx(tx, permit, &item)?;
     let node_id = match scope.session_key.as_deref() {
         Some(session) => {
             let key = serde_json::to_string(&[scope.agent_id.as_str(), session])

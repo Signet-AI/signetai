@@ -28,6 +28,16 @@ test("compaction persists one scoped summary and replays without rewriting it", 
 		expect(commit("writer")).toBe(true);
 		expect(() => commit("writer", "alpha", "Changed body.")).toThrow("request id");
 		expect(commit("neighbor")).toBe(true);
+		expect(
+			db
+				.prepare(
+					"SELECT action, target_id FROM audit_events WHERE target_id IN ('neighbor-summary','writer-summary') ORDER BY target_id",
+				)
+				.all(),
+		).toEqual([
+			{ action: "summary.created", target_id: "neighbor-summary" },
+			{ action: "summary.created", target_id: "writer-summary" },
+		]);
 		expect(db.prepare("SELECT agent_id,session_key FROM session_summaries ORDER BY agent_id").all()).toEqual([
 			{ agent_id: "neighbor", session_key: "shared" },
 			{ agent_id: "writer", session_key: "shared" },
