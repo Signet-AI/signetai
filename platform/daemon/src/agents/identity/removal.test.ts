@@ -238,7 +238,15 @@ describe("DELETE /api/agents/:name", () => {
 	});
 
 	it("archives memories and ontology rows together and records the archive", async () => {
+		const config = join(workspace, "agent.yaml");
+		await Bun.write(
+			config,
+			"name: Fixture\nagents:\n  roster:\n    # Retain this comment\n    - name: keeper\n    - name: doomed\n",
+		);
 		const response = await app.request("/api/agents/doomed", { method: "DELETE" });
+		const saved = await Bun.file(config).text();
+		expect(saved).not.toContain("name: doomed");
+		expect(saved).toContain("# Retain this comment\n    - name: keeper");
 		expect(response.status).toBe(200);
 		const body = (await response.json()) as { success: boolean; purged: boolean; rows: Record<string, number> };
 		expect(body).toMatchObject({ success: true, purged: false, mode: "archive" });

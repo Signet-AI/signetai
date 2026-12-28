@@ -53,6 +53,7 @@ import { internalSelfHost, planDaemonListen, recordDaemonListen } from "./http/s
 import { refuseOutsideLocalAuthority } from "./http/server/local-authority";
 import { migrateAgentConfig } from "./config/migration";
 import { openRuntimeConfig, reloadRuntimeConfig } from "./config/runtime-config-store";
+import { pruneAgentRosterProjection } from "./config/runtime-file";
 import { clearAllPresence, reconcileAcpDeliveries } from "./agents/cross-agent/messages";
 import { createIntegritySweepScheduler } from "./db/integrity/sweep-scheduler";
 import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-startup";
@@ -108,7 +109,7 @@ import {
 } from "./db/maintenance/maintenance";
 import {
 	closeDbOwner,
-	dbOwnerBatch,
+	dbOwnerTransaction,
 	dbOwnerQuery,
 	getDbOwnerForAccessor,
 	registerDbOwnerClient,
@@ -1626,31 +1627,37 @@ async function syncAgentRoster(agentsDir: string): Promise<void> {
 	if (roster.length === 0) return;
 
 	const now = new Date().toISOString();
-	const statements = roster.flatMap((entry) => {
+	const entries = roster.flatMap((entry) => {
 		const normalized = normalizeAgentRosterEntry(entry);
-		if (!normalized) return [];
-		return [
-			ownerStatement(
-				`INSERT INTO agents (id, name, read_policy, policy_group, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(id) DO UPDATE SET
-				   name = excluded.name,
-				   read_policy = excluded.read_policy,
-				   policy_group = excluded.policy_group,
-				   updated_at = excluded.updated_at`,
-				[normalized.name, normalized.name, normalized.readPolicy, normalized.policyGroup, now, now],
-			),
-		];
+		return normalized ? [normalized] : [];
 	});
-	if (statements.length > 0) {
-		await dbOwnerBatch(statements, {
-			operation: "startup.sync-agent-roster",
-			lane: "write",
-			deadlineMs: 5_000,
-			estimatedWorkUnits: statements.length,
-		});
-	}
-	logger.info("daemon", "Agent roster synced", { count: roster.length });
+	if (entries.length === 0) return;
+	const statements = entries.map(({ name, readPolicy, policyGroup }) =>
+		ownerStatement(
+			`INSERT INTO agents (id, name, read_policy, policy_group, created_at, updated_at)
+			 SELECT ?1, ?1, ?2, ?3, ?4, ?4
+			 WHERE NOT EXISTS (SELECT 1 FROM agent_purge_progress WHERE agent_id=?1)
+			 ON CONFLICT(id) DO UPDATE SET
+			   name = excluded.name,
+			   read_policy = excluded.read_policy,
+			   policy_group = excluded.policy_group,
+			   updated_at = excluded.updated_at RETURNING id`,
+			[name, readPolicy, policyGroup, now],
+			"get",
+		),
+	);
+	const results = await dbOwnerTransaction(statements, {
+		operation: "startup.sync-agent-roster",
+		lane: "write",
+		deadlineMs: 5_000,
+		estimatedWorkUnits: statements.length,
+	});
+	if (results.length !== entries.length) throw new Error("Agent roster sync returned incomplete results");
+	const retired = entries.filter((_, index) => results[index] == null).map((entry) => entry.name);
+	await pruneAgentRosterProjection(agentsDir, retired).catch((error: unknown) => {
+		logger.warn("daemon", "Could not reconcile removed agents in the YAML roster", { error: String(error) });
+	});
+	logger.info("daemon", "Agent roster synced", { count: entries.length - retired.length });
 }
 
 function configuredInferenceMode(agentsDir: string): "local" | "remote" | "unknown" {

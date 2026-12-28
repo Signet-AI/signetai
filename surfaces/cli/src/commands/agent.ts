@@ -109,17 +109,6 @@ function addToRoster(dir: string, name: string, policy: string, group: string | 
 	cfg.agents = { ...agents, roster: filtered };
 	writeYaml(dir, cfg);
 }
-function removeFromRoster(dir: string, name: string): void {
-	const cfg = readYaml(dir);
-	const agents = cfg.agents as Record<string, unknown> | undefined;
-	if (!agents) return;
-	const roster = Array.isArray(agents.roster) ? agents.roster : [];
-	const filtered = roster.filter(
-		(e: unknown) => typeof e !== "object" || e === null || (e as Record<string, unknown>).name !== name,
-	);
-	cfg.agents = { ...agents, roster: filtered };
-	writeYaml(dir, cfg);
-}
 export function validateName(name: string): string | null {
 	if (name === "default") return "Cannot use reserved name 'default'";
 	if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) return "Name must be lowercase alphanumeric + hyphens only";
@@ -272,15 +261,11 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 				{ method: "DELETE" },
 			);
 
-			if (result?.error) {
-				spinner.fail(`Daemon returned error: ${result.error} — roster preserved`);
+			if (!result?.success) {
+				spinner.fail(result?.error ?? "Agent removal was not confirmed by the daemon");
+				process.exitCode = 1;
 				return;
 			}
-			if (!result) {
-				spinner.warn("Daemon offline — removing from agent.yaml only");
-			}
-
-			removeFromRoster(deps.AGENTS_DIR, name);
 
 			spinner.succeed(`Agent ${chalk.cyan(name)} removed`);
 			console.log(chalk.dim("  Memories archived. Files retained in agents/ directory."));
@@ -338,23 +323,14 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 				`/api/agents/${encodeURIComponent(name)}?purge=true`,
 				{ method: "DELETE" },
 			);
-			const daemonOk = result?.success === true;
-			const daemonOffline = !result;
-			if (result?.error) {
-				spinner.fail(`Daemon returned error: ${result.error} — local files preserved`);
+			if (!result?.success) {
+				spinner.fail(result?.error ?? "Agent purge was not confirmed by the daemon");
+				process.exitCode = 1;
 				return;
 			}
-			if (daemonOffline) {
-				spinner.warn("Daemon offline — cleaning up local files only");
-			}
 
-			if (daemonOk || daemonOffline) {
-				const dir = join(deps.AGENTS_DIR, "agents", name);
-				if (existsSync(dir)) {
-					rmSync(dir, { recursive: true, force: true });
-				}
-				removeFromRoster(deps.AGENTS_DIR, name);
-			}
+			const dir = join(deps.AGENTS_DIR, "agents", name);
+			if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
 
 			spinner.succeed(`Agent ${chalk.cyan(name)} purged`);
 		});
