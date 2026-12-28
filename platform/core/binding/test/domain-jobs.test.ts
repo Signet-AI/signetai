@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { domainCall, domainParentCall, open, type DomainScope } from "@signet/core-binding";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { domainCall, domainParentCall, maintenanceCall, open, type DomainScope } from "@signet/core-binding";
 
 const now = "2026-12-27T00:00:00.000Z";
 const expiresAt = "2026-12-27T00:01:00.000Z";
@@ -7,6 +10,74 @@ const scope: DomainScope = { agentId: "worker-agent", project: "project-a", comp
 const principal = { kind: "local" } as const;
 const target = { kind: "agent", scope } as const;
 const head = { now, deadlineMs: 1_000 };
+
+test("document startup recovery honors existing caps after reopen", () => {
+	const root = mkdtempSync(join(tmpdir(), "document-lease-restart-"));
+	const path = join(root, "memory.db");
+	try {
+		const before = open(path, { networkFilesystem: false, now });
+		try {
+			const db = before.connection();
+			db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+				scope.agentId,
+				scope.agentId,
+				now,
+				now,
+			);
+			for (const cap of [1, 2]) {
+				const id = `interrupted-${cap}`;
+				db.prepare(
+					"INSERT INTO documents(id,source_type,raw_content,status,agent_id,project,created_at,updated_at) VALUES (?,'text','test','queued',?,?,?,?)",
+				).run(id, scope.agentId, scope.project, now, now);
+				db.prepare(
+					"INSERT INTO memory_jobs(id,document_id,job_type,status,max_attempts,created_at,updated_at) VALUES (?,?,'document_ingest','pending',?,?,?)",
+				).run(id, id, cap, now, now);
+				const grant = domainCall(before, "job.leaseDocument", {
+					...head,
+					requestId: `lease-${id}`,
+					actor: { kind: "scheduler" },
+					target,
+					input: { lease: { token: id, expiresAt } },
+				});
+				expect(grant).toMatchObject({ attempts: 1, attemptCap: cap });
+			}
+		} finally {
+			before.close();
+		}
+		const later = "2026-12-27T00:02:00.000Z";
+		const after = open(path, { networkFilesystem: false, now: later });
+		try {
+			const step = maintenanceCall(after, "recovery.startupStep", {
+				requestId: "recover-after-reopen",
+				now: later,
+				phase: "documents",
+				limit: 10,
+				principal: { kind: "workspaceMaintenance", operatorId: "startup-recovery", local: true },
+				recoveryEpoch: after.epoch,
+			});
+			expect(step.affected).toBe(2);
+			expect(
+				after.connection().prepare("SELECT status, attempts, max_attempts FROM memory_jobs ORDER BY id").all(),
+			).toEqual([
+				{ status: "dead", attempts: 1, max_attempts: 1 },
+				{ status: "pending", attempts: 1, max_attempts: 2 },
+			]);
+			const grant = domainCall(after, "job.leaseDocument", {
+				...head,
+				now: later,
+				requestId: "resumed",
+				actor: { kind: "scheduler" },
+				target,
+				input: { lease: { token: "new", expiresAt: "2026-12-27T00:03:00.000Z" } },
+			});
+			expect(grant).toMatchObject({ attempts: 2, attemptCap: 2, lease: { targetId: "interrupted-2", generation: 2 } });
+		} finally {
+			after.close();
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
 
 test("board projection deletion atomically removes recipient progress and fences stale work", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });

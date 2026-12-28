@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { compartmentFor } from "@signet/core";
 import { initTestDbAccessor } from "../../test-support/joined-accessor";
 import { DEFAULT_PIPELINE_V2, type EmbeddingConfig, type PipelineV2Config } from "../config/memory-config";
-import { closeDbAccessor, getDbAccessor, type WriteDb } from "../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor, runWriteTxAsync, type WriteDb } from "../db/owner/accessor";
 import { closeDbOwner } from "../db/owner/runtime";
 import { ensureEmbeddingIndexState } from "../embeddings/index/state";
 import { createConcurrencyAdmission } from "../runtime/concurrency/admission";
+import { admitDocument } from "../sources/imports/document-admission";
 import { startDocumentWorker } from "./document";
 
 let directory = "";
@@ -56,24 +57,68 @@ function insertDocumentJob(db: WriteDb, id: string, agentId: string, content: st
 		VALUES (?,NULL,?,'document_ingest','pending',0,?,?,?)`).run(`${id}-job`, id, cap, now, now);
 }
 
-async function waitFor(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+async function waitFor(condition: () => boolean | Promise<boolean>, timeoutMs = 2_000): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
-		if (condition()) return;
+		if (await condition()) return;
 		await Bun.sleep(5);
 	}
 	throw new Error("timed out waiting for document worker");
 }
 
-function jobStatus(id: string): unknown {
-	return getDbAccessor().withReadDb((db) => db.prepare("SELECT status FROM memory_jobs WHERE id = ?").get(id)?.status);
+function jobStatus(id: string): Promise<unknown> {
+	return getDbAccessor().withReadDbAsync(
+		async (db) => db.prepare("SELECT status FROM memory_jobs WHERE id = ?").get(id)?.status,
+	);
 }
 
 describe("document worker admission", () => {
+	it("preserves the original configured cap when URL admission deduplicates", async () => {
+		const accessor = getDbAccessor();
+		const agentId = "document-owner";
+		const now = new Date().toISOString();
+		await runWriteTxAsync(accessor, (db) => {
+			db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+				agentId,
+				agentId,
+				now,
+				now,
+			);
+		});
+		const reach = { kind: "own", agentId } as const;
+		const submit = (id: string, cap: number) =>
+			admitDocument(
+				accessor,
+				{
+					id,
+					source: { sourceType: "url", url: "https://example.com/document", content: null },
+					agentId,
+					project: null,
+					author: { userId: null, credential: "local" },
+					scope: {
+						reach,
+						projects: null,
+						compartments: "all",
+						source: { reader: { now, principal: { kind: "local" }, requestedReach: reach, projects: null } },
+					},
+					writeScope: { agentId, sessionKey: null, sourceId: id },
+					contentType: null,
+					title: null,
+					connectorId: null,
+					metadataJson: null,
+				},
+				cap,
+			);
+		expect(await submit("first", 1)).toMatchObject({ id: "first", deduplicated: false, status: "queued" });
+		expect(await submit("second", 3)).toMatchObject({ id: "first", deduplicated: true, status: "queued" });
+		expect(
+			await accessor.withReadDbAsync(async (db) => db.prepare("SELECT max_attempts FROM memory_jobs").all()),
+		).toEqual([{ max_attempts: 1 }]);
+	});
 	for (const cap of [1, 2, 3]) {
 		it(`terminates an existing document job at stored cap ${cap} after worker config changes`, async () => {
 			const accessor = getDbAccessor();
-			accessor.withWriteTx((db) => insertDocumentJob(db, "empty", "agent-empty", "", cap));
+			await runWriteTxAsync(accessor, (db) => insertDocumentJob(db, "empty", "agent-empty", "", cap));
 			const config = workerConfig();
 			const worker = startDocumentWorker({
 				accessor,
@@ -82,9 +127,9 @@ describe("document worker admission", () => {
 				pipelineCfg: { ...config, worker: { ...config.worker, maxRetries: 1 } },
 			});
 			try {
-				await waitFor(() => jobStatus("empty-job") === "dead");
+				await waitFor(async () => (await jobStatus("empty-job")) === "dead");
 				expect(
-					accessor.withReadDb((db) =>
+					await accessor.withReadDbAsync(async (db) =>
 						db.prepare("SELECT attempts, max_attempts FROM memory_jobs WHERE id = 'empty-job'").get(),
 					),
 				).toEqual({ attempts: cap, max_attempts: cap });
@@ -103,7 +148,7 @@ describe("document worker admission", () => {
 			base_url: "http://localhost:11434",
 		};
 		const userId = `usr_${crypto.randomUUID().replaceAll("-", "")}`;
-		const compartment = accessor.withWriteTx((db) => {
+		const compartment = await runWriteTxAsync(accessor, (db) => {
 			db.exec(
 				"DROP TABLE IF EXISTS vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
 			);
@@ -128,8 +173,8 @@ describe("document worker admission", () => {
 			pipelineCfg: workerConfig(),
 		});
 		try {
-			await waitFor(() => jobStatus("authored-doc-job") === "completed");
-			accessor.withReadDb((db) => {
+			await waitFor(async () => (await jobStatus("authored-doc-job")) === "completed");
+			await accessor.withReadDbAsync(async (db) => {
 				expect(
 					db
 						.prepare("SELECT author_user_id,agent_id,compartment_id FROM memories WHERE source_id = 'authored-doc'")
@@ -148,7 +193,7 @@ describe("document worker admission", () => {
 
 	it("shares the cap across worker instances before leasing another job", async () => {
 		const accessor = getDbAccessor();
-		accessor.withWriteTx((db) => {
+		await runWriteTxAsync(accessor, (db) => {
 			insertDocumentJob(db, "doc-a", "agent-a", "slow");
 			insertDocumentJob(db, "doc-b", "agent-b", "other");
 		});
@@ -180,14 +225,16 @@ describe("document worker admission", () => {
 			expect(workerA.inFlight).toBe(1);
 			expect(workerB.inFlight).toBe(1);
 			expect(workerA.maxInFlight).toBe(1);
-			expect(jobStatus("doc-a-job")).toBe("leased");
-			expect(jobStatus("doc-b-job")).toBe("pending");
+			expect(await jobStatus("doc-a-job")).toBe("leased");
+			expect(await jobStatus("doc-b-job")).toBe("pending");
 			const waitingRequest = admission.acquire("request");
 			unblock();
 			const release = await waitingRequest;
 			if (typeof release !== "function") throw new Error("skipped worker ticks occupied the wait queue");
 			release();
-			await waitFor(() => jobStatus("doc-a-job") === "completed" && jobStatus("doc-b-job") === "completed");
+			await waitFor(
+				async () => (await jobStatus("doc-a-job")) === "completed" && (await jobStatus("doc-b-job")) === "completed",
+			);
 		} finally {
 			unblock();
 			await Promise.all([workerA.stop(), workerB.stop()]);
@@ -196,7 +243,7 @@ describe("document worker admission", () => {
 
 	it("releases admission after failure so another agent's job is not starved", async () => {
 		const accessor = getDbAccessor();
-		accessor.withWriteTx((db) => {
+		await runWriteTxAsync(accessor, (db) => {
 			insertDocumentJob(db, "doc-fail", "agent-a", "fail");
 			insertDocumentJob(db, "doc-ok", "agent-b", "ok");
 		});
@@ -213,9 +260,9 @@ describe("document worker admission", () => {
 			pipelineCfg: workerConfig(),
 		});
 		try {
-			await waitFor(() => jobStatus("doc-ok-job") === "completed");
+			await waitFor(async () => (await jobStatus("doc-ok-job")) === "completed");
 			expect(started).toContain("ok");
-			expect(jobStatus("doc-fail-job")).not.toBe("leased");
+			expect(await jobStatus("doc-fail-job")).not.toBe("leased");
 		} finally {
 			await worker.stop();
 		}

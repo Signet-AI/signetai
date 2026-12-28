@@ -5,7 +5,8 @@ use crate::domain_types::*;
 use crate::executor::Tx;
 use crate::isolation_admission::{CompartmentWriteScope, classifications_for_write_in_tx};
 use crate::isolation_authorization::require_principal_in_tx;
-use crate::isolation_scope::{Compartments, resolve_scope_in_tx};
+use crate::isolation_scope::resolve_scope_in_tx;
+use crate::read_scope::{ScopeColumns, ScopeKind, scope_kind_sql};
 use crate::{Error, Params, Result, Rows, Value};
 
 mod board;
@@ -124,26 +125,29 @@ fn admit(
             permit.principal().ok_or(Error::AuthorityChanged)?,
             &reader,
         )?;
-        let reads_compartment = match reader.compartments() {
-            Compartments::All => true,
-            Compartments::Only(ids) => compartment.is_none_or(|id| ids.contains(&id)),
-        };
-        let reads_project = reader.projects().is_none_or(|projects| {
-            scope
-                .project
-                .as_ref()
-                .is_some_and(|id| projects.contains(id))
-        });
-        if reads_compartment && reads_project {
-            let rows = tx.query(
-                "SELECT id,status FROM documents WHERE source_url=? AND status NOT IN ('failed','deleted') AND agent_id=? AND project IS ? AND compartment_id IS ? ORDER BY id LIMIT 1",
-                Params::Positional(&[url.into(), scope.agent_id.as_str().into(), scope.project.as_deref().into(), compartment.into()]),
-            )?;
-            if let Some(id) = text(&rows, "id") {
-                result.id = id;
-                result.status = document_status(rows.first("status").and_then(Value::as_str))?;
-                result.deduplicated = true;
-            }
+        let access = scope_kind_sql(
+            "d",
+            &reader,
+            ScopeKind::Evidence,
+            &ScopeColumns {
+                memory: Some(None),
+                session: Some(None),
+                source: Some(Some("id")),
+                ..ScopeColumns::default()
+            },
+        )?;
+        let mut params = vec![
+            url.into(),
+            scope.agent_id.as_str().into(),
+            scope.project.as_deref().into(),
+            compartment.into(),
+        ];
+        params.extend(access.params);
+        let rows=tx.query(&format!("SELECT d.id,d.status FROM documents d WHERE d.source_url=? AND d.status NOT IN ('failed','deleted') AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ?{} ORDER BY d.id LIMIT 1",access.sql),Params::Positional(&params))?;
+        if let Some(id) = text(&rows, "id") {
+            result.id = id;
+            result.status = document_status(rows.first("status").and_then(Value::as_str))?;
+            result.deduplicated = true;
         }
     }
     if !result.deduplicated {
@@ -152,12 +156,10 @@ fn admit(
              VALUES(?,?,?,?,?,?,'queued',?,0,0,?,?,?,?,?,?,?)",
             Params::Positional(&[input.id.as_str().into(),url.into(),kind.into(),input.content_type.as_deref().into(),input.title.as_deref().into(),content.into(),input.connector_id.as_deref().into(),input.metadata_json.as_deref().into(),scope.agent_id.as_str().into(),scope.project.as_deref().into(),permit.now().into(),permit.now().into(),input.author.user_id.as_deref().into(),compartment.into()]),
         )?;
-        if let Some(user) = input.author.user_id.as_deref() {
-            tx.execute(
-                "INSERT INTO audit_events(id,at,actor_user_id,actor_credential,action,target_kind,target_id,agent_id,outcome) VALUES(?,?,?,?,'document.created','document',?,?,'ok')",
-                Params::Positional(&[format!("document.created:{}",input.id).into(),permit.now().into(),user.into(),input.author.credential.as_str().into(),input.id.as_str().into(),scope.agent_id.as_str().into()]),
-            )?;
-        }
+        tx.execute(
+            "INSERT INTO audit_events(id,at,actor_user_id,actor_credential,action,target_kind,target_id,agent_id,outcome) VALUES(?,?,?,?,'document.created','document',?,?,'ok')",
+            Params::Positional(&[format!("document.created:{}",input.id).into(),permit.now().into(),input.author.user_id.as_deref().into(),input.author.credential.as_str().into(),input.id.as_str().into(),scope.agent_id.as_str().into()]),
+        )?;
     }
     if !matches!(result.status, DocumentStatus::Done) {
         let job_id = format!("document:{}", input.id);
