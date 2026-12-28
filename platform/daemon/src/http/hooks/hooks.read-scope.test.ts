@@ -11,6 +11,8 @@ import type {} from "../../auth/identity-middleware";
 import type { OrganizationRow } from "../../auth/organization-store";
 import { type Principal, isolationPrincipal, localPrincipal, rolePermissions } from "../../auth/principal";
 import { localReaderScope, seedUserSession } from "../../../test-support/reader-scope";
+import { admitWriteDestination } from "../../auth/write-destination";
+import { withLogSubject } from "../../runtime/logging/subject";
 
 const previousSignetPath = process.env.SIGNET_PATH;
 const agentsDir = mkdtempSync(join(tmpdir(), "signet-hooks-read-scope-"));
@@ -191,12 +193,25 @@ async function sessionStart(sessionKey: string, scope: ReadScope): Promise<strin
 }
 
 async function prompt(sessionKey: string, userMessage: string, scope: ReadScope) {
-	return await handleUserPromptSubmit(
-		{ author: { userId: null, credential: "local" }, harness: "codex", sessionKey, userMessage },
-		promptDeps(),
-		{
-			readScope: scope,
-		},
+	const principal = user("usr_alice");
+	const subject = await admitWriteDestination(
+		principal,
+		"default",
+		{ sessionKey },
+		"/api/hooks/user-prompt-submit",
+		undefined,
+	);
+	return await withLogSubject(subject, () =>
+		handleUserPromptSubmit(
+			{
+				author: { userId: principal.userId, credential: "session:ses_usr_alice" },
+				harness: "codex",
+				sessionKey,
+				userMessage,
+			},
+			promptDeps(),
+			{ principal, readScope: scope },
+		),
 	);
 }
 
@@ -273,6 +288,7 @@ describe("hook injection read scope", () => {
 
 	beforeAll(async () => {
 		await initTestDbAccessor(memoryDbPath, { agentsDir });
+		write("UPDATE agents SET kind='organization' WHERE id='default'");
 		hr =
 			getSyncDbAccessor().withWriteTx((db) => {
 				db.prepare(
@@ -462,9 +478,10 @@ describe("hook injection read scope", () => {
 			expect(prompted.inject).not.toContain("HRSECRET");
 			while (await runTranscriptCaptureOnce(getDbAccessor(), agentsDir)) {}
 			const stored = getSyncDbAccessor().withReadDb((db) =>
-				db.prepare("SELECT content FROM session_transcripts WHERE session_key='prompt-relabel'").all(),
+				db.prepare("SELECT content, compartment_id FROM session_transcripts WHERE session_key='prompt-relabel'").all(),
 			);
 			expect(JSON.stringify(stored)).toContain("Atlas relabel evidence");
+			expect(stored).toMatchObject([{ compartment_id: hr }]);
 			const compacted = await handlePreCompaction(
 				{ author: { userId: null, credential: "local" }, harness: "codex", sessionKey: "compact-relabel" },
 				inside(),
