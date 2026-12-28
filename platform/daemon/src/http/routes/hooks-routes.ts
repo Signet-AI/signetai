@@ -131,7 +131,7 @@ import {
 } from "../../runtime/logging/pipeline-operation";
 import { effectiveRecallLimit, recordRecallAttempt, recordRecallOutcome } from "../../telemetry/search/recall";
 import { respondInvalid, respondOutcome } from "../server/outcome";
-import { jsonBody } from "../server/request-body";
+import { JsonBodyError, jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
 import { isNoiseSession } from "../../sessions/noise";
 import { advanceRecallContextEpochAsync } from "../../recall/context/session-recall-dedupe";
@@ -1184,14 +1184,11 @@ function registerCaptureRetry(app: Hono): void {
 		if (denied) return denied;
 		const principal = c.get("principal");
 		if (!principal) return c.json({ error: "Principal required" }, 403);
-		const jobId = text.safeParse(c.req.param("jobId"));
-		const body = await c.req.json().then(
-			(body: unknown) => payload.safeParse(body),
-			() => null,
-		);
-		if (!jobId.success || !body?.success) return c.json({ error: "Invalid capture retry request" }, 400);
-		const { agentId, project, sessionKey, compartmentId, expectedReason } = body.data;
 		try {
+			const jobId = text.safeParse(c.req.param("jobId"));
+			const body = payload.safeParse(await jsonBody(c)<unknown>());
+			if (!jobId.success || !body.success) return c.json({ error: "Invalid capture retry request" }, 400);
+			const { agentId, project, sessionKey, compartmentId, expectedReason } = body.data;
 			const result = await retryDeadCaptureJob(
 				getDbAccessor(),
 				isolationPrincipal(principal),
@@ -1200,6 +1197,7 @@ function registerCaptureRetry(app: Hono): void {
 			);
 			return c.json(result);
 		} catch (error) {
+			if (error instanceof JsonBodyError) return c.json({ error: error.reason }, error.status);
 			if (isDbOwnerUnavailable(error)) return c.json({ error: "Capture retry unavailable", code: error.code }, 503);
 			if (!(error instanceof DbOwnerError)) throw error;
 			const code = String(error.code);
