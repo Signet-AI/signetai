@@ -175,7 +175,7 @@ pub struct RecordSessionFeedbackPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveAggregateMemoryPayload {
     pub query: String,
-    pub input: MemoryInput,
+    pub input: Box<MemoryInput>,
     pub source_uses: Vec<AggregateEvidenceUse>,
     pub key: String,
     pub content_hash: String,
