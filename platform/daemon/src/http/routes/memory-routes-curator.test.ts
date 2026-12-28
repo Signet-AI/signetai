@@ -540,9 +540,10 @@ for (const phase of ["active", "projection rebuild", "profile rotation"] as cons
 				);
 			});
 			let calls = 0;
+			const witnessed: unknown[] = [];
 			const app = makeApp(async (_text, requested) => {
 				calls++;
-				expect(requested).toMatchObject({ model: "fixture", dimensions: 3 });
+				witnessed.push(requested);
 				if (phase === "profile rotation") {
 					await getDbAccessor().withWriteTxAsync((db) =>
 						db
@@ -555,7 +556,10 @@ for (const phase of ["active", "projection rebuild", "profile rotation"] as cons
 			const response = await postRemember(app, { content: `A durable memory during ${phase}` });
 			expect(response.status).toBe(200);
 			expect(await response.json()).toMatchObject({ embedded: phase === "active" });
-			if (phase !== "projection rebuild") expect(calls).toBe(1);
+			if (phase !== "projection rebuild") {
+				expect(calls).toBe(1);
+				expect(witnessed).toMatchObject([{ model: "fixture", dimensions: 3, profile: "legacy-raw" }]);
+			}
 			const rows = await getDbAccessor().withReadDbAsync((db) => ({
 				memories: db.prepare("SELECT id FROM memories").all(),
 				active: db.prepare("SELECT id FROM embeddings").all(),

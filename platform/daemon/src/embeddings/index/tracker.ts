@@ -214,7 +214,7 @@ export function startEmbeddingTracker(
 				const cycle = await processEmbeddingCycle(
 					batch,
 					failures,
-					embeddingCfg,
+					{ ...embeddingCfg, profile: embeddingCfg.profile ?? "legacy-raw" },
 					trackerCfg.pollMs,
 					fetchEmbeddingFn,
 					now,

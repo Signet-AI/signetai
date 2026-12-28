@@ -1650,7 +1650,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			let embedded = first.embedded;
 			if (!result.deduplicated && config.embedding.provider !== "none") {
 				try {
-					const { embedding } = await withActiveEmbeddingConfig(config);
+					const { embedding: resolved } = await withActiveEmbeddingConfig(config);
+					const embedding = { ...resolved, profile: resolved.profile ?? "legacy-raw" };
 					const profileId = embeddingProfileFingerprint(embedding);
 					const storeId = "embeddings";
 					const witnesses = await dbOwnerQuery<
@@ -2290,9 +2291,12 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		};
 		let embeddingVector: number[] | null = null;
 		if (parsedPatch.value.contentForEmbedding !== null) {
-			embeddingVector = await fetchEmbedding(parsedPatch.value.contentForEmbedding, cfg.embedding, "document", {
-				usage: { source: "memory-capture" },
-			});
+			embeddingVector = await fetchEmbeddingFn(
+				parsedPatch.value.contentForEmbedding,
+				{ ...cfg.embedding, profile: cfg.embedding.profile ?? "legacy-raw" },
+				"document",
+				{ usage: { source: "memory-capture" } },
+			);
 		}
 
 		const now = new Date().toISOString();
@@ -2962,9 +2966,12 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			};
 			let embeddingVector: number[] | null = null;
 			if (parsedPatch.value.contentForEmbedding !== null) {
-				embeddingVector = await fetchEmbedding(parsedPatch.value.contentForEmbedding, cfg.embedding, "document", {
-					usage: { source: "memory-capture" },
-				});
+				embeddingVector = await fetchEmbeddingFn(
+					parsedPatch.value.contentForEmbedding,
+					{ ...cfg.embedding, profile: cfg.embedding.profile ?? "legacy-raw" },
+					"document",
+					{ usage: { source: "memory-capture" } },
+				);
 			}
 
 			const txResult = await memoryMutation(c, mutationScope, memoryId, changedAt, (header) => ({
