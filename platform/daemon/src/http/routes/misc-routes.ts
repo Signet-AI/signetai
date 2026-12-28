@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { resolveAgentMemoryPolicy } from "@signet/core";
 import type { Hono } from "hono";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id.js";
-import type { AgentRemovalResult } from "../../agents/identity/removal.js";
+import { archiveAndRemoveAgent, type AgentRemovalResult } from "../../agents/identity/removal.js";
 import { hintConfigRetry } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
 import { localTransportIdentity } from "../server/local-endpoint";
@@ -422,17 +422,21 @@ export function registerMiscRoutes(app: Hono): void {
 			{ operation: "agents.get_for_delete", lane: "read", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
 		);
 		if (!agent) return c.json({ error: "Agent not found" }, 404);
-		let result: AgentRemovalResult;
+		const p = c.get("principal");
+		if (!p) return c.json({ error: "Authentication required" }, 401);
+		const scoped = resolveScopedAgentId(c, agent.id);
+		if (scoped.error) return c.json({ error: scoped.error }, 403);
+		if (c.get("auth")?.claims?.scope.project || p.boundAgentId !== null || p.allowedProjects !== null) {
+			return c.json({ error: "Agent removal requires an unscoped administrator" }, 403);
+		}
+		let result: AgentRemovalResult | Awaited<ReturnType<typeof archiveAndRemoveAgent>>;
 		try {
-			result = await dbOwnerAgentRemove(
-				{
-					agentId: agent.id,
-					mode: purge ? "purge" : "archive",
-					changedBy: "agents-api",
-					changedAt: new Date().toISOString(),
-				},
-				{ operation: purge ? "agents.purge" : "agents.archive", lane: "write", deadlineMs: 60_000 },
-			);
+			result = purge
+				? await dbOwnerAgentRemove(
+						{ agentId: agent.id, mode: "purge", changedBy: "agents-api", changedAt: new Date().toISOString() },
+						{ operation: "agents.purge", lane: "write", deadlineMs: 60_000 },
+					)
+				: await archiveAndRemoveAgent(p, agent.id);
 		} catch (error) {
 			logger.error("api", "Agent removal failed", error instanceof Error ? error : new Error(String(error)), {
 				agentId: agent.id,

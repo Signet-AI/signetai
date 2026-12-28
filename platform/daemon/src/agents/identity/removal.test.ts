@@ -24,7 +24,12 @@ beforeAll(async () => {
 	closeDb = db.closeDbAccessor;
 	write = (fn) => db.runWriteTxAsync(db.getDbAccessor(), fn);
 	const { registerMiscRoutes } = await import("../../http/routes/misc-routes");
+	const { localPrincipal } = await import("../../auth/principal");
 	app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("principal", localPrincipal());
+		await next();
+	});
 	registerMiscRoutes(app);
 });
 

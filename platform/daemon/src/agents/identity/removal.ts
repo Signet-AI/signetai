@@ -1,7 +1,38 @@
+import { randomUUID } from "node:crypto";
 import { purgeFtsAgentPartitionsInTx } from "@signet/core";
-import type { WriteDb } from "../../db/owner/accessor";
+import type { AgentRemovalResult as NativeRemovalResult, DomainWriteHeader } from "@signet/core-binding";
+import { isolationPrincipal, type Principal } from "../../auth/principal";
+import { getDbOwner } from "../../db/owner/runtime";
+import { prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
 import { syncVecDeleteByEmbeddingIds } from "../../db/owner/helpers";
 import { txDecrementEntityMentions } from "../../ontology/graph/transactions";
+
+export function agentScope(agentId: string) {
+	return { agentId, project: null, compartmentId: null, sessionKey: null };
+}
+
+export function agentLifecycleHeader(p: Principal, agentId: string, deadlineMs = 5_000): DomainWriteHeader {
+	return {
+		requestId: randomUUID(),
+		now: new Date().toISOString(),
+		deadlineMs,
+		actor: { kind: "principal", principal: isolationPrincipal(p) },
+		target: { kind: "agent", scope: agentScope(agentId) },
+	};
+}
+
+export async function archiveAndRemoveAgent(p: Principal, agentId: string): Promise<NativeRemovalResult> {
+	const op = "agent.archiveAndRemove";
+	const header = agentLifecycleHeader(p, agentId);
+	return await (await getDbOwner()).submit<NativeRemovalResult>(
+		{
+			kind: "domain",
+			ownerKind: "agent_remove",
+			command: { op, payload: { ...header, input: { changedBy: "agents-api" } } },
+		},
+		{ operation: op, lane: "write", deadlineMs: header.deadlineMs },
+	).result;
+}
 
 export type AgentRemovalMode = "archive" | "purge";
 
@@ -35,17 +66,20 @@ const MEMORY_REFERENCES: ReadonlyArray<readonly [table: string, column: string]>
 	["derived_memory_sources", "derived_memory_id"],
 ];
 
-const ONTOLOGY_ARCHIVE_TABLES = ["entities", "entity_aspects", "entity_attributes", "entity_dependencies"] as const;
-
 const MAX_SWEEP_PASSES = 4;
 
 type Rows = Record<string, number>;
 
 export function removeAgentInTx(db: WriteDb, input: AgentRemovalInput): AgentRemovalResult {
-	if (!db.prepare("SELECT 1 FROM agents WHERE id = ?").get(input.agentId)) return { status: "not_found" };
+	const agent = prepareTypedStatement<{ fenced: number }>(
+		db,
+		"SELECT EXISTS (SELECT 1 FROM agent_purge_progress WHERE agent_id=a.id) AS fenced FROM agents a WHERE a.id=?",
+	).get(input.agentId);
+	if (!agent) return { status: "not_found" };
+	if (agent.fenced) throw new Error("Agent has a durable offboarding fence");
 	const rows: Rows = {};
-	if (input.mode === "purge") purgeAgentRowsInTx(db, input, rows);
-	else archiveAgentRowsInTx(db, input, rows);
+	if (input.mode !== "purge") throw new Error("Legacy owner request accepts only hard purge");
+	purgeAgentRowsInTx(db, input, rows);
 	deleteCounted(db, rows, "classification_assignments", "agent_id = ?", [input.agentId]);
 	deleteCounted(db, rows, "agents", "id = ?", [input.agentId]);
 	return { status: "removed", mode: input.mode, rows };
@@ -90,27 +124,6 @@ function recordHistoryInTx(
 		...params,
 	);
 	record(rows, `memory_history.${event}`, count);
-}
-
-function archiveAgentRowsInTx(db: WriteDb, input: AgentRemovalInput, rows: Rows): void {
-	const unarchived = "agent_id = ? AND COALESCE(visibility, 'global') != 'archived'";
-	recordHistoryInTx(db, rows, input, "archived", unarchived);
-	const memories = countWhere(db, "memories", unarchived, [input.agentId]);
-	db.prepare(
-		`UPDATE memories SET visibility = 'archived', updated_at = ?, updated_by = ?, version = version + 1
-		 WHERE ${unarchived}`,
-	).run(input.changedAt, input.changedBy, input.agentId);
-	record(rows, "memories", memories);
-	const reason = "agent archived";
-	for (const table of ONTOLOGY_ARCHIVE_TABLES) {
-		const count = countWhere(db, table, "agent_id = ? AND status = 'active'", [input.agentId]);
-		db.prepare(
-			`UPDATE ${table}
-			 SET status = 'archived', archived_at = ?, archived_by = ?, archive_reason = ?, updated_at = ?
-			 WHERE agent_id = ? AND status = 'active'`,
-		).run(input.changedAt, input.changedBy, reason, input.changedAt, input.agentId);
-		record(rows, table, count);
-	}
 }
 
 function purgeAgentRowsInTx(db: WriteDb, input: AgentRemovalInput, rows: Rows): void {
