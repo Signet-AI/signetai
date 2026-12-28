@@ -190,6 +190,27 @@ test("operator repair requeues, cancels and archives only matching scoped jobs",
 		).toMatchObject({ affected: 0, totalMatching: 1, preview: ["replace"] });
 		expect(db.prepare("SELECT count(*) n FROM memory_history").get()).toEqual({ n: 0 });
 		expect(
+			domainCall(handle, "job.requeue", {
+				...admin,
+				requestId: "preview-reader-project",
+				target: { kind: "workspace" },
+				input: {
+					audit,
+					page,
+					filter: {
+						...filter,
+						dryRun: true,
+						readScope: {
+							principal,
+							now,
+							requestedReach: { kind: "own", agentId: scope.agentId },
+							projects: ["project-b"],
+						},
+					},
+				},
+			}),
+		).toMatchObject({ affected: 0, totalMatching: 1, preview: ["foreign"] });
+		expect(
 			domainCall(handle, "job.requeue", { ...admin, requestId: "requeue-operator", input: { audit, page, filter } }),
 		).toMatchObject({ affected: 1, totalMatching: 1 });
 		expect(

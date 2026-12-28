@@ -1131,7 +1131,13 @@ fn authorize_repair(permit: &Permit, data: &RepairInput<'_>, action: RepairActio
         return Err(invalid("Invalid memory job repair request"));
     }
     let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
-    if !authority.local() && authority.user_id() != Some(data.audit.actor.as_str()) {
+    if !authority.local()
+        && (authority.user_id() != Some(data.audit.actor.as_str())
+            || data
+                .filter
+                .and_then(|filter| filter.read_scope.as_ref())
+                .is_none())
+    {
         return Err(Error::AuthorityChanged);
     }
     repair_cutoff(action, data, permit.now())?;
@@ -1263,7 +1269,7 @@ fn repair_jobs(
         " FROM memory_jobs j LEFT JOIN memories m ON m.id=j.memory_id LEFT JOIN documents d ON d.id=j.document_id WHERE ",
     );
     from.push_str(match action {
-        RepairAction::Requeue => "j.status='dead' AND j.job_type IN ('document_ingest','prospective_index') AND COALESCE(d.status,'')<>'deleted' AND COALESCE(m.is_deleted,0)=0 AND NOT EXISTS(SELECT 1 FROM agent_purge_progress WHERE agent_id=COALESCE(d.agent_id,m.agent_id))",
+        RepairAction::Requeue => "j.status='dead' AND j.job_type<>'extract' AND COALESCE(d.status,'')<>'deleted' AND COALESCE(m.is_deleted,0)=0 AND NOT EXISTS(SELECT 1 FROM agent_purge_progress WHERE agent_id=COALESCE(d.agent_id,m.agent_id))",
         RepairAction::Cancel => "j.status IN ('dead','completed')",
         RepairAction::Prune => "j.status IN ('dead','cancelled','completed')",
     });
