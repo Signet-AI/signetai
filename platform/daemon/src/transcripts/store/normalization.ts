@@ -15,23 +15,24 @@ export function normalizeSessionTranscript(
 	harness: string,
 	raw: string,
 	onEmptyJsonConversation?: EmptyJsonConversationReporter,
+	toolOutput = false,
 ): string {
 	if (harness.trim().toLowerCase() === "codex") {
 		const codex = normalizeCodexTranscript(raw);
 		if (codex) return stripInternalMemoryContext(codex);
-		const generic = normalizeJsonConversationTranscript(raw);
+		const generic = normalizeJsonConversationTranscript(raw, toolOutput);
 		if (generic !== null) return stripInternalMemoryContext(generic);
 		return stripInternalMemoryContext(raw);
 	}
 
-	const result = normalizeJsonConversationTranscript(raw);
+	const result = normalizeJsonConversationTranscript(raw, toolOutput);
 	if (result === null) return stripInternalMemoryContext(raw);
 	if (result === "" && raw.length > 500) {
 		onEmptyJsonConversation?.({ harness, rawChars: raw.length });
 	}
 	return stripInternalMemoryContext(result);
 }
-export function normalizeJsonConversationTranscript(raw: string): string | null {
+export function normalizeJsonConversationTranscript(raw: string, toolOutput = false): string | null {
 	const rawLines = raw
 		.split(/\r?\n/)
 		.map((line) => line.trim())
@@ -62,7 +63,7 @@ export function normalizeJsonConversationTranscript(raw: string): string | null 
 	const conversationLines: string[] = [];
 	for (const record of parsedLines) {
 		if (!record) continue;
-		const normalized = normalizeJsonConversationRecord(record);
+		const normalized = normalizeJsonConversationRecord(record, toolOutput);
 		if (normalized) {
 			conversationLines.push(normalized);
 		}

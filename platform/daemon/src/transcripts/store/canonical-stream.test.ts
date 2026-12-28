@@ -171,6 +171,26 @@ describe("streaming snapshot canonical comparison", () => {
 		expect(outcomes.false).toBeGreaterThan(4000);
 	});
 
+	it("accepts a snapshot of a session stored with or without its tool output", () => {
+		const raw = [
+			{ message: { role: "user", content: "question" } },
+			{ message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "output" }] } },
+			{ message: { role: "assistant", content: "answer" } },
+		]
+			.map((record) => JSON.stringify(record))
+			.join("\n");
+		const accepts = (stored: string): boolean => {
+			const fingerprint = new CanonicalTranscriptFingerprinter();
+			fingerprint.write(Buffer.from(stored));
+			const comparison = new SnapshotCanonicalComparison("claude-code", fingerprint.end());
+			comparison.write(Buffer.from(raw));
+			return comparison.end();
+		};
+		expect(accepts("User: question\nUser: output")).toBe(true);
+		expect(accepts("User: question\nAssistant: answer")).toBe(true);
+		expect(accepts("User: question\nUser: other")).toBe(false);
+	});
+
 	it("passes ordinary markup on in one piece", () => {
 		const writes: string[] = [];
 		const sink: TextStage = {

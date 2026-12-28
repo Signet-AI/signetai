@@ -237,9 +237,15 @@ export async function readTranscriptSource(
 	agentsDir: readonly string[],
 	harness: string,
 	{
+		toolOutput,
 		conversationBytes = CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES,
 		...options
-	}: { readonly chunkBytes?: number; readonly conversationBytes?: number; readonly signal?: AbortSignal } = {},
+	}: {
+		readonly chunkBytes?: number;
+		readonly conversationBytes?: number;
+		readonly signal?: AbortSignal;
+		readonly toolOutput?: boolean;
+	} = {},
 ): Promise<TranscriptSourceRead> {
 	return withClientTranscriptChunks(
 		path,
@@ -272,7 +278,7 @@ export async function readTranscriptSource(
 				if (rawJson) skills?.add(value);
 				if (isTranscriptRecord(value)) {
 					objects++;
-					const line = normalizeJsonConversationRecord(value);
+					const line = normalizeJsonConversationRecord(value, toolOutput);
 					const codexLine = codex ? codexTranscriptLine(value) : null;
 					if (line) generic.line(line);
 					if (codexLine !== null) codex?.line(codexLine);
@@ -285,7 +291,7 @@ export async function readTranscriptSource(
 						for (const turn of recordEvidenceTurns(
 							record,
 							codex ? codexTranscriptLine(record) : null,
-							normalizeJsonConversationRecord(record),
+							normalizeJsonConversationRecord(record, toolOutput),
 						))
 							retainEvidence(turn);
 					}

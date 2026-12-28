@@ -216,6 +216,15 @@ function sameTurn(
 	return b !== undefined && a.role === b.role && a.content === b.content;
 }
 
+function continuesTurn(
+	stored: Pick<CanonicalTranscriptRecord, "role" | "content">,
+	incoming: Pick<CanonicalTranscriptRecord, "role" | "content"> | undefined,
+): boolean {
+	return (
+		sameTurn(stored, incoming) || (incoming?.role === stored.role && incoming.content.startsWith(`${stored.content}\n`))
+	);
+}
+
 type ExistingSessionTurn = Pick<CanonicalTranscriptRecord, "role" | "content"> & {
 	readonly live: boolean;
 	readonly capturedAt: string | null;
@@ -292,7 +301,7 @@ async function mergeSourceWithLiveTurns(
 		const anchor = existing[next];
 		if (!anchor) return incoming.length;
 		let index = cursor;
-		while (index < incoming.length && !sameTurn(anchor, incoming[index])) {
+		while (index < incoming.length && !continuesTurn(anchor, incoming[index])) {
 			await checkpoint();
 			index++;
 		}
@@ -302,7 +311,7 @@ async function mergeSourceWithLiveTurns(
 		await checkpoint();
 		if (!turn.live) {
 			end = undefined;
-			if (!sameTurn(turn, incoming[cursor])) return null;
+			if (!continuesTurn(turn, incoming[cursor])) return null;
 			await flushPending();
 			await takeSourceUntil(cursor + 1);
 			continue;
@@ -939,10 +948,10 @@ export function writeCanonicalTranscriptSnapshot(
 		};
 		try {
 			const existingSessionTurns = await partitionSessionLines(path, input, emit);
-			const incomingExtendsExisting = existingSessionTurns.every((turn, index) => sameTurn(turn, next[index]));
+			const incomingExtendsExisting = existingSessionTurns.every((turn, index) => continuesTurn(turn, next[index]));
 			const unchangedSession =
-				incomingExtendsExisting &&
 				existingSessionTurns.length === next.length &&
+				existingSessionTurns.every((turn, index) => sameTurn(turn, next[index])) &&
 				!(input.sourcePath && existingSessionTurns.some((turn) => turn.live));
 			const appendOnly = input.preserveExistingSession || input.sourcePath;
 			const incomingReplacesLegacy =
@@ -980,11 +989,12 @@ export function writeCanonicalTranscriptSnapshot(
 			const mergeChangedNothing =
 				merged !== null &&
 				merged.length === existingSessionTurns.length &&
-				merged.every((entry, index) =>
-					entry.kind === "live"
-						? entry.turn === existingSessionTurns[index]
-						: existingSessionTurns[index]?.live === false,
-				);
+				merged.every((entry, index) => {
+					const existing = existingSessionTurns[index];
+					return entry.kind === "live"
+						? entry.turn === existing
+						: existing?.live === false && sameTurn(existing, entry.turn);
+				});
 			if (refused || unchangedSession || mergeChangedNothing) {
 				if (!refused) {
 					await syncPath(path);

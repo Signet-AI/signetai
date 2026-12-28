@@ -2354,25 +2354,10 @@ describe("transcript capture worker", () => {
 		expect(row).toEqual({ content: stored, completed_at: "2026-06-20T13:00:00.000Z" });
 	});
 
-	it("does not store tool output as something the user said", async () => {
-		const session = "tool-output";
+	const toolSession = async (session: string) => {
 		const source = join(sources, `${session}.jsonl`);
-		const line = (role: string, content: unknown): string =>
-			`${JSON.stringify({ type: role, sessionId: session, message: { role, content } })}\n`;
-		const result = (content: unknown) => ({ type: "tool_result", tool_use_id: "toolu_1", content });
-		const first = [
-			line("user", "List the files."),
-			line("assistant", [
-				{ type: "text", text: "Looking." },
-				{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "ls" } },
-			]),
-			line("user", [result("plain output")]),
-			line("user", [result([{ type: "text", text: "listed output" }])]),
-			line("user", [result("output before a prompt"), { type: "text", text: "Now stop." }]),
-		].join("");
-		const stored = "User: List the files.\nAssistant: Looking.\nUser: Now stop.";
-		const capture = async (raw: string, at: string): Promise<unknown> => {
-			writeFileSync(source, raw);
+		const capture = async (lines: readonly string[], at: string): Promise<unknown> => {
+			writeFileSync(source, lines.map((line) => `${line}\n`).join(""));
 			const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 				agentId: "agent-a",
 				harness: "claude-code",
@@ -2393,15 +2378,81 @@ describe("transcript capture worker", () => {
 				db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get(session),
 			);
 		};
-		expect(await capture(first, "2026-06-20T10:00:00.000Z")).toEqual({ content: stored });
+		const line = (role: string, content: unknown): string =>
+			JSON.stringify({ type: role, sessionId: session, message: { role, content } });
+		const output = (content: unknown) => ({ type: "tool_result", tool_use_id: "toolu_1", content });
+		return { capture, line, output };
+	};
 
-		const older = "User: List the files.\nAssistant: Looking.\nUser: plain output\nUser: Now stop.";
-		getDbAccessor().withWriteTx((db) => {
-			db.prepare("UPDATE session_transcripts SET content = ? WHERE session_key = ?").run(older, session);
+	it("does not store tool output as something the user said", async () => {
+		const { capture, line, output } = await toolSession("tool-output");
+		const lines = [
+			line("user", "List the files."),
+			line("assistant", [
+				{ type: "text", text: "Looking." },
+				{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "ls" } },
+			]),
+			line("user", [output("plain output")]),
+			line("user", [output([{ type: "text", text: "listed output" }])]),
+			line("user", [output("output before a prompt"), { type: "text", text: "Now stop." }]),
+		];
+		const stored = "User: List the files.\nAssistant: Looking.\nUser: Now stop.";
+		expect(await capture(lines, "2026-06-20T10:00:00.000Z")).toEqual({ content: stored });
+		expect(await capture([...lines, line("assistant", "Stopped.")], "2026-06-20T11:00:00.000Z")).toEqual({
+			content: `${stored}\nAssistant: Stopped.`,
 		});
-		expect(await capture(`${first}${line("assistant", "Stopped.")}`, "2026-06-20T11:00:00.000Z")).toEqual({
-			content: `${older}\nAssistant: Stopped.`,
+	});
+
+	it("continues a session whose last stored message is followed by a system message", async () => {
+		const { capture, line } = await toolSession("system-after-end");
+		const first = [line("user", "question"), line("assistant", "answer")];
+		const system = [line("system", "hook output")];
+		expect(await capture(first, "2026-06-20T10:00:00.000Z")).toEqual({ content: "User: question\nAssistant: answer" });
+		expect(await capture([...first, ...system], "2026-06-20T11:00:00.000Z")).toEqual({
+			content: "User: question\nAssistant: answer\nSystem: hook output",
 		});
+		expect(await capture([...first, ...system, line("user", "next")], "2026-06-20T12:00:00.000Z")).toEqual({
+			content: "User: question\nAssistant: answer\nSystem: hook output\nUser: next",
+		});
+		const canonical = readFileSync(canonicalTranscriptPath(dir, "claude-code"), "utf8")
+			.split("\n")
+			.filter((record) => record.includes("system-after-end"))
+			.map((record): unknown => JSON.parse(record).content);
+		expect(canonical).toEqual(["question", "answer\nSystem: hook output", "next"]);
+	});
+
+	it("continues a session that was stored with its tool output", async () => {
+		const { capture, line, output } = await toolSession("older-tool-output");
+		const stored = [
+			"User: List the files.",
+			"Assistant: Looking.",
+			"User: plain output",
+			"User: output before a prompt Now stop.",
+		];
+		const older = [
+			line("user", "List the files."),
+			line("assistant", "Looking."),
+			line("user", "plain output"),
+			line("user", "output before a prompt Now stop."),
+		];
+		expect(await capture(older, "2026-06-20T10:00:00.000Z")).toEqual({ content: stored.join("\n") });
+		const lines = [
+			line("user", "List the files."),
+			line("assistant", "Looking."),
+			line("user", [output("plain output")]),
+			line("user", [output("output before a prompt"), { type: "text", text: "Now stop." }]),
+			line("assistant", "Stopped."),
+		];
+		expect(await capture(lines, "2026-06-20T11:00:00.000Z")).toEqual({
+			content: [...stored, "Assistant: Stopped."].join("\n"),
+		});
+		expect(await capture([...lines, line("user", "Thanks.")], "2026-06-20T12:00:00.000Z")).toEqual({
+			content: [...stored, "Assistant: Stopped.", "User: Thanks."].join("\n"),
+		});
+		const canonical = readFileSync(canonicalTranscriptPath(dir, "claude-code"), "utf8")
+			.split("\n")
+			.filter((record) => record.includes("older-tool-output"));
+		expect(canonical).toHaveLength(6);
 	});
 
 	it("ten shutdowns mid-capture consume no attempt and a clean run stores the transcript once", async () => {

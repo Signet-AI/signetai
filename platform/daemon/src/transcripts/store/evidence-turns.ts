@@ -39,7 +39,12 @@ export function recordEvidenceTurns(
 	];
 }
 
-export function evidenceTurns(harness: string, transcript: string, raw?: string): readonly EvidenceTurn[] {
+export function evidenceTurns(
+	harness: string,
+	transcript: string,
+	raw?: string,
+	toolOutput = false,
+): readonly EvidenceTurn[] {
 	const records: EvidenceTurn[] = [];
 	const codex = harness.trim().toLowerCase() === "codex";
 	if (raw) {
@@ -51,7 +56,7 @@ export function evidenceTurns(harness: string, transcript: string, raw?: string)
 				for (const turn of recordEvidenceTurns(
 					record,
 					codex ? codexTranscriptLine(record) : null,
-					normalizeJsonConversationRecord(record),
+					normalizeJsonConversationRecord(record, toolOutput),
 				))
 					records.push(turn);
 			}

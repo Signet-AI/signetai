@@ -161,6 +161,7 @@ export function filterTranscriptRecordsInDb(
 		readonly harness: string;
 		readonly transcript: string;
 		readonly rawTranscript?: string;
+		readonly toolOutput?: boolean;
 		readonly sourceEvidence?: string | null;
 	},
 ): string {
@@ -168,7 +169,7 @@ export function filterTranscriptRecordsInDb(
 	if (input.sourceEvidence === null) throw oversizedTranscript("conversation");
 	const turns = input.sourceEvidence
 		? decodeEvidenceTurns(input.sourceEvidence)
-		: evidenceTurns(input.harness, input.transcript, input.rawTranscript);
+		: evidenceTurns(input.harness, input.transcript, input.rawTranscript, input.toolOutput);
 	const kept = filterTranscriptMessagesInDb(db, input, turns);
 	if (kept === turns || (kept.length === turns.length && !input.rawTranscript && input.sourceEvidence === undefined))
 		return input.transcript;
