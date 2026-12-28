@@ -255,7 +255,25 @@ impl Instance {
                                 request.operation.authorize(tx, &permit)?;
                                 Ok(permit)
                             },
-                            |tx, permit| request.operation.execute(tx, &permit),
+                            |tx, permit, receipt| {
+                                domain_authority::replay_domain_reply_in_tx(
+                                    tx,
+                                    operation,
+                                    &permit,
+                                    receipt,
+                                    |_, _| {
+                                        Err(signet_core::Error::Unsupported(
+                                            operation.name().into(),
+                                        ))
+                                    },
+                                )
+                            },
+                            |tx, permit| {
+                                let reply = request.operation.execute(tx, &permit)?;
+                                domain_authority::record_domain_reply_in_tx(
+                                    tx, operation, &permit, reply,
+                                )
+                            },
                         )
                     })
                 })

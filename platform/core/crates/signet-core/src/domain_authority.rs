@@ -3,7 +3,7 @@ use crate::domain_types::{
     DomainActor, DomainContinuation, DomainReadHeader, DomainScope, DomainTarget,
     DomainWriteHeader, LeaseWitness,
 };
-use crate::executor::Tx;
+use crate::executor::{Tx, WriteResult};
 use crate::isolation_admission::{CompartmentWriteScope, classifications_for_write_in_tx};
 use crate::isolation_authorization::{
     Authority, require_agent_in_tx, require_permission, require_principal_in_tx, require_project,
@@ -187,6 +187,99 @@ fn continuation_in_tx(
         return Err(Error::AuthorityChanged);
     }
     require_writable_agent_in_tx(tx, scope)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct LeaseReceipt {
+    scope: DomainScope,
+    continuation: DomainContinuation,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LeaseReply {
+    scope: DomainScope,
+    lease: LeaseWitness,
+    lifecycle_token: Option<String>,
+}
+
+fn lease_policy(op: DomainOperation) -> Option<DomainPolicy> {
+    match op {
+        DomainOperation::LeaseDocumentJob => Some(DomainPolicy::Document),
+        DomainOperation::LeaseHintJob => Some(DomainPolicy::Hints),
+        DomainOperation::LeaseBoardProjection => Some(DomainPolicy::Board),
+        DomainOperation::LeaseCaptureJob => Some(DomainPolicy::Capture),
+        _ => None,
+    }
+}
+
+pub fn record_domain_reply_in_tx(
+    tx: &mut Tx<'_>,
+    op: DomainOperation,
+    permit: &Permit,
+    reply: serde_json::Value,
+) -> Result<WriteResult<serde_json::Value>> {
+    let Some(policy) = lease_policy(op).filter(|_| !reply.is_null()) else {
+        return Ok(WriteResult::Reply(reply));
+    };
+    let grant: LeaseReply = serde::Deserialize::deserialize(&reply)
+        .map_err(|_| invalid("Invalid domain lease grant"))?;
+    let lease = grant.lease;
+    let continuation = match policy {
+        DomainPolicy::Document => DomainContinuation::Document { lease },
+        DomainPolicy::Hints => DomainContinuation::Hints { lease },
+        DomainPolicy::Board => DomainContinuation::Board { lease },
+        DomainPolicy::Capture => DomainContinuation::Capture {
+            lease,
+            lifecycle_token: grant
+                .lifecycle_token
+                .ok_or_else(|| invalid("Missing capture lifecycle token"))?,
+        },
+        _ => return Err(Error::AuthorityChanged),
+    };
+    continuation_in_tx(
+        tx,
+        &grant.scope,
+        policy,
+        &continuation,
+        checked_time(permit.now())?,
+    )?;
+    let receipt = serde_json::to_value(LeaseReceipt {
+        scope: grant.scope,
+        continuation,
+    })
+    .map_err(|_| invalid("Invalid domain lease grant"))?;
+    Ok(WriteResult::Separate { reply, receipt })
+}
+
+pub fn replay_domain_reply_in_tx(
+    tx: &mut Tx<'_>,
+    op: DomainOperation,
+    permit: &Permit,
+    receipt: serde_json::Value,
+    load_grant: impl FnOnce(&mut Tx<'_>, &Permit) -> Result<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    let Some(policy) = lease_policy(op).filter(|_| !receipt.is_null()) else {
+        return Ok(receipt);
+    };
+    let LeaseReceipt {
+        scope,
+        continuation,
+    } = serde_json::from_value(receipt).map_err(|_| Error::AuthorityChanged)?;
+    continuation_in_tx(
+        tx,
+        &scope,
+        policy,
+        &continuation,
+        checked_time(permit.now())?,
+    )?;
+    let grant_permit = self::permit(
+        &DomainTarget::Agent { scope },
+        permit.now(),
+        None,
+        Some(continuation),
+    );
+    load_grant(tx, &grant_permit)
 }
 
 pub fn authorize_write_in_tx(

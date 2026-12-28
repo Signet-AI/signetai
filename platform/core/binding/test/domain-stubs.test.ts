@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
 	coreOperationMutates,
 	domainCall,
@@ -355,6 +356,62 @@ test("every frozen domain operation reaches its typed stub through the native bi
 			);
 		}
 		expect(handle.connection().prepare("SELECT request_id FROM core_request_results").all()).toEqual([]);
+	} finally {
+		handle.close();
+	}
+});
+
+function receiptFingerprint(op: string, identity: object): string {
+	const canonical = (value: unknown): unknown => {
+		if (Array.isArray(value)) return value.map(canonical);
+		if (!value || typeof value !== "object") return value;
+		return new Map(
+			Object.keys(value)
+				.sort()
+				.map((key) => [key, canonical(Reflect.get(value, key))]),
+		);
+	};
+	return createHash("sha256")
+		.update(op)
+		.update(pack(canonical(identity)))
+		.digest("hex");
+}
+
+test.each(["expired", "reallocated", "purging"])("capture lease replay never returns evidence when %s", (state) => {
+	const handle = fixture();
+	try {
+		const db = handle.connection();
+		const op = "capture.lease";
+		const requestId = "leased-capture";
+		const input = { lease: { token: "lease", expiresAt } };
+		const identity = { requestId, actor: scheduler, target: workspace, operation: { op, input } };
+		const witness = { scope: { ...scope, sessionKey: "session" }, continuation: captureActor.continuation };
+		db.prepare(
+			"INSERT INTO core_request_results(request_id,op,fingerprint,result,epoch,committed_at) VALUES (?, ?, ?, ?, ?, ?)",
+		).run(
+			requestId,
+			op,
+			receiptFingerprint(op, identity),
+			pack({ ...witness, capture: { transcript: "SECRET EVIDENCE" } }),
+			handle.epoch,
+			now,
+		);
+		if (state === "reallocated") db.exec("UPDATE transcript_capture_jobs SET lease_generation=2 WHERE id='capture'");
+		if (state === "purging") {
+			db.prepare(
+				"INSERT INTO agent_purge_progress(job_id,agent_id,generation,phase,updated_at) VALUES (?,?,?,?,?)",
+			).run("purge", scope.agentId, 1, "fenced", now);
+		}
+		expect(() =>
+			domainCall(handle, op, {
+				requestId,
+				now: state === "expired" ? expiresAt : now,
+				deadlineMs: 1000,
+				actor: scheduler,
+				target: workspace,
+				input,
+			}),
+		).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
 	} finally {
 		handle.close();
 	}

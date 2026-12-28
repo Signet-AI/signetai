@@ -390,8 +390,14 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
         fingerprint,
         now,
         authorize,
-        |tx, ()| f(tx),
+        |_, (), result| Ok(result),
+        |tx, ()| f(tx).map(WriteResult::Reply),
     )
+}
+
+pub enum WriteResult<R> {
+    Reply(R),
+    Separate { reply: R, receipt: R },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -403,7 +409,8 @@ pub fn run_permitted_write<A, R: Serialize + DeserializeOwned>(
     fingerprint: &str,
     now: &str,
     authorize: impl FnOnce(&mut Tx<'_>) -> Result<A>,
-    f: impl FnOnce(&mut Tx<'_>, A) -> Result<R>,
+    replay: impl FnOnce(&mut Tx<'_>, A, R) -> Result<R>,
+    f: impl FnOnce(&mut Tx<'_>, A) -> Result<WriteResult<R>>,
 ) -> Result<R> {
     if op.is_empty() || request_id.is_some_and(str::is_empty) {
         return Err(Error::Invalid(
@@ -445,7 +452,14 @@ pub fn run_permitted_write<A, R: Serialize + DeserializeOwned>(
                 &cutoff,
             )?
         {
-            return Ok(result);
+            return replay(
+                &mut Tx {
+                    conn,
+                    validity: None,
+                },
+                permit,
+                result,
+            );
         }
         let result = f(
             &mut Tx {
@@ -454,16 +468,20 @@ pub fn run_permitted_write<A, R: Serialize + DeserializeOwned>(
             },
             permit,
         )?;
+        let (reply, receipt) = match result {
+            WriteResult::Reply(reply) => (reply, None),
+            WriteResult::Separate { reply, receipt } => (reply, Some(receipt)),
+        };
         if let Some(id) = request_id {
-            let encoded =
-                rmp_serde::to_vec_named(&result).map_err(|e| Error::Invalid(e.to_string()))?;
+            let encoded = rmp_serde::to_vec_named(receipt.as_ref().unwrap_or(&reply))
+                .map_err(|e| Error::Invalid(e.to_string()))?;
             let epoch = i64::try_from(epoch).map_err(|e| Error::Invalid(e.to_string()))?;
             conn.execute(
                 "INSERT INTO core_request_results(request_id, op, fingerprint, result, epoch, committed_at) VALUES(?, ?, ?, ?, ?, ?)",
                 Params::Positional(&[Value::from(id), Value::from(op), Value::from(fingerprint), Value::Blob(encoded), Value::Integer(epoch), Value::from(now.as_str())]),
             )?;
         }
-        Ok(result)
+        Ok(reply)
     })
 }
 
