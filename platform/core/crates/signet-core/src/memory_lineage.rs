@@ -63,7 +63,7 @@ fn check_version(rows: &crate::Rows, input: &MemoryVersion) -> Result<()> {
     Ok(())
 }
 
-fn erase_cold(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> Result<ChangedRows> {
+fn erase_cold_rows(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> Result<ChangedRows> {
     let scope = permit.scope()?;
     let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
     let removed = tx.query(
@@ -84,15 +84,37 @@ fn erase_cold(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> Result
     })
 }
 
-fn purge_vectors(tx: &mut Tx<'_>, agent: &str, compartment: Option<i64>, id: &str) -> Result<()> {
-    let params = [
-        id.into(),
-        agent.into(),
-        compartment.map_or(Value::Null, Value::from),
-    ];
-    for table in ["embeddings", "embeddings_staging"] {
+pub(crate) fn purge_memory_vectors(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    compartment: Option<i64>,
+    id: &str,
+) -> Result<u32> {
+    purge_vectors(tx, "memory", agent, id, Some(compartment))
+}
+
+fn purge_vectors(
+    tx: &mut Tx<'_>,
+    kind: &str,
+    agent: &str,
+    id: &str,
+    compartment: Option<Option<i64>>,
+) -> Result<u32> {
+    use crate::maintenance_contract::MaintenanceProjection;
+    let mut changed = 0;
+    for (table, projection) in [
+        ("embeddings", MaintenanceProjection::Embeddings),
+        (
+            "embeddings_staging",
+            MaintenanceProjection::EmbeddingsStaging,
+        ),
+    ] {
         loop {
-            let batch = tx.query(&format!("SELECT id FROM {table} WHERE source_type='memory' AND source_id=?1 AND agent_id=?2 AND compartment_id IS ?3 LIMIT 128"), Params::Positional(&params))?;
+            let prefix = format!("{id}:");
+            let batch = tx.query(&format!("SELECT id FROM {table} WHERE source_type=?1 AND agent_id=?2 AND (?3 IS NULL OR compartment_id IS ?4)
+                AND ((?1='memory' AND source_id=?5) OR (?1='source_chunk' AND source_id>=?6 AND source_id<?7)) LIMIT 128"), Params::Positional(&[
+                    kind.into(), agent.into(), compartment.map(|_| 1_i64).into(), compartment.flatten().into(), id.into(), prefix.as_str().into(), format!("{prefix}\u{ffff}").into(),
+                ]))?;
             if batch.is_empty() {
                 break;
             }
@@ -106,27 +128,38 @@ fn purge_vectors(tx: &mut Tx<'_>, agent: &str, compartment: Option<i64>, id: &st
                         .ok_or_else(|| Error::Invalid("Missing embedding ID".into()))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let other = if table == "embeddings" {
-                "embeddings_staging"
-            } else {
-                "embeddings"
-            };
-            for vector in &ids {
-                if !tx.query(
-                    &format!("SELECT 1 FROM {other} WHERE id=?1 AND NOT (source_type='memory' AND source_id=?2 AND agent_id=?3 AND compartment_id IS ?4)"),
-                    Params::Positional(&[vector.as_str().into(),params[0].clone(),params[1].clone(),params[2].clone()]),
-                )?.is_empty() { return Err(Error::Conflict("Embedding ID is shared with another owner".into())); }
-            }
-            crate::isolation_shards::delete_vectors_in_tx(tx, &ids)?;
+            crate::isolation_shards::delete_projection_vectors_in_tx(tx, &ids, &projection)?;
             for id in ids {
                 tx.execute(
                     &format!("DELETE FROM {table} WHERE id=? AND agent_id=?"),
                     Params::Positional(&[id.into(), agent.into()]),
                 )?;
+                changed += 1;
             }
         }
     }
-    Ok(())
+    Ok(changed)
+}
+
+fn erase_cold(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> Result<ChangedRows> {
+    let removed = erase_cold_rows(tx, permit, input)?;
+    if removed.changed == 0 {
+        return Ok(removed);
+    }
+    let scope = permit.scope()?;
+    let id = input.id.as_str();
+    let siblings = tx.query("SELECT agent_id FROM memories WHERE id=?1 UNION SELECT agent_id FROM memories_cold WHERE memory_id=?1", Params::Positional(&[id.into()]))?;
+    let owns_another_copy = siblings
+        .rows
+        .iter()
+        .any(|row| row.first().and_then(Value::as_str) == Some(scope.agent_id.as_str()));
+    if !owns_another_copy {
+        purge_dependents(tx, permit, "memory", id, 0)?;
+        tx.execute("DELETE FROM evidence_citations WHERE agent_id=?2 AND ((derived_kind='memory' AND derived_id=?1) OR (evidence_kind='memory' AND evidence_id=?1))", Params::Positional(&[id.into(), scope.agent_id.as_str().into()]))?;
+        purge_memory_children(tx, permit, id, siblings.is_empty())?;
+        crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
+    }
+    Ok(removed)
 }
 
 fn erase_memory(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> Result<ChangedRows> {
@@ -172,8 +205,29 @@ fn erase_memory_at_depth(
             .ok_or_else(|| Error::Invalid("Missing attribute ID".into()))?;
         purge_dependents(tx, permit, "attribute", attribute, depth + 1)?;
     }
-    erase_cold(tx, permit, input)?;
-    purge_vectors(tx, agent, scope.compartment_id, id)?;
+    erase_cold_rows(tx, permit, input)?;
+    let sibling = tx.query(
+        "SELECT 1 FROM memories_cold WHERE memory_id=?1 AND agent_id<>?2 LIMIT 1",
+        Params::Positional(&[id.into(), agent.into()]),
+    )?;
+    purge_memory_children(tx, permit, id, sibling.is_empty())?;
+    tx.execute(
+        "DELETE FROM memories WHERE id=? AND agent_id=?",
+        Params::Positional(&[id.into(), agent.into()]),
+    )?;
+    crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
+    Ok(ChangedRows { changed: 1 })
+}
+
+fn purge_memory_children(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    id: &str,
+    unambiguous: bool,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    let agent = scope.agent_id.as_str();
+    purge_memory_vectors(tx, agent, scope.compartment_id, id)?;
     for (table, filter) in [
         (
             "aggregate_evidence_sources",
@@ -214,33 +268,28 @@ fn erase_memory_at_depth(
             "classification_assignments",
             "target_kind='memory' AND target_id=?1 AND agent_id=?2",
         ),
-        ("document_memories", "memory_id=?1 AND ?2 IS NOT NULL"),
-        (
-            "embedding_repair_backoff",
-            "memory_id=?1 AND ?2 IS NOT NULL",
-        ),
-        ("legacy_markdown_chunks", "memory_id=?1 AND ?2 IS NOT NULL"),
-        ("memory_jobs", "memory_id=?1 AND ?2 IS NOT NULL"),
-        (
-            "session_summary_memories",
-            "memory_id=?1 AND ?2 IS NOT NULL",
-        ),
-        (
-            "vector_shard_recall_rows",
-            "memory_id=?1 AND ?2 IS NOT NULL",
-        ),
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE {filter}"),
             Params::Positional(&[id.into(), agent.into()]),
         )?;
     }
-    tx.execute(
-        "DELETE FROM memories WHERE id=? AND agent_id=?",
-        Params::Positional(&[id.into(), agent.into()]),
-    )?;
-    crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
-    Ok(ChangedRows { changed: 1 })
+    if unambiguous {
+        for table in [
+            "document_memories",
+            "embedding_repair_backoff",
+            "legacy_markdown_chunks",
+            "memory_jobs",
+            "session_summary_memories",
+            "vector_shard_recall_rows",
+        ] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE memory_id=?"),
+                Params::Positional(&[id.into()]),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn purge_dependents(
