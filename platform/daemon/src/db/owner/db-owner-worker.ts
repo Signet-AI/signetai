@@ -1887,8 +1887,56 @@ export function runDbOwnerWorker(): void {
 			return withBusyRetry(() => updateTranscriptLifecycleInTx(db, input), context);
 		}
 		if (job.request.kind === "transcript_capture_transition") {
-			const { transitionTranscriptCaptureInTx } = await import("../../transcripts/capture/owner");
 			const input = job.request.input;
+			const { inlineCaptureGrant, transitionTranscriptCaptureInTx } = await import("../../transcripts/capture/owner");
+			if (input.action === "commit-turn" || input.action === "abandon-turn" || input.action === "defer-turn") {
+				if (job.lane !== "write") throw new Error("Capture commit requires a writable owner lane");
+				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+				const remaining = context.deadlineAt - Date.now();
+				if (remaining <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Capture commit deadline exceeded");
+				const grant = input.job.grant ?? inlineCaptureGrant(db, input.job);
+				if (!grant) {
+					if (input.action !== "commit-turn") return 0;
+					throw new DbOwnerError("AUTHORITY_CHANGED", "Transcript capture lease was lost before its turn committed");
+				}
+				const { lease, source, scope, lifecycleToken } = grant;
+				const header = {
+					requestId: `capture:${input.action}:${lease.leaseToken}`,
+					now: input.action === "abandon-turn" ? new Date().toISOString() : input.at,
+					deadlineMs: remaining,
+					actor: { kind: "continuation", continuation: { kind: "capture", lease, source, lifecycleToken } },
+					target: { kind: "agent", scope },
+				} as const;
+				const command: DomainCommand =
+					input.action === "commit-turn"
+						? {
+								op: "capture.commitLiveTurn",
+								payload: {
+									...header,
+									input: {
+										outcome: {
+											index: input.index,
+											projection: input.projection,
+											present: input.present,
+											superseded: input.superseded,
+											rebuild: input.rebuild,
+										},
+									},
+								},
+							}
+						: input.action === "abandon-turn"
+							? { op: "capture.drop", payload: { ...header, input: {} } }
+							: { op: "capture.defer", payload: { ...header, input: {} } };
+				try {
+					const result = domainCommand(coreHandle, command, ownerAdmission(command, job));
+					context.committed = true;
+					return result;
+				} catch (error) {
+					if (error instanceof Error && "code" in error && error.code === "AUTHORITY_CHANGED")
+						throw new DbOwnerError("AUTHORITY_CHANGED", "Transcript capture lease was lost before its turn committed");
+					throw error;
+				}
+			}
 			return withBusyRetry(() => transitionTranscriptCaptureInTx(db, input), context);
 		}
 		if (job.request.kind === "transcript_capture_enqueue") {
