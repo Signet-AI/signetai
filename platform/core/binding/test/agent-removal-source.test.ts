@@ -31,6 +31,22 @@ test("agent purge drains shared-source projections by page without deleting a pe
 			kind: "agent" as const,
 			scope: { agentId: "victim", project: null, compartmentId: null, sessionKey: null },
 		};
+		const checkpoints = {
+			native_source_sync_state:
+				"(agent_id,source_key,source_root,status,updated_at) VALUES (?1,'shared','/fixture','paused',?2)",
+			source_sync_checkpoints: "(agent_id,source_key,phase,updated_at) VALUES (?1,'shared','scan',?2)",
+			source_sync_failures:
+				"(agent_id,source_key,phase,item_path,fingerprint,failure_code,diagnostic,first_observed_at,last_observed_at) VALUES (?1,'shared','scan','fixture','fp','invalid','fixture',?2,?2)",
+			embedding_index_failures:
+				"(agent_id,content_hash,source_type,source_id,target_fingerprint,provider,model,failure_class,first_failed_at,last_failed_at) VALUES (?1,'hash','memory','fixture','fp','none','fixture','invalid_input',?2,?2)",
+			embedding_repair_checkpoints:
+				"(checkpoint_id,agent_id,model,created_at,updated_at) VALUES (?1||'-check',?1,'fixture',?2,?2)",
+			embedding_repair_progress: "(agent_id,updated_at) VALUES (?1,?2)",
+			embedding_usage: "(agent_id,day,source_kind,provider) VALUES (?1,?2,'memory','none')",
+		};
+		for (const [table, values] of Object.entries(checkpoints)) {
+			for (const agentId of ["victim", "peer"]) db.prepare(`INSERT INTO ${table} ${values}`).run(agentId, now);
+		}
 		db.prepare(`INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,source_id,session_id,session_token,captured_at,updated_at)
 		            VALUES ('victim','managed-copy','hash','source_import_json_projection','shared-source','session','session',?1,?1)`).run(
 			now,
@@ -107,15 +123,24 @@ test("agent purge drains shared-source projections by page without deleting a pe
 		const importReference = next(11, sourceReference.cursor);
 		expect(importReference).toMatchObject({ phase: "references", cursor: "reference:imported_source_lifecycle" });
 		expect(db.prepare("SELECT agent_id FROM imported_source_lifecycle").all()).toEqual([{ agent_id: "peer" }]);
-		const vectorReference = next(12, importReference.cursor);
+		let stage = 12;
+		let cursor = importReference.cursor;
+		for (const table of Object.keys(checkpoints)) {
+			const peer = db.prepare(`SELECT * FROM ${table} WHERE agent_id='peer'`).all();
+			const checkpoint = next(stage++, cursor);
+			cursor = checkpoint.cursor;
+			expect(checkpoint).toMatchObject({ phase: "references", cursor: `reference:${table}` });
+			expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual(peer);
+		}
+		const vectorReference = next(stage++, cursor);
 		expect(vectorReference).toMatchObject({
 			phase: "references",
 			cursor: "reference:embeddings_staging",
 		});
 		expect(db.prepare("SELECT id FROM embeddings_staging").all()).toEqual([{ id: "peer-projection" }]);
-		const boardPost = next(13, vectorReference.cursor);
+		const boardPost = next(stage++, vectorReference.cursor);
 		expect(boardPost).toMatchObject({ phase: "references", cursor: "reference:board_posts" });
-		expect(next(14, boardPost.cursor)).toMatchObject({ phase: "references", cursor: "reference:board_threads" });
+		expect(next(stage, boardPost.cursor)).toMatchObject({ phase: "references", cursor: "reference:board_threads" });
 		for (const table of ["board_posts", "board_threads"])
 			expect(db.prepare(`SELECT author_agent_id FROM ${table}`).all()).toEqual([{ author_agent_id: "peer" }]);
 	} finally {
