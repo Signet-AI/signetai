@@ -1,4 +1,4 @@
-import { domainParentCall } from "@signet/core-binding";
+import { MAINTENANCE_CAPS, domainParentCall } from "@signet/core-binding";
 import { randomUUID } from "node:crypto";
 
 export function settleStoredModel(
@@ -42,7 +42,7 @@ export function settlePromotedModel(db: object, promotion: EmbeddingModelPromoti
 		{
 			requestId: randomUUID(),
 			now: new Date().toISOString(),
-			deadlineMs,
+			deadlineMs: Math.min(deadlineMs, MAINTENANCE_CAPS.maxDeadlineMs),
 			actor: { kind: "principal", principal: { kind: "local" } },
 			target: { kind: "workspace" },
 		},

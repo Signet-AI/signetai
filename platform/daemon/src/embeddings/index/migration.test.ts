@@ -455,7 +455,12 @@ describe("staging promotion", () => {
 							requireChanges: true,
 						},
 					],
-					{ operation: "embedding-index.promote", embeddingModelPromotion: { model: promoted.model, fingerprint } },
+					{
+						operation: "embedding-index.promote",
+						lane: "maintenance",
+						deadlineMs: 60_000,
+						embeddingModelPromotion: { model: promoted.model, fingerprint },
+					},
 				);
 			const state = () =>
 				accessor.withReadDbAsync((db) => ({
