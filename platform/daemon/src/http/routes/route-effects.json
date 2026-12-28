@@ -118,6 +118,7 @@
 		"POST /api/hooks/stop": "host-input-evidence",
 		"POST /api/hooks/synthesis": "host-input-evidence",
 		"POST /api/hooks/synthesis/complete": "host-input-evidence",
+		"POST /api/hooks/transcript-capture/:jobId/retry-dead": "records",
 		"POST /api/hooks/user-prompt-submit": "host-input-evidence",
 		"POST /api/synthesis/trigger": "records"
 	},
