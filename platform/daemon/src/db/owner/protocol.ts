@@ -117,7 +117,14 @@ export interface DbOwnerSourceGraphPurge {
 	readonly root: string;
 }
 
+export interface SourcePurgeAdmission {
+	readonly workspace: string;
+	readonly generation: string;
+	readonly principal: unknown;
+}
+
 export interface DbOwnerSourcePurge {
+	readonly admission?: SourcePurgeAdmission;
 	readonly agentId?: string;
 	readonly sourceId: string;
 }

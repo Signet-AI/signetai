@@ -53,7 +53,7 @@ import type {
 	SessionTranscriptWriteInput,
 	writeSessionTranscriptRow,
 } from "../../transcripts/store/session-transcripts";
-import { purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
+import { purgeAdmittedSourceLineageInTx, purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
 import { commitTranscriptImportBatchInTx, purgeTranscriptImportSourceInTx } from "../../transcripts/import/commit";
 import { applyVectorRepairBatch } from "../../embeddings/vectors/repair-owner";
 import { MigrationControlBoundary } from "../maintenance/workspace-writer-barrier";
@@ -291,15 +291,27 @@ async function executeInlineOwnerRequest(
 			return commitTranscriptImportBatchInTx(db as never, request.input);
 		});
 	}
-	if (request.kind === "source_purge")
+	if (request.kind === "source_purge") {
+		const input = request.input;
+		const admission = input.admission;
+		if (admission) {
+			if (!input.agentId) throw new Error("Source deletion requires a resolved agent");
+			const { requireSourcePurgeGeneration } = await import("../../sources/lifecycle/source-removal");
+			requireSourcePurgeGeneration(admission.workspace, input.agentId, input.sourceId, admission.generation);
+		}
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			const input = request.input;
-			const sourceInput = { sourceId: input.sourceId, agentId: input.agentId };
-			const purged = purgeSourceOwnedRowsInTx(db as never, sourceInput);
+			if (!("exec" in db)) throw new Error("Source purge requires owner write access");
+			const lineage =
+				admission && input.agentId
+					? purgeAdmittedSourceLineageInTx(db, input.sourceId, input.agentId, admission)
+					: null;
+			if (lineage && !lineage.complete) return { purged: lineage.changed, complete: false };
+			const purged = (lineage?.changed ?? 0) + purgeSourceOwnedRowsInTx(db, input);
 			return {
-				purged: purged + purgeTranscriptImportSourceInTx(db as never, input.agentId, input.sourceId),
+				purged: purged + purgeTranscriptImportSourceInTx(db, input.agentId, input.sourceId),
 			};
 		});
+	}
 	if (request.kind === "reflection_generate") {
 		const { txCreateDailyReflections } = await import("../../workers/reflection-owner");
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
@@ -993,9 +1005,9 @@ export async function dbOwnerTranscriptBulkCommit(
 export async function dbOwnerSourcePurge(
 	input: DbOwnerSourcePurge,
 	options: DbOwnerSqlOptions,
-): Promise<{ readonly purged: number }> {
+): Promise<{ readonly purged: number; readonly complete?: boolean }> {
 	const owner = await getDbOwner();
-	return await submitWithAdmission<{ readonly purged: number }>(
+	return await submitWithAdmission<{ readonly purged: number; readonly complete?: boolean }>(
 		owner,
 		{ kind: "source_purge", input },
 		{ ...options, lane: options.lane ?? "write" },

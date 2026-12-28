@@ -87,6 +87,7 @@ export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Pr
 		for (;;) {
 			const result = await dbOwnerSourcePurge(input, { operation: "sources.purge", lane: "write" });
 			purged += typeof result === "number" ? result : result.purged;
+			if (typeof result !== "number" && result.complete === false) continue;
 			const remains = await dbOwnerQuery(
 				{
 					sql: `SELECT 1 FROM source_import_files WHERE source_id = ? ${input.agentId === undefined ? "" : "AND agent_id = ?"} LIMIT 1`,

@@ -1,3 +1,5 @@
+import { coreCall, type DomainProgress } from "@signet/core-binding";
+import type { SourcePurgeAdmission } from "../../db/owner/protocol";
 import { SOURCE_CHUNK_SOURCE_TYPE } from "@signet/core";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import type { WriteDb } from "../../db/owner/accessor";
@@ -304,6 +306,7 @@ export function deleteImportAdmissionStatements(row: {
 }
 
 export interface PurgeSourceOwnedRowsInput {
+	readonly admission?: SourcePurgeAdmission;
 	readonly sourceId: string;
 	readonly agentId?: string;
 }
@@ -314,6 +317,27 @@ const SOURCE_OWNED_GRAPH_TABLES = [
 	"entity_communities",
 	"entities",
 ] as const;
+
+export function purgeAdmittedSourceLineageInTx(
+	db: WriteDb,
+	sourceId: string,
+	agentId: string,
+	admission: SourcePurgeAdmission,
+): DomainProgress {
+	return coreCall<DomainProgress>(db, "domain.parent", {
+		header: {
+			requestId: crypto.randomUUID(),
+			now: new Date().toISOString(),
+			deadlineMs: 10_000,
+			actor: { kind: "principal", principal: admission.principal },
+			target: { kind: "agent", scope: { agentId, project: null, compartmentId: null, sessionKey: null } },
+		},
+		operation: {
+			op: "lineage.deleteSource",
+			input: { sourceId, generation: admission.generation, page: { limit: 128, cursor: null } },
+		},
+	});
+}
 
 export function purgeSourceOwnedRowsInTx(db: WriteDb, input: PurgeSourceOwnedRowsInput): number {
 	const sourceId = input.sourceId.trim();
@@ -336,43 +360,46 @@ export function purgeSourceOwnedRowsInTx(db: WriteDb, input: PurgeSourceOwnedRow
 			sourceId,
 			agent,
 		);
-	db.prepare(
-		`DELETE FROM import_content_registry WHERE source_id=?${input.agentId === undefined ? "" : " AND agent_id=?"}`,
-	).run(sourceId, ...(input.agentId === undefined ? [] : [input.agentId]));
-	const embeddingPrefix = `${sourceId}:`;
-	db.prepare(
-		`DELETE FROM document_import_jobs WHERE source_id=?${input.agentId === undefined ? "" : " AND agent_id=?"}`,
-	).run(sourceId, ...(input.agentId === undefined ? [] : [input.agentId]));
+	let purged = 0;
 	const agentWhere = input.agentId !== undefined ? "agent_id = ? AND " : "";
-	const embeddingRows = db
-		.prepare(
-			`SELECT id FROM embeddings
-				 WHERE ${agentWhere}source_type = ?
-				   AND source_id >= ?
-				   AND source_id < ?`,
-		)
-		.all(
-			...(input.agentId !== undefined ? [input.agentId] : []),
-			SOURCE_CHUNK_SOURCE_TYPE,
-			embeddingPrefix,
-			`${embeddingPrefix}\uffff`,
-		) as Array<{ id: string }>;
-	const embeddingIds = embeddingRows.map((row) => row.id);
-	if (!syncVecDeleteByEmbeddingIds(db, embeddingIds)) {
-		throw new Error("failed to reconcile vec_embeddings before source purge");
-	}
-	let purged = embeddingIds.length + purgeColdEvidenceInTx(db, sourceId, input.agentId);
+	if (!input.admission) {
+		db.prepare(
+			`DELETE FROM import_content_registry WHERE source_id=?${input.agentId === undefined ? "" : " AND agent_id=?"}`,
+		).run(sourceId, ...(input.agentId === undefined ? [] : [input.agentId]));
+		const embeddingPrefix = `${sourceId}:`;
+		db.prepare(
+			`DELETE FROM document_import_jobs WHERE source_id=?${input.agentId === undefined ? "" : " AND agent_id=?"}`,
+		).run(sourceId, ...(input.agentId === undefined ? [] : [input.agentId]));
+		const embeddingRows = db
+			.prepare(
+				`SELECT id FROM embeddings
+					 WHERE ${agentWhere}source_type = ?
+					   AND source_id >= ?
+					   AND source_id < ?`,
+			)
+			.all(
+				...(input.agentId !== undefined ? [input.agentId] : []),
+				SOURCE_CHUNK_SOURCE_TYPE,
+				embeddingPrefix,
+				`${embeddingPrefix}\uffff`,
+			) as Array<{ id: string }>;
+		const embeddingIds = embeddingRows.map((row) => row.id);
+		if (!syncVecDeleteByEmbeddingIds(db, embeddingIds)) {
+			throw new Error("failed to reconcile vec_embeddings before source purge");
+		}
+		purged = embeddingIds.length + purgeColdEvidenceInTx(db, sourceId, input.agentId);
 
-	if (embeddingIds.length > 0) {
-		const stmt = db.prepare("DELETE FROM embeddings WHERE id = ?");
-		for (const id of embeddingIds) stmt.run(id);
-	}
+		if (embeddingIds.length > 0) {
+			const stmt = db.prepare("DELETE FROM embeddings WHERE id = ?");
+			for (const id of embeddingIds) stmt.run(id);
+		}
 
-	purged += countChanges(
-		db
-			.prepare(`DELETE FROM memory_artifacts WHERE ${agentWhere}source_id = ?`)
-			.run(...(input.agentId !== undefined ? [input.agentId] : []), sourceId),
-	);
+		purged += countChanges(
+			db
+				.prepare(`DELETE FROM memory_artifacts WHERE ${agentWhere}source_id = ?`)
+				.run(...(input.agentId !== undefined ? [input.agentId] : []), sourceId),
+		);
+	}
 
 	const entityRows = db
 		.prepare(`SELECT id FROM entities WHERE ${agentWhere}source_id = ?`)
