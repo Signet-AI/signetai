@@ -1,4 +1,11 @@
-import type { DomainTarget, EmbeddingUpdate, MemoryEmbeddingResult, MemorySaved } from "@signet/core-binding";
+import type {
+	DomainTarget,
+	DomainWriteHeader,
+	EmbeddingUpdate,
+	MemoryEmbeddingResult,
+	MemoryMutationResult,
+	MemorySaved,
+} from "@signet/core-binding";
 import { isolationPrincipal } from "../../auth/principal";
 import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import type { AuthoredExportRow, DocumentRow, ScopeFingerprint, ForgetCandidatesQuery } from "@signet/core-binding";
@@ -74,7 +81,6 @@ import { parseFeedback, recordAgentFeedback } from "../../recall/search/session-
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
 import type { MemoryTemporalEdgeInput } from "../../recall/temporal/edges";
 import { normalizeTemporalTimestamp, validateTemporalTimeOptions } from "../../recall/temporal/recall";
-import { txForgetMemory, txModifyMemory, txRecoverMemory, txSupersedeMemory } from "../../memory/transactions";
 import type { ProjectionNode } from "../../embeddings/vectors/umap-projection";
 import {
 	AGENTS_DIR,
@@ -556,6 +562,80 @@ async function denyMemoryMutation(
 	const hidden = await memoriesOutsideMutationScope(scope, memoryIds);
 	if (hidden.length === 0) return undefined;
 	return c.json({ id: hidden[0], status: "not_found", error: "Not found" }, 404);
+}
+
+type MemoryCrudCommand = Extract<
+	import("@signet/core-binding").DomainCommand,
+	{ op: "memory.modify" | "memory.forget" | "memory.recover" | "memory.supersede" }
+>;
+
+type MutationWitness = {
+	id: string;
+	agent_id: string;
+	project: string | null;
+	compartment_id: number | null;
+	version: number;
+};
+
+async function mutationWitnesses(scope: MemoryMutationScope, ids: readonly string[]): Promise<MutationWitness[]> {
+	return dbOwnerQuery<MutationWitness[]>(
+		{
+			sql: `SELECT m.id,m.agent_id,m.project,m.compartment_id,m.version FROM memories m
+			WHERE m.id IN (${ids.map(() => "?").join(", ")}) AND length(m.agent_id)>0 ${scope.sql}`,
+			params: [...ids, ...scope.args],
+			result: "all",
+		},
+		{ operation: "memory.mutation_target", lane: "read", deadlineMs: 2_000 },
+	);
+}
+
+async function memoryMutation(
+	c: Context,
+	scope: MemoryMutationScope,
+	memoryId: string,
+	now: string,
+	make: (header: DomainWriteHeader, witness: MutationWitness) => MemoryCrudCommand,
+	otherId?: string,
+): Promise<MemoryMutationResult> {
+	const principal = c.get("principal");
+	if (!principal) return { memoryId, status: "not_found" };
+	const witnesses = await mutationWitnesses(scope, otherId === undefined ? [memoryId] : [memoryId, otherId]);
+	const witness = witnesses.find(({ id }) => id === memoryId);
+	if (!witness) return { memoryId, status: "not_found" };
+	if (otherId !== undefined) {
+		const other = witnesses.find(({ id }) => id === otherId);
+		if (!other) return { memoryId, status: "target_not_found" };
+		if (other.agent_id !== witness.agent_id || other.project !== witness.project)
+			return { memoryId, status: "scope_mismatch" };
+	}
+	const deadlineMs = 5_000;
+	const command = make(
+		{
+			requestId: randomUUID(),
+			now,
+			deadlineMs,
+			actor: { kind: "principal", principal: isolationPrincipal(principal) },
+			target: {
+				kind: "agent",
+				scope: {
+					agentId: witness.agent_id,
+					project: witness.project,
+					compartmentId: witness.compartment_id,
+					sessionKey: null,
+				},
+			},
+		},
+		witness,
+	);
+	try {
+		return await (await getDbOwner()).submit<MemoryMutationResult>(
+			{ kind: "domain", ownerKind: "memory_write", command },
+			{ lane: "write", operation: command.op, deadlineMs },
+		).result;
+	} catch (error) {
+		rethrowCoreIsolationError(error);
+		throw error;
+	}
 }
 
 interface DocumentScopeRow {
@@ -1539,6 +1619,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			recordFirstUseTelemetry("remember");
 			const first = result.memories[0];
 			if (!first) throw new Error("Remember returned no memory");
+			if (result.deduplicated && first.content === null) return c.json({ id: first.id, deduped: true });
 			let embedded = first.embedded;
 			if (!result.deduplicated && config.embedding.provider !== "none") {
 				try {
@@ -2081,17 +2162,18 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
-		const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-			txRecoverMemory(db, {
-				memoryId,
-				reason,
-				changedBy: actor.changedBy,
-				changedAt: now,
-				retentionWindowMs: SOFT_DELETE_RETENTION_MS,
-				ifVersion,
-				ctx: { ...actor, readScope: mutationScope.readScope },
-			}),
-		);
+		const txResult = await memoryMutation(c, mutationScope, memoryId, now, (header) => ({
+			op: "memory.recover",
+			payload: {
+				...header,
+				input: {
+					changedBy: actor.changedBy,
+					reason,
+					memory: { id: memoryId, version: ifVersion },
+					retentionWindowMs: SOFT_DELETE_RETENTION_MS,
+				},
+			},
+		}));
 
 		switch (txResult.status) {
 			case "recovered":
@@ -2183,22 +2265,26 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
-		const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-			txModifyMemory(db, {
-				memoryId,
-				patch: parsedPatch.value.patch,
-				reason,
-				changedBy: actor.changedBy,
-				changedAt: now,
-				ifVersion,
-				extractionStatusOnContentChange: "none",
-				extractionModelOnContentChange: null,
-				embeddingModelOnContentChange: cfg.embedding.model,
-				embeddingVector,
-				embeddingConfig: cfg.embedding,
-				ctx: { ...actor, readScope: mutationScope.readScope },
-			}),
-		);
+		const txResult = await memoryMutation(c, mutationScope, memoryId, now, (header) => ({
+			op: "memory.modify",
+			payload: {
+				...header,
+				input: {
+					changedBy: actor.changedBy,
+					reason,
+					memory: { id: memoryId, version: ifVersion },
+					patch: parsedPatch.value.patch,
+					extractionStatusOnContentChange: "none",
+					extractionModelOnContentChange: null,
+					embeddingVector,
+					embeddingConfig: {
+						model: cfg.embedding.model,
+						dimensions: cfg.embedding.dimensions,
+						profile: embeddingProfileFingerprint(cfg.embedding),
+					},
+				},
+			},
+		}));
 
 		switch (txResult.status) {
 			case "updated":
@@ -2323,17 +2409,18 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
-		const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-			txForgetMemory(db, {
-				memoryId,
-				reason,
-				changedBy: actor.changedBy,
-				changedAt: now,
-				force,
-				ifVersion,
-				ctx: { ...actor, readScope: mutationScope.readScope },
-			}),
-		);
+		const txResult = await memoryMutation(c, mutationScope, memoryId, now, (header) => ({
+			op: "memory.forget",
+			payload: {
+				...header,
+				input: {
+					changedBy: actor.changedBy,
+					reason,
+					memory: { id: memoryId, version: ifVersion },
+					force,
+				},
+			},
+		}));
 
 		switch (txResult.status) {
 			case "deleted":
@@ -2405,16 +2492,18 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
 		const reason =
 			parseOptionalString(payload.reason) ?? parseOptionalString(c.req.query("reason")) ?? "curator tombstone";
-		const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-			txForgetMemory(db, {
-				memoryId,
-				reason,
-				changedBy: actor.changedBy,
-				changedAt: now,
-				force: true,
-				ctx: { ...actor, readScope: mutationScope.readScope },
-			}),
-		);
+		const txResult = await memoryMutation(c, mutationScope, memoryId, now, (header) => ({
+			op: "memory.forget",
+			payload: {
+				...header,
+				input: {
+					changedBy: actor.changedBy,
+					reason,
+					memory: { id: memoryId, version: undefined },
+					force: true,
+				},
+			},
+		}));
 
 		if (txResult.status === "deleted" || txResult.status === "already_deleted") {
 			return c.json({
@@ -2446,15 +2535,24 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
 		const reason = parseOptionalString(payload.reason) ?? null;
-		const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-			txSupersedeMemory(db, {
-				memoryId,
-				supersededBy,
-				reason,
-				changedBy: actor.changedBy,
-				changedAt: now,
-				ctx: { ...actor, readScope: mutationScope.readScope },
+		const txResult = await memoryMutation(
+			c,
+			mutationScope,
+			memoryId,
+			now,
+			(header) => ({
+				op: "memory.supersede",
+				payload: {
+					...header,
+					input: {
+						changedBy: actor.changedBy,
+						reason,
+						memoryId,
+						supersededBy,
+					},
+				},
 			}),
+			supersededBy,
 		);
 
 		if (txResult.status === "superseded" || txResult.status === "already_superseded") {
@@ -2701,16 +2799,18 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		results.push(...missingResults);
 		for (const memoryId of candidateIds) {
-			const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-				txForgetMemory(db, {
-					memoryId,
-					reason,
-					changedBy: actor.changedBy,
-					changedAt,
-					force: force ?? false,
-					ctx: { ...actor, readScope: mutationScope.readScope },
-				}),
-			);
+			const txResult = await memoryMutation(c, mutationScope, memoryId, changedAt, (header) => ({
+				op: "memory.forget",
+				payload: {
+					...header,
+					input: {
+						changedBy: actor.changedBy,
+						reason,
+						memory: { id: memoryId, version: undefined },
+						force: force ?? false,
+					},
+				},
+			}));
 			results.push({
 				id: txResult.memoryId,
 				status: txResult.status,
@@ -2834,22 +2934,26 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				});
 			}
 
-			const txResult = await runWriteTxAsync(getDbAccessor(), (db) =>
-				txModifyMemory(db, {
-					memoryId,
-					patch: parsedPatch.value.patch,
-					reason,
-					changedBy: actor.changedBy,
-					changedAt,
-					ifVersion,
-					extractionStatusOnContentChange: "none",
-					extractionModelOnContentChange: null,
-					embeddingModelOnContentChange: cfg.embedding.model,
-					embeddingVector,
-					embeddingConfig: cfg.embedding,
-					ctx: { ...actor, readScope: mutationScope.readScope },
-				}),
-			);
+			const txResult = await memoryMutation(c, mutationScope, memoryId, changedAt, (header) => ({
+				op: "memory.modify",
+				payload: {
+					...header,
+					input: {
+						changedBy: actor.changedBy,
+						reason,
+						memory: { id: memoryId, version: ifVersion },
+						patch: parsedPatch.value.patch,
+						extractionStatusOnContentChange: "none",
+						extractionModelOnContentChange: null,
+						embeddingVector,
+						embeddingConfig: {
+							model: cfg.embedding.model,
+							dimensions: cfg.embedding.dimensions,
+							profile: embeddingProfileFingerprint(cfg.embedding),
+						},
+					},
+				},
+			}));
 
 			results.push({
 				id: txResult.memoryId,

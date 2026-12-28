@@ -31,6 +31,142 @@ function seed(db: ReturnType<ReturnType<typeof open>["connection"]>) {
 
 const ids = ["in-scope", "other-agent", "other-project", "deleted"];
 
+const mutation = { changedBy: "operator label", reason: "test correction" };
+const audit = { actor: "operator label", actorType: "operator", reason: "maintenance" } as const;
+
+const cases = [
+	[
+		"modify",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.modify", {
+				...header("modify"),
+				input: { ...mutation, memory: { id: "in-scope", version: 2 }, patch: { tags: "changed" } },
+			}),
+		{ status: "updated", newVersion: 3 },
+	],
+	[
+		"forget",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.forget", {
+				...header("forget"),
+				input: { ...mutation, memory: { id: "in-scope", version: 2 } },
+			}),
+		{ status: "deleted", newVersion: 3 },
+	],
+	[
+		"recover",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.recover", {
+				...header("recover"),
+				input: { ...mutation, memory: { id: "deleted", version: 2 }, retentionWindowMs: 86_400_000 },
+			}),
+		{ status: "recovered", newVersion: 3 },
+	],
+	[
+		"supersede",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.supersede", {
+				...header("supersede"),
+				input: { ...mutation, memoryId: "in-scope", supersededBy: "successor" },
+			}),
+		{ status: "superseded", newVersion: 3 },
+	],
+	[
+		"deduplicate",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.deduplicate", {
+				...header("deduplicate"),
+				input: { keeper: { id: "successor", version: 2 }, duplicates: [{ id: "in-scope", version: 2 }], audit },
+			}),
+		{ keeperId: "successor", removed: 1 },
+	],
+	[
+		"forget stale",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.forgetStaleBatch", {
+				...header("stale"),
+				input: { memoryIds: ["in-scope", "other-project"], audit, maxConfidence: 0.5, maxAccessDays: 10, limit: 2 },
+			}),
+		1,
+	],
+] as const;
+
+for (const [name, perform, expected] of cases) {
+	test(`native ${name} settles exact-scope state and replays its receipt`, () => {
+		const handle = open(":memory:", { networkFilesystem: false, now });
+		try {
+			const db = handle.connection();
+			seed(db);
+			db.prepare("UPDATE memories SET deleted_at=? WHERE id='deleted'").run(now);
+			db.exec(`INSERT INTO memories(id,content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted)
+			SELECT 'successor',content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted FROM memories WHERE id='in-scope';
+			UPDATE memories SET confidence=0.1, last_accessed='2025-01-01T00:00:00.000Z' WHERE id IN ('in-scope','other-project');`);
+			const result = perform(handle);
+			if (typeof expected === "number") expect(result).toBe(expected);
+			else expect(result).toMatchObject(expected);
+			expect(perform(handle)).toEqual(result);
+			expect(db.prepare("SELECT version,is_deleted FROM memories WHERE id='other-project'").get()).toEqual({
+				version: 2,
+				is_deleted: 0,
+			});
+		} finally {
+			handle.close();
+		}
+	});
+}
+
+test("reflection answer and its episodic memory are one native parent effect", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		db.prepare(`INSERT INTO daily_reflections(id,agent_id,date,question,memory_ids,summary_ids,created_at)
+		 VALUES ('reflection','writer','2026-12-27','Why?','[]','[]',?)`).run(now);
+		db.exec("BEGIN IMMEDIATE");
+		const input = {
+			reflectionId: "reflection",
+			sourceAgentId: "writer",
+			memoryId: "answer-memory",
+			author: { userId: null, credential: "system" },
+			answer: "An answer",
+		};
+		const answer = () => domainParentCall(db, "memory.answerReflection", header("reflection", "writer", null), input);
+		expect(answer()).toBe(true);
+		expect(answer()).toBe(false);
+		expect(db.prepare("SELECT content,memory_kind FROM memories WHERE id='answer-memory'").get()).toEqual({
+			content: "An answer",
+			memory_kind: "episodic",
+		});
+		db.exec("ROLLBACK");
+		expect(db.prepare("SELECT answer FROM daily_reflections WHERE id='reflection'").get()).toEqual({ answer: null });
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
+
+test("semantic archive and restore apply only to the witnessed projection", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		seed(db);
+		db.exec("UPDATE memories SET memory_kind='derived' WHERE id='in-scope'; BEGIN IMMEDIATE;");
+		const apply = (kind: "archive" | "restore", version: number) =>
+			domainParentCall(db, "memory.applySemanticEffect", header("semantic"), {
+				kind,
+				attributeId: "in-scope",
+				memory: { id: "in-scope", version },
+			});
+		expect(apply("archive", 2)).toMatchObject({ id: "in-scope", version: 3 });
+		expect(db.prepare("SELECT is_deleted FROM memories WHERE id='in-scope'").get()).toEqual({ is_deleted: 1 });
+		expect(apply("restore", 3)).toMatchObject({ id: "in-scope", version: 4 });
+		db.exec("ROLLBACK");
+		expect(db.prepare("SELECT version FROM memories WHERE id='in-scope'").get()).toEqual({ version: 2 });
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
+
 test("native remember does not reuse a sibling project's memory", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
