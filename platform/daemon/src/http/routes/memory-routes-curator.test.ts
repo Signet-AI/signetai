@@ -619,6 +619,42 @@ const rememberLongContent = Array.from(
 	(_, index) => `Paragraph ${index} records the observed color of the calibration panel at the research station.`,
 ).join("\n\n");
 
+it("supersedes a memory without using the request session as its source ID", async () => {
+	const app = makeApp();
+	const old = await postRemember(app, { content: "The calibration checklist is in the drawer." }, "request-session");
+	expect(old.status).toBe(200);
+	const original = await old.json();
+	const next = await postRemember(
+		app,
+		{ content: "The calibration checklist is by the door.", supersedes: original.id },
+		"request-session",
+	);
+	expect(next.status).toBe(200);
+	const successor = await next.json();
+	const stored = await getDbAccessor().withReadDbAsync((db) => ({
+		previous: db.prepare("SELECT superseded_by FROM memories WHERE id=?").get(original.id),
+		history: db.prepare("SELECT event FROM memory_history WHERE memory_id=? AND event='superseded'").all(original.id),
+	}));
+	expect(stored).toEqual({ previous: { superseded_by: successor.id }, history: [{ event: "superseded" }] });
+});
+
+it("attaches Remember evidence to its explicit source instead of the request session", async () => {
+	const app = makeApp();
+	const sourceId = "evidence-session";
+	const response = await postRemember(
+		app,
+		{ content: "The calibration checklist was completed.", sourceId, transcript: "Observation: calibration finished." },
+		"request-session",
+	);
+	expect(response.status).toBe(200);
+	const saved = await response.json();
+	const stored = await getDbAccessor().withReadDbAsync((db) => ({
+		memory: db.prepare("SELECT source_id FROM memories WHERE id=?").get(saved.id),
+		transcripts: db.prepare("SELECT session_key FROM session_transcripts ORDER BY session_key").all(),
+	}));
+	expect(stored).toEqual({ memory: { source_id: sourceId }, transcripts: [{ session_key: sourceId }] });
+});
+
 it("replays chunked Remember under session provenance without adding rows", async () => {
 	const app = makeApp();
 	const body = { content: rememberLongContent, idempotencyKey: "chunked-session-replay" };

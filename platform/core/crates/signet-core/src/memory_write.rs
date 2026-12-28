@@ -1047,7 +1047,7 @@ fn authorize_remember(
     permit: &Permit,
     request: &RememberMemoryPayload,
 ) -> Result<()> {
-    let scope = permit.scope()?;
+    permit.scope()?;
     let body = &request.input;
     if !(50..=100_000).contains(&request.max_content_chars)
         || !(50..=50_000).contains(&request.chunk_target_chars)
@@ -1068,12 +1068,7 @@ fn authorize_remember(
         return Err(Error::Invalid("Invalid remember input".into()));
     }
     if let Some(transcript) = &request.transcript {
-        if body.source_id.is_none()
-            || scope
-                .session_key
-                .as_ref()
-                .is_some_and(|session| Some(session) != body.source_id.as_ref())
-        {
+        if body.source_id.is_none() {
             return Err(Error::AuthorityChanged);
         }
         if let Some(captured) = &transcript.captured_at {
@@ -1598,18 +1593,15 @@ fn fetch_mutation_row(
             agent_id: Some(&scope.agent_id),
             project: Some(scope.project.as_deref()),
             compartment_id: exact.then_some(scope.compartment_id),
-            session_key: scope.session_key.as_deref(),
         },
         "m.*",
     )
 }
 
-#[derive(Default)]
 struct MutationFilter<'a> {
     agent_id: Option<&'a str>,
     project: Option<Option<&'a str>>,
     compartment_id: Option<Option<i64>>,
-    session_key: Option<&'a str>,
 }
 
 pub(crate) fn resolve_mutation_scope_in_tx(
@@ -1626,7 +1618,7 @@ pub(crate) fn resolve_mutation_scope_in_tx(
         &MutationFilter {
             agent_id,
             project: project.map(Some),
-            ..MutationFilter::default()
+            compartment_id: None,
         },
         "m.agent_id,m.project,m.compartment_id",
     )?;
@@ -1657,14 +1649,13 @@ fn mutation_rows(
         "'[]'".into()
     };
     tx.query(&format!("SELECT {columns} FROM memories m WHERE m.id=?1 AND length(trim(m.agent_id))>0 AND (?2 IS NULL OR m.agent_id=?2)
-        AND (NOT ?9 OR m.project IS ?3) AND (NOT ?8 OR m.compartment_id IS ?4)
-        AND (?5 IS NULL OR m.source_id IN (?5,'session:'||?5))
-        AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?6 OR m.author_user_id=?7)
+        AND (NOT ?8 OR m.project IS ?3) AND (NOT ?7 OR m.compartment_id IS ?4)
+        AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?5 OR m.author_user_id=?6)
         AND NOT EXISTS (SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS (SELECT 1 FROM classification_audience a
-          WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?7)
-          OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?7)))))"), Params::Positional(&[
+          WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?6)
+          OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?6)))))"), Params::Positional(&[
         id.into(),text(filter.agent_id),text(filter.project.flatten()),nullable_compartment(filter.compartment_id.flatten()),
-        text(filter.session_key),i64::from(local).into(),text(audience.flatten()),i64::from(filter.compartment_id.is_some()).into(),
+        i64::from(local).into(),text(audience.flatten()),i64::from(filter.compartment_id.is_some()).into(),
         i64::from(filter.project.is_some()).into(),
     ]))
 }
@@ -1731,12 +1722,11 @@ fn store_history_at(
     let wrote = tx.query("INSERT INTO memory_history(id,memory_id,event,old_content,new_content,changed_by,reason,metadata,created_at,
         actor_type,session_id,request_id,agent_id,compartment_id,dreaming_pass_id)
         SELECT lower(hex(randomblob(16))),id,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,agent_id,compartment_id,?12 FROM memories
-        WHERE id=?1 AND agent_id=?13 AND project IS ?14 AND compartment_id IS ?15
-          AND (?16 IS NULL OR source_id IN (?16,'session:'||?16)) RETURNING id", Params::Positional(&[
+        WHERE id=?1 AND agent_id=?13 AND project IS ?14 AND compartment_id IS ?15 RETURNING id", Params::Positional(&[
         entry.memory_id.as_str().into(),event.into(),text(entry.old_content.as_deref()),text(entry.new_content.as_deref()),entry.changed_by.as_str().into(),
         entry.reason.as_deref().unwrap_or(event).into(),text(entry.metadata.as_deref()),permit.now().into(),text(entry.actor_type.as_deref()),
         text(entry.session_id.as_deref()),text(entry.request_id.as_deref()),text(entry.pass_id.as_deref()),scope.agent_id.as_str().into(),
-        text(scope.project.as_deref()),nullable_compartment(compartment),text(scope.session_key.as_deref()),
+        text(scope.project.as_deref()),nullable_compartment(compartment),
     ]))?;
     if wrote.is_empty() {
         return Err(Error::Invalid("history_memory_scope_missing".into()));
