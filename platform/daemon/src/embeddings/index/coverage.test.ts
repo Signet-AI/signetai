@@ -12,9 +12,9 @@ import {
 function insertEmbedding(db: Database, args: { id: string; sourceId: string; contentHash: string }): void {
 	db.prepare(
 		`INSERT INTO embeddings
-		 (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at)
-		 VALUES (?, ?, ?, 3, 'memory', ?, 'chunk', datetime('now'))`,
-	).run(args.id, args.contentHash, Buffer.from(new Float32Array([0.1, 0.2, 0.3]).buffer), args.sourceId);
+		 (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id)
+		 VALUES (?, ?, ?, 3, 'memory', ?, 'chunk', datetime('now'), (SELECT agent_id FROM memories WHERE id = ?))`,
+	).run(args.id, args.contentHash, Buffer.from(new Float32Array([0.1, 0.2, 0.3]).buffer), args.sourceId, args.sourceId);
 }
 
 function insertRepairBackoff(
@@ -66,7 +66,25 @@ describe("embedding coverage queries", () => {
 			"INSERT INTO memories(id,content,content_hash,created_at,updated_at) VALUES('parent-a','equal','equal','now','now'),('parent-b','equal','equal','now','now')",
 		);
 		insertEmbedding(db, { id: "embedding-a", sourceId: "parent-a", contentHash: "equal" });
-		expect(listStaleEmbeddingRows(db, "test", 10).map((row) => row.id)).toEqual(["parent-b"]);
+		expect(listStaleEmbeddingRows(db, "test", 10, "2026-12-27T00:00:00Z", "default").map((row) => row.id)).toEqual([
+			"parent-b",
+		]);
+	});
+
+	it("selects only the tracker agent and captures the row's settlement witness", () => {
+		db.exec(`INSERT INTO memories(id,content,content_hash,agent_id,project,version,created_at,updated_at)
+		 VALUES('ours','mine','hash-own','agent-a','project-a',7,'2026-01-01','2026-01-01'),
+		       ('theirs','other','hash-other','agent-b','project-b',8,'2026-12-01','2026-12-01')`);
+		expect(listStaleEmbeddingRows(db, "test", 1, "2026-12-27T00:00:00Z", "agent-a")).toMatchObject([
+			{
+				id: "ours",
+				agentId: "agent-a",
+				project: "project-a",
+				compartmentId: null,
+				version: 7,
+				contentHash: "hash-own",
+			},
+		]);
 	});
 
 	it("still flags stale source-linked embeddings when the content hash changed", () => {
@@ -77,7 +95,7 @@ describe("embedding coverage queries", () => {
 		).run(now, now);
 		insertEmbedding(db, { id: "emb-stale", sourceId: "mem-stale", contentHash: "hash-old" });
 
-		const rows = listStaleEmbeddingRows(db, "text-embedding-3-small", 10);
+		const rows = listStaleEmbeddingRows(db, "text-embedding-3-small", 10, now, "default");
 		expect(rows).toHaveLength(1);
 		expect(rows[0]?.id).toBe("mem-stale");
 	});

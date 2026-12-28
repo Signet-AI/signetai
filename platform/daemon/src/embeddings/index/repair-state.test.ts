@@ -380,7 +380,7 @@ describe("embedding repair state", () => {
 		);
 
 		const selected = accessor.withReadDb((db) =>
-			listStaleEmbeddingRows(db, "test-model", 1, new Date(now + 2).toISOString()),
+			listStaleEmbeddingRows(db, "test-model", 1, new Date(now + 2).toISOString(), "default"),
 		);
 		expect(selected.map((row) => row.id)).toEqual(["eligible"]);
 		db.close();

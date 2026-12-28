@@ -2,6 +2,57 @@ import { type Context, type Fixtures, local, page, payload, workspace } from "./
 
 export function memoryFixtures({ handle, memory, now }: Context): Fixtures {
 	return {
+		"memory.remember": () =>
+			payload({
+				op: "memory.remember",
+				input: {
+					input: { content: "native remember replay fixture" },
+					maxContentChars: 800,
+					chunkTargetChars: 600,
+				},
+			}),
+		"memory.modify": () =>
+			payload({
+				op: "memory.modify",
+				input: { changedBy: "fixture", memory: { id: memory }, patch: { tags: "fixture" }, reason: "fixture" },
+			}),
+		"memory.forget": () =>
+			payload({ op: "memory.forget", input: { changedBy: "fixture", memory: { id: memory }, reason: "fixture" } }),
+		"memory.recover": () =>
+			payload({
+				op: "memory.recover",
+				input: { changedBy: "fixture", memory: { id: memory }, reason: "fixture", retentionWindowMs: 1000 },
+			}),
+		"memory.supersede": () =>
+			payload({
+				op: "memory.supersede",
+				input: { changedBy: "fixture", memoryId: memory, supersededBy: "missing", reason: null },
+			}),
+		"memory.deduplicate": () =>
+			payload({
+				op: "memory.deduplicate",
+				input: {
+					keeper: { id: memory },
+					duplicates: [],
+					audit: { actor: "fixture", actorType: "operator", reason: "fixture" },
+				},
+			}),
+		"memory.forgetStaleBatch": () =>
+			payload({
+				op: "memory.forgetStaleBatch",
+				input: { memoryIds: [memory], audit: { actor: "fixture", actorType: "operator", reason: "fixture" } },
+			}),
+		"memory.answerReflection": () =>
+			payload({
+				op: "memory.answerReflection",
+				input: {
+					reflectionId: "missing",
+					memoryId: "answer",
+					sourceAgentId: "fixture",
+					author: { userId: null, credential: "local" },
+					answer: "Fixture answer",
+				},
+			}),
 		"memory.recordAccess": () => payload({ op: "memory.recordAccess", input: { memoryIds: [memory] } }),
 		"memory.setEmbeddingModel": () =>
 			payload({ op: "memory.setEmbeddingModel", input: { memories: [{ id: memory, version: 1 }], model: "fixture" } }),

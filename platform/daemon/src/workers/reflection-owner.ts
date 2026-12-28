@@ -1,4 +1,4 @@
-import { compartmentFor } from "@signet/core-binding";
+import { compartmentFor, type IsolationPrincipal } from "@signet/core-binding";
 
 import { getDbOwner, dbOwnerQuery, ownerStatement } from "../db/owner/runtime";
 import { z } from "zod";
@@ -28,6 +28,7 @@ export interface ReflectionRow {
 	model: string | null;
 	created_at: string;
 	answered_at: string | null;
+	compartment_id: number | null;
 }
 
 const reflectionRowSchema = z.object({
@@ -44,6 +45,7 @@ const reflectionRowSchema = z.object({
 	model: z.string().nullable(),
 	created_at: z.string(),
 	answered_at: z.string().nullable(),
+	compartment_id: z.number().nullable(),
 });
 
 export interface ReflectionListInput {
@@ -64,7 +66,7 @@ function reflectionProjection(scope: ReadScope): { readonly sql: string; readonl
 	const answer = readScopeSql("answer_memory", scope);
 	const copied = citedEvidenceReadScopeSql("answer_memory", scope, "memory");
 	return {
-		sql: `r.id,r.agent_id,r.date,r.summary,r.patterns,r.question,r.answer,CASE WHEN EXISTS(SELECT 1 FROM memories answer_memory WHERE answer_memory.id=r.answer_memory_id${answer.sql}${copied.sql}) THEN r.answer_memory_id ELSE NULL END AS answer_memory_id,r.memory_ids,r.summary_ids,r.model,r.created_at,r.answered_at`,
+		sql: `r.id,r.agent_id,r.date,r.summary,r.patterns,r.question,r.answer,CASE WHEN EXISTS(SELECT 1 FROM memories answer_memory WHERE answer_memory.id=r.answer_memory_id${answer.sql}${copied.sql}) THEN r.answer_memory_id ELSE NULL END AS answer_memory_id,r.memory_ids,r.summary_ids,r.model,r.created_at,r.answered_at,r.compartment_id`,
 		args: [...answer.args, ...copied.args],
 	};
 }
@@ -186,6 +188,39 @@ export interface ReflectionAnswerInput {
 	readonly now: string;
 	readonly author: WriteAuthor;
 }
+export async function answerReflection(
+	input: ReflectionAnswerInput,
+	principal: IsolationPrincipal,
+	compartmentId: number | null,
+): Promise<boolean> {
+	if (input.sourceAgentId !== input.agentId) throw new Error("reflection_agent_conflict");
+	const deadlineMs = 10_000;
+	return (await getDbOwner()).submit<boolean>(
+		{
+			kind: "domain",
+			ownerKind: "reflection_answer",
+			command: {
+				op: "memory.answerReflection",
+				payload: {
+					requestId: input.memoryId,
+					now: input.now,
+					deadlineMs,
+					actor: { kind: "principal", principal },
+					target: { kind: "agent", scope: { agentId: input.agentId, project: null, sessionKey: null, compartmentId } },
+					input: {
+						reflectionId: input.id,
+						sourceAgentId: input.sourceAgentId,
+						memoryId: input.memoryId,
+						answer: input.answer,
+						author: input.author,
+					},
+				},
+			},
+		},
+		{ lane: "write", operation: "memory.answerReflection", deadlineMs },
+	).result;
+}
+
 export function txAnswerReflection(db: WriteDb, input: ReflectionAnswerInput): boolean {
 	if (input.sourceAgentId !== input.agentId) throw new Error("reflection_agent_conflict");
 	const reflection = prepareTypedStatement<{ compartment_id: number | null; memory_ids: string; summary_ids: string }>(
