@@ -17,7 +17,6 @@ import { type ClientTranscriptRefusal, ClientTranscriptRefusedError } from "../c
 
 const IDLE_TERMINATE_MS = 5_000;
 const MEMORY_SAMPLE_MS = 25;
-const CANCEL_GRACE_MS = 1_000;
 const MEBIBYTE = 1024 * 1024;
 const DEFAULT_MEMORY_LIMIT_BYTES = Math.min(8 * 1024 * MEBIBYTE, Math.floor(totalmem() / 2));
 
@@ -96,13 +95,7 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 
 	const releaseSourceReader = (target: Worker): void => {
 		if (!detachWorker(target)) return;
-		const terminate = (): void => {
-			clearTimeout(grace);
-			void target.terminate();
-		};
-		const grace = setTimeout(terminate, CANCEL_GRACE_MS);
-		grace.unref();
-		target.once("message", terminate);
+		target.once("message", () => void target.terminate());
 		target.postMessage({ kind: "cancel" });
 	};
 
