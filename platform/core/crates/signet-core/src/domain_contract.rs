@@ -1233,7 +1233,12 @@ macro_rules! domain_registration {
                 $crate::domain_contract::DomainInput::$family($crate::domain_contract::$family_ty::$variant(payload)) => { let result: $response = $run(tx, permit, payload)?; serde_json::to_value(result).map_err(|error| $crate::Error::Invalid(error.to_string())) },
                 _ => Err($crate::Error::Invalid("Domain registration command mismatch".into())),
             }),
-            rehydrate: domain_registration!(@rehydrate $response $(, $rehydrate)?),
+            rehydrate: const {
+                let read: Option<$crate::domain_contract::Rehydrate> = domain_registration!(@rehydrate $response $(, $rehydrate)?);
+                let op = $crate::domain_contract::DomainOperation::$variant;
+                assert!($crate::domain_authority::lease_policy(op).is_some() == read.is_some(), "Only enabled lease grants require a rehydrator");
+                read
+            },
             #[cfg(feature = "typegen")]
             response_type: <$response as ts_rs::TS>::name,
         }

@@ -353,7 +353,7 @@ fn require_grant_target(permit: &Permit, scope: &DomainScope) -> Result<()> {
     }
 }
 
-fn lease_policy(op: DomainOperation) -> Option<DomainPolicy> {
+pub(crate) const fn lease_policy(op: DomainOperation) -> Option<DomainPolicy> {
     match op {
         DomainOperation::LeaseDocumentJob => Some(DomainPolicy::Document),
         DomainOperation::LeaseHintJob => Some(DomainPolicy::Hints),
