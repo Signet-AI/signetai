@@ -143,10 +143,39 @@ fn authorize_apply_embedding(
     Ok(())
 }
 
+struct EmbeddingWriter<'a> {
+    compartment: Option<i64>,
+    user: Option<&'a str>,
+    audience: Option<Option<&'a str>>,
+    local: bool,
+    document: Option<&'a str>,
+}
+
 fn apply_embedding(
     tx: &mut Tx<'_>,
     permit: &Permit,
     input: &ApplyMemoryEmbeddingPayload,
+) -> Result<MemoryEmbeddingResult> {
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+    apply_embedding_with_writer(
+        tx,
+        permit,
+        input,
+        EmbeddingWriter {
+            compartment: permit.scope()?.compartment_id,
+            user: authority.user_id(),
+            audience: authority.audience_user(),
+            local: authority.local(),
+            document: None,
+        },
+    )
+}
+
+fn apply_embedding_with_writer(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ApplyMemoryEmbeddingPayload,
+    writer: EmbeddingWriter<'_>,
 ) -> Result<MemoryEmbeddingResult> {
     use crate::compartments::EmbeddingProjection;
     use crate::maintenance_contract::{MaintenanceProjection, MaintenanceVectorStore};
@@ -163,23 +192,23 @@ fn apply_embedding(
     if state.is_empty() {
         return Ok(result);
     }
-    let text = |key| state.first(key).and_then(Value::as_str);
+    let state_value = |key| state.first(key).and_then(Value::as_str);
     let index = crate::isolation_index_profile::parse_active_index(Some(
         &crate::isolation_index_profile::StoredIndexState {
-            active_profile_json: text("active_profile_json"),
-            staging_profile_json: text("staging_profile_json"),
-            state: text("state"),
+            active_profile_json: state_value("active_profile_json"),
+            staging_profile_json: state_value("staging_profile_json"),
+            state: state_value("state"),
         },
     ))?;
     if !matches!(index.store, MaintenanceVectorStore::Embeddings) {
         return Ok(result);
     }
-    let parse = |column| -> Option<serde_json::Value> { serde_json::from_str(text(column)?).ok() };
+    let parse =
+        |column| -> Option<serde_json::Value> { serde_json::from_str(state_value(column)?).ok() };
     let active = parse("active_profile_json");
-    let staged = (text("state") == Some("building"))
+    let staged = (state_value("state") == Some("building"))
         .then(|| parse("staging_profile_json"))
         .flatten();
-    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
     for item in &input.items {
         let (store_kind, profile) = if item.store_id == "embeddings" {
             (MaintenanceVectorStore::Embeddings, active.as_ref())
@@ -217,15 +246,19 @@ fn apply_embedding(
             .iter()
             .flat_map(|value| value.to_le_bytes())
             .collect();
+        let key = "CASE WHEN m.source_type='document' AND m.type='document_chunk' THEN 'memory:'||m.agent_id||':'||m.id||':'||m.content_hash
+                        WHEN m.scope IS NULL OR m.scope='' THEN m.content_hash ELSE m.content_hash||':'||m.scope END";
         let row = tx.query(
             &format!("INSERT INTO {store}(id,source_type,source_id,content_hash,vector,dimensions,chunk_text,created_at,agent_id,compartment_id)
               SELECT COALESCE((SELECT e.id FROM {store} e WHERE e.source_type='memory' AND e.source_id=m.id
-                     AND e.content_hash=CASE WHEN m.scope IS NULL OR m.scope='' THEN m.content_hash ELSE m.content_hash||':'||m.scope END
+                     AND e.content_hash={key}
                      AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id ORDER BY e.id LIMIT 1),lower(hex(randomblob(16)))),
-                   'memory',m.id,CASE WHEN m.scope IS NULL OR m.scope='' THEN m.content_hash ELSE m.content_hash||':'||m.scope END,
+                   'memory',m.id,{key},
                    ?9,?10,m.content,?11,m.agent_id,m.compartment_id
               FROM memories m WHERE m.id=?1 AND m.version=?2 AND m.content_hash=?3 AND m.agent_id=?4 AND m.project IS ?5
-                AND m.compartment_id IS ?6 AND m.is_deleted=0 AND (m.visibility='global' OR ?7 OR m.author_user_id=?12)
+                AND m.compartment_id IS ?6 AND m.is_deleted=0
+                AND ((?13 IS NULL AND (m.visibility='global' OR ?7 OR m.author_user_id=?12))
+                  OR (?13 IS NOT NULL AND m.source_type='document' AND m.type='document_chunk' AND m.source_id=?13 AND m.author_user_id IS ?12))
                 AND (?8 IS NULL OR m.source_id IN (?8,'session:'||?8))
               ON CONFLICT(id) DO UPDATE SET vector=excluded.vector,dimensions=excluded.dimensions,
                 chunk_text=excluded.chunk_text,created_at=excluded.created_at RETURNING id"),
@@ -234,11 +267,11 @@ fn apply_embedding(
                 Value::Integer(i64::try_from(item.memory.version).map_err(|_| Error::Invalid("Invalid memory version".into()))?),
                 item.content_hash.as_str().into(), scope.agent_id.as_str().into(),
                 scope.project.as_deref().map_or(Value::Null, Value::from),
-                scope.compartment_id.map_or(Value::Null, Value::from),
-                Value::Integer(i64::from(authority.local())),
+                nullable_compartment(writer.compartment),
+                Value::Integer(i64::from(writer.local)),
                 scope.session_key.as_deref().map_or(Value::Null, Value::from),
                 Value::Blob(blob.clone()), Value::Integer(item.vector.len() as i64), permit.now().into(),
-                authority.user_id().map_or(Value::Null, Value::from),
+                text(writer.user),text(writer.document),
             ]),
         )?;
         let Some(id) = row.first("id").and_then(Value::as_str) else {
@@ -251,7 +284,7 @@ fn apply_embedding(
             vector: Some(&blob),
             skip_stale_dimensions: false,
             now: permit.now(),
-            principal_user_id: authority.audience_user(),
+            principal_user_id: writer.audience,
         })?;
         if matches!(store_kind, MaintenanceVectorStore::Embeddings) {
             tx.execute(
@@ -415,11 +448,21 @@ fn write_compartment(
     source: Option<&str>,
     parent: Option<i64>,
 ) -> Result<Option<i64>> {
-    let scope = permit.scope()?;
     let audience = permit
         .principal()
         .ok_or(Error::AuthorityChanged)?
         .audience_user();
+    allocate_write_compartment(tx, permit, source, parent, audience)
+}
+
+fn allocate_write_compartment(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    source: Option<&str>,
+    parent: Option<i64>,
+    audience: Option<Option<&str>>,
+) -> Result<Option<i64>> {
+    let scope = permit.scope()?;
     tx.portable_compartment(
         &crate::compartments::CompartmentWriteScope {
             agent_id: &scope.agent_id,
@@ -717,6 +760,132 @@ fn insert_memory(tx: &mut Tx<'_>, permit: &Permit, item: &MemoryInsert) -> Resul
     let compartment = write_compartment(tx, permit, item.input.source_id.as_deref(), parent)?;
     let revision = insert_row(tx, permit, item, compartment)?;
     remember_metadata(tx, permit, &item.input, &item.id, compartment, true)?;
+    Ok(revision)
+}
+
+pub fn write_document_memory_in_tx(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    document_id: &str,
+    memory_id: &str,
+    chunk: &DomainDocumentChunk,
+) -> Result<MemoryRevision> {
+    permit.require_fresh()?;
+    let Some(continuation @ DomainContinuation::Document { lease }) = permit.continuation() else {
+        return Err(Error::AuthorityChanged);
+    };
+    if lease.target_id != document_id {
+        return Err(Error::AuthorityChanged);
+    }
+    let live = crate::domain_authority::authorize_write_in_tx(
+        tx,
+        DomainOperation::ApplyDocumentChunk,
+        &DomainWriteHeader {
+            request_id: lease.job_id.clone(),
+            now: permit.now().into(),
+            deadline_ms: 1,
+            actor: DomainActor::Continuation {
+                continuation: continuation.clone(),
+            },
+            target: permit.target().clone(),
+        },
+    )?;
+    live.require_fresh()?;
+    let scope = live.scope()?;
+    let row=tx.query("SELECT title,author_user_id FROM documents WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND status='indexing'",Params::Positional(&[
+        document_id.into(),scope.agent_id.as_str().into(),text(scope.project.as_deref()),nullable_compartment(scope.compartment_id),
+    ]))?;
+    if row.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    if !valid_id(memory_id) || chunk.content.trim().is_empty() || chunk.content.len() > 2_000_000 {
+        return Err(Error::Invalid("Invalid document memory".into()));
+    }
+    let normalized = crate::normalization::normalize_and_hash_content(chunk.content.clone());
+    if normalized.content_hash != chunk.content_hash {
+        return Err(Error::Invalid(
+            "Document memory hash does not match the content".into(),
+        ));
+    }
+    let user = row_text(&row, "author_user_id");
+    let tags = row_text(&row, "title")
+        .filter(|title| !title.is_empty())
+        .map(|title| RememberTags::Text(format!("document:{title}")));
+    let compartment =
+        allocate_write_compartment(tx, &live, Some(document_id), scope.compartment_id, None)?;
+    let item = MemoryInsert {
+        id: memory_id.into(),
+        author: DomainWriteAuthor {
+            user_id: user.map(str::to_owned),
+            credential: format!("document:{document_id}"),
+        },
+        content_hash: normalized.content_hash,
+        normalized_content: Some(normalized.normalized_content),
+        evidence: Vec::new(),
+        input: Box::new(MemoryInput {
+            content: normalized.storage_content,
+            memory_type: Some("document_chunk".into()),
+            tags: Some(tags),
+            importance: Some(0.3),
+            pinned: Some(false),
+            visibility: Some(DomainVisibility::Private),
+            created_at: None,
+            review_after: None,
+            source_id: Some(document_id.into()),
+            source_type: Some("document".into()),
+            idempotency_key: None,
+            who: Some(document_id.into()),
+            why: Some("document_ingest".into()),
+            time: None,
+            hints: None,
+            structured: None,
+            metadata: None,
+            scope: None,
+            source_path: None,
+            runtime_path: None,
+        }),
+        extraction_status: None,
+        embedding_model: None,
+        extraction_model: None,
+        updated_by: Some("document-worker".into()),
+        memory_kind: Some("episodic".into()),
+        evidence_meta: None,
+    };
+    let mut revision = insert_row(tx, &live, &item, compartment)?;
+    if let Some(embedding) = &chunk.embedding
+        && embedding.store_id == "embeddings"
+    {
+        let input = ApplyMemoryEmbeddingPayload {
+            items: vec![EmbeddingUpdate {
+                memory: MemoryVersion {
+                    id: revision.id.clone(),
+                    version: revision.version,
+                },
+                content_hash: item.content_hash,
+                store_id: embedding.store_id.clone(),
+                profile_id: embedding.profile_id.clone(),
+                model: embedding.model.clone(),
+                vector: embedding.vector.clone(),
+                dimensions: None,
+            }],
+        };
+        if authorize_apply_embedding(tx, &live, &input).is_ok() {
+            revision.embedded = apply_embedding_with_writer(
+                tx,
+                &live,
+                &input,
+                EmbeddingWriter {
+                    compartment,
+                    user,
+                    audience: None,
+                    local: false,
+                    document: Some(document_id),
+                },
+            )?
+            .written
+                == 1;
+        }
+    }
     Ok(revision)
 }
 
