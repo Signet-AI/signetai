@@ -47,6 +47,43 @@ test("capture recovery pages do not reopen unproved dead jobs or touch other sco
 	}
 });
 
+test("capture scrub removes only completed payloads at the scoped cutoff", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const insert = db.prepare(`INSERT INTO transcript_capture_jobs (
+			id, agent_id, harness, project, session_id, session_key, transcript, raw_transcript, source_identity,
+			status, captured_at, created_at, updated_at, completed_at, audit_path
+		) VALUES (?, ?, 'codex', '/repo', 'session', 'session', 'evidence', 'raw', ?, ?, ?, ?, ?, ?, '/audit')`);
+		const later = "2026-12-27T01:00:00.000Z";
+		insert.run("old", "capture-agent", "old", "completed", now, now, now, now);
+		insert.run("recent", "capture-agent", "recent", "completed", now, now, now, later);
+		insert.run("pending", "capture-agent", "pending", "pending", now, now, now, null);
+		insert.run("wrong", "another-agent", "wrong", "completed", now, now, now, now);
+		const input = { page: { limit: 1, cursor: null }, cutoff: now };
+		const run = (requestId: string) =>
+			domainCall(handle, "capture.scrub", {
+				...header,
+				actor: { kind: "scheduler" },
+				requestId,
+				input,
+			});
+		expect(run("scrub")).toEqual({ changed: 1, cursor: null, complete: true });
+		expect(run("scrub")).toEqual({ changed: 1, cursor: null, complete: true });
+		expect(run("scrub-repeat")).toEqual({ changed: 0, cursor: null, complete: true });
+		expect(
+			db.prepare("SELECT id, transcript, raw_transcript, audit_path FROM transcript_capture_jobs ORDER BY id").all(),
+		).toEqual([
+			{ id: "old", transcript: "", raw_transcript: null, audit_path: "/audit" },
+			{ id: "pending", transcript: "evidence", raw_transcript: "raw", audit_path: "/audit" },
+			{ id: "recent", transcript: "evidence", raw_transcript: "raw", audit_path: "/audit" },
+			{ id: "wrong", transcript: "evidence", raw_transcript: "raw", audit_path: "/audit" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("retryDead requires the exact reason and scope before requeuing a dead capture", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {

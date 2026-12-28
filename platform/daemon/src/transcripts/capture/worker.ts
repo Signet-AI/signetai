@@ -792,13 +792,7 @@ async function markFailed(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow, 
 export async function cleanupTranscriptCaptureStorage(
 	dbAccessor: DbAccessor,
 ): Promise<{ readonly clearedRows: number }> {
-	return {
-		clearedRows: await dbOwnerCaptureTransition(
-			await getDbOwnerForAccessor(dbAccessor),
-			{ action: "cleanup", at: nowIso() },
-			{ operation: "transcript-capture.cleanup" },
-		),
-	};
+	return { clearedRows: await runCaptureMaintenance(dbAccessor, "capture.scrub") };
 }
 
 async function runTranscriptCaptureOnceInternal(
@@ -986,32 +980,41 @@ export async function retryDeadCaptureJob(
 }
 
 export async function recoverTranscriptCaptureJobs(dbAccessor: DbAccessor): Promise<void> {
+	await runCaptureMaintenance(dbAccessor, "capture.recover");
+}
+
+async function runCaptureMaintenance(
+	dbAccessor: DbAccessor,
+	operation: "capture.recover" | "capture.scrub",
+): Promise<number> {
 	const deadline = performance.now() + 30_000;
 	const owner = await getDbOwnerForAccessor(dbAccessor);
 	const now = nowIso();
 	let cursor: string | null = null;
+	let changed = 0;
 	for (;;) {
 		const deadlineMs = Math.min(5_000, Math.floor(deadline - performance.now()));
-		if (deadlineMs <= 0) throw new Error("Transcript capture startup recovery exceeded its deadline");
+		if (deadlineMs <= 0) throw new Error(`${operation} exceeded its deadline`);
+		const payload = {
+			requestId: crypto.randomUUID(),
+			now,
+			deadlineMs,
+			actor: { kind: "scheduler" },
+			target: { kind: "workspace" },
+			input: { page: { limit: 64, cursor } },
+		} as const;
 		const result: DomainProgress = await owner.submit<DomainProgress>(
 			{
 				kind: "domain",
 				ownerKind: "transcript_capture_transition",
-				command: {
-					op: "capture.recover",
-					payload: {
-						requestId: crypto.randomUUID(),
-						now,
-						deadlineMs,
-						actor: { kind: "scheduler" },
-						target: { kind: "workspace" },
-						input: { page: { limit: 64, cursor } },
-					},
-				},
+				command:
+					operation === "capture.recover" ? { op: "capture.recover", payload } : { op: "capture.scrub", payload },
 			},
-			{ lane: "write", operation: "capture.recover", deadlineMs },
+			{ lane: "write", operation, deadlineMs },
 		).result;
-		if (result.complete) return;
+		changed += result.changed;
+		if (result.complete) return changed;
+		if (result.cursor === null || result.cursor === cursor) throw new Error(`${operation} did not advance`);
 		cursor = result.cursor;
 	}
 }

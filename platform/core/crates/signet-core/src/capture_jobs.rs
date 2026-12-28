@@ -86,23 +86,22 @@ fn restore_upload_receipts(tx: &mut Tx<'_>, agent_id: &str, job_id: &str) -> Res
 }
 
 fn authorize_recovery(_: &mut Tx<'_>, _: &Permit, input: &RecoverCaptureJobsPayload) -> Result<()> {
-    if !(1..=64).contains(&input.page.limit)
-        || input
-            .page
+    validate_page(&input.page)
+}
+
+fn validate_page(page: &DomainPage) -> Result<()> {
+    if !(1..=64).contains(&page.limit)
+        || page
             .cursor
             .as_ref()
             .is_some_and(|cursor| cursor.is_empty() || cursor.len() > 4096)
     {
-        return Err(Error::Invalid("Invalid capture recovery page".into()));
+        return Err(Error::Invalid("Invalid capture maintenance page".into()));
     }
     Ok(())
 }
 
-fn recover(
-    tx: &mut Tx<'_>,
-    permit: &Permit,
-    input: &RecoverCaptureJobsPayload,
-) -> Result<DomainProgress> {
+fn page_params(permit: &Permit, page: &DomainPage) -> Vec<Value> {
     let scope = match permit.target() {
         DomainTarget::Workspace => [Value::Null, Value::Null, Value::Null, Value::Null],
         DomainTarget::Agent { scope } => [
@@ -117,13 +116,71 @@ fn recover(
     };
     let mut params = Vec::from(scope);
     params.extend([
-        input
-            .page
-            .cursor
-            .as_deref()
-            .map_or(Value::Null, Value::from),
-        i64::from(input.page.limit + 1).into(),
+        page.cursor.as_deref().map_or(Value::Null, Value::from),
+        i64::from(page.limit + 1).into(),
     ]);
+    params
+}
+
+fn authorize_scrub(_: &mut Tx<'_>, _: &Permit, input: &ScrubCaptureJobsPayload) -> Result<()> {
+    validate_page(&input.page)?;
+    if let Some(cutoff) = &input.cutoff {
+        chrono::DateTime::parse_from_rfc3339(cutoff)
+            .map_err(|_| Error::Invalid("Invalid capture scrub cutoff".into()))?;
+    }
+    Ok(())
+}
+
+fn scrub(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ScrubCaptureJobsPayload,
+) -> Result<DomainProgress> {
+    let mut params = page_params(permit, &input.page);
+    params.push(input.cutoff.as_deref().map_or(Value::Null, Value::from));
+    let ids = tx.query(
+        "SELECT id FROM transcript_capture_jobs
+         WHERE status='completed' AND (length(CAST(transcript AS BLOB))>0 OR raw_transcript IS NOT NULL)
+           AND (?1 IS NULL OR (agent_id=?1 AND project IS ?2 AND compartment_id IS ?3 AND session_key IS ?4))
+           AND (?5 IS NULL OR id>?5) AND (?7 IS NULL OR julianday(completed_at)<=julianday(?7))
+         ORDER BY id LIMIT ?6",
+        Params::Positional(&params),
+    )?;
+    let limit = input.page.limit as usize;
+    let mut last = None;
+    for idx in 0..ids.len().min(limit) {
+        let id = ids
+            .value(idx, "id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        tx.execute(
+            "UPDATE transcript_capture_jobs SET transcript='', raw_transcript=NULL, updated_at=? WHERE id=?",
+            Params::Positional(&[permit.now().into(), id.into()]),
+        )?;
+        last = Some(id);
+    }
+    Ok(maintenance_progress(&ids, input.page.limit, last))
+}
+
+fn maintenance_progress(
+    rows: &crate::storage::Rows,
+    limit: u32,
+    last: Option<&str>,
+) -> DomainProgress {
+    let complete = rows.len() <= limit as usize;
+    DomainProgress {
+        changed: if complete { rows.len() as u32 } else { limit },
+        cursor: last.filter(|_| !complete).map(str::to_owned),
+        complete,
+    }
+}
+
+fn recover(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &RecoverCaptureJobsPayload,
+) -> Result<DomainProgress> {
+    let params = page_params(permit, &input.page);
     let rows = tx.query(
         "SELECT id, agent_id, status, attempts, max_attempts, error FROM transcript_capture_jobs j
          WHERE (status='processing' OR (status='dead' AND failure_phase='pre_processing'))
@@ -178,11 +235,7 @@ fn recover(
         }
         last = Some(id);
     }
-    Ok(DomainProgress {
-        changed: u32::try_from(rows.len().min(limit)).map_err(|_| Error::AuthorityChanged)?,
-        cursor: last.filter(|_| rows.len() > limit).map(str::to_owned),
-        complete: rows.len() <= limit,
-    })
+    Ok(maintenance_progress(&rows, input.page.limit, last))
 }
 
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
@@ -256,8 +309,12 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(DropCaptureJob, u32, "transcript_capture_transition"),
     domain_registration!(DeferCaptureJob, u32, "transcript_capture_transition"),
     domain_registration!(
+        Write,
+        DomainWriteOperation,
         ScrubCaptureJobs,
         DomainProgress,
-        "transcript_capture_transition"
+        "transcript_capture_transition",
+        authorize_scrub,
+        scrub
     ),
 ];

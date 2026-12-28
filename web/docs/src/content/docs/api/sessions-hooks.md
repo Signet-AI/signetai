@@ -424,10 +424,15 @@ transcript content.
 ```
 
 `status` is `pending`, `processing`, `completed`, `failed` (will retry),
-`dead` (attempts exhausted), `quarantined`, `deferred`, or `dropped`. A
+`dead` (permanent failure or attempts exhausted), `quarantined`, `deferred`, or `dropped`. A
 quarantined capture was interrupted and is not retried automatically. An
 administrator can retry it with the queue `requeue` action and
 `tables: ["capture"]`.
+
+A temporary source-lock obstruction remains `pending` and retries after a
+stored delay without spending an extraction attempt. The delay survives a
+restart. Re-sending the same capture does not re-arm a dead job with an
+unknown or processing-time failure.
 
 Returns `404` when the job does not exist or the caller cannot read its
 session.

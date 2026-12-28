@@ -984,7 +984,6 @@ export type CaptureTransitionInput =
 	  }
 	| { readonly action: "record-skills"; readonly records: readonly SkillInvocationRecord[] }
 	| { readonly action: "report-skill"; readonly record: SkillInvocationRecord }
-	| { readonly action: "cleanup"; readonly at: string }
 	| {
 			readonly action: "release";
 			readonly job: CaptureGeneration;
@@ -1331,11 +1330,6 @@ export function transitionTranscriptCaptureInTx(
 	}
 	if (input.action === "record-skills") return recordSkillsInTx(db, input.records);
 	if (input.action === "report-skill") return recordSkillsInTx(db, [input.record], true);
-	if (input.action === "cleanup")
-		return prepareTypedStatement<{ id: string }>(
-			db,
-			"UPDATE transcript_capture_jobs SET transcript = '', raw_transcript = NULL, updated_at = ? WHERE status = 'completed' AND (length(CAST(transcript AS BLOB)) > 0 OR raw_transcript IS NOT NULL) RETURNING id",
-		).all(input.at).length;
 	if (input.action === "settle") {
 		if (input.idleBefore) {
 			const heads = prepareTypedStatement<{ agent_id: string; session_key: string }>(
