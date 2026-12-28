@@ -1968,7 +1968,9 @@ fn modify(
                     .and_then(Option::as_deref),
             ),
         );
-        set("embedding_model", Value::Null);
+        if row_text(&row, "content_hash") != Some(hash) {
+            set("embedding_model", Value::Null);
+        }
         new_hash = Some(hash.to_owned());
         changed.push("content");
     }
@@ -2007,7 +2009,9 @@ fn modify(
     result.content_changed = Some(content.is_some());
     if let Some(hash) = new_hash {
         invalidate_memory_derivatives(tx, permit, id, false)?;
-        delete_old_embeddings(tx, permit, id)?;
+        if row_text(&row, "content_hash") != Some(hash.as_str()) {
+            delete_old_embeddings(tx, permit, id)?;
+        }
         if let (Some(version), Some(cfg), Some(vector)) = (
             result.new_version,
             input.embedding_config.as_ref(),

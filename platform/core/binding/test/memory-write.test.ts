@@ -388,6 +388,24 @@ test("applies only a current embedding witness to the exact live memory version 
 		expect(db.prepare("SELECT embedding_model FROM memories WHERE id='in-scope'").get()).toEqual({
 			embedding_model: "fixture",
 		});
+		const previous = db.prepare("SELECT id FROM embeddings WHERE source_id='in-scope'").get();
+		if (!previous) throw new Error("Missing seeded embedding");
+		const changed = domainCall(handle, "memory.modify", {
+			...header("same-hash-edit"),
+			input: {
+				...mutation,
+				memory: base.memory,
+				patch: { content: "changed representation", contentHash: "body-hash" },
+				embeddingConfig: { model: "fixture", dimensions, profile: profileId },
+				embeddingVector: [0, 0, 1],
+			},
+		});
+		expect(changed).toMatchObject({ status: "updated", newVersion: 3 });
+		expect(db.prepare("SELECT id FROM embeddings WHERE source_id='in-scope'").get()).toEqual(previous);
+		expect(db.prepare("SELECT id FROM vec_embeddings").all()).toEqual([previous]);
+		expect(db.prepare("SELECT hex(vector) AS vector FROM embeddings WHERE source_id='in-scope'").get()).toEqual({
+			vector: "00000000000000000000803F",
+		});
 	} finally {
 		handle.close();
 	}
