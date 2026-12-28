@@ -39,6 +39,8 @@ pub enum DomainParentOperation {
     UpsertThread(ThreadHead),
     #[serde(rename = "head.unlinkThread")]
     UnlinkThread(ThreadNode),
+    #[serde(rename = "job.enqueueHints")]
+    EnqueueHints(EnqueueHintJobPayload),
     #[serde(rename = "job.applyDocumentChunk")]
     ApplyDocumentChunk(ApplyDocumentChunkPayload),
     #[serde(rename = "job.purgeDocument")]
@@ -201,6 +203,11 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
             result(crate::memory_heads::unlink_thread_in_tx(
                 tx, &permit, &input,
             ))
+        }
+        EnqueueHints(input) => {
+            let permit = authorize_write_in_tx(tx, DomainOperation::EnqueueHintJob, &header)?;
+            crate::jobs::authorize_enqueue_hints(tx, &permit, &input)?;
+            result(crate::jobs::enqueue_hints(tx, &permit, &input))
         }
         ApplyDocumentChunk(input) => {
             let permit = authorize_write_in_tx(tx, DomainOperation::ApplyDocumentChunk, &header)?;

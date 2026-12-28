@@ -1,6 +1,6 @@
 import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
 
-import { type Connection as Database, openConnection } from "@signet/core-binding";
+import { domainParentCall, type Connection as Database, openConnection } from "@signet/core-binding";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +19,7 @@ import {
 import type { DbOwnerRequest } from "../db/owner/protocol";
 import { DEFAULT_PIPELINE_V2 } from "../config/memory-config";
 import { loadPipelineConfig } from "../config/memory-config";
-import { enqueueHintsJob, generateHints, HINTS_WORKER_STOP_GRACE_MS, startHintsWorker } from "./prospective-index";
+import { generateHints, HINTS_WORKER_STOP_GRACE_MS, startHintsWorker } from "./prospective-index";
 import type { LlmProvider } from "../inference/router/provider";
 
 function makeAccessor(db: Database): DbAccessor {
@@ -58,6 +58,18 @@ function makeAccessor(db: Database): DbAccessor {
 			db.close();
 		},
 	};
+}
+
+function seedHintJob(db: WriteDb, memoryId: string, content: string): void {
+	const now = new Date().toISOString();
+	db.prepare(`INSERT OR IGNORE INTO memory_jobs(id,memory_id,job_type,status,payload,attempts,max_attempts,created_at,updated_at)
+	 VALUES(?,?,'prospective_index','pending',?,0,3,?,?)`).run(
+		`fixture-job:${memoryId}`,
+		memoryId,
+		JSON.stringify({ memoryId, content }),
+		now,
+		now,
+	);
 }
 
 function insertMemory(db: Database, id: string, content: string, agentId = "default"): void {
@@ -437,13 +449,27 @@ describe("prospective-index", () => {
 		});
 	});
 
-	describe("enqueueHintsJob", () => {
+	describe("job.enqueueHints", () => {
 		it("creates a pending prospective_index job", () => {
 			const mid = crypto.randomUUID();
 			insertMemory(db, mid, "test content");
 
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, mid, "test content");
+				const scope = { agentId: "default", project: null, compartmentId: null, sessionKey: null };
+				expect(
+					domainParentCall(
+						wdb,
+						"job.enqueueHints",
+						{
+							requestId: crypto.randomUUID(),
+							now: new Date().toISOString(),
+							deadlineMs: 3_000,
+							actor: { kind: "principal", principal: { kind: "local" } },
+							target: { kind: "agent", scope },
+						},
+						{ memory: { id: mid, version: 1 }, attemptCap: 3 },
+					),
+				).toMatchObject({ reused: false });
 			});
 
 			const job = getJob(db, mid);
@@ -461,8 +487,8 @@ describe("prospective-index", () => {
 			insertMemory(db, secondId, "second queued memory content");
 
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, firstId, "first queued memory content");
-				enqueueHintsJob(wdb, secondId, "second queued memory content");
+				seedHintJob(wdb, firstId, "first queued memory content");
+				seedHintJob(wdb, secondId, "second queued memory content");
 			});
 			accessor.withWriteTx((wdb) => {
 				wdb
@@ -503,7 +529,7 @@ describe("prospective-index", () => {
 			const memoryId = crypto.randomUUID();
 			insertMemory(db, memoryId, "one lease committed before owner death");
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, memoryId, "one lease committed before owner death");
+				seedHintJob(wdb, memoryId, "one lease committed before owner death");
 			});
 
 			let writeCalls = 0;
@@ -532,7 +558,7 @@ describe("prospective-index", () => {
 			const memoryId = crypto.randomUUID();
 			insertMemory(db, memoryId, "one concurrently leased memory");
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, memoryId, "one concurrently leased memory");
+				seedHintJob(wdb, memoryId, "one concurrently leased memory");
 			});
 
 			let calls = 0;
@@ -573,7 +599,7 @@ describe("prospective-index", () => {
 		it("fences a stale worker release after startup recovery re-leases a job", async () => {
 			const mid = crypto.randomUUID();
 			insertMemory(db, mid, "memory for a restart lease race");
-			enqueueHintsJob(db as unknown as WriteDb, mid, "memory for a restart lease race");
+			seedHintJob(db as unknown as WriteDb, mid, "memory for a restart lease race");
 
 			let oldStarted = false;
 			let freshStarted = false;
@@ -655,7 +681,7 @@ describe("prospective-index", () => {
 		it("rejects a late hint result after an expired lease is reallocated", async () => {
 			const mid = crypto.randomUUID();
 			insertMemory(db, mid, "memory for a restart lease race");
-			enqueueHintsJob(db as unknown as WriteDb, mid, "memory for a restart lease race");
+			seedHintJob(db as unknown as WriteDb, mid, "memory for a restart lease race");
 
 			let oldStarted = false;
 			let freshStarted = false;
@@ -739,7 +765,7 @@ describe("prospective-index", () => {
 			insertMemory(db, mid, "Caroline moved from Portland to Seattle in 2019");
 
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, mid, "Caroline moved from Portland to Seattle in 2019");
+				seedHintJob(wdb, mid, "Caroline moved from Portland to Seattle in 2019");
 			});
 
 			const handle = startHintsWorker({
@@ -764,7 +790,7 @@ describe("prospective-index", () => {
 		it("retries completion after queue admission failure without re-leasing the job", async () => {
 			const mid = crypto.randomUUID();
 			insertMemory(db, mid, "Caroline moved from Portland to Seattle in 2019");
-			enqueueHintsJob(db as unknown as WriteDb, mid, "Caroline moved from Portland to Seattle in 2019");
+			seedHintJob(db as unknown as WriteDb, mid, "Caroline moved from Portland to Seattle in 2019");
 
 			let asyncWriteCalls = 0;
 			let completionAttempts = 0;
@@ -795,7 +821,7 @@ describe("prospective-index", () => {
 		it("drains a deferred completion before stop resolves", async () => {
 			const mid = crypto.randomUUID();
 			insertMemory(db, mid, "Caroline moved from Portland to Seattle in 2019");
-			enqueueHintsJob(db as unknown as WriteDb, mid, "Caroline moved from Portland to Seattle in 2019");
+			seedHintJob(db as unknown as WriteDb, mid, "Caroline moved from Portland to Seattle in 2019");
 
 			let asyncWriteCalls = 0;
 			const flakyOwner = faultOwner(() => (++asyncWriteCalls === 2 ? new DbWriteQueueFullError() : undefined));
@@ -823,8 +849,8 @@ describe("prospective-index", () => {
 			const secondId = crypto.randomUUID();
 			insertMemory(db, firstId, "malformed payload memory");
 			insertMemory(db, secondId, "memory after malformed payload");
-			enqueueHintsJob(db as unknown as WriteDb, firstId, "malformed payload memory");
-			enqueueHintsJob(db as unknown as WriteDb, secondId, "memory after malformed payload");
+			seedHintJob(db as unknown as WriteDb, firstId, "malformed payload memory");
+			seedHintJob(db as unknown as WriteDb, secondId, "memory after malformed payload");
 			db.prepare(
 				"UPDATE memory_jobs SET payload = ?, created_at = '2000-01-01T00:00:00.000Z' WHERE memory_id = ? AND job_type = 'prospective_index'",
 			).run("not-json", firstId);
@@ -861,8 +887,8 @@ describe("prospective-index", () => {
 			insertMemory(db, firstId, "first permanently failing memory");
 			insertMemory(db, secondId, "second memory after terminal failure");
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, firstId, "first permanently failing memory");
-				enqueueHintsJob(wdb, secondId, "second memory after terminal failure");
+				seedHintJob(wdb, firstId, "first permanently failing memory");
+				seedHintJob(wdb, secondId, "second memory after terminal failure");
 			});
 			prioritizeJob(db, firstId);
 
@@ -894,8 +920,8 @@ describe("prospective-index", () => {
 			insertMemory(db, firstId, "terminally unavailable memory");
 			insertMemory(db, secondId, "memory after lease recovery");
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, firstId, "terminally unavailable memory");
-				enqueueHintsJob(wdb, secondId, "memory after lease recovery");
+				seedHintJob(wdb, firstId, "terminally unavailable memory");
+				seedHintJob(wdb, secondId, "memory after lease recovery");
 			});
 			prioritizeJob(db, firstId);
 
@@ -940,8 +966,8 @@ describe("prospective-index", () => {
 			const secondId = crypto.randomUUID();
 			insertMemory(db, firstId, "memory with unavailable recovery");
 			insertMemory(db, secondId, "memory after unavailable recovery");
-			enqueueHintsJob(db as unknown as WriteDb, firstId, "memory with unavailable recovery");
-			enqueueHintsJob(db as unknown as WriteDb, secondId, "memory after unavailable recovery");
+			seedHintJob(db as unknown as WriteDb, firstId, "memory with unavailable recovery");
+			seedHintJob(db as unknown as WriteDb, secondId, "memory after unavailable recovery");
 			prioritizeJob(db, firstId);
 
 			let asyncWriteCalls = 0;
@@ -979,7 +1005,7 @@ describe("prospective-index", () => {
 		it("releases a leased job when shutdown interrupts hint generation", async () => {
 			const mid = crypto.randomUUID();
 			insertMemory(db, mid, "memory with interrupted hint generation");
-			enqueueHintsJob(db as unknown as WriteDb, mid, "memory with interrupted hint generation");
+			seedHintJob(db as unknown as WriteDb, mid, "memory with interrupted hint generation");
 
 			let generationStarted = false;
 			let releaseGeneration: () => void = () => undefined;
@@ -1024,7 +1050,7 @@ describe("prospective-index", () => {
 		it("bounds shutdown while an in-flight write never settles", async () => {
 			const mid = crypto.randomUUID();
 			insertMemory(db, mid, "memory with a stuck completion");
-			enqueueHintsJob(db as unknown as WriteDb, mid, "memory with a stuck completion");
+			seedHintJob(db as unknown as WriteDb, mid, "memory with a stuck completion");
 
 			let asyncWriteCalls = 0;
 			const stuckOwner = faultOwner(() => (++asyncWriteCalls === 2 ? "hang" : undefined));
@@ -1052,7 +1078,7 @@ describe("prospective-index", () => {
 			insertMemory(db, mid, "Caroline moved to Seattle");
 
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, mid, "Caroline moved to Seattle");
+				seedHintJob(wdb, mid, "Caroline moved to Seattle");
 			});
 
 			const handle = startHintsWorker({
@@ -1078,7 +1104,7 @@ describe("prospective-index", () => {
 			const compartment = compartmentFor(db, ["cls_hint"]);
 			db.prepare("UPDATE memories SET compartment_id = ? WHERE id = ?").run(compartment, mid);
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, mid, "Caroline moved to Seattle");
+				seedHintJob(wdb, mid, "Caroline moved to Seattle");
 			});
 
 			const handle = startHintsWorker({
@@ -1108,7 +1134,7 @@ describe("prospective-index", () => {
 			insertMemory(db, mid, "test content");
 
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, mid, "test content");
+				seedHintJob(wdb, mid, "test content");
 			});
 
 			const handle = startHintsWorker({
@@ -1141,8 +1167,8 @@ describe("prospective-index", () => {
 			const mid = crypto.randomUUID();
 			insertMemory(db, mid, "test", "agent-b");
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, mid, "test");
-				enqueueHintsJob(wdb, mid, "test");
+				seedHintJob(wdb, mid, "test");
+				seedHintJob(wdb, mid, "test");
 			});
 
 			const handle = startHintsWorker({
@@ -1167,7 +1193,7 @@ describe("prospective-index", () => {
 			insertMemory(db, mid, "test content");
 
 			accessor.withWriteTx((wdb) => {
-				enqueueHintsJob(wdb, mid, "test content");
+				seedHintJob(wdb, mid, "test content");
 			});
 
 			const handle = startHintsWorker({

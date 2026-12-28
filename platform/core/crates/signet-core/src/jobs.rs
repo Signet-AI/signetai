@@ -688,7 +688,7 @@ fn purge_document(
     })
 }
 
-fn authorize_enqueue_hints(
+pub(crate) fn authorize_enqueue_hints(
     tx: &mut Tx<'_>,
     permit: &Permit,
     payload: &EnqueueHintJobPayload,
@@ -707,7 +707,7 @@ fn authorize_enqueue_hints(
     Ok(())
 }
 
-fn enqueue_hints(
+pub(crate) fn enqueue_hints(
     tx: &mut Tx<'_>,
     permit: &Permit,
     payload: &EnqueueHintJobPayload,

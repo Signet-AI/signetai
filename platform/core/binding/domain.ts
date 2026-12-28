@@ -51,6 +51,7 @@ export interface DomainParentResponses {
 	readonly "head.finalizeDreaming": Wire.HeadRevision | null;
 	readonly "head.upsertThread": Wire.ChangedRows;
 	readonly "head.unlinkThread": Wire.ChangedRows;
+	readonly "job.enqueueHints": Wire.JobAdmission;
 	readonly "job.applyDocumentChunk": Wire.MemoryRevision;
 	readonly "job.purgeDocument": Wire.DomainProgress;
 	readonly "job.cancelBoardProjection": Wire.ChangedRows;

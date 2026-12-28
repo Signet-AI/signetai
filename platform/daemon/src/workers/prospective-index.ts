@@ -1,6 +1,6 @@
 import type { DomainCommand, DomainProgress, DomainWriteHeader, HintLease } from "@signet/core-binding";
 import { attempt, type LlmProvider, type PipelineHintsConfig, redactCredentials } from "@signet/core";
-import { DbWriteQueueFullError, type DbAccessor, type WriteDb } from "../db/owner/accessor";
+import { DbWriteQueueFullError, type DbAccessor } from "../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../db/owner/runtime";
 import { type DbOwnerClient, isDbOwnerUnavailable } from "../db/owner/client";
 import { logger } from "../runtime/logging/logger";
@@ -11,11 +11,6 @@ export const HINTS_WORKER_STOP_GRACE_MS = 250;
 export interface HintsWorkerHandle {
 	stop(): Promise<void>;
 	readonly running: boolean;
-}
-
-interface HintPayload {
-	readonly memoryId: string;
-	readonly content: string;
 }
 
 function buildPrompt(content: string, max: number): string {
@@ -480,22 +475,4 @@ export function startHintsWorker(deps: {
 			return running;
 		},
 	};
-}
-
-export function enqueueHintsJob(db: WriteDb, memoryId: string, content: string): boolean {
-	const id = crypto.randomUUID();
-	const now = new Date().toISOString();
-	const payload = JSON.stringify({ memoryId, content } satisfies HintPayload);
-	const result = db
-		.prepare(
-			`INSERT INTO memory_jobs
-			 (id, memory_id, job_type, status, payload, attempts, max_attempts, created_at, updated_at)
-			 SELECT ?, ?, 'prospective_index', 'pending', ?, 0, 3, ?, ?
-			 WHERE NOT EXISTS (
-			   SELECT 1 FROM memory_jobs
-			    WHERE memory_id = ? AND job_type = 'prospective_index' AND status IN ('pending', 'leased')
-			 )`,
-		)
-		.run(id, memoryId, payload, now, now, memoryId);
-	return result.changes > 0;
 }

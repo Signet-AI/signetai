@@ -1,6 +1,6 @@
 import type { ReadDb, WriteDb } from "../owner/accessor";
 import { dbOwnerQuery, ownerStatement } from "../owner/runtime";
-import { enqueueHintsJob } from "../../workers/prospective-index.js";
+import { domainParentCall } from "@signet/core-binding";
 
 const UNLINKED = `FROM memories
 	 WHERE is_deleted = 0
@@ -8,7 +8,9 @@ const UNLINKED = `FROM memories
 	   AND id NOT IN (SELECT DISTINCT memory_id FROM memory_entity_mentions)`;
 
 const UNHINTED = `FROM memories m
-	 WHERE m.is_deleted = 0 AND m.scope IS NULL
+	 WHERE m.is_deleted = 0 AND m.scope IS NULL AND m.superseded_by IS NULL AND m.visibility<>'archived'
+	   AND EXISTS (SELECT 1 FROM agents a WHERE a.id=m.agent_id AND a.archived_at IS NULL)
+	   AND NOT EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=m.agent_id)
 	   AND m.id NOT IN (SELECT DISTINCT memory_id FROM memory_hints)
 	   AND m.id NOT IN (
 	     SELECT memory_id FROM memory_jobs
@@ -53,10 +55,43 @@ export function enqueueHintBatch(
 	after: string,
 	limit: number,
 ): { readonly enqueued: number; readonly processed: number; readonly cursor: string } {
-	const batch = memoryRows(db, `SELECT m.id, m.content ${UNHINTED} AND m.id > ? ORDER BY m.id LIMIT ?`, after, limit);
+	const batch = db
+		.prepare(
+			`SELECT m.id,m.version,m.agent_id,m.project,m.compartment_id ${UNHINTED} AND m.id > ? ORDER BY m.id LIMIT ?`,
+		)
+		.all(after, limit);
+	const now = new Date().toISOString();
 	let enqueued = 0;
-	for (const memory of batch) if (enqueueHintsJob(db, memory.id, memory.content)) enqueued += 1;
-	return { enqueued, processed: batch.length, cursor: batch.at(-1)?.id ?? after };
+	let cursor = after;
+	for (const row of batch) {
+		if (
+			!isRecord(row) ||
+			typeof row.id !== "string" ||
+			typeof row.version !== "number" ||
+			typeof row.agent_id !== "string" ||
+			(row.project !== null && typeof row.project !== "string") ||
+			(row.compartment_id !== null && typeof row.compartment_id !== "number")
+		)
+			throw new Error("Invalid hint backfill row");
+		const result = domainParentCall(
+			db,
+			"job.enqueueHints",
+			{
+				requestId: crypto.randomUUID(),
+				now,
+				deadlineMs: 3_000,
+				actor: { kind: "principal", principal: { kind: "local" } },
+				target: {
+					kind: "agent",
+					scope: { agentId: row.agent_id, project: row.project, compartmentId: row.compartment_id, sessionKey: null },
+				},
+			},
+			{ memory: { id: row.id, version: row.version }, attemptCap: 3 },
+		);
+		if (!result.reused) enqueued++;
+		cursor = row.id;
+	}
+	return { enqueued, processed: batch.length, cursor };
 }
 
 export function countUnhinted(db: ReadDb, after: string): number {
