@@ -362,6 +362,19 @@ test("a conversation of exactly the largest size keeps its deletion evidence", a
 	});
 });
 
+test("deletion evidence is limited by the size it is kept in", async () => {
+	const path = join(dir, "quotes.jsonl");
+	const conversationBytes = 1024;
+	const write = (content: string): void => writeFileSync(path, JSON.stringify({ role: "user", content }));
+	write('"'.repeat(900));
+	expect((await readTranscriptSource(path, [agentsDir], "pi", { conversationBytes })).evidence).not.toBeNull();
+	write("\u0001".repeat(900));
+	expect(await readTranscriptSource(path, [agentsDir], "pi", { conversationBytes })).toMatchObject({
+		snapshot: `User: ${"\u0001".repeat(900)}`,
+		evidence: null,
+	});
+});
+
 test.skipIf(process.platform !== "linux")("a cancelled file read closes its transcript file", async () => {
 	const path = join(dir, "cancelled.jsonl");
 	const line = `${JSON.stringify({ type: "user", message: { role: "user", content: "word ".repeat(2_000) } })}\n`;

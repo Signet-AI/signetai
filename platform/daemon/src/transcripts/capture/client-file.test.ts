@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
 	CLIENT_TRANSCRIPT_CHUNK_BYTES,
+	CLIENT_TRANSCRIPT_MAX_LINE_BYTES,
 	ClientTranscriptRefusedError,
 	isPermanentTranscriptRefusal,
 	type ClientTranscriptRefusal,
@@ -357,6 +358,26 @@ describe("readClientTranscriptFile", () => {
 			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_transcript");
 		} finally {
 			read.mockRestore();
+		}
+	});
+
+	it.each([
+		{ name: "55 MiB", bytes: 55 * 1024 * 1024, refused: null },
+		{ name: "exactly the largest size", bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES, refused: null },
+		{ name: "one byte more", bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES + 1, refused: "too_large" },
+	])("checks a first line of $name for capture", async ({ bytes, refused }) => {
+		const line = `{"text":"${"a".repeat(bytes - '{"text":""}'.length)}"}`;
+		const path = file("first.jsonl", `${line}\r\n${CLAUDE_LINE}\n`);
+		let read = 0;
+		const captured = withClientTranscriptChunks(path, { agentsDir: [agentsDir] }, (_, chunks) =>
+			chunks((chunk) => {
+				read += chunk.length;
+			}),
+		);
+		if (refused) await expect(captured).rejects.toMatchObject({ code: refused });
+		else {
+			await captured;
+			expect(read).toBe(bytes + CLAUDE_LINE.length + 3);
 		}
 	});
 
