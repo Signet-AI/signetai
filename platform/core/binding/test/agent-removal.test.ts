@@ -114,6 +114,14 @@ test("the migration fences late inserts in every write family on the owner conne
 			"INSERT INTO transcript_capture_jobs(id,agent_id,harness,session_id,transcript,captured_at,created_at,updated_at) VALUES (?1||'-capture',?1,'codex','session','body',?2,?2,?2)",
 		],
 		[
+			"transcript recovery file",
+			"INSERT INTO transcript_recovery_files(agent_id,source_path,harness,size_bytes,mtime_ms,content_sha256,session_id,last_scanned_at) VALUES (?1,'fixture','codex',0,0,'digest','session',?2)",
+		],
+		[
+			"transcript recovery frontier",
+			"INSERT INTO transcript_recovery_frontiers(agent_id,harness,root_path,updated_at) VALUES (?1,'codex','fixture',?2)",
+		],
+		[
 			"document",
 			"INSERT INTO documents(id,agent_id,source_type,created_at,updated_at) VALUES (?1||'-document',?1,'text',?2,?2)",
 		],

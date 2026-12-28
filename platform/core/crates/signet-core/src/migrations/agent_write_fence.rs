@@ -20,6 +20,8 @@ const AGENT_TABLES: &[&str] = &[
     "documents",
     "document_import_jobs",
     "transcript_capture_jobs",
+    "transcript_recovery_files",
+    "transcript_recovery_frontiers",
     "transcript_import_conversations",
     "session_transcripts",
     "session_summaries",
