@@ -22,7 +22,11 @@ import { type FileHandle, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { attempt, resolveWorkspaceLayout } from "@signet/core";
-import { CLIENT_TRANSCRIPT_MAX_BYTES, ClientTranscriptRefusedError } from "./client-file";
+import {
+	CLIENT_TRANSCRIPT_MAX_BYTES,
+	CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES,
+	ClientTranscriptRefusedError,
+} from "./client-file";
 import { logger } from "../../runtime/logging/logger";
 import { type DbAccessor, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
@@ -2133,8 +2137,9 @@ describe("transcript capture worker", () => {
 				appendFileSync(path, half);
 				appendFileSync(path, '"}\n');
 			} else {
-				appendFileSync(path, `${jsonlTranscript([["user", half]])}\n`);
-				appendFileSync(path, `${jsonlTranscript([["assistant", half]])}\n`);
+				const line = `${jsonlTranscript([["user", half]])}\n`;
+				for (let written = 0; written < CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES; written += half.length)
+					appendFileSync(path, line);
 			}
 			const at = "2026-06-20T10:00:00.000Z";
 			const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {

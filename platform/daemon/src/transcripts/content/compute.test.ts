@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { attempt, parseTranscriptSkills, stripInternalMemoryContext } from "@signet/core";
 import { normalizeSessionTranscript } from "../store/normalization";
 import { readTranscriptSource } from "./source";
-import { CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES, ClientTranscriptRefusedError } from "../capture/client-file";
+import { ClientTranscriptRefusedError } from "../capture/client-file";
 
 const dir = mkdtempSync(join(tmpdir(), "signet-content-compute-"));
 const agentsDir = mkdtempSync(join(tmpdir(), "signet-content-compute-workspace-"));
@@ -340,7 +340,8 @@ test("content compute keeps the caller's event loop free and cancels a running o
 
 test("a conversation of exactly the largest size keeps its deletion evidence", async () => {
 	const path = join(dir, "largest.jsonl");
-	const half = CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES / 2;
+	const conversationBytes = 1024;
+	const half = conversationBytes / 2;
 	const write = (last: number): void =>
 		writeFileSync(
 			path,
@@ -352,12 +353,14 @@ test("a conversation of exactly the largest size keeps its deletion evidence", a
 				.join("\n"),
 		);
 	write(half);
-	const largest = await readTranscriptSource(path, [agentsDir], "pi");
-	expect(largest.snapshot.length).toBe(CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES);
+	const largest = await readTranscriptSource(path, [agentsDir], "pi", { conversationBytes });
+	expect(largest.snapshot.length).toBe(conversationBytes);
 	expect(largest.evidence).not.toBeNull();
 	write(half + 1);
-	await expect(readTranscriptSource(path, [agentsDir], "pi")).rejects.toMatchObject({ code: "too_large" });
-}, 60_000);
+	await expect(readTranscriptSource(path, [agentsDir], "pi", { conversationBytes })).rejects.toMatchObject({
+		code: "too_large",
+	});
+});
 
 test.skipIf(process.platform !== "linux")("a cancelled file read closes its transcript file", async () => {
 	const path = join(dir, "cancelled.jsonl");

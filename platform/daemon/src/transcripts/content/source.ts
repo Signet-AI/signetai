@@ -91,12 +91,14 @@ class BoundedText {
 	private bytes = 0;
 	private high = false;
 
+	constructor(private readonly limit: number) {}
+
 	write(text: string, cost?: number): void {
-		if (!text || this.bytes > CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES) return;
+		if (!text || this.bytes > this.limit) return;
 		const low = text.charCodeAt(0);
 		this.bytes += cost ?? Buffer.byteLength(text) - (this.high && low >= 0xdc00 && low <= 0xdfff ? 2 : 0);
 		this.high = highSurrogate(text.charCodeAt(text.length - 1));
-		if (this.bytes > CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES) {
+		if (this.bytes > this.limit) {
 			this.parts = [];
 			this.pending = "";
 			return;
@@ -113,7 +115,7 @@ class BoundedText {
 	}
 
 	clone(): BoundedText {
-		const copy = new BoundedText();
+		const copy = new BoundedText(this.limit);
 		copy.parts = this.parts.slice();
 		copy.pending = this.pending;
 		copy.bytes = this.bytes;
@@ -122,7 +124,7 @@ class BoundedText {
 	}
 
 	value(): string | null {
-		if (this.bytes > CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES) return null;
+		if (this.bytes > this.limit) return null;
 		return this.parts.join("") + this.pending;
 	}
 }
@@ -189,10 +191,10 @@ class Conversation {
 	private empty = true;
 	private sha256: string | null = null;
 
-	constructor(strips: number) {
+	constructor(strips: number, limit: number) {
 		let stage: TextStage = new NormalizedSink(
 			FenceStripper.create(
-				new SnapshotSink(new BoundedText(), (snapshot) => {
+				new SnapshotSink(new BoundedText(limit), (snapshot) => {
 					this.snapshot = snapshot;
 				}),
 			),
@@ -234,15 +236,18 @@ export async function readTranscriptSource(
 	path: string,
 	agentsDir: readonly string[],
 	harness: string,
-	options: { readonly chunkBytes?: number; readonly signal?: AbortSignal } = {},
+	{
+		conversationBytes = CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES,
+		...options
+	}: { readonly chunkBytes?: number; readonly conversationBytes?: number; readonly signal?: AbortSignal } = {},
 ): Promise<TranscriptSourceRead> {
 	return withClientTranscriptChunks(
 		path,
 		{ agentsDir },
 		async (file, read) => {
-			const generic = new Conversation(2);
-			const codex = harness.trim().toLowerCase() === "codex" ? new Conversation(2) : null;
-			const evidence = new BoundedText();
+			const generic = new Conversation(2, conversationBytes);
+			const codex = harness.trim().toLowerCase() === "codex" ? new Conversation(2, conversationBytes) : null;
+			const evidence = new BoundedText(conversationBytes);
 			const retainEvidence = (turn: EvidenceTurn): void => {
 				const labelBytes = turn.role === "user" ? 6 : turn.role === "assistant" ? 11 : 0;
 				const separatorBytes = evidence.empty ? 0 : 1;
@@ -303,7 +308,7 @@ export async function readTranscriptSource(
 			let result = candidate?.result();
 			let rawDigest = sha256;
 			if (!result || (result.sha256 === null && stamp.sizeBytes > 0)) {
-				const raw = result ? null : new Conversation(1);
+				const raw = result ? null : new Conversation(1, conversationBytes);
 				const decoded = new TextHash();
 				const rawLines = new SourceLines((line, lf) => {
 					decoded.write(line);
