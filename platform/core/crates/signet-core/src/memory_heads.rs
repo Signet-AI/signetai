@@ -3,6 +3,10 @@ mod inspection;
 mod revisions;
 
 pub use inspection::{inspect_owner_projection, is_owner_projection};
+mod retirement;
+pub use retirement::{
+    HeadRetirement, admit_head_retirement, erase_head_page_in_tx, plan_head_retirement_in_tx,
+};
 
 use crate::domain_authority::Permit;
 use crate::domain_contract::*;
@@ -186,11 +190,13 @@ const CURRENT_PUBLICATION: &str = "FROM memory_md_heads h
     JOIN memory_head_publications p ON p.agent_id=h.agent_id AND p.revision=h.revision
       AND p.revision_id IS h.revision_id AND p.compartment_id IS NULL
     WHERE h.agent_id=?1 AND h.is_current=1 AND (?2 IS NULL OR h.revision=?2)
+      AND NOT EXISTS(SELECT 1 FROM agent_purge_progress q WHERE q.agent_id=h.agent_id)
       AND NOT EXISTS(SELECT 1 FROM memory_head_revision_entries e
         WHERE e.agent_id=h.agent_id AND e.revision_id=h.revision_id AND e.compartment_id IS NOT NULL)";
 
 const REBUILD_PUBLICATION: &str = "FROM memory_head_revisions r
     WHERE r.agent_id=?1 AND (?2 IS NULL OR r.revision=?2) AND r.compartment_id IS NULL
+      AND NOT EXISTS(SELECT 1 FROM agent_purge_progress q WHERE q.agent_id=r.agent_id)
       AND r.is_current=1 AND r.entry_id IS NULL AND r.operation IS NULL
       AND NOT EXISTS(SELECT 1 FROM memory_head_revisions newer WHERE newer.agent_id=r.agent_id
         AND newer.compartment_id IS NULL AND newer.revision>r.revision)

@@ -49,12 +49,23 @@ struct OwnerInput {
 struct ProjectionInput {
     agent_id: String,
     content: String,
+    #[serde(default)]
+    retirement: bool,
 }
 
-pub fn is_owner_projection(tx: &mut Tx<'_>, input: Json) -> Result<bool> {
+pub fn is_owner_projection(tx: &mut Tx<'_>, input: Json) -> Result<Json> {
     let input: ProjectionInput = super::revisions::decode(input)?;
     check_input(&input.agent_id, &input.content)?;
-    is_generated(tx, &input.agent_id, &input.content)
+    if input.retirement {
+        return Ok(Json::String(
+            classify_retirement(tx, &input.agent_id, &input.content)?.into(),
+        ));
+    }
+    Ok(Json::Bool(is_generated(
+        tx,
+        &input.agent_id,
+        &input.content,
+    )?))
 }
 
 #[derive(Serialize)]
@@ -79,7 +90,7 @@ fn marker(text: &str) -> Option<regex::Match<'_>> {
         .find(text)
 }
 
-fn check_input(agent: &str, text: &str) -> Result<()> {
+pub(super) fn check_input(agent: &str, text: &str) -> Result<()> {
     if agent.is_empty()
         || agent.starts_with('-')
         || !agent
@@ -96,16 +107,63 @@ fn check_input(agent: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn is_generated(tx: &mut Tx<'_>, agent: &str, text: &str) -> Result<bool> {
+fn revision_marker() -> &'static Regex {
     static REVISION: OnceLock<Regex> = OnceLock::new();
+    REVISION.get_or_init(|| {
+        Regex::new(r"^<!-- signet-generated-memory agent=([a-z0-9-]+) revision=(\d+);")
+            .expect("fixed revision marker")
+    })
+}
+
+fn classify_retirement(tx: &mut Tx<'_>, agent: &str, text: &str) -> Result<&'static str> {
+    let text = trim(text);
+    let Some(mark) = marker(text) else {
+        return Ok(if text.starts_with("<!-- signet-generated-memory") {
+            "uncertain"
+        } else {
+            "authored"
+        });
+    };
+    let hash = digest(trim(&text[mark.end()..]));
+    if let Some(fields) = revision_marker().captures(text) {
+        let (Some(owner), Some(number)) = (fields.get(1), fields.get(2)) else {
+            return Ok("uncertain");
+        };
+        if owner.as_str() != agent {
+            return Ok("foreign");
+        }
+        let Ok(revision) = number.as_str().parse::<i64>() else {
+            return Ok("uncertain");
+        };
+        let rows = tx.query("SELECT content,content_hash FROM memory_head_revisions WHERE agent_id=?1 AND revision=?2 AND compartment_id IS NULL
+            UNION ALL SELECT content,content_hash FROM memory_md_heads WHERE agent_id=?1 AND revision=?2 LIMIT 2", Params::Positional(&[agent.into(),revision.into()]))?;
+        for row in 0..rows.len() {
+            if rows.value(row, "content_hash").and_then(Value::as_str) == Some(hash.as_str()) {
+                return Ok("owned");
+            }
+            if let Some(body) = rows.value(row, "content").and_then(Value::as_str) {
+                if digest(trim(&redact_credentials(body)?)) == hash {
+                    return Ok("owned");
+                }
+            }
+        }
+        return Ok("uncertain");
+    }
+    if mark.as_str().starts_with("<!-- generated ") && !tx.query(
+        "SELECT 1 FROM memory_head_revisions WHERE agent_id=?1 AND content_hash=?2 AND compartment_id IS NULL
+        UNION ALL SELECT 1 FROM memory_md_heads WHERE agent_id=?1 AND content_hash=?2 LIMIT 1",
+        Params::Positional(&[agent.into(),hash.into()]),
+    )?.is_empty() {
+        return Ok("owned");
+    }
+    Ok("uncertain")
+}
+
+pub(super) fn is_generated(tx: &mut Tx<'_>, agent: &str, text: &str) -> Result<bool> {
     let text = trim(text);
     let generated = marker(text);
     let hash = digest(trim(generated.map_or(text, |m| &text[m.end()..])));
-    let revision = REVISION.get_or_init(|| {
-        Regex::new(r"^<!-- signet-generated-memory agent=([a-z0-9-]+) revision=(\d+);")
-            .expect("fixed revision marker")
-    });
-    if let Some(fields) = revision.captures(text) {
+    if let Some(fields) = revision_marker().captures(text) {
         let (Some(owner), Some(number)) = (fields.get(1), fields.get(2)) else { return Ok(false); };
         if owner.as_str() != agent { return Ok(false); }
         if let Ok(revision) = number.as_str().parse::<i64>() {
