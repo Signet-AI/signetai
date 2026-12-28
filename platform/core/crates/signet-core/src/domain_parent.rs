@@ -125,7 +125,7 @@ fn proposal_lineage_permit(
         return Err(Error::AuthorityChanged);
     };
     let row = tx.query(
-        "SELECT p.dreaming_pass_id,p.author_user_id FROM ontology_proposals p
+        "SELECT p.dreaming_pass_id FROM ontology_proposals p
          JOIN entity_attributes a ON a.proposal_id=p.id AND a.agent_id=p.agent_id
          JOIN memories m ON m.id=a.memory_id AND m.agent_id=a.agent_id
          WHERE p.id=?1 AND p.agent_id=?2 AND m.id=?3 AND m.project IS ?4 AND m.compartment_id IS ?5
@@ -157,11 +157,7 @@ fn proposal_lineage_permit(
         DomainActor::Principal { .. } => principal(tx, header, MixedParent::Proposal),
         DomainActor::Scheduler {}
             if pass.is_some()
-                || (row
-                    .first("author_user_id")
-                    .and_then(crate::Value::as_str)
-                    .is_none()
-                    && crate::isolation_authorization::organization_agent_in_tx(tx)?.is_none()) =>
+                || crate::isolation_authorization::organization_agent_in_tx(tx)?.is_none() =>
         {
             authorize_parent_in_tx(
                 tx,
