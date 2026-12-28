@@ -33,18 +33,22 @@ const REF_KINDS: [&str; 6] = [
     "summary",
 ];
 
-fn source_ids(value: &str) -> Result<String> {
+pub(super) fn source_id_candidates(value: &str) -> Vec<String> {
     let raw = trim(value);
     let stripped = raw
         .split_once(':')
         .filter(|(kind, _)| REF_KINDS.contains(kind))
         .map_or(raw, |(_, rest)| rest);
-    let ids = [raw.to_owned(), stripped.to_owned()]
+    [raw.to_owned(), stripped.to_owned()]
         .into_iter()
         .filter(|id| !id.is_empty())
         .chain(REF_KINDS.map(|kind| format!("{kind}:{stripped}")))
-        .collect::<Vec<_>>();
-    serde_json::to_string(&ids).map_err(|err| Error::Invalid(err.to_string()))
+        .collect()
+}
+
+fn source_ids(value: &str) -> Result<String> {
+    serde_json::to_string(&source_id_candidates(value))
+        .map_err(|err| Error::Invalid(err.to_string()))
 }
 
 fn read_source(

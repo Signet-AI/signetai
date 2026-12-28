@@ -21,6 +21,7 @@ import {
 	ownerOrphaned,
 	type Connection,
 	type CoreHandle,
+	type HeadInspection,
 	type MaintenanceCommand,
 	type DomainCommand,
 	type OwnerAdmission,
@@ -1781,7 +1782,6 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "memory_head") {
 			const {
-				executeMemoryHead,
 				headReader,
 				headTarget,
 				memoryHeadInputError,
@@ -1795,6 +1795,18 @@ export function runDbOwnerWorker(): void {
 				if (Buffer.byteLength(request.content) > 262144) throw new Error("Memory file exceeds inspection budget");
 				const scope = requireReadScope(request.readScope);
 				if (scope.inFlightUserId === "") throw new Error("In-flight reader identity required");
+				const inspect = () =>
+					coreCall<{
+						readonly result: HeadInspection;
+						readonly dependencies: readonly (readonly [string, string])[];
+					}>(coreConnection, "head.inspectOwnerProjection", {
+						agentId: request.agentId,
+						content: request.content,
+						reach: scope.reach,
+						compartments: scope.compartments === "all" ? null : scope.compartments,
+						projects: scope.projects,
+						inFlightUserId: scope.inFlightUserId ?? null,
+					});
 				const version = db.prepare("PRAGMA data_version").get()?.data_version;
 				if (version !== headDataVersion) {
 					scopedHeads.clear();
@@ -1809,7 +1821,7 @@ export function runDbOwnerWorker(): void {
 				let classificationScope = "";
 				if (inFlightUserId !== undefined) {
 					const scopeKey = JSON.stringify([request.agentId, inFlightUserId, epoch]);
-					if (Buffer.byteLength(scopeKey) > 512) return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+					if (Buffer.byteLength(scopeKey) > 512) return inspect().result;
 					const known = headClassificationScopes.get(scopeKey);
 					if (known !== undefined) classificationScope = known;
 					else {
@@ -1822,7 +1834,7 @@ export function runDbOwnerWorker(): void {
 							blocked.length > 128 ||
 							blocked.some((row) => typeof row.id !== "string" || Buffer.byteLength(row.id) > 128)
 						)
-							return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+							return inspect().result;
 						classificationScope =
 							blocked.length === 0 ? "" : createHash("sha256").update(JSON.stringify(blocked)).digest("hex");
 						if (headClassificationScopes.size >= 2048) headClassificationScopes.clear();
@@ -1835,14 +1847,14 @@ export function runDbOwnerWorker(): void {
 				const fence = JSON.stringify([head, epoch, createHash("sha256").update(request.content).digest("hex")]);
 				const cached = scopedHeads.get(key, fence);
 				if (cached !== undefined) return cached;
-				const dependencies = new Set<string>();
-				const result = executeMemoryHead(db, dirname(dirname(ownerDbPath)), request, dependencies);
+				const { result, dependencies } = inspect();
 				if (
 					result.generated === true &&
 					(result.status === "current" || result.status === "stale") &&
 					(typeof result.content === "string" || result.content === null) &&
-					dependencies.size <= 12800 &&
-					[...dependencies].reduce((bytes, value) => bytes + Buffer.byteLength(value), 0) <= 262144 &&
+					dependencies.length <= 12800 &&
+					dependencies.reduce((bytes, [kind, id]) => bytes + Buffer.byteLength(JSON.stringify([kind, id, null])), 0) <=
+						262144 &&
 					Buffer.byteLength(JSON.stringify(scope)) <= 32768 &&
 					scope.projects === null
 				) {
@@ -1858,20 +1870,12 @@ export function runDbOwnerWorker(): void {
 									"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id) VALUES(?,?,'head',?)",
 								)
 								.run(key, request.agentId, request.agentId);
-							for (const reference of dependencies) {
-								const dependency: unknown = JSON.parse(reference);
-								if (
-									!Array.isArray(dependency) ||
-									typeof dependency[0] !== "string" ||
-									typeof dependency[1] !== "string" ||
-									!(dependency[2] === null || typeof dependency[2] === "number")
-								)
-									throw new Error("Invalid scoped head dependency");
+							for (const [kind, id] of dependencies) {
 								coreConnection
 									.prepare(
 										"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id,compartment_id) VALUES(?,?,?,?,?)",
 									)
-									.run(key, request.agentId, dependency[0], dependency[1], dependency[2]);
+									.run(key, request.agentId, kind, id, null);
 							}
 						});
 					} catch (error) {

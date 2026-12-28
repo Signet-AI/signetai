@@ -1,5 +1,8 @@
 mod evidence;
+mod inspection;
 mod revisions;
+
+pub use inspection::inspect_owner_projection;
 
 use crate::domain_authority::Permit;
 use crate::domain_contract::*;
@@ -361,7 +364,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         revisions::authorize_read,
         revisions::read
     ),
-    domain_registration!(InspectMemoryHead, HeadInspection, "memory_head"),
+    domain_registration!(
+        Read,
+        DomainReadOperation,
+        InspectMemoryHead,
+        HeadInspection,
+        "memory_head",
+        inspection::authorize,
+        inspection::read
+    ),
     domain_registration!(
         Read,
         DomainReadOperation,

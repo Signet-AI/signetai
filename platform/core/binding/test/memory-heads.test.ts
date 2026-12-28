@@ -78,6 +78,19 @@ test("requires exact evidence for every head support and denies another agent's 
 			tokens: 5,
 			committedEntries: [{ entryId: "meeting", support: [{ quote: "Meeting" }, { quote: "  Tuesday  " }] }],
 		});
+		const inspect = (agentId: string) =>
+			domainCall(handle, "head.inspect", {
+				reader: {
+					principal: { kind: "local" },
+					requestedReach: { kind: "own", agentId: "default" },
+					now,
+					projects: null,
+				},
+				target: scope(agentId),
+				input: { content: "" },
+			});
+		expect(inspect("default")).toEqual({ generated: true, status: "current", content: "- Meeting is Tuesday." });
+		expect(() => inspect("other")).toThrow(expect.objectContaining({ code: "agent_not_permitted" }));
 		expect(revisions()).toEqual([{ agent_id: "default", revision: 1, content: "- Meeting is Tuesday." }]);
 	} finally {
 		handle.close();

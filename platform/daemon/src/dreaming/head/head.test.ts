@@ -285,6 +285,65 @@ describe("memory head owner runtime", () => {
 		});
 	});
 
+	it("invalidates the committing agent's inspection cache without evicting its neighbor", async () => {
+		await memory("neighbor-meeting", "Neighbor evidence.", "neighbor");
+		await pass("neighbor-head", "neighbor");
+		expect(
+			await head({
+				action: "commit",
+				input: {
+					agentId: "neighbor",
+					passId: "neighbor-head",
+					entries: [
+						{
+							entryId: "neighbor",
+							text: "Neighbor evidence.",
+							support: [{ source_ref: "memory:neighbor-meeting", quote: "Neighbor evidence." }],
+						},
+					],
+				},
+			}),
+		).toMatchObject({ code: "COMMITTED" });
+		expect(await commit("default-head")).toMatchObject({ code: "COMMITTED" });
+		const inspect = (agentId: string) =>
+			head({
+				action: "inspect",
+				agentId,
+				content: "",
+				readScope: {
+					reach: { kind: "own", agentId },
+					compartments: [],
+					projects: null,
+				},
+			});
+		const cached = () =>
+			client.submit<readonly { agent_id: string; cache_key: string }[]>(
+				{
+					kind: "query",
+					statement: { sql: "SELECT agent_id,cache_key FROM temp.signet_head_scopes ORDER BY agent_id", result: "all" },
+				},
+				options,
+			).result;
+		expect(await inspect("default")).toMatchObject({ content: "- Meeting is Tuesday." });
+		expect(await inspect("neighbor")).toMatchObject({ content: "- Neighbor evidence." });
+		const warm = await cached();
+		expect(warm.map((row) => row.agent_id)).toEqual(["default", "neighbor"]);
+		await pass("default-update");
+		expect(
+			await submitEntries("default-update", [
+				{
+					entryId: "meeting",
+					text: "Tuesday meeting.",
+					support: [{ source_ref: "memory:meeting", quote: "Meeting is Tuesday." }],
+				},
+			]),
+		).toMatchObject({ code: "COMMITTED", revision: 2 });
+		expect(await cached()).toEqual(warm.filter((row) => row.agent_id === "neighbor"));
+		expect(await inspect("default")).toMatchObject({ content: "- Tuesday meeting." });
+		expect(await inspect("neighbor")).toMatchObject({ content: "- Neighbor evidence." });
+		expect(await cached()).toEqual(warm);
+	});
+
 	it("rejects head commit and publication requests submitted on the read lane", async () => {
 		await pass("read-mutation");
 		for (const request of [
