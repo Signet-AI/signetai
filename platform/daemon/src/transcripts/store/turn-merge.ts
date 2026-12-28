@@ -98,6 +98,7 @@ function matchingTurns(retained: readonly string[], added: readonly string[]): R
 	const keptKey = (index: number): string | undefined => retained[kept[index] ?? -1];
 	const foundKey = (match: number): string | undefined => added[found[match] ?? -1];
 	const adjoins = (index: number, match: number, step: 1 | -1): boolean => {
+		if (step === -1 && index === 0 && match === 0) return kept[0] === 0 || found[0] === 0;
 		const key = keptKey(index + step);
 		if (key === undefined || key !== foundKey(match + step)) return false;
 		const gap = Math.abs((kept[index + step] ?? 0) - (kept[index] ?? 0));
@@ -154,10 +155,22 @@ function combinedTurns(existing: string, incoming: string): string {
 	].join("\n");
 }
 
+function withoutTrailingBreaks(text: string): string {
+	let end = text.length;
+	while (text[end - 1] === "\n") end--;
+	return text.slice(0, end);
+}
+
+function containsLines(text: string, lines: string): boolean {
+	const start = text.indexOf(lines);
+	const end = start + lines.length;
+	return start >= 0 && (start === 0 || text[start - 1] === "\n") && (end === text.length || text[end] === "\n");
+}
+
 export function mergeTranscriptContent(existing: string, incoming: string): string {
 	if (existing.length === 0) return incoming;
-	if (incoming.length === 0 || existing === incoming || existing.includes(incoming)) return existing;
-	if (incoming.includes(existing)) return incoming;
+	if (containsLines(existing, withoutTrailingBreaks(incoming))) return existing;
+	if (containsLines(incoming, existing)) return incoming;
 	const extended = withRetainedTurns(incoming, existing, false) ?? withRetainedTurns(incoming, existing, true);
 	if (extended !== undefined) return extended;
 	if (coversEveryTurn(existing, incoming, false) || coversEveryTurn(existing, incoming, true)) return existing;

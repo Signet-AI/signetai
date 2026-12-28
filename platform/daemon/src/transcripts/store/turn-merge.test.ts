@@ -76,18 +76,34 @@ describe("transcript turn merge", () => {
 		expect(mergeTranscriptContent(stored, "User: q\nAssistant: alpha\nbeta\nAssistant: end")).toContain("alpha\nbeta");
 	});
 
+	it.each([
+		["User: cat", "User: caterpillar", "User: cat\nUser: caterpillar"],
+		["User: caterpillar", "User: cat", "User: caterpillar\nUser: cat"],
+		["User: a\nAssistant: ok", "User: a\nAssistant: okay", "User: a\nAssistant: ok\nAssistant: okay"],
+	])("keeps %j next to %j, which only starts with the same letters", (stored, snapshot, merged) => {
+		expect(mergeTranscriptContent(stored, snapshot)).toBe(merged);
+		expect(mergeTranscriptContent(merged, snapshot)).toBe(merged);
+		expect(mergeTranscriptContent(merged, stored)).toBe(merged);
+	});
+
+	it("does not change the stored text for line breaks at the end of a snapshot", () => {
+		const snapshot = "Assistant: b\nUser: ab\nAssistant: a\nb\n";
+		const merged = mergeTranscriptContent("Assistant: b\n\n\nUser: ab", snapshot);
+		expect(mergeTranscriptContent(merged, snapshot)).toBe(merged);
+	});
+
 	it("never drops a stored or an incoming turn, whatever the two copies hold", () => {
 		let seed = 7;
 		const next = (limit: number): number => {
 			seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
 			return Math.floor((seed / 2_147_483_648) * limit);
 		};
-		const text = (): string => ["a", "b", "c", "a b", "a\nb", "a\n\nb", "b\nc", "b c", ""][next(9)] ?? "";
+		const text = (): string => ["a", "b", "c", "a b", "a\nb", "a\n\nb", "b\nc", "b c", "", "ab"][next(10)] ?? "";
 		const copy = (): string =>
 			[
 				...Array.from({ length: next(3) }, () => ["x", "y", "x\n\ny"][next(3)]),
 				...Array.from({ length: 1 + next(10) }, () => `${next(2) ? "Assistant" : "User"}: ${text()}`),
-			].join("\n");
+			].join("\n") + "\n".repeat(next(3) ? 0 : next(3));
 		const turnsOf = (transcript: string): readonly (readonly [string, string])[] =>
 			transcriptTextToTurns(transcript).flatMap(({ role, content }) =>
 				role === "unknown"
@@ -110,8 +126,8 @@ describe("transcript turn merge", () => {
 			const [stored, snapshot] = [copy(), copy()];
 			const merged = mergeTranscriptContent(stored, snapshot);
 			const seen = JSON.stringify({ stored, snapshot, merged });
-			expect(merged.includes(stored) || holds(merged, stored), seen).toBe(true);
-			expect(merged.includes(snapshot) || holds(merged, snapshot), seen).toBe(true);
+			expect(`\n${merged}\n`.includes(`\n${stored}\n`) || holds(merged, stored), seen).toBe(true);
+			expect(`\n${merged}\n`.includes(`\n${snapshot}\n`) || holds(merged, snapshot), seen).toBe(true);
 			expect(turnsOf(merged).length, seen).toBeLessThanOrEqual(turnsOf(stored).length + turnsOf(snapshot).length);
 			expect(mergeTranscriptContent(merged, snapshot), seen).toBe(merged);
 			expect(mergeTranscriptContent(merged, stored), seen).toBe(merged);
