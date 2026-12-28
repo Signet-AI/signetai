@@ -2562,11 +2562,21 @@ fn authorize_stale(
     permit: &Permit,
     input: &ForgetStaleMemoryBatchPayload,
 ) -> Result<()> {
-    permit.scope()?;
-    validate_ids(input.memory_ids.iter().map(String::as_str))?;
-    if input
-        .limit
-        .is_some_and(|n| n == 0 || n as usize > MAX_MEMORY_BATCH)
+    let scope = permit.scope()?;
+    let inventory = input.inventory == Some(true);
+    let cap = if inventory { 500 } else { MAX_MEMORY_BATCH };
+    if input.memory_ids.len() > cap
+        || input.memory_ids.iter().any(|id| !valid_id(id))
+        || inventory
+            && (scope.project.is_some()
+                || scope.compartment_id.is_some()
+                || scope.session_key.is_some())
+        || input.audit.actor.trim().is_empty()
+        || input.audit.reason.trim().is_empty()
+    {
+        return Err(Error::Invalid("Invalid stale memory selection".into()));
+    }
+    if input.limit.is_some_and(|n| n == 0 || n as usize > cap)
         || input
             .max_confidence
             .is_some_and(|x| !(0.0..=1.0).contains(&x))
@@ -2585,9 +2595,10 @@ fn forget_stale(
     input: &ForgetStaleMemoryBatchPayload,
 ) -> Result<u32> {
     let scope = permit.scope()?;
+    let inventory = input.inventory == Some(true);
     let ids = tx.query(
         "SELECT id FROM memories WHERE id IN (SELECT value FROM json_each(?1)) AND agent_id=?2
-        AND project IS ?3 AND compartment_id IS ?4 AND is_deleted=0 AND pinned=0 AND importance<=0.8
+        AND (?9 OR (project IS ?3 AND compartment_id IS ?4)) AND is_deleted=0 AND pinned=0 AND importance<=0.8
         AND (confidence < ?5 OR julianday(?6)-julianday(COALESCE(last_accessed,created_at)) > ?7)
         ORDER BY confidence,last_accessed,id LIMIT ?8",
         Params::Positional(&[
@@ -2598,13 +2609,24 @@ fn forget_stale(
             Value::Real(input.max_confidence.unwrap_or(0.1)),
             permit.now().into(),
             Value::Real(input.max_access_days.unwrap_or(90.0)),
-            i64::from(input.limit.unwrap_or(200)).into(),
+            i64::from(input.limit.unwrap_or(if inventory { 500 } else { 200 })).into(),
+            i64::from(inventory).into(),
         ]),
     )?;
     let mut changed = 0;
     for values in &ids.rows {
         let Some(id) = values.first().and_then(Value::as_str) else {
             continue;
+        };
+        let admitted;
+        let permit = if inventory {
+            admitted = permit.for_inventory_memory(tx, id)?;
+            let Some(admitted) = admitted.as_ref() else {
+                continue;
+            };
+            admitted
+        } else {
+            permit
         };
         if forget(
             tx,
@@ -2625,6 +2647,18 @@ fn forget_stale(
         {
             changed += 1;
         }
+    }
+    if inventory {
+        let actor_type = match input.audit.actor_type {
+            JobRepairActor::Operator => "operator",
+            JobRepairActor::Agent => "agent",
+            JobRepairActor::Daemon => "daemon",
+        };
+        tx.execute("INSERT INTO memory_history(id,memory_id,event,changed_by,reason,metadata,created_at,actor_type,request_id)
+           VALUES(lower(hex(randomblob(16))),'system','none',?1,?2,json_object('repairAction','forget-dead-memories','affected',?3,'message',?4),?5,?6,?7)",Params::Positional(&[
+            input.audit.actor.as_str().into(),input.audit.reason.as_str().into(),i64::from(changed).into(),
+            format!("soft-deleted {changed} dead memories for agent {}", scope.agent_id).into(),permit.now().into(),actor_type.into(),permit.request_id().into(),
+        ]))?;
     }
     Ok(changed)
 }

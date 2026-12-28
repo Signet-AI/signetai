@@ -10496,6 +10496,12 @@
         "audit": {
           "$ref": "#/components/schemas/JobRepairAudit"
         },
+        "inventory": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "limit": {
           "format": "uint32",
           "minimum": 0,

@@ -92,6 +92,22 @@ impl Permit {
     pub fn principal(&self) -> Option<&Authority> {
         self.principal.as_ref()
     }
+    pub(crate) fn for_inventory_memory(&self, tx: &mut Tx<'_>, id: &str) -> Result<Option<Self>> {
+        let authority = self.principal().ok_or(Error::AuthorityChanged)?;
+        let agent_id = &self.scope()?.agent_id;
+        let Some(scope) = resolve_memory_object(tx, authority, id, Some(agent_id), None)? else {
+            return Ok(None);
+        };
+        require_writable_agent_in_tx(tx, &scope)?;
+        let mut admitted = permit(
+            &DomainTarget::Agent { scope },
+            &self.now,
+            Some(authority.clone()),
+            None,
+        );
+        admitted.request_id = self.request_id.clone();
+        Ok(Some(admitted))
+    }
     pub(crate) fn job_operator(&self, has_reader: bool) -> Result<&Authority> {
         let authority = self.principal().ok_or(Error::AuthorityChanged)?;
         if has_reader

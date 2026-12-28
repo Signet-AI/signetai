@@ -1,51 +1,30 @@
-import type { Connection as Database } from "@signet/core-binding";
-import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono } from "hono";
-import { runMigrations } from "@signet/core";
 
 import { parseAuthConfig } from "../../auth";
+import { localPrincipal } from "../../auth/principal";
 import { loadMemoryConfig } from "../../config/memory-config";
-import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { resetPressureState } from "../../telemetry/pressure/system-pressure";
 import { registerQueueDiagnosticsRoutes } from "./queue-diagnostics";
 import { encodeRepairCursor } from "../../db/maintenance/repair-cursor";
 import { registerRepairRoutes } from "./repair-routes";
 
-let db: Database;
-let accessor: DbAccessor;
-
-function makeAccessor(database: Database): DbAccessor & Record<string, unknown> {
-	const write = async <T>(fn: (writeDb: WriteDb) => T): Promise<T> => {
-		database.exec("BEGIN IMMEDIATE");
-		try {
-			const result = fn(database as unknown as WriteDb);
-			database.exec("COMMIT");
-			return result;
-		} catch (error) {
-			database.exec("ROLLBACK");
-			throw error;
-		}
-	};
-	return {
-		withReadDb: <T>(fn: (readDb: ReadDb) => T): T => fn(database as unknown as ReadDb),
-		withWriteTx: <T>(fn: (writeDb: WriteDb) => T): T => {
-			database.exec("BEGIN IMMEDIATE");
-			try {
-				const result = fn(database as unknown as WriteDb);
-				database.exec("COMMIT");
-				return result;
-			} catch (error) {
-				database.exec("ROLLBACK");
-				throw error;
-			}
-		},
-		withReadDbAsync: async <T>(fn: (readDb: ReadDb) => T | Promise<T>): Promise<T> => fn(database as unknown as ReadDb),
-		withWriteTxAsync: write,
-		withWriteDbAsync: write,
-		close(): void {},
-	};
-}
+let root: string;
+const db = {
+	prepare(sql: string) {
+		return {
+			run: (...params: readonly unknown[]) =>
+				getDbAccessor().withWriteTxAsync((conn) => conn.prepare(sql).run(...params)),
+			get: () => getDbAccessor().withReadDbAsync((conn) => conn.prepare(sql).get()),
+			all: () => getDbAccessor().withReadDbAsync((conn) => conn.prepare(sql).all()),
+		};
+	},
+};
 
 function hintsEnabled(dir: string): ReturnType<typeof loadMemoryConfig> {
 	const cfg = loadMemoryConfig(dir);
@@ -56,9 +35,13 @@ function hintsEnabled(dir: string): ReturnType<typeof loadMemoryConfig> {
 
 function makeApp(): Hono {
 	const app = new Hono();
-	const authConfig = parseAuthConfig(undefined, "/tmp/signet-repair-contracts-test");
-	registerRepairRoutes(app, { authConfig, getDbAccessor: () => accessor, loadMemoryConfig: hintsEnabled });
-	registerQueueDiagnosticsRoutes(app, { accessor, authConfig });
+	app.use("*", async (c, next) => {
+		c.set("principal", localPrincipal());
+		await next();
+	});
+	const authConfig = parseAuthConfig(undefined, root);
+	registerRepairRoutes(app, { authConfig, getDbAccessor, loadMemoryConfig: hintsEnabled });
+	registerQueueDiagnosticsRoutes(app, { accessor: getDbAccessor(), authConfig });
 	return app;
 }
 
@@ -72,40 +55,47 @@ async function post(path: string, body: unknown): Promise<Response> {
 
 const now = new Date().toISOString();
 
-function seedEntity(id: string, agentId: string, type: string, pinned = 0): void {
-	db.prepare(
-		`INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, pinned, created_at, updated_at)
+function seedEntity(id: string, agentId: string, type: string, pinned = 0) {
+	return db
+		.prepare(
+			`INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, mentions, pinned, created_at, updated_at)
 			 VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-	).run(id, id, id, type, agentId, pinned, now, now);
+		)
+		.run(id, id, id, type, agentId, pinned, now, now);
 }
 
-function seedMemory(id: string, agentId: string, content: string, extra: { pinned?: number } = {}): void {
-	db.prepare(
-		`INSERT INTO memories (id, content, type, agent_id, pinned, confidence, created_at, updated_at, updated_by)
+function seedMemory(id: string, agentId: string, content: string, extra: { pinned?: number } = {}) {
+	return db
+		.prepare(
+			`INSERT INTO memories (id, content, type, agent_id, pinned, confidence, created_at, updated_at, updated_by)
 			 VALUES (?, ?, 'fact', ?, ?, 0.01, ?, ?, 'test')`,
-	).run(id, content, agentId, extra.pinned ?? 0, now, now);
+		)
+		.run(id, content, agentId, extra.pinned ?? 0, now, now);
 }
 
-function entityIds(): string[] {
-	return (db.prepare("SELECT id FROM entities ORDER BY id").all() as { id: string }[]).map((row) => row.id);
-}
-
-function liveMemoryIds(): string[] {
-	return (db.prepare("SELECT id FROM memories WHERE is_deleted = 0 ORDER BY id").all() as { id: string }[]).map(
-		(row) => row.id,
+async function entityIds(): Promise<string[]> {
+	return (await db.prepare("SELECT id FROM entities ORDER BY id").all()).map((row) =>
+		String(Reflect.get(Object(row), "id")),
 	);
 }
 
-beforeEach(() => {
+async function liveMemoryIds(): Promise<string[]> {
+	return (await db.prepare("SELECT id FROM memories WHERE is_deleted = 0 ORDER BY id").all()).map((row) =>
+		String(Reflect.get(Object(row), "id")),
+	);
+}
+
+beforeEach(async () => {
 	resetPressureState();
-	db = createMigrationDb(":memory:");
-	runMigrations(db);
-	accessor = makeAccessor(db);
+	root = mkdtempSync(join(tmpdir(), "signet-repair-contracts-"));
+	const path = join(root, "memory", "memories.db");
+	await initTestDbAccessor(path, { agentsDir: root });
 });
 
-afterEach(() => {
+afterEach(async () => {
 	resetPressureState();
-	db.close();
+	await closeDbAccessor();
+	rmSync(root, { recursive: true, force: true });
 });
 
 describe("repair request contracts", () => {
@@ -135,25 +125,25 @@ describe("repair request contracts", () => {
 	];
 
 	it.each(invalid)("%s rejects %j with 400 naming %s and changes nothing", async (path, body, field) => {
-		seedEntity("chunk-a", "default", "chunk_group");
-		seedEntity("single-a", "default", "extracted");
+		await seedEntity("chunk-a", "default", "chunk_group");
+		await seedEntity("single-a", "default", "extracted");
 		const response = await post(path, body);
 		expect(response.status).toBe(400);
 		const payload = (await response.json()) as { error: string; outcome: { status: string; field: string } };
 		expect(payload.outcome).toMatchObject({ status: "invalid", field });
 		expect(payload.error).toContain(field);
-		expect(entityIds()).toEqual(["chunk-a", "single-a"]);
+		expect(await entityIds()).toEqual(["chunk-a", "single-a"]);
 	});
 });
 
 describe("destructive repair target", () => {
 	it("prunes only the requested agent and never pinned entities", async () => {
-		seedEntity("chunk-a", "agent-a", "chunk_group");
-		seedEntity("chunk-a-pinned", "agent-a", "chunk_group", 1);
-		seedEntity("chunk-b", "agent-b", "chunk_group");
-		seedEntity("single-a", "agent-a", "extracted");
-		seedEntity("single-a-pinned", "agent-a", "extracted", 1);
-		seedEntity("single-b", "agent-b", "extracted");
+		await seedEntity("chunk-a", "agent-a", "chunk_group");
+		await seedEntity("chunk-a-pinned", "agent-a", "chunk_group", 1);
+		await seedEntity("chunk-b", "agent-b", "chunk_group");
+		await seedEntity("single-a", "agent-a", "extracted");
+		await seedEntity("single-a-pinned", "agent-a", "extracted", 1);
+		await seedEntity("single-b", "agent-b", "extracted");
 
 		const chunks = await post("/api/repair/prune-chunk-groups", { agentId: "agent-a" });
 		expect(chunks.status).toBe(200);
@@ -161,36 +151,36 @@ describe("destructive repair target", () => {
 		const singles = await post("/api/repair/prune-singleton-entities", { agentId: "agent-a" });
 		expect(await singles.json()).toMatchObject({ success: true, affected: 1 });
 
-		expect(entityIds()).toEqual(["chunk-a-pinned", "chunk-b", "single-a-pinned", "single-b"]);
+		expect(await entityIds()).toEqual(["chunk-a-pinned", "chunk-b", "single-a-pinned", "single-b"]);
 	});
 
 	it("iterates every agent only for an explicit scope all", async () => {
-		seedEntity("chunk-a", "agent-a", "chunk_group");
-		seedEntity("chunk-b", "agent-b", "chunk_group");
-		seedEntity("chunk-b-pinned", "agent-b", "chunk_group", 1);
+		await seedEntity("chunk-a", "agent-a", "chunk_group");
+		await seedEntity("chunk-b", "agent-b", "chunk_group");
+		await seedEntity("chunk-b-pinned", "agent-b", "chunk_group", 1);
 
 		const mixed = await post("/api/repair/prune-chunk-groups", { scope: "all", agentId: "agent-a" });
 		expect(mixed.status).toBe(400);
 		const all = await post("/api/repair/prune-chunk-groups", { scope: "all" });
 		expect(await all.json()).toMatchObject({ affected: 2, outcome: { status: "completed" } });
-		expect(entityIds()).toEqual(["chunk-b-pinned"]);
+		expect(await entityIds()).toEqual(["chunk-b-pinned"]);
 	});
 
 	it("reports dedup stats for one agent", async () => {
-		seedMemory("a-1", "agent-a", "same text");
-		seedMemory("a-2", "agent-a", "same text");
-		seedMemory("b-1", "agent-b", "same text");
-		db.prepare("UPDATE memories SET content_hash = 'h'").run();
+		await seedMemory("a-1", "agent-a", "same text");
+		await seedMemory("a-2", "agent-a", "same text");
+		await seedMemory("b-1", "agent-b", "same text");
+		await db.prepare("UPDATE memories SET content_hash = 'h'").run();
 		const response = await makeApp().request("/api/repair/dedup-stats?agentId=agent-b");
 		expect(await response.json()).toMatchObject({ exactClusters: 0, exactExcess: 0, totalActive: 1 });
 	});
 
 	it("rechecks eligibility at apply time and counts one row per forgotten memory", async () => {
-		seedMemory("dead", "agent-a", "stale");
-		seedMemory("important", "agent-a", "became important");
-		seedMemory("trusted", "agent-a", "became trusted");
-		db.prepare("UPDATE memories SET importance = 1 WHERE id = 'important'").run();
-		db.prepare("UPDATE memories SET confidence = 1 WHERE id = 'trusted'").run();
+		await seedMemory("dead", "agent-a", "stale");
+		await seedMemory("important", "agent-a", "became important");
+		await seedMemory("trusted", "agent-a", "became trusted");
+		await db.prepare("UPDATE memories SET importance = 1 WHERE id = 'important'").run();
+		await db.prepare("UPDATE memories SET confidence = 1 WHERE id = 'trusted'").run();
 
 		const response = await post("/api/repair/dead-memories/forget", {
 			agentId: "agent-a",
@@ -198,12 +188,12 @@ describe("destructive repair target", () => {
 		});
 
 		expect(await response.json()).toEqual({ forgotten: 1, requested: 3, skipped: 2 });
-		expect(liveMemoryIds()).toEqual(["important", "trusted"]);
+		expect(await liveMemoryIds()).toEqual(["important", "trusted"]);
 	});
 
 	it("applies the thresholds the preview was run with", async () => {
-		seedMemory("doubtful", "agent-a", "half trusted");
-		db.prepare("UPDATE memories SET confidence = 0.3 WHERE id = 'doubtful'").run();
+		await seedMemory("doubtful", "agent-a", "half trusted");
+		await db.prepare("UPDATE memories SET confidence = 0.3 WHERE id = 'doubtful'").run();
 		const body = { agentId: "agent-a", ids: ["doubtful"] };
 
 		expect(await (await post("/api/repair/dead-memories/forget", body)).json()).toMatchObject({ forgotten: 0 });
@@ -214,16 +204,15 @@ describe("destructive repair target", () => {
 	});
 
 	it("forgets by age only past maxAccessDays, and reads a blank threshold as the default", async () => {
-		seedMemory("month-old", "agent-a", "old");
-		seedMemory("day-old", "agent-a", "new");
+		await seedMemory("month-old", "agent-a", "old");
+		await seedMemory("day-old", "agent-a", "new");
 		for (const [id, days] of [
 			["month-old", 30],
 			["day-old", 1],
 		] as const) {
-			db.prepare("UPDATE memories SET confidence = 1, created_at = ? WHERE id = ?").run(
-				new Date(Date.now() - days * 86_400_000).toISOString(),
-				id,
-			);
+			await db
+				.prepare("UPDATE memories SET confidence = 1, created_at = ? WHERE id = ?")
+				.run(new Date(Date.now() - days * 86_400_000).toISOString(), id);
 		}
 		const forget = async (query: string): Promise<unknown> =>
 			(
@@ -233,11 +222,11 @@ describe("destructive repair target", () => {
 		expect(await forget("")).toMatchObject({ forgotten: 0 });
 		expect(await forget("?maxAccessDays=&maxConfidence=%20")).toMatchObject({ forgotten: 0 });
 		expect(await forget("?maxAccessDays=7")).toMatchObject({ forgotten: 1 });
-		expect(liveMemoryIds()).toEqual(["day-old"]);
+		expect(await liveMemoryIds()).toEqual(["day-old"]);
 	});
 
 	it("audits the caller, reason, request and target agent of a forget", async () => {
-		seedMemory("dead", "agent-a", "stale");
+		await seedMemory("dead", "agent-a", "stale");
 
 		await makeApp().request("/api/repair/dead-memories/forget", {
 			method: "POST",
@@ -251,7 +240,7 @@ describe("destructive repair target", () => {
 			body: JSON.stringify({ agentId: "agent-a", ids: ["dead"] }),
 		});
 
-		const audit = db
+		const audit = await db
 			.prepare(
 				"SELECT changed_by, actor_type, reason, request_id, metadata FROM memory_history WHERE memory_id = 'system'",
 			)
@@ -269,23 +258,23 @@ describe("destructive repair target", () => {
 	});
 
 	it("forgets dead memories with a settled count, only for the agent, never pinned", async () => {
-		seedMemory("dead-a", "agent-a", "stale a");
-		seedMemory("dead-a-pinned", "agent-a", "pinned a", { pinned: 1 });
-		seedMemory("dead-b", "agent-b", "stale b");
+		await seedMemory("dead-a", "agent-a", "stale a");
+		await seedMemory("dead-a-pinned", "agent-a", "pinned a", { pinned: 1 });
+		await seedMemory("dead-b", "agent-b", "stale b");
 		const response = await post("/api/repair/dead-memories/forget", {
 			agentId: "agent-a",
 			ids: ["dead-a", "dead-a-pinned", "dead-b"],
 		});
 		expect(response.status).toBe(200);
 		expect(await response.json()).toEqual({ forgotten: 1, requested: 3, skipped: 2 });
-		expect(liveMemoryIds()).toEqual(["dead-a-pinned", "dead-b"]);
+		expect(await liveMemoryIds()).toEqual(["dead-a-pinned", "dead-b"]);
 	});
 });
 
 describe("resumable repairs", () => {
 	it("relink-entities walks past memories it cannot link", async () => {
-		seedMemory("m-1", "agent-a", "nothing to link here");
-		seedMemory("m-2", "agent-a", "nothing to link either");
+		await seedMemory("m-1", "agent-a", "nothing to link here");
+		await seedMemory("m-2", "agent-a", "nothing to link either");
 		const first = (await (await post("/api/repair/relink-entities", { agentId: "agent-a", batchSize: 1 })).json()) as {
 			cursor: string;
 			remaining: number;
@@ -302,13 +291,13 @@ describe("resumable repairs", () => {
 	});
 
 	it("backfill-hints enqueues one active job per memory and reports what remains", async () => {
-		seedMemory("h-1", "default", "first memory");
-		seedMemory("h-2", "default", "second memory");
+		await seedMemory("h-1", "default", "first memory");
+		await seedMemory("h-2", "default", "second memory");
 		const first = await post("/api/repair/backfill-hints", { batchSize: 1 });
 		expect(await first.json()).toMatchObject({ enqueued: 1, remaining: 1, complete: false });
 		const again = await post("/api/repair/backfill-hints", { batchSize: 2 });
 		expect(await again.json()).toMatchObject({ enqueued: 1, remaining: 0, complete: true });
-		const jobs = db
+		const jobs = await db
 			.prepare("SELECT memory_id, COUNT(*) AS n FROM memory_jobs GROUP BY memory_id ORDER BY memory_id")
 			.all();
 		expect(jobs).toEqual([
@@ -324,9 +313,9 @@ describe("resumable repair cursors are bound to their agent and repair", () => {
 	}
 
 	it("rejects another agent's relink cursor instead of reporting completion", async () => {
-		seedMemory("a1", "agent-a", "nothing to link for a1");
-		seedMemory("a2", "agent-a", "nothing to link for a2");
-		seedMemory("z1", "agent-b", "nothing to link for z1");
+		await seedMemory("a1", "agent-a", "nothing to link for a1");
+		await seedMemory("a2", "agent-a", "nothing to link for a2");
+		await seedMemory("z1", "agent-b", "nothing to link for z1");
 		const issued = (await (await relink({ agentId: "agent-b" })).json()) as { cursor: string };
 		const foreign = await relink({ agentId: "agent-a", cursor: issued.cursor });
 		expect(foreign.status).toBe(400);
@@ -336,7 +325,7 @@ describe("resumable repair cursors are bound to their agent and repair", () => {
 	});
 
 	it("rejects a cursor issued by a different repair", async () => {
-		seedMemory("h-1", "default", "hint me");
+		await seedMemory("h-1", "default", "hint me");
 		const hints = (await (await post("/api/repair/backfill-hints", { batchSize: 1 })).json()) as { cursor: string };
 		const crossKind = await relink({ agentId: "default", cursor: hints.cursor });
 		expect(crossKind.status).toBe(400);
@@ -371,10 +360,10 @@ describe("resumable repair cursors are bound to their agent and repair", () => {
 	});
 
 	it("still completes a multi-page resume for the issuing agent", async () => {
-		seedMemory("a1", "agent-a", "nothing to link for a1");
-		seedMemory("a2", "agent-a", "nothing to link for a2");
-		seedMemory("a3", "agent-a", "nothing to link for a3");
-		seedMemory("z1", "agent-b", "nothing to link for z1");
+		await seedMemory("a1", "agent-a", "nothing to link for a1");
+		await seedMemory("a2", "agent-a", "nothing to link for a2");
+		await seedMemory("a3", "agent-a", "nothing to link for a3");
+		await seedMemory("z1", "agent-b", "nothing to link for z1");
 		let cursor: string | undefined;
 		let pages = 0;
 		for (;;) {

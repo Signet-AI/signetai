@@ -1,53 +1,44 @@
-import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono } from "hono";
-import { createMigrationDb, runMigrations } from "../../../../core/binding/test/migrations/fixture";
-import { createAuthMiddleware, createToken, generateSecret, parseAuthConfig } from "../../auth";
-import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { createToken, generateSecret, parseAuthConfig } from "../../auth";
+import { createIdentityMiddleware } from "../../auth/identity-middleware";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { registerRepairRoutes } from "./repair-routes";
 
 const secret = generateSecret();
-const config = { ...parseAuthConfig(undefined, "/tmp/signet-repair-audit-test"), mode: "team" as const };
-
-let db: Database;
-
-const methods = {
-	withReadDb<T>(fn: (readDb: ReadDb) => T): T {
-		return fn(db);
-	},
-	withReadDbAsync<T>(fn: (readDb: ReadDb) => T | Promise<T>): Promise<T> {
-		return Promise.resolve(fn(db));
-	},
-	withWriteTxAsync<T>(fn: (writeDb: WriteDb) => T): Promise<T> {
-		return Promise.resolve(fn(db));
-	},
-	withWriteDbAsync<T>(fn: (writeDb: WriteDb) => T): Promise<T> {
-		return Promise.resolve(fn(db));
-	},
-	close(): void {},
-};
-const accessor: DbAccessor = methods;
-
-beforeEach(() => {
-	db = createMigrationDb(":memory:");
-	runMigrations(db);
+let root: string;
+beforeEach(async () => {
+	root = mkdtempSync(join(tmpdir(), "signet-stale-audit-"));
+	await initTestDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
 });
 
-afterEach(() => {
-	db.close();
+afterEach(async () => {
+	await closeDbAccessor();
+	rmSync(root, { recursive: true, force: true });
 });
 
 it("shows one agent's dead memories and audits the authenticated caller", async () => {
+	const accessor = getDbAccessor();
+	const config = { ...parseAuthConfig(undefined, root), mode: "team" as const };
 	const at = new Date().toISOString();
-	for (const agent of ["agent-a", "agent-b"]) {
-		db.prepare(
-			`INSERT INTO memories (id, content, type, agent_id, confidence, created_at, updated_at, updated_by)
-			 VALUES (?, ?, 'fact', ?, 0.01, ?, ?, 'test')`,
-		).run(`dead-${agent}`, agent, agent, at, at);
-	}
+	await accessor.withWriteTxAsync((db) => {
+		for (const [agent, project] of [
+			["agent-a", "project-a"],
+			["agent-b", null],
+		]) {
+			db.prepare(
+				`INSERT INTO memories (id, content, type, agent_id, project, confidence, created_at, updated_at, updated_by)
+				 VALUES (?, ?, 'fact', ?, ?, 0.01, ?, ?, 'test')`,
+			).run(`dead-${agent}`, agent, agent, project, at, at);
+		}
+	});
 	const app = new Hono();
-	app.use("*", createAuthMiddleware(config, secret));
-	registerRepairRoutes(app, { authConfig: config, getDbAccessor: () => accessor });
+	app.use("*", createIdentityMiddleware(config, secret));
+	registerRepairRoutes(app, { authConfig: config, getDbAccessor });
 	const token = createToken(secret, { sub: "operator", role: "admin", scope: {} }, 60);
 	const headers = {
 		authorization: `Bearer ${token}`,
@@ -57,16 +48,25 @@ it("shows one agent's dead memories and audits the authenticated caller", async 
 
 	const preview = await app.request("/api/repair/dead-memories?agentId=agent-a", { headers });
 	expect(await preview.json()).toMatchObject({ count: 1, memories: [{ id: "dead-agent-a" }] });
-	await app.request("/api/repair/dead-memories/forget", {
+	const applied = await app.request("/api/repair/dead-memories/forget", {
 		method: "POST",
 		headers,
 		body: JSON.stringify({ agentId: "agent-a", ids: ["dead-agent-a", "dead-agent-b"] }),
 	});
-
-	expect(db.prepare("SELECT id FROM memories WHERE is_deleted = 0").all<{ id: string }>()).toEqual([
-		{ id: "dead-agent-b" },
-	]);
-	expect(db.prepare("SELECT changed_by FROM memory_history WHERE memory_id = 'system'").get()).toEqual({
-		changed_by: "operator",
+	expect(await applied.json()).toEqual({ forgotten: 1, requested: 2, skipped: 1 });
+	expect(
+		await accessor.withReadDbAsync((db) => ({
+			memories: db.prepare("SELECT id, is_deleted, version FROM memories ORDER BY id").all(),
+			history: db.prepare("SELECT memory_id, event, changed_by FROM memory_history ORDER BY memory_id").all(),
+		})),
+	).toEqual({
+		memories: [
+			{ id: "dead-agent-a", is_deleted: 1, version: 2 },
+			{ id: "dead-agent-b", is_deleted: 0, version: 1 },
+		],
+		history: [
+			{ memory_id: "dead-agent-a", event: "deleted", changed_by: "operator" },
+			{ memory_id: "system", event: "none", changed_by: "operator" },
+		],
 	});
 });

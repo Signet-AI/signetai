@@ -3180,28 +3180,34 @@ export async function forgetDeadMemories(
 ): Promise<number> {
 	if (ids.length === 0) return 0;
 	const now = new Date().toISOString();
-	return await withRepairWriteTx(
-		accessor,
-		(db) => {
-			const stmt = db.prepare(
-				`UPDATE memories SET is_deleted = 1, deleted_at = ? WHERE id = ? AND ${DEAD_MEMORY_PREDICATE} RETURNING id`,
-			);
-			const params = deadMemoryParams(agentId, opts);
-			let total = 0;
-			for (const id of ids) {
-				if (stmt.get(now, id, ...params)) total++;
-			}
-			writeRepairAudit(
-				db,
-				"forget-dead-memories",
-				ctx,
-				total,
-				`soft-deleted ${total} dead memories for agent ${agentId}`,
-			);
-			return total;
+	const header = repairJobHeader(ctx, now);
+	const owner = await getDbOwnerForAccessor(accessor);
+	return await owner.submit<number>(
+		{
+			kind: "domain",
+			ownerKind: "memory_write",
+			command: {
+				op: "memory.forgetStaleBatch",
+				payload: {
+					...header,
+					target: { kind: "agent", scope: { agentId, project: null, compartmentId: null, sessionKey: null } },
+					input: {
+						memoryIds: [...ids],
+						audit: { actor: ctx.actor, actorType: ctx.actorType, reason: ctx.reason },
+						inventory: true,
+						maxConfidence: opts.maxConfidence,
+						maxAccessDays: opts.maxAccessDays,
+					},
+				},
+			},
 		},
-		"db:repair.forget-dead-memories.write",
-	);
+		{
+			operation: "memory.forgetStaleBatch",
+			lane: "maintenance",
+			deadlineMs: header.deadlineMs,
+			estimatedWorkUnits: ids.length,
+		},
+	).result;
 }
 
 export interface RebuildIndexesResult {
