@@ -42,6 +42,7 @@ const captureActor = {
 	continuation: {
 		kind: "capture",
 		lifecycleToken: "lifecycle",
+		source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
 		lease: { ...lease, jobId: "capture", targetId: "source" },
 	},
 } satisfies DomainActor;
@@ -817,39 +818,78 @@ function receiptFingerprint(op: string, identity: object): string {
 		.digest("hex");
 }
 
-test.each(["expired", "reallocated", "purging"])("capture lease replay never returns evidence when %s", (state) => {
+test.each(["live", "expired", "reallocated", "purging", "wrong scope", "old body"])(
+	"capture lease receipt is checked before rehydration: %s",
+	(state) => {
+		const handle = fixture();
+		try {
+			const db = handle.connection();
+			const op = "capture.lease";
+			const requestId = "leased-capture";
+			const input = { lease: { token: "lease", expiresAt } };
+			const target =
+				state === "wrong scope" ? ({ kind: "agent", scope: { ...scope, agentId: "me" } } as const) : workspace;
+			const identity = { requestId, actor: scheduler, target, operation: { op, input } };
+			const witness = { scope: { ...scope, sessionKey: "session" }, continuation: captureActor.continuation };
+			db.prepare(
+				"INSERT INTO core_request_results(request_id,op,fingerprint,result,epoch,committed_at) VALUES (?, ?, ?, ?, ?, ?)",
+			).run(
+				requestId,
+				op,
+				receiptFingerprint(op, identity),
+				pack(
+					state === "old body"
+						? {
+								scope: witness.scope,
+								lease: captureActor.continuation.lease,
+								capture: { transcript: "SECRET EVIDENCE" },
+							}
+						: witness,
+				),
+				handle.epoch,
+				now,
+			);
+			if (state === "reallocated") db.exec("UPDATE transcript_capture_jobs SET lease_generation=2 WHERE id='capture'");
+			if (state === "purging") {
+				db.prepare(
+					"INSERT INTO agent_purge_progress(job_id,agent_id,generation,phase,updated_at) VALUES (?,?,?,?,?)",
+				).run("purge", scope.agentId, 1, "fenced", now);
+			}
+			expect(() =>
+				domainCall(handle, op, {
+					requestId,
+					now: state === "expired" ? expiresAt : now,
+					deadlineMs: 1000,
+					actor: scheduler,
+					target,
+					input,
+				}),
+			).toThrow(expect.objectContaining({ code: state === "live" ? "UNSUPPORTED" : "AUTHORITY_CHANGED" }));
+		} finally {
+			handle.close();
+		}
+	},
+);
+
+test("a capture continuation cannot commit a changed source generation using an otherwise live lease", () => {
 	const handle = fixture();
 	try {
 		const db = handle.connection();
-		const op = "capture.lease";
-		const requestId = "leased-capture";
-		const input = { lease: { token: "lease", expiresAt } };
-		const identity = { requestId, actor: scheduler, target: workspace, operation: { op, input } };
-		const witness = { scope: { ...scope, sessionKey: "session" }, continuation: captureActor.continuation };
-		db.prepare(
-			"INSERT INTO core_request_results(request_id,op,fingerprint,result,epoch,committed_at) VALUES (?, ?, ?, ?, ?, ?)",
-		).run(
-			requestId,
-			op,
-			receiptFingerprint(op, identity),
-			pack({ ...witness, capture: { transcript: "SECRET EVIDENCE" } }),
-			handle.epoch,
-			now,
-		);
-		if (state === "reallocated") db.exec("UPDATE transcript_capture_jobs SET lease_generation=2 WHERE id='capture'");
-		if (state === "purging") {
-			db.prepare(
-				"INSERT INTO agent_purge_progress(job_id,agent_id,generation,phase,updated_at) VALUES (?,?,?,?,?)",
-			).run("purge", scope.agentId, 1, "fenced", now);
-		}
+		db.exec("UPDATE transcript_capture_jobs SET source_sha256='changed' WHERE id='capture'");
 		expect(() =>
-			domainCall(handle, op, {
-				requestId,
-				now: state === "expired" ? expiresAt : now,
-				deadlineMs: 1000,
-				actor: scheduler,
-				target: workspace,
-				input,
+			domainCall(handle, "capture.finish", {
+				...mutation,
+				actor: captureActor,
+				target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
+				input: {
+					outcome: {
+						auditPath: null,
+						sourceFormat: null,
+						sourceSha256: "finished",
+						sourceSizeBytes: null,
+						sourceMtimeMs: null,
+					},
+				},
 			}),
 		).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
 	} finally {

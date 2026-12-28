@@ -1,7 +1,7 @@
 use crate::domain_contract::DomainOperation;
 use crate::domain_types::{
-    DomainActor, DomainContinuation, DomainReadHeader, DomainScope, DomainTarget,
-    DomainWriteHeader, LeaseWitness,
+    CaptureSourceVersion, DomainActor, DomainContinuation, DomainReadHeader, DomainScope,
+    DomainTarget, DomainWriteHeader, LeaseWitness,
 };
 use crate::executor::{Tx, WriteResult};
 use crate::isolation_admission::{CompartmentWriteScope, classifications_for_write_in_tx};
@@ -193,7 +193,7 @@ fn continuation_in_tx(
             "SELECT j.lease_token, j.lease_generation, j.lease_expires_at, j.settled_request_id, j.status='leased' AS active, m.id AS target_id, m.agent_id, m.project, m.compartment_id, NULL AS session_key FROM memory_jobs j JOIN memories m ON m.id=j.memory_id WHERE j.id=? AND j.job_type='prospective_index' AND m.is_deleted=0 AND m.superseded_by IS NULL"
         }
         (DomainPolicy::Capture, DomainContinuation::Capture { .. }) => {
-            "SELECT lease_token, lease_generation, lease_expires_at, settled_request_id, status='processing' AS active, lifecycle_token, source_identity AS target_id, agent_id, project, compartment_id, session_key FROM transcript_capture_jobs WHERE id=?"
+            "SELECT lease_token, lease_generation, lease_expires_at, settled_request_id, status='processing' AS active, lifecycle_token, source_sha256, source_size_bytes, source_mtime_ms, source_identity AS target_id, agent_id, project, compartment_id, session_key FROM transcript_capture_jobs WHERE id=?"
         }
         (DomainPolicy::Board, DomainContinuation::Board { .. }) => {
             "SELECT p.lease_token, p.lease_generation, p.lease_expires_at, p.settled_request_id, p.projected_at IS NULL AND p.lease_token IS NOT NULL AS active, p.thread_id AS target_id, p.author_agent_id AS agent_id, NULL AS project, NULL AS compartment_id, p.author_session_key AS session_key FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.id=?"
@@ -237,6 +237,23 @@ fn continuation_in_tx(
         && settled_by.is_some_and(|(id, _)| string("settled_request_id") == Some(id))
     {
         return Ok(ContinuationUse::Settled);
+    }
+    if let DomainContinuation::Capture { source, .. } = continuation {
+        let size = rows
+            .first("source_size_bytes")
+            .and_then(Value::as_i64)
+            .and_then(|n| u64::try_from(n).ok());
+        let mtime = rows.first("source_mtime_ms").and_then(|value| match value {
+            Value::Real(n) => Some(*n),
+            Value::Integer(n) => Some(*n as f64),
+            _ => None,
+        });
+        if string("source_sha256") != source.source_sha256.as_deref()
+            || size != source.source_size_bytes
+            || mtime != source.source_mtime_ms
+        {
+            return Err(Error::AuthorityChanged);
+        }
     }
     let expires =
         string("lease_expires_at").and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok());
@@ -317,6 +334,14 @@ struct LeaseReply {
     scope: DomainScope,
     lease: LeaseWitness,
     lifecycle_token: Option<String>,
+    source: Option<CaptureSourceVersion>,
+}
+
+fn require_grant_target(permit: &Permit, scope: &DomainScope) -> Result<()> {
+    match permit.target() {
+        DomainTarget::Agent { scope: target } if target != scope => Err(Error::AuthorityChanged),
+        _ => Ok(()),
+    }
 }
 
 fn lease_policy(op: DomainOperation) -> Option<DomainPolicy> {
@@ -366,6 +391,7 @@ pub fn record_domain_reply_in_tx(
     };
     let grant: LeaseReply = serde::Deserialize::deserialize(&reply)
         .map_err(|_| invalid("Invalid domain lease grant"))?;
+    require_grant_target(permit, &grant.scope)?;
     let lease = grant.lease;
     let continuation = match policy {
         DomainPolicy::Document => DomainContinuation::Document { lease },
@@ -376,6 +402,9 @@ pub fn record_domain_reply_in_tx(
             lifecycle_token: grant
                 .lifecycle_token
                 .ok_or_else(|| invalid("Missing capture lifecycle token"))?,
+            source: grant
+                .source
+                .ok_or_else(|| invalid("Missing capture source version"))?,
         },
         _ => return Err(Error::AuthorityChanged),
     };
@@ -417,6 +446,7 @@ pub fn replay_domain_reply_in_tx(
         scope,
         continuation,
     } = serde_json::from_value(receipt).map_err(|_| Error::AuthorityChanged)?;
+    require_grant_target(permit, &scope)?;
     continuation_in_tx(
         tx,
         &scope,

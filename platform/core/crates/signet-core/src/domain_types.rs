@@ -1,6 +1,6 @@
 use crate::isolation_contract::IsolationPrincipal;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DomainScope {
@@ -519,6 +519,7 @@ pub struct BoardLease {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CaptureLease {
     pub lease: LeaseWitness,
+    pub source: CaptureSourceVersion,
     pub scope: DomainScope,
     pub capture: CaptureJobRow,
     pub lifecycle_token: String,
@@ -781,6 +782,7 @@ pub enum DomainContinuation {
     Capture {
         lease: LeaseWitness,
         lifecycle_token: String,
+        source: CaptureSourceVersion,
     },
     #[serde(rename_all = "camelCase")]
     Board { lease: LeaseWitness },
@@ -1629,4 +1631,13 @@ pub struct RetentionPageResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional))]
     pub dead_transcript_capture_jobs_purged: Option<u64>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaptureSourceVersion {
+    pub source_sha256: Option<String>,
+    pub source_size_bytes: Option<u64>,
+    pub source_mtime_ms: Option<f64>,
 }

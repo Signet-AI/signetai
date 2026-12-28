@@ -1810,10 +1810,14 @@
         },
         "scope": {
           "$ref": "#/components/schemas/DomainScope"
+        },
+        "source": {
+          "$ref": "#/components/schemas/CaptureSourceVersion"
         }
       },
       "required": [
         "lease",
+        "source",
         "scope",
         "capture",
         "lifecycleToken"
@@ -1936,6 +1940,34 @@
         "mtimeMs"
       ],
       "title": "CaptureSource",
+      "type": "object"
+    },
+    "CaptureSourceVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "sourceMtimeMs": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "sourceSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceSizeBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "CaptureSourceVersion",
       "type": "object"
     },
     "CaptureStored": {
@@ -7563,12 +7595,16 @@
             },
             "lifecycleToken": {
               "type": "string"
+            },
+            "source": {
+              "$ref": "#/components/schemas/CaptureSourceVersion"
             }
           },
           "required": [
             "kind",
             "lease",
-            "lifecycleToken"
+            "lifecycleToken",
+            "source"
           ],
           "type": "object"
         },
