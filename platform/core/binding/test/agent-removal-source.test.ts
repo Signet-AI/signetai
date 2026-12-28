@@ -47,6 +47,12 @@ test("agent purge drains shared-source projections by page without deleting a pe
 			db.prepare(
 				"INSERT INTO imported_source_lifecycle(id,source_id,agent_id,status,reason,removed_at,created_at,updated_at) VALUES (?1||'-lifecycle','shared-source',?1,'unsupported','source removed',?2,?2,?2)",
 			).run(agentId, now);
+			db.prepare(
+				"INSERT INTO board_threads(id,topic_slug,title,author_agent_id,created_at,updated_at,last_post_at) VALUES (?1||'-thread','topic',?1,?1,?2,?2,?2)",
+			).run(agentId, now);
+			db.prepare(
+				"INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at,projected_at) VALUES (?1||'-post',?3,?1||'-thread',?1,?1,?2,?2)",
+			).run(agentId, now, agentId === "victim" ? 1 : 2);
 		}
 		const header = { now, deadlineMs: 5000, target };
 		const jobId = "source-projections";
@@ -97,11 +103,17 @@ test("agent purge drains shared-source projections by page without deleting a pe
 		const importReference = next(11, sourceReference.cursor);
 		expect(importReference).toMatchObject({ phase: "references", cursor: "reference:imported_source_lifecycle" });
 		expect(db.prepare("SELECT agent_id FROM imported_source_lifecycle").all()).toEqual([{ agent_id: "peer" }]);
-		expect(next(12, importReference.cursor)).toMatchObject({
+		const vectorReference = next(12, importReference.cursor);
+		expect(vectorReference).toMatchObject({
 			phase: "references",
 			cursor: "reference:embeddings_staging",
 		});
 		expect(db.prepare("SELECT id FROM embeddings_staging").all()).toEqual([{ id: "peer-projection" }]);
+		const boardPost = next(13, vectorReference.cursor);
+		expect(boardPost).toMatchObject({ phase: "references", cursor: "reference:board_posts" });
+		expect(next(14, boardPost.cursor)).toMatchObject({ phase: "references", cursor: "reference:board_threads" });
+		for (const table of ["board_posts", "board_threads"])
+			expect(db.prepare(`SELECT author_agent_id FROM ${table}`).all()).toEqual([{ author_agent_id: "peer" }]);
 	} finally {
 		core.close();
 	}

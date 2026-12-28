@@ -450,6 +450,9 @@ fn next_purge(
         PurgePhase::AuthoredEvidence => purge_evidence_page(tx, permit, status, input.page.limit),
         PurgePhase::Sources => purge_document_page(tx, permit, status, input.page.limit),
         PurgePhase::References => purge_scoped_reference_page(tx, permit, status, input.page.limit),
+        PurgePhase::Artifacts => Err(Error::Conflict(
+            "Agent head artifact retirement is not available".into(),
+        )),
         _ => Err(Error::Conflict(
             "Agent purge cannot advance from this phase".into(),
         )),
@@ -603,6 +606,9 @@ fn purge_scoped_reference_page(
         "memory_search_telemetry",
         "source_lifecycle_state",
         "imported_source_lifecycle",
+        "session_transcript_deleted_positions",
+        "session_transcript_deleted_prefixes",
+        "session_transcript_deleted_sources",
     ] {
         let removed = tx.execute(
             &format!("DELETE FROM {table} WHERE agent_id=?1 AND rowid IN (SELECT rowid FROM {table} WHERE agent_id=?1 LIMIT ?2)"),
@@ -631,9 +637,121 @@ fn purge_scoped_reference_page(
             None,
         );
     }
-    Err(Error::Conflict(
-        "Agent purge requires remaining reference and artifact owners".into(),
-    ))
+    if let Some(table) = purge_board_page(tx, agent, limit)? {
+        return set_progress(
+            tx,
+            permit,
+            status,
+            "references",
+            PurgePhase::References,
+            Some(format!("reference:{table}")),
+            None,
+        );
+    }
+    let fts_limit = i64::from(limit);
+    let fts = tx.query(
+        "SELECT id FROM fts_shard_keys WHERE agent_id=?1 ORDER BY id LIMIT ?2",
+        Params::Positional(&[agent.into(), (fts_limit + 1).into()]),
+    )?;
+    if !fts.is_empty() {
+        let keys = i64::try_from(fts.len()).map_err(|_| Error::AuthorityChanged)?;
+        let members = tx.query(
+            "SELECT 1 FROM fts_shard_keys k JOIN fts_shard_members m ON m.partition_id=k.id WHERE k.agent_id=?1 LIMIT ?2",
+            Params::Positional(&[agent.into(), (fts_limit + 1).into()]),
+        )?;
+        if keys + i64::try_from(members.len()).map_err(|_| Error::AuthorityChanged)? > fts_limit {
+            return Err(Error::LimitExceeded(
+                "Agent FTS retirement requires a bounded partition sweep".into(),
+            ));
+        }
+        crate::isolation_shards::purge_fts_agent_in_tx(tx, agent)?;
+        return set_progress(
+            tx,
+            permit,
+            status,
+            "references",
+            PurgePhase::References,
+            Some("reference:fts_shard_keys".into()),
+            None,
+        );
+    }
+    require_no_unplanned_artifacts(tx, agent)?;
+    set_progress(
+        tx,
+        permit,
+        status,
+        "artifacts",
+        PurgePhase::Artifacts,
+        None,
+        None,
+    )
+}
+
+fn require_no_unplanned_artifacts(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
+    for table in [
+        "memory_artifacts",
+        "transcript_capture_jobs",
+        "hook_transcript_uploads",
+        "source_import_files",
+        "source_import_jobs",
+        "import_admission_ledger",
+    ] {
+        if !tx
+            .query(
+                &format!("SELECT 1 FROM {table} WHERE agent_id=?1 LIMIT 1"),
+                Params::Positional(&[agent.into()]),
+            )?
+            .is_empty()
+        {
+            return Err(Error::Conflict(format!(
+                "Agent purge requires artifact owner for {table}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn purge_board_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&'static str>> {
+    if !tx.query(
+        "SELECT 1 WHERE EXISTS (
+           SELECT 1 FROM board_threads t JOIN board_posts p ON p.thread_id=t.id
+           WHERE (t.author_agent_id=?1 AND p.author_agent_id<>?1) OR (p.author_agent_id=?1 AND t.author_agent_id<>?1)
+         ) OR EXISTS (
+           SELECT 1 FROM board_posts p JOIN board_projection_recipients r ON r.post_id=p.id
+           WHERE p.author_agent_id=?1 AND r.recipient_agent_id<>?1
+         ) OR EXISTS (
+           SELECT 1 FROM board_topics b JOIN board_threads t ON t.topic_slug=b.slug
+           WHERE b.created_by_agent_id=?1 AND t.author_agent_id<>?1
+         )",
+        Params::Positional(&[agent.into()]),
+    )?.is_empty() {
+        return Err(Error::Conflict("Agent has shared board evidence that requires scoped retirement".into()));
+    }
+    for (table, owner) in [
+        (
+            "memory_artifacts",
+            "agent_id=?1 AND source_kind='board_post'",
+        ),
+        ("board_projection_recipients", "recipient_agent_id=?1"),
+        ("board_reads", "agent_id=?1"),
+        ("board_notices", "agent_id=?1"),
+        (
+            "board_thread_tags",
+            "thread_id IN (SELECT id FROM board_threads WHERE author_agent_id=?1)",
+        ),
+        ("board_posts", "author_agent_id=?1"),
+        ("board_threads", "author_agent_id=?1"),
+        ("board_topics", "created_by_agent_id=?1"),
+    ] {
+        let changed = tx.execute(
+            &format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {owner} LIMIT ?2)"),
+            Params::Positional(&[agent.into(), i64::from(limit).into()]),
+        )?.changes;
+        if changed != 0 {
+            return Ok(Some(table));
+        }
+    }
+    Ok(None)
 }
 
 fn purge_scoped_vector_page(
