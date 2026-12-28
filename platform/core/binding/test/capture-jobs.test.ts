@@ -13,6 +13,631 @@ const header = {
 	},
 } satisfies DomainWriteHeader;
 
+test("native quarantine repair previews and requeues only its exact scope", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const insert = db.prepare(
+			`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,status,captured_at,created_at,updated_at,error) VALUES (?,'capture-agent','codex',?,'session','session','evidence',?,?,?,?,'crash')`,
+		);
+		insert.run("matching", "/repo", "quarantined", now, now, now);
+		insert.run("foreign", "/other", "quarantined", now, now, now);
+		insert.run("dead", "/repo", "dead", now, now, now);
+		const input = { page: { limit: 8, cursor: null }, dryRun: true, maxBatch: 8, errorPattern: "crash" };
+		expect(domainCall(handle, "capture.requeueQuarantined", { ...header, requestId: "preview", input })).toMatchObject({
+			affected: 0,
+			preview: ["matching"],
+			totalMatching: 1,
+		});
+		const readScope = {
+			principal: { kind: "local" },
+			requestedReach: { kind: "own", agentId: "capture-agent" },
+			projects: ["/other"],
+			now,
+		} as const;
+		expect(
+			domainCall(handle, "capture.requeueQuarantined", {
+				...header,
+				requestId: "reader-denied",
+				input: { ...input, readScope: { ...readScope, projects: [...readScope.projects] } },
+			}),
+		).toMatchObject({ affected: 0, preview: [], totalMatching: 0 });
+		const apply = { ...header, requestId: "repair", input: { ...input, dryRun: false } };
+		const repaired = domainCall(handle, "capture.requeueQuarantined", apply);
+		expect(repaired).toMatchObject({ affected: 1, preview: [], totalMatching: 1 });
+		expect(domainCall(handle, "capture.requeueQuarantined", apply)).toEqual(repaired);
+		expect(db.prepare("SELECT id,status FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
+			{ id: "dead", status: "dead" },
+			{ id: "foreign", status: "quarantined" },
+			{ id: "matching", status: "pending" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("native speaker conflict removes the foreign turn but preserves its generation and stops at the project boundary", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,project,speaker_user_id,created_at,updated_at) VALUES ('capture-agent','session','existing','codex','/repo','speaker',?,?)",
+		).run(now, now);
+		const raw = JSON.stringify({
+			schema: "signet.live-turns.v1",
+			author: { userId: null, credential: "local" },
+			turns: [{ role: "user", content: "foreign" }],
+		});
+		db.prepare(
+			"INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,raw_transcript,source_identity,source_sha256,status,captured_at,created_at,updated_at) VALUES ('other','capture-agent','codex','/repo','session','session','foreign',?,'live-turns:other','original','pending',?,?,?)",
+		).run(raw, now, now, now);
+		const request = { ...header, requestId: "drop-speaker", input: { jobId: "other" } };
+		expect(() =>
+			domainCall(handle, "capture.dropConflictingTurn", {
+				...request,
+				target: { kind: "agent", scope: { ...header.target.scope, project: "/other" } },
+			}),
+		).toThrow();
+		expect(domainCall(handle, "capture.dropConflictingTurn", request)).toBe("speaker_conflict");
+		const row = db
+			.prepare("SELECT transcript,raw_transcript,source_sha256 FROM transcript_capture_jobs WHERE id='other'")
+			.get();
+		expect(row).toMatchObject({ transcript: "", source_sha256: "original" });
+		expect(row?.raw_transcript).not.toContain("foreign");
+	} finally {
+		handle.close();
+	}
+});
+
+test("native prompt admission persists evidence before returning and replays once", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const request = {
+			...header,
+			requestId: "prompt",
+			input: {
+				input: {
+					author: { userId: null, credential: "local" },
+					basePath: "/scratch",
+					harness: "codex",
+					userMessage: "question",
+					lastAssistantMessage: "answer",
+				},
+			},
+		};
+		const result = domainCall(handle, "capture.recordLivePrompt", request);
+		expect(result?.captured).toBe("pending");
+		expect(domainCall(handle, "capture.recordLivePrompt", request)).toEqual(result);
+		expect(db.prepare("SELECT project,session_key,status,transcript FROM transcript_capture_jobs").all()).toEqual([
+			{ project: "/repo", session_key: "session", status: "pending", transcript: "Assistant: answer\nUser: question" },
+		]);
+		db.prepare(
+			"INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,phase,blocked) VALUES ('capture-agent','session',?,'files',1)",
+		).run(now);
+		expect(domainCall(handle, "capture.recordLivePrompt", { ...request, requestId: "blocked" })).toBeNull();
+	} finally {
+		handle.close();
+	}
+});
+
+test("native promotion admits deferred live work ahead of newer turns", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at)
+			VALUES ('deferred','capture-agent','codex','/repo','session','session','evidence','live-turns:deferred','deferred',?,?,?)`).run(
+			now,
+			now,
+			now,
+		);
+		domainCall(handle, "capture.promote", {
+			...header,
+			requestId: "promote",
+			actor: { kind: "scheduler" },
+			target: { kind: "workspace" },
+			input: { page: { limit: 32, cursor: null } },
+		});
+		expect(db.prepare("SELECT status FROM transcript_capture_jobs WHERE id='deferred'").get()).toEqual({
+			status: "pending",
+		});
+	} finally {
+		handle.close();
+	}
+});
+
+test("a scheduler lease promotes deferred work in the same durable operation", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at)
+			VALUES ('deferred-lease','capture-agent','codex','/repo','session','session','evidence','live-turns:deferred-lease','deferred',?,?,?)`).run(
+			now,
+			now,
+			now,
+		);
+		const request = {
+			...header,
+			requestId: "promote-and-lease",
+			actor: { kind: "scheduler" } as const,
+			input: { lease: { token: "promote-and-lease", expiresAt: "2026-12-27T00:01:00.000Z" } },
+		};
+		expect(domainCall(handle, "capture.lease", request)?.lease.jobId).toBe("deferred-lease");
+		expect(domainCall(handle, "capture.lease", request)?.lease.jobId).toBe("deferred-lease");
+		expect(db.prepare("SELECT status,attempts FROM transcript_capture_jobs").get()).toEqual({
+			status: "processing",
+			attempts: 1,
+		});
+		expect(db.prepare("SELECT op FROM core_request_results ORDER BY op").all()).toEqual([{ op: "capture.lease" }]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("native index scheduling coalesces with an answered deadline", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const input = { activityAt: now, harness: "codex", answered: false };
+		domainCall(handle, "capture.scheduleLiveIndex", { ...header, requestId: "index-1", input });
+		domainCall(handle, "capture.scheduleLiveIndex", {
+			...header,
+			requestId: "index-2",
+			input: { ...input, answered: true },
+		});
+		expect(db.prepare("SELECT project,session_key,status,ended_at FROM transcript_capture_jobs").all()).toEqual([
+			{ project: "/repo", session_key: "session", status: "pending", ended_at: now },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("native live commit records projection and index before removing its intent", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at,lease_token,lease_generation,lease_expires_at,lifecycle_token)
+			VALUES ('commit','capture-agent','codex','/repo','session','session','User: question','live-turns:commit','processing',?,?,?,'token',1,'2026-12-27T00:05:00.000Z','life')`).run(
+			now,
+			now,
+			now,
+		);
+		const target = { agentId: "capture-agent", sessionKey: "session", project: "/repo", harness: "codex" };
+		const result = domainCall(handle, "capture.commitLiveTurn", {
+			...header,
+			requestId: "commit",
+			actor: {
+				kind: "continuation",
+				continuation: {
+					kind: "capture",
+					lease: { jobId: "commit", leaseToken: "token", generation: 1, targetId: "live-turns:commit" },
+					lifecycleToken: "life",
+					source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
+				},
+			},
+			input: {
+				outcome: {
+					index: { ...target, answered: false },
+					projection: { ...target, transcript: "User: question", author: { userId: null, credential: "local" } },
+					present: false,
+					rebuild: null,
+				},
+			},
+		});
+		expect(result).toBe(0);
+		expect(db.prepare("SELECT source_identity FROM transcript_capture_jobs").all()).toEqual([
+			{ source_identity: "live-index:session" },
+		]);
+		expect(db.prepare("SELECT content FROM session_transcripts").all()).toEqual([{ content: "User: question" }]);
+	} finally {
+		handle.close();
+	}
+});
+
+test.each(["local", "token:bound"])("stop project changes follow the persisted authority (%s)", (credential) => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,project,created_at,updated_at) VALUES ('capture-agent','session','User: first','codex','/old',?,?)",
+		).run(now, now);
+		const raw = JSON.stringify({
+			author: { userId: null, credential },
+			turns: [{ role: "assistant", content: "next" }],
+		});
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,raw_transcript,source_identity,status,captured_at,created_at,updated_at,lease_token,lease_generation,lease_expires_at,lifecycle_token)
+			VALUES ('stop','capture-agent','codex','/repo','session','session','Assistant: next',?,'live-turns:stop','processing',?,?,?,'token',1,'2026-12-27T00:05:00.000Z','life')`).run(
+			raw,
+			now,
+			now,
+			now,
+		);
+		const target = { agentId: "capture-agent", sessionKey: "session", project: "/repo", harness: "codex" };
+		const commit = () =>
+			domainCall(handle, "capture.commitLiveTurn", {
+				...header,
+				requestId: "stop-project",
+				actor: {
+					kind: "continuation",
+					continuation: {
+						kind: "capture",
+						lease: { jobId: "stop", leaseToken: "token", generation: 1, targetId: "live-turns:stop" },
+						lifecycleToken: "life",
+						source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
+					},
+				},
+				input: {
+					outcome: {
+						index: { ...target, answered: true },
+						projection: { ...target, transcript: "Assistant: next", author: { userId: null, credential: "local" } },
+						present: false,
+						rebuild: null,
+					},
+				},
+			});
+		if (credential === "local") expect(commit()).toBe(0);
+		else expect(commit).toThrow();
+		const row = db.prepare("SELECT project, content FROM session_transcripts").get();
+		expect(row).toEqual(
+			credential === "local"
+				? { project: "/repo", content: "User: first\nAssistant: next" }
+				: { project: "/old", content: "User: first" },
+		);
+	} finally {
+		handle.close();
+	}
+});
+
+test("native upload reconciliation releases completed storage without changing unrelated receipts", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,status,captured_at,created_at,updated_at)
+			VALUES ('done','capture-agent','codex','/repo','session','session','','completed',?,?,?)`).run(now, now, now);
+		const insert =
+			db.prepare(`INSERT INTO hook_transcript_uploads(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,result_json)
+			VALUES (?,?, 'principal','local','local','codex','session',?,4,json_object('queued',json('true'),'transcriptCaptureJobId','done'))`);
+		insert.run("upload", "capture-agent", "a".repeat(64));
+		insert.run("other", "other-agent", "a".repeat(64));
+		db.exec("UPDATE hook_transcript_uploads SET storage_state='consumed'");
+		const settled = domainCall(handle, "capture.settleUpload", {
+			...header,
+			requestId: "upload-settle",
+			actor: { kind: "scheduler" },
+			input: { page: { limit: 16, cursor: null } },
+		});
+		expect(settled.changed).toBe(1);
+		expect(db.prepare("SELECT id FROM hook_transcript_uploads ORDER BY id").all()).toEqual([{ id: "other" }]);
+		expect(db.prepare("SELECT id FROM hook_transcript_receipts ORDER BY id").all()).toEqual([
+			{ id: "other" },
+			{ id: "upload" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("terminal failure and upload receipt change commit together", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at,lease_token,lease_generation,lease_expires_at,lifecycle_token)
+			VALUES ('failing','capture-agent','codex','/repo','session','session','evidence','snapshot','processing',?,?,?,'token',1,'2026-12-27T00:05:00.000Z','life')`).run(
+			now,
+			now,
+			now,
+		);
+		db.prepare(`INSERT INTO hook_transcript_receipts(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,size_bytes,result_json)
+			VALUES ('receipt','capture-agent','principal','local','local','codex','session',?,4,json_object('queued',json('true'),'transcriptCaptureJobId','failing'))`).run(
+			"a".repeat(64),
+		);
+		const run = () =>
+			domainCall(handle, "capture.fail", {
+				...header,
+				requestId: "fail-with-receipt",
+				actor: {
+					kind: "continuation",
+					continuation: {
+						kind: "capture",
+						lease: { jobId: "failing", leaseToken: "token", generation: 1, targetId: "snapshot" },
+						source: { sourceSha256: null, sourceMtimeMs: null, sourceSizeBytes: null },
+						lifecycleToken: "life",
+					},
+				},
+				input: { error: "terminal failure", terminal: true },
+			});
+		db.exec(
+			"CREATE TRIGGER reject_receipt BEFORE UPDATE OF result_json ON hook_transcript_receipts BEGIN SELECT RAISE(ABORT,'receipt refused'); END",
+		);
+		expect(run).toThrow();
+		expect(db.prepare("SELECT status,lease_token FROM transcript_capture_jobs").get()).toEqual({
+			status: "processing",
+			lease_token: "token",
+		});
+		expect(
+			db.prepare("SELECT json_extract(result_json,'$.queued') AS queued FROM hook_transcript_receipts").get(),
+		).toEqual({ queued: 1 });
+		db.exec("DROP TRIGGER reject_receipt");
+		expect(run()).toBe(1);
+		expect(run()).toBe(1);
+		expect(db.prepare("SELECT status FROM transcript_capture_jobs").get()).toEqual({ status: "dead" });
+		expect(
+			db.prepare("SELECT json_extract(result_json,'$.captureFailed') AS failed FROM hook_transcript_receipts").get(),
+		).toEqual({ failed: 1 });
+	} finally {
+		handle.close();
+	}
+});
+
+test("native enqueue coalesces identical source generations without rearming a dead capture", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const prepared = {
+			input: {
+				agentId: "capture-agent",
+				harness: "codex",
+				sessionKey: "session",
+				sessionId: "session",
+				project: "/repo",
+				transcript: "User: original",
+				basePath: "/scratch",
+				workspaceRoots: ["/scratch"],
+				capturedAt: now,
+				endedAt: now,
+			},
+			source: null,
+			stored: null,
+			sourceIdentity: "session:session",
+			sourceSha256: "original",
+			id: "plain",
+			createdAt: now,
+			maxAttempts: 5,
+			comparison: null,
+		};
+		const enqueue = (requestId: string, sourceSha256: string) =>
+			domainCall(handle, "capture.enqueue", {
+				...header,
+				requestId,
+				input: { prepared: { ...prepared, sourceSha256 } },
+			});
+		expect(enqueue("enqueue", "original")).toBe("plain");
+		expect(enqueue("repeat-enqueue", "original")).toBe("plain");
+		db.exec("UPDATE transcript_capture_jobs SET status='dead',error='operator must inspect'");
+		expect(enqueue("new-generation", "changed")).toBe("plain");
+		expect(db.prepare("SELECT id,status,error,source_sha256 FROM transcript_capture_jobs").all()).toEqual([
+			{ id: "plain", status: "dead", error: "operator must inspect", source_sha256: "original" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("native hook admission rolls back enqueue when publishing the sealed upload fails", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const sha256 = "a".repeat(64);
+		db.prepare(`INSERT INTO hook_transcript_uploads(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,storage_state)
+			VALUES ('sealed','capture-agent','principal','local','local','codex','session',?,4,'sealed')`).run(sha256);
+		const enqueue = () =>
+			domainCall(handle, "capture.enqueueHook", {
+				...header,
+				requestId: "hook",
+				input: {
+					prepared: {
+						input: {
+							agentId: "capture-agent",
+							harness: "codex",
+							sessionId: "session",
+							sessionKey: "session",
+							project: "/repo",
+							basePath: "/scratch",
+							workspaceRoots: ["/scratch"],
+							transcript: "",
+							capturedAt: now,
+							endedAt: now,
+							upload: {
+								kind: "hook",
+								agentId: "capture-agent",
+								fileId: "sealed",
+								principalId: "principal",
+								credentialKind: "local",
+								credentialId: "local",
+								harness: "codex",
+								sessionKey: "session",
+							},
+						},
+						source: { path: "signet-upload:sealed", sizeBytes: 4, mtimeMs: 1 },
+						stored: null,
+						sourceIdentity: "upload-test",
+						sourceSha256: sha256,
+						id: "hook-job",
+						createdAt: now,
+						maxAttempts: 5,
+						comparison: null,
+					},
+				},
+			});
+		db.exec(
+			"CREATE TRIGGER reject_hook_publish BEFORE UPDATE OF storage_state ON hook_transcript_uploads BEGIN SELECT RAISE(ABORT,'publish refused'); END",
+		);
+		expect(enqueue).toThrow();
+		expect(db.prepare("SELECT id FROM transcript_capture_jobs").all()).toEqual([]);
+		db.exec("DROP TRIGGER reject_hook_publish");
+		expect(enqueue()).toBe("hook-job");
+		expect(db.prepare("SELECT id FROM hook_transcript_receipts").get()).toEqual({ id: "sealed" });
+	} finally {
+		handle.close();
+	}
+});
+
+test("capture leases preserve session order and durable obstruction backoff", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const insert = db.prepare(`INSERT INTO transcript_capture_jobs(
+			id, agent_id, harness, project, session_id, session_key, transcript, source_identity, status,
+			captured_at, created_at, updated_at
+		) VALUES (?, 'capture-agent', 'codex', '/repo', ?, ?, 'evidence', ?, 'pending', ?, ?, ?)`);
+		for (const [id, session, source] of [
+			["a", "session", "live-turns:a"],
+			["b", "session", "live-turns:b"],
+			["c", "other", "snapshot:c"],
+		])
+			insert.run(id, session, session, source, now, now, now);
+		const claim = (token: string, at = now, target: DomainWriteHeader["target"] = { kind: "workspace" }) =>
+			domainCall(handle, "capture.lease", {
+				...header,
+				requestId: `claim-${token}`,
+				now: at,
+				actor: { kind: "scheduler" },
+				target,
+				input: { lease: { token, expiresAt: "2026-12-27T00:05:00.000Z" } },
+			});
+		const first = claim("first", now, header.target);
+		if (!first) throw new Error("expected a capture lease");
+		expect(first.capture).toMatchObject({ id: "a", attempts: 1 });
+		expect(claim("first", now, header.target)).toEqual(first);
+		const actor = {
+			kind: "continuation",
+			continuation: {
+				kind: "capture",
+				lease: first.lease,
+				source: first.source,
+				lifecycleToken: first.lifecycleToken,
+			},
+		} as const;
+		const release = {
+			...header,
+			requestId: "lock",
+			actor,
+			input: { reason: "lock obstructed", retryAt: "2026-12-27T00:00:05.000Z" },
+		};
+		expect(() =>
+			domainCall(handle, "capture.release", {
+				...release,
+				target: { kind: "agent", scope: { ...first.scope, project: "/wrong" } },
+			}),
+		).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		expect(domainCall(handle, "capture.release", release)).toBe(1);
+		expect(domainCall(handle, "capture.release", release)).toBe(1);
+		expect(
+			db.prepare("SELECT status, attempts, next_attempt_at FROM transcript_capture_jobs WHERE id='a'").get(),
+		).toEqual({ status: "pending", attempts: 0, next_attempt_at: "2026-12-27T00:00:05.000Z" });
+		expect(claim("still-early", now, header.target)).toBeNull();
+		expect(claim("other")?.capture.id).toBe("c");
+		const due = "2026-12-27T00:00:05.000Z";
+		expect(domainCall(handle, "capture.release", { ...release, now: due })).toBe(1);
+		const next = claim("next", due, header.target);
+		expect(next?.capture.id).toBe("a");
+		expect(next?.lease.generation).toBe(first.lease.generation + 1);
+	} finally {
+		handle.close();
+	}
+});
+
+test.each(["capture.finish", "capture.fail", "capture.drop", "capture.defer"] as const)(
+	"settles only the current capture generation with %s",
+	(op) => {
+		const handle = open(":memory:", { now, networkFilesystem: false });
+		try {
+			const db = handle.connection();
+			db.prepare(`INSERT INTO transcript_capture_jobs(
+				id, agent_id, harness, project, session_id, session_key, transcript, source_identity, status,
+				attempts, max_attempts, captured_at, created_at, updated_at, lifecycle_token, lease_token, lease_generation, lease_expires_at
+			) VALUES ('settle','capture-agent','codex','/repo','session','session','evidence','source','processing',1,3,?,?,?,'life','token',1,?)`).run(
+				now,
+				now,
+				now,
+				"2026-12-27T00:05:00.000Z",
+			);
+			const request = {
+				...header,
+				actor: {
+					kind: "continuation",
+					continuation: {
+						kind: "capture",
+						lease: { jobId: "settle", leaseToken: "token", generation: 1, targetId: "source" },
+						lifecycleToken: "life",
+						source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
+					},
+				},
+			} as const;
+			if (op === "capture.finish") {
+				db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at)
+					VALUES ('other-index','capture-agent','codex','/other','session','session','','live-index:session','pending',?,?,?)`).run(
+					"2026-12-26T00:00:00.000Z",
+					"2026-12-26T00:00:00.000Z",
+					"2026-12-26T00:00:00.000Z",
+				);
+			}
+			const run = (base: DomainWriteHeader) => {
+				switch (op) {
+					case "capture.finish":
+						return domainCall(handle, op, {
+							...base,
+							input: {
+								outcome: {
+									auditPath: "/audit",
+									sourceFormat: "jsonl",
+									sourceSha256: "hash",
+									sourceSizeBytes: 4,
+									sourceMtimeMs: 1,
+									supersedesLiveIndex: true,
+								},
+							},
+						});
+					case "capture.fail":
+						return domainCall(handle, op, { ...base, input: { error: "bad source", terminal: false } });
+					case "capture.drop":
+						return domainCall(handle, op, { ...base, input: {} });
+					case "capture.defer":
+						return domainCall(handle, op, { ...base, input: { retryAt: "2026-12-27T00:00:05.000Z" } });
+				}
+			};
+			expect(() => run({ ...request, now: "2026-12-27T00:05:00.000Z" })).toThrow(
+				expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+			);
+			expect(run(request)).toBe(1);
+			expect(run(request)).toBe(1);
+			const stored = db
+				.prepare("SELECT status, transcript, next_attempt_at, attempts FROM transcript_capture_jobs WHERE id='settle'")
+				.get();
+			switch (op) {
+				case "capture.finish":
+					expect(stored).toEqual({ status: "completed", transcript: "", next_attempt_at: null, attempts: 1 });
+					expect(db.prepare("SELECT status FROM transcript_capture_jobs WHERE id='other-index'").get()).toEqual({
+						status: "pending",
+					});
+					break;
+				case "capture.fail":
+					expect(stored).toEqual({
+						status: "failed",
+						transcript: "evidence",
+						next_attempt_at: "2026-12-27T00:00:02.000Z",
+						attempts: 1,
+					});
+					break;
+				case "capture.drop":
+					expect(stored).toBeNull();
+					break;
+				case "capture.defer":
+					expect(stored).toEqual({
+						status: "pending",
+						transcript: "evidence",
+						next_attempt_at: "2026-12-27T00:00:05.000Z",
+						attempts: 0,
+					});
+					break;
+			}
+		} finally {
+			handle.close();
+		}
+	},
+);
+
 test("capture recovery pages do not reopen unproved dead jobs or touch other scopes", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {

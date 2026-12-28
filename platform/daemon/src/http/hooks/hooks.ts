@@ -1,4 +1,4 @@
-import type { Principal } from "../../auth/principal";
+import { isolationPrincipal, type Principal } from "../../auth/principal";
 import {
 	HookUploadBusy,
 	hookUploadScope,
@@ -1604,16 +1604,20 @@ export async function handleUserPromptSubmit(
 	overrides: Partial<UserPromptSubmitDeps> | undefined,
 	scope: { readonly project?: string; readonly principal?: Principal; readonly readScope: ReadScope },
 ): Promise<UserPromptSubmitResponse> {
-	const capture: { dropped?: "backlog_full" | "admission_failed" } = {};
-	const response = await submitUserPrompt(req, overrides, scope, capture);
-	return capture.dropped ? { ...response, captured: "dropped", captureReason: capture.dropped } : response;
+	const capture: { dropped?: "backlog_full" | "admission_failed"; wake?: () => void } = {};
+	try {
+		const response = await submitUserPrompt(req, overrides, scope, capture);
+		return capture.dropped ? { ...response, captured: "dropped", captureReason: capture.dropped } : response;
+	} finally {
+		if (capture.wake) setImmediate(capture.wake);
+	}
 }
 
 async function submitUserPrompt(
 	req: UserPromptSubmitRequest,
 	overrides: Partial<UserPromptSubmitDeps> | undefined,
 	scope: { readonly project?: string; readonly principal?: Principal; readonly readScope: ReadScope },
-	capture: { dropped?: "backlog_full" | "admission_failed" },
+	capture: { dropped?: "backlog_full" | "admission_failed"; wake?: () => void },
 ): Promise<UserPromptSubmitResponse> {
 	const promptScope = requireReadScope(scope.readScope);
 	requireWriteAuthor(req.author);
@@ -1683,6 +1687,7 @@ async function submitUserPrompt(
 		try {
 			const recorded = await transcriptCapture.enqueueLivePromptCapture({
 				author: req.author,
+				...(scope.principal ? { principal: isolationPrincipal(scope.principal) } : {}),
 				basePath: getAgentsDir(),
 				agentId,
 				harness: req.harness,
@@ -1690,6 +1695,9 @@ async function submitUserPrompt(
 				project: req.project ?? null,
 				userMessage,
 				lastAssistantMessage: req.lastAssistantMessage,
+				onAdmitted: (wake) => {
+					capture.wake = wake;
+				},
 			});
 			if (recorded?.captured === "dropped") {
 				capture.dropped = "backlog_full";

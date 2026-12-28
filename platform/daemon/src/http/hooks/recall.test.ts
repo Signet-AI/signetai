@@ -1222,7 +1222,7 @@ memory:
 			contentScan.mockRestore();
 			await accessor.withWriteTxAsync((db) => {
 				db.prepare(
-					"UPDATE transcript_capture_jobs SET updated_at = '2020-01-01' WHERE agent_id = 'default' AND session_key = ?",
+					"UPDATE transcript_capture_jobs SET next_attempt_at = '2020-01-01' WHERE agent_id = 'default' AND session_key = ?",
 				).run(sessionKey);
 			});
 			expect(await runTranscriptCaptureOnce(accessor, dir)).toBe(true);
@@ -1516,52 +1516,71 @@ memory:
 		}
 	});
 
-	it("records a stop hook reply under the agent prompt submit resolved for a scoped admin token", async () => {
-		const { authConfig } = await import("../routes/state");
-		const { registerHooksRoutes } = await import("../routes/hooks-routes");
-		const { Hono } = await import("hono");
-		const now = Math.floor(Date.now() / 1000);
-		const routes = new Hono();
-		routes.use("*", async (c, next) => {
-			c.set("auth", {
-				authenticated: true,
-				claims: { sub: "stop-admin", scope: { agent: "stop-admin-agent" }, role: "admin", iat: now, exp: now + 3600 },
+	it.each([undefined, "default", "stop-admin-agent"])(
+		"fences prompt and stop capture for a bound admin targeting %s",
+		async (agentId) => {
+			const { authConfig } = await import("../routes/state");
+			const { registerHooksRoutes } = await import("../routes/hooks-routes");
+			const { Hono } = await import("hono");
+			const now = Math.floor(Date.now() / 1000);
+			const routes = new Hono();
+			routes.use("*", async (c, next) => {
+				c.set("auth", {
+					authenticated: true,
+					claims: { sub: "stop-admin", scope: { agent: "stop-admin-agent" }, role: "admin", iat: now, exp: now + 3600 },
+				});
+				await next();
 			});
-			await next();
-		});
-		routes.use("*", async (c, next) => {
-			const claims = c.get("auth")?.claims;
-			if (claims) {
-				c.set("principal", legacyPrincipal(claims));
-				c.set("author", { userId: claims.scope.user ?? null, credential: `token:${claims.sub}` });
+			routes.use("*", async (c, next) => {
+				const claims = c.get("auth")?.claims;
+				if (claims) {
+					c.set("principal", legacyPrincipal(claims));
+					c.set("author", { userId: claims.scope.user ?? null, credential: `token:${claims.sub}` });
+				}
+				await next();
+			});
+			registerHooksRoutes(routes);
+			const sessionKey = `claude-stop-admin-${crypto.randomUUID()}`;
+			const { ensureAgentRegistered } = await import("../../agents/identity/agent-id");
+			const { releaseSession: releaseScopedSession } = await import("../../sessions/tracker");
+			await ensureAgentRegistered("stop-admin-agent");
+			const previousMode = authConfig.mode;
+			Object.assign(authConfig, { mode: "team" });
+			try {
+				const prompt = await routes.request("/api/hooks/user-prompt-submit", {
+					method: "POST",
+					headers: { "Content-Type": "application/json", "x-signet-runtime-path": "legacy" },
+					body: JSON.stringify({ harness: "claude-code", sessionKey, agentId, userMessage: "admin prompt" }),
+				});
+				const resp = await postStop(
+					{ harness: "claude-code", sessionKey, agentId, lastAssistantMessage: "admin reply" },
+					routes,
+				);
+				const row = getSyncDbAccessor().withReadDb((db) =>
+					db.prepare("SELECT agent_id, content FROM session_transcripts WHERE session_key = ?").all(sessionKey),
+				);
+				if (agentId === "stop-admin-agent") {
+					expect(prompt.status).toBe(200);
+					expect(resp.status).toBe(200);
+					expect(await resp.json()).toEqual({ recorded: true });
+					expect(row).toEqual([{ agent_id: agentId, content: "User: admin prompt\nAssistant: admin reply" }]);
+				} else {
+					for (const denied of [prompt, resp]) {
+						expect(denied.status).toBe(403);
+						expect(await denied.json()).toMatchObject({ code: "agent_binding_conflict" });
+					}
+					expect(row).toEqual([]);
+					const jobs = getSyncDbAccessor().withReadDb((db) =>
+						db.prepare("SELECT id FROM transcript_capture_jobs WHERE session_key = ?").all(sessionKey),
+					);
+					expect(jobs).toEqual([]);
+				}
+			} finally {
+				Object.assign(authConfig, { mode: previousMode });
+				releaseScopedSession(sessionKey, agentId ?? "default");
 			}
-			await next();
-		});
-		registerHooksRoutes(routes);
-		const sessionKey = `claude-stop-admin-${crypto.randomUUID()}`;
-		const previousMode = authConfig.mode;
-		Object.assign(authConfig, { mode: "team" });
-		try {
-			const prompt = await routes.request("/api/hooks/user-prompt-submit", {
-				method: "POST",
-				headers: { "Content-Type": "application/json", "x-signet-runtime-path": "legacy" },
-				body: JSON.stringify({ harness: "claude-code", sessionKey, userMessage: "admin prompt" }),
-			});
-			expect(prompt.status).toBe(200);
-
-			const resp = await postStop({ harness: "claude-code", sessionKey, lastAssistantMessage: "admin reply" }, routes);
-
-			expect(resp.status).toBe(200);
-			expect(await resp.json()).toEqual({ recorded: true });
-			const row = getSyncDbAccessor().withReadDb((db) =>
-				db.prepare("SELECT agent_id, content FROM session_transcripts WHERE session_key = ?").all(sessionKey),
-			);
-			expect(row).toEqual([{ agent_id: "default", content: "User: admin prompt\nAssistant: admin reply" }]);
-		} finally {
-			Object.assign(authConfig, { mode: previousMode });
-			releaseSession?.(sessionKey);
-		}
-	});
+		},
+	);
 
 	async function withFailingTranscriptWrites<T>(failure: Error, run: () => Promise<T>): Promise<T> {
 		const owner = await import("../../db/owner/runtime");

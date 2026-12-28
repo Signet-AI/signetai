@@ -1,5 +1,5 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
-import { openConnection } from "@signet/core-binding";
+import { type CaptureLease, openConnection } from "@signet/core-binding";
 
 import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -7,7 +7,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { closeDbAccessor } from "../../db/owner/accessor";
-import { dbOwnerCaptureTransition, getDbOwner } from "../../db/owner/runtime";
+import { getDbOwner } from "../../db/owner/runtime";
 import { type CaptureJobRef, recordSkillInvocations, reportSkillInvocation } from "./skill-invocations";
 
 function seedAgent(db: Database, agentId: string): void {
@@ -307,32 +307,62 @@ describe("reportSkillInvocation", () => {
 		insertJob.run(newJob.createdAt, newJob.lifecycleToken);
 		expect(await record("tool-stale", oldJob)).toBe(0);
 		expect(await record("tool-new", newJob)).toBe(1);
-		const complete = async (lifecycleToken: string): Promise<void> => {
-			await dbOwnerCaptureTransition(
-				await getDbOwner(),
-				{
-					action: "complete",
-					at: "2026-04-10T10:00:10.000Z",
-					job: {
-						id: oldJob.id,
-						agentId: "agent-reborn",
-						sourceSha256: "sha",
-						sourceSizeBytes: null,
-						sourceMtimeMs: null,
-						lifecycleToken,
-					},
-					result: {
-						auditPath: null,
-						sourceFormat: "claude-code",
-						sourceSha256: "sha",
-						sourceSizeBytes: null,
-						sourceMtimeMs: null,
+		db.prepare("UPDATE transcript_capture_jobs SET status='pending' WHERE id=?").run(newJob.id);
+		const owner = await getDbOwner();
+		const scope = { agentId: "agent-reborn", project: null, sessionKey: "sess-reborn", compartmentId: null };
+		const target = { kind: "agent", scope } as const;
+		const now = "2026-04-10T10:00:10.000Z";
+		const deadlineMs = 5_000;
+		const grant = await owner.submit<CaptureLease | null>(
+			{
+				kind: "domain",
+				ownerKind: "transcript_capture_transition",
+				command: {
+					op: "capture.lease",
+					payload: {
+						requestId: "skill-lease",
+						now,
+						deadlineMs,
+						target,
+						actor: { kind: "scheduler" },
+						input: { lease: { token: "skill-lease", expiresAt: "2026-04-10T10:10:10.000Z" } },
 					},
 				},
-				{ operation: "test.capture.complete" },
-			);
-		};
-		await complete(oldJob.lifecycleToken);
+			},
+			{ lane: "write", operation: "test.capture.lease", deadlineMs },
+		).result;
+		if (!grant) throw new Error("expected replacement capture lease");
+		const complete = (lifecycleToken: string) =>
+			owner.submit<number>(
+				{
+					kind: "domain",
+					ownerKind: "transcript_capture_transition",
+					command: {
+						op: "capture.finish",
+						payload: {
+							requestId: `skill-settle:${lifecycleToken}`,
+							now,
+							deadlineMs,
+							target,
+							actor: {
+								kind: "continuation",
+								continuation: { kind: "capture", lifecycleToken, lease: grant.lease, source: grant.source },
+							},
+							input: {
+								outcome: {
+									auditPath: null,
+									sourceFormat: "claude-code",
+									sourceSha256: "sha",
+									sourceSizeBytes: null,
+									sourceMtimeMs: null,
+								},
+							},
+						},
+					},
+				},
+				{ lane: "write", operation: "test.capture.complete", deadlineMs },
+			).result;
+		await expect(complete(oldJob.lifecycleToken)).rejects.toMatchObject({ code: "AUTHORITY_CHANGED" });
 		expect(db.prepare("SELECT status FROM transcript_capture_jobs WHERE id = 'tcj_same'").get()).toEqual({
 			status: "processing",
 		});

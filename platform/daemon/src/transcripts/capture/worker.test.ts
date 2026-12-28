@@ -24,7 +24,7 @@ import { dirname, join } from "node:path";
 import { attempt, resolveWorkspaceLayout } from "@signet/core";
 import { CLIENT_TRANSCRIPT_MAX_BYTES, ClientTranscriptRefusedError } from "./client-file";
 import { logger } from "../../runtime/logging/logger";
-import { type DbAccessor, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "../../sources/lifecycle/memory-lineage";
@@ -783,9 +783,25 @@ describe("transcript capture worker", () => {
 			for (let index = 0; index < 3; index++) row("agent-b", "patient", "deferred");
 			for (let index = 0; index < 3; index++) row("agent-a", "quiet", "deferred");
 		});
-		await getDbAccessor().withWriteTxAsync((db) => {
-			transitionTranscriptCaptureInTx(db, { action: "promote", at: new Date().toISOString() });
-		});
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
+		await owner.submit(
+			{
+				kind: "domain",
+				ownerKind: "transcript_capture_transition",
+				command: {
+					op: "capture.promote",
+					payload: {
+						requestId: crypto.randomUUID(),
+						now: new Date().toISOString(),
+						deadlineMs: 5000,
+						actor: { kind: "scheduler" },
+						target: { kind: "workspace" },
+						input: { page: { limit: 32, cursor: null } },
+					},
+				},
+			},
+			{ lane: "write", operation: "capture.promote.fixture", deadlineMs: 5000 },
+		).result;
 		const statuses = getDbAccessor().withReadDb(
 			(db) =>
 				db
@@ -1440,7 +1456,7 @@ describe("transcript capture worker", () => {
 		getDbAccessor().withWriteTx((db) =>
 			db
 				.prepare(
-					"UPDATE transcript_capture_jobs SET updated_at = '2000-01-01T00:00:00.000Z' WHERE session_key = 'repeat' AND status = 'failed'",
+					"UPDATE transcript_capture_jobs SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE session_key = 'repeat' AND status = 'failed'",
 				)
 				.run(),
 		);
@@ -2048,6 +2064,7 @@ describe("transcript capture worker", () => {
 	it("replaces a changed generation instead of appending a second session row", async () => {
 		const base = {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "claude-code",
 			sessionKey: "session-ordered",
@@ -2232,18 +2249,25 @@ describe("transcript capture worker", () => {
 		const released = new Promise<void>((resolve) => {
 			release = resolve;
 		});
-		const accessor: DbAccessor = {
-			...base,
-			async withWriteTxAsync(fn, options) {
-				const result = await base.withWriteTxAsync(fn, options);
-				if (!hold) return result;
+		const owner = await getDbOwnerForAccessor(base);
+		const original = owner.submit.bind(owner);
+		const submit = spyOn(owner, "submit").mockImplementation(
+			<Result>(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
+				const handle = original<Result>(request, options);
+				if (!hold || request.kind !== "domain" || request.command.op !== "capture.lease") return handle;
 				hold = false;
-				reach();
-				await released;
-				return result;
+				return {
+					...handle,
+					result: handle.result.then(async (result) => {
+						expect(result).toBeNull();
+						reach();
+						await released;
+						return result;
+					}),
+				};
 			},
-		};
-		const worker = await startTranscriptCaptureWorker(accessor, dir, () => [dir]);
+		);
+		const worker = await startTranscriptCaptureWorker(base, dir, () => [dir]);
 		try {
 			while (worker.running) await new Promise((resolve) => setTimeout(resolve, 10));
 			hold = true;
@@ -2272,6 +2296,7 @@ describe("transcript capture worker", () => {
 		} finally {
 			release();
 			await worker.stop();
+			submit.mockRestore();
 		}
 	}, 30_000);
 
@@ -2528,6 +2553,18 @@ describe("transcript capture worker", () => {
 		const say = (author: string, agentId: string, sessionKey: string, userMessage: string) =>
 			enqueueLivePromptCapture({
 				author: { userId: author, credential: `session:${author}` },
+				principal: {
+					kind: "user",
+					userId: author,
+					credential: { kind: "session", id: author },
+					role: "admin",
+					permissions: ["admin", "remember"],
+					compliance: false,
+					sessionId: author,
+					sourceKeyId: null,
+					boundAgentId: null,
+					allowedProjects: null,
+				},
 				basePath: dir,
 				agentId,
 				harness: "codex",
@@ -2546,10 +2583,25 @@ describe("transcript capture worker", () => {
 			});
 		getDbAccessor().withWriteTx((db) => {
 			const now = new Date().toISOString();
+			for (const user of ["alice", "bob"]) {
+				db.prepare(
+					"INSERT INTO users(id,username,display_name,role,compliance,status) VALUES(?,?,?,'admin',0,'active')",
+				).run(user, user, user);
+				db.prepare(
+					"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES(?,?,'browser',?,'2099-01-01T00:00:00.000Z')",
+				).run(user, user, user);
+				db.prepare("INSERT INTO agents(id,name,created_at,updated_at,owner_user_id) VALUES(?,?,?,?,?)").run(
+					`agent-${user}`,
+					user,
+					now,
+					now,
+					user,
+				);
+			}
+			db.prepare("UPDATE organization SET claimed_at=?,organization_agent_id='agent-alice' WHERE id=1").run(now);
 			db.prepare(
-				"INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES ('agent-alice', 'alice', ?, ?)",
-			).run(now, now);
-			db.prepare("UPDATE agents SET owner_user_id = 'alice' WHERE id = 'agent-alice'").run();
+				"UPDATE agents SET kind=CASE WHEN id='agent-alice' THEN 'organization' ELSE 'personal' END WHERE id IN ('agent-alice','agent-bob')",
+			).run();
 		});
 		const waiting = await say("alice", "agent-alice", "alice-live", "Alice waits.");
 		const quarantined = await say("alice", "agent-alice", "alice-live", "Alice is held.");
@@ -2764,6 +2816,7 @@ describe("transcript capture worker", () => {
 	it("recovery preserves durable outputs and provenance after a lease crashes before completion", async () => {
 		const capture = {
 			basePath: dir,
+			workspaceRoots: [dir],
 			agentId: "agent-a",
 			harness: "pi",
 			sessionKey: "session-restart",
@@ -3072,7 +3125,9 @@ describe("transcript capture worker", () => {
 	it("refuses a comparison proof when hashless finalized evidence changes before commit", async () => {
 		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 		const { prepareHookSnapshotComparison } = await import("./hook-uploads");
-		const { enqueueTranscriptCaptureInTx } = await import("./owner");
+		const { dbOwnerEnqueueTranscriptCapture } = await import("../../db/owner/runtime");
+		const { prepareCaptureAdmission } = await import("./owner");
+		const captureOwner = await getDbOwnerForAccessor(getDbAccessor());
 		const principalId = JSON.stringify(["local", "hashless-owner"]);
 		const stored = "User: original q\nAssistant: original a";
 		const body = Buffer.from(`${stored}\nUser: next turn\n`);
@@ -3131,6 +3186,7 @@ describe("transcript capture worker", () => {
 		const prepared = (comparison: Awaited<ReturnType<typeof prepareHookSnapshotComparison>>) => ({
 			input: {
 				basePath: dir,
+				workspaceRoots: [dir],
 				agentId: upload.agentId,
 				harness: upload.harness,
 				sessionKey: upload.sessionKey,
@@ -3162,13 +3218,13 @@ describe("transcript capture worker", () => {
 			});
 		await rewrite("User: ORIGINAL q\nAssistant: ORIGINAL a");
 		await expect(
-			getDbAccessor().withWriteTxAsync((db) => enqueueTranscriptCaptureInTx(db, prepared(stale))),
+			getDbAccessor().withWriteTxAsync((db) => prepareCaptureAdmission(db, prepared(stale))),
 		).rejects.toMatchObject({ code: "transcript_base_mismatch" });
 		await rewrite(stored);
 		const fresh = await prepareHookSnapshotComparison(upload);
 		expect(fresh?.result).toBe("extends");
 		expect(
-			typeof (await getDbAccessor().withWriteTxAsync((db) => enqueueTranscriptCaptureInTx(db, prepared(fresh)))),
+			typeof (await dbOwnerEnqueueTranscriptCapture(captureOwner, prepared(fresh), { operation: "capture.fixture" })),
 		).toBe("string");
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
@@ -3180,7 +3236,7 @@ describe("transcript capture worker", () => {
 	});
 	it("ends a snapshot whose JSON record exceeds the comparison cap with a durable receipt", async () => {
 		const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
-		const { discardRejectedHookSnapshotInTx, enqueueTranscriptCaptureInTx } = await import("./owner");
+		const { discardRejectedHookSnapshotInTx, prepareCaptureAdmission } = await import("./owner");
 		const { cleanupRejectedHookSnapshot } = await import("./hook-uploads");
 		const principalId = JSON.stringify(["local", "record-owner"]);
 		const stored = "User: original q\nAssistant: original a";
@@ -3242,6 +3298,7 @@ describe("transcript capture worker", () => {
 		const prepared = {
 			input: {
 				basePath: dir,
+				workspaceRoots: [dir],
 				agentId: upload.agentId,
 				harness: upload.harness,
 				sessionKey: upload.sessionKey,
@@ -3269,7 +3326,7 @@ describe("transcript capture worker", () => {
 		};
 		const refused = await getDbAccessor().withWriteTxAsync((db) => {
 			try {
-				enqueueTranscriptCaptureInTx(db, prepared);
+				prepareCaptureAdmission(db, prepared);
 				return null;
 			} catch (error) {
 				if (!discardRejectedHookSnapshotInTx(db, prepared, error)) throw error;
@@ -3279,7 +3336,7 @@ describe("transcript capture worker", () => {
 		expect(refused).toMatchObject({ code: "transcript_record_too_large" });
 		await cleanupRejectedHookSnapshot(upload);
 		await expect(
-			getDbAccessor().withWriteTxAsync((db) => enqueueTranscriptCaptureInTx(db, { ...prepared, comparison: null })),
+			getDbAccessor().withWriteTxAsync((db) => prepareCaptureAdmission(db, { ...prepared, comparison: null })),
 		).rejects.toMatchObject({ code: "transcript_record_too_large" });
 		expect(
 			await getDbAccessor().withReadDbAsync((db) => ({
@@ -3900,7 +3957,7 @@ describe("transcript capture worker", () => {
 			);
 			await getDbAccessor().withWriteTxAsync((db) => {
 				db.exec("DROP TRIGGER fail_skill");
-				db.prepare("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01' WHERE agent_id = ?").run(
+				db.prepare("UPDATE transcript_capture_jobs SET next_attempt_at = '2020-01-01' WHERE agent_id = ?").run(
 					upload.agentId,
 				);
 			});

@@ -811,6 +811,32 @@ export async function dbOwnerCaptureTransition(
 	>,
 	options: DbOwnerSqlOptions,
 ): Promise<number> {
+	if (input.action === "settle") {
+		const deadlineMs = options.deadlineMs ?? 5_000;
+		const result = await submitWithAdmission<import("@signet/core-binding").DomainProgress>(
+			owner,
+			{
+				kind: "domain",
+				ownerKind: "transcript_capture_transition",
+				command: {
+					op: "capture.settleUpload",
+					payload: {
+						requestId: crypto.randomUUID(),
+						now: new Date().toISOString(),
+						deadlineMs,
+						actor: { kind: "scheduler" },
+						target: { kind: "workspace" },
+						input: {
+							page: { limit: 16, cursor: null },
+							...(input.idleBefore === undefined ? {} : { idleBefore: input.idleBefore }),
+						},
+					},
+				},
+			},
+			{ ...options, deadlineMs, lane: "write", estimatedWorkUnits: 4096 },
+		);
+		return result.changed;
+	}
 	return submitWithAdmission(
 		owner,
 		{ kind: "transcript_capture_transition", input },

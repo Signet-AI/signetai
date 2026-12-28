@@ -1,7 +1,7 @@
 import { stripInternalMemoryContext } from "@signet/core";
-import { createHash, randomUUID } from "node:crypto";
+import type { IsolationPrincipal, LiveCaptureAdmission } from "@signet/core-binding";
 import { getDbAccessor } from "../../db/owner/accessor";
-import { dbOwnerRecordLiveTurn, getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { nudgeTranscriptCaptureWorker, scheduleLiveSessionIndex } from "./worker";
 import {
 	captureTranscriptOwned,
@@ -14,6 +14,7 @@ import type { LiveTurnDropReason } from "./owner";
 import { ensureCanonicalTranscriptHistory } from "../store/session-transcripts";
 import { computeContent } from "../content/client";
 import type { TranscriptSourceFormat } from "../store/jsonl";
+import { currentLogSubject } from "../../runtime/logging/subject";
 
 export async function writeCanonicalTranscriptFromSnapshot(params: {
 	readonly basePath: string;
@@ -71,37 +72,63 @@ export async function enqueueLivePromptCapture(params: {
 	readonly project: string | null;
 	readonly userMessage: string;
 	readonly lastAssistantMessage?: string;
-}): Promise<{ readonly id: string; readonly captured: "pending" | "dropped" } | null> {
-	const turns = [
-		...(params.lastAssistantMessage
-			? [{ role: "assistant" as const, content: stripInternalMemoryContext(params.lastAssistantMessage) }]
-			: []),
-		{ role: "user" as const, content: stripInternalMemoryContext(params.userMessage) },
-	];
-	const captureId = randomUUID();
-	const transcript = formatLivePromptTranscript(params.userMessage, params.lastAssistantMessage);
-	const at = new Date().toISOString();
-	const intent = {
-		id: `tcj_${captureId.replaceAll("-", "")}`,
-		lifecycleToken: randomUUID(),
-		agentId: params.agentId,
-		harness: params.harness,
-		sessionKey: params.sessionKey,
-		project: params.project,
-		sourceIdentity: `live-turns:${captureId}`,
-		sourceSha256: createHash("sha256").update(transcript).digest("hex"),
-		transcript,
-		rawTranscript: JSON.stringify({ schema: "signet.live-turns.v1", author: params.author, turns }),
-		capturedAt: at,
-	};
-	const recorded = await dbOwnerRecordLiveTurn(
-		await getDbOwnerForAccessor(getDbAccessor()),
-		{ action: "record-turn", at, intent, inline: false, admit: true },
-		{ operation: "transcript-capture.record-turn", deadlineMs: 2_000 },
-	);
-	if (recorded === "rejected") return null;
-	nudgeTranscriptCaptureWorker(getDbAccessor());
-	return { id: intent.id, captured: recorded === "dropped" ? "dropped" : "pending" };
+	readonly principal?: IsolationPrincipal;
+	readonly compartmentId?: number | null;
+	readonly onAdmitted?: (wake: () => void) => void;
+}): Promise<LiveCaptureAdmission | null> {
+	const principal =
+		params.principal ??
+		(params.author.credential === "local" && params.author.userId === null ? ({ kind: "local" } as const) : null);
+	if (!principal) throw new Error("Live prompt capture requires an authorized principal");
+	const subject = currentLogSubject();
+	const compartment =
+		params.compartmentId ??
+		(subject?.agentId === params.agentId && subject.sessionKey === params.sessionKey ? subject.compartmentId : null);
+	if (compartment === "unresolved") throw new Error("Live prompt capture destination is unresolved");
+	const accessor = getDbAccessor();
+	const owner = await getDbOwnerForAccessor(accessor);
+	const deadlineMs = 2_000;
+	const assistant = params.lastAssistantMessage;
+	const recorded = await owner.submit<LiveCaptureAdmission | null>(
+		{
+			kind: "domain",
+			ownerKind: "transcript_capture_transition",
+			command: {
+				op: "capture.recordLivePrompt",
+				payload: {
+					requestId: crypto.randomUUID(),
+					now: new Date().toISOString(),
+					deadlineMs,
+					actor: { kind: "principal", principal },
+					target: {
+						kind: "agent",
+						scope: {
+							agentId: params.agentId,
+							project: params.project,
+							sessionKey: params.sessionKey,
+							compartmentId: compartment,
+						},
+					},
+					input: {
+						input: {
+							author: params.author,
+							basePath: params.basePath,
+							harness: params.harness,
+							userMessage: stripInternalMemoryContext(params.userMessage),
+							...(assistant === undefined ? {} : { lastAssistantMessage: stripInternalMemoryContext(assistant) }),
+						},
+					},
+				},
+			},
+		},
+		{ lane: "write", operation: "transcript-capture.record-turn", deadlineMs },
+	).result;
+	if (recorded) {
+		const wake = () => nudgeTranscriptCaptureWorker(accessor);
+		if (params.onAdmitted) params.onAdmitted(wake);
+		else wake();
+	}
+	return recorded;
 }
 
 export async function appendCanonicalLiveTranscriptTurns(params: {
