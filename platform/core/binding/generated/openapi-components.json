@@ -2118,6 +2118,70 @@
       "title": "ChunkEmbedding",
       "type": "object"
     },
+    "ClaimTemporalEdge": {
+      "additionalProperties": false,
+      "properties": {
+        "endAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "facet": {
+          "$ref": "#/components/schemas/ClaimTemporalFacet"
+        },
+        "metadata": {
+          "$ref": "#/components/schemas/ClaimTemporalMetadata"
+        },
+        "startAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "facet",
+        "startAt",
+        "metadata"
+      ],
+      "title": "ClaimTemporalEdge",
+      "type": "object"
+    },
+    "ClaimTemporalFacet": {
+      "enum": [
+        "occurred",
+        "valid"
+      ],
+      "title": "ClaimTemporalFacet",
+      "type": "string"
+    },
+    "ClaimTemporalMetadata": {
+      "additionalProperties": false,
+      "properties": {
+        "attributeId": {
+          "type": "string"
+        },
+        "precision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposalId": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "attributeId",
+        "proposalId"
+      ],
+      "title": "ClaimTemporalMetadata",
+      "type": "object"
+    },
     "ClassificationDefinition": {
       "properties": {
         "appliers": {
@@ -10220,9 +10284,15 @@
         },
         "premises": {
           "items": {
-            "$ref": "#/components/schemas/EvidenceRef"
+            "$ref": "#/components/schemas/LineagePremise"
           },
           "type": "array"
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -13331,6 +13401,29 @@
         "createdAt"
       ],
       "title": "LegacyImportSource",
+      "type": "object"
+    },
+    "LineagePremise": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/components/schemas/DomainEvidenceKind"
+        },
+        "sourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "LineagePremise",
       "type": "object"
     },
     "LiveCaptureAdmission": {
@@ -21470,8 +21563,23 @@
     "TemporalMemory": {
       "additionalProperties": false,
       "properties": {
+        "claimEdges": {
+          "items": {
+            "$ref": "#/components/schemas/ClaimTemporalEdge"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "memoryId": {
           "type": "string"
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "time": {
           "$ref": "#/components/schemas/MemoryTime"

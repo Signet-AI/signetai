@@ -5007,7 +5007,7 @@ describe("ontology proposals", () => {
 			return getDbAccessor().withReadDb((db) =>
 				db
 					.prepare(
-						`SELECT facet, start_at, end_at, metadata_json FROM temporal_edges
+						`SELECT facet, start_at, end_at, metadata_json, provenance_json FROM temporal_edges
 						 WHERE subject_type = 'memory' AND subject_id = ? ORDER BY facet`,
 					)
 					.all(memoryId),
@@ -5042,7 +5042,13 @@ describe("ontology proposals", () => {
 				start_at: "2023-03-19T00:00:00.000Z",
 				end_at: "2023-03-19T23:59:59.999Z",
 			});
-			expect(JSON.parse(String(edges[0]?.metadata_json))).toMatchObject({ attributeId: id, precision: "day" });
+			expect(JSON.parse(String(edges[0]?.metadata_json))).toEqual({
+				attributeId: id,
+				precision: "day",
+				proposalId: applied.proposal.id,
+				sourceId: null,
+			});
+			expect(JSON.parse(String(edges[0]?.provenance_json))).toEqual({ source: "dreaming.claim.occurred" });
 
 			const versions = await listClaimVersions(getDbAccessor(), {
 				agentId: "default",
