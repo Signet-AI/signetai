@@ -39,6 +39,7 @@ import {
 } from "@signet/core";
 import { watch } from "chokidar";
 import { Hono } from "hono";
+import { startBoardProjectionWake } from "./agents/board/board";
 import { resolveDaemonAgentId } from "./agents/identity/agent-id";
 import { yieldEvery } from "./runtime/concurrency/async-yield";
 import { createAuthMiddleware, createToken, requirePermission } from "./auth";
@@ -381,6 +382,7 @@ let reflectionWorkerHandle: ReflectionWorkerHandle | null = null;
 let embeddingTrackerHandle: EmbeddingTrackerHandle | null = null;
 let embeddingIndexMigrationHandle: EmbeddingIndexMigrationHandle | null = null;
 let vectorProjectionMaintenanceHandle: VectorProjectionMaintenanceHandle | null = null;
+let stopBoardProjectionWake: (() => Promise<void>) | null = null;
 let classificationResumption: ClassificationResumption | null = null;
 let vacuumConversionHandle: VacuumConversionHandle | null = null;
 let embeddingPromotionRestart: Promise<void> | null = null;
@@ -1766,9 +1768,7 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 		async () => {
 			logger.info("dreaming", "Dreaming owns all semantic writes; legacy extraction is retired");
 			if (!pipelinePaused) {
-				const deadLettered = await retireLegacyExtractionJobsAsync({
-					reason: "Dreaming cutover: legacy extraction worker not started",
-				});
+				const deadLettered = await retireLegacyExtractionJobsAsync();
 				if (deadLettered > 0) {
 					logger.info("dreaming", "Retired legacy extraction jobs", {
 						count: deadLettered,
@@ -2034,6 +2034,10 @@ async function cleanup() {
 	}
 	await stopContentCompute();
 	await stopPipelineRuntime();
+	await stopBoardProjectionWake?.().catch((error) =>
+		logger.warn("board", "Board projection wake stopped with an unsettled pass", { error: String(error) }),
+	);
+	stopBoardProjectionWake = null;
 	await classificationResumption?.stop();
 	classificationResumption = null;
 
@@ -2545,6 +2549,7 @@ async function main() {
 
 	if (!migrationIntegrityWritesBlocked) await syncAgentRoster(AGENTS_DIR);
 	else logger.warn("startup-recovery", "Skipping agent roster sync because database writes are fail-closed");
+	if (!migrationIntegrityWritesBlocked && !shuttingDown) stopBoardProjectionWake ??= startBoardProjectionWake();
 
 	invalidateTraversalCache();
 

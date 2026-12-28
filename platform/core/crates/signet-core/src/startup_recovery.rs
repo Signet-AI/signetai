@@ -52,7 +52,7 @@ fn recover_lease(
     let rows = tx.query(
         "UPDATE memory_jobs SET
          status=CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'pending' END,
-         leased_at=NULL, lease_token=NULL,
+         leased_at=NULL, lease_token=NULL, lease_expires_at=NULL, settled_request_id=NULL,
          failed_at=CASE WHEN attempts>=max_attempts THEN ? ELSE failed_at END,
          error=CASE WHEN attempts>=max_attempts THEN COALESCE(error,'lease expired before completion') ELSE error END,
          updated_at=?
@@ -321,7 +321,7 @@ pub fn startup_step(
             .and_then(Value::as_str)
             .ok_or_else(|| Error::Invalid("Recovery row requires a text identity".into()))?;
         if matches!(request.phase, RecoveryPhase::LeaseRepair) {
-            let changed = tx.query("UPDATE memory_jobs SET status=CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'pending' END, leased_at=NULL,lease_token=NULL,failed_at=CASE WHEN attempts>=max_attempts THEN ? ELSE failed_at END,error=CASE WHEN attempts>=max_attempts THEN COALESCE(error,'lease expired before completion') ELSE error END,updated_at=? WHERE id=? AND status='leased' AND (? IS NULL OR job_type=?) AND leased_at<? RETURNING status", Params::Positional(&[request.now.as_str().into(),request.now.as_str().into(),id.into(),Value::from(request.lease_job_type.as_deref()),Value::from(request.lease_job_type.as_deref()),Value::from(request.cutoff.as_deref())]))?;
+            let changed = tx.query("UPDATE memory_jobs SET status=CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'pending' END, leased_at=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,failed_at=CASE WHEN attempts>=max_attempts THEN ? ELSE failed_at END,error=CASE WHEN attempts>=max_attempts THEN COALESCE(error,'lease expired before completion') ELSE error END,updated_at=? WHERE id=? AND status='leased' AND (? IS NULL OR job_type=?) AND leased_at<? RETURNING status", Params::Positional(&[request.now.as_str().into(),request.now.as_str().into(),id.into(),Value::from(request.lease_job_type.as_deref()),Value::from(request.lease_job_type.as_deref()),Value::from(request.cutoff.as_deref())]))?;
             let dead = u64::from(changed.first("status").and_then(Value::as_str) == Some("dead"));
             response.dead = Some(response.dead.unwrap_or(0) + dead);
             response.pending = Some(response.pending.unwrap_or(0) + changed.len() as u64 - dead);
