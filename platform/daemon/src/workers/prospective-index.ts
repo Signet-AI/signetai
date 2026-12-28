@@ -269,6 +269,7 @@ export function startHintsWorker(deps: {
 				op: "job.renewHints",
 				payload: { ...header, input: { expiresAt: new Date(Date.now() + HINT_LEASE_MS).toISOString() } },
 			}).catch((error) => {
+				nextRecoveryAt = Date.now();
 				logger.warn("pipeline", "Hints lease renewal failed", { jobId: job.lease.jobId, error: String(error) });
 			});
 		}, HINT_LEASE_MS / 3);
@@ -309,6 +310,7 @@ export function startHintsWorker(deps: {
 
 	async function tick(): Promise<void> {
 		if (!running) return;
+		let delay = cfg.poll;
 		try {
 			if (isSystemPressureHigh()) return;
 			if (pendingWrite) {
@@ -365,14 +367,15 @@ export function startHintsWorker(deps: {
 				logger.debug("pipeline", "Prospective hint job settled", { memoryId: job.memory.id, hints: hints.length });
 			}
 		} catch (error) {
+			delay = Math.max(cfg.poll, 100);
 			logger.warn("pipeline", "Hints worker tick failed", { error: String(error) });
 		} finally {
-			if (running) schedule();
+			if (running) schedule(delay);
 			else if (pendingWrite) startDeferredDrain();
 		}
 	}
 
-	function schedule(): void {
+	function schedule(delay = cfg.poll): void {
 		if (!running) return;
 		timer = setTimeout(() => {
 			const current = tick();
@@ -385,7 +388,7 @@ export function startHintsWorker(deps: {
 					if (tickPromise === current) tickPromise = null;
 				},
 			);
-		}, cfg.poll);
+		}, delay);
 	}
 
 	async function drainPendingWrite(deadlineAt: number, logExpired = true): Promise<void> {
