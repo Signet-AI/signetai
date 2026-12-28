@@ -1233,13 +1233,18 @@ macro_rules! domain_registration {
                 $crate::domain_contract::DomainInput::$family($crate::domain_contract::$family_ty::$variant(payload)) => { let result: $response = $run(tx, permit, payload)?; serde_json::to_value(result).map_err(|error| $crate::Error::Invalid(error.to_string())) },
                 _ => Err($crate::Error::Invalid("Domain registration command mismatch".into())),
             }),
-            rehydrate: domain_registration!(@rehydrate $($rehydrate)?),
+            rehydrate: domain_registration!(@rehydrate $response $(, $rehydrate)?),
             #[cfg(feature = "typegen")]
             response_type: <$response as ts_rs::TS>::name,
         }
     };
-    (@rehydrate) => { None };
-    (@rehydrate $read:path) => { Some($read) };
+    (@rehydrate $response:ty) => { None };
+    (@rehydrate $response:ty, $read:path) => {
+        Some(|tx, permit| {
+            let result: $response = $read(tx, permit)?;
+            serde_json::to_value(result).map_err(|error| $crate::Error::Invalid(error.to_string()))
+        })
+    };
 }
 
 pub(crate) use domain_registration;

@@ -48,9 +48,20 @@ include!(concat!(env!("OUT_DIR"), "/registrations.rs"));
 pub fn write(directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut output = generated();
     let types = Config::default().with_large_int("number");
-    let records = signet_core::domain_contract::registrations()
-        .map(|entry| (entry.operation.name(), entry))
-        .collect::<BTreeMap<_, _>>();
+    use signet_core::domain_contract::{DomainOperation, registrations};
+    let mut records = BTreeMap::new();
+    for entry in registrations() {
+        let name = entry.operation.name();
+        assert!(
+            records.insert(name, entry).is_none(),
+            "Duplicate registration for {name}"
+        );
+    }
+    assert_eq!(
+        records.len(),
+        DomainOperation::ALL.len(),
+        "Missing domain registration"
+    );
     let record_type =
         |name: &str,
          field: fn(&signet_core::domain_contract::DomainRegistration, &Config) -> String| {
