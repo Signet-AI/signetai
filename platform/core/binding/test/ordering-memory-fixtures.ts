@@ -8,7 +8,39 @@ export function memoryFixtures({ handle, now }: Context): Fixtures {
 			"INSERT INTO memories(id,type,content,agent_id,visibility,created_at,updated_at,version) VALUES(?,'fact','memory write fixture','fixture','global',?,?,1)",
 		)
 		.run(memory, now, now);
+	const lineageMemory = "ordering-lineage-seed";
+	handle
+		.connection()
+		.prepare(
+			"INSERT INTO memories(id,type,content,agent_id,visibility,created_at,updated_at) VALUES(?,'fact','lineage fixture','fixture','global',?,?)",
+		)
+		.run(lineageMemory, now, now);
+	const sessionTarget = { kind: "agent", scope: { ...scope, sessionKey: "ordering-lineage" } } as const;
+	handle
+		.connection()
+		.prepare(
+			"INSERT INTO session_memories(id,session_key,agent_id,memory_id,source,final_score,rank,was_injected,created_at) VALUES ('ordering-feedback','ordering-lineage','fixture',?,'effective',0.5,0,1,?)",
+		)
+		.run(lineageMemory, now);
 	return {
+		"lineage.invalidate": () =>
+			payload({ op: "lineage.invalidate", input: { evidence: { kind: "memory", id: lineageMemory } } }),
+		"lineage.recordSessionCandidates": () =>
+			payload(
+				{
+					op: "lineage.recordSessionCandidates",
+					input: {
+						candidates: [{ id: lineageMemory, effScore: 0.5, source: "effective" }],
+						injectedIds: [lineageMemory],
+					},
+				},
+				local,
+				{ kind: "agent", scope: { ...scope, sessionKey: "ordering-candidate" } },
+			),
+		"lineage.trackFts": () =>
+			payload({ op: "lineage.trackFts", input: { memoryIds: [lineageMemory] } }, local, sessionTarget),
+		"lineage.sessionFeedback": () =>
+			payload({ op: "lineage.sessionFeedback", input: { feedback: { [lineageMemory]: 0.5 } } }, local, sessionTarget),
 		"memory.commitCompaction": () =>
 			payload(
 				{
