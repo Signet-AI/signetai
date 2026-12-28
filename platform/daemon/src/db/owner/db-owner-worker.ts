@@ -1940,20 +1940,48 @@ export function runDbOwnerWorker(): void {
 			return withBusyRetry(() => transitionTranscriptCaptureInTx(db, input), context);
 		}
 		if (job.request.kind === "transcript_capture_enqueue") {
-			const { enqueueTranscriptCaptureInTx, discardRejectedHookSnapshotInTx } = await import(
-				"../../transcripts/capture/owner"
-			);
+			if (job.lane !== "write") throw new Error("Capture enqueue requires a writable owner lane");
+			const { prepareCaptureAdmission, discardRejectedHookSnapshotInTx, TranscriptCaptureBacklogFullError } =
+				await import("../../transcripts/capture/owner");
 			const input = job.request.input;
-			const result = withBusyRetry(() => {
-				try {
-					return { ok: true, value: enqueueTranscriptCaptureInTx(db, input) } as const;
-				} catch (error) {
+			try {
+				const ready = prepareCaptureAdmission(db, input);
+				if (ready.kind === "receipt") return ready.id;
+				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+				const deadlineMs = context.deadlineAt - Date.now();
+				if (deadlineMs <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Capture enqueue deadline exceeded");
+				const prepared = {
+					...ready.prepared,
+					comparison: ready.prepared.comparison ?? null,
+					input: {
+						...ready.prepared.input,
+						workspaceRoots: [...ready.prepared.input.workspaceRoots],
+					},
+				};
+				const { agentId, project, sessionKey } = prepared.input;
+				const payload = {
+					requestId: job.id,
+					now: new Date().toISOString(),
+					deadlineMs,
+					actor: { kind: "principal", principal: { kind: "local" } },
+					target: { kind: "agent", scope: { agentId, project, sessionKey, compartmentId: null } },
+					input: { prepared },
+				} as const;
+				const command: DomainCommand = prepared.input.upload
+					? { op: "capture.enqueueHook", payload }
+					: { op: "capture.enqueue", payload };
+				const result = domainCommand(coreHandle, command, ownerAdmission(command, job));
+				context.committed = true;
+				return result;
+			} catch (error) {
+				if (error instanceof Error && error.message === "inline transcript capture budget exceeded (67108864 bytes)")
+					throw new TranscriptCaptureBacklogFullError(64 * 1024 * 1024);
+				const discarded = withBusyRetry(() => {
 					if (!discardRejectedHookSnapshotInTx(db, input, error)) throw error;
-					return { ok: false, error } as const;
-				}
-			}, context);
-			if (!result.ok) throw result.error;
-			return result.value;
+					return error;
+				}, context);
+				throw discarded;
+			}
 		}
 
 		if (job.request.kind === "session_transcript_capture") {
