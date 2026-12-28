@@ -394,10 +394,14 @@ export async function readClientTranscriptFile(
 
 export const CLIENT_TRANSCRIPT_CHUNK_BYTES = 256 * 1024;
 export const CLIENT_TRANSCRIPT_MAX_LINE_BYTES = 64 * 1024 * 1024;
-export const CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES = 64 * 1024 * 1024;
+export const CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES = 256 * 1024 * 1024;
 
 export function oversizedTranscript(part: "line" | "conversation"): ClientTranscriptRefusedError {
-	return new ClientTranscriptRefusedError("too_large", `transcript file refused: too_large (${part} exceeds 64 MiB)`);
+	const limit = part === "line" ? CLIENT_TRANSCRIPT_MAX_LINE_BYTES : CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES;
+	return new ClientTranscriptRefusedError(
+		"too_large",
+		`transcript file refused: too_large (${part} exceeds ${limit / 1024 / 1024} MiB)`,
+	);
 }
 
 export async function withClientTranscriptChunks<T>(
