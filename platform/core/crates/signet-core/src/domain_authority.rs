@@ -368,10 +368,10 @@ pub fn authorize_read_in_tx(
     };
     require_permission(&authority, permission)?;
     require_project(&authority, header.target.project.as_deref())?;
-    if op == DomainOperation::ReadAgentPurge {
-        if authority.bound_agent_id().is_some() || authority.allowed_projects().is_some() {
-            return Err(Error::Isolation(IsolationErrorCode::Permission));
-        }
+    if op == DomainOperation::ReadAgentPurge
+        && (authority.bound_agent_id().is_some() || authority.allowed_projects().is_some())
+    {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
     let scope = resolve_scope_in_tx(tx, &authority, &header.reader)?;
     let mut admitted = permit(
