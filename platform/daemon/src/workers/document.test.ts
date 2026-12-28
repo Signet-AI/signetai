@@ -9,7 +9,7 @@ import { closeDbAccessor, getDbAccessor, runWriteTxAsync, type WriteDb } from ".
 import { closeDbOwner } from "../db/owner/runtime";
 import { ensureEmbeddingIndexState } from "../embeddings/index/state";
 import { createConcurrencyAdmission } from "../runtime/concurrency/admission";
-import { admitDocument } from "../sources/imports/document-admission";
+import { admitDocument, deleteDocument } from "../sources/imports/document-admission";
 import { startDocumentWorker } from "./document";
 
 let directory = "";
@@ -73,6 +73,47 @@ function jobStatus(id: string): Promise<unknown> {
 }
 
 describe("document worker admission", () => {
+	it("does not commit a provider result after native document deletion", async () => {
+		const accessor = getDbAccessor();
+		const documentId = "deleted-during-provider";
+		const agentId = "document-deletion-agent";
+		await runWriteTxAsync(accessor, (db) => insertDocumentJob(db, documentId, agentId, "document content"));
+		const providerStarted = Promise.withResolvers<void>();
+		const providerResult = Promise.withResolvers<number[] | null>();
+		const worker = startDocumentWorker({
+			accessor,
+			embeddingCfg,
+			pipelineCfg: workerConfig(),
+			fetchEmbedding: async () => {
+				providerStarted.resolve();
+				return providerResult.promise;
+			},
+		});
+		try {
+			await providerStarted.promise;
+			expect(
+				await deleteDocument(accessor, {
+					requestId: "delete-during-provider",
+					now: new Date().toISOString(),
+					deadlineMs: 5_000,
+					actor: { kind: "principal", principal: { kind: "local" } },
+					target: { kind: "agent", scope: { agentId, project: null, compartmentId: null, sessionKey: null } },
+					input: { documentId, reason: "deleted mid-chunk", changedBy: "document-api" },
+				}),
+			).toEqual({ changed: 0 });
+		} finally {
+			providerResult.resolve([1]);
+			await worker.stop();
+		}
+		await accessor.withReadDbAsync(async (db) => {
+			expect(db.prepare("SELECT status, error FROM documents WHERE id=?").get(documentId)).toEqual({
+				status: "deleted",
+				error: "deleted mid-chunk",
+			});
+			expect(db.prepare("SELECT memory_id FROM document_memories WHERE document_id=?").all(documentId)).toEqual([]);
+			expect(db.prepare("SELECT id FROM memories WHERE agent_id=?").all(agentId)).toEqual([]);
+		});
+	});
 	it("preserves the original configured cap when URL admission deduplicates", async () => {
 		const accessor = getDbAccessor();
 		const agentId = "document-owner";
@@ -138,6 +179,70 @@ describe("document worker admission", () => {
 			}
 		});
 	}
+
+	it("preserves surrogate pairs across native chunk offsets", async () => {
+		const accessor = getDbAccessor();
+		await runWriteTxAsync(accessor, (db) => insertDocumentJob(db, "unicode-doc", "unicode-agent", "ABC😀DEF"));
+		const cfg = workerConfig();
+		const worker = startDocumentWorker({
+			accessor,
+			embeddingCfg,
+			pipelineCfg: { ...cfg, documents: { ...cfg.documents, chunkSize: 4 } },
+			fetchEmbedding: async () => null,
+		});
+		try {
+			await waitFor(async () => (await jobStatus("unicode-doc-job")) === "completed");
+			expect(
+				await accessor.withReadDbAsync(async (db) =>
+					db
+						.prepare(
+							"SELECT m.content FROM document_memories l JOIN memories m ON m.id=l.memory_id WHERE l.document_id='unicode-doc' ORDER BY l.chunk_index",
+						)
+						.all(),
+				),
+			).toEqual([{ content: "ABC😀" }, { content: "DEF" }]);
+		} finally {
+			await worker.stop();
+		}
+	});
+
+	it("discards the old vector when the embedding profile changes during provider work", async () => {
+		const accessor = getDbAccessor();
+		const oldProfile: EmbeddingConfig = { provider: "ollama", model: "old-model", dimensions: 3, base_url: "" };
+		const newProfile = { ...oldProfile, model: "new-model" };
+		await runWriteTxAsync(accessor, (db) => {
+			insertDocumentJob(db, "profile-witness", "profile-agent", "An original chunk with a delayed embedding");
+			db.exec("DELETE FROM embedding_index_state");
+			ensureEmbeddingIndexState(db, oldProfile);
+		});
+		const providerStarted = Promise.withResolvers<void>();
+		const providerResult = Promise.withResolvers<number[]>();
+		const worker = startDocumentWorker({
+			accessor,
+			embeddingCfg: oldProfile,
+			pipelineCfg: workerConfig(),
+			fetchEmbedding: async () => {
+				providerStarted.resolve();
+				return providerResult.promise;
+			},
+		});
+		try {
+			await providerStarted.promise;
+			await runWriteTxAsync(accessor, (db) => {
+				db.exec("DELETE FROM embedding_index_state");
+				ensureEmbeddingIndexState(db, newProfile);
+			});
+			providerResult.resolve([1, 0, 0]);
+			await waitFor(async () => (await jobStatus("profile-witness-job")) === "completed");
+			await accessor.withReadDbAsync(async (db) => {
+				expect(db.prepare("SELECT count(*) n FROM document_memories").get()).toEqual({ n: 1 });
+				expect(db.prepare("SELECT count(*) n FROM embeddings").get()).toEqual({ n: 0 });
+			});
+		} finally {
+			providerResult.resolve([1, 0, 0]);
+			await worker.stop();
+		}
+	});
 
 	it("inherits the stored document compartment and author on chunk evidence", async () => {
 		const accessor = getDbAccessor();

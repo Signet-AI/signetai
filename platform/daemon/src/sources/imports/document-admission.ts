@@ -1,4 +1,4 @@
-import type { DocumentAdmission, DomainRequests } from "@signet/core-binding";
+import type { ChangedRows, DocumentAdmission, DomainRequests } from "@signet/core-binding";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import type { DbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
@@ -83,5 +83,16 @@ export async function admitDocument(
 	return await owner.submit<DocumentAdmission>(
 		{ kind: "domain", ownerKind: "document_admission", command: { op: "job.admitDocument", payload } },
 		{ operation: "documents.admit", lane: "write", deadlineMs, estimatedWorkUnits: 2 },
+	).result;
+}
+
+export async function deleteDocument(
+	accessor: DbAccessor,
+	payload: DomainRequests["job.deleteDocument"],
+): Promise<ChangedRows> {
+	const owner = await getDbOwnerForAccessor(accessor);
+	return await owner.submit<ChangedRows>(
+		{ kind: "domain", ownerKind: "domain_job", command: { op: "job.deleteDocument", payload } },
+		{ operation: "documents.delete", lane: "write", deadlineMs: payload.deadlineMs, estimatedWorkUnits: 8 },
 	).result;
 }

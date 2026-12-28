@@ -1,12 +1,22 @@
 import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
 
-import type { Connection as Database } from "@signet/core-binding";
+import { type Connection as Database, openConnection } from "@signet/core-binding";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { compartmentFor } from "@signet/core";
 import type { PipelineHintsConfig } from "@signet/core";
 import { type MigrationDb, runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
 import { DbWriteQueueFullError, type DbAccessor, type ReadDb, type WriteDb } from "../db/owner/accessor";
-import { DbOwnerDiedError } from "../db/owner/client";
+import {
+	createDbOwnerClient,
+	type DbOwnerClient,
+	type DbOwnerJobHandle,
+	type DbOwnerSubmitOptions,
+	DbOwnerDiedError,
+} from "../db/owner/client";
+import type { DbOwnerRequest } from "../db/owner/protocol";
 import { DEFAULT_PIPELINE_V2 } from "../config/memory-config";
 import { loadPipelineConfig } from "../config/memory-config";
 import { enqueueHintsJob, generateHints, HINTS_WORKER_STOP_GRACE_MS, startHintsWorker } from "./prospective-index";
@@ -67,6 +77,10 @@ const HINTS_CFG: PipelineHintsConfig = {
 	maxTokens: 256,
 	poll: 10,
 };
+
+function prioritizeJob(db: Database, memoryId: string): void {
+	db.prepare("UPDATE memory_jobs SET created_at='2000-01-01T00:00:00.000Z' WHERE memory_id=?").run(memoryId);
+}
 
 function getHints(db: Database, memoryId: string): string[] {
 	return (
@@ -273,17 +287,58 @@ function throwingProvider(): LlmProvider {
 describe("prospective-index", () => {
 	let db: Database;
 	let accessor: DbAccessor;
+	let owner: DbOwnerClient;
+	let dir: string;
 
-	beforeEach(() => {
-		db = createMigrationDb(":memory:");
+	beforeEach(async () => {
+		dir = mkdtempSync(join(tmpdir(), "signet-hints-worker-"));
+		const dbPath = join(dir, "memory.db");
+		const seed = createMigrationDb(dbPath);
+		try {
+			runMigrations(seed as unknown as MigrationDb);
+		} finally {
+			seed.close();
+		}
+		owner = createDbOwnerClient({ dbPath });
+		await owner.initialize(dir);
+		const joinEpoch = owner.health().coreEpoch;
+		if (joinEpoch === undefined || joinEpoch === null) throw new Error("hint test owner has no epoch");
+		db = openConnection(dbPath, {
+			joinEpoch,
+			lock: "external",
+			networkFilesystem: false,
+			now: new Date().toISOString(),
+		});
 		db.exec("PRAGMA foreign_keys = ON");
-		runMigrations(db as unknown as MigrationDb);
 		accessor = makeAccessor(db);
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await owner.close();
 		db.close();
+		rmSync(dir, { recursive: true, force: true });
 	});
+
+	function faultOwner(
+		fault: (operation: string) => Error | "commit-then-die" | "hang" | undefined,
+	): Pick<DbOwnerClient, "submit"> {
+		return {
+			submit<Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions): DbOwnerJobHandle<Result> {
+				const outcome = fault(options.operation);
+				if (outcome instanceof Error) throw outcome;
+				if (outcome === "hang")
+					return { jobId: "hung", result: new Promise<Result>(() => undefined), cancel: () => undefined };
+				const handle = owner.submit<Result>(request, options);
+				if (outcome !== "commit-then-die") return handle;
+				return {
+					...handle,
+					result: handle.result.then(() => {
+						throw new DbOwnerDiedError();
+					}),
+				};
+			},
+		};
+	}
 
 	describe("generateHints", () => {
 		it("requests the configured hints.maxTokens (#2365)", async () => {
@@ -429,7 +484,7 @@ describe("prospective-index", () => {
 					return true;
 				},
 			};
-			const handle = startHintsWorker({ accessor, provider, pipelineCfg: pipelineCfg() });
+			const handle = startHintsWorker({ accessor, owner, provider, pipelineCfg: pipelineCfg() });
 			try {
 				await waitFor(
 					() => getJob(db, firstId)?.status === "completed" && getJob(db, secondId)?.status === "completed",
@@ -452,26 +507,13 @@ describe("prospective-index", () => {
 			});
 
 			let writeCalls = 0;
-			const crashAfterCommitAccessor: DbAccessor = {
-				...accessor,
-				async withWriteTxAsync<T>(fn: (wdb: WriteDb) => T): Promise<T> {
-					writeCalls += 1;
-					db.exec("BEGIN IMMEDIATE");
-					try {
-						const result = fn(db as unknown as WriteDb);
-						db.exec("COMMIT");
-						if (writeCalls === 1) throw new DbOwnerDiedError();
-						return result;
-					} catch (error) {
-						try {
-							db.exec("ROLLBACK");
-						} catch {}
-						throw error;
-					}
-				},
-			};
+			const crashAfterCommitOwner = faultOwner(() => {
+				writeCalls++;
+				return writeCalls === 1 ? "commit-then-die" : undefined;
+			});
 			const handle = startHintsWorker({
-				accessor: crashAfterCommitAccessor,
+				accessor,
+				owner: crashAfterCommitOwner,
 				provider: emptyProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -509,10 +551,14 @@ describe("prospective-index", () => {
 					return true;
 				},
 			};
-			const first = startHintsWorker({ accessor, provider, pipelineCfg: pipelineCfg() });
-			const second = startHintsWorker({ accessor, provider, pipelineCfg: pipelineCfg() });
+			const first = startHintsWorker({ accessor, owner, provider, pipelineCfg: pipelineCfg() });
+			const second = startHintsWorker({ accessor, owner, provider, pipelineCfg: pipelineCfg() });
 			try {
 				await waitFor(() => calls === 1 && getJob(db, memoryId)?.status === "leased", 2_000);
+				const lease = db
+					.prepare("SELECT lease_generation, lease_expires_at FROM memory_jobs WHERE memory_id=?")
+					.get(memoryId);
+				expect(lease).toMatchObject({ lease_generation: 1, lease_expires_at: expect.any(String) });
 				release();
 				await waitFor(() => getJob(db, memoryId)?.status === "completed", 2_000);
 			} finally {
@@ -562,13 +608,16 @@ describe("prospective-index", () => {
 				},
 			};
 
-			const old = startHintsWorker({ accessor, provider: oldProvider, pipelineCfg: pipelineCfg() });
+			const old = startHintsWorker({ accessor, owner, provider: oldProvider, pipelineCfg: pipelineCfg() });
 			try {
 				await waitFor(() => oldStarted && getJob(db, mid)?.status === "leased", 2_000);
 				await old.stop();
 
+				const expire = db.prepare("UPDATE memory_jobs SET lease_expires_at=? WHERE memory_id=?");
+				expire.run("2000-01-01T00:00:00.000Z", mid);
 				const fresh = startHintsWorker({
 					accessor,
+					owner,
 					provider: freshProvider,
 					pipelineCfg: pipelineCfg(),
 					recoverLeasesOnStart: true,
@@ -603,6 +652,88 @@ describe("prospective-index", () => {
 			expect(getHints(db, mid)).toEqual(["Where does the replacement worker's hint belong?"]);
 		});
 
+		it("rejects a late hint result after an expired lease is reallocated", async () => {
+			const mid = crypto.randomUUID();
+			insertMemory(db, mid, "memory for a restart lease race");
+			enqueueHintsJob(db as unknown as WriteDb, mid, "memory for a restart lease race");
+
+			let oldStarted = false;
+			let freshStarted = false;
+			let releaseOld: () => void = () => undefined;
+			let releaseFresh: () => void = () => undefined;
+			const oldGate = new Promise<void>((resolve) => {
+				releaseOld = () => resolve();
+			});
+			const freshGate = new Promise<void>((resolve) => {
+				releaseFresh = () => resolve();
+			});
+			const oldProvider: LlmProvider = {
+				name: "mock-old-worker",
+				async generate() {
+					oldStarted = true;
+					await oldGate;
+					return "Where does the old worker's hint belong?";
+				},
+				async available() {
+					return true;
+				},
+			};
+			const freshProvider: LlmProvider = {
+				name: "mock-fresh-worker",
+				async generate() {
+					freshStarted = true;
+					await freshGate;
+					return "Where does the replacement worker's hint belong?";
+				},
+				async available() {
+					return true;
+				},
+			};
+
+			const old = startHintsWorker({ accessor, owner, provider: oldProvider, pipelineCfg: pipelineCfg() });
+			try {
+				await waitFor(() => oldStarted && getJob(db, mid)?.status === "leased", 2_000);
+
+				const expire = db.prepare("UPDATE memory_jobs SET lease_expires_at=? WHERE memory_id=?");
+				expire.run("2000-01-01T00:00:00.000Z", mid);
+				const fresh = startHintsWorker({
+					accessor,
+					owner,
+					provider: freshProvider,
+					pipelineCfg: pipelineCfg(),
+					recoverLeasesOnStart: true,
+				});
+				try {
+					await waitFor(
+						() => freshStarted && getJob(db, mid)?.status === "leased" && getJob(db, mid)?.attempts === 2,
+						2_000,
+					);
+					const replacement = getJob(db, mid);
+					expect(replacement?.lease_token).toBeTruthy();
+
+					releaseOld();
+					await new Promise((resolve) => setTimeout(resolve, 50));
+					expect(getJob(db, mid)).toMatchObject({
+						status: "leased",
+						attempts: 2,
+						lease_token: replacement?.lease_token,
+					});
+
+					expect(getHints(db, mid)).toEqual([]);
+					releaseFresh();
+					await waitFor(() => getJob(db, mid)?.status === "completed", 2_000);
+				} finally {
+					releaseFresh();
+					await fresh.stop();
+				}
+			} finally {
+				releaseOld();
+				await old.stop();
+			}
+
+			expect(getHints(db, mid)).toEqual(["Where does the replacement worker's hint belong?"]);
+		});
+
 		it("processes a job and writes hints to memory_hints", async () => {
 			const mid = crypto.randomUUID();
 			insertMemory(db, mid, "Caroline moved from Portland to Seattle in 2019");
@@ -613,6 +744,7 @@ describe("prospective-index", () => {
 
 			const handle = startHintsWorker({
 				accessor,
+				owner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -636,18 +768,15 @@ describe("prospective-index", () => {
 
 			let asyncWriteCalls = 0;
 			let completionAttempts = 0;
-			const flakyAccessor: DbAccessor = {
-				...accessor,
-				withWriteTxAsync<T>(fn: (db: WriteDb) => T): Promise<T> {
-					asyncWriteCalls++;
-					if (asyncWriteCalls >= 2) completionAttempts++;
-					if (asyncWriteCalls === 2) return Promise.reject(new DbWriteQueueFullError());
-					return accessor.withWriteTxAsync(fn);
-				},
-			};
+			const flakyOwner = faultOwner((operation) => {
+				asyncWriteCalls++;
+				if (operation.endsWith(".job.settleHints")) completionAttempts++;
+				return asyncWriteCalls === 2 ? new DbWriteQueueFullError() : undefined;
+			});
 
 			const handle = startHintsWorker({
-				accessor: flakyAccessor,
+				accessor,
+				owner: flakyOwner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -669,17 +798,11 @@ describe("prospective-index", () => {
 			enqueueHintsJob(db as unknown as WriteDb, mid, "Caroline moved from Portland to Seattle in 2019");
 
 			let asyncWriteCalls = 0;
-			const flakyAccessor: DbAccessor = {
-				...accessor,
-				withWriteTxAsync<T>(fn: (db: WriteDb) => T): Promise<T> {
-					asyncWriteCalls++;
-					if (asyncWriteCalls === 2) return Promise.reject(new DbWriteQueueFullError());
-					return accessor.withWriteTxAsync(fn);
-				},
-			};
+			const flakyOwner = faultOwner(() => (++asyncWriteCalls === 2 ? new DbWriteQueueFullError() : undefined));
 
 			const handle = startHintsWorker({
-				accessor: flakyAccessor,
+				accessor,
+				owner: flakyOwner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg({ ...HINTS_CFG, poll: 1000 }),
 			});
@@ -702,13 +825,13 @@ describe("prospective-index", () => {
 			insertMemory(db, secondId, "memory after malformed payload");
 			enqueueHintsJob(db as unknown as WriteDb, firstId, "malformed payload memory");
 			enqueueHintsJob(db as unknown as WriteDb, secondId, "memory after malformed payload");
-			db.prepare("UPDATE memory_jobs SET payload = ? WHERE memory_id = ? AND job_type = 'prospective_index'").run(
-				"not-json",
-				firstId,
-			);
+			db.prepare(
+				"UPDATE memory_jobs SET payload = ?, created_at = '2000-01-01T00:00:00.000Z' WHERE memory_id = ? AND job_type = 'prospective_index'",
+			).run("not-json", firstId);
 
 			const handle = startHintsWorker({
 				accessor,
+				owner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -741,19 +864,16 @@ describe("prospective-index", () => {
 				enqueueHintsJob(wdb, firstId, "first permanently failing memory");
 				enqueueHintsJob(wdb, secondId, "second memory after terminal failure");
 			});
+			prioritizeJob(db, firstId);
 
 			let asyncWriteCalls = 0;
-			const terminalFailureAccessor: DbAccessor = {
-				...accessor,
-				withWriteTxAsync<T>(fn: (db: WriteDb) => T): Promise<T> {
-					asyncWriteCalls++;
-					if (asyncWriteCalls === 2) return Promise.reject(new Error("permanent transaction failure"));
-					return accessor.withWriteTxAsync(fn);
-				},
-			};
+			const terminalFailureOwner = faultOwner(() =>
+				++asyncWriteCalls === 2 ? new Error("permanent transaction failure") : undefined,
+			);
 
 			const handle = startHintsWorker({
-				accessor: terminalFailureAccessor,
+				accessor,
+				owner: terminalFailureOwner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -777,29 +897,28 @@ describe("prospective-index", () => {
 				enqueueHintsJob(wdb, firstId, "terminally unavailable memory");
 				enqueueHintsJob(wdb, secondId, "memory after lease recovery");
 			});
+			prioritizeJob(db, firstId);
 
 			let asyncWriteCalls = 0;
 			let failureTransitionAttempts = 0;
 			let recoveryAttempts = 0;
-			const unavailableAccessor: DbAccessor = {
-				...accessor,
-				withWriteTxAsync<T>(fn: (db: WriteDb) => T): Promise<T> {
-					asyncWriteCalls++;
-					if (asyncWriteCalls === 2) return Promise.reject(new Error("completion transaction failure"));
-					if (asyncWriteCalls === 3) {
-						failureTransitionAttempts++;
-						return Promise.reject(new Error("failure transition unavailable"));
-					}
-					return accessor.withWriteTxAsync(fn);
-				},
-				withWriteDbAsync<T>(fn: (db: WriteDb) => T): Promise<T> {
+			const unavailableOwner = faultOwner((operation) => {
+				if (operation.endsWith(".recover")) {
 					recoveryAttempts++;
-					return accessor.withWriteDbAsync(fn);
-				},
-			};
+					return undefined;
+				}
+				asyncWriteCalls++;
+				if (asyncWriteCalls === 2) return new Error("completion transaction failure");
+				if (asyncWriteCalls === 3) {
+					failureTransitionAttempts++;
+					return new Error("failure transition unavailable");
+				}
+				return undefined;
+			});
 
 			const handle = startHintsWorker({
-				accessor: unavailableAccessor,
+				accessor,
+				owner: unavailableOwner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -823,25 +942,23 @@ describe("prospective-index", () => {
 			insertMemory(db, secondId, "memory after unavailable recovery");
 			enqueueHintsJob(db as unknown as WriteDb, firstId, "memory with unavailable recovery");
 			enqueueHintsJob(db as unknown as WriteDb, secondId, "memory after unavailable recovery");
+			prioritizeJob(db, firstId);
 
 			let asyncWriteCalls = 0;
 			let recoveryAttempts = 0;
-			const unavailableAccessor: DbAccessor = {
-				...accessor,
-				withWriteTxAsync<T>(fn: (db: WriteDb) => T): Promise<T> {
-					asyncWriteCalls++;
-					if (asyncWriteCalls === 2) return Promise.reject(new Error("completion transaction unavailable"));
-					if (asyncWriteCalls === 3) return Promise.reject(new Error("failure transition unavailable"));
-					return accessor.withWriteTxAsync(fn);
-				},
-				withWriteDbAsync<T>(_fn: (db: WriteDb) => T): Promise<T> {
+			const unavailableOwner = faultOwner((operation) => {
+				if (operation.endsWith(".recover")) {
 					recoveryAttempts++;
-					return Promise.reject(new Error("lease recovery unavailable"));
-				},
-			};
+					return new Error("lease recovery unavailable");
+				}
+				asyncWriteCalls++;
+				if (asyncWriteCalls === 2) return new Error("completion transaction unavailable");
+				return asyncWriteCalls === 3 ? new Error("failure transition unavailable") : undefined;
+			});
 
 			const handle = startHintsWorker({
-				accessor: unavailableAccessor,
+				accessor,
+				owner: unavailableOwner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -882,15 +999,11 @@ describe("prospective-index", () => {
 			};
 
 			let recoveryAttempts = 0;
-			const flakyRecoveryAccessor: DbAccessor = {
-				...accessor,
-				withWriteDbAsync<T>(fn: (db: WriteDb) => T): Promise<T> {
-					recoveryAttempts++;
-					if (recoveryAttempts === 1) return Promise.reject(new DbWriteQueueFullError());
-					return accessor.withWriteDbAsync(fn);
-				},
-			};
-			const handle = startHintsWorker({ accessor: flakyRecoveryAccessor, provider, pipelineCfg: pipelineCfg() });
+			const flakyRecoveryOwner = faultOwner((operation) => {
+				if (operation.endsWith(".job.releaseHints") && ++recoveryAttempts === 1) return new DbWriteQueueFullError();
+				return undefined;
+			});
+			const handle = startHintsWorker({ accessor, owner: flakyRecoveryOwner, provider, pipelineCfg: pipelineCfg() });
 			try {
 				await waitFor(() => generationStarted, 2_000);
 				const startedAt = Date.now();
@@ -914,17 +1027,11 @@ describe("prospective-index", () => {
 			enqueueHintsJob(db as unknown as WriteDb, mid, "memory with a stuck completion");
 
 			let asyncWriteCalls = 0;
-			const stuckAccessor: DbAccessor = {
-				...accessor,
-				withWriteTxAsync<T>(fn: (db: WriteDb) => T): Promise<T> {
-					asyncWriteCalls++;
-					if (asyncWriteCalls === 2) return new Promise<T>(() => {});
-					return accessor.withWriteTxAsync(fn);
-				},
-			};
+			const stuckOwner = faultOwner(() => (++asyncWriteCalls === 2 ? "hang" : undefined));
 
 			const handle = startHintsWorker({
-				accessor: stuckAccessor,
+				accessor,
+				owner: stuckOwner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -950,6 +1057,7 @@ describe("prospective-index", () => {
 
 			const handle = startHintsWorker({
 				accessor,
+				owner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -975,6 +1083,7 @@ describe("prospective-index", () => {
 
 			const handle = startHintsWorker({
 				accessor,
+				owner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -1004,6 +1113,7 @@ describe("prospective-index", () => {
 
 			const handle = startHintsWorker({
 				accessor,
+				owner,
 				provider: emptyProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -1019,6 +1129,7 @@ describe("prospective-index", () => {
 		it("returns a no-op handle when hints are disabled", () => {
 			const handle = startHintsWorker({
 				accessor,
+				owner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg({ ...HINTS_CFG, enabled: false }),
 			});
@@ -1036,6 +1147,7 @@ describe("prospective-index", () => {
 
 			const handle = startHintsWorker({
 				accessor,
+				owner,
 				provider: cleanProvider(),
 				pipelineCfg: pipelineCfg(),
 			});
@@ -1060,6 +1172,7 @@ describe("prospective-index", () => {
 
 			const handle = startHintsWorker({
 				accessor,
+				owner,
 				provider: throwingProvider(),
 				pipelineCfg: pipelineCfg(),
 			});

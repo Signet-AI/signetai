@@ -1180,7 +1180,10 @@ function projectionHeader(actor: DomainWriteHeader["actor"], target: DomainWrite
 
 let drainFlight: Promise<number> | null = null;
 
-export async function drainBoardProjections(limit: number = BOARD_LIMITS.projectionBatch): Promise<number> {
+export async function drainBoardProjections(
+	limit: number = BOARD_LIMITS.projectionBatch,
+	workloadClass: "maintenance" | "foreground" = "foreground",
+): Promise<number> {
 	if (drainFlight) return await drainFlight;
 	drainFlight = (async () => {
 		const owner = await getDbOwner();
@@ -1199,7 +1202,13 @@ export async function drainBoardProjections(limit: number = BOARD_LIMITS.project
 		): Promise<Result> =>
 			owner.submit<Result>(
 				{ kind: "domain", ownerKind: "domain_job", command },
-				{ operation: command.op, lane: "write", deadlineMs: command.payload.deadlineMs, estimatedWorkUnits: 4 },
+				{
+					operation: command.op,
+					lane: "write",
+					workloadClass,
+					deadlineMs: command.payload.deadlineMs,
+					estimatedWorkUnits: 4,
+				},
 			).result;
 		const batchSize = clamp(limit, BOARD_LIMITS.projectionBatch, 1, 100);
 		await submit<DomainProgress>({
@@ -1268,7 +1277,7 @@ export async function drainBoardProjections(limit: number = BOARD_LIMITS.project
 
 export function startBoardProjectionWake(intervalMs = 5_000): () => Promise<void> {
 	const wake = () => {
-		void drainBoardProjections().catch((error) =>
+		void drainBoardProjections(BOARD_LIMITS.projectionBatch, "maintenance").catch((error) =>
 			logger.warn("board", "Board projection wake failed", {
 				error: String(error),
 			}),

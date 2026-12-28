@@ -12,8 +12,8 @@ use crate::{Error, Params, Result, Rows, Value};
 mod board;
 
 parent_kernels! {
-    "job.applyDocumentChunk", apply_document_chunk_in_tx, ApplyDocumentChunkPayload, MemoryRevision, "job.applyDocumentChunk";
-    "job.purgeDocument", purge_document_in_tx, DocumentDeletion, DomainProgress, "purge_document";
+    "job.applyDocumentChunk", apply_document_chunk_in_tx, ApplyDocumentChunkPayload, MemoryRevision, "job.applyDocumentChunk", apply_document_chunk_parent;
+    "job.purgeDocument", purge_document_in_tx, DocumentDeletion, DomainProgress, "purge_document", purge_document;
     "job.cancelBoardProjection", cancel_board_projection_in_tx, BoardProjectionDeletion, ChangedRows, "cancel_board_projection", board::cancel;
 }
 
@@ -367,6 +367,104 @@ fn advance_document(
     })
 }
 
+fn authorize_document_chunk(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &ApplyDocumentChunkPayload,
+) -> Result<()> {
+    let lease = document_witness(permit)?;
+    let scope = permit.scope()?;
+    let chunk = &payload.input;
+    let width = chunk.end_offset.checked_sub(chunk.start_offset);
+    if chunk.content.trim().is_empty()
+        || chunk.content.len() > 2_000_000
+        || width.map(u64::from) != Some(chunk.content.encode_utf16().count() as u64)
+        || crate::normalization::normalize_and_hash_content(chunk.content.clone()).content_hash
+            != chunk.content_hash
+    {
+        return Err(invalid("Invalid document chunk or offsets"));
+    }
+    if tx.query(
+        "SELECT 1 FROM documents WHERE id=? AND agent_id=? AND project IS ? AND compartment_id IS ? AND status='indexing' AND chunk_count>?",
+        Params::Positional(&[lease.target_id.as_str().into(), scope.agent_id.as_str().into(), scope.project.as_deref().into(), scope.compartment_id.into(), i64::from(chunk.ordinal).into()]),
+    )?.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn apply_document_chunk_parent(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &ApplyDocumentChunkPayload,
+) -> Result<MemoryRevision> {
+    authorize_document_chunk(tx, permit, payload)?;
+    apply_document_chunk(tx, permit, payload)
+}
+
+fn apply_document_chunk(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &ApplyDocumentChunkPayload,
+) -> Result<MemoryRevision> {
+    permit.require_fresh()?;
+    let doc = document_witness(permit)?.target_id.as_str();
+    let scope = permit.scope()?;
+    let chunk = &payload.input;
+    let compartment = tx.portable_compartment(
+        &crate::compartments::CompartmentWriteScope {
+            agent_id: &scope.agent_id,
+            source_id: Some(doc),
+            session_key: scope.session_key.as_deref(),
+            parent_compartment: scope.compartment_id,
+            ..Default::default()
+        },
+        permit.now(),
+    )?;
+    let prior = tx.query(
+        "SELECT m.id,m.version,EXISTS(SELECT 1 FROM document_memories own WHERE own.document_id=?1 AND own.memory_id=m.id) AS linked
+         FROM documents d JOIN memories m ON m.agent_id=d.agent_id AND m.project IS d.project
+          AND m.author_user_id IS d.author_user_id AND m.compartment_id IS ?2 AND m.content_hash=?3
+          AND m.visibility='private' AND m.is_deleted=0 AND m.type='document_chunk' AND m.source_type='document' AND m.scope IS NULL
+         WHERE d.id=?1 ORDER BY linked DESC,m.id LIMIT 1",
+        Params::Positional(&[doc.into(),compartment.into(),chunk.content_hash.as_str().into()]),
+    )?;
+    let revision = if let Some(id) = text(&prior, "id") {
+        let linked = prior.first("linked").and_then(Value::as_i64) == Some(1);
+        let revision = MemoryRevision {
+            id,
+            version: prior
+                .first("version")
+                .and_then(Value::as_i64)
+                .and_then(|value| u64::try_from(value).ok())
+                .ok_or(Error::AuthorityChanged)?,
+            embedded: false,
+            content: None,
+            r#type: (!linked).then(|| "document_chunk".into()),
+            tags: None,
+            pinned: None,
+            importance: None,
+        };
+        if linked {
+            return Ok(revision);
+        }
+        revision
+    } else {
+        let rows = tx.query("SELECT lower(hex(randomblob(16))) AS id", Params::None)?;
+        let id = text(&rows, "id").ok_or(Error::AuthorityChanged)?;
+        crate::memory_write::write_document_memory_in_tx(tx, permit, doc, &id, chunk)?
+    };
+    tx.execute(
+        "INSERT INTO document_memories(document_id,memory_id,chunk_index) VALUES (?,?,?)",
+        Params::Positional(&[
+            doc.into(),
+            revision.id.as_str().into(),
+            i64::from(chunk.ordinal).into(),
+        ]),
+    )?;
+    Ok(revision)
+}
+
 fn authorize_settle_document(
     _tx: &mut Tx<'_>,
     permit: &Permit,
@@ -435,6 +533,159 @@ fn hint_witness(permit: &Permit) -> Result<&LeaseWitness> {
         Some(DomainContinuation::Hints { lease }) => Ok(lease),
         _ => Err(Error::AuthorityChanged),
     }
+}
+
+fn authorize_delete_document(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &DeleteDocumentJobPayload,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    if scope.session_key.is_some()
+        || payload.reason.trim().is_empty()
+        || payload.reason.len() > 4096
+        || payload.changed_by.trim().is_empty()
+        || payload.changed_by.len() > 4096
+    {
+        return Err(invalid("Invalid document deletion"));
+    }
+    let row = tx.query(
+        "SELECT id FROM documents WHERE id=? AND agent_id=? AND project IS ? AND compartment_id IS ?",
+        Params::Positional(&[payload.document_id.as_str().into(),scope.agent_id.as_str().into(),scope.project.as_deref().into(),scope.compartment_id.into()]),
+    )?;
+    if row.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn delete_document(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &DeleteDocumentJobPayload,
+) -> Result<ChangedRows> {
+    let id = payload.document_id.as_str();
+    let now = permit.now();
+    let reason = format!("Document deleted: {}", payload.reason);
+    tx.execute(
+        "UPDATE documents SET status='deleted',error=?,updated_at=? WHERE id=?",
+        Params::Positional(&[payload.reason.as_str().into(), now.into(), id.into()]),
+    )?;
+    tx.execute(
+        "UPDATE memory_jobs SET status='completed',error=?1,completed_at=?2,updated_at=?2,leased_at=NULL,lease_token=NULL,
+           lease_expires_at=NULL,settled_request_id=NULL,lease_generation=lease_generation+1
+         WHERE job_type='document_ingest' AND memory_id IS NULL AND document_id=?3 AND status IN ('pending','leased')",
+        Params::Positional(&[reason.as_str().into(), now.into(), id.into()]),
+    )?;
+    let rows = tx.query(
+        "WITH candidates AS MATERIALIZED (
+           SELECT linked.id FROM document_memories dm JOIN documents d ON d.id=dm.document_id
+           JOIN memories linked ON linked.id=dm.memory_id
+           WHERE d.id=?1 AND linked.agent_id=d.agent_id AND linked.project IS d.project
+             AND linked.compartment_id IS d.compartment_id AND linked.author_user_id IS d.author_user_id
+             AND linked.is_deleted=0 AND linked.visibility<>'archived'
+         ) UPDATE memories SET is_deleted=1,deleted_at=?2,updated_at=?2,updated_by=?3,version=version+1
+         WHERE id IN (
+           SELECT id FROM candidates
+           EXCEPT SELECT other.memory_id FROM document_memories other JOIN documents live ON live.id=other.document_id
+           WHERE live.id<>?1 AND live.status<>'deleted' AND other.memory_id IN (SELECT id FROM candidates)
+         ) RETURNING id",
+        Params::Positional(&[id.into(), now.into(), payload.changed_by.as_str().into()]),
+    )?;
+    let ids = (0..rows.len())
+        .map(|index| {
+            rows.value(index, "id")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !ids.is_empty() {
+        let ids = serde_json::to_string(&ids).map_err(|_| invalid("Invalid deleted memory IDs"))?;
+        tx.execute(
+            "INSERT INTO memory_history(id,memory_id,event,changed_by,reason,created_at)
+             SELECT lower(hex(randomblob(16))),value,'deleted',?2,?3,?4 FROM json_each(?1)",
+            Params::Positional(&[
+                ids.into(),
+                payload.changed_by.as_str().into(),
+                reason.as_str().into(),
+                now.into(),
+            ]),
+        )?;
+    }
+    Ok(ChangedRows {
+        changed: u32::try_from(rows.len()).map_err(|_| invalid("Invalid deleted memory count"))?,
+    })
+}
+
+fn purge_document(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &DocumentDeletion,
+) -> Result<DomainProgress> {
+    permit.require_fresh()?;
+    let scope = permit.scope()?;
+    if input.document_id.trim().is_empty()
+        || input.document_id.len() > 4096
+        || !(1..=1000).contains(&input.page.limit)
+        || input.page.cursor.is_some()
+        || scope.session_key.is_some()
+    {
+        return Err(invalid("Invalid document purge fence"));
+    }
+    let id = input.document_id.as_str();
+    let document = tx.query(
+        "SELECT d.agent_id,d.project,d.compartment_id,
+           EXISTS(SELECT 1 FROM document_memories l WHERE l.document_id=d.id) AS linked,
+           COALESCE((SELECT MAX(lease_generation) FROM memory_jobs j WHERE j.document_id=d.id),0) AS generation
+         FROM documents d WHERE d.id=?",
+        Params::Positional(&[id.into()]),
+    )?;
+    if document.is_empty() {
+        return Ok(DomainProgress {
+            changed: 0,
+            cursor: None,
+            complete: true,
+        });
+    }
+    if document.first("agent_id").and_then(Value::as_str) != Some(scope.agent_id.as_str())
+        || document.first("project").and_then(Value::as_str) != scope.project.as_deref()
+        || document.first("compartment_id").and_then(Value::as_i64) != scope.compartment_id
+        || document
+            .first("generation")
+            .and_then(Value::as_i64)
+            .and_then(|value| u64::try_from(value).ok())
+            != Some(input.generation)
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    if document.first("linked").and_then(Value::as_i64) != Some(0) {
+        return Err(invalid("Document still owns memory"));
+    }
+    let limit = i64::from(input.page.limit);
+    let jobs = tx.query(
+        "SELECT count(*) AS n FROM (SELECT 1 FROM memory_jobs WHERE document_id=? LIMIT ?)",
+        Params::Positional(&[id.into(), (limit + 1).into()]),
+    )?;
+    if jobs
+        .first("n")
+        .and_then(Value::as_i64)
+        .is_none_or(|count| count > limit)
+    {
+        return Err(invalid("Document purge job budget exceeded"));
+    }
+    tx.execute(
+        "DELETE FROM memory_jobs WHERE document_id=?",
+        Params::Positional(&[id.into()]),
+    )?;
+    tx.execute(
+        "DELETE FROM documents WHERE id=?",
+        Params::Positional(&[id.into()]),
+    )?;
+    Ok(DomainProgress {
+        changed: 1,
+        cursor: None,
+        complete: true,
+    })
 }
 
 fn authorize_enqueue_hints(
@@ -766,6 +1017,415 @@ fn recover_hint(
     })
 }
 
+#[derive(Clone, Copy)]
+enum RepairAction {
+    Requeue,
+    Cancel,
+    Prune,
+}
+
+impl RepairAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Requeue => "requeueDeadJobs",
+            Self::Cancel => "cancelObsoleteJobs",
+            Self::Prune => "pruneTerminalJobs",
+        }
+    }
+}
+
+struct RepairInput<'a> {
+    audit: &'a JobRepairAudit,
+    page: &'a DomainPage,
+    kind: Option<&'a MemoryJobKind>,
+    filter: Option<&'a JobRepairFilter>,
+    cutoff: Option<&'a str>,
+}
+
+fn repair_cutoff(
+    action: RepairAction,
+    data: &RepairInput<'_>,
+    now: &str,
+) -> Result<Option<String>> {
+    if let Some(explicit) = data.cutoff {
+        let time = chrono::DateTime::parse_from_rfc3339(explicit)
+            .map_err(|_| invalid("Invalid repair cutoff"))?;
+        return Ok(Some(
+            time.to_utc()
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        ));
+    }
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+    let older = data.filter.and_then(|filter| filter.older_than_ms);
+    let age = match action {
+        RepairAction::Requeue => older,
+        RepairAction::Cancel => Some(older.unwrap_or(30 * DAY)),
+        RepairAction::Prune => Some(data.filter.and_then(|f| f.retention_ms).unwrap_or(90 * DAY)),
+    };
+    age.filter(|age| *age > 0)
+        .map(|age| {
+            let now = chrono::DateTime::parse_from_rfc3339(now)
+                .map_err(|_| invalid("Invalid repair clock"))?;
+            let elapsed = i64::try_from(age)
+                .ok()
+                .and_then(chrono::Duration::try_milliseconds)
+                .ok_or_else(|| invalid("Invalid repair age"))?;
+            let point = now
+                .checked_sub_signed(elapsed)
+                .ok_or_else(|| invalid("Invalid repair age"))?;
+            Ok(point
+                .to_utc()
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        })
+        .transpose()
+}
+
+fn repair_cursor(page: &DomainPage) -> Result<Option<(String, String)>> {
+    page.cursor
+        .as_deref()
+        .map(|cursor| {
+            if cursor.len() > 8192 {
+                return Err(invalid("Invalid job repair cursor"));
+            }
+            let (created, id): (String, String) =
+                serde_json::from_str(cursor).map_err(|_| invalid("Invalid job repair cursor"))?;
+            if created.is_empty() || id.is_empty() || id.len() > 4096 {
+                return Err(invalid("Invalid job repair cursor"));
+            }
+            Ok((created, id))
+        })
+        .transpose()
+}
+
+fn authorize_repair(permit: &Permit, data: &RepairInput<'_>, action: RepairAction) -> Result<()> {
+    if data.page.limit > 1000
+        || data.audit.actor.trim().is_empty()
+        || data.audit.actor.len() > 4096
+        || data.audit.reason.trim().is_empty()
+        || data.audit.reason.len() > 4096
+        || job_scope(permit).is_some_and(|scope| scope.session_key.is_some())
+        || data.filter.is_some_and(|f| {
+            f.ids.as_ref().is_some_and(|ids| {
+                ids.len() > 1000 || ids.iter().any(|id| id.trim().is_empty() || id.len() > 4096)
+            }) || f
+                .error_pattern
+                .as_ref()
+                .is_some_and(|pattern| pattern.len() > 4096)
+                || f.max_batch.is_some_and(|limit| limit > 1000)
+                || f.tables.as_ref().is_some_and(|tables| {
+                    tables
+                        .iter()
+                        .any(|table| !matches!(table, JobRepairTable::Memory))
+                })
+        })
+    {
+        return Err(invalid("Invalid memory job repair request"));
+    }
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+    if !authority.local()
+        && (authority.user_id() != Some(data.audit.actor.as_str())
+            || data
+                .filter
+                .and_then(|filter| filter.read_scope.as_ref())
+                .is_none())
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    repair_cutoff(action, data, permit.now())?;
+    repair_cursor(data.page)?;
+    Ok(())
+}
+
+fn repair_scope(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    data: &RepairInput<'_>,
+    where_sql: &mut String,
+    args: &mut Vec<Value>,
+) -> Result<()> {
+    if let Some(scope) = job_scope(permit) {
+        where_sql.push_str(" AND ((j.job_type='document_ingest' AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ?) OR (j.job_type<>'document_ingest' AND m.agent_id=? AND m.project IS ? AND m.compartment_id IS ?))");
+        for _ in 0..2 {
+            args.extend([
+                scope.agent_id.as_str().into(),
+                scope.project.as_deref().into(),
+                scope.compartment_id.into(),
+            ]);
+        }
+    }
+    if let Some(filter) = data.filter.and_then(|f| f.read_scope.as_ref()) {
+        let mut input = filter.clone();
+        input.now = permit.now().to_owned();
+        let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+        let reader = require_principal_in_tx(tx, &input.principal, Some(permit.now()))?;
+        if authority.kind() != reader.kind()
+            || authority.user_id() != reader.user_id()
+            || authority.credential() != reader.credential()
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        let scope = resolve_scope_in_tx(tx, authority, &input)?;
+        let predicate = scope_kind_sql("m", &scope, ScopeKind::Memory, &ScopeColumns::default())?;
+        where_sql.push_str(" AND m.id IS NOT NULL");
+        where_sql.push_str(&predicate.sql);
+        args.extend(predicate.params);
+        let sources = [
+            ("memory", "memories", "id", ScopeColumns::default()),
+            (
+                "transcript",
+                "session_transcripts",
+                "session_key",
+                ScopeColumns {
+                    visibility: Some(None),
+                    memory: Some(None),
+                    session: Some(Some("session_key")),
+                    source: Some(Some("source_id")),
+                    ..ScopeColumns::default()
+                },
+            ),
+            (
+                "artifact",
+                "memory_artifacts",
+                "source_path",
+                ScopeColumns {
+                    visibility: Some(None),
+                    memory: Some(None),
+                    session: Some(Some("session_key")),
+                    source: Some(Some("source_id")),
+                    ..ScopeColumns::default()
+                },
+            ),
+            (
+                "summary",
+                "session_summaries",
+                "id",
+                ScopeColumns {
+                    visibility: Some(None),
+                    memory: Some(None),
+                    session: Some(Some("session_key")),
+                    source: Some(None),
+                    ..ScopeColumns::default()
+                },
+            ),
+            (
+                "attribute",
+                "entity_attributes",
+                "id",
+                ScopeColumns {
+                    visibility: Some(None),
+                    memory: Some(None),
+                    session: Some(None),
+                    source: Some(Some("source_id")),
+                    ..ScopeColumns::default()
+                },
+            ),
+        ];
+        where_sql.push_str(" AND NOT EXISTS(WITH RECURSIVE evidence(kind,id,agent) AS (SELECT evidence_kind,evidence_id,agent_id FROM evidence_citations WHERE derived_kind='memory' AND derived_id=m.id AND agent_id=m.agent_id UNION SELECT c.evidence_kind,c.evidence_id,c.agent_id FROM evidence_citations c JOIN evidence e ON c.derived_kind=e.kind AND c.derived_id=e.id AND c.agent_id=e.agent) SELECT 1 FROM evidence e WHERE CASE");
+        for (kind, table, key, columns) in sources {
+            if kind == "attribute" && scope.projects().is_some() {
+                continue;
+            }
+            let citation = crate::read_scope::read_scope_sql("cited", &scope, &columns)?;
+            where_sql.push_str(&format!(" WHEN e.kind='{kind}' THEN NOT EXISTS(SELECT 1 FROM {table} cited WHERE cited.{key}=e.id AND cited.agent_id=e.agent{})",citation.sql));
+            args.extend(citation.params);
+        }
+        where_sql.push_str(" ELSE 1 END)");
+    } else if job_scope(permit).is_some() {
+        where_sql.push_str(" AND NOT EXISTS(SELECT 1 FROM evidence_citations c WHERE c.derived_kind='memory' AND c.derived_id=m.id AND c.agent_id=m.agent_id)");
+    }
+    Ok(())
+}
+
+fn repair_jobs(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    data: &RepairInput<'_>,
+    action: RepairAction,
+) -> Result<JobRepairResult> {
+    let mut result = JobRepairResult {
+        affected: 0,
+        preview: Vec::new(),
+        total_matching: 0,
+        captures_affected: None,
+        cursor: None,
+    };
+    let filter = data.filter;
+    if filter
+        .and_then(|f| f.tables.as_ref())
+        .is_some_and(Vec::is_empty)
+    {
+        return Ok(result);
+    }
+    let mut from = String::from(
+        " FROM memory_jobs j LEFT JOIN memories m ON m.id=j.memory_id LEFT JOIN documents d ON d.id=j.document_id WHERE ",
+    );
+    from.push_str(match action {
+        RepairAction::Requeue => "j.status='dead' AND j.job_type<>'extract' AND COALESCE(d.status,'')<>'deleted' AND COALESCE(m.is_deleted,0)=0 AND NOT EXISTS(SELECT 1 FROM agent_purge_progress WHERE agent_id=COALESCE(d.agent_id,m.agent_id))",
+        RepairAction::Cancel => "j.status IN ('dead','completed')",
+        RepairAction::Prune => "j.status IN ('dead','cancelled','completed')",
+    });
+    let mut args = Vec::new();
+    if let Some(kind) = data.kind {
+        from.push_str(" AND j.job_type=?");
+        args.push(
+            match kind {
+                MemoryJobKind::DocumentIngest => "document_ingest",
+                MemoryJobKind::ProspectiveIndex => "prospective_index",
+            }
+            .into(),
+        );
+    }
+    repair_scope(tx, permit, data, &mut from, &mut args)?;
+    if let Some(ids) = filter.and_then(|f| f.ids.as_ref()) {
+        from.push_str(" AND j.id IN (SELECT value FROM json_each(?))");
+        args.push(
+            serde_json::to_string(ids)
+                .map_err(|_| invalid("Invalid repair IDs"))?
+                .into(),
+        );
+    }
+    if let Some(pattern) = filter
+        .and_then(|f| f.error_pattern.as_deref())
+        .filter(|value| !value.is_empty())
+    {
+        from.push_str(" AND j.error LIKE ?");
+        args.push(format!("%{pattern}%").into());
+    }
+    if let Some(cutoff) = repair_cutoff(action, data, permit.now())? {
+        from.push_str(" AND j.created_at<?");
+        args.push(cutoff.into());
+    }
+    let total = tx.query(
+        &format!("SELECT count(*) AS n{from}"),
+        Params::Positional(&args),
+    )?;
+    result.total_matching = total
+        .first("n")
+        .and_then(Value::as_i64)
+        .and_then(|n| u64::try_from(n).ok())
+        .ok_or_else(|| invalid("Invalid repair row count"))?;
+    if let Some((created, id)) = repair_cursor(data.page)? {
+        from.push_str(" AND (j.created_at,j.id)>(?,?)");
+        args.extend([created.into(), id.into()]);
+    }
+    let limit = data
+        .page
+        .limit
+        .min(filter.and_then(|f| f.max_batch).unwrap_or(1000));
+    if limit == 0 {
+        return Ok(result);
+    }
+    args.push((i64::from(limit) + 1).into());
+    let rows = tx.query(
+        &format!("SELECT j.id,j.created_at{from} ORDER BY j.created_at,j.id LIMIT ?"),
+        Params::Positional(&args),
+    )?;
+    let page_len = rows.len().min(limit as usize);
+    let ids = (0..page_len)
+        .map(|i| {
+            rows.value(i, "id")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let ids_json = serde_json::to_string(&ids).map_err(|_| invalid("Invalid repair page"))?;
+    if rows.len() > page_len {
+        let updated = rows
+            .value(page_len - 1, "created_at")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        result.cursor = Some(
+            serde_json::to_string(&(updated, ids[page_len - 1]))
+                .map_err(|_| invalid("Invalid repair cursor"))?,
+        );
+    }
+    let dry = filter.is_some_and(|f| f.dry_run == Some(true));
+    result.preview = ids
+        .iter()
+        .take(100)
+        .filter_map(|id| match action {
+            RepairAction::Requeue if dry => Some((*id).to_owned()),
+            RepairAction::Requeue => None,
+            _ => Some(format!("memory_jobs:{id}")),
+        })
+        .collect();
+    if dry || ids.is_empty() {
+        return Ok(result);
+    }
+    let actor_type = match data.audit.actor_type {
+        JobRepairActor::Operator => "operator",
+        JobRepairActor::Agent => "agent",
+        JobRepairActor::Daemon => "daemon",
+    };
+    let snapshot = "json_object('id',id,'memory_id',memory_id,'document_id',document_id,'job_type',job_type,'status',status,'payload',payload,'result',result,'attempts',attempts,'max_attempts',max_attempts,'leased_at',leased_at,'completed_at',completed_at,'failed_at',failed_at,'error',error,'created_at',created_at,'updated_at',updated_at,'lease_token',lease_token,'lease_generation',lease_generation,'lease_expires_at',lease_expires_at,'settled_request_id',settled_request_id)";
+    let now = permit.now();
+    let reason = data.audit.reason.as_str();
+    let actor = data.audit.actor.as_str();
+    let id_arg = ids_json.as_str();
+    match action {
+        RepairAction::Requeue => {
+            tx.execute("UPDATE memory_jobs SET status='pending',attempts=0,updated_at=?2,leased_at=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,failed_at=NULL,completed_at=NULL,lease_generation=lease_generation+1 WHERE id IN (SELECT value FROM json_each(?1))",Params::Positional(&[id_arg.into(), now.into()]))?;
+        }
+        RepairAction::Cancel => {
+            tx.execute(&format!("INSERT INTO job_cancellations(id,source_table,source_id,status_before,payload_json,reason,actor,actor_type,created_at) SELECT lower(hex(randomblob(16))),'memory_jobs',id,status,{snapshot},?2,?3,?4,?5 FROM memory_jobs WHERE id IN (SELECT value FROM json_each(?1))"),Params::Positional(&[id_arg.into(),reason.into(),actor.into(),actor_type.into(),now.into()]))?;
+            tx.execute("UPDATE memory_jobs SET status='cancelled',updated_at=?2,leased_at=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,lease_generation=lease_generation+1 WHERE id IN (SELECT value FROM json_each(?1))",Params::Positional(&[id_arg.into(),now.into()]))?;
+        }
+        RepairAction::Prune => {
+            tx.execute(&format!("INSERT INTO job_archive(id,source_table,source_id,status,payload_json,archived_at,archived_by,reason,created_at) SELECT lower(hex(randomblob(16))),'memory_jobs',id,status,{snapshot},?2,?3,?4,?2 FROM memory_jobs WHERE id IN (SELECT value FROM json_each(?1))"),Params::Positional(&[id_arg.into(),now.into(),actor.into(),reason.into()]))?;
+            tx.execute(
+                "DELETE FROM memory_jobs WHERE id IN (SELECT value FROM json_each(?))",
+                Params::Positional(&[id_arg.into()]),
+            )?;
+        }
+    }
+    result.affected = page_len as u64;
+    let message = match action {
+        RepairAction::Requeue => format!("requeued {page_len} dead memory job(s) to pending"),
+        RepairAction::Cancel => format!("cancelled {page_len} obsolete job(s)"),
+        RepairAction::Prune => format!("pruned {page_len} terminal job(s)"),
+    };
+    tx.execute("INSERT INTO memory_history(id,memory_id,event,changed_by,reason,metadata,created_at,actor_type) VALUES(lower(hex(randomblob(16))),'system','none',?1,?2,json_object('repairAction',?3,'affected',?4,'message',?5),?6,?7)",Params::Positional(&[actor.into(),reason.into(),action.label().into(),(page_len as i64).into(),message.into(),now.into(),actor_type.into()]))?;
+    Ok(result)
+}
+
+macro_rules! job_repair {
+    ($payload:ty, $authorize:ident, $apply:ident, $operation:ident) => {
+        impl<'a> From<&'a $payload> for RepairInput<'a> {
+            fn from(input: &'a $payload) -> Self {
+                Self {
+                    audit: &input.audit,
+                    page: &input.page,
+                    kind: input.kind.as_ref(),
+                    filter: input.filter.as_ref(),
+                    cutoff: input.cutoff.as_deref(),
+                }
+            }
+        }
+        fn $authorize(tx: &mut Tx<'_>, permit: &Permit, payload: &$payload) -> Result<()> {
+            let input = RepairInput::from(payload);
+            authorize_repair(permit, &input, RepairAction::$operation)?;
+            repair_scope(tx, permit, &input, &mut String::new(), &mut Vec::new())
+        }
+        fn $apply(tx: &mut Tx<'_>, permit: &Permit, payload: &$payload) -> Result<JobRepairResult> {
+            repair_jobs(
+                tx,
+                permit,
+                &RepairInput::from(payload),
+                RepairAction::$operation,
+            )
+        }
+    };
+}
+
+job_repair!(
+    RequeueDomainJobsPayload,
+    authorize_requeue,
+    requeue,
+    Requeue
+);
+job_repair!(CancelDomainJobsPayload, authorize_cancel, cancel, Cancel);
+job_repair!(PruneDomainJobsPayload, authorize_prune, prune, Prune);
+
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(
         Write,
@@ -795,7 +1455,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_advance_document,
         advance_document
     ),
-    domain_registration!(ApplyDocumentChunk, MemoryRevision, "domain_job"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        ApplyDocumentChunk,
+        MemoryRevision,
+        "domain_job",
+        authorize_document_chunk,
+        apply_document_chunk
+    ),
     domain_registration!(
         Write,
         DomainWriteOperation,
@@ -805,7 +1473,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_settle_document,
         settle_document
     ),
-    domain_registration!(DeleteDocumentJob, ChangedRows, "domain_job"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        DeleteDocumentJob,
+        ChangedRows,
+        "domain_job",
+        authorize_delete_document,
+        delete_document
+    ),
     domain_registration!(
         Write,
         DomainWriteOperation,
@@ -870,9 +1546,33 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_recover_hint,
         recover_hint
     ),
-    domain_registration!(CancelDomainJobs, JobRepairResult, "operator_job"),
-    domain_registration!(RequeueDomainJobs, JobRepairResult, "operator_job"),
-    domain_registration!(PruneDomainJobs, JobRepairResult, "operator_job"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        CancelDomainJobs,
+        JobRepairResult,
+        "operator_job",
+        authorize_cancel,
+        cancel
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        RequeueDomainJobs,
+        JobRepairResult,
+        "operator_job",
+        authorize_requeue,
+        requeue
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        PruneDomainJobs,
+        JobRepairResult,
+        "operator_job",
+        authorize_prune,
+        prune
+    ),
     domain_registration!(
         Write,
         DomainWriteOperation,

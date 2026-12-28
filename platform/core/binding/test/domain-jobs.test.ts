@@ -12,6 +12,239 @@ const principal = { kind: "local" } as const;
 const target = { kind: "agent", scope } as const;
 const head = { now, deadlineMs: 1_000 };
 
+test("native document deletion tombstones only its last scoped reference and revokes the lease", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+			scope.agentId,
+			scope.agentId,
+			now,
+			now,
+		);
+		for (const id of ["delete-me", "keep-live"]) {
+			db.prepare(
+				"INSERT INTO documents(id,source_type,raw_content,status,agent_id,project,created_at,updated_at) VALUES (?,'text','text','queued',?,?,?,?)",
+			).run(id, scope.agentId, scope.project, now, now);
+		}
+		db.prepare(
+			"INSERT INTO memory_jobs(id,document_id,job_type,status,max_attempts,created_at,updated_at) VALUES ('delete-job','delete-me','document_ingest','pending',2,?,?)",
+		).run(now, now);
+		for (const [id, project] of [
+			["exclusive", scope.project],
+			["shared", scope.project],
+			["other-project", "project-b"],
+		]) {
+			db.prepare(
+				"INSERT INTO memories(id,type,content,agent_id,project,created_at,updated_at,visibility) VALUES (?,'document_chunk','text',?,?,?,?,'private')",
+			).run(id, scope.agentId, project, now, now);
+			db.prepare("INSERT INTO document_memories(document_id,memory_id,chunk_index) VALUES ('delete-me',?,0)").run(id);
+		}
+		db.prepare(
+			"INSERT INTO document_memories(document_id,memory_id,chunk_index) VALUES ('keep-live','shared',0)",
+		).run();
+		const grant = domainCall(handle, "job.leaseDocument", {
+			...head,
+			requestId: "pre-delete-lease",
+			actor: { kind: "scheduler" },
+			target,
+			input: { lease: { token: "old-token", expiresAt } },
+		});
+		if (!grant) throw new Error("Expected document lease");
+		const deletion = {
+			...head,
+			requestId: "delete-one",
+			actor: { kind: "principal", principal } as const,
+			target,
+			input: { documentId: "delete-me", changedBy: "document-api", reason: "fixture" },
+		};
+		expect(() =>
+			domainCall(handle, "job.deleteDocument", {
+				...deletion,
+				target: { kind: "agent", scope: { ...scope, project: "project-b" } },
+			}),
+		).toThrow();
+		expect(domainCall(handle, "job.deleteDocument", deletion)).toEqual({ changed: 1 });
+		expect(domainCall(handle, "job.deleteDocument", deletion)).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT id,is_deleted,version FROM memories ORDER BY id").all()).toEqual([
+			{ id: "exclusive", is_deleted: 1, version: 2 },
+			{ id: "other-project", is_deleted: 0, version: 1 },
+			{ id: "shared", is_deleted: 0, version: 1 },
+		]);
+		expect(db.prepare("SELECT memory_id,event,changed_by,reason FROM memory_history").all()).toEqual([
+			{ memory_id: "exclusive", event: "deleted", changed_by: "document-api", reason: "Document deleted: fixture" },
+		]);
+		expect(
+			db
+				.prepare("SELECT status,lease_token,lease_expires_at,lease_generation FROM memory_jobs WHERE id='delete-job'")
+				.get(),
+		).toEqual({ status: "completed", lease_token: null, lease_expires_at: null, lease_generation: 2 });
+		expect(() =>
+			domainCall(handle, "job.advanceDocument", {
+				...head,
+				requestId: "late-after-delete",
+				target,
+				actor: { kind: "continuation", continuation: { kind: "document", lease: grant.lease } },
+				input: { stage: { kind: "extracting" } },
+			}),
+		).toThrow();
+	} finally {
+		handle.close();
+	}
+});
+
+test("document purge removes the fenced parent and cannot race a newer worker", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+			scope.agentId,
+			scope.agentId,
+			now,
+			now,
+		);
+		db.prepare(
+			"INSERT INTO documents(id,source_type,agent_id,project,status,created_at,updated_at) VALUES('purge-doc','text',?,?,'queued',?,?)",
+		).run(scope.agentId, scope.project, now, now);
+		db.prepare(
+			"INSERT INTO memory_jobs(id,document_id,job_type,status,max_attempts,created_at,updated_at) VALUES('purge-job','purge-doc','document_ingest','pending',2,?,?)",
+		).run(now, now);
+		const grant = domainCall(handle, "job.leaseDocument", {
+			...head,
+			requestId: "purge-lease",
+			target,
+			actor: { kind: "scheduler" },
+			input: { lease: { token: "purge-token", expiresAt } },
+		});
+		if (!grant) throw new Error("expected leased document");
+		const purge = (generation: number, project = scope.project) =>
+			db
+				.transaction(() =>
+					domainParentCall(
+						db,
+						"job.purgeDocument",
+						{
+							...head,
+							requestId: "purge-request",
+							target: { kind: "agent", scope: { ...scope, project } },
+							actor: { kind: "principal", principal },
+						},
+						{ documentId: "purge-doc", generation, page: { limit: 10, cursor: null } },
+					),
+				)
+				.immediate();
+		expect(() => purge(grant.lease.generation - 1)).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		expect(() => purge(grant.lease.generation, "wrong-project")).toThrow(
+			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+		);
+		expect(db.prepare("SELECT count(*) n FROM memory_jobs WHERE document_id='purge-doc'").get()).toEqual({ n: 1 });
+		expect(purge(grant.lease.generation)).toEqual({ changed: 1, cursor: null, complete: true });
+		expect(db.prepare("SELECT count(*) n FROM memory_jobs WHERE document_id='purge-doc'").get()).toEqual({ n: 0 });
+		expect(db.prepare("SELECT count(*) n FROM documents WHERE id='purge-doc'").get()).toEqual({ n: 0 });
+		expect(() =>
+			domainCall(handle, "job.advanceDocument", {
+				...head,
+				requestId: "purge-late",
+				target,
+				actor: { kind: "continuation", continuation: { kind: "document", lease: grant.lease } },
+				input: { stage: { kind: "extracting" } },
+			}),
+		).toThrow();
+	} finally {
+		handle.close();
+	}
+});
+
+test("operator repair requeues, cancels and archives only matching scoped jobs", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+			scope.agentId,
+			scope.agentId,
+			now,
+			now,
+		);
+		for (const [id, project] of [
+			["replace", scope.project],
+			["terminal", scope.project],
+			["foreign", "project-b"],
+		]) {
+			db.prepare(
+				"INSERT INTO memories(id,type,content,agent_id,project,created_at,updated_at,visibility) VALUES (?,'fact','test',?,?,?,?,'private')",
+			).run(id, scope.agentId, project, now, now);
+			db.prepare(
+				"INSERT INTO memory_jobs(id,memory_id,job_type,status,error,attempts,max_attempts,created_at,updated_at) VALUES (?,?,'prospective_index','dead','fixture failure',2,2,?,?)",
+			).run(id, id, "2026-01-01T00:00:00.000Z", now);
+		}
+		const admin = { ...head, target, actor: { kind: "principal", principal } } as const;
+		const filter = { ids: ["replace", "foreign"], errorPattern: "fixture" };
+		const audit = { actor: "operator", actorType: "operator", reason: "repair fixture" } as const;
+		const page = { limit: 10, cursor: null };
+		expect(
+			domainCall(handle, "job.requeue", {
+				...admin,
+				requestId: "preview",
+				input: { audit, page, filter: { ...filter, dryRun: true } },
+			}),
+		).toMatchObject({ affected: 0, totalMatching: 1, preview: ["replace"] });
+		expect(db.prepare("SELECT count(*) n FROM memory_history").get()).toEqual({ n: 0 });
+		expect(
+			domainCall(handle, "job.requeue", {
+				...admin,
+				requestId: "preview-reader-project",
+				target: { kind: "workspace" },
+				input: {
+					audit,
+					page,
+					filter: {
+						...filter,
+						dryRun: true,
+						readScope: {
+							principal,
+							now,
+							requestedReach: { kind: "own", agentId: scope.agentId },
+							projects: ["project-b"],
+						},
+					},
+				},
+			}),
+		).toMatchObject({ affected: 0, totalMatching: 1, preview: ["foreign"] });
+		expect(
+			domainCall(handle, "job.requeue", { ...admin, requestId: "requeue-operator", input: { audit, page, filter } }),
+		).toMatchObject({ affected: 1, totalMatching: 1 });
+		expect(
+			db.prepare("SELECT status,attempts,max_attempts,lease_token FROM memory_jobs WHERE id='replace'").get(),
+		).toEqual({ status: "pending", attempts: 0, max_attempts: 2, lease_token: null });
+		const cancel = {
+			...admin,
+			requestId: "cancel-operator",
+			input: { audit, page, filter: { ids: ["terminal", "foreign"] } },
+		};
+		expect(domainCall(handle, "job.cancel", cancel)).toMatchObject({ affected: 1, preview: ["memory_jobs:terminal"] });
+		expect(domainCall(handle, "job.cancel", cancel)).toMatchObject({ affected: 1 });
+		expect(
+			domainCall(handle, "job.prune", { ...admin, requestId: "prune-operator", input: { audit, page } }),
+		).toMatchObject({ affected: 1, preview: ["memory_jobs:terminal"] });
+		expect(db.prepare("SELECT id,status FROM memory_jobs ORDER BY id").all()).toEqual([
+			{ id: "foreign", status: "dead" },
+			{ id: "replace", status: "pending" },
+		]);
+		expect(
+			db
+				.prepare(
+					"SELECT source_id,status_before,json_extract(payload_json,'$.attempts') attempts FROM job_cancellations",
+				)
+				.all(),
+		).toEqual([{ source_id: "terminal", status_before: "dead", attempts: 2 }]);
+		expect(db.prepare("SELECT source_id,status FROM job_archive").all()).toEqual([
+			{ source_id: "terminal", status: "cancelled" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("document startup recovery honors existing caps after reopen", () => {
 	const root = mkdtempSync(join(tmpdir(), "document-lease-restart-"));
 	const path = join(root, "memory.db");
