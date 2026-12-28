@@ -49,6 +49,7 @@ export type TranscriptCaptureInput = (
 			readonly textDeferred?: true;
 			readonly input: Omit<Parameters<typeof writeCanonicalTranscriptSnapshot>[0], "onLegacySessionReplaced"> & {
 				readonly rawTranscript?: string;
+				readonly toolOutput?: boolean;
 				readonly sourceEvidence?: string | null;
 				readonly projection?: {
 					readonly completedAt?: string;

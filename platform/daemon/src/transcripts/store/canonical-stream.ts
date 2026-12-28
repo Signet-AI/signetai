@@ -497,6 +497,8 @@ export class SnapshotCanonicalComparison {
 	private readonly raw: TextStage;
 	private readonly generic: TextStage;
 	private readonly genericLines: JoinedLines;
+	private readonly withToolOutput: TextStage;
+	private readonly toolOutputLines: JoinedLines;
 	private readonly codex: TextStage | null;
 	private readonly codexTap: EmissionTap | null;
 	private readonly codexLines: JoinedLines | null;
@@ -509,6 +511,8 @@ export class SnapshotCanonicalComparison {
 		this.raw = strips(2, TurnHasher.create(stored));
 		this.generic = strips(3, TurnHasher.create(stored));
 		this.genericLines = new JoinedLines(this.generic);
+		this.withToolOutput = strips(3, TurnHasher.create(stored));
+		this.toolOutputLines = new JoinedLines(this.withToolOutput);
 		if (harness.trim().toLowerCase() === "codex") {
 			this.codexTap = EmissionTap.create(strips(2, TurnHasher.create(stored)));
 			this.codex = FenceStripper.create(this.codexTap);
@@ -529,9 +533,11 @@ export class SnapshotCanonicalComparison {
 		this.finishLine();
 		this.raw.end();
 		this.generic.end();
+		this.withToolOutput.end();
 		this.codex?.end();
 		if (this.codex?.emitted()) return this.codex.extendsPrefix();
-		if (this.parsed >= Math.ceil(this.lines * 0.6)) return this.generic.extendsPrefix();
+		if (this.parsed >= Math.ceil(this.lines * 0.6))
+			return this.generic.extendsPrefix() || this.withToolOutput.extendsPrefix();
 		return this.raw.extendsPrefix();
 	}
 
@@ -577,6 +583,8 @@ export class SnapshotCanonicalComparison {
 					this.parsed += 1;
 					const normalized = normalizeJsonConversationRecord(parsed);
 					if (normalized) this.genericLines.line(normalized);
+					const withToolOutput = normalizeJsonConversationRecord(parsed, true);
+					if (withToolOutput) this.toolOutputLines.line(withToolOutput);
 				}
 				if (this.codexLines) {
 					const codex = codexTranscriptLine(parsed);

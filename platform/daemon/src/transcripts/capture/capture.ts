@@ -23,6 +23,7 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 	readonly sessionId?: string | null;
 	readonly project?: string | null;
 	readonly rawTranscript?: string;
+	readonly toolOutput?: boolean;
 	readonly sourceEvidence?: string | null;
 	readonly transcript: string;
 	readonly prepared?: { readonly snapshot: string; readonly sourceFormat: TranscriptSourceFormat };
@@ -59,6 +60,7 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 				projection: params.projection,
 				transcript: snapshot,
 				rawTranscript: params.rawTranscript,
+				toolOutput: params.toolOutput,
 				sourceEvidence: params.sourceEvidence,
 			},
 		},

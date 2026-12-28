@@ -17,8 +17,13 @@ function sha256(value: Uint8Array | string): string {
 	return createHash("sha256").update(value).digest("hex");
 }
 
-function normalizeTranscript(harness: string, raw: string, transcript?: string): NormalizedTranscript {
-	const base = transcript || (raw ? normalizeSessionTranscript(harness, raw) : "");
+function normalizeTranscript(
+	harness: string,
+	raw: string,
+	transcript?: string,
+	toolOutput?: boolean,
+): NormalizedTranscript {
+	const base = transcript || (raw ? normalizeSessionTranscript(harness, raw, undefined, toolOutput) : "");
 	return {
 		snapshot: stripInternalMemoryContext(base),
 		empty: base.trim().length === 0,
@@ -57,9 +62,12 @@ export async function runContentOperation(
 ): Promise<ContentComputeResults[ContentComputeRequest["op"]]> {
 	switch (request.op) {
 		case "source":
-			return readTranscriptSource(request.path, request.agentsDir, request.harness, { signal });
+			return readTranscriptSource(request.path, request.agentsDir, request.harness, {
+				signal,
+				toolOutput: request.toolOutput,
+			});
 		case "normalize":
-			return normalizeTranscript(request.harness, request.raw, request.transcript);
+			return normalizeTranscript(request.harness, request.raw, request.transcript, request.toolOutput);
 		case "snapshot":
 			return {
 				snapshot: stripInternalMemoryContext(request.transcript),

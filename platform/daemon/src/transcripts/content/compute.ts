@@ -40,8 +40,15 @@ export type ContentComputeRequest =
 			readonly path: string;
 			readonly agentsDir: readonly string[];
 			readonly harness: string;
+			readonly toolOutput?: boolean;
 	  }
-	| { readonly op: "normalize"; readonly harness: string; readonly raw: string; readonly transcript?: string }
+	| {
+			readonly op: "normalize";
+			readonly harness: string;
+			readonly raw: string;
+			readonly transcript?: string;
+			readonly toolOutput?: boolean;
+	  }
 	| { readonly op: "snapshot"; readonly raw: string; readonly transcript: string }
 	| { readonly op: "write-snapshot"; readonly input: CanonicalSnapshotInput }
 	| {
