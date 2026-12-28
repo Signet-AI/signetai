@@ -163,15 +163,9 @@ export function startEmbeddingTracker(
 
 		try {
 			const now = Date.now();
-			const staleRows: StaleRow[] = await accessor.withReadDbAsync(
-				(db: import("../../db/owner/accessor").ReadDb) => {
-					return listStaleEmbeddingRows(
-						db,
-						embeddingCfg.model,
-						trackerCfg.batchSize,
-						new Date(now).toISOString(),
-					) as StaleRow[];
-				},
+			const staleRows = await accessor.withReadDbAsync(
+				(db: import("../../db/owner/accessor").ReadDb) =>
+					listStaleEmbeddingRows(db, embeddingCfg.model, trackerCfg.batchSize, new Date(now).toISOString(), agentId),
 				{ siteToken: "db:embedding-tracker.stale-rows.read" },
 			);
 			const persistedFailures = await loadEmbeddingRepairFailures(
