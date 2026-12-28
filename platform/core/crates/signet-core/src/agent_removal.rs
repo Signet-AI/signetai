@@ -1,7 +1,8 @@
 use crate::domain_authority::Permit;
 use crate::domain_contract::{
     ArchiveAndRemoveAgentPayload, BeginAgentPurgePayload, DomainRegistration,
-    ReadAgentPurgePayload, SetAgentArchivedPayload, domain_registration,
+    FailAgentPurgePayload, NextAgentPurgePayload, ReadAgentPurgePayload, SetAgentArchivedPayload,
+    domain_registration,
 };
 use crate::domain_types::*;
 use crate::executor::Tx;
@@ -294,6 +295,254 @@ fn begin_purge(
     })
 }
 
+fn exact_progress(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    job: &str,
+    generation: u64,
+) -> Result<PurgeStatus> {
+    let agent = agent_only(permit)?;
+    validate_job_id(job)?;
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let exists = tx.query(
+        "SELECT 1 FROM org_jobs WHERE id=?1 AND kind='agent_purge' AND created_by IS ?2
+         AND json_extract(params_json,'$.agentId')=?3",
+        Params::Positional(&[job.into(), actor.user_id().into(), agent.into()]),
+    )?;
+    if exists.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    purge_status(tx, permit, &ReadAgentPurgePayload { job_id: job.into() })?
+        .filter(|status| status.generation == generation)
+        .ok_or(Error::AuthorityChanged)
+}
+
+fn authorize_next(tx: &mut Tx<'_>, permit: &Permit, input: &NextAgentPurgePayload) -> Result<()> {
+    if !(1..=500).contains(&input.page.limit)
+        || input
+            .page
+            .cursor
+            .as_ref()
+            .is_some_and(|value| value.len() > 4096)
+    {
+        return Err(Error::Invalid("Invalid agent purge page".into()));
+    }
+    exact_progress(tx, permit, &input.job_id, input.generation)?;
+    Ok(())
+}
+
+fn next_purge(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &NextAgentPurgePayload,
+) -> Result<PurgeProgress> {
+    let id = agent_only(permit)?;
+    let status = exact_progress(tx, permit, &input.job_id, input.generation)?;
+    if input.page.cursor != status.cursor {
+        return Err(Error::AuthorityChanged);
+    }
+    match status.phase {
+        PurgePhase::Fenced => set_progress(
+            tx,
+            permit,
+            status,
+            "transcripts",
+            PurgePhase::Transcripts,
+            None,
+            None,
+        ),
+        PurgePhase::Transcripts => {
+            let pending = tx.query(
+                "SELECT session_key FROM (
+                   SELECT session_key FROM session_transcripts WHERE agent_id=?1
+                   UNION ALL
+                   SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete'
+                 ) ORDER BY session_key LIMIT 1",
+                Params::Positional(&[id.into()]),
+            )?;
+            let session = pending
+                .first("session_key")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if session.is_some() {
+                set_progress(
+                    tx,
+                    permit,
+                    status,
+                    "transcripts",
+                    PurgePhase::Transcripts,
+                    session,
+                    None,
+                )
+            } else {
+                set_progress(
+                    tx,
+                    permit,
+                    status,
+                    "authored_evidence",
+                    PurgePhase::AuthoredEvidence,
+                    None,
+                    None,
+                )
+            }
+        }
+        PurgePhase::AuthoredEvidence => purge_evidence_page(tx, permit, status, input.page.limit),
+        _ => Err(Error::Conflict(
+            "Agent purge cannot advance from this phase".into(),
+        )),
+    }
+}
+
+fn purge_evidence_page(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    status: PurgeStatus,
+    limit: u32,
+) -> Result<PurgeProgress> {
+    let agent = agent_only(permit)?;
+    for (kind, sql) in [
+        (
+            "summary",
+            "SELECT id,0 AS version FROM session_summaries WHERE agent_id=?1 ORDER BY id LIMIT ?2",
+        ),
+        (
+            "memory",
+            "SELECT id,version FROM memories WHERE agent_id=?1 ORDER BY id LIMIT ?2",
+        ),
+        (
+            "cold",
+            "SELECT memory_id AS id, CASE WHEN json_valid(original_row_json) THEN COALESCE(json_extract(original_row_json,'$.version'),1) ELSE 1 END AS version FROM memories_cold WHERE agent_id=?1 GROUP BY id,version ORDER BY id,version LIMIT ?2",
+        ),
+    ] {
+        let page = tx.query(
+            sql,
+            Params::Positional(&[agent.into(), i64::from(limit).into()]),
+        )?;
+        if page.is_empty() {
+            continue;
+        }
+        let mut cursor = None;
+        for index in 0..page.len() {
+            let id = page
+                .value(index, "id")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)?;
+            let version = page
+                .value(index, "version")
+                .and_then(Value::as_i64)
+                .and_then(|value| u64::try_from(value).ok())
+                .ok_or(Error::AuthorityChanged)?;
+            let changed = match kind {
+                "summary" => crate::memory_lineage::purge_summary_in_tx(
+                    tx,
+                    permit,
+                    &SummaryDeletion {
+                        summary_id: id.into(),
+                    },
+                )?,
+                "memory" => crate::memory_lineage::purge_memory_in_tx(
+                    tx,
+                    permit,
+                    &MemoryVersion {
+                        id: id.into(),
+                        version,
+                    },
+                )?,
+                _ => crate::memory_lineage::purge_cold_memory_in_tx(
+                    tx,
+                    permit,
+                    &MemoryVersion {
+                        id: id.into(),
+                        version,
+                    },
+                )?,
+            };
+            if changed.changed == 0 {
+                return Err(Error::AuthorityChanged);
+            }
+            cursor = Some(format!("{kind}:{id}"));
+        }
+        return set_progress(
+            tx,
+            permit,
+            status,
+            "authored_evidence",
+            PurgePhase::AuthoredEvidence,
+            cursor,
+            None,
+        );
+    }
+    set_progress(
+        tx,
+        permit,
+        status,
+        "sources",
+        PurgePhase::Sources,
+        None,
+        None,
+    )
+}
+
+fn authorize_fail(tx: &mut Tx<'_>, permit: &Permit, input: &FailAgentPurgePayload) -> Result<()> {
+    if input.reason.trim().is_empty() || input.reason.len() > 1024 {
+        return Err(Error::Invalid("Invalid agent purge failure".into()));
+    }
+    exact_progress(tx, permit, &input.job_id, input.generation)?;
+    Ok(())
+}
+
+fn fail_purge(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &FailAgentPurgePayload,
+) -> Result<PurgeProgress> {
+    let status = exact_progress(tx, permit, &input.job_id, input.generation)?;
+    if matches!(status.phase, PurgePhase::Failed | PurgePhase::Complete) {
+        return Err(Error::AuthorityChanged);
+    }
+    let updated = tx.execute(
+        "UPDATE org_jobs SET status='incomplete',error=?2,finished_at=?3 WHERE id=?1 AND status='running'",
+        Params::Positional(&[input.job_id.as_str().into(), input.reason.as_str().into(), permit.now().into()]),
+    )?;
+    if updated.changes != 1 {
+        return Err(Error::AuthorityChanged);
+    }
+    let cursor = status.cursor.clone();
+    audit_agent(tx, permit, "agent.purge_incomplete", agent_only(permit)?)?;
+    set_progress(
+        tx,
+        permit,
+        status,
+        "failed",
+        PurgePhase::Failed,
+        cursor,
+        Some(input.reason.clone()),
+    )
+}
+
+fn set_progress(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    status: PurgeStatus,
+    phase_db: &str,
+    phase: PurgePhase,
+    cursor: Option<String>,
+    error: Option<String>,
+) -> Result<PurgeProgress> {
+    tx.execute(
+        "UPDATE agent_purge_progress SET phase=?2,cursor=?3,error=?4,updated_at=?5 WHERE agent_id=?1",
+        Params::Positional(&[agent_only(permit)?.into(), phase_db.into(), cursor.as_deref().into(), error.as_deref().into(), permit.now().into()]),
+    )?;
+    Ok(PurgeProgress {
+        job_id: status.job_id,
+        generation: status.generation,
+        phase,
+        cursor,
+        artifacts: Vec::new(),
+        error,
+    })
+}
+
 fn validate_job_id(job: &str) -> Result<()> {
     if job.trim().is_empty() || job.len() > 4096 {
         return Err(Error::Invalid("Invalid purge job id".into()));
@@ -422,9 +671,25 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_begin,
         begin_purge
     ),
-    domain_registration!(NextAgentPurge, PurgeProgress, "operator_job"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        NextAgentPurge,
+        PurgeProgress,
+        "operator_job",
+        authorize_next,
+        next_purge
+    ),
     domain_registration!(FinishAgentPurge, PurgeProgress, "operator_job"),
-    domain_registration!(FailAgentPurge, PurgeProgress, "operator_job"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        FailAgentPurge,
+        PurgeProgress,
+        "operator_job",
+        authorize_fail,
+        fail_purge
+    ),
     domain_registration!(RetainMemoryPage, RetentionPageResult, "agent_remove"),
     domain_registration!(
         Read,

@@ -113,10 +113,26 @@ test("purge begin commits a fenced job before acknowledgement and reopen", () =>
 				.connection()
 				.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?,'fixture',?,?)")
 				.run(scope.agentId, now, now);
+			core
+				.connection()
+				.prepare(
+					"INSERT INTO session_transcripts(session_key,agent_id,content,created_at) VALUES ('old-session',?,'evidence',?)",
+				)
+				.run(scope.agentId, now);
 			const start = { ...header, requestId: "begin", input: { jobId, removeRoster: true } };
 			const progress = domainCall(core, "agent.purgeBegin", start);
 			expect(progress).toMatchObject({ jobId, phase: "fenced", generation: 1, cursor: null });
 			expect(domainCall(core, "agent.purgeBegin", start)).toEqual(progress);
+			const page = {
+				...header,
+				requestId: "transcripts",
+				input: { jobId, generation: 1, page: { limit: 1, cursor: null } },
+			};
+			expect(domainCall(core, "agent.purgeNext", page)).toMatchObject({ phase: "transcripts", cursor: null });
+			expect(domainCall(core, "agent.purgeNext", { ...page, requestId: "session" })).toMatchObject({
+				phase: "transcripts",
+				cursor: "old-session",
+			});
 			expect(() => domainCall(core, "agent.setArchived", { ...header, input: { archived: false } })).toThrow(
 				expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
 			);
@@ -135,16 +151,48 @@ test("purge begin commits a fenced job before acknowledgement and reopen", () =>
 				target: scope,
 				input: { jobId },
 			};
+			const continuation = {
+				...header,
+				requestId: "continue-after-reopen",
+				input: { jobId, generation: 1, page: { limit: 1, cursor: "old-session" } },
+			};
+			expect(() =>
+				domainCall(restarted, "agent.purgeNext", {
+					...continuation,
+					input: { ...continuation.input, page: { limit: 1, cursor: null } },
+				}),
+			).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+			expect(domainCall(restarted, "agent.purgeNext", continuation)).toMatchObject({
+				jobId,
+				phase: "transcripts",
+				generation: 1,
+				cursor: "old-session",
+			});
 			expect(domainCall(restarted, "agent.purgeStatus", read)).toEqual({
 				jobId,
-				phase: "fenced",
+				phase: "transcripts",
 				generation: 1,
-				cursor: null,
+				cursor: "old-session",
 				error: null,
 			});
 			expect(
 				domainCall(restarted, "agent.purgeStatus", { ...read, target: { ...scope, agentId: "another-agent" } }),
 			).toBeNull();
+			const fail = {
+				...header,
+				requestId: "fail",
+				input: { jobId, generation: 1, reason: "transcript_purge_incomplete" },
+			};
+			expect(() =>
+				domainCall(restarted, "agent.purgeFail", { ...fail, input: { ...fail.input, generation: 2 } }),
+			).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+			const failed = domainCall(restarted, "agent.purgeFail", fail);
+			expect(failed).toMatchObject({ phase: "failed", generation: 1, error: "transcript_purge_incomplete" });
+			expect(domainCall(restarted, "agent.purgeFail", fail)).toEqual(failed);
+			expect(domainCall(restarted, "agent.purgeStatus", read)).toMatchObject({
+				phase: "failed",
+				error: "transcript_purge_incomplete",
+			});
 		} finally {
 			restarted.close();
 		}

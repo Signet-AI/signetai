@@ -1,0 +1,41 @@
+import { domainCall } from "@signet/core-binding";
+import { type Context, type Fixtures, local, page, payload, scope } from "./ordering-domain-fixtures";
+
+export function agentFixtures({ handle, now }: Context): Fixtures {
+	const db = handle.connection();
+	const seed = (id: string) => {
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?,?,?,?)").run(id, id, now, now);
+		return { kind: "agent" as const, scope: { ...scope, agentId: id } };
+	};
+	const begin = (id: string) => {
+		const target = seed(id);
+		const input = { jobId: `job-${id}`, removeRoster: true };
+		const request = { ...payload({ op: "agent.purgeBegin", input }, local, target), now, requestId: `begin-${id}` };
+		const { generation } = domainCall(handle, "agent.purgeBegin", { ...request, input });
+		return { target, jobId: input.jobId, generation };
+	};
+	return {
+		"agent.setArchived": () =>
+			payload({ op: "agent.setArchived", input: { archived: true } }, local, seed("archive-fixture")),
+		"agent.archiveAndRemove": () =>
+			payload({ op: "agent.archiveAndRemove", input: { changedBy: "fixture" } }, local, seed("remove-fixture")),
+		"agent.purgeBegin": () =>
+			payload(
+				{ op: "agent.purgeBegin", input: { jobId: "job-begin-fixture", removeRoster: true } },
+				local,
+				seed("begin-fixture"),
+			),
+		"agent.purgeNext": () => {
+			const { target, jobId, generation } = begin("next-fixture");
+			return payload({ op: "agent.purgeNext", input: { jobId, generation, page } }, local, target);
+		},
+		"agent.purgeFail": () => {
+			const { target, jobId, generation } = begin("fail-fixture");
+			return payload(
+				{ op: "agent.purgeFail", input: { jobId, generation, reason: "fixture_incomplete" } },
+				local,
+				target,
+			);
+		},
+	};
+}
