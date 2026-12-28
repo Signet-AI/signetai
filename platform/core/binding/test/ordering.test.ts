@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { open, coreOperationMutates } from "@signet/core-binding";
 import { captureFixtures } from "./ordering-capture-fixtures";
 import type { Context, Fixtures } from "./ordering-domain-fixtures";
+import { headFixtures } from "./ordering-head-fixtures";
 import { jobFixtures } from "./ordering-job-fixtures";
 import { memoryFixtures } from "./ordering-memory-fixtures";
 
@@ -333,6 +334,7 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 	const fixtures: Fixtures = {
 		...memoryFixtures(fixtureContext),
 		...captureFixtures(fixtureContext),
+		...headFixtures(fixtureContext),
 		...jobFixtures(fixtureContext),
 		"offline_store.addMemory": () => ({
 			input: {

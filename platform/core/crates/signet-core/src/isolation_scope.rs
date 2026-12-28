@@ -83,6 +83,27 @@ impl ReadScope {
         }
     }
 
+    pub(crate) fn owner_projection(
+        reach: RequestedReach,
+        compartments: Compartments,
+        projects: Option<Vec<String>>,
+        in_flight_user_id: Option<String>,
+    ) -> Result<Self> {
+        if in_flight_user_id.as_deref() == Some("")
+            || matches!(&compartments, Compartments::Only(ids) if ids.iter().any(|id| *id < 1))
+        {
+            return Err(Error::Invalid("Invalid memory head reader".into()));
+        }
+        Ok(Self {
+            reach,
+            compartments,
+            projects,
+            in_flight_user_id,
+            organization_mode: false,
+            session_key: None,
+        })
+    }
+
     pub fn system(agent_id: &str, compartments: Vec<i64>) -> Self {
         Self {
             reach: RequestedReach::Own {

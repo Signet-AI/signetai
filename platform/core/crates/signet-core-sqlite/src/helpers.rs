@@ -601,6 +601,30 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                 signet_core::domain_parent::invoke(tx, command)
             })?)
         }
+        "head.inspectOwnerProjection" => {
+            let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                false,
+                |tx| signet_core::memory_heads::inspect_owner_projection(tx, payload),
+            )?)
+        }
+        "head.isOwnerProjection" => {
+            let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                false,
+                |tx| signet_core::memory_heads::is_owner_projection(tx, payload),
+            )?)
+        }
+        "head.admitRetirement" => {
+            let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                false,
+                |tx| signet_core::memory_heads::admit_head_retirement(tx, &payload),
+            )?)
+        }
         op if op.starts_with("classifications.") => {
             let payload: serde_json::Value =
                 rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
