@@ -3,6 +3,7 @@ import { domainParentCall, type DomainParentOperation, type DomainWriteHeader } 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { boardThreadDeletionStatements } from "../../../daemon/src/agents/board/board";
 import { finalizeDreamingPassInDb } from "../../../daemon/src/dreaming/passes/dreaming";
 import { currentClassificationFixture } from "../../../daemon/src/memory/classifications/test-support/classification-fixture.test";
 import { WriteProject } from "../../../daemon/src/memory/write-project";
@@ -49,28 +50,49 @@ function proveRollback<Op extends DomainParentOperation["op"]>(
 	expect(read()).toEqual(before);
 }
 
-test("the proposal transaction can invoke its native semantic effect", () => {
-	const db = currentClassificationFixture();
-	try {
-		proveRollback(
-			db,
-			() => db.prepare("SELECT id FROM entities WHERE name='Parent proposal'").all(),
-			() => {
-				applyOntologyOperationBatchInTx(db, {
-					agentId: "default",
-					actor: "operator",
-					author,
-					operations: [{ operation: "create_entity", payload: { name: "Parent proposal", entity_type: "project" } }],
-				});
-			},
-			"memory.applySemanticEffect",
-			{ kind: "archive", attributeId: "attribute", memory: { id: "m", version: 1 } },
-			"apply_proposal_effect",
-		);
-	} finally {
-		db.close();
-	}
-});
+test.each([
+	[
+		{
+			op: "memory.applySemanticEffect",
+			input: { kind: "archive", attributeId: "attribute", memory: { id: "m", version: 1 } },
+		},
+		"apply_proposal_effect",
+	],
+	[{ op: "memory.insert", input: { content: "evidence" } }, "insert_memory"],
+	[
+		{
+			op: "memory.historyAppend",
+			input: { memoryId: "m", event: "created", oldContent: null, newContent: "evidence", reason: null },
+		},
+		"append_history",
+	],
+	[{ op: "lineage.link", input: { memoryId: "m", premises: [] } }, "link_premises"],
+	[{ op: "lineage.temporal", input: { memoryId: "m", time: { occurredAt: now } } }, "write_temporal"],
+] satisfies ReadonlyArray<readonly [DomainParentOperation, string]>)(
+	"proposal rolls back when %s refuses",
+	(operation, kernel) => {
+		const db = currentClassificationFixture();
+		try {
+			proveRollback(
+				db,
+				() => db.prepare("SELECT id FROM entities WHERE name='Parent proposal'").all(),
+				() => {
+					applyOntologyOperationBatchInTx(db, {
+						agentId: "default",
+						actor: "operator",
+						author,
+						operations: [{ operation: "create_entity", payload: { name: "Parent proposal", entity_type: "project" } }],
+					});
+				},
+				operation.op,
+				operation.input,
+				kernel,
+			);
+		} finally {
+			db.close();
+		}
+	},
+);
 
 test("the reflection answer calls its native kernel on the same owner transaction", () => {
 	const db = currentClassificationFixture();
@@ -188,93 +210,153 @@ test("the document chunk owner can call the typed continuation kernel", () => {
 	}
 });
 
-test("Dreaming finalization can invoke head effects before its commit", () => {
-	const db = currentClassificationFixture();
-	try {
-		db.exec(
-			"INSERT INTO dreaming_passes(id,agent_id,mode,status,scope_key,compartment_id) VALUES('pass','default','incremental-hygiene','running','default',NULL)",
-		);
-		proveRollback(
-			db,
-			() => db.prepare("SELECT status FROM dreaming_passes WHERE id='pass'").get(),
-			() => {
-				finalizeDreamingPassInDb(db, {
-					passId: "pass",
-					mode: "incremental-hygiene",
-					agentId: "default",
-					scopes: ["default"],
-					transcriptManifestEntries: [],
-					tokensConsumed: null,
-					inputTokens: null,
-					outputTokens: null,
-					cacheReadTokens: null,
-					cacheCreationTokens: null,
-					peakContextTokens: null,
-					totalCost: null,
-					applied: 0,
-					failed: 0,
-					summary: "done",
-					rejectedEvidence: [],
-					memoryHeadCommitInput: null,
-					hasBacklogByScope: [],
-					nextWatermarkByScope: [],
-				});
+test.each([
+	[{ op: "head.finalizeDreaming", input: { head: null, threads: [] } }, "finalize_dreaming_heads"],
+	[
+		{
+			op: "head.upsertThread",
+			input: {
+				threadKey: "thread",
+				node: { kind: "summary", id: "summary" },
+				label: "topic",
+				summary: "text",
+				latestAt: now,
+				authorUserId: null,
 			},
-			"head.finalizeDreaming",
-			{ head: null, threads: [] },
-			"finalize_dreaming_heads",
-		);
-	} finally {
-		db.close();
-	}
-});
+		},
+		"upsert_thread",
+	],
+] satisfies ReadonlyArray<readonly [DomainParentOperation, string]>)(
+	"Dreaming rolls back when %s refuses",
+	(operation, kernel) => {
+		const db = currentClassificationFixture();
+		try {
+			db.exec(
+				"INSERT INTO dreaming_passes(id,agent_id,mode,status,scope_key,compartment_id) VALUES('pass','default','incremental-hygiene','running','default',NULL)",
+			);
+			proveRollback(
+				db,
+				() => db.prepare("SELECT status FROM dreaming_passes WHERE id='pass'").get(),
+				() => {
+					finalizeDreamingPassInDb(db, {
+						passId: "pass",
+						mode: "incremental-hygiene",
+						agentId: "default",
+						scopes: ["default"],
+						transcriptManifestEntries: [],
+						tokensConsumed: null,
+						inputTokens: null,
+						outputTokens: null,
+						cacheReadTokens: null,
+						cacheCreationTokens: null,
+						peakContextTokens: null,
+						totalCost: null,
+						applied: 0,
+						failed: 0,
+						summary: "done",
+						rejectedEvidence: [],
+						memoryHeadCommitInput: null,
+						hasBacklogByScope: [],
+						nextWatermarkByScope: [],
+					});
+				},
+				operation.op,
+				operation.input,
+				kernel,
+			);
+		} finally {
+			db.close();
+		}
+	},
+);
 
-test("a source purge rolls its owned deletion back if the lineage kernel fails", () => {
-	const db = currentClassificationFixture();
-	try {
-		db.exec(
-			"INSERT INTO classifications(id,name) VALUES('cls_purge','Purge'); INSERT INTO classification_assignments VALUES('source','src','default','cls_purge','carol','now')",
-		);
-		proveRollback(
-			db,
-			() => db.prepare("SELECT classification_id FROM classification_assignments WHERE target_id='src'").all(),
-			() => {
-				purgeSourceOwnedRowsInTx(db, { sourceId: "src", agentId: "default" });
-			},
-			"lineage.deleteSource",
-			{ sourceId: "src", generation: 1, page },
-			"delete_source_lineage",
-		);
-	} finally {
-		db.close();
-	}
-});
+test.each([
+	[{ op: "lineage.deleteSource", input: { sourceId: "src", generation: 1, page } }, "delete_source_lineage"],
+	[{ op: "memory.purge", input: { id: "m", version: 1 } }, "purge_memory"],
+	[{ op: "memory.purgeCold", input: { id: "m", version: 1 } }, "purge_cold_memory"],
+	[{ op: "job.purgeDocument", input: { documentId: "doc", generation: 1, page } }, "purge_document"],
+] satisfies ReadonlyArray<readonly [DomainParentOperation, string]>)(
+	"source purge rolls back when %s refuses",
+	(operation, kernel) => {
+		const db = currentClassificationFixture();
+		try {
+			db.exec(
+				"INSERT INTO classifications(id,name) VALUES('cls_purge','Purge'); INSERT INTO classification_assignments VALUES('source','src','default','cls_purge','carol','now')",
+			);
+			proveRollback(
+				db,
+				() => db.prepare("SELECT classification_id FROM classification_assignments WHERE target_id='src'").all(),
+				() => {
+					purgeSourceOwnedRowsInTx(db, { sourceId: "src", agentId: "default" });
+				},
+				operation.op,
+				operation.input,
+				kernel,
+			);
+		} finally {
+			db.close();
+		}
+	},
+);
 
-test("a transcript deletion rolls its fence back when the detach kernel fails", () => {
+test.each([
+	[{ op: "lineage.detachTranscript", input: { sessionKey: "session", generation: 1, page } }, "detach_transcript"],
+	[{ op: "lineage.purgeSummary", input: { summaryId: "summary" } }, "purge_summary"],
+	[{ op: "head.unlinkThread", input: { kind: "summary", id: "summary" } }, "unlink_thread"],
+	[{ op: "capture.purgeSession", input: { sessionKey: "session", generation: 1, page } }, "purge_capture_session"],
+] satisfies ReadonlyArray<readonly [DomainParentOperation, string]>)(
+	"transcript deletion rolls back when %s refuses",
+	(operation, kernel) => {
+		const db = currentClassificationFixture();
+		const basePath = mkdtempSync(join(tmpdir(), "domain-transcript-parent-"));
+		try {
+			db.prepare(
+				"INSERT INTO session_transcripts(session_key,content,agent_id,created_at,completed_at) VALUES('session','User: scoped text','default',?,?)",
+			).run(now, now);
+			proveRollback(
+				db,
+				() => db.prepare("SELECT generation FROM session_transcript_deletions WHERE session_key='session'").all(),
+				() => {
+					const result = deleteSessionTranscriptInTx(
+						db,
+						{ agentId: "default", sessionKey: "session", basePath, hard: true, changedBy: "operator" },
+						basePath,
+						Date.now() + 1000,
+					);
+					expect(result).toMatchObject({ status: "pending" });
+				},
+				operation.op,
+				operation.input,
+				kernel,
+			);
+		} finally {
+			db.close();
+			rmSync(basePath, { force: true, recursive: true });
+		}
+	},
+);
+
+test("board deletion can call its native projection cancellation", () => {
 	const db = currentClassificationFixture();
-	const basePath = mkdtempSync(join(tmpdir(), "domain-transcript-parent-"));
 	try {
 		db.prepare(
-			"INSERT INTO session_transcripts(session_key,content,agent_id,created_at,completed_at) VALUES('session','User: scoped text','default',?,?)",
-		).run(now, now);
+			"INSERT INTO board_threads(id,topic_slug,title,author_agent_id,created_at,updated_at,last_post_at) VALUES ('thread','topic','Topic','default',?,?,?)",
+		).run(now, now, now);
+		db.prepare(
+			"INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at) VALUES ('post',1,'thread','default','text',?)",
+		).run(now);
 		proveRollback(
 			db,
-			() => db.prepare("SELECT generation FROM session_transcript_deletions WHERE session_key='session'").all(),
+			() => db.prepare("SELECT id FROM board_posts WHERE thread_id='thread'").all(),
 			() => {
-				const result = deleteSessionTranscriptInTx(
-					db,
-					{ agentId: "default", sessionKey: "session", basePath, hard: true, changedBy: "operator" },
-					basePath,
-					Date.now() + 1000,
-				);
-				expect(result).toMatchObject({ status: "pending" });
+				for (const statement of boardThreadDeletionStatements("thread"))
+					db.prepare(statement.sql).run(...(statement.params ?? []));
 			},
-			"lineage.detachTranscript",
-			{ sessionKey: "session", generation: 1, page },
-			"detach_transcript",
+			"job.cancelBoardProjection",
+			{ threadId: "thread", postIds: ["post"] },
+			"cancel_board_projection",
 		);
 	} finally {
 		db.close();
-		rmSync(basePath, { force: true, recursive: true });
 	}
 });

@@ -998,27 +998,28 @@ export async function updateBoardThread(input: {
 	return await readVisibleThread(thread.id, input.viewer);
 }
 
+export function boardThreadDeletionStatements(threadId: string) {
+	const parent = threadPath(threadId);
+	return [
+		ownerStatement("DELETE FROM memory_artifacts WHERE source_parent_path = ? AND source_kind = ?", [
+			parent,
+			BOARD_POST_KIND,
+		]),
+		ownerStatement("DELETE FROM board_posts WHERE thread_id = ?", [threadId]),
+		ownerStatement("DELETE FROM board_thread_tags WHERE thread_id = ?", [threadId]),
+		ownerStatement("DELETE FROM board_reads WHERE thread_id = ?", [threadId]),
+		ownerStatement("DELETE FROM board_notices WHERE thread_id = ?", [threadId]),
+		ownerStatement("DELETE FROM board_threads WHERE id = ?", [threadId]),
+	];
+}
+
 export async function deleteBoardThread(
 	threadId: string,
 	viewer: BoardViewer,
 ): Promise<{ readonly threadId: string; readonly deletedPosts: number }> {
 	if (viewer.kind !== "operator") throw new BoardForbiddenError("only the operator can delete board threads");
 	const thread = await readVisibleThread(threadId, viewer);
-	const parent = threadPath(thread.id);
-	const results = await write(
-		[
-			ownerStatement("DELETE FROM memory_artifacts WHERE source_parent_path = ? AND source_kind = ?", [
-				parent,
-				BOARD_POST_KIND,
-			]),
-			ownerStatement("DELETE FROM board_posts WHERE thread_id = ?", [thread.id]),
-			ownerStatement("DELETE FROM board_thread_tags WHERE thread_id = ?", [thread.id]),
-			ownerStatement("DELETE FROM board_reads WHERE thread_id = ?", [thread.id]),
-			ownerStatement("DELETE FROM board_notices WHERE thread_id = ?", [thread.id]),
-			ownerStatement("DELETE FROM board_threads WHERE id = ?", [thread.id]),
-		],
-		"board.thread.delete",
-	);
+	const results = await write(boardThreadDeletionStatements(thread.id), "board.thread.delete");
 	emit({
 		type: "board",
 		action: "thread_deleted",
