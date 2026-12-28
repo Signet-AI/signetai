@@ -93,6 +93,75 @@ test("native document deletion tombstones only its last scoped reference and rev
 	}
 });
 
+test("operator repair requeues, cancels and archives only matching scoped jobs", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+			scope.agentId,
+			scope.agentId,
+			now,
+			now,
+		);
+		for (const [id, project] of [
+			["replace", scope.project],
+			["terminal", scope.project],
+			["foreign", "project-b"],
+		]) {
+			db.prepare(
+				"INSERT INTO memories(id,type,content,agent_id,project,created_at,updated_at,visibility) VALUES (?,'fact','test',?,?,?,?,'private')",
+			).run(id, scope.agentId, project, now, now);
+			db.prepare(
+				"INSERT INTO memory_jobs(id,memory_id,job_type,status,error,attempts,max_attempts,created_at,updated_at) VALUES (?,?,'prospective_index','dead','fixture failure',2,2,?,?)",
+			).run(id, id, "2026-01-01T00:00:00.000Z", now);
+		}
+		const admin = { ...head, target, actor: { kind: "principal", principal } } as const;
+		const filter = { ids: ["replace", "foreign"], errorPattern: "fixture" };
+		const audit = { actor: "operator", actorType: "operator", reason: "repair fixture" } as const;
+		const page = { limit: 10, cursor: null };
+		expect(
+			domainCall(handle, "job.requeue", {
+				...admin,
+				requestId: "preview",
+				input: { audit, page, filter: { ...filter, dryRun: true } },
+			}),
+		).toMatchObject({ affected: 0, totalMatching: 1, preview: ["replace"] });
+		expect(db.prepare("SELECT count(*) n FROM memory_history").get()).toEqual({ n: 0 });
+		expect(
+			domainCall(handle, "job.requeue", { ...admin, requestId: "requeue-operator", input: { audit, page, filter } }),
+		).toMatchObject({ affected: 1, totalMatching: 1 });
+		expect(
+			db.prepare("SELECT status,attempts,max_attempts,lease_token FROM memory_jobs WHERE id='replace'").get(),
+		).toEqual({ status: "pending", attempts: 0, max_attempts: 2, lease_token: null });
+		const cancel = {
+			...admin,
+			requestId: "cancel-operator",
+			input: { audit, page, filter: { ids: ["terminal", "foreign"] } },
+		};
+		expect(domainCall(handle, "job.cancel", cancel)).toMatchObject({ affected: 1, preview: ["memory_jobs:terminal"] });
+		expect(domainCall(handle, "job.cancel", cancel)).toMatchObject({ affected: 1 });
+		expect(
+			domainCall(handle, "job.prune", { ...admin, requestId: "prune-operator", input: { audit, page } }),
+		).toMatchObject({ affected: 1, preview: ["memory_jobs:terminal"] });
+		expect(db.prepare("SELECT id,status FROM memory_jobs ORDER BY id").all()).toEqual([
+			{ id: "foreign", status: "dead" },
+			{ id: "replace", status: "pending" },
+		]);
+		expect(
+			db
+				.prepare(
+					"SELECT source_id,status_before,json_extract(payload_json,'$.attempts') attempts FROM job_cancellations",
+				)
+				.all(),
+		).toEqual([{ source_id: "terminal", status_before: "dead", attempts: 2 }]);
+		expect(db.prepare("SELECT source_id,status FROM job_archive").all()).toEqual([
+			{ source_id: "terminal", status: "cancelled" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("document startup recovery honors existing caps after reopen", () => {
 	const root = mkdtempSync(join(tmpdir(), "document-lease-restart-"));
 	const path = join(root, "memory.db");

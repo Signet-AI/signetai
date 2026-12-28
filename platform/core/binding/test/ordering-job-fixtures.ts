@@ -57,6 +57,16 @@ export function jobFixtures({ handle, memory, now }: Context): Fixtures {
 			"INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at) SELECT ?,COALESCE(MAX(seq),0)+1,?,'fixture','post body',? FROM board_posts",
 		).run(id, id, now);
 	};
+	const repairPage = { limit: 5, cursor: null };
+	const repairAudit = { actor: "local", actorType: "operator", reason: "ordering fixture" } as const;
+	const repairJob = (id: string) => {
+		hints(id);
+		const job = db
+			.prepare("UPDATE memory_jobs SET status='dead',created_at='2025-01-01T00:00:00Z' WHERE memory_id=? RETURNING id")
+			.get(`ordering-hint-memory-${id}`);
+		if (typeof job?.id !== "string") throw new Error(`No repair job for ${id}`);
+		return { audit: repairAudit, page: repairPage, filter: { ids: [job.id] } };
+	};
 	const continuing = (operation: DomainWriteOperation, continuation: DomainContinuation) =>
 		payload(operation, { kind: "continuation", continuation });
 	const documentStep = (operation: DomainWriteOperation) => {
@@ -106,6 +116,9 @@ export function jobFixtures({ handle, memory, now }: Context): Fixtures {
 			doc(id);
 			return payload({ op: "job.deleteDocument", input: { documentId: id, changedBy: "local", reason: "fixture" } });
 		},
+		"job.requeue": () => payload({ op: "job.requeue", input: repairJob("repair-requeue") }),
+		"job.cancel": () => payload({ op: "job.cancel", input: repairJob("repair-cancel") }),
+		"job.prune": () => payload({ op: "job.prune", input: repairJob("repair-prune") }),
 		"job.enqueueHints": () =>
 			payload({ op: "job.enqueueHints", input: { memory: { id: memory, version: 1 }, attemptCap: 3 } }),
 		"job.leaseHints": () => {
