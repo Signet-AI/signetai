@@ -117,6 +117,23 @@ function agentScopedTables(db: WriteDb): string[] {
 		);
 }
 
+async function fenceAgent(agentId: string): Promise<void> {
+	const { getDbOwner } = await import("../../db/owner/runtime");
+	const { agentLifecycleHeader } = await import("./removal");
+	const { localPrincipal } = await import("../../auth/principal");
+	const op = "agent.purgeBegin";
+	const header = agentLifecycleHeader(localPrincipal(), agentId);
+	const result = await (await getDbOwner()).submit(
+		{
+			kind: "domain",
+			ownerKind: "operator_job",
+			command: { op, payload: { ...header, input: { jobId: header.requestId, removeRoster: true } } },
+		},
+		{ operation: op, lane: "write", deadlineMs: header.deadlineMs },
+	).result;
+	expect(result).toMatchObject({ phase: "fenced", generation: 1 });
+}
+
 describe("DELETE /api/agents/:name", () => {
 	beforeEach(async () => {
 		await write((db) => {
@@ -137,6 +154,88 @@ describe("DELETE /api/agents/:name", () => {
 				"INSERT INTO memory_entity_mentions (memory_id, entity_id) VALUES ('doomed-mem-2', 'keeper-beta')",
 			).run();
 		});
+	});
+
+	it("rejects a running Dreaming pass committing a head after the agent fence", async () => {
+		const { commitCuratedMemoryHead, readCuratedMemoryHead } = await import("../../dreaming/head/head");
+		const agents = ["doomed", "keeper"];
+		await write((db) => {
+			for (const id of agents) {
+				db.prepare("UPDATE memories SET memory_kind='episodic', visibility='private' WHERE id=?").run(`${id}-mem-1`);
+				db.prepare(
+					"INSERT INTO dreaming_passes (id, agent_id, mode, status) VALUES (?, ?, 'incremental-content', 'running')",
+				).run(`${id}-head`, id);
+			}
+		});
+		for (const id of agents) await readCuratedMemoryHead(id, `${id}-head`);
+		await fenceAgent("doomed");
+		const commit = (id: string) =>
+			commitCuratedMemoryHead({
+				agentId: id,
+				passId: `${id}-head`,
+				entries: [
+					{
+						entryId: "fact",
+						text: `${id} fact 1`,
+						support: [{ source_ref: `memory:${id}-mem-1`, quote: `${id} fact 1` }],
+					},
+				],
+			});
+		expect(await commit("keeper")).toMatchObject({ ok: true, revision: 1 });
+		await expect(commit("doomed")).rejects.toThrow("org_policy");
+		const revisions = await write((db) =>
+			db.prepare("SELECT agent_id, revision FROM memory_head_revisions ORDER BY agent_id").all(),
+		);
+		expect(revisions).toEqual([{ agent_id: "keeper", revision: 1 }]);
+	});
+
+	it("a real document worker skips a fenced queued job and finishes its peer", async () => {
+		const { getDbAccessor } = await import("../../db/owner/accessor");
+		const { startDocumentWorker } = await import("../../workers/document");
+		const { DEFAULT_PIPELINE_V2 } = await import("../../config/memory-config");
+		await write((db) => {
+			for (const id of ["doomed", "keeper"]) {
+				db.prepare(
+					"INSERT INTO documents(id,agent_id,source_type,content_type,raw_content,status,created_at,updated_at) VALUES (?1||'-doc',?1,'text','text/plain',?1||' document','queued',?2,?2)",
+				).run(id, NOW);
+				db.prepare(
+					"INSERT INTO memory_jobs(id,document_id,job_type,status,created_at,updated_at) VALUES (?1||'-document-job',?1||'-doc','document_ingest','pending',?2,?2)",
+				).run(id, NOW);
+			}
+		});
+		await fenceAgent("doomed");
+		const worker = startDocumentWorker({
+			accessor: getDbAccessor(),
+			embeddingCfg: { provider: "none", model: "test", dimensions: 1, base_url: "" },
+			pipelineCfg: {
+				...DEFAULT_PIPELINE_V2,
+				documents: { ...DEFAULT_PIPELINE_V2.documents, workerIntervalMs: 10, chunkSize: 1000, chunkOverlap: 0 },
+			},
+			fetchEmbedding: async () => null,
+		});
+		const rows = () =>
+			write((db) =>
+				db
+					.prepare("SELECT id, status, lease_generation FROM memory_jobs WHERE job_type='document_ingest' ORDER BY id")
+					.all(),
+			);
+		const expected = [
+			{ id: "doomed-document-job", status: "pending", lease_generation: 0 },
+			{ id: "keeper-document-job", status: "completed", lease_generation: 1 },
+		];
+		try {
+			const until = Date.now() + 2000;
+			while (Date.now() < until) {
+				if (JSON.stringify(await rows()) === JSON.stringify(expected)) break;
+				await Bun.sleep(10);
+			}
+			expect(await rows()).toEqual(expected);
+		} finally {
+			await worker.stop();
+		}
+		expect(
+			await write((db) => db.prepare("SELECT document_id FROM document_memories ORDER BY document_id").all()),
+		).toEqual([{ document_id: "keeper-doc" }]);
 	});
 
 	it("keeps keyword partitions writable after purging the newest agent", async () => {
