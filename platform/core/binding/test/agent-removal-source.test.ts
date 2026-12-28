@@ -35,6 +35,13 @@ test("agent purge drains shared-source projections by page without deleting a pe
 		            VALUES ('victim','managed-copy','hash','source_import_json_projection','shared-source','session','session',?1,?1)`).run(
 			now,
 		);
+		for (const agentId of ["victim", "peer"]) {
+			db.prepare(`INSERT INTO embeddings_staging(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id)
+			            VALUES (?1||'-projection',?1||'-hash',zeroblob(4),1,'source_chunk','no-longer-indexed:0','text',?2,?1)`).run(
+				agentId,
+				now,
+			);
+		}
 		const header = { now, deadlineMs: 5000, target };
 		const jobId = "source-projections";
 		domainCall(core, "agent.purgeBegin", {
@@ -73,11 +80,16 @@ test("agent purge drains shared-source projections by page without deleting a pe
 		const readReferences = () =>
 			db.prepare("SELECT agent_id,session_key FROM session_extract_cursors ORDER BY agent_id,session_key").all();
 		expect(readReferences()).toHaveLength(3);
-		next(9, firstReference.cursor);
+		const secondReference = next(9, firstReference.cursor);
 		expect(readReferences()).toEqual([
 			{ agent_id: "peer", session_key: "path-a" },
 			{ agent_id: "peer", session_key: "path-b" },
 		]);
+		expect(next(10, secondReference.cursor)).toMatchObject({
+			phase: "references",
+			cursor: "reference:embeddings_staging",
+		});
+		expect(db.prepare("SELECT id FROM embeddings_staging").all()).toEqual([{ id: "peer-projection" }]);
 	} finally {
 		core.close();
 	}

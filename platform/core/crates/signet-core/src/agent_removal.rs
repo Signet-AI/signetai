@@ -618,9 +618,71 @@ fn purge_scoped_reference_page(
             );
         }
     }
+    if let Some(table) = purge_scoped_vector_page(tx, agent, limit)? {
+        return set_progress(
+            tx,
+            permit,
+            status,
+            "references",
+            PurgePhase::References,
+            Some(format!("reference:{table}")),
+            None,
+        );
+    }
     Err(Error::Conflict(
         "Agent purge requires remaining reference and artifact owners".into(),
     ))
+}
+
+fn purge_scoped_vector_page(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    limit: u32,
+) -> Result<Option<&'static str>> {
+    use crate::maintenance_contract::MaintenanceProjection;
+    for (table, projection) in [
+        ("embeddings", MaintenanceProjection::Embeddings),
+        (
+            "embeddings_staging",
+            MaintenanceProjection::EmbeddingsStaging,
+        ),
+    ] {
+        if tx
+            .query(
+                "SELECT 1 FROM sqlite_schema WHERE name=?1 AND type='table'",
+                Params::Positional(&[table.into()]),
+            )?
+            .is_empty()
+        {
+            continue;
+        }
+        let rows = tx.query(
+            &format!("SELECT id FROM {table} WHERE agent_id=?1 LIMIT ?2"),
+            Params::Positional(&[agent.into(), i64::from(limit).into()]),
+        )?;
+        if rows.is_empty() {
+            continue;
+        }
+        let ids = rows
+            .rows
+            .iter()
+            .map(|row| {
+                row.first()
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or(Error::AuthorityChanged)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        crate::isolation_shards::delete_projection_vectors_in_tx(tx, &ids, &projection)?;
+        for id in ids {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE id=?1 AND agent_id=?2"),
+                Params::Positional(&[id.into(), agent.into()]),
+            )?;
+        }
+        return Ok(Some(table));
+    }
+    Ok(None)
 }
 
 fn purge_evidence_page(
