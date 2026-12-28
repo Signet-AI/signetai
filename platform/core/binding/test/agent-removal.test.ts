@@ -363,8 +363,39 @@ test("agent purge drains its graph, including legacy unscoped relations", () => 
 	try {
 		const db = core.connection();
 		const peer = "graph-peer";
+		const scoped = {
+			daily_reflections: "(id,agent_id,date) VALUES (?1||'-day',?1,substr(?2,1,10))",
+			dreaming_attention: "(id,agent_id,kind,subject_ref) VALUES (?1||'-attention',?1,'review_due',substr(?2,1,10))",
+			dreaming_classification_epoch: "(agent_id) VALUES (?1||substr(?2,1,0))",
+			dreaming_passes: "(id,agent_id) VALUES (?1||'-pass',?1||substr(?2,1,0))",
+			dreaming_evidence_consumption:
+				"(agent_id,source_kind,source_id,source_captured_at,source_revision,delivered_offset,source_length,pass_id,updated_at) VALUES (?1,'memory','fixture',?2,'rev',1,1,?1||'-pass',?2)",
+			dreaming_evidence_exclusions:
+				"(agent_id,source_kind,source_id,reason,pass_id) VALUES (?1,'memory','fixture',?2,?1||'-pass')",
+			dreaming_evidence_leases:
+				"(agent_id,source_kind,source_id,pass_id,leased_at,expires_at) VALUES (?1,'memory',?1||'-memory',?1||'-pass',?2,?2)",
+			dreaming_evidence_reviews:
+				"(agent_id,source_kind,source_id,source_captured_at,source_revision,reason,pass_id) VALUES (?1,'memory','fixture',?2,'rev','fixture',?1||'-pass')",
+			dreaming_history_nodes: "(agent_id,scope_key,level,idx,text) VALUES (?1,'fixture',0,0,?2)",
+			dreaming_state: "(agent_id) VALUES (?1||substr(?2,1,0))",
+			dreaming_tool_calls:
+				"(id,agent_id,pass_id,sequence,tool_name,input_json,output_json,success,latency_ms) VALUES (?1||'-tool',?1,?1||'-pass',0,?2,'{}','{}',1,1)",
+			session_claims: "(agent_id,session_key,claimed_at,expires_at) VALUES (?1,'fixture',?2,?2)",
+			skill_invocations: "(id,agent_id,skill_name,source,latency_ms) VALUES (?1||'-skill',?1,?2,'agent',1)",
+			summary_jobs: "(id,agent_id,harness,transcript,created_at) VALUES (?1||'-summary',?1,'codex','fixture',?2)",
+		};
 		for (const agentId of [scope.agentId, peer]) {
 			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(agentId, now);
+			db.prepare(
+				"INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES (?1||'-memory',?1,'fixture',?2,?2)",
+			).run(agentId, now);
+			for (const [table, values] of Object.entries(scoped)) {
+				try {
+					db.prepare(`INSERT INTO ${table} ${values}`).run(agentId, now);
+				} catch (error) {
+					throw new Error(`Seeding ${table}`, { cause: error });
+				}
+			}
 			for (const sql of [
 				"INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at) VALUES (?1||'-a','A','concept',?1,?2,?2),(?1||'-b','B','concept',?1,?2,?2)",
 				"INSERT INTO entity_aliases(id,entity_id,agent_id,alias,canonical_alias,created_at,updated_at) VALUES (?1||'-alias',?1||'-a',?1,'alias','alias',?2,?2)",
@@ -388,11 +419,17 @@ test("agent purge drains its graph, including legacy unscoped relations", () => 
 		const rows = (table: string, agentId: string) =>
 			db.prepare(`SELECT * FROM ${table} WHERE id LIKE ? ORDER BY id`).all(`${agentId}-%`);
 		const untouched = tables.map((table) => rows(table, peer));
+		const scopedTables = [...Object.keys(scoped), "dreaming_pass_classification_epochs"];
+		const scopedRows = (agent: string) =>
+			scopedTables.map((table) => db.prepare(`SELECT * FROM ${table} WHERE agent_id=?`).all(agent));
+		const scopedPeer = scopedRows(peer);
+		expect(scopedPeer.map((items) => items.length)).toEqual(scopedTables.map(() => 1));
+		expect(scopedRows(scope.agentId).map((items) => items.length)).toEqual(scopedTables.map(() => 1));
 		const jobId = "graph-purge";
 		domainCall(core, "agent.purgeBegin", { ...header, requestId: "graph-begin", input: { jobId, removeRoster: true } });
 		let cursor: string | null = null;
 		let atArtifacts = false;
-		for (let index = 0; index < 40 && !atArtifacts; index++) {
+		for (let index = 0; index < 70 && !atArtifacts; index++) {
 			const progress: import("@signet/core-binding").PurgeProgress = domainCall(core, "agent.purgeNext", {
 				...header,
 				requestId: `graph-page-${index}`,
@@ -407,6 +444,8 @@ test("agent purge drains its graph, including legacy unscoped relations", () => 
 			tables.map((table) => ({ table, remaining: 0 })),
 		);
 		expect(tables.map((table) => rows(table, peer))).toEqual(untouched);
+		expect(scopedTables.filter((_, index) => scopedRows(scope.agentId)[index]?.length)).toEqual([]);
+		expect(scopedRows(peer)).toEqual(scopedPeer);
 	} finally {
 		core.close();
 	}

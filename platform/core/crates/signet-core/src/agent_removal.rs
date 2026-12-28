@@ -778,11 +778,39 @@ fn purge_scoped_reference_page(
         "embedding_repair_checkpoints",
         "embedding_repair_progress",
         "embedding_usage",
+        "daily_reflections",
+        "dreaming_attention",
+        "dreaming_evidence_consumption",
+        "dreaming_evidence_exclusions",
+        "dreaming_evidence_leases",
+        "dreaming_evidence_reviews",
+        "dreaming_history_nodes",
+        "dreaming_tool_calls",
+        "dreaming_state",
+        "session_claims",
+        "skill_invocations",
+        "summary_jobs",
+        "dreaming_pass_classification_epochs",
+        "dreaming_passes",
+        "dreaming_classification_epoch",
         "session_transcript_deleted_positions",
         "session_transcript_deleted_prefixes",
         "session_transcript_deleted_sources",
         "transcript_capture_status",
     ] {
+        if matches!(table, "dreaming_pass_classification_epochs" | "dreaming_passes")
+            && !tx
+                .query(
+                    "SELECT 1 FROM dreaming_passes p JOIN dreaming_pass_classification_epochs e ON e.pass_id=p.id WHERE p.agent_id=?1 AND e.agent_id IS NOT ?1
+                     UNION ALL SELECT 1 FROM dreaming_pass_classification_epochs e JOIN dreaming_passes p ON p.id=e.pass_id WHERE e.agent_id=?1 AND p.agent_id IS NOT ?1 LIMIT 1",
+                    Params::Positional(&[agent.into()]),
+                )?
+                .is_empty()
+        {
+            return Err(Error::Conflict(
+                "Agent purge would modify another agent's dreaming pass authority".into(),
+            ));
+        }
         let removed = tx.execute(
             &format!("DELETE FROM {table} WHERE agent_id=?1 AND rowid IN (SELECT rowid FROM {table} WHERE agent_id=?1 LIMIT ?2)"),
             Params::Positional(&[agent.into(), i64::from(limit).into()]),
