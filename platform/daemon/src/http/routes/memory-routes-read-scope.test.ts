@@ -603,11 +603,13 @@ describe("memory routes keep a scoped credential to its own agent's memories by 
 			patches: [
 				{ id: "alpha-global", importance: 0.3 },
 				{ id: "beta-global", importance: 0.3 },
+				{ id: "absent", importance: 0.3 },
 			],
 		});
 		expect(modify.body.results).toEqual([
 			expect.objectContaining({ id: "alpha-global", status: "updated" }),
 			{ id: "beta-global", status: "not_found", error: "Not found" },
+			{ id: "absent", status: "not_found", error: "Not found" },
 		]);
 
 		const byIds = await send(app, "POST", "/api/memory/forget", headers, {

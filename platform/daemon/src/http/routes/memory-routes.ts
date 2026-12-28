@@ -2875,6 +2875,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				duplicateMemoryId: txResult.duplicateMemoryId,
 				contentChanged: txResult.contentChanged,
 				embedded: txResult.embedded,
+				error: txResult.status === "not_found" ? "Not found" : undefined,
 			});
 		}
 
