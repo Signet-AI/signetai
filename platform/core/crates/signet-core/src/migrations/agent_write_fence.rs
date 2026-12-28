@@ -130,6 +130,9 @@ pub(super) fn verify(conn: &mut dyn Connection) -> Result<Option<String>> {
     let installed = names(&triggers);
     let tables = table_names(conn)?;
     let existing = names(&tables);
+    if !existing.contains("agents") {
+        return Ok(Some(format!("missing roster backing {VIEW}")));
+    }
     for (table, _, _) in conditions() {
         if !existing.contains(table) {
             continue;

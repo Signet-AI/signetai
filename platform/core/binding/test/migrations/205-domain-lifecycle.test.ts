@@ -89,3 +89,25 @@ test("v205 preserves existing attempt caps and rows on upgrade and repeat", () =
 		fresh.close();
 	}
 });
+
+test("v205 repairs the agent fence in the same run that restores the required roster", () => {
+	const db = createMigrationDb();
+	try {
+		db.migrate({ now });
+		const original = artifacts(db);
+		db.prepare(
+			"INSERT INTO agent_purge_progress (agent_id,job_id,generation,phase,updated_at) VALUES ('removed','purge',1,'complete',?)",
+		).run(now);
+		db.exec("PRAGMA foreign_keys=OFF; DROP TABLE agents");
+		const repair = db.migrate({ now });
+		expect(repair.repairedVersions).toContain(202);
+		expect(repair.repairedVersions).toContain(205);
+		expect(artifacts(db)).toEqual(original);
+		const insert = db.prepare("INSERT INTO agents (id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)");
+		expect(() => insert.run("removed", now)).toThrow(/agent_write_fenced/);
+		insert.run("peer", now);
+		expect(db.migrate({ now }).applied).toEqual([]);
+	} finally {
+		db.close();
+	}
+});
