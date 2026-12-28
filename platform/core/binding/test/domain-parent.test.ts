@@ -13,7 +13,7 @@ import {
 	commitCompactionSummaryInTx,
 	deleteSessionTranscriptInTx,
 } from "../../../daemon/src/transcripts/store/session-transcripts";
-import { applyDocumentChunkInTx } from "../../../daemon/src/workers/document";
+import { normalizeAndHashContent } from "../../../daemon/src/recall/text/content-normalization";
 import { txAnswerReflection } from "../../../daemon/src/workers/reflection-owner";
 
 import { unwiredParent } from "./domain-registry-fixture";
@@ -177,56 +177,47 @@ test("the compaction transaction admits its native binding without a nested comm
 	}
 });
 
-test("the document chunk owner can call the typed continuation kernel", () => {
+test("native chunk commit rolls back with its document parent transaction", () => {
 	const db = currentClassificationFixture();
 	try {
 		db.prepare(
-			"INSERT INTO documents(id,source_type,agent_id,status,created_at,updated_at) VALUES ('doc','text','default','indexing',?,?)",
+			"INSERT INTO documents(id,source_type,agent_id,status,chunk_count,created_at,updated_at) VALUES ('doc','text','default','indexing',1,?,?)",
 		).run(now, now);
 		db.prepare(
 			"INSERT INTO memory_jobs(id,document_id,job_type,status,lease_token,lease_generation,lease_expires_at,created_at,updated_at) VALUES ('job','doc','document_ingest','leased','lease',1,?,?,?)",
 		).run("2026-12-27T00:01:00.000Z", now, now);
-		const chunkText = "A document chunk";
-		proveRollback(
-			db,
-			() => db.prepare("SELECT memory_id FROM document_memories WHERE document_id='doc'").all(),
-			() => {
-				expect(
-					applyDocumentChunkInTx(db, {
-						docId: "doc",
-						jobId: "job",
-						ordinal: 0,
-						title: null,
-						chunkText,
-						vector: null,
-						documentScope: { agentId: "default", project: null },
-						embeddingCfg: { provider: "none", model: "off", dimensions: 3, base_url: "" },
-					}),
-				).toBe("created");
-			},
-			"job.applyDocumentChunk",
-			{
-				input: {
-					ordinal: 0,
-					startOffset: 0,
-					endOffset: chunkText.length,
-					content: chunkText,
-					contentHash: "hash",
-					embedding: null,
-				},
-			},
-			"job.applyDocumentChunk",
-			{
-				...header,
-				actor: {
-					kind: "continuation",
-					continuation: {
-						kind: "document",
-						lease: { jobId: "job", targetId: "doc", generation: 1, leaseToken: "lease" },
+		const content = "A document chunk";
+		const { contentHash } = normalizeAndHashContent(content);
+		const link = db.prepare("SELECT memory_id FROM document_memories WHERE document_id='doc'");
+		const apply = () =>
+			domainParentCall(
+				db,
+				"job.applyDocumentChunk",
+				{
+					...header,
+					actor: {
+						kind: "continuation",
+						continuation: {
+							kind: "document",
+							lease: { jobId: "job", targetId: "doc", generation: 1, leaseToken: "lease" },
+						},
 					},
 				},
-			},
-		);
+				{ input: { ordinal: 0, startOffset: 0, endOffset: content.length, content, contentHash, embedding: null } },
+			);
+		expect(() =>
+			db
+				.transaction(() => {
+					const revision = apply();
+					expect(link.all()).toEqual([{ memory_id: revision.id }]);
+					throw new Error("abort document transaction");
+				})
+				.immediate(),
+		).toThrow("abort document transaction");
+		expect(link.all()).toEqual([]);
+		expect(db.prepare("SELECT id FROM memories WHERE source_id='doc'").all()).toEqual([]);
+		const revision = db.transaction(apply).immediate();
+		expect(link.all()).toEqual([{ memory_id: revision.id }]);
 	} finally {
 		db.close();
 	}

@@ -1,4 +1,5 @@
 import { domainCall, type DomainContinuation, type DomainWriteOperation } from "@signet/core-binding";
+import { normalizeAndHashContent } from "../../../daemon/src/recall/text/content-normalization";
 import {
 	type Context,
 	type Fixtures,
@@ -11,7 +12,7 @@ import {
 	target,
 } from "./ordering-domain-fixtures";
 
-export function jobFixtures({ handle, memory, now }: Context): Fixtures {
+export function jobFixtures({ handle, now }: Context): Fixtures {
 	const db = handle.connection();
 	db.prepare("INSERT OR IGNORE INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'shared',?,?)").run(
 		scope.agentId,
@@ -106,6 +107,29 @@ export function jobFixtures({ handle, memory, now }: Context): Fixtures {
 			return payload({ op: "job.leaseDocument", input: lease("ordering-lease-doc") }, scheduler);
 		},
 		"job.advanceDocument": () => documentStep({ op: "job.advanceDocument", input: { stage: { kind: "extracting" } } }),
+		"job.applyDocumentChunk": () => {
+			const id = "ordering-chunk";
+			doc(id);
+			const grant = domainCall(handle, "job.leaseDocument", { ...request(id), actor: scheduler, input: lease(id) });
+			if (!grant) throw new Error("No document chunk grant");
+			const actor = { kind: "continuation", continuation: { kind: "document", lease: grant.lease } } as const;
+			const content = "ordering chunk content";
+			const { contentHash } = normalizeAndHashContent(content);
+			domainCall(handle, "job.advanceDocument", {
+				...request(`${id}-indexing`),
+				actor,
+				input: { stage: { kind: "indexing", rawContent: content, contentHash, chunkCount: 1 } },
+			});
+			return payload(
+				{
+					op: "job.applyDocumentChunk",
+					input: {
+						input: { ordinal: 0, startOffset: 0, endOffset: content.length, content, contentHash, embedding: null },
+					},
+				},
+				actor,
+			);
+		},
 		"job.settleDocument": () =>
 			documentStep({
 				op: "job.settleDocument",
@@ -119,8 +143,13 @@ export function jobFixtures({ handle, memory, now }: Context): Fixtures {
 		"job.requeue": () => payload({ op: "job.requeue", input: repairJob("repair-requeue") }),
 		"job.cancel": () => payload({ op: "job.cancel", input: repairJob("repair-cancel") }),
 		"job.prune": () => payload({ op: "job.prune", input: repairJob("repair-prune") }),
-		"job.enqueueHints": () =>
-			payload({ op: "job.enqueueHints", input: { memory: { id: memory, version: 1 }, attemptCap: 3 } }),
+		"job.enqueueHints": () => {
+			const id = "ordering-enqueue-hints-memory";
+			db.prepare(
+				"INSERT INTO memories(id,type,content,agent_id,created_at,updated_at,version) VALUES(?,'fact',?,'fixture',?,?,1)",
+			).run(id, id, now, now);
+			return payload({ op: "job.enqueueHints", input: { memory: { id, version: 1 }, attemptCap: 3 } });
+		},
 		"job.leaseHints": () => {
 			hints("ordering-lease-hints");
 			return payload({ op: "job.leaseHints", input: lease("ordering-lease-hints") }, scheduler);

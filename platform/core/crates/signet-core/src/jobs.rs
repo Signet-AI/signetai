@@ -12,7 +12,7 @@ use crate::{Error, Params, Result, Rows, Value};
 mod board;
 
 parent_kernels! {
-    "job.applyDocumentChunk", apply_document_chunk_in_tx, ApplyDocumentChunkPayload, MemoryRevision, "job.applyDocumentChunk";
+    "job.applyDocumentChunk", apply_document_chunk_in_tx, ApplyDocumentChunkPayload, MemoryRevision, "job.applyDocumentChunk", apply_document_chunk_parent;
     "job.purgeDocument", purge_document_in_tx, DocumentDeletion, DomainProgress, "purge_document";
     "job.cancelBoardProjection", cancel_board_projection_in_tx, BoardProjectionDeletion, ChangedRows, "cancel_board_projection", board::cancel;
 }
@@ -367,6 +367,104 @@ fn advance_document(
     Ok(ChangedRows {
         changed: u32::from(!rows.is_empty()),
     })
+}
+
+fn authorize_document_chunk(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &ApplyDocumentChunkPayload,
+) -> Result<()> {
+    let lease = document_witness(permit)?;
+    let scope = permit.scope()?;
+    let chunk = &payload.input;
+    let width = chunk.end_offset.checked_sub(chunk.start_offset);
+    if chunk.content.trim().is_empty()
+        || chunk.content.len() > 2_000_000
+        || width.map(u64::from) != Some(chunk.content.encode_utf16().count() as u64)
+        || crate::normalization::normalize_and_hash_content(chunk.content.clone()).content_hash
+            != chunk.content_hash
+    {
+        return Err(invalid("Invalid document chunk or offsets"));
+    }
+    if tx.query(
+        "SELECT 1 FROM documents WHERE id=? AND agent_id=? AND project IS ? AND compartment_id IS ? AND status='indexing' AND chunk_count>?",
+        Params::Positional(&[lease.target_id.as_str().into(), scope.agent_id.as_str().into(), scope.project.as_deref().into(), scope.compartment_id.into(), i64::from(chunk.ordinal).into()]),
+    )?.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn apply_document_chunk_parent(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &ApplyDocumentChunkPayload,
+) -> Result<MemoryRevision> {
+    authorize_document_chunk(tx, permit, payload)?;
+    apply_document_chunk(tx, permit, payload)
+}
+
+fn apply_document_chunk(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &ApplyDocumentChunkPayload,
+) -> Result<MemoryRevision> {
+    permit.require_fresh()?;
+    let doc = document_witness(permit)?.target_id.as_str();
+    let scope = permit.scope()?;
+    let chunk = &payload.input;
+    let compartment = tx.portable_compartment(
+        &crate::compartments::CompartmentWriteScope {
+            agent_id: &scope.agent_id,
+            source_id: Some(doc),
+            session_key: scope.session_key.as_deref(),
+            parent_compartment: scope.compartment_id,
+            ..Default::default()
+        },
+        permit.now(),
+    )?;
+    let prior = tx.query(
+        "SELECT m.id,m.version,EXISTS(SELECT 1 FROM document_memories own WHERE own.document_id=?1 AND own.memory_id=m.id) AS linked
+         FROM documents d JOIN memories m ON m.agent_id=d.agent_id AND m.project IS d.project
+          AND m.author_user_id IS d.author_user_id AND m.compartment_id IS ?2 AND m.content_hash=?3
+          AND m.visibility='private' AND m.is_deleted=0 AND m.type='document_chunk' AND m.source_type='document' AND m.scope IS NULL
+         WHERE d.id=?1 ORDER BY linked DESC,m.id LIMIT 1",
+        Params::Positional(&[doc.into(),compartment.into(),chunk.content_hash.as_str().into()]),
+    )?;
+    let revision = if let Some(id) = text(&prior, "id") {
+        let linked = prior.first("linked").and_then(Value::as_i64) == Some(1);
+        let revision = MemoryRevision {
+            id,
+            version: prior
+                .first("version")
+                .and_then(Value::as_i64)
+                .and_then(|value| u64::try_from(value).ok())
+                .ok_or(Error::AuthorityChanged)?,
+            embedded: false,
+            content: None,
+            r#type: (!linked).then(|| "document_chunk".into()),
+            tags: None,
+            pinned: None,
+            importance: None,
+        };
+        if linked {
+            return Ok(revision);
+        }
+        revision
+    } else {
+        let rows = tx.query("SELECT lower(hex(randomblob(16))) AS id", Params::None)?;
+        let id = text(&rows, "id").ok_or(Error::AuthorityChanged)?;
+        crate::memory_write::write_document_memory_in_tx(tx, permit, doc, &id, chunk)?
+    };
+    tx.execute(
+        "INSERT INTO document_memories(document_id,memory_id,chunk_index) VALUES (?,?,?)",
+        Params::Positional(&[
+            doc.into(),
+            revision.id.as_str().into(),
+            i64::from(chunk.ordinal).into(),
+        ]),
+    )?;
+    Ok(revision)
 }
 
 fn authorize_settle_document(
@@ -1289,7 +1387,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_advance_document,
         advance_document
     ),
-    domain_registration!(ApplyDocumentChunk, MemoryRevision, "domain_job"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        ApplyDocumentChunk,
+        MemoryRevision,
+        "domain_job",
+        authorize_document_chunk,
+        apply_document_chunk
+    ),
     domain_registration!(
         Write,
         DomainWriteOperation,

@@ -180,6 +180,44 @@ describe("document worker admission", () => {
 		});
 	}
 
+	it("discards the old vector when the embedding profile changes during provider work", async () => {
+		const accessor = getDbAccessor();
+		const oldProfile: EmbeddingConfig = { provider: "ollama", model: "old-model", dimensions: 3, base_url: "" };
+		const newProfile = { ...oldProfile, model: "new-model" };
+		await runWriteTxAsync(accessor, (db) => {
+			insertDocumentJob(db, "profile-witness", "profile-agent", "An original chunk with a delayed embedding");
+			db.exec("DELETE FROM embedding_index_state");
+			ensureEmbeddingIndexState(db, oldProfile);
+		});
+		const providerStarted = Promise.withResolvers<void>();
+		const providerResult = Promise.withResolvers<number[]>();
+		const worker = startDocumentWorker({
+			accessor,
+			embeddingCfg: oldProfile,
+			pipelineCfg: workerConfig(),
+			fetchEmbedding: async () => {
+				providerStarted.resolve();
+				return providerResult.promise;
+			},
+		});
+		try {
+			await providerStarted.promise;
+			await runWriteTxAsync(accessor, (db) => {
+				db.exec("DELETE FROM embedding_index_state");
+				ensureEmbeddingIndexState(db, newProfile);
+			});
+			providerResult.resolve([1, 0, 0]);
+			await waitFor(async () => (await jobStatus("profile-witness-job")) === "completed");
+			await accessor.withReadDbAsync(async (db) => {
+				expect(db.prepare("SELECT count(*) n FROM document_memories").get()).toEqual({ n: 1 });
+				expect(db.prepare("SELECT count(*) n FROM embeddings").get()).toEqual({ n: 0 });
+			});
+		} finally {
+			providerResult.resolve([1, 0, 0]);
+			await worker.stop();
+		}
+	});
+
 	it("inherits the stored document compartment and author on chunk evidence", async () => {
 		const accessor = getDbAccessor();
 		const classifiedEmbeddingCfg = {
