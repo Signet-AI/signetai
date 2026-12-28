@@ -131,6 +131,87 @@ test("native live commit records projection and index before removing its intent
 	}
 });
 
+test("native upload reconciliation releases completed storage without changing unrelated receipts", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,status,captured_at,created_at,updated_at)
+			VALUES ('done','capture-agent','codex','/repo','session','session','','completed',?,?,?)`).run(now, now, now);
+		const insert =
+			db.prepare(`INSERT INTO hook_transcript_uploads(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,upload_size,result_json)
+			VALUES (?,?, 'principal','local','local','codex','session',?,4,json_object('queued',json('true'),'transcriptCaptureJobId','done'))`);
+		insert.run("upload", "capture-agent", "a".repeat(64));
+		insert.run("other", "other-agent", "a".repeat(64));
+		db.exec("UPDATE hook_transcript_uploads SET storage_state='consumed'");
+		const settled = domainCall(handle, "capture.settleUpload", {
+			...header,
+			requestId: "upload-settle",
+			actor: { kind: "scheduler" },
+			input: { page: { limit: 16, cursor: null } },
+		});
+		expect(settled.changed).toBe(1);
+		expect(db.prepare("SELECT id FROM hook_transcript_uploads ORDER BY id").all()).toEqual([{ id: "other" }]);
+		expect(db.prepare("SELECT id FROM hook_transcript_receipts ORDER BY id").all()).toEqual([
+			{ id: "other" },
+			{ id: "upload" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("terminal failure and upload receipt change commit together", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at,lease_token,lease_generation,lease_expires_at,lifecycle_token)
+			VALUES ('failing','capture-agent','codex','/repo','session','session','evidence','snapshot','processing',?,?,?,'token',1,'2026-12-27T00:05:00.000Z','life')`).run(
+			now,
+			now,
+			now,
+		);
+		db.prepare(`INSERT INTO hook_transcript_receipts(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,size_bytes,result_json)
+			VALUES ('receipt','capture-agent','principal','local','local','codex','session',?,4,json_object('queued',json('true'),'transcriptCaptureJobId','failing'))`).run(
+			"a".repeat(64),
+		);
+		const run = () =>
+			domainCall(handle, "capture.fail", {
+				...header,
+				requestId: "fail-with-receipt",
+				actor: {
+					kind: "continuation",
+					continuation: {
+						kind: "capture",
+						lease: { jobId: "failing", leaseToken: "token", generation: 1, targetId: "snapshot" },
+						source: { sourceSha256: null, sourceMtimeMs: null, sourceSizeBytes: null },
+						lifecycleToken: "life",
+					},
+				},
+				input: { error: "terminal failure", terminal: true },
+			});
+		db.exec(
+			"CREATE TRIGGER reject_receipt BEFORE UPDATE OF result_json ON hook_transcript_receipts BEGIN SELECT RAISE(ABORT,'receipt refused'); END",
+		);
+		expect(run).toThrow();
+		expect(db.prepare("SELECT status,lease_token FROM transcript_capture_jobs").get()).toEqual({
+			status: "processing",
+			lease_token: "token",
+		});
+		expect(
+			db.prepare("SELECT json_extract(result_json,'$.queued') AS queued FROM hook_transcript_receipts").get(),
+		).toEqual({ queued: 1 });
+		db.exec("DROP TRIGGER reject_receipt");
+		expect(run()).toBe(1);
+		expect(run()).toBe(1);
+		expect(db.prepare("SELECT status FROM transcript_capture_jobs").get()).toEqual({ status: "dead" });
+		expect(
+			db.prepare("SELECT json_extract(result_json,'$.captureFailed') AS failed FROM hook_transcript_receipts").get(),
+		).toEqual({ failed: 1 });
+	} finally {
+		handle.close();
+	}
+});
+
 test("capture leases preserve session order and durable obstruction backoff", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {

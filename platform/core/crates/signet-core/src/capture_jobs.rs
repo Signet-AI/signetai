@@ -585,6 +585,75 @@ fn settle_upload(tx: &mut Tx<'_>, agent: &str, job: &str, dead: bool) -> Result<
     u32::try_from(uploads.len()).map_err(|_| Error::AuthorityChanged)
 }
 
+fn authorize_upload_page(
+    _: &mut Tx<'_>,
+    _: &Permit,
+    input: &SettleCaptureUploadPayload,
+) -> Result<()> {
+    validate_page(&input.page)?;
+    if let Some(at) = &input.idle_before {
+        parse_time(at)?;
+    }
+    Ok(())
+}
+
+fn reconcile_uploads(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &SettleCaptureUploadPayload,
+) -> Result<DomainProgress> {
+    let scope = match permit.target() {
+        DomainTarget::Agent { scope } => Some(scope),
+        DomainTarget::Workspace => None,
+    };
+    let rows = tx.query(
+        "SELECT u.id,u.agent_id,u.session_key,j.id AS job_id,j.status,
+          (?2 IS NOT NULL AND julianday(u.updated_at)<=julianday(?2) AND h.closed=0 AND j.status='completed') AS idle
+         FROM hook_transcript_uploads u JOIN transcript_capture_jobs j ON j.agent_id=u.agent_id AND j.id=json_extract(u.result_json,'$.transcriptCaptureJobId')
+         LEFT JOIN hook_transcript_heads h ON h.agent_id=u.agent_id AND h.upload_id=u.id AND h.session_key=u.session_key
+         WHERE u.id>?1 AND u.storage_state='consumed' AND j.status IN ('completed','dead')
+           AND (?3 IS NULL OR (j.agent_id=?3 AND j.project IS ?4 AND j.compartment_id IS ?5 AND j.session_key IS ?6))
+           AND NOT EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=j.agent_id)
+           AND NOT EXISTS (SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0)
+           AND (j.status<>'dead' OR json_extract(u.result_json,'$.captureFailed') IS NOT 1)
+           AND (u.reserved_bytes>0 OR h.closed IS NOT 0 OR
+             (?2 IS NOT NULL AND julianday(u.updated_at)<=julianday(?2) AND j.status='completed'))
+         ORDER BY u.id LIMIT ?7",
+        Params::Positional(&[input.page.cursor.as_deref().unwrap_or("").into(),input.idle_before.as_deref().into(),
+          scope.map(|s|s.agent_id.as_str()).into(),scope.and_then(|s|s.project.as_deref()).into(),
+          scope.and_then(|s|s.compartment_id).into(),scope.and_then(|s|s.session_key.as_deref()).into(),i64::from(input.page.limit).into()]),
+    )?;
+    let mut changed = 0;
+    let mut cursor = None;
+    for i in 0..rows.len() {
+        let text = |column| {
+            rows.value(i, column)
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)
+        };
+        let id = text("id")?;
+        let agent = text("agent_id")?;
+        let session = text("session_key")?;
+        if rows.value(i, "idle").and_then(Value::as_i64) == Some(1) {
+            tx.execute("UPDATE session_transcripts SET completed_at=?3,updated_at=?3 WHERE agent_id=?1 AND session_key=?2 AND completed_at IS NULL",
+                Params::Positional(&[agent.into(),session.into(),permit.now().into()]))?;
+            tx.execute("UPDATE session_transcript_deletions SET ended=1,pending_start=0,lifecycle_intent_seq=MAX(lifecycle_intent_seq,
+                CAST(ROUND((julianday(?3)-2440587.5)*86400000) AS INTEGER)*1024)+1 WHERE agent_id=?1 AND session_key=?2",
+                Params::Positional(&[agent.into(),session.into(),permit.now().into()]))?;
+            tx.execute("UPDATE hook_transcript_heads SET closed=1 WHERE agent_id=?1 AND session_key=?2 AND upload_id=?3",
+                Params::Positional(&[agent.into(),session.into(),id.into()]))?;
+        }
+        changed += settle_upload(tx, agent, text("job_id")?, text("status")? == "dead")?;
+        cursor = Some(id.to_owned());
+    }
+    let complete = rows.len() < input.page.limit as usize;
+    Ok(DomainProgress {
+        changed,
+        cursor: if complete { None } else { cursor },
+        complete,
+    })
+}
+
 fn live_session(scope: &DomainScope) -> Result<&str> {
     scope
         .session_key
@@ -1108,9 +1177,13 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         recover
     ),
     domain_registration!(
+        Write,
+        DomainWriteOperation,
         SettleCaptureUpload,
         DomainProgress,
-        "transcript_capture_transition"
+        "transcript_capture_transition",
+        authorize_upload_page,
+        reconcile_uploads
     ),
     domain_registration!(
         RequeueQuarantinedCaptures,

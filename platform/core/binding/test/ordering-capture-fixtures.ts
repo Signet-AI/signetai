@@ -56,6 +56,7 @@ export function captureFixtures({ handle, now }: Context): Fixtures {
 				undefined,
 				destination("ordering-prompt"),
 			),
+		"capture.settleUpload": () => payload({ op: "capture.settleUpload", input: { page } }, scheduler, workspace),
 		"capture.promote": () => payload({ op: "capture.promote", input: { page } }, scheduler, workspace),
 		"capture.scheduleLiveIndex": () =>
 			payload(

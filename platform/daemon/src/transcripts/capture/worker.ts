@@ -727,6 +727,18 @@ async function settleCaptures(dbAccessor: DbAccessor): Promise<void> {
 		try {
 			await settleCapture(dbAccessor, outcome.job, outcome.settlement, nowIso());
 		} catch (error) {
+			if (
+				error instanceof DbOwnerError &&
+				outcome.settlement.op === "capture.finish" &&
+				typeof error.code === "string" &&
+				error.code.startsWith("SQLITE_CONSTRAINT")
+			) {
+				const failed = { op: "capture.fail", input: { error: error.message, terminal: false } } as const;
+				outcomes.set(id, { job: outcome.job, settlement: failed });
+				await settleCapture(dbAccessor, outcome.job, failed, nowIso());
+				outcomes.delete(id);
+				continue;
+			}
 			if (!(error instanceof DbOwnerError) || error.code !== "AUTHORITY_CHANGED") throw error;
 			logger.warn("transcripts", "Capture settlement could not be confirmed", {
 				jobId: id,
