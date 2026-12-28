@@ -261,8 +261,8 @@ test("transcript cleanup pages cold projections and summaries only inside the re
 				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
 			).run(id, id, now, agent);
 			db.prepare(
-				"INSERT INTO session_summaries(id,project,depth,kind,content,token_count,earliest_at,latest_at,session_key,harness,agent_id,created_at) VALUES(?,?,0,'session','summary',1,?,?,'session:sess','test',?,?)",
-			).run(id, project, now, now, agent, now);
+				"INSERT INTO session_summaries(id,project,depth,kind,content,token_count,earliest_at,latest_at,session_key,harness,agent_id,created_at) VALUES(?,?,?,'session','summary',1,?,?,'session:sess','test',?,?)",
+			).run(id, project, id === "sibling" ? 1 : 0, now, now, agent, now);
 		}
 		const cleanup = (generation: number) =>
 			db
