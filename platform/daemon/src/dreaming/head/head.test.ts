@@ -243,6 +243,48 @@ describe("memory head owner runtime", () => {
 		});
 	}
 
+	it("rebuilds a deleted projection and its derived rows from the same agent's revision bytes", async () => {
+		expect(await commit("rebuild-default")).toMatchObject({ code: "COMMITTED" });
+		await memory("neighbor-evidence", "Neighbor evidence.", "neighbor");
+		await pass("rebuild-neighbor", "neighbor");
+		expect(
+			await head({
+				action: "commit",
+				input: {
+					agentId: "neighbor",
+					passId: "rebuild-neighbor",
+					entries: [
+						{
+							entryId: "neighbor",
+							text: "Neighbor evidence.",
+							support: [{ source_ref: "memory:neighbor-evidence", quote: "Neighbor evidence." }],
+						},
+					],
+				},
+			}),
+		).toMatchObject({ code: "COMMITTED" });
+		const target = join(root, "MEMORY.md");
+		const neighbor = join(root, "agents", "neighbor", "MEMORY.md");
+		const expected = readFileSync(target);
+		const neighborBytes = readFileSync(neighbor);
+		rmSync(target);
+		await sql("DELETE FROM memory_head_publications WHERE agent_id=?", ["default"]);
+		await sql("DELETE FROM memory_md_heads WHERE agent_id=?", ["default"]);
+		expect(await snapshot()).toMatchObject({ revision: 0, status: "stale" });
+		expect(await head({ action: "publish", agentId: "default" })).toMatchObject({ ok: true, publication: "completed" });
+		expect(readFileSync(target)).toEqual(expected);
+		expect(readFileSync(neighbor)).toEqual(neighborBytes);
+		expect(await snapshot()).toMatchObject({ revision: 1, status: "current", content: "- Meeting is Tuesday." });
+		expect(
+			await ownerReadOne(client, "SELECT status FROM memory_head_publications WHERE agent_id=?", ["default"], options),
+		).toEqual({ status: "completed" });
+		expect(await snapshot("neighbor")).toMatchObject({
+			revision: 1,
+			status: "current",
+			content: "- Neighbor evidence.",
+		});
+	});
+
 	it("rejects head commit and publication requests submitted on the read lane", async () => {
 		await pass("read-mutation");
 		for (const request of [

@@ -186,6 +186,21 @@ const CURRENT_PUBLICATION: &str = "FROM memory_md_heads h
       AND NOT EXISTS(SELECT 1 FROM memory_head_revision_entries e
         WHERE e.agent_id=h.agent_id AND e.revision_id=h.revision_id AND e.compartment_id IS NOT NULL)";
 
+const REBUILD_PUBLICATION: &str = "FROM memory_head_revisions r
+    WHERE r.agent_id=?1 AND (?2 IS NULL OR r.revision=?2) AND r.compartment_id IS NULL
+      AND r.is_current=1 AND r.entry_id IS NULL AND r.operation IS NULL
+      AND NOT EXISTS(SELECT 1 FROM memory_head_revisions newer WHERE newer.agent_id=r.agent_id
+        AND newer.compartment_id IS NULL AND newer.revision>r.revision)
+      AND NOT EXISTS(SELECT 1 FROM memory_head_revision_entries e WHERE e.agent_id=r.agent_id
+        AND e.revision_id=r.id AND e.compartment_id IS NOT NULL)
+      AND NOT EXISTS(SELECT 1 FROM memory_md_heads h WHERE h.agent_id=r.agent_id
+        AND (h.revision IS NOT r.revision OR h.revision_id IS NOT r.id OR h.is_current!=1 OR h.content_hash IS NOT r.content_hash))
+      AND NOT EXISTS(SELECT 1 FROM memory_head_publications p WHERE p.agent_id=r.agent_id
+        AND p.compartment_id IS NULL AND p.revision=r.revision AND p.revision_id IS NOT r.id)
+      AND (NOT EXISTS(SELECT 1 FROM memory_md_heads h WHERE h.agent_id=r.agent_id)
+        OR NOT EXISTS(SELECT 1 FROM memory_head_publications p WHERE p.agent_id=r.agent_id
+          AND p.compartment_id IS NULL AND p.revision=r.revision AND p.revision_id=r.id))";
+
 fn public_scope(permit: &Permit) -> Result<&DomainScope> {
     let scope = permit.scope()?;
     if scope.compartment_id.is_some() || scope.project.is_some() || scope.session_key.is_some() {
@@ -235,7 +250,8 @@ fn publication_plan(
     let rows = tx.query(
         &format!(
             "SELECT h.revision, h.content_hash, h.content {CURRENT_PUBLICATION}
-            AND (p.status='pending' OR (?2 IS NOT NULL AND p.status='completed'))"
+            AND (p.status='pending' OR (?2 IS NOT NULL AND p.status='completed'))
+            UNION ALL SELECT r.revision,r.content_hash,r.content {REBUILD_PUBLICATION} LIMIT 1"
         ),
         Params::Positional(&[scope.agent_id.as_str().into(), revision.into()]),
     )?;
@@ -272,7 +288,8 @@ fn authorize_ack(
     if revision == 0 || input.content_hash.is_empty() || input.content_hash.len() > 64 {
         return Err(Error::Invalid("Invalid publication witness".into()));
     }
-    if tx.query(&format!("SELECT 1 {CURRENT_PUBLICATION} AND h.content_hash=?3 AND p.status IN ('pending','completed')"),
+    if tx.query(&format!("SELECT 1 {CURRENT_PUBLICATION} AND h.content_hash=?3 AND p.status IN ('pending','completed')
+        UNION ALL SELECT 1 {REBUILD_PUBLICATION} AND r.content_hash=?3 LIMIT 1"),
         Params::Positional(&[scope.agent_id.as_str().into(), revision.into(), input.content_hash.as_str().into()]))?.is_empty() {
         return Err(Error::AuthorityChanged);
     }
@@ -287,6 +304,21 @@ fn acknowledge(
     let scope = public_scope(permit)?;
     let revision = i64::try_from(input.revision)
         .map_err(|_| Error::Invalid("Invalid head revision".into()))?;
+    let args = [
+        scope.agent_id.as_str().into(),
+        revision.into(),
+        input.content_hash.as_str().into(),
+        permit.now().into(),
+    ];
+    tx.execute(&format!("INSERT INTO memory_md_heads(agent_id,content,content_hash,revision,revision_id,pass_id,updated_at,is_current)
+        SELECT r.agent_id,r.content,r.content_hash,r.revision,r.id,r.pass_id,?4,1 {REBUILD_PUBLICATION}
+          AND r.content_hash=?3 AND NOT EXISTS(SELECT 1 FROM memory_md_heads h WHERE h.agent_id=r.agent_id)"),
+        Params::Positional(&args))?;
+    let inserted = tx.execute("INSERT INTO memory_head_publications(agent_id,compartment_id,revision,revision_id,status,created_at,completed_at)
+        SELECT h.agent_id,NULL,h.revision,h.revision_id,'completed',?4,?4 FROM memory_md_heads h
+        WHERE h.agent_id=?1 AND h.revision=?2 AND h.content_hash=?3 AND h.is_current=1 AND NOT EXISTS(
+          SELECT 1 FROM memory_head_publications p WHERE p.agent_id=h.agent_id AND p.revision=h.revision AND p.compartment_id IS NULL)",
+        Params::Positional(&args))?;
     let written = tx.execute(
         "UPDATE memory_head_publications SET status='completed', completed_at=?1
         WHERE agent_id=?2 AND compartment_id IS NULL AND revision=?3 AND status='pending'",
@@ -297,7 +329,7 @@ fn acknowledge(
         ]),
     )?;
     Ok(ChangedRows {
-        changed: thread_changes(written.changes)?,
+        changed: thread_changes(inserted.changes.saturating_add(written.changes))?,
     })
 }
 
