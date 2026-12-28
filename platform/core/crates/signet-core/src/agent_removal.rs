@@ -449,6 +449,7 @@ fn next_purge(
         }
         PurgePhase::AuthoredEvidence => purge_evidence_page(tx, permit, status, input.page.limit),
         PurgePhase::Sources => purge_document_page(tx, permit, status, input.page.limit),
+        PurgePhase::References => purge_scoped_reference_page(tx, permit, status, input.page.limit),
         _ => Err(Error::Conflict(
             "Agent purge cannot advance from this phase".into(),
         )),
@@ -543,12 +544,13 @@ fn purge_source_page(
     {
         pending
     } else {
+        let external = crate::memory_lineage::EXTERNAL_SOURCE_FILE_PROJECTION;
         discovered = tx.query(
-            "SELECT source_id FROM (
-                 SELECT source_id FROM memory_artifacts WHERE agent_id=?1 AND source_id IS NOT NULL
+            &format!("SELECT source_id FROM (
+                 SELECT source_id FROM memory_artifacts WHERE agent_id=?1 AND source_id IS NOT NULL AND {external}
                  UNION ALL SELECT source_id FROM import_content_registry WHERE agent_id=?1
                  UNION ALL SELECT source_id FROM document_import_jobs WHERE agent_id=?1 AND source_id IS NOT NULL
-             ) LIMIT 1",
+             ) LIMIT 1"),
             Params::Positional(&[agent.into()]),
         )?;
         let Some(source) = discovered.first("source_id").and_then(Value::as_str) else {
@@ -579,6 +581,46 @@ fn purge_source_page(
         cursor,
         None,
     )
+}
+
+fn purge_scoped_reference_page(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    status: PurgeStatus,
+    limit: u32,
+) -> Result<PurgeProgress> {
+    let agent = agent_only(permit)?;
+    for table in [
+        "session_extract_cursors",
+        "session_context_epochs",
+        "session_recall_events",
+        "session_scores",
+        "path_feedback_events",
+        "path_feedback_sessions",
+        "path_feedback_stats",
+        "memory_history",
+        "memory_hints",
+        "memory_search_telemetry",
+    ] {
+        let removed = tx.execute(
+            &format!("DELETE FROM {table} WHERE agent_id=?1 AND rowid IN (SELECT rowid FROM {table} WHERE agent_id=?1 LIMIT ?2)"),
+            Params::Positional(&[agent.into(), i64::from(limit).into()]),
+        )?.changes;
+        if removed != 0 {
+            return set_progress(
+                tx,
+                permit,
+                status,
+                "references",
+                PurgePhase::References,
+                Some(format!("reference:{table}")),
+                None,
+            );
+        }
+    }
+    Err(Error::Conflict(
+        "Agent purge requires remaining reference and artifact owners".into(),
+    ))
 }
 
 fn purge_evidence_page(

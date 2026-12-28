@@ -13,7 +13,12 @@ test("agent purge drains shared-source projections by page without deleting a pe
 		for (const agentId of ["victim", "peer"]) {
 			for (const path of ["path-a", "path-b"]) {
 				db.prepare(`INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,source_id,session_id,session_token,project,captured_at,updated_at)
-				            VALUES (?1,?2,'hash','document','shared-source','session','session','shared-project',?3,?3)`).run(
+				            VALUES (?1,?2,'hash','source_obsidian_markdown','shared-source','session','session','shared-project',?3,?3)`).run(
+					agentId,
+					path,
+					now,
+				);
+				db.prepare("INSERT INTO session_extract_cursors(agent_id,session_key,last_extract_at) VALUES (?,?,?)").run(
 					agentId,
 					path,
 					now,
@@ -26,6 +31,10 @@ test("agent purge drains shared-source projections by page without deleting a pe
 			kind: "agent" as const,
 			scope: { agentId: "victim", project: null, compartmentId: null, sessionKey: null },
 		};
+		db.prepare(`INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,source_id,session_id,session_token,captured_at,updated_at)
+		            VALUES ('victim','managed-copy','hash','source_import_json_projection','shared-source','session','session',?1,?1)`).run(
+			now,
+		);
 		const header = { now, deadlineMs: 5000, target };
 		const jobId = "source-projections";
 		domainCall(core, "agent.purgeBegin", {
@@ -48,16 +57,27 @@ test("agent purge drains shared-source projections by page without deleting a pe
 			db.prepare("SELECT agent_id,source_path FROM memory_artifacts ORDER BY agent_id,source_path").all();
 		const first = next(4, null);
 		expect(first.cursor).toBe("source:shared-source");
-		expect(rows()).toHaveLength(3);
+		expect(rows()).toHaveLength(4);
 		const second = next(5, first.cursor);
 		expect(second.cursor).toBe("source:shared-source");
 		expect(rows()).toEqual([
 			{ agent_id: "peer", source_path: "path-a" },
 			{ agent_id: "peer", source_path: "path-b" },
+			{ agent_id: "victim", source_path: "managed-copy" },
 		]);
 		expect(db.prepare("SELECT id FROM document_import_jobs").all()).toEqual([{ id: "peer-import" }]);
 		expect(next(6, second.cursor)).toMatchObject({ phase: "sources", cursor: null });
 		expect(next(7, null).phase).toBe("references");
+		const firstReference = next(8, null);
+		expect(firstReference).toMatchObject({ phase: "references", cursor: "reference:session_extract_cursors" });
+		const readReferences = () =>
+			db.prepare("SELECT agent_id,session_key FROM session_extract_cursors ORDER BY agent_id,session_key").all();
+		expect(readReferences()).toHaveLength(3);
+		next(9, firstReference.cursor);
+		expect(readReferences()).toEqual([
+			{ agent_id: "peer", session_key: "path-a" },
+			{ agent_id: "peer", session_key: "path-b" },
+		]);
 	} finally {
 		core.close();
 	}

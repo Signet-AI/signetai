@@ -909,6 +909,9 @@ fn delete_source_lineage(
     erase_source_projections(tx, permit, source, input.page.limit)
 }
 
+pub(crate) const EXTERNAL_SOURCE_FILE_PROJECTION: &str =
+    "source_kind IN ('source_obsidian_markdown','obsidian_note')";
+
 pub(crate) fn erase_fenced_source_projections_in_tx(
     tx: &mut Tx<'_>,
     permit: &Permit,
@@ -962,9 +965,16 @@ fn erase_source_projections(
         purge_orphaned_memory(tx, &row_permit, memory)?;
         changed += 1;
     }
+    let artifact_filter = if permit.agent_erasure() {
+        EXTERNAL_SOURCE_FILE_PROJECTION
+    } else {
+        "1"
+    };
     let artifacts = tx.query(
-        "SELECT source_path,project,compartment_id FROM memory_artifacts
-        WHERE agent_id=?1 AND source_id=?2 ORDER BY source_path LIMIT ?3",
+        &format!(
+            "SELECT source_path,project,compartment_id FROM memory_artifacts
+        WHERE agent_id=?1 AND source_id=?2 AND {artifact_filter} ORDER BY source_path LIMIT ?3"
+        ),
         Params::Positional(&params),
     )?;
     for index in 0..artifacts.len() {
