@@ -427,6 +427,19 @@ test("applies only a current embedding witness to the exact live memory version 
 		] as const) {
 			expect(write(name, item)).toEqual({ written: 0, selected: 1, crossAgentHashConflicts: 0 });
 		}
+		db.exec(`INSERT INTO classifications(id,name) VALUES ('new-session-label','New session label');
+			INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_at)
+			VALUES ('session','classified-capture','writer','new-session-label','2026-12-27T00:00:00.000Z')`);
+		expect(
+			domainCall(handle, "memory.applyEmbedding", {
+				...header("session-strengthened-during-provider"),
+				target: {
+					kind: "agent",
+					scope: { agentId: "writer", project: "alpha", compartmentId: null, sessionKey: "classified-capture" },
+				},
+				input: { items: [base] },
+			}),
+		).toEqual({ written: 0, selected: 1, crossAgentHashConflicts: 0 });
 		expect(db.prepare("SELECT id FROM embeddings").all()).toEqual([]);
 		const saved = write("current");
 		expect(saved).toEqual({ written: 1, selected: 1, crossAgentHashConflicts: 0 });

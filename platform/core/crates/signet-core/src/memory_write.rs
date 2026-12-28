@@ -185,6 +185,31 @@ fn apply_embedding_with_writer(
         selected: input.items.len() as u64,
         cross_agent_hash_conflicts: 0,
     };
+    if let Some(session_key) = scope.session_key.as_deref() {
+        let labels = crate::isolation_admission::classifications_for_write_in_tx(
+            tx,
+            &crate::isolation_admission::CompartmentWriteScope {
+                agent_id: &scope.agent_id,
+                session_key: Some(session_key),
+                parent_compartment: writer.compartment,
+                principal_user_id: writer.audience,
+                ..Default::default()
+            },
+        )?;
+        if !labels.is_empty()
+            && tx
+                .query(
+                    "SELECT 1 FROM compartments WHERE id IS ?1 AND key=?2",
+                    Params::Positional(&[
+                        nullable_compartment(writer.compartment),
+                        labels.join(",").into(),
+                    ]),
+                )?
+                .is_empty()
+        {
+            return Ok(result);
+        }
+    }
     let state = tx.query(
         "SELECT active_profile_json,staging_profile_json,state FROM embedding_index_state WHERE id=1",
         Params::None,
@@ -254,12 +279,11 @@ fn apply_embedding_with_writer(
                      AND e.content_hash={key}
                      AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id ORDER BY e.id LIMIT 1),lower(hex(randomblob(16)))),
                    'memory',m.id,{key},
-                   ?9,?10,m.content,?11,m.agent_id,m.compartment_id
+                   ?8,?9,m.content,?10,m.agent_id,m.compartment_id
               FROM memories m WHERE m.id=?1 AND m.version=?2 AND m.content_hash=?3 AND m.agent_id=?4 AND m.project IS ?5
                 AND m.compartment_id IS ?6 AND m.is_deleted=0
-                AND ((?13 IS NULL AND (m.visibility='global' OR ?7 OR m.author_user_id=?12))
-                  OR (?13 IS NOT NULL AND m.source_type='document' AND m.type='document_chunk' AND m.source_id=?13 AND m.author_user_id IS ?12))
-                AND (?8 IS NULL OR m.source_id IN (?8,'session:'||?8))
+                AND ((?12 IS NULL AND (m.visibility='global' OR ?7 OR m.author_user_id=?11))
+                  OR (?12 IS NOT NULL AND m.source_type='document' AND m.type='document_chunk' AND m.source_id=?12 AND m.author_user_id IS ?11))
               ON CONFLICT(id) DO UPDATE SET vector=excluded.vector,dimensions=excluded.dimensions,
                 chunk_text=excluded.chunk_text,created_at=excluded.created_at RETURNING id"),
             Params::Positional(&[
@@ -269,7 +293,6 @@ fn apply_embedding_with_writer(
                 scope.project.as_deref().map_or(Value::Null, Value::from),
                 nullable_compartment(writer.compartment),
                 Value::Integer(i64::from(writer.local)),
-                scope.session_key.as_deref().map_or(Value::Null, Value::from),
                 Value::Blob(blob.clone()), Value::Integer(item.vector.len() as i64), permit.now().into(),
                 text(writer.user),text(writer.document),
             ]),
