@@ -99,6 +99,7 @@ export function countUnhinted(db: ReadDb, after: string): number {
 }
 
 export interface BackgroundRunSession {
+	readonly agentId: string;
 	readonly sessionKey: string;
 	readonly project: string;
 	readonly generation: number;
@@ -166,18 +167,18 @@ export async function backgroundRunSessions(
 ): Promise<{ readonly sessions: readonly BackgroundRunSession[]; readonly total: number }> {
 	const rows = await dbOwnerQuery(
 		ownerStatement(
-			`SELECT s.session_key, s.project, COALESCE(d.generation, 1) AS generation, COUNT(*) OVER () AS total
+			`SELECT s.agent_id, s.session_key, s.project, COALESCE(d.generation, 1) AS generation, COUNT(*) OVER () AS total
 			   FROM (
-			     SELECT session_key, project, MIN(unfinished) FROM (
-			       SELECT IIF(session_key GLOB 'session:*', substr(session_key, 9), session_key) AS session_key,
+			     SELECT agent_id, session_key, project, MIN(unfinished) FROM (
+			       SELECT agent_id, IIF(session_key GLOB 'session:*', substr(session_key, 9), session_key) AS session_key,
 			              project, 0 AS unfinished
 			         FROM session_transcripts
 			        WHERE +agent_id = ?1 AND project IN (SELECT value FROM json_each(?2))
 			        UNION ALL
-			       SELECT session_key, project, 1 FROM session_transcript_deletions
+			       SELECT agent_id, session_key, project, 1 FROM session_transcript_deletions
 			        WHERE agent_id = ?1 AND hard = 1 AND phase <> 'complete'
 			          AND project IN (SELECT value FROM json_each(?2))
-			     ) GROUP BY session_key
+			     ) GROUP BY agent_id, session_key
 			   ) s
 			   LEFT JOIN session_transcript_deletions d ON d.agent_id = ?1 AND d.session_key = s.session_key
 			  ORDER BY s.session_key LIMIT ?3`,
@@ -188,11 +189,14 @@ export async function backgroundRunSessions(
 	);
 	const found = (Array.isArray(rows) ? rows : []).filter(isRecord);
 	return {
-		sessions: found.map(({ session_key, project, generation }) => ({
-			sessionKey: String(session_key),
-			project: String(project),
-			generation: Number(generation),
-		})),
+		sessions: found
+			.filter((row) => typeof row.agent_id === "string" && row.agent_id.length > 0)
+			.map(({ agent_id, session_key, project, generation }) => ({
+				agentId: String(agent_id),
+				sessionKey: String(session_key),
+				project: String(project),
+				generation: Number(generation),
+			})),
 		total: Number(found[0]?.total ?? 0),
 	};
 }

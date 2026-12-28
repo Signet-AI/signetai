@@ -92,6 +92,49 @@ const header = (agentId: string, project = "alpha", sessionKey: string | null = 
 	target: { kind: "agent", scope: { agentId, project, compartmentId: null, sessionKey } },
 });
 
+test("only the matching fenced agent purge can admit transcript erasure", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		for (const agent of ["writer", "neighbor"]) {
+			db.prepare("INSERT INTO agents(id,created_at,updated_at,archived_at) VALUES(?,?,?,?)").run(agent, now, now, now);
+			db.prepare(
+				"INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at) VALUES('shared',?,'alpha','test','transcript',?,?)",
+			).run(agent, now, now);
+		}
+		db.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('job_writer','agent_purge','running',?,?)",
+		).run(JSON.stringify({ agentId: "writer" }), now);
+		db.prepare(
+			"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,cursor,updated_at) VALUES('writer','job_writer',9,'transcripts','session:shared',?)",
+		).run(now);
+		const admit = (agentId: string, generation?: number, sessionKey = "shared", project = "alpha") =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.detachTranscript", header(agentId, project, sessionKey), {
+						sessionKey,
+						generation: 1,
+						admitHard: true,
+						purge: generation === undefined ? undefined : { kind: "agentPurge", jobId: "job_writer", generation },
+						page: { limit: 1, cursor: null },
+					}),
+				)
+				.immediate();
+		expect(() => admit("writer")).toThrow();
+		expect(() => admit("writer", 8)).toThrow();
+		expect(() => admit("neighbor", 9)).toThrow();
+		expect(() => admit("writer", 9, "another")).toThrow();
+		expect(() => admit("writer", 9, "shared", "other")).toThrow();
+		expect(admit("writer", 9)).toEqual({ changed: 0, complete: true, cursor: null });
+		expect(db.prepare("SELECT agent_id FROM session_transcripts ORDER BY agent_id").all()).toEqual([
+			{ agent_id: "neighbor" },
+			{ agent_id: "writer" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("classified compaction keeps content out of the unpartitioned thread projection", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
@@ -194,6 +237,59 @@ test("transcript detach checks generation and keeps mixed and out-of-scope rows"
 			{ id: "neighbor", source_id: "sess", stale_at: null },
 			{ id: "other-project", source_id: "sess", stale_at: null },
 		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("transcript cleanup pages cold projections and summaries only inside the receipt scope", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(
+			"INSERT INTO session_transcript_deletions(agent_id,session_key,project,watermark,hard,phase) VALUES ('writer','sess','alpha','2026-12-27T00:00:00.000Z',1,'cleanup')",
+		);
+		for (const [id, agent, project] of [
+			["target", "writer", "alpha"],
+			["peer", "neighbor", "alpha"],
+			["sibling", "writer", "beta"],
+		]) {
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,'archived',?,?,'session:sess',?,?,'fixture','{}',1)",
+			).run(id, id, agent, project, now, now);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+			db.prepare(
+				"INSERT INTO session_summaries(id,project,depth,kind,content,token_count,earliest_at,latest_at,session_key,harness,agent_id,created_at) VALUES(?,?,?,'session','summary',1,?,?,'session:sess','test',?,?)",
+			).run(id, project, id === "sibling" ? 1 : 0, now, now, agent, now);
+		}
+		const cleanup = (generation: number) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.detachTranscript", header("writer", "alpha", "sess"), {
+						sessionKey: "sess",
+						generation,
+						changedBy: "fixture",
+						cleanup: true,
+						page: { limit: 1, cursor: null },
+					}),
+				)
+				.immediate();
+		expect(() => cleanup(2)).toThrow();
+		expect(cleanup(1)).toEqual({ changed: 1, complete: false, cursor: null });
+		expect(cleanup(1)).toEqual({ changed: 1, complete: false, cursor: null });
+		expect(cleanup(1)).toEqual({ changed: 0, complete: true, cursor: null });
+		for (const [table, key] of [
+			["memories_cold", "archive_id"],
+			["memory_history", "id"],
+			["session_summaries", "id"],
+		]) {
+			expect(db.prepare(`SELECT ${key} AS id FROM ${table} ORDER BY id`).all()).toEqual([
+				{ id: "peer" },
+				{ id: "sibling" },
+			]);
+		}
 	} finally {
 		handle.close();
 	}

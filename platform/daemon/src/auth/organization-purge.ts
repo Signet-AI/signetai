@@ -1,3 +1,4 @@
+import { isolationPrincipal } from "./principal";
 import { readScopeSql, resolveReadScope, type ReadScope } from "../recall/scope/read-scope";
 import { prepareTypedStatement, type WriteDb } from "../db/owner/accessor";
 import { dbOwnerOrganizationPurge, dbOwnerTranscriptOperation, getDbOwner } from "../db/owner/runtime";
@@ -502,6 +503,8 @@ export async function runOffboardPurge(
 					input: {
 						basePath,
 						readScope: scope,
+						principal: isolationPrincipal(p),
+						purge: { kind: "userOffboard", jobId },
 						agentId: row.agent_id,
 						sessionKey: row.session_key,
 						hard: true,
