@@ -518,7 +518,8 @@ describe("createMcpServer", () => {
 		expect(names).toContain("signet_classify_cancel");
 		expect(names).toContain("signet_pipeline_pause");
 		expect(names).toContain("memory_recover");
-		expect(names.length).toBe(87);
+		expect(names).toContain("signet_capture_retry_dead");
+		expect(names.length).toBe(88);
 	});
 
 	it("forwards bounded claim trace inputs to the canonical daemon route", async () => {

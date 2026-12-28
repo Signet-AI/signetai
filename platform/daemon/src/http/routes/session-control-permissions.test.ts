@@ -140,21 +140,27 @@ it("retries only a dead capture in the requested scope and with the exact reason
 			},
 			headers,
 		);
-	const admin = bearer("admin", { scope: { agent: "agent-a", project: "proj-a" } });
-	expect((await retry("processor refused", "proj-a", bearer("agent"))).status).toBe(403);
-	expect((await retry("processor refused", "proj-b", admin)).status).toBe(403);
-	expect((await retry("processor refused ", "proj-a", admin)).status).toBe(409);
-	expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id = ?", jobId)).toEqual({
-		status: "dead",
-		attempts: 3,
-	});
-	const response = await retry("processor refused", "proj-a", admin);
-	expect(response.status).toBe(200);
-	expect(await response.json()).toEqual({ jobId, status: "pending", reason: null, nextAttemptAt: null });
-	expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id = ?", jobId)).toEqual({
-		status: "pending",
-		attempts: 0,
-	});
+	try {
+		const admin = bearer("admin", { scope: { agent: "agent-a", project: "proj-a" } });
+		expect((await retry("processor refused", "proj-a", bearer("agent"))).status).toBe(403);
+		expect((await retry("processor refused", "proj-b", admin)).status).toBe(403);
+		expect((await retry("processor refused ", "proj-a", admin)).status).toBe(409);
+		expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id = ?", jobId)).toEqual({
+			status: "dead",
+			attempts: 3,
+		});
+		const response = await retry("processor refused", "proj-a", admin);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ jobId, status: "pending", reason: null, nextAttemptAt: null });
+		expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id = ?", jobId)).toEqual({
+			status: "pending",
+			attempts: 0,
+		});
+	} finally {
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare("DELETE FROM transcript_capture_jobs WHERE id = ? AND agent_id = 'agent-a'").run(jobId);
+		});
+	}
 });
 
 beforeAll(async () => {
