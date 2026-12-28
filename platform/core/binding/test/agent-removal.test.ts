@@ -256,6 +256,11 @@ test("purge begin commits a fenced job before acknowledgement and reopen", () =>
 			expect(
 				domainCall(restarted, "agent.purgeStatus", { ...read, target: { ...scope, agentId: "another-agent" } }),
 			).toBeNull();
+			for (const narrowed of [{ project: "unrelated-project" }, { sessionKey: "old-session" }]) {
+				expect(() =>
+					domainCall(restarted, "agent.purgeStatus", { ...read, target: { ...scope, ...narrowed } }),
+				).toThrow();
+			}
 			const fail = {
 				...header,
 				requestId: "fail",

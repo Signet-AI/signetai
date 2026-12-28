@@ -552,9 +552,10 @@ fn validate_job_id(job: &str) -> Result<()> {
 
 fn authorize_purge_status(
     _tx: &mut Tx<'_>,
-    _permit: &Permit,
+    permit: &Permit,
     input: &ReadAgentPurgePayload,
 ) -> Result<()> {
+    agent_only(permit)?;
     validate_job_id(&input.job_id)
 }
 
