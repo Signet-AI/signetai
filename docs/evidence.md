@@ -140,11 +140,15 @@ there would contradict recall and mutation answers that treat it as current.
 
 ## Capture parsing runs in the content compute worker
 
-Reading a captured transcript, normalizing it, writing canonical JSONL, preparing its artifact body, scanning skills, and serializing large DB owner requests run in one worker thread; inputs up to 1 Mi characters run inline through the same functions. Cancelling the running request replaces the thread and fails only that request, so a stopping capture never fails an unrelated DB owner serialization. Bun ignores worker `resourceLimits`, so the client samples process RSS and terminates the thread when RSS grows by more than half of system memory (at most 8 GiB) over its value when the watch started. This is a growth limit, not a cap on total process memory.
+The content worker reads local transcript files in 256 KiB chunks. It checks the open file before and after reading, hashes the original bytes, and parses one JSONL record at a time. It keeps bounded normalized candidates until it can choose the Codex conversation, the generic JSON-object conversation, or plain text. Plain-text fallback rereads the same open handle and verifies the same hash. Memory-context fences are removed across the complete conversation, not independently on each line. No raw local file is sent back to the daemon. The worker returns the snapshot, fingerprint, normalized evidence turns for deletion replay, and skill scan results. The existing 50 MiB limit on optional skill scans is unchanged.
+
+Local capture has no whole-file size limit. A line (excluding the LF or CRLF terminator) or a normalized conversation (including the replay candidate when a deletion watermark requires it) over 64 MiB is refused as `too_large`. A refused capture is not retried; the reason is stored on the job and shown in capture status.
+
+Canonical JSONL writes, artifact body preparation, and large DB owner serialization also run in the content worker; small non-file inputs can run inline. Cancelling a running request replaces the thread and fails only that request. Bun ignores worker `resourceLimits`, so the client also terminates the thread when process RSS grows by more than half of system memory (at most 8 GiB) over its value at the start of the request. This is a growth limit, not a cap on total process memory.
 
 Trap: Bun copies a string that sits below the top level of a `postMessage` payload on the sending thread. A string that is a direct property of a payload whose values are all primitives crosses without a copy. Strings over 64 Ki characters therefore travel in their own flat `strings` frame and are reattached by placeholder. Do not post transcript text inside nested request or result objects.
 
-Owner: `platform/daemon/src/transcripts/content/compute.ts`, `platform/daemon/src/transcripts/content/client.ts`, `platform/daemon/src/transcripts/content/content-compute-worker.ts`.
+Owner: `platform/daemon/src/transcripts/content/source.ts` (capture parsing), `platform/daemon/src/transcripts/capture/client-file.ts` (file validation and limits), `platform/daemon/src/transcripts/content/client.ts` (worker lifecycle).
 
 ## Clean interruptions are free; crashes are bounded
 
