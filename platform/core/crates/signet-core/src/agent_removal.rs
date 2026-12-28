@@ -1130,6 +1130,9 @@ fn purge_scoped_vector_page(
         }
         return Ok(Some(table));
     }
+    if crate::isolation_shards::retire_empty_vector_partition_in_tx(tx, agent, limit)? {
+        return Ok(Some("vector_shard_keys"));
+    }
     Ok(None)
 }
 
