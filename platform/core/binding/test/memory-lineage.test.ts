@@ -41,6 +41,15 @@ test("compaction persists one scoped summary and replays without rewriting it", 
 		});
 		const node = db.prepare("SELECT id FROM session_summaries WHERE agent_id='writer'").get<{ id: string }>();
 		if (!node) throw new Error("Missing summary witness");
+		for (const agent of ["writer", "neighbor"]) {
+			const id = `${agent}-archived-summary`;
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,cold_source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,?,?,?,?,?,?,'fixture','{}',1)",
+			).run(id, id, "archived summary", agent, "alpha", node.id, now, now);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+		}
 		const purge = (agent: string) =>
 			db
 				.transaction(() =>
@@ -49,6 +58,10 @@ test("compaction persists one scoped summary and replays without rewriting it", 
 				.immediate();
 		expect(() => purge("neighbor")).toThrow("not_found");
 		expect(purge("writer")).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT agent_id FROM memories_cold").all()).toEqual([{ agent_id: "neighbor" }]);
+		expect(db.prepare("SELECT agent_id FROM memory_history WHERE memory_id LIKE '%-archived-summary'").all()).toEqual([
+			{ agent_id: "neighbor" },
+		]);
 		expect(db.prepare("SELECT agent_id FROM memory_thread_heads").all()).toEqual([{ agent_id: "neighbor" }]);
 		expect(db.prepare("SELECT agent_id FROM memories ORDER BY agent_id").all()).toEqual([
 			{ agent_id: "neighbor" },

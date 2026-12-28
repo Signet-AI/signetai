@@ -395,8 +395,29 @@ fn purge_summary(tx: &mut Tx<'_>, permit: &Permit, input: &SummaryDeletion) -> R
         return Err(Error::AuthorityChanged);
     }
     purge_dependents(tx, permit, "summary", id, 0)?;
-    tx.execute("DELETE FROM memories_cold WHERE (source_id=?1 OR cold_source_id=?1) AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND provenance_resolved=1",
-        Params::Positional(&[id.into(),agent.into(),scope.project.as_deref().map_or(Value::Null,Value::from),scope.compartment_id.map_or(Value::Null,Value::from)]))?;
+    let cold = tx.query("SELECT archive_id,memory_id FROM memories_cold WHERE (source_id=?1 OR cold_source_id=?1) AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND provenance_resolved=1
+        AND (COALESCE(json_extract(original_row_json,'$.visibility'),'global') IN ('global','project') OR ?5 OR author_user_id=?6) LIMIT 257",
+        Params::Positional(&[id.into(),agent.into(),scope.project.as_deref().into(),scope.compartment_id.into(),i64::from(actor.local()).into(),actor.user_id().into()]))?;
+    if cold.len() > 256 {
+        return Err(Error::LimitExceeded(
+            "Too many summary archives to purge atomically".into(),
+        ));
+    }
+    for i in 0..cold.len() {
+        let archive_id = cold
+            .value(i, "archive_id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let memory_id = cold
+            .value(i, "memory_id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        tx.execute(
+            "DELETE FROM memories_cold WHERE archive_id=? AND agent_id=?",
+            Params::Positional(&[archive_id.into(), agent.into()]),
+        )?;
+        purge_orphaned_memory(tx, permit, memory_id)?;
+    }
     for sql in [
         "DELETE FROM session_summary_children WHERE parent_id=?1 OR child_id=?1",
         "DELETE FROM session_summary_memories WHERE summary_id=?1",
