@@ -261,7 +261,7 @@ function newSourceGeneration(): string {
 	return randomUUID();
 }
 
-export function normalizeSourceEntry(source: SignetSourceEntry): SignetSourceEntry {
+function normalizeSourceEntry(source: SignetSourceEntry): SignetSourceEntry {
 	return source.generation
 		? source
 		: { ...source, generation: `legacy:${source.id}:${source.createdAt}:${source.updatedAt}` };
