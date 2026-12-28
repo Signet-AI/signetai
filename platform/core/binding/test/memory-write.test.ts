@@ -188,6 +188,41 @@ test("native remember does not reuse a sibling project's memory", () => {
 	}
 });
 
+test("remember attaches only the witnessed reopened transcript generation", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(`INSERT INTO session_transcript_deletions
+			(agent_id,session_key,project,generation,receipt_generation,watermark,opened_at,blocked,ended,phase,counts,hard)
+			VALUES ('writer','example','alpha',2,1,'2026-12-25T00:00:00.000Z','2026-12-26T00:00:00.000Z',0,0,'complete','{}',0)`);
+		function remember(id: string, generation?: number, capturedAt?: string, project = "alpha") {
+			return domainCall(handle, "memory.remember", {
+				...header(id, "writer", project),
+				input: {
+					input: { content: `memory ${id}`, sourceId: "example", scope: id },
+					maxContentChars: 800,
+					chunkTargetChars: 600,
+					transcript: { content: `transcript ${id}`, harness: "claude-code", generation, capturedAt },
+				},
+			});
+		}
+		const transcripts = db.prepare("SELECT session_key,content FROM session_transcripts");
+		remember("old-generation", 1, now);
+		remember("missing-generation", undefined, now);
+		remember("missing-clock", 2);
+		remember("before-reopen", 2, "2026-12-25T12:00:00.000Z");
+		remember("other-project", 2, now, "beta");
+		expect(transcripts.all()).toEqual([]);
+		remember("current", 2, now);
+		expect(transcripts.all()).toEqual([{ session_key: "example", content: "transcript current" }]);
+		db.exec("UPDATE session_transcript_deletions SET generation=3,blocked=1,phase='prefix'");
+		remember("blocked", 3, now);
+		expect(transcripts.all()).toEqual([{ session_key: "example", content: "transcript current" }]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("native insert preserves the producer ID, author, and scoped evidence in its parent transaction", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	const db = handle.connection();
