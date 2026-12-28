@@ -1,6 +1,13 @@
 import { type Context, type Fixtures, local, page, payload, workspace } from "./ordering-domain-fixtures";
 
-export function memoryFixtures({ handle, memory, now }: Context): Fixtures {
+export function memoryFixtures({ handle, now }: Context): Fixtures {
+	const memory = "ordering-memory-write-seed";
+	handle
+		.connection()
+		.prepare(
+			"INSERT INTO memories(id,type,content,agent_id,visibility,created_at,updated_at,version) VALUES(?,'fact','memory write fixture','fixture','global',?,?,1)",
+		)
+		.run(memory, now, now);
 	return {
 		"memory.remember": () =>
 			payload({
