@@ -236,6 +236,19 @@
     "AggregateSaveResult": {
       "additionalProperties": false,
       "properties": {
+        "compartmentId": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "deduplicated": {
           "type": "boolean"
         },
@@ -247,6 +260,12 @@
         },
         "saved": {
           "type": "boolean"
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

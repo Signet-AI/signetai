@@ -7,6 +7,7 @@ use crate::executor::Tx;
 use crate::isolation_contract::IsolationErrorCode;
 use crate::{Error, Params, Value};
 
+pub(crate) mod aggregate;
 pub(crate) mod session_telemetry;
 
 fn not_found() -> Error {
@@ -803,18 +804,30 @@ fn link_premises(tx: &mut Tx<'_>, permit: &Permit, input: &EvidenceLink) -> Resu
         if kind == "memory" && premise.id == input.memory_id {
             return Err(Error::Invalid("A memory cannot cite itself".into()));
         }
-        let source_kind = lineage_source_kind(kind);
-        let added = tx.query("INSERT OR IGNORE INTO derived_memory_sources (derived_memory_id,source_kind,source_id,agent_id,created_at,compartment_id,source_path,dreaming_pass_id)
-            VALUES (?,?,?,?,?,?,?,?) RETURNING source_id", Params::Positional(&[
-                input.memory_id.as_str().into(), source_kind.into(), premise.id.as_str().into(), scope.agent_id.as_str().into(), permit.now().into(),scope.compartment_id.map_or(Value::Null, Value::from),premise.source_path.as_deref().into(),pass.as_deref().into(),
-            ]))?;
-        tx.execute("INSERT OR IGNORE INTO evidence_citations (derived_kind,derived_id,agent_id,evidence_kind,evidence_id)
-            VALUES ('memory',?,?,?,?)", Params::Positional(&[
-                input.memory_id.as_str().into(),scope.agent_id.as_str().into(),kind.into(),premise.id.as_str().into(),
-            ]))?;
-        changed += added.len() as u32;
+        changed += insert_premise(tx, permit, &input.memory_id, premise, kind, pass.as_deref())?;
     }
     Ok(ChangedRows { changed })
+}
+
+fn insert_premise(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    id: &str,
+    premise: &LineagePremise,
+    kind: &str,
+    pass: Option<&str>,
+) -> Result<u32> {
+    let scope = permit.scope()?;
+    let source_kind = lineage_source_kind(kind);
+    let added = tx.query("INSERT OR IGNORE INTO derived_memory_sources (derived_memory_id,source_kind,source_id,agent_id,created_at,compartment_id,source_path,dreaming_pass_id)
+            VALUES (?,?,?,?,?,?,?,?) RETURNING source_id", Params::Positional(&[
+                id.into(), source_kind.into(), premise.id.as_str().into(), scope.agent_id.as_str().into(), permit.now().into(),scope.compartment_id.map_or(Value::Null, Value::from),premise.source_path.as_deref().into(),pass.into(),
+            ]))?;
+    tx.execute("INSERT OR IGNORE INTO evidence_citations (derived_kind,derived_id,agent_id,evidence_kind,evidence_id)
+            VALUES ('memory',?,?,?,?)", Params::Positional(&[
+                id.into(),scope.agent_id.as_str().into(),kind.into(),premise.id.as_str().into(),
+            ]))?;
+    Ok(added.len() as u32)
 }
 
 struct CompactionWitness {
@@ -1782,7 +1795,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         session_telemetry::authorize_feedback,
         session_telemetry::record_feedback
     ),
-    domain_registration!(SaveAggregateMemory, AggregateSaveResult, "memory_lineage"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        SaveAggregateMemory,
+        AggregateSaveResult,
+        "memory_lineage",
+        aggregate::authorize,
+        aggregate::save
+    ),
     domain_registration!(
         Write,
         DomainWriteOperation,

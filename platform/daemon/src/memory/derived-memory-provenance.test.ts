@@ -3,7 +3,6 @@ import { migrationAt } from "../../../core/binding/test/migrations/fixture.ts";
 import { expect, test } from "bun:test";
 import { compartmentFor } from "../../../core/src/compartment-shards";
 import { currentClassificationFixture } from "./classifications/test-support/classification-fixture.test";
-import { linkDerivedMemorySourcesInTx } from "./derived-memory-provenance";
 import { domainParentCall } from "@signet/core-binding";
 import { txCreateDailyReflections } from "../workers/reflection-owner";
 
@@ -18,58 +17,6 @@ function fixture() {
 	).run(b);
 	return { db, a, b };
 }
-
-test("linking derived evidence persists citations and unions the parent label atomically", () => {
-	const { db, b } = fixture();
-	db.prepare(
-		"INSERT INTO memory_hints(id,memory_id,agent_id,hint,compartment_id) VALUES('hint','derived','default','derivedsecret',?)",
-	).run(b);
-	db.prepare(
-		"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,compartment_id,created_at) VALUES('emb','hash',?,3,'memory','derived','derivedsecret','default',?,'now')",
-	).run(new Uint8Array(new Float32Array([1, 0, 0]).buffer), b);
-	db.transaction(() =>
-		linkDerivedMemorySourcesInTx(db, {
-			agentId: "default",
-			derivedMemoryId: "derived",
-			sources: [{ sourceKind: "memory", sourceId: "m" }],
-			createdAt: "now",
-		}),
-	)();
-	expect(
-		db
-			.prepare(
-				"SELECT evidence_kind,evidence_id FROM evidence_citations WHERE derived_kind='memory' AND derived_id='derived'",
-			)
-			.all(),
-	).toEqual([{ evidence_kind: "memory", evidence_id: "m" }]);
-	expect(
-		db.prepare("SELECT key FROM compartments WHERE id=(SELECT compartment_id FROM memories WHERE id='derived')").get(),
-	).toEqual({ key: "cls_a,cls_b" });
-	expect(db.prepare("SELECT count(*) n FROM memories_fts WHERE memories_fts MATCH 'derivedsecret'").get()).toEqual({
-		n: 0,
-	});
-	expect(
-		db.prepare("SELECT compartment_id FROM derived_memory_sources WHERE derived_memory_id='derived'").get(),
-	).toEqual(db.prepare("SELECT compartment_id FROM memories WHERE id='derived'").get());
-	expect(db.prepare("SELECT compartment_id FROM memory_hints WHERE id='hint'").get()).toEqual(
-		db.prepare("SELECT compartment_id FROM memories WHERE id='derived'").get(),
-	);
-	expect(db.prepare("SELECT compartment_id FROM embeddings WHERE id='emb'").get()).toEqual(
-		db.prepare("SELECT compartment_id FROM memories WHERE id='derived'").get(),
-	);
-	expect(() =>
-		db.transaction(() =>
-			linkDerivedMemorySourcesInTx(db, {
-				agentId: "default",
-				derivedMemoryId: "derived",
-				sources: [{ sourceKind: "memory", sourceId: "absent" }],
-				createdAt: "now",
-			}),
-		)(),
-	).toThrow();
-	expect(db.prepare("SELECT count(*) n FROM derived_memory_sources WHERE source_id='absent'").get()).toEqual({ n: 0 });
-	db.close();
-});
 
 test("temporal edges inherit their classified memory before insertion", () => {
 	const { db, a } = fixture();

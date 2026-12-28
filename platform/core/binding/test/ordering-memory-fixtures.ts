@@ -23,6 +23,26 @@ export function memoryFixtures({ handle, now }: Context): Fixtures {
 		)
 		.run(lineageMemory, now);
 	return {
+		"memory.saveAggregate": () =>
+			payload({
+				op: "memory.saveAggregate",
+				input: {
+					id: "ordering-aggregate",
+					query: "Ordering aggregate evidence",
+					key: "ordering-aggregate-key",
+					contentHash: "ordering-aggregate-hash",
+					normalizedContent: "stable aggregate snapshot",
+					input: { content: "Stable aggregate snapshot" },
+					sourceUses: [{ sourceKind: "memory", sourceId: lineageMemory, sourcePath: null }],
+					scope: {
+						principal: local.principal,
+						now,
+						requestedReach: { kind: "own", agentId: scope.agentId },
+						projects: null,
+					},
+					author: { userId: null, credential: "local" },
+				},
+			}),
 		"lineage.invalidate": () =>
 			payload({ op: "lineage.invalidate", input: { evidence: { kind: "memory", id: lineageMemory } } }),
 		"lineage.recordSessionCandidates": () =>

@@ -638,7 +638,6 @@ fn remember_metadata(
     compartment: Option<i64>,
     hints: bool,
 ) -> Result<u32> {
-    let agent = permit.scope()?.agent_id.as_str();
     if let Some(time) = &input.time {
         crate::memory_lineage::store_temporal(tx, permit, id, compartment, time)?;
     }
@@ -655,6 +654,16 @@ fn remember_metadata(
         .map(|hint| hint.trim())
         .filter(|hint| (5..=300).contains(&hint.encode_utf16().count()))
         .collect();
+    insert_hints(tx, permit, id, compartment, &hints)
+}
+
+pub(crate) fn insert_hints(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    id: &str,
+    compartment: Option<i64>,
+    hints: &[&str],
+) -> Result<u32> {
     if hints.is_empty() {
         return Ok(0);
     }
@@ -663,7 +672,7 @@ fn remember_metadata(
         SELECT lower(hex(randomblob(16))),?1,?2,value,?3,?4 FROM json_each(?5)",
         Params::Positional(&[
             id.into(),
-            agent.into(),
+            permit.scope()?.agent_id.as_str().into(),
             permit.now().into(),
             nullable_compartment(compartment),
             json_param(&hints)?,
@@ -672,7 +681,7 @@ fn remember_metadata(
     Ok(rows.changes as u32)
 }
 
-fn insert_row(
+pub(crate) fn insert_row(
     tx: &mut Tx<'_>,
     permit: &Permit,
     item: &MemoryInsert,
@@ -1167,7 +1176,7 @@ fn opaque_author_replay(
     }))
 }
 
-fn revision(rows: &crate::Rows, index: usize) -> Result<MemoryRevision> {
+pub(crate) fn revision(rows: &crate::Rows, index: usize) -> Result<MemoryRevision> {
     let col = |key| rows.value(index, key);
     let get = |key| col(key).and_then(Value::as_str).map(str::to_owned);
     Ok(MemoryRevision {
@@ -1708,7 +1717,7 @@ fn history_name(event: &HistoryEvent) -> &'static str {
     }
 }
 
-fn store_history(
+pub(crate) fn store_history(
     tx: &mut Tx<'_>,
     permit: &Permit,
     entry: &MemoryHistory,

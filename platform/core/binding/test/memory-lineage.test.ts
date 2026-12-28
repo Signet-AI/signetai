@@ -141,6 +141,57 @@ test("lineage invalidation stales only dependents in its exact scope", () => {
 	}
 });
 
+test("aggregate saves link admitted evidence and reject another agent's evidence", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO memories(id,type,content,agent_id,visibility,project,created_at,updated_at) VALUES ('aggregate-evidence','fact','Evidence','writer','global','alpha',?,?)",
+		).run(now, now);
+		const principal = { kind: "local" } as const;
+		const save = (agentId: string, requestId: string, id: string) =>
+			domainCall(handle, "memory.saveAggregate", {
+				...header(agentId, "alpha"),
+				requestId,
+				input: {
+					id,
+					query: "Aggregate evidence query",
+					key: "aggregate-key",
+					contentHash: "aggregate-hash",
+					normalizedContent: "an aggregate from evidence",
+					input: { content: "An aggregate from evidence", memoryType: "semantic", visibility: "global" },
+					sourceUses: [{ sourceKind: "memory", sourceId: "aggregate-evidence", sourcePath: null }],
+					scope: { principal, now, requestedReach: { kind: "own", agentId }, projects: ["alpha"] },
+					author: { userId: null, credential: "local" },
+				},
+			});
+		const saved = save("writer", "aggregate-save", "aggregate-out");
+		expect(saved).toMatchObject({ saved: true, deduplicated: false, memory: { id: "aggregate-out", version: 1 } });
+		expect(save("writer", "aggregate-save", "aggregate-out")).toEqual(saved);
+		expect(save("writer", "aggregate-dedupe", "aggregate-unused")).toMatchObject({
+			saved: true,
+			deduplicated: true,
+			memory: { id: "aggregate-out" },
+		});
+		expect(() => save("neighbor", "aggregate-foreign", "aggregate-foreign")).toThrow("not_found");
+		expect(db.prepare("SELECT agent_id, derived_memory_id, source_id FROM derived_memory_sources").all()).toEqual([
+			{ agent_id: "writer", derived_memory_id: "aggregate-out", source_id: "aggregate-evidence" },
+		]);
+		expect(db.prepare("SELECT memory_id, hint FROM memory_hints").all()).toEqual([
+			{ memory_id: "aggregate-out", hint: "Aggregate evidence query" },
+		]);
+		db.prepare("UPDATE memories SET stale_at=? WHERE id='aggregate-out'").run(now);
+		expect(() => save("writer", "aggregate-save", "aggregate-out")).toThrow("AUTHORITY_CHANGED");
+		expect(save("writer", "aggregate-refresh", "aggregate-unused")).toMatchObject({
+			saved: true,
+			refreshed: true,
+			memory: { id: "aggregate-out", version: 2 },
+		});
+	} finally {
+		handle.close();
+	}
+});
+
 test("session lineage preserves candidate rank and accumulates hits and feedback once per receipt", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

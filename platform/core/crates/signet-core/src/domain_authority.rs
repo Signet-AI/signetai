@@ -580,6 +580,9 @@ pub fn replay_domain_reply_in_tx(
         }
         return Ok(result.reply.into());
     }
+    if op == DomainOperation::SaveAggregateMemory {
+        crate::memory_lineage::aggregate::authorize_replay(tx, permit, &receipt)?;
+    }
     let Some(policy) = lease_policy(op).filter(|_| !receipt.is_null()) else {
         return Ok(receipt);
     };

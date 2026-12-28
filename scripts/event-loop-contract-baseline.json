@@ -2144,27 +2144,11 @@
     },
     {
       "path": "recall/search/aggregate-recall.ts",
-      "line": 787,
+      "line": 456,
       "api": "withReadDbAsync",
       "source": "const activeCfg = await getDbAccessor().withReadDbAsync((db) => resolveActiveEmbeddingConfig(db, cfg), {",
       "category": "hot-path",
       "siteToken": "db:aggregate-recall.site.720"
-    },
-    {
-      "path": "recall/search/aggregate-recall.ts",
-      "line": 793,
-      "api": "withWriteTxAsync",
-      "source": "const written = await getDbAccessor().withWriteTxAsync(",
-      "category": "hot-path",
-      "siteToken": "db:aggregate-recall.site.726"
-    },
-    {
-      "path": "recall/search/aggregate-recall.ts",
-      "line": 1062,
-      "api": "withWriteTxAsync",
-      "source": "await getDbAccessor().withWriteTxAsync(",
-      "category": "hot-path",
-      "siteToken": "db:aggregate-recall.site.987"
     },
     {
       "path": "recall/search/memory-search.ts",

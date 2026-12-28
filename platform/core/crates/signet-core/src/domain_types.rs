@@ -1702,6 +1702,9 @@ pub struct AggregateSaveResult {
     pub saved: bool,
     pub deduplicated: bool,
     pub refreshed: bool,
+    pub source_id: Option<String>,
+    pub created_at: Option<String>,
+    pub compartment_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
