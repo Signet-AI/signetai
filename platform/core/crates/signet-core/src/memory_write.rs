@@ -1309,6 +1309,7 @@ fn remember(
     if planned.is_empty() || planned.len() > MAX_MEMORY_BATCH {
         return Err(Error::Invalid("Invalid remember chunk count".into()));
     }
+    crate::agent_removal::register_legacy_agent_in_tx(tx, scope, permit.now())?;
     let hashes: Vec<_> = planned
         .iter()
         .map(|part| part.content_hash.as_str())

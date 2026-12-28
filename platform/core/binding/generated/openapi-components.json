@@ -7718,6 +7718,7 @@
     },
     "DomainOperation": {
       "enum": [
+        "agent.ensureLegacyRegistration",
         "memory.remember",
         "memory.modify",
         "memory.forget",
@@ -8448,6 +8449,23 @@
     },
     "DomainWriteOperation": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/EnsureLegacyAgentRegistrationPayload"
+            },
+            "op": {
+              "const": "agent.ensureLegacyRegistration",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -10062,6 +10080,11 @@
         "prepared"
       ],
       "title": "EnqueueHookCapturePayload",
+      "type": "object"
+    },
+    "EnsureLegacyAgentRegistrationPayload": {
+      "additionalProperties": false,
+      "title": "EnsureLegacyAgentRegistrationPayload",
       "type": "object"
     },
     "EvidenceLink": {

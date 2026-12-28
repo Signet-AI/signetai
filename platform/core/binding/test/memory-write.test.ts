@@ -34,6 +34,57 @@ const ids = ["in-scope", "other-agent", "other-project", "deleted"];
 const mutation = { changedBy: "operator label", reason: "test correction" };
 const audit = { actor: "operator label", actorType: "operator", reason: "maintenance" } as const;
 
+test("remember registers the exact local agent only if its memory write commits", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const agent = (id: string) => db.prepare("SELECT id, read_policy FROM agents WHERE id=?").get(id);
+		const remember = (id: string, supersedes: string | null = null) =>
+			domainCall(handle, "memory.remember", {
+				...header(id, id, null),
+				input: {
+					maxContentChars: 100,
+					chunkTargetChars: 50,
+					input: { content: "A new local memory." },
+					supersede: supersedes ? { memory: { id: supersedes }, reason: null } : null,
+				},
+			});
+		expect(() => remember("failed-remember-agent", "no-such-memory")).toThrow("not_found");
+		expect(agent("failed-remember-agent")).toBeNull();
+		expect(remember("new-remember-agent").memories).toHaveLength(1);
+		expect(agent("new-remember-agent")).toEqual({ id: "new-remember-agent", read_policy: "isolated" });
+	} finally {
+		handle.close();
+	}
+});
+
+test("legacy agent registration is limited to scheduler-owned agent-only requests", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const run = (requestId: string, actor: DomainWriteHeader["actor"], project: string | null) =>
+			handle.call(
+				"agent.ensureLegacyRegistration",
+				{
+					...header(requestId, "registry-target", project),
+					actor,
+					operation: { op: "agent.ensureLegacyRegistration", input: {} },
+				},
+				requestId,
+			);
+		expect(() => run("registry-unauthorized", header("x").actor, null)).toThrow("permission");
+		expect(() => run("registry-ambiguous", { kind: "scheduler" }, "alpha")).toThrow("agent-only");
+		expect(run("registry-create", { kind: "scheduler" }, null)).toEqual({ changed: 1 });
+		db.exec("UPDATE agents SET read_policy='shared' WHERE id='registry-target'");
+		expect(run("registry-existing", { kind: "scheduler" }, null)).toEqual({ changed: 0 });
+		expect(db.prepare("SELECT read_policy FROM agents WHERE id='registry-target'").get()).toEqual({
+			read_policy: "shared",
+		});
+	} finally {
+		handle.close();
+	}
+});
+
 test("object-targeted memory writes resolve the row and fence receipt replay to its resolved scope", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

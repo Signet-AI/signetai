@@ -680,6 +680,8 @@ pub struct DomainWriteRequest {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(tag = "op", content = "input", deny_unknown_fields)]
 pub enum DomainWriteOperation {
+    #[serde(rename = "agent.ensureLegacyRegistration")]
+    EnsureLegacyAgentRegistration(EnsureLegacyAgentRegistrationPayload),
     #[serde(rename = "memory.remember")]
     RememberMemory(RememberMemoryPayload),
     #[serde(rename = "memory.modify")]
@@ -862,6 +864,8 @@ impl DomainReadRequest {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[derive(Copy, PartialEq, Eq)]
 pub enum DomainOperation {
+    #[serde(rename = "agent.ensureLegacyRegistration")]
+    EnsureLegacyAgentRegistration,
     #[serde(rename = "memory.remember")]
     RememberMemory,
     #[serde(rename = "memory.modify")]
@@ -1026,6 +1030,7 @@ macro_rules! route_domain {
 }
 
 route_domain! {
+    EnsureLegacyAgentRegistration => "agent.ensureLegacyRegistration", Scheduler;
     RememberMemory => "memory.remember", Remember;
     ModifyMemory => "memory.modify", Modify;
     ForgetMemory => "memory.forget", Forget;
@@ -1281,6 +1286,9 @@ impl DomainReadOperation {
 impl DomainWriteOperation {
     pub fn operation(&self) -> DomainOperation {
         match self {
+            Self::EnsureLegacyAgentRegistration(_) => {
+                DomainOperation::EnsureLegacyAgentRegistration
+            }
             Self::RememberMemory(_) => DomainOperation::RememberMemory,
             Self::ModifyMemory(_) => DomainOperation::ModifyMemory,
             Self::ForgetMemory(_) => DomainOperation::ForgetMemory,
