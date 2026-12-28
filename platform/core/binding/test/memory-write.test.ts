@@ -223,6 +223,56 @@ test("remember attaches only the witnessed reopened transcript generation", () =
 	}
 });
 
+test("recover keeps old tombstones and restores only a recent, authorized tombstone", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		db.prepare("UPDATE memories SET deleted_at=? WHERE id='deleted'").run("2026-11-20T00:00:00.000Z");
+		const restore = {
+			changedBy: "operator",
+			reason: "mistake rollback",
+			retentionWindowMs: 30 * 86_400_000,
+			memory: { id: "deleted", version: 2 },
+		};
+		expect(() => Reflect.apply(domainCall, undefined, [handle, "memory.recover", { now, input: restore }])).toThrow();
+		expect(
+			domainCall(handle, "memory.recover", { ...header("sibling-project", "writer", "beta"), input: restore }),
+		).toMatchObject({
+			status: "not_found",
+			memoryId: "deleted",
+		});
+		db.exec("INSERT INTO compartments(id,key) VALUES(1,'hr'); UPDATE memories SET compartment_id=1 WHERE id='deleted'");
+		expect(domainCall(handle, "memory.recover", { ...header("hidden-compartment"), input: restore })).toMatchObject({
+			status: "not_found",
+			memoryId: "deleted",
+		});
+		db.exec("UPDATE memories SET compartment_id=NULL WHERE id='deleted'");
+		expect(domainCall(handle, "memory.recover", { ...header("outside-retention"), input: restore })).toMatchObject({
+			status: "retention_expired",
+		});
+		expect(db.prepare("SELECT is_deleted,version FROM memories WHERE id='deleted'").get()).toEqual({
+			is_deleted: 1,
+			version: 2,
+		});
+		db.prepare("UPDATE memories SET deleted_at=? WHERE id='deleted'").run("2026-12-26T00:00:00.000Z");
+		expect(domainCall(handle, "memory.recover", { ...header("inside-retention"), input: restore })).toMatchObject({
+			status: "recovered",
+			newVersion: 3,
+		});
+		expect(db.prepare("SELECT is_deleted,deleted_at,version FROM memories WHERE id='deleted'").get()).toEqual({
+			is_deleted: 0,
+			deleted_at: null,
+			version: 3,
+		});
+		expect(db.prepare("SELECT event,reason FROM memory_history WHERE memory_id='deleted'").all()).toEqual([
+			{ event: "recovered", reason: "mistake rollback" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("native insert preserves the producer ID, author, and scoped evidence in its parent transaction", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	const db = handle.connection();

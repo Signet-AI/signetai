@@ -11,12 +11,9 @@ import {
 	txForgetMemory,
 	txIngestEnvelope,
 	txModifyMemory,
-	txRecoverMemory,
 	txSupersedeMemory,
 } from "./transactions";
 import { WriteProject } from "./write-project";
-
-const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
 function asWriteDb(db: Database): WriteDb {
 	return db as unknown as WriteDb;
@@ -58,7 +55,7 @@ function insertMemory(
 	});
 }
 
-describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () => {
+describe("transactions: txModifyMemory + txForgetMemory", () => {
 	let db: Database;
 
 	beforeEach(() => {
@@ -72,7 +69,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 
 	it("mutation owners reject omitted audience authority without changing evidence", () => {
 		insertMemory(db, { id: "authority-required", content: "Original", contentHash: "authority-required" });
-		for (const mutate of [txModifyMemory, txForgetMemory, txRecoverMemory, txSupersedeMemory]) {
+		for (const mutate of [txModifyMemory, txForgetMemory, txSupersedeMemory]) {
 			const input = {
 				memoryId: "authority-required",
 				supersededBy: "authority-required",
@@ -81,7 +78,6 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 				changedBy: "test",
 				changedAt: new Date().toISOString(),
 				force: true,
-				retentionWindowMs: THIRTY_DAYS_MS,
 				ctx: { author: SYSTEM_AUTHOR },
 			};
 			expect(() => Reflect.apply(mutate, undefined, [asWriteDb(db), input])).toThrow();
@@ -106,7 +102,7 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 				projects: null,
 			},
 		};
-		for (const mutate of [txModifyMemory, txForgetMemory, txRecoverMemory, txSupersedeMemory]) {
+		for (const mutate of [txModifyMemory, txForgetMemory, txSupersedeMemory]) {
 			const input = {
 				memoryId: "hidden-owner",
 				supersededBy: "hidden-owner",
@@ -116,7 +112,6 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 				changedAt: new Date().toISOString(),
 				ifVersion: 999,
 				force: true,
-				retentionWindowMs: THIRTY_DAYS_MS,
 				ctx,
 			};
 			expect(Reflect.apply(mutate, undefined, [asWriteDb(db), input])).toEqual({
@@ -669,90 +664,6 @@ describe("transactions: txModifyMemory + txForgetMemory + txRecoverMemory", () =
 		expect(db.prepare("SELECT stale_at FROM memories WHERE id = ?").get("mem-other-aggregate")).toMatchObject({
 			stale_at: now,
 		});
-	});
-
-	it("recovers a soft-deleted memory within retention window", () => {
-		insertMemory(db, {
-			id: "mem-recoverable",
-			content: "Recover me",
-			contentHash: "hash-recoverable",
-		});
-
-		const deletedAt = new Date().toISOString();
-		const deleted = txForgetMemory(asWriteDb(db), {
-			ctx: { readScope: "internal" },
-			memoryId: "mem-recoverable",
-			reason: "cleanup",
-			changedBy: "operator",
-			changedAt: deletedAt,
-			force: false,
-		});
-		expect(deleted.status).toBe("deleted");
-
-		const recovered = txRecoverMemory(asWriteDb(db), {
-			ctx: { readScope: "internal" },
-			memoryId: "mem-recoverable",
-			reason: "mistake rollback",
-			changedBy: "operator",
-			changedAt: new Date(Date.now() + 60_000).toISOString(),
-			retentionWindowMs: THIRTY_DAYS_MS,
-		});
-		expect(recovered.status).toBe("recovered");
-		expect(recovered.newVersion).toBe(3);
-
-		const row = db
-			.prepare(
-				`SELECT is_deleted, deleted_at, version
-				 FROM memories WHERE id = ?`,
-			)
-			.get("mem-recoverable") as {
-			is_deleted: number;
-			deleted_at: string | null;
-			version: number;
-		};
-		expect(row.is_deleted).toBe(0);
-		expect(row.deleted_at).toBeNull();
-		expect(row.version).toBe(3);
-
-		const event = db
-			.prepare(
-				`SELECT event, reason
-				 FROM memory_history
-				 WHERE memory_id = ?
-				 ORDER BY created_at DESC
-				 LIMIT 1`,
-			)
-			.get("mem-recoverable") as { event: string; reason: string };
-		expect(event.event).toBe("recovered");
-		expect(event.reason).toBe("mistake rollback");
-	});
-
-	it("returns retention_expired when recovering after retention window", () => {
-		insertMemory(db, {
-			id: "mem-expired",
-			content: "Expired delete",
-			contentHash: "hash-expired",
-		});
-
-		const oldDeletedAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
-		db.prepare(
-			`UPDATE memories
-			 SET is_deleted = 1, deleted_at = ?, version = version + 1
-			 WHERE id = ?`,
-		).run(oldDeletedAt, "mem-expired");
-
-		const recovered = txRecoverMemory(asWriteDb(db), {
-			ctx: { readScope: "internal" },
-			memoryId: "mem-expired",
-			reason: "too late",
-			changedBy: "operator",
-			changedAt: new Date().toISOString(),
-			retentionWindowMs: THIRTY_DAYS_MS,
-		});
-		expect(recovered.status).toBe("retention_expired");
-
-		const row = db.prepare("SELECT is_deleted FROM memories WHERE id = ?").get("mem-expired") as { is_deleted: number };
-		expect(row.is_deleted).toBe(1);
 	});
 
 	it("writes the embedding even when the caller's resolved config raced a building->ready promotion", () => {

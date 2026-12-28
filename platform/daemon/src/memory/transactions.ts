@@ -8,7 +8,7 @@ import {
 } from "@signet/core-binding";
 import { compartmentForWrite } from "@signet/core-binding";
 import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "../auth/audit-owner";
-import { prepareTypedStatement, type WriteDb } from "../db/owner/accessor";
+import type { WriteDb } from "../db/owner/accessor";
 import { readScopeSql, type ReadScope } from "@signet/core";
 import {
 	evidenceCompartmentInTx,
@@ -133,30 +133,6 @@ export type ForgetMemoryTxStatus =
 
 export interface ForgetMemoryTxResult {
 	status: ForgetMemoryTxStatus;
-	memoryId: string;
-	currentVersion?: number;
-	newVersion?: number;
-}
-
-export interface RecoverMemoryTxInput {
-	memoryId: string;
-	reason: string;
-	changedBy: string;
-	changedAt: string;
-	retentionWindowMs: number;
-	ifVersion?: number;
-	ctx: MutationContext;
-}
-
-export type RecoverMemoryTxStatus =
-	| "recovered"
-	| "not_found"
-	| "not_deleted"
-	| "retention_expired"
-	| "version_conflict";
-
-export interface RecoverMemoryTxResult {
-	status: RecoverMemoryTxStatus;
 	memoryId: string;
 	currentVersion?: number;
 	newVersion?: number;
@@ -861,95 +837,5 @@ export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): S
 		currentVersion: existing.version,
 		newVersion: existing.version + 1,
 		currentSupersededBy,
-	};
-}
-export function txRecoverMemory(db: WriteDb, input: RecoverMemoryTxInput): RecoverMemoryTxResult {
-	const access = mutationReadPredicate(db, input.ctx.readScope, input.ctx.author);
-	const existing = prepareTypedStatement<{
-		id: string;
-		content: string;
-		version: number;
-		is_deleted: number;
-		deleted_at: string | null;
-		agent_id: string | null;
-	}>(db, `SELECT id,content,version,is_deleted,deleted_at,agent_id FROM memories WHERE id = ?${access.sql}`).get(
-		input.memoryId,
-		...access.args,
-	);
-
-	if (!existing) {
-		return { status: "not_found", memoryId: input.memoryId };
-	}
-	if (existing.is_deleted !== 1) {
-		return {
-			status: "not_deleted",
-			memoryId: input.memoryId,
-			currentVersion: existing.version,
-		};
-	}
-	if (input.ifVersion !== undefined && Number.isFinite(input.ifVersion) && existing.version !== input.ifVersion) {
-		return {
-			status: "version_conflict",
-			memoryId: input.memoryId,
-			currentVersion: existing.version,
-		};
-	}
-	if (!existing.deleted_at) {
-		return {
-			status: "retention_expired",
-			memoryId: input.memoryId,
-			currentVersion: existing.version,
-		};
-	}
-
-	const deletedAtMs = Date.parse(existing.deleted_at);
-	const changedAtMs = Date.parse(input.changedAt);
-	if (
-		!Number.isFinite(deletedAtMs) ||
-		!Number.isFinite(changedAtMs) ||
-		changedAtMs - deletedAtMs > input.retentionWindowMs
-	) {
-		return {
-			status: "retention_expired",
-			memoryId: input.memoryId,
-			currentVersion: existing.version,
-		};
-	}
-
-	db.prepare(
-		`UPDATE memories
-		 SET is_deleted = 0,
-		     deleted_at = NULL,
-		     updated_at = ?,
-		     updated_by = ?,
-		     version = version + 1
-		 WHERE id = ?`,
-	).run(input.changedAt, input.changedBy, input.memoryId);
-
-	insertHistoryEvent(db, {
-		memoryId: input.memoryId,
-		event: "recovered",
-		oldContent: null,
-		newContent: existing.content,
-		changedBy: input.changedBy,
-		reason: input.reason,
-		metadata: JSON.stringify({
-			ifVersion: input.ifVersion ?? null,
-			retentionWindowMs: input.retentionWindowMs,
-		}),
-		createdAt: input.changedAt,
-		author: input.ctx?.author,
-		agentId: existing.agent_id,
-		passId: input.ctx?.passId,
-		actorType: input.ctx?.actorType,
-		sessionId: input.ctx?.sessionId,
-		requestId: input.ctx?.requestId,
-	});
-
-	return {
-		status: "recovered",
-		memoryId: input.memoryId,
-		currentVersion: existing.version,
-		newVersion: existing.version + 1,
 	};
 }
