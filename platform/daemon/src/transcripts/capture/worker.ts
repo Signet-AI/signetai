@@ -281,24 +281,6 @@ function nextLiveIndexMs(dbAccessor: DbAccessor): number | null {
 async function leaseJob(dbAccessor: DbAccessor): Promise<TranscriptCaptureJobRow | null> {
 	deferredLiveIndexes.delete(dbAccessor);
 	const owner = await getDbOwnerForAccessor(dbAccessor);
-	await owner.submit<DomainProgress>(
-		{
-			kind: "domain",
-			ownerKind: "transcript_capture_transition",
-			command: {
-				op: "capture.promote",
-				payload: {
-					requestId: crypto.randomUUID(),
-					now: nowIso(),
-					deadlineMs: 5_000,
-					actor: { kind: "scheduler" },
-					target: { kind: "workspace" },
-					input: { page: { limit: 32, cursor: null } },
-				},
-			},
-		},
-		{ lane: "write", operation: "transcript-capture.promote", deadlineMs: 5_000 },
-	).result;
 	const token = crypto.randomUUID();
 	const at = Date.now();
 	const deadlineMs = 5_000;

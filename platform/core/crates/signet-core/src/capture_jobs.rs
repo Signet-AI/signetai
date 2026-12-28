@@ -264,6 +264,16 @@ fn lease(
         DomainTarget::Agent { scope } => Some(scope),
         DomainTarget::Workspace => None,
     };
+    promote(
+        tx,
+        permit,
+        &PromoteDeferredCapturesPayload {
+            page: DomainPage {
+                limit: 32,
+                cursor: None,
+            },
+        },
+    )?;
     let rows = tx.query(
         "WITH candidate AS (
            SELECT j.id FROM transcript_capture_jobs j

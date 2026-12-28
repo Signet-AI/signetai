@@ -146,6 +146,34 @@ test("native promotion admits deferred live work ahead of newer turns", () => {
 	}
 });
 
+test("a scheduler lease promotes deferred work in the same durable operation", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at)
+			VALUES ('deferred-lease','capture-agent','codex','/repo','session','session','evidence','live-turns:deferred-lease','deferred',?,?,?)`).run(
+			now,
+			now,
+			now,
+		);
+		const request = {
+			...header,
+			requestId: "promote-and-lease",
+			actor: { kind: "scheduler" } as const,
+			input: { lease: { token: "promote-and-lease", expiresAt: "2026-12-27T00:01:00.000Z" } },
+		};
+		expect(domainCall(handle, "capture.lease", request)?.lease.jobId).toBe("deferred-lease");
+		expect(domainCall(handle, "capture.lease", request)?.lease.jobId).toBe("deferred-lease");
+		expect(db.prepare("SELECT status,attempts FROM transcript_capture_jobs").get()).toEqual({
+			status: "processing",
+			attempts: 1,
+		});
+		expect(db.prepare("SELECT op FROM core_request_results ORDER BY op").all()).toEqual([{ op: "capture.lease" }]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("native index scheduling coalesces with an answered deadline", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {

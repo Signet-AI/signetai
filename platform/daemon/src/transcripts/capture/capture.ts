@@ -74,6 +74,7 @@ export async function enqueueLivePromptCapture(params: {
 	readonly lastAssistantMessage?: string;
 	readonly principal?: IsolationPrincipal;
 	readonly compartmentId?: number | null;
+	readonly onAdmitted?: (wake: () => void) => void;
 }): Promise<LiveCaptureAdmission | null> {
 	const principal =
 		params.principal ??
@@ -122,7 +123,11 @@ export async function enqueueLivePromptCapture(params: {
 		},
 		{ lane: "write", operation: "transcript-capture.record-turn", deadlineMs },
 	).result;
-	if (recorded) nudgeTranscriptCaptureWorker(accessor);
+	if (recorded) {
+		const wake = () => nudgeTranscriptCaptureWorker(accessor);
+		if (params.onAdmitted) params.onAdmitted(wake);
+		else wake();
+	}
 	return recorded;
 }
 
