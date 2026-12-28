@@ -108,6 +108,10 @@ class BoundedText {
 		}
 	}
 
+	get empty(): boolean {
+		return this.bytes === 0;
+	}
+
 	clone(): BoundedText {
 		const copy = new BoundedText();
 		copy.parts = this.parts.slice();
@@ -241,9 +245,10 @@ export async function readTranscriptSource(
 			const evidence = new BoundedText();
 			const retainEvidence = (turn: EvidenceTurn): void => {
 				const labelBytes = turn.role === "user" ? 6 : turn.role === "assistant" ? 11 : 0;
+				const separatorBytes = evidence.empty ? 0 : 1;
 				evidence.write(
 					`${JSON.stringify([turn.role, turn.timestamp ?? null, turn.content])}\n`,
-					Buffer.byteLength(turn.content) + labelBytes + 1,
+					Buffer.byteLength(turn.content) + labelBytes + separatorBytes,
 				);
 			};
 			let skills = file.sizeBytes <= CLIENT_TRANSCRIPT_MAX_BYTES ? new TranscriptSkillParser() : null;
