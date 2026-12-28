@@ -142,6 +142,57 @@ fn load(tx: &mut Tx<'_>, id: &str) -> Result<BoardLease> {
     })
 }
 
+pub(super) fn cancel(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &BoardProjectionDeletion,
+) -> Result<ChangedRows> {
+    let scope = permit.scope()?;
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+    if !authority.has(crate::isolation_contract::IsolationPermission::Admin)
+        || authority.bound_agent_id().is_some()
+        || authority.allowed_projects().is_some()
+        || scope.project.is_some()
+        || scope.compartment_id.is_some()
+        || scope.session_key.is_some()
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    if input.post_ids.len() > 5000
+        || input
+            .post_ids
+            .iter()
+            .any(|id| id.is_empty() || id.len() > 4096)
+    {
+        return Err(invalid("Invalid board cancellation batch"));
+    }
+    let ids = serde_json::to_string(&input.post_ids)
+        .map_err(|_| invalid("Invalid board cancellation batch"))?;
+    let thread = input.thread_id.as_str();
+    let allowed=tx.query(
+        "SELECT 1 FROM board_threads t WHERE t.id=?1 AND t.author_agent_id=?2 AND NOT EXISTS(
+         SELECT 1 FROM json_each(?3) j WHERE NOT EXISTS(SELECT 1 FROM board_posts p WHERE p.id=j.value AND p.thread_id=t.id))",
+        Params::Positional(&[thread.into(),scope.agent_id.as_str().into(),ids.as_str().into()]),
+    )?;
+    if allowed.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    let parent = format!("signet-board://thread/{thread}");
+    let rows=tx.query(
+        "UPDATE board_posts SET lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,lease_generation=lease_generation+1,projected_at=?1
+         WHERE thread_id=?2 AND id IN (SELECT value FROM json_each(?3)) RETURNING id",
+        Params::Positional(&[permit.now().into(),thread.into(),ids.as_str().into()]),
+    )?;
+    tx.execute(
+        "DELETE FROM board_projection_recipients WHERE post_id IN (SELECT value FROM json_each(?))",
+        Params::Positional(&[ids.as_str().into()]),
+    )?;
+    tx.execute("DELETE FROM memory_artifacts WHERE source_kind='board_post' AND source_parent_path=? AND source_external_id IN (SELECT value FROM json_each(?))",Params::Positional(&[parent.into(),ids.into()]))?;
+    Ok(ChangedRows {
+        changed: u32::try_from(rows.len()).map_err(|_| invalid("Invalid cancellation count"))?,
+    })
+}
+
 pub(super) fn authorize_lease(
     _tx: &mut Tx<'_>,
     permit: &Permit,

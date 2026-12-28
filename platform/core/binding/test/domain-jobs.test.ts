@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { domainCall, open, type DomainScope } from "@signet/core-binding";
+import { domainCall, domainParentCall, open, type DomainScope } from "@signet/core-binding";
 
 const now = "2026-12-27T00:00:00.000Z";
 const expiresAt = "2026-12-27T00:01:00.000Z";
@@ -7,6 +7,67 @@ const scope: DomainScope = { agentId: "worker-agent", project: "project-a", comp
 const principal = { kind: "local" } as const;
 const target = { kind: "agent", scope } as const;
 const head = { now, deadlineMs: 1_000 };
+
+test("board projection deletion atomically removes recipient progress and fences stale work", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'shared',?,?)").run(
+			scope.agentId,
+			scope.agentId,
+			now,
+			now,
+		);
+		db.prepare(
+			"INSERT INTO board_threads(id,topic_slug,title,author_agent_id,created_at,updated_at,last_post_at) VALUES ('t','topics','title',?,?,?,?)",
+		).run(scope.agentId, now, now, now);
+		db.prepare(
+			"INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at) VALUES ('post',1,'t',?,'post body',?)",
+		).run(scope.agentId, now);
+		const boardScope = { ...scope, project: null };
+		const granted = domainCall(handle, "job.leaseBoardProjection", {
+			...head,
+			requestId: "board-lease",
+			target: { kind: "agent", scope: boardScope },
+			actor: { kind: "scheduler" },
+			input: { lease: { token: "board", expiresAt } },
+		});
+		if (!granted) throw new Error("expected board projection lease");
+		const apply = {
+			...head,
+			requestId: "apply",
+			target: { kind: "agent", scope: boardScope } as const,
+			actor: { kind: "continuation", continuation: { kind: "board", lease: granted.lease } } as const,
+			input: { recipientAgentId: scope.agentId, artifact: granted.artifact },
+		};
+		expect(() =>
+			domainCall(handle, "job.applyBoardRecipient", {
+				...apply,
+				input: { ...apply.input, recipientAgentId: "outsider" },
+			}),
+		).toThrow();
+		expect(domainCall(handle, "job.applyBoardRecipient", apply).changed).toBe(1);
+		expect(db.prepare("SELECT count(*) n FROM board_projection_recipients").get()).toEqual({ n: 1 });
+		const deletion = {
+			...head,
+			requestId: "delete",
+			target: apply.target,
+			actor: { kind: "principal", principal } as const,
+		};
+		db.transaction(() => {
+			expect(
+				domainParentCall(db, "job.cancelBoardProjection", deletion, { threadId: "t", postIds: ["post"] }).changed,
+			).toBe(1);
+			db.prepare("DELETE FROM board_posts WHERE id = 'post'").run();
+			db.prepare("DELETE FROM board_threads WHERE id = 't'").run();
+		})();
+		expect(() => domainCall(handle, "job.applyBoardRecipient", { ...apply, requestId: "late-apply" })).toThrow();
+		expect(db.prepare("SELECT count(*) n FROM board_projection_recipients").get()).toEqual({ n: 0 });
+		expect(db.prepare("SELECT count(*) n FROM memory_artifacts").get()).toEqual({ n: 0 });
+	} finally {
+		handle.close();
+	}
+});
 
 test("expired prospective hint leases cannot settle after reallocation", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
@@ -138,6 +199,27 @@ for (const cap of [1, 2, 3]) {
 				expect(granted).toMatchObject({ attempts: i, attemptCap: cap, scope });
 				if (!granted) throw new Error("expected eligible document to be leased");
 				expect(domainCall(handle, "job.leaseDocument", request)).toEqual(granted);
+				const continuation = {
+					kind: "continuation",
+					continuation: { kind: "document", lease: granted.lease },
+				} as const;
+				if (i === 1) {
+					const advancing = {
+						...head,
+						requestId: "advance",
+						target,
+						actor: continuation,
+						input: { stage: { kind: "extracting" } as const },
+					};
+					expect(() =>
+						domainCall(handle, "job.advanceDocument", {
+							...advancing,
+							target: { ...target, scope: { ...scope, agentId: "outsider" } },
+						}),
+					).toThrow();
+					expect(domainCall(handle, "job.advanceDocument", advancing)).toEqual({ changed: 1 });
+					expect(db.prepare("SELECT status FROM documents WHERE id = 'doc'").get()).toEqual({ status: "extracting" });
+				}
 				const settle = {
 					...head,
 					requestId: `fail-${i}`,

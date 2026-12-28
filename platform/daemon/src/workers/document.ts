@@ -1,8 +1,11 @@
 import {
 	compartmentForWrite,
+	type ChunkEmbedding,
 	type DocumentLease,
 	type DocumentOutcome,
-	type JobSettlement,
+	type DocumentStage,
+	type DomainCommand,
+	type DomainWriteHeader,
 } from "@signet/core-binding";
 import { getDbOwnerForAccessor } from "../db/owner/runtime";
 
@@ -14,7 +17,7 @@ import type { DbOwnerMaintenance } from "../db/maintenance/maintenance";
 import { ownerQueryOne } from "../db/maintenance/maintenance";
 import type { EmbeddingFetchOptions } from "../inference/embeddings/fetch";
 import { isActiveEmbeddingConfig } from "../embeddings/index/state";
-import type { EmbeddingRole } from "../embeddings/index/profile";
+import { embeddingProfileFingerprint, type EmbeddingRole } from "../embeddings/index/profile";
 import { logger } from "../runtime/logging/logger";
 import type { EmbeddingConfig, PipelineV2Config } from "../config/memory-config";
 import { isPipelineTimeout, recordPipelineError } from "../runtime/logging/pipeline-error";
@@ -151,31 +154,38 @@ async function leaseDocumentJob(deps: DocumentWorkerDeps): Promise<DocumentJobRo
 	};
 }
 
-async function settleDocumentJob(
+async function documentCommand(
 	deps: DocumentWorkerDeps,
 	job: DocumentJobRow,
-	outcome: DocumentOutcome,
+	command: (header: DomainWriteHeader) => Extract<DomainCommand, { op: "job.advanceDocument" | "job.settleDocument" }>,
 ): Promise<void> {
 	const owner = deps.ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(deps.accessor));
 	const deadlineMs = 3_000;
-	await owner.submit<JobSettlement>(
-		{
-			kind: "domain",
-			ownerKind: "domain_job",
-			command: {
-				op: "job.settleDocument",
-				payload: {
-					requestId: crypto.randomUUID(),
-					now: new Date().toISOString(),
-					deadlineMs,
-					actor: { kind: "continuation", continuation: { kind: "document", lease: job.grant.lease } },
-					target: { kind: "agent", scope: job.grant.scope },
-					input: { outcome },
-				},
-			},
-		},
-		{ operation: "pipeline.document-worker.settle", lane: "write", deadlineMs, estimatedWorkUnits: 2 },
+	const request = command({
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		deadlineMs,
+		actor: { kind: "continuation", continuation: { kind: "document", lease: job.grant.lease } },
+		target: { kind: "agent", scope: job.grant.scope },
+	});
+	await owner.submit(
+		{ kind: "domain", ownerKind: "domain_job", command: request },
+		{ operation: request.op, lane: "write", deadlineMs, estimatedWorkUnits: 2 },
 	).result;
+}
+
+function settleDocumentJob(deps: DocumentWorkerDeps, job: DocumentJobRow, outcome: DocumentOutcome): Promise<void> {
+	return documentCommand(deps, job, (header) => ({
+		op: "job.settleDocument",
+		payload: { ...header, input: { outcome } },
+	}));
+}
+
+function advanceDocumentJob(deps: DocumentWorkerDeps, job: DocumentJobRow, stage: DocumentStage): Promise<void> {
+	return documentCommand(deps, job, (header) => ({
+		op: "job.advanceDocument",
+		payload: { ...header, input: { stage } },
+	}));
 }
 
 function readStoredDocument(db: WriteDb, docId: string): DocumentRow | undefined {
@@ -183,14 +193,6 @@ function readStoredDocument(db: WriteDb, docId: string): DocumentRow | undefined
 }
 function isDocumentDeleted(db: WriteDb, docId: string): boolean {
 	return readStoredDocument(db, docId)?.status === "deleted";
-}
-
-function updateDocumentStatus(db: WriteDb, docId: string, status: string): void {
-	db.prepare("UPDATE documents SET status = ?, updated_at = ? WHERE id = ? AND status != 'deleted'").run(
-		status,
-		new Date().toISOString(),
-		docId,
-	);
 }
 
 export function applyDocumentChunkInTx(
@@ -201,11 +203,12 @@ export function applyDocumentChunkInTx(
 		readonly title: string | null;
 		readonly ordinal: number;
 		readonly chunkText: string;
-		readonly vector: readonly number[] | null;
+		readonly embedding: ChunkEmbedding | null;
 		readonly embeddingCfg: DocumentWorkerDeps["embeddingCfg"];
 	},
 ): "created" | "skipped" | "cancelled" {
-	const { docId, documentScope, title, ordinal, chunkText, vector, embeddingCfg } = input;
+	const { docId, documentScope, title, ordinal, chunkText, embedding, embeddingCfg } = input;
+	const vector = embedding?.vector ?? null;
 	if (isDocumentDeleted(db, docId)) return "cancelled";
 	const storedDocument = readStoredDocument(db, docId);
 	if (!storedDocument || storedDocument.agent_id !== documentScope.agentId) throw new Error("document_scope_changed");
@@ -215,7 +218,10 @@ export function applyDocumentChunkInTx(
 		parentCompartment: storedDocument.compartment_id,
 	});
 	const normalized = normalizeAndHashContent(chunkText);
-	const canStoreVector = vector !== null && isActiveEmbeddingConfig(db, embeddingCfg);
+	const canStoreVector =
+		embedding?.storeId === "embeddings" &&
+		embedding.profileId === embeddingProfileFingerprint(embeddingCfg) &&
+		isActiveEmbeddingConfig(db, embeddingCfg);
 	const existingLink = db
 		.prepare(
 			`SELECT dm.memory_id FROM document_memories dm
@@ -357,7 +363,7 @@ async function processDocument(
 		return { accepted: 0, skipped: 1, failed: 0 };
 	}
 	const documentScope = readDocumentScope(doc);
-	await writeTx(accessor, (db) => updateDocumentStatus(db, docId, "extracting"));
+	await advanceDocumentJob(deps, job, { kind: doc.source_type === "url" ? "fetching" : "extracting" });
 
 	let content: string;
 	let title = doc.title;
@@ -403,18 +409,13 @@ async function processDocument(
 			);
 		});
 	}
-	await writeTx(accessor, (db) => updateDocumentStatus(db, docId, "chunking"));
-
 	const chunks = chunkText(content, pipelineCfg.documents.chunkSize, pipelineCfg.documents.chunkOverlap);
-
-	await writeTx(accessor, (db) => {
-		db.prepare("UPDATE documents SET chunk_count = ?, updated_at = ? WHERE id = ? AND status != 'deleted'").run(
-			chunks.length,
-			new Date().toISOString(),
-			docId,
-		);
+	await advanceDocumentJob(deps, job, {
+		kind: "indexing",
+		rawContent: content,
+		contentHash: normalizeAndHashContent(content).contentHash,
+		chunkCount: chunks.length,
 	});
-	await writeTx(accessor, (db) => updateDocumentStatus(db, docId, "embedding"));
 
 	let memoriesCreated = 0;
 
@@ -425,6 +426,11 @@ async function processDocument(
 			operation.skipped++;
 			continue;
 		}
+		const witness = {
+			storeId: "embeddings",
+			profileId: embeddingProfileFingerprint(embeddingCfg),
+			model: embeddingCfg.model,
+		};
 		const vector = await fetchEmbedding(chunkText, embeddingCfg, "document", {
 			usage: { source: "artifact-index", agentId: documentScope.agentId },
 			onFailure: (causeFamily) => {
@@ -439,7 +445,7 @@ async function processDocument(
 				title,
 				ordinal: i,
 				chunkText,
-				vector,
+				embedding: vector === null ? null : { ...witness, vector },
 				embeddingCfg,
 			}),
 		);

@@ -13,7 +13,7 @@ mod board;
 parent_kernels! {
     "job.applyDocumentChunk", apply_document_chunk_in_tx, ApplyDocumentChunkPayload, MemoryRevision, "job.applyDocumentChunk";
     "job.purgeDocument", purge_document_in_tx, DocumentDeletion, DomainProgress, "purge_document";
-    "job.cancelBoardProjection", cancel_board_projection_in_tx, BoardProjectionDeletion, ChangedRows, "cancel_board_projection";
+    "job.cancelBoardProjection", cancel_board_projection_in_tx, BoardProjectionDeletion, ChangedRows, "cancel_board_projection", board::cancel;
 }
 
 fn invalid(message: &str) -> Error {
@@ -304,6 +304,56 @@ fn lease_document(
         Params::Positional(&[id.as_str().into()]),
     )?;
     load_document(tx, &id)
+}
+
+fn authorize_advance_document(
+    _tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &AdvanceDocumentJobPayload,
+) -> Result<()> {
+    document_witness(permit)?;
+    if let DocumentStage::Indexing {
+        raw_content,
+        content_hash,
+        chunk_count,
+    } = &payload.stage
+    {
+        if raw_content.is_empty()
+            || raw_content.len() > 8_000_000
+            || *chunk_count == 0
+            || *chunk_count > 20_000
+        {
+            return Err(invalid("Invalid document index input"));
+        }
+        let actual = crate::normalization::normalize_and_hash_content(raw_content.clone());
+        if &actual.content_hash != content_hash {
+            return Err(invalid("Document index content hash mismatch"));
+        }
+    }
+    Ok(())
+}
+
+fn advance_document(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &AdvanceDocumentJobPayload,
+) -> Result<ChangedRows> {
+    let lease = document_witness(permit)?;
+    let now = permit.now();
+    let id = lease.target_id.as_str();
+    let rows=match &payload.stage {
+        DocumentStage::Fetching {} | DocumentStage::Extracting {} => {
+            let status=if matches!(payload.stage,DocumentStage::Fetching {}) {"fetching"}else{"extracting"};
+            tx.query("UPDATE documents SET status=?,updated_at=? WHERE id=? RETURNING id",Params::Positional(&[status.into(),now.into(),id.into()]))?
+        }
+        DocumentStage::Indexing { raw_content,content_hash,chunk_count }=>tx.query(
+            "UPDATE documents SET status='indexing',raw_content=?,content_hash=?,chunk_count=?,updated_at=? WHERE id=? RETURNING id",
+            Params::Positional(&[raw_content.as_str().into(),content_hash.as_str().into(),i64::from(*chunk_count).into(),now.into(),id.into()]),
+        )?,
+    };
+    Ok(ChangedRows {
+        changed: u32::from(!rows.is_empty()),
+    })
 }
 
 fn authorize_settle_document(
@@ -732,7 +782,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         lease_document,
         rehydrate_document
     ),
-    domain_registration!(AdvanceDocumentJob, ChangedRows, "domain_job"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        AdvanceDocumentJob,
+        ChangedRows,
+        "domain_job",
+        authorize_advance_document,
+        advance_document
+    ),
     domain_registration!(ApplyDocumentChunk, MemoryRevision, "domain_job"),
     domain_registration!(
         Write,
