@@ -807,73 +807,34 @@ async function stageEmbeddingBatchThroughOwner(input: {
 					params: [witness.profileId, witness.slot],
 					requireChanges: true,
 				},
-				...batch.flatMap(({ row, vector }) => {
-					const id = row.staging_id;
-					return [
+				...batch.map(({ row, vector }) => ({
+					sql: `INSERT INTO embeddings_staging (id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id)
+                        SELECT ?1,?2,?3,?4,?5,?6,?7,datetime('now'),?8,?9
+                        WHERE EXISTS (SELECT 1 FROM embeddings WHERE id=?10 AND content_hash=?2 AND compartment_id IS ?11 AND agent_id IS ?8 AND source_type=?5 AND source_id=?6)
+                        AND NOT EXISTS (SELECT 1 FROM embeddings_staging WHERE content_hash=?2 AND source_type=?5 AND source_id=?6 AND agent_id IS ?8 AND compartment_id IS ?11 AND id<>?1)
+                        ON CONFLICT(id) DO UPDATE SET vector=excluded.vector,dimensions=excluded.dimensions,chunk_text=excluded.chunk_text,created_at=excluded.created_at,compartment_id=excluded.compartment_id
+                        WHERE embeddings_staging.content_hash=?2 AND embeddings_staging.source_type=?5 AND embeddings_staging.source_id=?6 AND embeddings_staging.agent_id IS ?8 AND embeddings_staging.compartment_id IS ?11`,
+					params: [
+						row.staging_id,
+						row.content_hash,
+						vectorToBlob(vector),
+						vector.length,
+						row.source_type,
+						row.source_id,
+						row.chunk_text,
+						row.agent_id,
 						{
-							sql: `UPDATE embeddings_staging SET vector = ?, dimensions = ?, source_type = ?, source_id = ?, chunk_text = ?, created_at = datetime('now'), agent_id = ?,compartment_id=? WHERE content_hash = ? AND source_type=? AND source_id=? AND agent_id IS ? AND compartment_id IS ? AND EXISTS (SELECT 1 FROM embeddings WHERE id = ? AND content_hash=? AND compartment_id IS ? AND agent_id IS ? AND source_type=? AND source_id=?)`,
-							params: [
-								vectorToBlob(vector),
-								vector.length,
-								row.source_type,
-								row.source_id,
-								row.chunk_text,
-								row.agent_id,
-								{
-									type: "compartment",
-									scope: { agentId: row.agent_id, sourceId: row.source_id },
-									...(row.source_type === "memory" ? { parentMemoryId: row.source_id } : {}),
-								},
-								row.content_hash,
-								row.source_type,
-								row.source_id,
-								row.agent_id,
-								row.compartment_id,
-								row.id,
-								row.content_hash,
-								row.compartment_id,
-								row.agent_id,
-								row.source_type,
-								row.source_id,
-							],
+							type: "compartment" as const,
+							scope: { agentId: row.agent_id, sourceId: row.source_id },
+							...(row.source_type === "memory" ? { parentMemoryId: row.source_id } : {}),
 						},
-						{
-							sql: `INSERT INTO embeddings_staging (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id,compartment_id)
-					SELECT ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?,?
-					WHERE EXISTS (SELECT 1 FROM embeddings WHERE id = ? AND content_hash=? AND compartment_id IS ? AND agent_id IS ? AND source_type=? AND source_id=?)
-					AND NOT EXISTS (SELECT 1 FROM embeddings_staging WHERE content_hash = ? AND source_type=? AND source_id=? AND agent_id IS ? AND compartment_id IS ?)`,
-							params: [
-								id,
-								row.content_hash,
-								vectorToBlob(vector),
-								vector.length,
-								row.source_type,
-								row.source_id,
-								row.chunk_text,
-								row.agent_id,
-								{
-									type: "compartment",
-									scope: { agentId: row.agent_id, sourceId: row.source_id },
-									...(row.source_type === "memory" ? { parentMemoryId: row.source_id } : {}),
-								},
-								row.id,
-								row.content_hash,
-								row.compartment_id,
-								row.agent_id,
-								row.source_type,
-								row.source_id,
-								row.content_hash,
-								row.source_type,
-								row.source_id,
-								row.agent_id,
-								row.compartment_id,
-							],
-						},
-					];
-				}),
+						row.id,
+						row.compartment_id,
+					],
+				})),
 			],
 			{
-				...ownerMaintenanceOptions("embedding-index.stage.write", batch.length * 3),
+				...ownerMaintenanceOptions("embedding-index.stage.write", batch.length * 2),
 				embeddingProjection: {
 					store: witness.storeId,
 					projection: vectorTable,
@@ -884,8 +845,7 @@ async function stageEmbeddingBatchThroughOwner(input: {
 			if (error instanceof DbOwnerError && error.code === "DB_OWNER_NO_CHANGES") return [];
 			throw error;
 		});
-		for (let index = 1; index < results.length; index += 2)
-			if ((results[index]?.changes ?? 0) > 0 || (results[index + 1]?.changes ?? 0) > 0) staged++;
+		for (const result of results.slice(1)) if (result.changes > 0) staged++;
 	};
 	for (const row of rows) {
 		if (pending.length >= 8 || (pending.length > 0 && Date.now() - pendingSince >= 50)) await flush();
