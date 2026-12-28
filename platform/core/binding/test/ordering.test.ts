@@ -5,6 +5,10 @@ import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open, coreOperationMutates } from "@signet/core-binding";
+import { captureFixtures } from "./ordering-capture-fixtures";
+import type { Context, Fixtures } from "./ordering-domain-fixtures";
+import { jobFixtures } from "./ordering-job-fixtures";
+import { memoryFixtures } from "./ordering-memory-fixtures";
 
 const directories: string[] = [];
 const handles: ReturnType<typeof open>[] = [];
@@ -325,7 +329,11 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 		);
 	}
 	const operations = handle.call<readonly { readonly name: string; readonly mutating: boolean }[]>("operations", {});
-	const fixtures: Readonly<Record<string, () => Readonly<Record<string, unknown>>>> = {
+	const fixtureContext: Context = { handle, now: seedTime, memory: offlineMemory };
+	const fixtures: Fixtures = {
+		...memoryFixtures(fixtureContext),
+		...captureFixtures(fixtureContext),
+		...jobFixtures(fixtureContext),
 		"offline_store.addMemory": () => ({
 			input: {
 				memory: {
