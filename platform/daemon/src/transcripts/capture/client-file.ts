@@ -261,13 +261,15 @@ class FirstObjectLine {
 	private inspected = 0;
 	private lineStart = 0;
 
+	constructor(readonly inspectBytes: number) {}
+
 	get lineLimit(): number {
 		return this.lineStart + CLIENT_TRANSCRIPT_MAX_LINE_BYTES;
 	}
 
 	write(bytes: Buffer): void {
 		if (this.finished || this.invalid) return;
-		let chunk = bytes.subarray(0, CLIENT_TRANSCRIPT_MAX_BYTES - this.inspected);
+		let chunk = bytes.subarray(0, this.inspectBytes - this.inspected);
 		const offset = this.inspected;
 		this.inspected += chunk.length;
 		if (!this.started) {
@@ -326,8 +328,8 @@ async function scanFirstLine(
 	capture = false,
 	signal?: AbortSignal,
 ): Promise<boolean> {
-	const limit = Math.min(sizeBytes, CLIENT_TRANSCRIPT_MAX_BYTES);
-	const scan = new FirstObjectLine();
+	const scan = new FirstObjectLine(capture ? CAPTURE_FIRST_LINE_BYTES : CLIENT_TRANSCRIPT_MAX_BYTES);
+	const limit = Math.min(sizeBytes, scan.inspectBytes);
 	const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(CLIENT_TRANSCRIPT_CHUNK_BYTES, limit)));
 	let total = 0;
 	while (total < limit && !scan.done) {
@@ -394,6 +396,7 @@ export async function readClientTranscriptFile(
 
 export const CLIENT_TRANSCRIPT_CHUNK_BYTES = 256 * 1024;
 export const CLIENT_TRANSCRIPT_MAX_LINE_BYTES = 64 * 1024 * 1024;
+const CAPTURE_FIRST_LINE_BYTES = CLIENT_TRANSCRIPT_MAX_LINE_BYTES + 2;
 export const CLIENT_TRANSCRIPT_MAX_CONVERSATION_BYTES = 256 * 1024 * 1024;
 
 export function oversizedTranscript(part: "line" | "conversation"): ClientTranscriptRefusedError {
@@ -420,7 +423,7 @@ export async function withClientTranscriptChunks<T>(
 		if (await checkFirstLine(handle, file, options.maxBytes, true, signal)) throw oversizedTranscript("line");
 		const buffer = Buffer.allocUnsafe(chunkBytes);
 		return consume(file, async (feed) => {
-			const scan = new FirstObjectLine();
+			const scan = new FirstObjectLine(CAPTURE_FIRST_LINE_BYTES);
 			let size = 0;
 			let refused: ClientTranscriptRefusedError | undefined;
 			while (!refused && size <= file.sizeBytes) {

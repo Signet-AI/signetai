@@ -13,6 +13,7 @@ import { codexTranscriptLine, mayBeJsonValue, normalizeJsonConversationRecord } 
 import type { TranscriptSourceRead } from "./compute";
 
 const TEXT_BLOCK_CHARS = 16 * 1024;
+const SERIALIZED_EVIDENCE_FACTOR = 2;
 
 class SourceLines {
 	private buffer = Buffer.alloc(0);
@@ -93,10 +94,10 @@ class BoundedText {
 
 	constructor(private readonly limit: number) {}
 
-	write(text: string, cost?: number): void {
+	write(text: string): void {
 		if (!text || this.bytes > this.limit) return;
 		const low = text.charCodeAt(0);
-		this.bytes += cost ?? Buffer.byteLength(text) - (this.high && low >= 0xdc00 && low <= 0xdfff ? 2 : 0);
+		this.bytes += Buffer.byteLength(text) - (this.high && low >= 0xdc00 && low <= 0xdfff ? 2 : 0);
 		this.high = highSurrogate(text.charCodeAt(text.length - 1));
 		if (this.bytes > this.limit) {
 			this.parts = [];
@@ -108,10 +109,6 @@ class BoundedText {
 			this.parts.push(this.pending);
 			this.pending = "";
 		}
-	}
-
-	get empty(): boolean {
-		return this.bytes === 0;
 	}
 
 	clone(): BoundedText {
@@ -253,15 +250,11 @@ export async function readTranscriptSource(
 		async (file, read) => {
 			const generic = new Conversation(2, conversationBytes);
 			const codex = harness.trim().toLowerCase() === "codex" ? new Conversation(2, conversationBytes) : null;
-			const evidence = new BoundedText(conversationBytes);
-			const retainEvidence = (turn: EvidenceTurn): void => {
-				const labelBytes = turn.role === "user" ? 6 : turn.role === "assistant" ? 11 : 0;
-				const separatorBytes = evidence.empty ? 0 : 1;
+			const evidence = new BoundedText(conversationBytes * SERIALIZED_EVIDENCE_FACTOR);
+			const retainEvidence = ({ role, timestamp, content, otherDigest }: EvidenceTurn): void =>
 				evidence.write(
-					`${JSON.stringify([turn.role, turn.timestamp ?? null, turn.content, ...(turn.otherDigest === undefined ? [] : [turn.otherDigest])])}\n`,
-					Buffer.byteLength(turn.content) + (turn.otherDigest?.length ?? 0) + labelBytes + separatorBytes,
+					`${JSON.stringify([role, timestamp ?? null, content, ...(otherDigest === undefined ? [] : [otherDigest])])}\n`,
 				);
-			};
 			let skills = file.sizeBytes <= CLIENT_TRANSCRIPT_MAX_BYTES ? new TranscriptSkillParser() : null;
 			let nonBlank = 0;
 			let objects = 0;
