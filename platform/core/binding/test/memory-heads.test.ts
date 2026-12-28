@@ -11,6 +11,122 @@ const header = (requestId: string, agentId = "default"): DomainWriteHeader => ({
 	target: { kind: "agent", scope: scope(agentId) },
 });
 
+test("requires exact evidence for every head support and denies another agent's pass", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO memories(id,agent_id,memory_kind,type,visibility,content,created_at,updated_at)
+			VALUES ('memo','default','episodic','fact','private','Meeting is Tuesday.',?,?)`).run(now, now);
+		db.exec(
+			"INSERT INTO dreaming_passes(id,agent_id,mode,status,scope_key) VALUES('pass','default','incremental-content','running','default')",
+		);
+		function commit(id: string, quote: string | undefined, agentId = "default") {
+			return handle.call(
+				"head.commit",
+				{
+					...header(id, agentId),
+					operation: {
+						op: "head.commit",
+						input: {
+							input: {
+								passId: "pass",
+								entries: [
+									{
+										entryId: "meeting",
+										text: "Meeting is Tuesday.",
+										support: [
+											{ source_ref: "memory:memo", quote: "Meeting" },
+											{ source_ref: "memory:memo", ...(quote === undefined ? {} : { quote }) },
+										],
+									},
+								],
+							},
+						},
+					},
+				},
+				id,
+			);
+		}
+		function read(agentId: string) {
+			return domainCall(handle, "head.read", {
+				reader: { principal: { kind: "local" }, requestedReach: { kind: "own", agentId }, now, projects: null },
+				target: scope(agentId),
+				input: { passId: "pass" },
+			});
+		}
+		const revisions = () => db.prepare("SELECT agent_id, revision, content FROM memory_head_revisions").all();
+		expect(() => commit("missing", undefined)).toThrow();
+		for (const [id, quote] of [
+			["inexact", "meeting"],
+			["empty", "   "],
+			["fabricated", "Wednesday"],
+		] as const) {
+			expect(commit(id, quote)).toMatchObject({ ok: false, code: "INVALID_PROVENANCE" });
+		}
+		expect(() => read("other")).toThrow(expect.objectContaining({ code: "agent_not_permitted" }));
+		expect(() => commit("foreign", "Tuesday", "other")).toThrow(
+			expect.objectContaining({ code: "agent_not_permitted" }),
+		);
+		expect(revisions()).toEqual([]);
+		const committed = commit("valid", "  Tuesday  ");
+		expect(committed).toMatchObject({ ok: true, code: "COMMITTED", revision: 1 });
+		expect(commit("valid", "  Tuesday  ")).toEqual(committed);
+		expect(read("default")).toMatchObject({
+			revision: 1,
+			status: "current",
+			content: "- Meeting is Tuesday.",
+			tokens: 5,
+			committedEntries: [{ entryId: "meeting", support: [{ quote: "Meeting" }, { quote: "  Tuesday  " }] }],
+		});
+		expect(revisions()).toEqual([{ agent_id: "default", revision: 1, content: "- Meeting is Tuesday." }]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("head support matches rendered transcript evidence, not excluded records or raw credentials", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const transcript = [
+			{ role: "user", content: "Visible evidence" },
+			{ type: "tool_result", content: "Excluded evidence" },
+			{ role: "assistant", content: "token=syntheticExample12345" },
+		]
+			.map((record) => JSON.stringify(record))
+			.join("\n");
+		db.prepare(`INSERT INTO session_transcripts(session_key,content,agent_id,created_at,updated_at,completed_at)
+			VALUES ('session',?,'default',?,?,?)`).run(transcript, now, now, now);
+		db.exec(
+			"INSERT INTO dreaming_passes(id,agent_id,mode,status,scope_key) VALUES('pass','default','incremental-content','running','default')",
+		);
+		const commit = (id: string, quote: string) =>
+			domainCall(handle, "head.commit", {
+				...header(id),
+				input: {
+					input: {
+						passId: "pass",
+						entries: [
+							{
+								entryId: "visible",
+								text: "Visible evidence",
+								support: [{ source_ref: "transcript:session", quote }],
+							},
+						],
+					},
+				},
+			});
+		expect(commit("hidden", "Excluded evidence")).toMatchObject({ ok: false, code: "INVALID_PROVENANCE" });
+		expect(commit("raw", "syntheticExample12345")).toMatchObject({ ok: false, code: "INVALID_PROVENANCE" });
+		expect(commit("rendered", "User: Visible evidence\nAssistant: token=[redacted credential]")).toMatchObject({
+			ok: true,
+			revision: 1,
+		});
+	} finally {
+		handle.close();
+	}
+});
+
 test("thread publication derives scope from its live summary and rolls back with the parent", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

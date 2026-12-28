@@ -1,3 +1,6 @@
+mod evidence;
+mod revisions;
+
 use crate::domain_authority::Permit;
 use crate::domain_contract::*;
 use crate::domain_parent::parent_kernels;
@@ -249,7 +252,15 @@ fn acknowledge(
 }
 
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
-    domain_registration!(CommitMemoryHead, HeadCommitResult, "memory_head"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        CommitMemoryHead,
+        HeadCommitResult,
+        "memory_head",
+        revisions::authorize_commit,
+        revisions::commit
+    ),
     domain_registration!(
         Write,
         DomainWriteOperation,
@@ -259,7 +270,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_ack,
         acknowledge
     ),
-    domain_registration!(ReadMemoryHead, HeadRevision, "memory_head"),
+    domain_registration!(
+        Read,
+        DomainReadOperation,
+        ReadMemoryHead,
+        HeadRevision,
+        "memory_head",
+        revisions::authorize_read,
+        revisions::read
+    ),
     domain_registration!(InspectMemoryHead, HeadInspection, "memory_head"),
     domain_registration!(
         Read,

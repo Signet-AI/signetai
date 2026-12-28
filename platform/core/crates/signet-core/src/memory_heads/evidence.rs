@@ -1,0 +1,532 @@
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use regex::{Captures, Regex};
+use serde_json::Value as Json;
+
+use crate::executor::Tx;
+use crate::isolation_content::redact_credentials;
+use crate::isolation_scope::ReadScope;
+use crate::read_scope::{ScopeColumns, read_scope_sql};
+use crate::{Error, Params, Result, Value};
+
+use super::ecmascript_space;
+
+pub(super) fn trim(value: &str) -> &str {
+    value.trim_matches(ecmascript_space)
+}
+
+pub(super) struct Evidence {
+    pub kind: &'static str,
+    pub id: String,
+    rendered: String,
+}
+
+pub(super) type Cache = HashMap<String, Option<Evidence>>;
+const MAX_RENDER_BYTES: usize = 16 * 1024 * 1024;
+const REF_KINDS: [&str; 6] = [
+    "memory",
+    "artifact",
+    "source",
+    "transcript",
+    "session",
+    "summary",
+];
+
+fn source_ids(value: &str) -> Result<String> {
+    let raw = trim(value);
+    let stripped = raw
+        .split_once(':')
+        .filter(|(kind, _)| REF_KINDS.contains(kind))
+        .map_or(raw, |(_, rest)| rest);
+    let ids = [raw.to_owned(), stripped.to_owned()]
+        .into_iter()
+        .filter(|id| !id.is_empty())
+        .chain(REF_KINDS.map(|kind| format!("{kind}:{stripped}")))
+        .collect::<Vec<_>>();
+    serde_json::to_string(&ids).map_err(|err| Error::Invalid(err.to_string()))
+}
+
+fn read_source(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    scope: &ReadScope,
+    reference: &str,
+) -> Result<Option<Evidence>> {
+    let Some((kind, suffix)) = trim(reference).split_once(':') else {
+        return Ok(None);
+    };
+    let (kind, table, id, selected, condition, order) = match kind {
+        "memory" => (
+            "memory",
+            "memories",
+            "id",
+            "source_type, evidence_meta, NULL AS external_id, (is_deleted=0 AND superseded_by IS NULL AND stale_at IS NULL) AS complete",
+            "memory_kind='episodic' AND COALESCE(is_deleted,0)=0 AND visibility!='archived' AND scope IS NULL AND id IN (SELECT value FROM json_each(?))",
+            "created_at DESC",
+        ),
+        "artifact" => (
+            "artifact",
+            "memory_artifacts",
+            "source_path",
+            "source_kind AS source_type, NULL AS evidence_meta, NULLIF(trim(source_id),'') AS external_id, ended_at IS NOT NULL AS complete",
+            "COALESCE(is_deleted,0)=0 AND (source_path=? OR EXISTS(SELECT 1 FROM json_each(?) WHERE value IN (source_node_id, session_id, session_key, session_token)))",
+            "captured_at DESC",
+        ),
+        "transcript" => (
+            "transcript",
+            "session_transcripts",
+            "session_key",
+            "'transcript' AS source_type, NULL AS evidence_meta, source_id AS external_id, completed_at IS NOT NULL AS complete",
+            "session_key IN (SELECT value FROM json_each(?))",
+            "COALESCE(completed_at,updated_at,created_at) DESC,created_at DESC",
+        ),
+        "summary" => (
+            "summary",
+            "session_summaries",
+            "id",
+            "source_type, NULL AS evidence_meta, NULL AS external_id, 1 AS complete",
+            "depth=0 AND COALESCE(source_type,'summary') IN ('summary','compaction','checkpoint') AND EXISTS(SELECT 1 FROM json_each(?) WHERE value IN (s.id,s.source_ref))",
+            "latest_at DESC",
+        ),
+        _ => return Ok(None),
+    };
+    let cols = ScopeColumns {
+        visibility: if kind == "memory" { None } else { Some(None) },
+        memory: Some((kind == "memory").then_some("id")),
+        session: Some(Some(if kind == "memory" {
+            "source_id"
+        } else {
+            "session_key"
+        })),
+        source: Some((kind != "summary").then_some("source_id")),
+        ..ScopeColumns::default()
+    };
+    let predicate = read_scope_sql("s", scope, &cols)?;
+    let mut args = vec![agent.into()];
+    args.extend(predicate.params);
+    if kind == "artifact" {
+        args.push(suffix.into());
+    }
+    let ids = source_ids(if matches!(kind, "memory" | "artifact") {
+        suffix
+    } else {
+        reference
+    })?;
+    args.push(ids.into());
+    let rows = tx.query(&format!("SELECT s.{id} AS evidence_id,s.content,{selected} FROM {table} s WHERE s.agent_id=?{} AND {condition} ORDER BY {order} LIMIT 1", predicate.sql), Params::Positional(&args))?;
+    if rows.first("complete").and_then(Value::as_i64) != Some(1) {
+        return Ok(None);
+    }
+    let field = |name| rows.first(name).and_then(Value::as_str);
+    let (Some(id), Some(content)) = (field("evidence_id"), field("content")) else {
+        return Ok(None);
+    };
+    if content.len() > MAX_RENDER_BYTES {
+        return Err(Error::LimitExceeded("head evidence size".into()));
+    }
+    let mut text = if field("source_type") == Some("transcript") {
+        sanitize(
+            content,
+            field("external_id").is_some_and(|v| kind != "artifact" || !trim(v).is_empty()),
+        )?
+    } else {
+        content.to_owned()
+    };
+    if let Some(metadata) = field("evidence_meta").and_then(structured) {
+        text.push('\n');
+        text.push_str(&metadata);
+    }
+    Ok(Some(Evidence {
+        kind,
+        id: id.into(),
+        rendered: redact_credentials(&text)?,
+    }))
+}
+
+pub(super) fn quote_valid(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    scope: &ReadScope,
+    reference: &str,
+    quote: &str,
+    cache: &mut Cache,
+) -> Result<Option<bool>> {
+    let quote = trim(quote);
+    if quote.is_empty()
+        || !reference.split_once(':').is_some_and(|(kind, id)| {
+            matches!(kind, "memory" | "artifact" | "transcript" | "summary")
+                && !id.is_empty()
+                && !id.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+        })
+    {
+        return Ok(None);
+    }
+    if !cache.contains_key(reference) {
+        let found = read_source(tx, agent, scope, reference)?;
+        if let Some(source) = &found {
+            let bytes: usize = cache
+                .values()
+                .filter_map(Option::as_ref)
+                .map(|v| v.rendered.len())
+                .sum();
+            if bytes.saturating_add(source.rendered.len()) > MAX_RENDER_BYTES {
+                return Err(Error::LimitExceeded("head evidence budget".into()));
+            }
+        }
+        cache.insert(reference.into(), found);
+    }
+    Ok(Some(
+        cache
+            .get(reference)
+            .and_then(Option::as_ref)
+            .is_some_and(|evidence| evidence.rendered.contains(quote)),
+    ))
+}
+
+fn string<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(Json::as_str)
+        .map(trim)
+        .filter(|v| !v.is_empty())
+}
+
+fn structured(metadata: &str) -> Option<String> {
+    let value: Json = serde_json::from_str(metadata).ok()?;
+    let mut rows = Vec::<String>::new();
+    let field = |row: &Json, key| {
+        row.get(key)
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    if let Some(entities) = value
+        .get("entities")
+        .and_then(Json::as_array)
+        .filter(|items| !items.is_empty())
+    {
+        rows.push("structured_entities:".into());
+        for row in entities {
+            let (source, target, relation) = (
+                field(row, "source"),
+                field(row, "target"),
+                field(row, "relationship"),
+            );
+            if !(source.is_empty() && target.is_empty() && relation.is_empty()) {
+                let relation = if relation.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{relation}] ")
+                };
+                rows.push(trim(&format!("- {source} {relation}{target}")).into());
+            }
+        }
+    }
+    if let Some(aspects) = value
+        .get("aspects")
+        .and_then(Json::as_array)
+        .filter(|items| !items.is_empty())
+    {
+        rows.push("structured_aspects:".into());
+        for row in aspects {
+            let (entity, aspect) = (field(row, "entityName"), field(row, "aspect"));
+            if !(entity.is_empty() && aspect.is_empty()) {
+                rows.push(trim(&format!("- {entity}/{aspect}")).into());
+            }
+        }
+    }
+    (!rows.is_empty()).then(|| format!("structured_evidence:\n{}", rows.join("\n")))
+}
+
+fn first<'a>(value: &'a Json, keys: &[&str]) -> Option<&'a Json> {
+    keys.iter()
+        .find_map(|key| value.get(key).filter(|entry| !entry.is_null()))
+}
+
+fn first_string<'a>(value: &'a Json, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| string(value, key))
+}
+
+fn has_type(record: &Json, tags: &[&str]) -> bool {
+    string(record, "type").is_some_and(|name| {
+        let name = name.to_lowercase();
+        tags.iter().any(|tag| name.contains(tag))
+    })
+}
+
+fn reasoning(record: &Json) -> bool {
+    let role = string(record, "role").unwrap_or_default().to_lowercase();
+    let empty = record
+        .get("content")
+        .is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| trim(s).is_empty()));
+    has_type(
+        record,
+        &[
+            "analysis",
+            "thought",
+            "thinking",
+            "reasoning",
+            "redacted_thinking",
+        ],
+    ) || matches!(role.as_str(), "reasoning" | "thinking")
+        || (role == "assistant"
+            && empty
+            && ["reasoning", "reasoning_content", "thinking"]
+                .iter()
+                .any(|key| record.get(key).is_some()))
+        || record.get("thought").and_then(Json::as_bool) == Some(true)
+}
+
+fn tool_result(record: &Json) -> bool {
+    let mut cursor = Some(record);
+    while let Some(record) = cursor {
+        if has_type(
+            record,
+            &[
+                "tool_result",
+                "tool_response",
+                "function_call_output",
+                "function_result",
+                "tool_output",
+                "tool_return",
+            ],
+        ) || string(record, "role")
+            .is_some_and(|r| matches!(r.to_lowercase().as_str(), "tool" | "function"))
+        {
+            return true;
+        }
+        cursor = record.get("payload").filter(|v| v.is_object());
+    }
+    false
+}
+
+fn tool_call(record: &Json) -> bool {
+    has_type(
+        record,
+        &["tool_use", "tool_call", "function_call", "function_calling"],
+    )
+}
+
+fn marker(record: &Json) -> String {
+    let mut cursor = record;
+    let name = loop {
+        if let Some(name) = cursor
+            .get("function")
+            .and_then(|v| string(v, "name"))
+            .or_else(|| {
+                first_string(
+                    cursor,
+                    &["name", "tool", "tool_name", "toolName", "recipient_name"],
+                )
+            })
+        {
+            break name;
+        }
+        let next = cursor
+            .get("item")
+            .filter(|v| v.is_object())
+            .or_else(|| cursor.get("payload").filter(|v| v.is_object()));
+        let Some(next) = next else {
+            break "tool";
+        };
+        cursor = next;
+    };
+    format!("[tool call: {name}]")
+}
+
+fn block_text(value: &Json) -> Option<String> {
+    if let Some(text) = value.as_str() {
+        return (!trim(text).is_empty()).then(|| trim(text).into());
+    }
+    if !value.is_object() || reasoning(value) || tool_result(value) {
+        return None;
+    }
+    if tool_call(value) {
+        return Some(marker(value));
+    }
+    first_string(value, &["text", "input_text", "content"]).map(str::to_owned)
+}
+
+fn transcript_line(record: &Json, preserve_authors: bool) -> (Vec<String>, bool) {
+    if !record.is_object() {
+        return (vec![], false);
+    }
+    let item = first(record, &["item", "message", "payload"])
+        .filter(|v| v.is_object())
+        .unwrap_or(record);
+    if [record, item]
+        .iter()
+        .any(|value| reasoning(value) || tool_result(value))
+    {
+        return (vec![], true);
+    }
+    if tool_call(item) || tool_call(record) {
+        return (vec![marker(item)], false);
+    }
+    let content = first(item, &["content", "text", "message"]);
+    let excluded = item
+        .get("content")
+        .and_then(Json::as_array)
+        .is_some_and(|items| {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|entry| entry.is_object() && (reasoning(entry) || tool_result(entry)))
+        });
+    let mut text: Vec<_> = match content {
+        Some(Json::Array(blocks)) => blocks.iter().filter_map(block_text).collect(),
+        Some(block) => block_text(block).into_iter().collect(),
+        None => vec![],
+    };
+    let role = string(item, "role")
+        .or_else(|| string(record, "role"))
+        .unwrap_or_default()
+        .to_lowercase();
+    let author = if preserve_authors {
+        [
+            item.get("author"),
+            record.get("author"),
+            item.get("speaker"),
+            record.get("speaker"),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|author| !author.is_null())
+        .and_then(|author| {
+            author
+                .as_str()
+                .map(trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    first_string(author, &["displayName", "display_name", "name", "username"])
+                })
+        })
+    } else {
+        None
+    };
+    let label = author.or(match role.as_str() {
+        "user" => Some("User"),
+        "assistant" => Some("Assistant"),
+        "reasoning" => Some("Assistant reasoning"),
+        _ => None,
+    });
+    if let Some(label) = label {
+        for text in &mut text {
+            *text = format!("{label}: {text}");
+        }
+    }
+    if let Some(calls) = first(item, &["tool_calls", "toolCalls", "calls"]) {
+        if let Some(calls) = calls.as_array() {
+            text.extend(calls.iter().filter(|c| c.is_object()).map(marker));
+        } else if calls.is_object() {
+            text.push(marker(calls));
+        }
+    }
+    if let Some(call) = item.get("function_call").filter(|v| v.is_object()) {
+        text.push(marker(call));
+    }
+    (text, excluded)
+}
+
+const PATTERNS: [&str; 10] = [
+    r"(?i)<(?:antml:)?(?:think|thinking|reasoning|analysis|redacted_thinking)(?-u:\b)[^>]*>[\s\S]*?</(?:antml:)?(?:think|thinking|reasoning|analysis|redacted_thinking)>",
+    r"(?i)<(?:antml:)?(?:tool_result|tool_output|function_result|function_output|tool_response)>[\s\S]*?</(?:antml:)?(?:tool_result|tool_output|function_result|function_output|tool_response)>",
+    r"(?i)<(?:antml:invoke|(?:antml:)?(?:tool_call|tool_use|function_call))(?:\s+([^>]*))?>[\s\S]*?</(?:antml:invoke|(?:antml:)?(?:tool_call|tool_use|function_call))>",
+    r#"(?i)(?:name|tool)=["']([^"']+)["']"#,
+    r"(?i)^(?:tool|function)\s*:",
+    r"(?i)^(?:user|human|assistant|system|developer)\s*:",
+    r"(?i)^(?:assistant\s+)?(?:reasoning|thinking|thought|analysis)\s*:",
+    r"(?i)^(?:tool[_ -]?(?:output|result)|function[_ -]?(?:output|result)|<tool_result|<tool_response)(?-u:\b)",
+    r"(?i)^(?:tool[_ -]?(?:call|use)|function[_ -]?call)(?-u:\b)",
+    r"\n{3,}",
+];
+
+fn plain(text: &str) -> Result<String> {
+    static COMPILED: OnceLock<std::result::Result<Vec<Regex>, String>> = OnceLock::new();
+    let re = COMPILED
+        .get_or_init(|| {
+            PATTERNS
+                .into_iter()
+                .map(Regex::new)
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| Error::Invalid(e.clone()))?;
+    let raw = re[0].replace_all(text, "");
+    let raw = re[1].replace_all(&raw, "");
+    let raw = re[2].replace_all(&raw, |capture: &Captures<'_>| {
+        let name = capture
+            .get(1)
+            .and_then(|attrs| re[3].captures(attrs.as_str()))
+            .and_then(|caps| caps.get(1))
+            .map_or("tool", |v| v.as_str());
+        format!("[tool call: {name}]")
+    });
+    let mut kept = Vec::new();
+    let mut omitting = false;
+    for line in raw.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let value = trim(line);
+        if re[5].is_match(value) {
+            omitting = false;
+        }
+        if [4, 6, 7].into_iter().any(|idx| re[idx].is_match(value)) {
+            omitting = true;
+            continue;
+        }
+        if omitting {
+            continue;
+        }
+        if re[8].is_match(value) {
+            let name = value
+                .split([':', '='])
+                .nth(1)
+                .map(trim)
+                .filter(|v| !v.is_empty())
+                .unwrap_or("tool");
+            let name = name
+                .split(|c| ecmascript_space(c) || matches!(c, '[' | '(' | '{'))
+                .next()
+                .unwrap_or_default();
+            kept.push(format!("[tool call: {name}]"));
+        } else {
+            kept.push(line.into());
+        }
+    }
+    Ok(trim(&re[9].replace_all(&kept.join("\n"), "\n\n")).into())
+}
+
+fn sanitize(content: &str, preserve_authors: bool) -> Result<String> {
+    let mut all_json = true;
+    let mut json = Vec::new();
+    let mut mixed = Vec::new();
+    for line in content.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let value = trim(line);
+        if value.is_empty() {
+            mixed.push(line.into());
+            continue;
+        }
+        match serde_json::from_str(value) {
+            Ok(parsed) => {
+                let (rendered, excluded) = transcript_line(&parsed, preserve_authors);
+                if rendered.is_empty() && !excluded {
+                    mixed.push(line.into());
+                } else {
+                    json.extend(rendered.iter().cloned());
+                    mixed.extend(rendered);
+                }
+            }
+            Err(_) => {
+                all_json = false;
+                mixed.push(line.into());
+            }
+        }
+    }
+    if all_json && !json.is_empty() {
+        return Ok(trim(&json.join("\n")).into());
+    }
+    plain(&mixed.join("\n"))
+}
