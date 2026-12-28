@@ -239,22 +239,48 @@ describe("DELETE /api/agents/:name", () => {
 		).toEqual([{ document_id: "keeper-doc" }]);
 	});
 
-	it("the transcript purge owner removes fenced evidence bytes without touching a peer sharing its session key", async () => {
+	it("the transcript purge owner erases fenced transcript and audit bytes without touching a peer", async () => {
 		const { writeCanonicalTranscriptFromSnapshot } = await import("../../transcripts/capture/capture");
+		const { writeTranscriptAudit } = await import("../../transcripts/store/audit");
 		const { canonicalTranscriptPath } = await import("../../transcripts/store/jsonl");
 		const { purgeSessionTranscript } = await import("../../transcripts/store/purge");
 		const sessionKey = "shared-session-for-agent-purge";
 		const path = canonicalTranscriptPath(workspace, "codex");
 		const expectedPeer = "User: keep this other agent's original transcript";
 		const target = "User: erase this fenced agent's original transcript";
+		const audits = new Map<string, { path: string; original: string }>();
 		for (const [agentId, transcript] of [
 			["keeper", expectedPeer],
 			["doomed", target],
 		] as const) {
+			const { latestPath } = await writeTranscriptAudit({
+				basePath: workspace,
+				agentId,
+				sourceIdentity: sessionKey,
+				sourcePath: null,
+				sourceSha256: null,
+				sourceSizeBytes: null,
+				sourceFormat: null,
+				sessionId: sessionKey,
+				sessionKey,
+				preview: transcript,
+				capturedAt: NOW,
+			});
+			audits.set(agentId, { path: latestPath, original: await Bun.file(latestPath).text() });
 			await write((db) => {
 				db.prepare(
 					"INSERT INTO session_transcripts (session_key, agent_id, harness, content, created_at) VALUES (?, ?, 'codex', ?, ?)",
 				).run(sessionKey, agentId, transcript, NOW);
+				db.prepare(`INSERT INTO transcript_capture_jobs
+					(id,agent_id,harness,session_key,session_id,transcript,captured_at,summary_status,status,attempts,max_attempts,created_at,updated_at,audit_path)
+					VALUES (?1,?2,'codex',?3,?3,?4,?5,'not_requested','done',1,5,?5,?5,?6)`).run(
+					`audit-${agentId}`,
+					agentId,
+					sessionKey,
+					transcript,
+					NOW,
+					latestPath,
+				);
 			});
 			await writeCanonicalTranscriptFromSnapshot({
 				basePath: workspace,
@@ -269,6 +295,11 @@ describe("DELETE /api/agents/:name", () => {
 		}
 		const before = (await Bun.file(path).text()).trimEnd().split("\n");
 		const peer = before.filter((line) => line.includes('"agent_id":"keeper"'));
+		const targetAudit = audits.get("doomed");
+		const peerAudit = audits.get("keeper");
+		if (!targetAudit || !peerAudit) throw new Error("Missing audit fixture");
+		expect(targetAudit.original).toContain(target);
+		expect(peerAudit.original).toContain(expectedPeer);
 		expect(peer).toHaveLength(1);
 		expect(before.some((line) => line.includes('"agent_id":"doomed"'))).toBe(true);
 		await fenceAgent("doomed");
@@ -285,6 +316,14 @@ describe("DELETE /api/agents/:name", () => {
 		);
 		expect(rows).toEqual([{ agent_id: "keeper", content: expectedPeer }]);
 		expect(await Bun.file(path).text()).toBe(`${peer.join("\n")}\n`);
+		const targetFile = Bun.file(targetAudit.path);
+		expect((await targetFile.exists()) ? await targetFile.text() : "").toBe("");
+		expect(await Bun.file(peerAudit.path).text()).toBe(peerAudit.original);
+		expect(
+			await write((db) =>
+				db.prepare("SELECT agent_id FROM transcript_capture_jobs WHERE session_key=?").all(sessionKey),
+			),
+		).toEqual([{ agent_id: "keeper" }]);
 	});
 
 	it("keeps keyword partitions writable after purging the newest agent", async () => {
