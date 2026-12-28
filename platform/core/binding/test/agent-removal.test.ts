@@ -357,3 +357,57 @@ test("purge begin commits a fenced job before acknowledgement and reopen", () =>
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("agent purge drains its graph, including legacy unscoped relations", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		const peer = "graph-peer";
+		for (const agentId of [scope.agentId, peer]) {
+			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(agentId, now);
+			for (const sql of [
+				"INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at) VALUES (?1||'-a','A','concept',?1,?2,?2),(?1||'-b','B','concept',?1,?2,?2)",
+				"INSERT INTO entity_aliases(id,entity_id,agent_id,alias,canonical_alias,created_at,updated_at) VALUES (?1||'-alias',?1||'-a',?1,'alias','alias',?2,?2)",
+				"INSERT INTO entity_aspects(id,entity_id,agent_id,name,canonical_name,status,created_at,updated_at) VALUES (?1||'-aspect',?1||'-a',?1,'traits','traits','active',?2,?2)",
+				"INSERT INTO entity_attributes(id,aspect_id,agent_id,kind,content,normalized_content,status,created_at,updated_at) VALUES (?1||'-attribute',?1||'-aspect',?1,'attribute','sample','sample','active',?2,?2)",
+				"INSERT INTO entity_dependencies(id,source_entity_id,target_entity_id,agent_id,dependency_type,reason,status,created_at,updated_at) VALUES (?1||'-edge',?1||'-a',?1||'-b',?1,'related_to','fixture','active',?2,?2)",
+				"INSERT INTO epistemic_assertions(id,subject_entity_id,claim_attribute_id,agent_id,predicate,content,normalized_content,asserted_at,created_at,updated_at) VALUES (?1||'-assertion',?1||'-a',?1||'-attribute',?1,'claims','sample','sample',?2,?2,?2)",
+				"INSERT INTO relations(id,source_entity_id,target_entity_id,relation_type,agent_id,created_at) VALUES (?1||'-rel',?1||'-a',?1||'-b','knows',NULL,?2)",
+			])
+				db.prepare(sql).run(agentId, now);
+		}
+		const tables = [
+			"entities",
+			"entity_aliases",
+			"entity_aspects",
+			"entity_attributes",
+			"entity_dependencies",
+			"epistemic_assertions",
+			"relations",
+		];
+		const rows = (table: string, agentId: string) =>
+			db.prepare(`SELECT * FROM ${table} WHERE id LIKE ? ORDER BY id`).all(`${agentId}-%`);
+		const untouched = tables.map((table) => rows(table, peer));
+		const jobId = "graph-purge";
+		domainCall(core, "agent.purgeBegin", { ...header, requestId: "graph-begin", input: { jobId, removeRoster: true } });
+		let cursor: string | null = null;
+		let atArtifacts = false;
+		for (let index = 0; index < 40 && !atArtifacts; index++) {
+			const progress: import("@signet/core-binding").PurgeProgress = domainCall(core, "agent.purgeNext", {
+				...header,
+				requestId: `graph-page-${index}`,
+				actor: { kind: "scheduler" },
+				input: { jobId, generation: 1, page: { cursor, limit: 2 } },
+			});
+			cursor = progress.cursor;
+			atArtifacts = progress.phase === "artifacts";
+		}
+		expect(atArtifacts).toBe(true);
+		expect(tables.map((table) => ({ table, remaining: rows(table, scope.agentId).length }))).toEqual(
+			tables.map((table) => ({ table, remaining: 0 })),
+		);
+		expect(tables.map((table) => rows(table, peer))).toEqual(untouched);
+	} finally {
+		core.close();
+	}
+});

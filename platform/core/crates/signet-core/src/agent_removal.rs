@@ -812,6 +812,17 @@ fn purge_scoped_reference_page(
             );
         }
     }
+    if let Some(table) = purge_graph_page(tx, agent, limit)? {
+        return set_progress(
+            tx,
+            permit,
+            status,
+            "references",
+            PurgePhase::References,
+            Some(format!("reference:{table}")),
+            None,
+        );
+    }
     if let Some(table) = purge_scoped_vector_page(tx, agent, limit)? {
         return set_progress(
             tx,
@@ -892,6 +903,102 @@ fn require_no_unplanned_artifacts(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
             return Err(Error::Conflict(format!(
                 "Agent purge requires artifact owner for {table}"
             )));
+        }
+    }
+    Ok(())
+}
+
+fn purge_graph_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&'static str>> {
+    for (table, ownership) in [
+        ("ontology_contradictions", "agent_id=?1"),
+        ("ontology_proposals", "agent_id=?1"),
+        ("entity_dependency_history", "agent_id=?1"),
+        ("entity_cooccurrence", "agent_id=?1"),
+        ("entity_retrieval_stats", "agent_id=?1"),
+        ("entity_communities", "agent_id=?1"),
+        (
+            "relations",
+            "agent_id=?1 OR (agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))",
+        ),
+        ("entity_dependencies", "agent_id=?1"),
+        ("epistemic_assertions", "agent_id=?1"),
+        ("entity_attributes", "agent_id=?1"),
+        ("entity_aspects", "agent_id=?1"),
+        ("entity_aliases", "agent_id=?1"),
+        ("skill_meta", "agent_id=?1"),
+        ("task_meta", "agent_id=?1"),
+        ("entities", "agent_id=?1"),
+    ] {
+        let check_dependents = matches!(
+            table,
+            "epistemic_assertions" | "entity_attributes" | "entity_aspects" | "entities"
+        );
+        let key = if check_dependents { "id" } else { "NULL AS id" };
+        let page = tx.query(
+            &format!("SELECT rowid,{key} FROM {table} WHERE {ownership} LIMIT ?2"),
+            Params::Positional(&[agent.into(), i64::from(limit).into()]),
+        )?;
+        if page.is_empty() {
+            continue;
+        }
+        for index in 0..page.len() {
+            if check_dependents {
+                let id = page
+                    .value(index, "id")
+                    .and_then(Value::as_str)
+                    .ok_or(Error::AuthorityChanged)?;
+                require_no_foreign_graph_dependents(tx, table, agent, id)?;
+            }
+        }
+        for index in 0..page.len() {
+            let rowid = page
+                .value(index, "rowid")
+                .and_then(Value::as_i64)
+                .ok_or(Error::AuthorityChanged)?;
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE rowid=?2 AND ({ownership})"),
+                Params::Positional(&[agent.into(), rowid.into()]),
+            )?;
+        }
+        return Ok(Some(table));
+    }
+    Ok(None)
+}
+
+fn require_no_foreign_graph_dependents(
+    tx: &mut Tx<'_>,
+    parent: &str,
+    agent: &str,
+    id: &str,
+) -> Result<()> {
+    let edges: &[(&str, &str)] = match parent {
+        "epistemic_assertions" => &[("epistemic_assertions", "supersedes_assertion_id")],
+        "entity_attributes" => &[("epistemic_assertions", "claim_attribute_id")],
+        "entity_aspects" => &[
+            ("entity_attributes", "aspect_id"),
+            ("entity_dependencies", "aspect_id"),
+        ],
+        "entities" => &[
+            ("entity_aliases", "entity_id"),
+            ("entity_aspects", "entity_id"),
+            ("epistemic_assertions", "subject_entity_id"),
+            ("entity_dependencies", "source_entity_id"),
+            ("entity_dependencies", "target_entity_id"),
+            ("task_meta", "entity_id"),
+        ],
+        _ => return Err(Error::AuthorityChanged),
+    };
+    for (table, column) in edges {
+        if !tx
+            .query(
+                &format!("SELECT 1 FROM {table} WHERE {column}=?1 AND agent_id IS NOT ?2 LIMIT 1"),
+                Params::Positional(&[id.into(), agent.into()]),
+            )?
+            .is_empty()
+        {
+            return Err(Error::Conflict(
+                "Agent graph erasure would modify another agent's row".into(),
+            ));
         }
     }
     Ok(())
