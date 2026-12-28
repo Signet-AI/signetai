@@ -552,6 +552,18 @@ describe("deduplication scope", () => {
 		expect(live()).toHaveLength(2);
 	});
 
+	it("applies the semantic clusters previewed for episodic memories", async () => {
+		seed("own-keeper", OWN);
+		seed("own-duplicate", OWN, { embedding: vector(0.01) });
+		seed("other-agent", { ...OWN, agent: "agent-b" });
+		db.prepare("UPDATE memories SET memory_kind='episodic'").run();
+		db.prepare("UPDATE memories SET importance=0.9 WHERE id='own-keeper'").run();
+		expect(await dedupe({ dryRun: true })).toMatchObject({ affected: 0, clusters: 1 });
+		expect(live()).toEqual(["other-agent", "own-duplicate", "own-keeper"]);
+		expect(await dedupe()).toMatchObject({ affected: 1, clusters: 1 });
+		expect(live()).toEqual(["other-agent", "own-keeper"]);
+	});
+
 	it.each(["own-keeper", "own-start"])("counts %s once when it has two embeddings", async (twice) => {
 		seed("own-keeper", OWN);
 		seed("own-start", OWN, { embedding: vector(0.01) });
