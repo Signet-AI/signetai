@@ -122,6 +122,14 @@ test("the migration fences late inserts in every write family on the owner conne
 			"INSERT INTO transcript_recovery_frontiers(agent_id,harness,root_path,updated_at) VALUES (?1,'codex','fixture',?2)",
 		],
 		[
+			"cross-agent receipt",
+			"INSERT INTO cross_agent_message_receipts(message_id,agent_id,acknowledged_at) VALUES (?1||'-message',?1,?2)",
+		],
+		[
+			"cross-agent wake",
+			"INSERT INTO cross_agent_message_wakes(message_id,agent_id,session_key,harness,woken_at) VALUES (?1||'-message',?1,'session','codex',?2)",
+		],
+		[
 			"document",
 			"INSERT INTO documents(id,agent_id,source_type,created_at,updated_at) VALUES (?1||'-document',?1,'text',?2,?2)",
 		],
@@ -149,6 +157,9 @@ test("the migration fences late inserts in every write family on the owner conne
 			const db = before;
 			for (const id of [fenced, peer]) {
 				db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(id, now);
+				db.prepare(
+					"INSERT INTO cross_agent_messages(id,from_agent_id,broadcast,message_type,content,delivery_path,delivery_status,created_at,expires_at) VALUES (?1||'-message','other-agent',1,'info','fixture','local','delivered',?2,?2)",
+				).run(id, now);
 				db.prepare(
 					"INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES (?1||'-parent-memory',?1,'body',?2,?2)",
 				).run(id, now);

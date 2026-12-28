@@ -761,6 +761,7 @@ fn purge_scoped_reference_page(
     for table in [
         "session_extract_cursors",
         "session_context_epochs",
+        "session_checkpoints",
         "session_recall_events",
         "session_scores",
         "path_feedback_events",
@@ -788,6 +789,8 @@ fn purge_scoped_reference_page(
         "dreaming_tool_calls",
         "dreaming_state",
         "session_claims",
+        "cross_agent_message_receipts",
+        "cross_agent_message_wakes",
         "skill_invocations",
         "summary_jobs",
         "memory_artifact_tombstones",
