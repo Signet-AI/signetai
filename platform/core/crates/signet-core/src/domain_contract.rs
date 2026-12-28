@@ -994,101 +994,217 @@ impl DomainRequest {
     }
 }
 
-macro_rules! route_handlers {
-    ($kind:ident; $( $variant:ident => $module:ident::$authorize:ident, $run:ident; )*) => {
-        impl $kind {
-            pub fn operation(&self) -> DomainOperation {
-                match self { $(Self::$variant(_) => DomainOperation::$variant,)* }
-            }
-            pub fn authorize(&self, tx: &mut Tx<'_>, permit: &Permit) -> Result<()> {
-                match self { $(Self::$variant(input) => crate::$module::$authorize(tx, permit, input),)* }
-            }
-            pub fn execute(&self, tx: &mut Tx<'_>, permit: &Permit) -> Result<serde_json::Value> {
-                match self {
-                    $(Self::$variant(input) => serde_json::to_value(crate::$module::$run(tx, permit, input)?)
-                        .map_err(|error| Error::Invalid(error.to_string())),)*
-                }
-            }
+#[derive(Clone, Copy)]
+pub(crate) enum DomainInput<'a> {
+    Read(&'a DomainReadOperation),
+    Write(&'a DomainWriteOperation),
+}
+
+impl DomainInput<'_> {
+    fn operation(self) -> DomainOperation {
+        match self {
+            Self::Read(value) => value.operation(),
+            Self::Write(value) => value.operation(),
         }
     }
 }
 
-route_handlers! { DomainWriteOperation;
-    RememberMemory => memory_write::authorize_remember_memory, remember_memory;
-    ModifyMemory => memory_write::authorize_modify_memory, modify_memory;
-    ForgetMemory => memory_write::authorize_forget_memory, forget_memory;
-    RecoverMemory => memory_write::authorize_recover_memory, recover_memory;
-    SupersedeMemory => memory_write::authorize_supersede_memory, supersede_memory;
-    RecordMemoryAccess => memory_write::authorize_record_memory_access, record_memory_access;
-    ApplyMemoryEmbedding => memory_write::authorize_apply_memory_embedding, apply_memory_embedding;
-    DeduplicateMemory => memory_write::authorize_deduplicate_memory, deduplicate_memory;
-    ForgetStaleMemoryBatch => memory_write::authorize_forget_stale_memory_batch, forget_stale_memory_batch;
-    SetMemoryEmbeddingModel => memory_write::authorize_set_memory_embedding_model, set_memory_embedding_model;
-    RetireLegacyExtraction => memory_write::authorize_retire_legacy_extraction, retire_legacy_extraction;
-    AnswerReflection => memory_write::authorize_answer_reflection, answer_reflection_in_tx;
-    InvalidateMemoryLineage => memory_lineage::authorize_invalidate_memory_lineage, invalidate_memory_lineage;
-    RecordSessionCandidates => memory_lineage::authorize_record_session_candidates, record_session_candidates;
-    TrackSessionFts => memory_lineage::authorize_track_session_fts, track_session_fts;
-    RecordSessionFeedback => memory_lineage::authorize_record_session_feedback, record_session_feedback;
-    SaveAggregateMemory => memory_lineage::authorize_save_aggregate_memory, save_aggregate_memory;
-    CommitMemoryCompaction => memory_lineage::authorize_commit_memory_compaction, commit_memory_compaction_in_tx;
-    PurgeAuthoredMemoryPage => memory_lineage::authorize_purge_authored_memory_page, purge_authored_memory_page;
-    CommitMemoryHead => memory_heads::authorize_commit_memory_head, commit_memory_head;
-    AckHeadPublication => memory_heads::authorize_ack_head_publication, ack_head_publication;
-    SetAgentArchived => agent_removal::authorize_set_agent_archived, set_agent_archived;
-    ArchiveAndRemoveAgent => agent_removal::authorize_archive_and_remove_agent, archive_and_remove_agent;
-    BeginAgentPurge => agent_removal::authorize_begin_agent_purge, begin_agent_purge;
-    NextAgentPurge => agent_removal::authorize_next_agent_purge, next_agent_purge;
-    FinishAgentPurge => agent_removal::authorize_finish_agent_purge, finish_agent_purge;
-    FailAgentPurge => agent_removal::authorize_fail_agent_purge, fail_agent_purge;
-    RetainMemoryPage => agent_removal::authorize_retain_memory_page, retain_memory_page;
-    AdmitDocumentJob => jobs::authorize_admit_document_job, admit_document_job;
-    LeaseDocumentJob => jobs::authorize_lease_document_job, lease_document_job;
-    AdvanceDocumentJob => jobs::authorize_advance_document_job, advance_document_job;
-    ApplyDocumentChunk => jobs::authorize_apply_document_chunk, apply_document_chunk_in_tx;
-    SettleDocumentJob => jobs::authorize_settle_document_job, settle_document_job;
-    DeleteDocumentJob => jobs::authorize_delete_document_job, delete_document_job;
-    EnqueueHintJob => jobs::authorize_enqueue_hint_job, enqueue_hint_job;
-    LeaseHintJob => jobs::authorize_lease_hint_job, lease_hint_job;
-    RenewHintJob => jobs::authorize_renew_hint_job, renew_hint_job;
-    SettleHintJob => jobs::authorize_settle_hint_job, settle_hint_job;
-    ReleaseHintJob => jobs::authorize_release_hint_job, release_hint_job;
-    FailHintJob => jobs::authorize_fail_hint_job, fail_hint_job;
-    RecoverHintJobs => jobs::authorize_recover_hint_jobs, recover_hint_jobs;
-    CancelDomainJobs => jobs::authorize_cancel_domain_jobs, cancel_domain_jobs;
-    RequeueDomainJobs => jobs::authorize_requeue_domain_jobs, requeue_domain_jobs;
-    PruneDomainJobs => jobs::authorize_prune_domain_jobs, prune_domain_jobs;
-    LeaseBoardProjection => jobs::authorize_lease_board_projection, lease_board_projection;
-    ApplyBoardRecipient => jobs::authorize_apply_board_recipient, apply_board_recipient;
-    SettleBoardProjection => jobs::authorize_settle_board_projection, settle_board_projection;
-    RecoverBoardProjections => jobs::authorize_recover_board_projections, recover_board_projections;
-    LeaseCaptureJob => capture_jobs::authorize_lease_capture_job, lease_capture_job;
-    EnqueueCaptureJob => capture_jobs::authorize_enqueue_capture_job, enqueue_capture_job;
-    EnqueueHookCapture => capture_jobs::authorize_enqueue_hook_capture, enqueue_hook_capture;
-    RecordLivePrompt => capture_jobs::authorize_record_live_prompt, record_live_prompt;
-    PromoteDeferredCaptures => capture_jobs::authorize_promote_deferred_captures, promote_deferred_captures;
-    ScheduleLiveCaptureIndex => capture_jobs::authorize_schedule_live_capture_index, schedule_live_capture_index;
-    DropConflictingCapture => capture_jobs::authorize_drop_conflicting_capture, drop_conflicting_capture;
-    RecoverCaptureJobs => capture_jobs::authorize_recover_capture_jobs, recover_capture_jobs;
-    SettleCaptureUpload => capture_jobs::authorize_settle_capture_upload, settle_capture_upload;
-    RequeueQuarantinedCaptures => capture_jobs::authorize_requeue_quarantined_captures, requeue_quarantined_captures;
-    RetryDeadCapture => capture_jobs::authorize_retry_dead_capture, retry_dead_capture;
-    CommitLiveCaptureTurn => capture_jobs::authorize_commit_live_capture_turn, commit_live_capture_turn;
-    FinishCaptureJob => capture_jobs::authorize_finish_capture_job, finish_capture_job;
-    FailCaptureJob => capture_jobs::authorize_fail_capture_job, fail_capture_job;
-    ReleaseCaptureJob => capture_jobs::authorize_release_capture_job, release_capture_job;
-    DropCaptureJob => capture_jobs::authorize_drop_capture_job, drop_capture_job;
-    DeferCaptureJob => capture_jobs::authorize_defer_capture_job, defer_capture_job;
-    ScrubCaptureJobs => capture_jobs::authorize_scrub_capture_jobs, scrub_capture_jobs;
+pub(crate) type Invoke = fn(DomainInput<'_>, &mut Tx<'_>, &Permit) -> Result<serde_json::Value>;
+pub(crate) type Authorize = fn(DomainInput<'_>, &mut Tx<'_>, &Permit) -> Result<()>;
+pub(crate) type Rehydrate = fn(&mut Tx<'_>, &Permit) -> Result<serde_json::Value>;
+
+pub struct DomainRegistration {
+    pub operation: DomainOperation,
+    pub owner_kind: &'static str,
+    pub(crate) authorize: Option<Authorize>,
+    pub(crate) run: Option<Invoke>,
+    pub(crate) rehydrate: Option<Rehydrate>,
+    #[cfg(feature = "typegen")]
+    pub response_type: fn(&ts_rs::Config) -> String,
 }
 
-route_handlers! { DomainReadOperation;
-    ReadMemoryHead => memory_heads::authorize_read_memory_head, read_memory_head;
-    InspectMemoryHead => memory_heads::authorize_inspect_memory_head, inspect_memory_head;
-    PlanHeadPublication => memory_heads::authorize_plan_head_publication, plan_head_publication;
-    ReadAgentPurge => agent_removal::authorize_read_agent_purge, read_agent_purge;
+impl DomainRegistration {
+    pub fn enabled(&self) -> bool {
+        self.run.is_some()
+    }
 }
 
+pub fn registrations() -> impl Iterator<Item = &'static DomainRegistration> {
+    [
+        crate::memory_write::REGISTRATIONS,
+        crate::memory_lineage::REGISTRATIONS,
+        crate::memory_heads::REGISTRATIONS,
+        crate::agent_removal::REGISTRATIONS,
+        crate::jobs::REGISTRATIONS,
+        crate::capture_jobs::REGISTRATIONS,
+    ]
+    .into_iter()
+    .flatten()
+}
+
+fn registered(operation: DomainOperation) -> Option<&'static DomainRegistration> {
+    registrations().find(|record| record.operation == operation)
+}
+
+fn authorize_registered(input: DomainInput<'_>, tx: &mut Tx<'_>, permit: &Permit) -> Result<()> {
+    if let Some(authorize) = registered(input.operation()).and_then(|entry| entry.authorize) {
+        authorize(input, tx, permit)?;
+    }
+    Ok(())
+}
+
+fn execute_registered(
+    input: DomainInput<'_>,
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+) -> Result<serde_json::Value> {
+    let operation = input.operation();
+    let run = registered(operation)
+        .and_then(|entry| entry.run)
+        .ok_or_else(|| Error::Unsupported(operation.name().into()))?;
+    run(input, tx, permit)
+}
+
+pub fn rehydrate_lease_in_tx(
+    operation: DomainOperation,
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+) -> Result<serde_json::Value> {
+    let read = registered(operation)
+        .and_then(|registration| registration.rehydrate)
+        .ok_or_else(|| Error::Unsupported(operation.name().into()))?;
+    read(tx, permit)
+}
+
+macro_rules! domain_registration {
+    ($variant:ident, $response:ty, $kind:literal) => {
+        $crate::domain_contract::DomainRegistration {
+            operation: $crate::domain_contract::DomainOperation::$variant,
+            owner_kind: $kind,
+            authorize: None,
+            run: None,
+            rehydrate: None,
+            #[cfg(feature = "typegen")]
+            response_type: <$response as ts_rs::TS>::name,
+        }
+    };
+    ($family:ident, $family_ty:ident, $variant:ident, $response:ty, $kind:literal, $authorize:path, $run:path $(, $rehydrate:path)?) => {
+        $crate::domain_contract::DomainRegistration {
+            operation: $crate::domain_contract::DomainOperation::$variant,
+            owner_kind: $kind,
+            authorize: Some(|envelope, tx, permit| match envelope {
+                $crate::domain_contract::DomainInput::$family($crate::domain_contract::$family_ty::$variant(payload)) => $authorize(tx, permit, payload),
+                _ => Err($crate::Error::Invalid("Domain registration command mismatch".into())),
+            }),
+            run: Some(|envelope, tx, permit| match envelope {
+                $crate::domain_contract::DomainInput::$family($crate::domain_contract::$family_ty::$variant(payload)) => { let result: $response = $run(tx, permit, payload)?; serde_json::to_value(result).map_err(|error| $crate::Error::Invalid(error.to_string())) },
+                _ => Err($crate::Error::Invalid("Domain registration command mismatch".into())),
+            }),
+            rehydrate: domain_registration!(@rehydrate $($rehydrate)?),
+            #[cfg(feature = "typegen")]
+            response_type: <$response as ts_rs::TS>::name,
+        }
+    };
+    (@rehydrate) => { None };
+    (@rehydrate $read:path) => { Some($read) };
+}
+
+pub(crate) use domain_registration;
+
+impl DomainReadOperation {
+    pub fn operation(&self) -> DomainOperation {
+        match self {
+            Self::ReadMemoryHead(_) => DomainOperation::ReadMemoryHead,
+            Self::InspectMemoryHead(_) => DomainOperation::InspectMemoryHead,
+            Self::PlanHeadPublication(_) => DomainOperation::PlanHeadPublication,
+            Self::ReadAgentPurge(_) => DomainOperation::ReadAgentPurge,
+        }
+    }
+    pub fn authorize(&self, tx: &mut Tx<'_>, permit: &Permit) -> Result<()> {
+        authorize_registered(DomainInput::Read(self), tx, permit)
+    }
+    pub fn execute(&self, tx: &mut Tx<'_>, permit: &Permit) -> Result<serde_json::Value> {
+        execute_registered(DomainInput::Read(self), tx, permit)
+    }
+}
+impl DomainWriteOperation {
+    pub fn operation(&self) -> DomainOperation {
+        match self {
+            Self::RememberMemory(_) => DomainOperation::RememberMemory,
+            Self::ModifyMemory(_) => DomainOperation::ModifyMemory,
+            Self::ForgetMemory(_) => DomainOperation::ForgetMemory,
+            Self::RecoverMemory(_) => DomainOperation::RecoverMemory,
+            Self::SupersedeMemory(_) => DomainOperation::SupersedeMemory,
+            Self::RecordMemoryAccess(_) => DomainOperation::RecordMemoryAccess,
+            Self::ApplyMemoryEmbedding(_) => DomainOperation::ApplyMemoryEmbedding,
+            Self::DeduplicateMemory(_) => DomainOperation::DeduplicateMemory,
+            Self::ForgetStaleMemoryBatch(_) => DomainOperation::ForgetStaleMemoryBatch,
+            Self::SetMemoryEmbeddingModel(_) => DomainOperation::SetMemoryEmbeddingModel,
+            Self::RetireLegacyExtraction(_) => DomainOperation::RetireLegacyExtraction,
+            Self::AnswerReflection(_) => DomainOperation::AnswerReflection,
+            Self::InvalidateMemoryLineage(_) => DomainOperation::InvalidateMemoryLineage,
+            Self::RecordSessionCandidates(_) => DomainOperation::RecordSessionCandidates,
+            Self::TrackSessionFts(_) => DomainOperation::TrackSessionFts,
+            Self::RecordSessionFeedback(_) => DomainOperation::RecordSessionFeedback,
+            Self::SaveAggregateMemory(_) => DomainOperation::SaveAggregateMemory,
+            Self::CommitMemoryCompaction(_) => DomainOperation::CommitMemoryCompaction,
+            Self::PurgeAuthoredMemoryPage(_) => DomainOperation::PurgeAuthoredMemoryPage,
+            Self::CommitMemoryHead(_) => DomainOperation::CommitMemoryHead,
+            Self::AckHeadPublication(_) => DomainOperation::AckHeadPublication,
+            Self::SetAgentArchived(_) => DomainOperation::SetAgentArchived,
+            Self::ArchiveAndRemoveAgent(_) => DomainOperation::ArchiveAndRemoveAgent,
+            Self::BeginAgentPurge(_) => DomainOperation::BeginAgentPurge,
+            Self::NextAgentPurge(_) => DomainOperation::NextAgentPurge,
+            Self::FinishAgentPurge(_) => DomainOperation::FinishAgentPurge,
+            Self::FailAgentPurge(_) => DomainOperation::FailAgentPurge,
+            Self::RetainMemoryPage(_) => DomainOperation::RetainMemoryPage,
+            Self::AdmitDocumentJob(_) => DomainOperation::AdmitDocumentJob,
+            Self::LeaseDocumentJob(_) => DomainOperation::LeaseDocumentJob,
+            Self::AdvanceDocumentJob(_) => DomainOperation::AdvanceDocumentJob,
+            Self::ApplyDocumentChunk(_) => DomainOperation::ApplyDocumentChunk,
+            Self::SettleDocumentJob(_) => DomainOperation::SettleDocumentJob,
+            Self::DeleteDocumentJob(_) => DomainOperation::DeleteDocumentJob,
+            Self::EnqueueHintJob(_) => DomainOperation::EnqueueHintJob,
+            Self::LeaseHintJob(_) => DomainOperation::LeaseHintJob,
+            Self::RenewHintJob(_) => DomainOperation::RenewHintJob,
+            Self::SettleHintJob(_) => DomainOperation::SettleHintJob,
+            Self::ReleaseHintJob(_) => DomainOperation::ReleaseHintJob,
+            Self::FailHintJob(_) => DomainOperation::FailHintJob,
+            Self::RecoverHintJobs(_) => DomainOperation::RecoverHintJobs,
+            Self::CancelDomainJobs(_) => DomainOperation::CancelDomainJobs,
+            Self::RequeueDomainJobs(_) => DomainOperation::RequeueDomainJobs,
+            Self::PruneDomainJobs(_) => DomainOperation::PruneDomainJobs,
+            Self::LeaseBoardProjection(_) => DomainOperation::LeaseBoardProjection,
+            Self::ApplyBoardRecipient(_) => DomainOperation::ApplyBoardRecipient,
+            Self::SettleBoardProjection(_) => DomainOperation::SettleBoardProjection,
+            Self::RecoverBoardProjections(_) => DomainOperation::RecoverBoardProjections,
+            Self::LeaseCaptureJob(_) => DomainOperation::LeaseCaptureJob,
+            Self::EnqueueCaptureJob(_) => DomainOperation::EnqueueCaptureJob,
+            Self::EnqueueHookCapture(_) => DomainOperation::EnqueueHookCapture,
+            Self::RecordLivePrompt(_) => DomainOperation::RecordLivePrompt,
+            Self::PromoteDeferredCaptures(_) => DomainOperation::PromoteDeferredCaptures,
+            Self::ScheduleLiveCaptureIndex(_) => DomainOperation::ScheduleLiveCaptureIndex,
+            Self::DropConflictingCapture(_) => DomainOperation::DropConflictingCapture,
+            Self::RecoverCaptureJobs(_) => DomainOperation::RecoverCaptureJobs,
+            Self::SettleCaptureUpload(_) => DomainOperation::SettleCaptureUpload,
+            Self::RequeueQuarantinedCaptures(_) => DomainOperation::RequeueQuarantinedCaptures,
+            Self::RetryDeadCapture(_) => DomainOperation::RetryDeadCapture,
+            Self::CommitLiveCaptureTurn(_) => DomainOperation::CommitLiveCaptureTurn,
+            Self::FinishCaptureJob(_) => DomainOperation::FinishCaptureJob,
+            Self::FailCaptureJob(_) => DomainOperation::FailCaptureJob,
+            Self::ReleaseCaptureJob(_) => DomainOperation::ReleaseCaptureJob,
+            Self::DropCaptureJob(_) => DomainOperation::DropCaptureJob,
+            Self::DeferCaptureJob(_) => DomainOperation::DeferCaptureJob,
+            Self::ScrubCaptureJobs(_) => DomainOperation::ScrubCaptureJobs,
+        }
+    }
+    pub fn authorize(&self, tx: &mut Tx<'_>, permit: &Permit) -> Result<()> {
+        authorize_registered(DomainInput::Write(self), tx, permit)
+    }
+    pub fn execute(&self, tx: &mut Tx<'_>, permit: &Permit) -> Result<serde_json::Value> {
+        execute_registered(DomainInput::Write(self), tx, permit)
+    }
+}
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

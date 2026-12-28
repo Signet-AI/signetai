@@ -263,10 +263,10 @@ impl Instance {
                                     operation,
                                     &permit,
                                     receipt,
-                                    |_, _| {
-                                        Err(signet_core::Error::Unsupported(
-                                            operation.name().into(),
-                                        ))
+                                    |tx, permit| {
+                                        signet_core::domain_contract::rehydrate_lease_in_tx(
+                                            operation, tx, permit,
+                                        )
                                     },
                                 )
                             },

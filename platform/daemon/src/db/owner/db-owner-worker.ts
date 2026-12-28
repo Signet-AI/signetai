@@ -22,7 +22,9 @@ import {
 	type Connection,
 	type CoreHandle,
 	type MaintenanceCommand,
+	type DomainCommand,
 	type OwnerAdmission,
+	domainCommand,
 	maintenanceCall,
 } from "@signet/core-binding";
 import { DbOwnerEpochRetiredError, DbOwnerError } from "./errors";
@@ -157,7 +159,7 @@ export function shouldRecordDbOwnerCancellation(
 }
 
 function ownerAdmission(
-	command: MaintenanceCommand,
+	command: MaintenanceCommand | DomainCommand,
 	job: Pick<DbOwnerJob, "deadlineAt" | "enqueuedAt">,
 ): OwnerAdmission {
 	const grantedMs = Math.max(1, Math.floor(job.deadlineAt - job.enqueuedAt));
@@ -1611,6 +1613,21 @@ export function runDbOwnerWorker(): void {
 			throw Object.assign(new Error("DB owner must initialize before serving jobs"), {
 				code: "DB_OWNER_NOT_INITIALIZED",
 			});
+		}
+		if ("transport" in job.request && job.request.transport === "domain") {
+			const { command, kind } = job.request;
+			if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+			if (Date.now() >= context.deadlineAt)
+				throw new DbOwnerError("DB_OWNER_DEADLINE", "Domain operation deadline exceeded");
+			const registration = coreHandle
+				.call<readonly { name: string; mutating: boolean; ownerKind?: string }[]>("operations", {})
+				.find((item) => item.name === command.op);
+			if (registration?.ownerKind !== kind) throw new DbOwnerError("UNSUPPORTED", command.op);
+			if (registration.mutating && (job.lane === "read" || job.lane === "verify"))
+				throw new Error("Mutating domain operation requires a writable owner lane");
+			const result = domainCommand(coreHandle, command, ownerAdmission(command, job));
+			if (registration.mutating) context.committed = true;
+			return result;
 		}
 		if (
 			job.request.kind === "offline" ||

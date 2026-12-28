@@ -46,7 +46,31 @@ fn register<T: TS + JsonSchema>(output: &mut Output) {
 include!(concat!(env!("OUT_DIR"), "/registrations.rs"));
 
 pub fn write(directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let output = generated();
+    let mut output = generated();
+    let types = Config::default().with_large_int("number");
+    let records = signet_core::domain_contract::registrations()
+        .map(|entry| (entry.operation.name(), entry))
+        .collect::<BTreeMap<_, _>>();
+    let record_type =
+        |name: &str,
+         field: fn(&signet_core::domain_contract::DomainRegistration, &Config) -> String| {
+            let fields = records
+                .iter()
+                .map(|(op, entry)| format!("readonly {op:?}: {};", field(entry, &types)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("export type {name} = {{ {fields} }};")
+        };
+    output.declarations.insert(
+        "DomainOpOwnerKinds".into(),
+        record_type("DomainOpOwnerKinds", |entry, _| {
+            format!("{:?}", entry.owner_kind)
+        }),
+    );
+    output.declarations.insert(
+        "DomainResponses".into(),
+        record_type("DomainResponses", |entry, cfg| (entry.response_type)(cfg)),
+    );
     fs::create_dir_all(directory)?;
     fs::write(
         directory.join("index.ts"),

@@ -342,6 +342,35 @@ function fixture() {
 	return handle;
 }
 
+test("a lane-registered read is advertised and returns only its target's purge status", () => {
+	const handle = fixture();
+	try {
+		const db = handle.connection();
+		db.prepare("INSERT INTO agent_purge_progress(job_id,agent_id,generation,phase,updated_at) VALUES (?,?,?,?,?)").run(
+			"purge",
+			scope.agentId,
+			1,
+			"fenced",
+			now,
+		);
+		const op = "agent.purgeStatus";
+		const request = {
+			...read,
+			reader: { ...read.reader, requestedReach: { kind: "all" } },
+			input: { jobId: "purge" },
+		} satisfies DomainRequests[typeof op];
+		expect(handle.call<unknown[]>("operations", {})).toContainEqual({
+			name: op,
+			mutating: false,
+			ownerKind: "operator_job",
+		});
+		expect(domainCall(handle, op, request)).toMatchObject({ jobId: "purge", phase: "fenced", generation: 1 });
+		expect(domainCall(handle, op, { ...request, target: { ...scope, agentId: "different" } })).toBeNull();
+	} finally {
+		handle.close();
+	}
+});
+
 test("every frozen domain operation reaches its typed stub through the native binding", () => {
 	const handle = fixture();
 	try {
@@ -350,7 +379,7 @@ test("every frozen domain operation reaches its typed stub through the native bi
 		const advertised = handle.call<readonly { readonly name: string }[]>("operations", {});
 		for (const { op, payload } of cases) {
 			expect(coreOperationMutates(op)).toBe("requestId" in payload);
-			expect(advertised.some((entry) => entry.name === op)).toBe(false);
+			if (advertised.some((entry) => entry.name === op)) continue;
 			expect(() => domainCall(handle, op, payload)).toThrow(
 				expect.objectContaining({ code: "UNSUPPORTED", message: expect.stringContaining(op) }),
 			);

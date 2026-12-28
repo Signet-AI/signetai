@@ -463,6 +463,17 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                         .iter()
                         .map(|name| serde_json::json!({"name":name,"mutating":true})),
                 );
+                operations.extend(
+                    signet_core::domain_contract::registrations()
+                        .filter(|registration| registration.enabled())
+                        .map(|registration| {
+                            serde_json::json!({
+                                "name": registration.operation.name(),
+                                "mutating": registration.operation.mutating(),
+                                "ownerKind": registration.owner_kind,
+                            })
+                        }),
+                );
                 operations.push(serde_json::json!({"name":"compartments.vector_admission_state","mutating":false}));
                 operations.extend(signet_core::offline_store::OPERATIONS.iter().map(|(name,mutating)| serde_json::json!({"name":format!("offline_store.{name}"),"mutating":mutating})));
                 Ok(serde_json::Value::Array(operations))

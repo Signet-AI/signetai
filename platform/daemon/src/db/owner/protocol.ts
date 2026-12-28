@@ -436,80 +436,16 @@ export type DbOwnerMaintenanceRequest =
 			readonly command: Extract<import("@signet/core-binding").MaintenanceCommand, { readonly op: "storage.snapshot" }>;
 	  };
 
-export interface DbOwnerDomainKinds {
-	readonly memory_write:
-		| "memory.remember"
-		| "memory.modify"
-		| "memory.forget"
-		| "memory.recover"
-		| "memory.supersede"
-		| "memory.recordAccess"
-		| "memory.applyEmbedding"
-		| "memory.deduplicate"
-		| "memory.forgetStaleBatch"
-		| "memory.setEmbeddingModel"
-		| "memory.retireLegacyExtraction";
-	readonly reflection_answer: "memory.answerReflection";
-	readonly memory_lineage:
-		| "lineage.invalidate"
-		| "lineage.recordSessionCandidates"
-		| "lineage.trackFts"
-		| "lineage.sessionFeedback"
-		| "memory.saveAggregate";
-	readonly session_compaction_summary: "memory.commitCompaction";
-	readonly organization_memory_purge: "memory.purgeAuthoredPage";
-	readonly memory_head: "head.commit" | "head.read" | "head.inspect" | "head.publicationPlan" | "head.ackPublication";
-	readonly agent_remove: "agent.setArchived" | "agent.archiveAndRemove" | "memory.retentionPage";
-	readonly operator_job:
-		| "agent.purgeBegin"
-		| "agent.purgeNext"
-		| "agent.purgeFinish"
-		| "agent.purgeFail"
-		| "agent.purgeStatus"
-		| "job.cancel"
-		| "job.requeue"
-		| "job.prune";
-	readonly document_admission: "job.admitDocument";
-	readonly domain_job:
-		| "job.leaseDocument"
-		| "job.advanceDocument"
-		| "job.applyDocumentChunk"
-		| "job.settleDocument"
-		| "job.deleteDocument"
-		| "job.enqueueHints"
-		| "job.leaseHints"
-		| "job.renewHints"
-		| "job.settleHints"
-		| "job.releaseHints"
-		| "job.failHints"
-		| "job.recoverHints"
-		| "job.leaseBoardProjection"
-		| "job.applyBoardRecipient"
-		| "job.settleBoardProjection"
-		| "job.recoverBoardProjections";
-	readonly transcript_capture_transition:
-		| "capture.lease"
-		| "capture.recordLivePrompt"
-		| "capture.promote"
-		| "capture.scheduleLiveIndex"
-		| "capture.dropConflictingTurn"
-		| "capture.recover"
-		| "capture.settleUpload"
-		| "capture.requeueQuarantined"
-		| "capture.retryDead"
-		| "capture.commitLiveTurn"
-		| "capture.finish"
-		| "capture.fail"
-		| "capture.release"
-		| "capture.drop"
-		| "capture.defer"
-		| "capture.scrub";
-	readonly transcript_capture_enqueue: "capture.enqueue" | "capture.enqueueHook";
-}
+type DomainOpOwnerKinds = import("@signet/core-binding").DomainOpOwnerKinds;
+
+export type DbOwnerDomainKinds = {
+	[Op in keyof DomainOpOwnerKinds as DomainOpOwnerKinds[Op]]: Op;
+};
 
 export type DbOwnerDomainRequest = {
 	[K in keyof DbOwnerDomainKinds]: {
 		readonly kind: K;
+		readonly transport: "domain";
 		readonly command: Extract<import("@signet/core-binding").DomainCommand, { readonly op: DbOwnerDomainKinds[K] }>;
 	};
 }[keyof DbOwnerDomainKinds];
@@ -555,6 +491,7 @@ export type DbOwnerWiredIsolationOperation =
 	| "search.hybrid";
 
 export type DbOwnerRequest =
+	| DbOwnerDomainRequest
 	| DbOwnerMaintenanceRequest
 	| {
 			readonly kind: "content_read";
