@@ -44,6 +44,19 @@ struct OwnerInput {
     in_flight_user_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectionInput {
+    agent_id: String,
+    content: String,
+}
+
+pub fn is_owner_projection(tx: &mut Tx<'_>, input: Json) -> Result<bool> {
+    let input: ProjectionInput = super::revisions::decode(input)?;
+    check_input(&input.agent_id, &input.content)?;
+    is_generated(tx, &input.agent_id, &input.content)
+}
+
 #[derive(Serialize)]
 struct OwnerResult {
     result: HeadInspection,

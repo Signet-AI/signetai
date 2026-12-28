@@ -1254,6 +1254,34 @@ describe("memory head owner runtime", () => {
 		expect(readFileSync(target, "utf8")).toContain("- Meeting is Tuesday.");
 	});
 
+	it("preserves a file carrying another agent's projection marker", async () => {
+		expect(await commit("default-projection")).toMatchObject({ code: "COMMITTED" });
+		const copied = readFileSync(join(root, "MEMORY.md"));
+		const directory = join(root, "agents", "neighbor");
+		mkdirSync(directory, { recursive: true });
+		const target = join(directory, "MEMORY.md");
+		writeFileSync(target, copied);
+		await memory("neighbor-projection", "Neighbor evidence.", "neighbor");
+		await pass("neighbor-projection", "neighbor");
+		expect(
+			await head({
+				action: "commit",
+				input: {
+					agentId: "neighbor",
+					passId: "neighbor-projection",
+					entries: [
+						{
+							entryId: "neighbor",
+							text: "Neighbor evidence.",
+							support: [{ source_ref: "memory:neighbor-projection", quote: "Neighbor evidence." }],
+						},
+					],
+				},
+			}),
+		).toMatchObject({ code: "PUBLICATION_PENDING", revision: 1 });
+		expect(readFileSync(target)).toEqual(copied);
+	});
+
 	it("recovers a pending projection without generation and preserves edits to a generated file", async () => {
 		const target = join(root, "MEMORY.md");
 		mkdirSync(target);

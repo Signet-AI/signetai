@@ -609,6 +609,14 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                 |tx| signet_core::memory_heads::inspect_owner_projection(tx, payload),
             )?)
         }
+        "head.isOwnerProjection" => {
+            let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                false,
+                |tx| signet_core::memory_heads::is_owner_projection(tx, payload),
+            )?)
+        }
         op if op.starts_with("classifications.") => {
             let payload: serde_json::Value =
                 rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;

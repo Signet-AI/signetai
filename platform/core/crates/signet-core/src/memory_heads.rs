@@ -2,7 +2,7 @@ mod evidence;
 mod inspection;
 mod revisions;
 
-pub use inspection::inspect_owner_projection;
+pub use inspection::{inspect_owner_projection, is_owner_projection};
 
 use crate::domain_authority::Permit;
 use crate::domain_contract::*;
