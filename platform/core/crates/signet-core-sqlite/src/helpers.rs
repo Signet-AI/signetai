@@ -94,7 +94,8 @@ fn db(conn: Option<&mut dyn Connection>) -> Result<&mut dyn Connection> {
 pub fn mutates(op: &str) -> bool {
     matches!(
         op,
-        "compartments.compartment_for"
+        "domain.parent"
+            | "compartments.compartment_for"
             | "compartments.compartment_for_write"
             | "compartments.sync_embedding_compartment"
             | "compartments.inherit_embedding_compartment"
@@ -587,6 +588,15 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                     )
                 },
             )?)
+        }
+        "domain.parent" => {
+            let conn = db(conn)?;
+            let payload: serde_json::Value =
+                rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            let command = serde_json::from_value(payload).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::executor::on_connection(conn, true, |tx| {
+                signet_core::domain_parent::invoke(tx, command)
+            })?)
         }
         op if op.starts_with("classifications.") => {
             let payload: serde_json::Value =

@@ -63,7 +63,7 @@ pub fn purge_cold_memory_in_tx(
 pub fn purge_summary_in_tx(
     _tx: &mut Tx<'_>,
     _permit: &Permit,
-    _input: &ThreadNode,
+    _input: &SummaryDeletion,
 ) -> Result<ChangedRows> {
     Err(Error::Unsupported("purge_summary".into()))
 }

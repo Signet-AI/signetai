@@ -1050,6 +1050,11 @@ impl Instance {
     }
 
     pub fn core(&mut self, op: &str, payload: rmpv::Value) -> Result<rmpv::Value> {
+        if op == "domain.parent" && self.conn.is_autocommit() {
+            return Err(signet_core::Error::Invalid(
+                "Domain helper requires an active parent transaction".into(),
+            ));
+        }
         let own = if crate::helpers::mutates(op) {
             self.start("CORE", false)?
         } else {

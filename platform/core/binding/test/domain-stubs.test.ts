@@ -3,6 +3,9 @@ import { createHash } from "node:crypto";
 import {
 	coreOperationMutates,
 	domainCall,
+	domainParentCall,
+	type DomainParentOperation,
+	type DomainWriteHeader,
 	open,
 	type DomainCommand,
 	type DomainOperation,
@@ -466,6 +469,123 @@ test("a lane-registered read is advertised and returns only its target's purge s
 		handle.close();
 	}
 });
+
+const compoundCases = [
+	[
+		{ op: "memory.applySemanticEffect", input: { kind: "archive", attributeId: "attribute", memory } },
+		"apply_proposal_effect",
+	],
+	[{ op: "memory.answerReflection", input: { reflectionId: "reflection", answer: input } }, "memory.answerReflection"],
+	[{ op: "memory.insert", input }, "insert_memory"],
+	[
+		{
+			op: "memory.historyAppend",
+			input: { memoryId: memory.id, event: "created", oldContent: null, newContent: "body", reason: null },
+		},
+		"append_history",
+	],
+	[
+		{
+			op: "memory.commitCompaction",
+			input: {
+				input: {
+					summaryId: "summary",
+					capturedAt: now,
+					generation: 1,
+					transcriptHash: "hash",
+					summary: "text",
+					harness: "codex",
+					metadata: null,
+				},
+			},
+		},
+		"memory.commitCompaction",
+	],
+	[{ op: "lineage.link", input: { memoryId: memory.id, premises: [] } }, "link_premises"],
+	[
+		{
+			op: "lineage.temporal",
+			input: {
+				memoryId: memory.id,
+				time: { sourceCreatedAt: null, occurredAt: null, validFrom: null, validUntil: null, observedAt: null },
+			},
+		},
+		"write_temporal",
+	],
+	[{ op: "lineage.deleteSource", input: { sourceId: "source", generation: 1, page } }, "delete_source_lineage"],
+	[{ op: "lineage.detachTranscript", input: { sessionKey: "session", generation: 1, page } }, "detach_transcript"],
+	[{ op: "memory.purge", input: memory }, "purge_memory"],
+	[{ op: "memory.purgeCold", input: memory }, "purge_cold_memory"],
+	[{ op: "lineage.purgeSummary", input: { summaryId: "summary" } }, "purge_summary"],
+	[{ op: "head.finalizeDreaming", input: { head: null, threads: [] } }, "finalize_dreaming_heads"],
+	[
+		{
+			op: "head.upsertThread",
+			input: {
+				threadKey: "thread",
+				node: { kind: "summary", id: "summary" },
+				label: "topic",
+				summary: "text",
+				latestAt: now,
+				authorUserId: null,
+			},
+		},
+		"upsert_thread",
+	],
+	[{ op: "head.unlinkThread", input: { kind: "summary", id: "summary" } }, "unlink_thread"],
+	[
+		{
+			op: "job.applyDocumentChunk",
+			input: {
+				input: { ordinal: 1, startOffset: 0, endOffset: 4, content: "text", contentHash: "hash", embedding: null },
+			},
+		},
+		"job.applyDocumentChunk",
+	],
+	[{ op: "job.purgeDocument", input: { documentId: "doc", generation: 1, page } }, "purge_document"],
+	[{ op: "job.cancelBoardProjection", input: { threadId: "thread", postIds: ["post"] } }, "cancel_board_projection"],
+	[{ op: "capture.purgeSession", input: { sessionKey: "session", generation: 1, page } }, "purge_capture_session"],
+] satisfies ReadonlyArray<readonly [DomainParentOperation, string]>;
+
+test.each(compoundCases)(
+	"the binding calls parent kernel %s only within its existing transaction",
+	(operation, kernel) => {
+		const handle = fixture();
+		try {
+			const db = handle.connection();
+			const header: DomainWriteHeader = {
+				...mutation,
+				actor: operation.op === "job.applyDocumentChunk" ? docActor : actor,
+			};
+			const run = () => domainParentCall(db, operation.op, header, operation.input);
+			expect(run).toThrow(
+				expect.objectContaining({
+					code: "INVALID_REQUEST",
+					message: expect.stringContaining("active parent transaction"),
+				}),
+			);
+			const parent = () => {
+				db.exec("BEGIN IMMEDIATE");
+				try {
+					db.exec("UPDATE transcript_capture_jobs SET status='dropped' WHERE id='capture'");
+					run();
+					db.exec("COMMIT");
+				} finally {
+					if (db.inTransaction) db.exec("ROLLBACK");
+				}
+			};
+			expect(parent).toThrow(
+				expect.objectContaining({ code: "UNSUPPORTED", message: expect.stringContaining(kernel) }),
+			);
+			expect(db.prepare("SELECT status FROM transcript_capture_jobs WHERE id='capture'").get()).toEqual({
+				status: "processing",
+			});
+			expect(db.prepare("SELECT request_id FROM core_request_results").all()).toEqual([]);
+		} finally {
+			handle.close();
+		}
+	},
+);
 
 test("every frozen domain operation reaches its typed stub through the native binding", () => {
 	const handle = fixture();

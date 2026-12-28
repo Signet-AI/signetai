@@ -6515,6 +6515,29 @@
       "title": "DocumentChunk",
       "type": "object"
     },
+    "DocumentDeletion": {
+      "additionalProperties": false,
+      "properties": {
+        "documentId": {
+          "type": "string"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "documentId",
+        "generation",
+        "page"
+      ],
+      "title": "DocumentDeletion",
+      "type": "object"
+    },
     "DocumentInput": {
       "additionalProperties": false,
       "properties": {
@@ -7248,6 +7271,351 @@
       ],
       "title": "DomainPage",
       "type": "object"
+    },
+    "DomainParentCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "header": {
+          "$ref": "#/components/schemas/DomainWriteHeader"
+        },
+        "operation": {
+          "$ref": "#/components/schemas/DomainParentOperation"
+        }
+      },
+      "required": [
+        "header",
+        "operation"
+      ],
+      "title": "DomainParentCommand",
+      "type": "object"
+    },
+    "DomainParentOperation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ProposalMemoryEffect"
+            },
+            "op": {
+              "const": "memory.applySemanticEffect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/AnswerReflectionPayload"
+            },
+            "op": {
+              "const": "memory.answerReflection",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/MemoryInput"
+            },
+            "op": {
+              "const": "memory.insert",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/MemoryHistory"
+            },
+            "op": {
+              "const": "memory.historyAppend",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/CommitMemoryCompactionPayload"
+            },
+            "op": {
+              "const": "memory.commitCompaction",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/EvidenceLink"
+            },
+            "op": {
+              "const": "lineage.link",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/TemporalMemory"
+            },
+            "op": {
+              "const": "lineage.temporal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/SourceDeletion"
+            },
+            "op": {
+              "const": "lineage.deleteSource",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/TranscriptDeletion"
+            },
+            "op": {
+              "const": "lineage.detachTranscript",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/MemoryVersion"
+            },
+            "op": {
+              "const": "memory.purge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/MemoryVersion"
+            },
+            "op": {
+              "const": "memory.purgeCold",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/SummaryDeletion"
+            },
+            "op": {
+              "const": "lineage.purgeSummary",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/DreamingHeadEffects"
+            },
+            "op": {
+              "const": "head.finalizeDreaming",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ThreadHead"
+            },
+            "op": {
+              "const": "head.upsertThread",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ThreadNode"
+            },
+            "op": {
+              "const": "head.unlinkThread",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ApplyDocumentChunkPayload"
+            },
+            "op": {
+              "const": "job.applyDocumentChunk",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/DocumentDeletion"
+            },
+            "op": {
+              "const": "job.purgeDocument",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/BoardProjectionDeletion"
+            },
+            "op": {
+              "const": "job.cancelBoardProjection",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/TranscriptDeletion"
+            },
+            "op": {
+              "const": "capture.purgeSession",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "DomainParentOperation"
     },
     "DomainProgress": {
       "additionalProperties": false,
@@ -18761,6 +19129,19 @@
         "total"
       ],
       "title": "SummariesResponse",
+      "type": "object"
+    },
+    "SummaryDeletion": {
+      "additionalProperties": false,
+      "properties": {
+        "summaryId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "summaryId"
+      ],
+      "title": "SummaryDeletion",
       "type": "object"
     },
     "SummaryExpandResponse": {

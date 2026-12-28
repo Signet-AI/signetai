@@ -1,0 +1,189 @@
+use crate::domain_authority::{MixedParent, Permit, authorize_parent_in_tx, authorize_write_in_tx};
+use crate::domain_contract::*;
+use crate::domain_types::*;
+use crate::executor::Tx;
+use crate::isolation_contract::IsolationErrorCode;
+use crate::{Error, Result};
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(tag = "op", content = "input", deny_unknown_fields)]
+pub enum DomainParentOperation {
+    #[serde(rename = "memory.applySemanticEffect")]
+    ProposalEffect(ProposalMemoryEffect),
+    #[serde(rename = "memory.answerReflection")]
+    AnswerReflection(AnswerReflectionPayload),
+    #[serde(rename = "memory.insert")]
+    InsertMemory(MemoryInput),
+    #[serde(rename = "memory.historyAppend")]
+    AppendMemoryHistory(MemoryHistory),
+    #[serde(rename = "memory.commitCompaction")]
+    CommitCompaction(CommitMemoryCompactionPayload),
+    #[serde(rename = "lineage.link")]
+    LinkPremises(EvidenceLink),
+    #[serde(rename = "lineage.temporal")]
+    WriteTemporal(TemporalMemory),
+    #[serde(rename = "lineage.deleteSource")]
+    DeleteSourceLineage(SourceDeletion),
+    #[serde(rename = "lineage.detachTranscript")]
+    DetachTranscript(TranscriptDeletion),
+    #[serde(rename = "memory.purge")]
+    PurgeMemory(MemoryVersion),
+    #[serde(rename = "memory.purgeCold")]
+    PurgeColdMemory(MemoryVersion),
+    #[serde(rename = "lineage.purgeSummary")]
+    PurgeSummary(SummaryDeletion),
+    #[serde(rename = "head.finalizeDreaming")]
+    FinalizeDreaming(DreamingHeadEffects),
+    #[serde(rename = "head.upsertThread")]
+    UpsertThread(ThreadHead),
+    #[serde(rename = "head.unlinkThread")]
+    UnlinkThread(ThreadNode),
+    #[serde(rename = "job.applyDocumentChunk")]
+    ApplyDocumentChunk(ApplyDocumentChunkPayload),
+    #[serde(rename = "job.purgeDocument")]
+    PurgeDocument(DocumentDeletion),
+    #[serde(rename = "job.cancelBoardProjection")]
+    CancelBoardProjection(BoardProjectionDeletion),
+    #[serde(rename = "capture.purgeSession")]
+    PurgeCaptureSession(TranscriptDeletion),
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DomainParentCommand {
+    pub header: DomainWriteHeader,
+    pub operation: DomainParentOperation,
+}
+
+fn principal(tx: &mut Tx<'_>, header: &DomainWriteHeader, parent: MixedParent) -> Result<Permit> {
+    let DomainActor::Principal { principal } = &header.actor else {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
+    };
+    let DomainTarget::Agent { scope } = &header.target else {
+        return Err(Error::Isolation(IsolationErrorCode::AgentRequired));
+    };
+    authorize_parent_in_tx(tx, parent, principal, scope, &header.now)
+}
+
+fn result<T: serde::Serialize>(value: Result<T>) -> Result<serde_json::Value> {
+    serde_json::to_value(value?).map_err(|error| Error::Invalid(error.to_string()))
+}
+
+pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_json::Value> {
+    use DomainParentOperation::*;
+    let header = command.header;
+    match command.operation {
+        ProposalEffect(input) => {
+            let permit = principal(tx, &header, MixedParent::Proposal)?;
+            result(crate::memory_write::apply_proposal_effect_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        AnswerReflection(input) => {
+            let permit = principal(tx, &header, MixedParent::Reflection)?;
+            result(crate::memory_write::answer_reflection_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        InsertMemory(input) => {
+            let permit = principal(tx, &header, MixedParent::Proposal)?;
+            result(crate::memory_write::insert_memory_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        AppendMemoryHistory(input) => {
+            let permit = principal(tx, &header, MixedParent::Proposal)?;
+            result(crate::memory_write::append_history_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        CommitCompaction(input) => {
+            let permit = principal(tx, &header, MixedParent::Compaction)?;
+            result(crate::memory_lineage::commit_memory_compaction_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        LinkPremises(input) => {
+            let permit = principal(tx, &header, MixedParent::Proposal)?;
+            result(crate::memory_lineage::link_premises_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        WriteTemporal(input) => {
+            let permit = principal(tx, &header, MixedParent::Proposal)?;
+            result(crate::memory_lineage::write_temporal_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        DeleteSourceLineage(input) => {
+            let permit = principal(tx, &header, MixedParent::SourceDeletion)?;
+            result(crate::memory_lineage::delete_source_lineage_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        DetachTranscript(input) => {
+            let permit = principal(tx, &header, MixedParent::TranscriptDeletion)?;
+            result(crate::memory_lineage::detach_transcript_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        PurgeMemory(input) => {
+            let permit = principal(tx, &header, MixedParent::SourceDeletion)?;
+            result(crate::memory_lineage::purge_memory_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        PurgeColdMemory(input) => {
+            let permit = principal(tx, &header, MixedParent::SourceDeletion)?;
+            result(crate::memory_lineage::purge_cold_memory_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        PurgeSummary(input) => {
+            let permit = principal(tx, &header, MixedParent::TranscriptDeletion)?;
+            result(crate::memory_lineage::purge_summary_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        FinalizeDreaming(input) => {
+            let permit = principal(tx, &header, MixedParent::Dreaming)?;
+            result(crate::memory_heads::finalize_dreaming_heads_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        UpsertThread(input) => {
+            let permit = principal(tx, &header, MixedParent::Dreaming)?;
+            result(crate::memory_heads::upsert_thread_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        UnlinkThread(input) => {
+            let permit = principal(tx, &header, MixedParent::TranscriptDeletion)?;
+            result(crate::memory_heads::unlink_thread_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        ApplyDocumentChunk(input) => {
+            let permit = authorize_write_in_tx(tx, DomainOperation::ApplyDocumentChunk, &header)?;
+            result(crate::jobs::apply_document_chunk_in_tx(tx, &permit, &input))
+        }
+        PurgeDocument(input) => {
+            let permit = principal(tx, &header, MixedParent::SourceDeletion)?;
+            result(crate::jobs::purge_document_in_tx(tx, &permit, &input))
+        }
+        CancelBoardProjection(input) => {
+            let permit = principal(tx, &header, MixedParent::BoardDeletion)?;
+            result(crate::jobs::cancel_board_projection_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        PurgeCaptureSession(input) => {
+            let permit = principal(tx, &header, MixedParent::TranscriptDeletion)?;
+            result(crate::capture_jobs::purge_capture_session_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+    }
+}

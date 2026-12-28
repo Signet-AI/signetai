@@ -6,6 +6,7 @@ pub mod compartment_cache;
 pub mod compartments;
 pub mod domain_authority;
 pub mod domain_contract;
+pub mod domain_parent;
 pub mod domain_types;
 pub mod error;
 pub mod executor;

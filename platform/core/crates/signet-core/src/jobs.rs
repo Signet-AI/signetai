@@ -15,7 +15,7 @@ pub fn apply_document_chunk_in_tx(
 pub fn purge_document_in_tx(
     _tx: &mut Tx<'_>,
     _permit: &Permit,
-    _input: &SourceDeletion,
+    _input: &DocumentDeletion,
 ) -> Result<DomainProgress> {
     Err(Error::Unsupported("purge_document".into()))
 }

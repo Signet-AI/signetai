@@ -497,6 +497,10 @@ fn require_audience_in_tx(
 #[derive(Clone, Copy)]
 pub enum MixedParent {
     Proposal,
+    Reflection,
+    Compaction,
+    Dreaming,
+    BoardDeletion,
     SourceDeletion,
     TranscriptDeletion,
 }
@@ -515,6 +519,9 @@ pub fn authorize_parent_in_tx(
         &authority,
         match parent {
             MixedParent::Proposal => IsolationPermission::Modify,
+            MixedParent::Reflection | MixedParent::Compaction => IsolationPermission::Remember,
+            MixedParent::Dreaming => IsolationPermission::Admin,
+            MixedParent::BoardDeletion => IsolationPermission::Forget,
             MixedParent::SourceDeletion => IsolationPermission::Connectors,
             MixedParent::TranscriptDeletion => IsolationPermission::Forget,
         },

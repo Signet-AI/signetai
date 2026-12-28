@@ -1125,3 +1125,19 @@ pub enum LiveCaptureAdmissionState {
     Pending,
     Dropped,
 }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SummaryDeletion {
+    pub summary_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentDeletion {
+    pub document_id: String,
+    pub generation: u64,
+    pub page: DomainPage,
+}

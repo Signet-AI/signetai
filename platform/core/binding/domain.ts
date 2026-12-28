@@ -1,4 +1,4 @@
-import type { CoreHandle } from "./index.ts";
+import { coreCall, type CoreHandle } from "./index.ts";
 import type * as Wire from "./generated/index.ts";
 
 type WireOperation = Wire.DomainReadOperation | Wire.DomainWriteOperation;
@@ -30,4 +30,35 @@ export function domainCall<K extends Wire.DomainOperation>(
 
 export function domainCommand(handle: CoreHandle, command: DomainCommand, admission: Wire.OwnerAdmission): unknown {
 	return domainCall(handle, command.op, command.payload, admission);
+}
+
+export interface DomainParentResponses {
+	readonly "memory.applySemanticEffect": Wire.MemoryRevision;
+	readonly "memory.answerReflection": Wire.MemoryRevision;
+	readonly "memory.insert": Wire.MemoryRevision;
+	readonly "memory.historyAppend": Wire.ChangedRows;
+	readonly "memory.commitCompaction": Wire.MemoryRevision;
+	readonly "lineage.link": Wire.ChangedRows;
+	readonly "lineage.temporal": Wire.ChangedRows;
+	readonly "lineage.deleteSource": Wire.DomainProgress;
+	readonly "lineage.detachTranscript": Wire.DomainProgress;
+	readonly "memory.purge": Wire.ChangedRows;
+	readonly "memory.purgeCold": Wire.ChangedRows;
+	readonly "lineage.purgeSummary": Wire.ChangedRows;
+	readonly "head.finalizeDreaming": Wire.HeadRevision | null;
+	readonly "head.upsertThread": Wire.ChangedRows;
+	readonly "head.unlinkThread": Wire.ChangedRows;
+	readonly "job.applyDocumentChunk": Wire.MemoryRevision;
+	readonly "job.purgeDocument": Wire.DomainProgress;
+	readonly "job.cancelBoardProjection": Wire.ChangedRows;
+	readonly "capture.purgeSession": Wire.DomainProgress;
+}
+
+export function domainParentCall<Op extends Wire.DomainParentOperation["op"]>(
+	connection: object,
+	op: Op,
+	header: Wire.DomainWriteHeader,
+	input: Extract<Wire.DomainParentOperation, { readonly op: Op }>["input"],
+): DomainParentResponses[Op] {
+	return coreCall(connection, "domain.parent", { header, operation: { op, input } });
 }
