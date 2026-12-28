@@ -299,11 +299,13 @@ async function exceedsFirstLineLimit(
 	size: number,
 	start: number,
 	max: number,
+	signal?: AbortSignal,
 ): Promise<boolean> {
 	let offset = start;
 	let previous = 0;
 	const end = Math.min(size, max + 2);
 	while (offset < end) {
+		signal?.throwIfAborted();
 		const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, end - offset), offset);
 		if (!bytesRead) throw new ClientTranscriptChangedError();
 		const chunk = buffer.subarray(0, bytesRead);
@@ -318,12 +320,18 @@ async function exceedsFirstLineLimit(
 	return offset > max;
 }
 
-async function scanFirstLine(source: FileHandle | Buffer, sizeBytes: number, capture = false): Promise<boolean> {
+async function scanFirstLine(
+	source: FileHandle | Buffer,
+	sizeBytes: number,
+	capture = false,
+	signal?: AbortSignal,
+): Promise<boolean> {
 	const limit = Math.min(sizeBytes, CLIENT_TRANSCRIPT_MAX_BYTES);
 	const scan = new FirstObjectLine();
 	const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(CLIENT_TRANSCRIPT_CHUNK_BYTES, limit)));
 	let total = 0;
 	while (total < limit && !scan.done) {
+		signal?.throwIfAborted();
 		const length = Math.min(buffer.length, limit - total);
 		if (Buffer.isBuffer(source)) await setImmediate();
 		const bytesRead = Buffer.isBuffer(source)
@@ -334,7 +342,7 @@ async function scanFirstLine(source: FileHandle | Buffer, sizeBytes: number, cap
 		scan.write(buffer.subarray(0, bytesRead));
 	}
 	if (capture && !scan.done && sizeBytes > scan.lineLimit && !Buffer.isBuffer(source)) {
-		if (await exceedsFirstLineLimit(source, buffer, sizeBytes, total, scan.lineLimit)) return true;
+		if (await exceedsFirstLineLimit(source, buffer, sizeBytes, total, scan.lineLimit, signal)) return true;
 	}
 	scan.check(sizeBytes);
 	return false;
@@ -345,11 +353,12 @@ async function checkFirstLine(
 	stamp: ClientTranscriptStamp,
 	maxBytes: number | undefined,
 	capture = false,
+	signal?: AbortSignal,
 ): Promise<boolean> {
 	let oversized = false;
 	let failure: unknown = null;
 	try {
-		oversized = await scanFirstLine(handle, stamp.sizeBytes, capture);
+		oversized = await scanFirstLine(handle, stamp.sizeBytes, capture, signal);
 	} catch (error) {
 		failure = error;
 	}
@@ -404,7 +413,7 @@ export async function withClientTranscriptChunks<T>(
 	}: { readonly chunkBytes?: number; readonly signal?: AbortSignal } = {},
 ): Promise<T> {
 	return withCheckedFile(path, options, async ({ handle, ...file }) => {
-		if (await checkFirstLine(handle, file, options.maxBytes, true)) throw oversizedTranscript("line");
+		if (await checkFirstLine(handle, file, options.maxBytes, true, signal)) throw oversizedTranscript("line");
 		const buffer = Buffer.allocUnsafe(chunkBytes);
 		return consume(file, async (feed) => {
 			const scan = new FirstObjectLine();
