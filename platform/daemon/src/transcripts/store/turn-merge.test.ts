@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { transcriptTextToTurns } from "./jsonl";
 import { mergeTranscriptContent } from "./turn-merge";
 
 const session = (turns: number): string =>
@@ -49,29 +50,64 @@ describe("transcript turn merge", () => {
 		);
 	});
 
+	it("keeps text before the first role label at the top and does not repeat it", () => {
+		const stored = "Assistant: old\nUser: common\nAssistant: end\nUser: stored tail";
+		const snapshot = "preface\nUser: common\nAssistant: end\nUser: new";
+		const merged = mergeTranscriptContent(stored, snapshot);
+		expect(merged).toBe("preface\nAssistant: old\nUser: common\nAssistant: end\nUser: stored tail\nUser: new");
+		expect(mergeTranscriptContent(merged, snapshot)).toBe(merged);
+	});
+
+	it("takes the line breaks of a reply that was stored without them", () => {
+		expect(
+			mergeTranscriptContent(
+				"User: q\nAssistant: alpha beta\nUser: old\nAssistant: end",
+				"User: q\nAssistant: alpha\nbeta\nUser: new\nAssistant: end",
+			),
+		).toBe("User: q\nAssistant: alpha\nbeta\nUser: old\nAssistant: end\nUser: new\nAssistant: end");
+		const stored = "User: q\nAssistant: alpha beta\nUser: old\nAssistant: end";
+		expect(mergeTranscriptContent(stored, "User: q\nAssistant: alpha\nbeta\nAssistant: end")).toContain("alpha\nbeta");
+	});
+
 	it("never drops a stored or an incoming turn, whatever the two copies hold", () => {
 		let seed = 7;
 		const next = (limit: number): number => {
 			seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-			return seed % limit;
+			return Math.floor((seed / 2_147_483_648) * limit);
 		};
+		const text = (): string => ["a", "b", "c", "a b", "a\nb", "a\n\nb", "b\nc", "b c", ""][next(9)] ?? "";
 		const copy = (): string =>
-			Array.from({ length: 1 + next(12) }, (_, i) => `${i % 2 ? "Assistant" : "User"}: ${"abcdef"[next(6)]}`).join(
-				"\n",
+			[
+				...Array.from({ length: next(3) }, () => ["x", "y", "x\n\ny"][next(3)]),
+				...Array.from({ length: 1 + next(10) }, () => `${next(2) ? "Assistant" : "User"}: ${text()}`),
+			].join("\n");
+		const turnsOf = (transcript: string): readonly (readonly [string, string])[] =>
+			transcriptTextToTurns(transcript).flatMap(({ role, content }) =>
+				role === "unknown"
+					? lines(content)
+							.filter(Boolean)
+							.map((line) => [role, line] as const)
+					: [[role, content.trim()] as const],
 			);
 		const holds = (outer: string, inner: string): boolean => {
-			const wanted = lines(inner);
+			const wanted = turnsOf(inner);
 			let found = 0;
-			for (const line of lines(outer)) if (line === wanted[found]) found++;
+			for (const [role, held] of turnsOf(outer)) {
+				const [wantedRole, wantedText = ""] = wanted[found] ?? [];
+				const flat = held.includes("\n") && held.replace(/\n+/g, " ") === wantedText.replace(/\n+/g, " ");
+				if (role === wantedRole && (held === wantedText || flat)) found++;
+			}
 			return found === wanted.length;
 		};
-		for (let i = 0; i < 3_000; i++) {
+		for (let i = 0; i < 20_000; i++) {
 			const [stored, snapshot] = [copy(), copy()];
 			const merged = mergeTranscriptContent(stored, snapshot);
-			expect(holds(merged, stored) && holds(merged, snapshot)).toBe(true);
-			expect(lines(merged).length).toBeLessThanOrEqual(lines(stored).length + lines(snapshot).length);
-			expect(mergeTranscriptContent(merged, snapshot)).toBe(merged);
-			expect(mergeTranscriptContent(merged, stored)).toBe(merged);
+			const seen = JSON.stringify({ stored, snapshot, merged });
+			expect(merged.includes(stored) || holds(merged, stored), seen).toBe(true);
+			expect(merged.includes(snapshot) || holds(merged, snapshot), seen).toBe(true);
+			expect(turnsOf(merged).length, seen).toBeLessThanOrEqual(turnsOf(stored).length + turnsOf(snapshot).length);
+			expect(mergeTranscriptContent(merged, snapshot), seen).toBe(merged);
+			expect(mergeTranscriptContent(merged, stored), seen).toBe(merged);
 		}
 	});
 

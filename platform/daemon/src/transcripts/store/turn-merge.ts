@@ -2,16 +2,22 @@ import { transcriptTextToTurns } from "./jsonl";
 import { withoutLineBreaks } from "./normalization";
 
 const TURN_LABELS = { user: "User: ", assistant: "Assistant: ", unknown: "" } as const;
+const LINE_WITH_TEXT = /\n(?=[^\n]*\S)/;
 
 interface ComparableTurn {
 	readonly role: string;
 	readonly text: string;
+	readonly flat: string;
 	readonly source: string;
 }
 
 function comparableTurns(transcript: string, joinReplies: boolean): readonly ComparableTurn[] {
 	const turns: { role: string; text: string; source: string }[] = [];
 	for (const { role, content } of transcriptTextToTurns(transcript)) {
+		if (role === "unknown") {
+			for (const line of content.split(LINE_WITH_TEXT)) turns.push({ role, text: line.trim(), source: line });
+			continue;
+		}
 		const text = content.trim();
 		const source = `${TURN_LABELS[role]}${content}`;
 		const last = turns.at(-1);
@@ -20,18 +26,33 @@ function comparableTurns(transcript: string, joinReplies: boolean): readonly Com
 			last.source += `\n${source}`;
 		} else turns.push({ role, text, source });
 	}
-	return turns;
+	return turns.map((turn) => ({ ...turn, flat: withoutLineBreaks(turn.text) }));
+}
+
+function covers(stored: ComparableTurn, incoming: ComparableTurn): boolean {
+	if (stored.role !== incoming.role) return false;
+	if (stored.text === incoming.text) return true;
+	return stored.text.includes("\n") && stored.flat === incoming.flat;
+}
+
+function coversEveryTurn(existing: string, incoming: string, joinReplies: boolean): boolean {
+	const added = comparableTurns(incoming, joinReplies);
+	let found = 0;
+	for (const turn of comparableTurns(existing, joinReplies)) {
+		const wanted = added[found];
+		if (wanted && covers(turn, wanted)) found++;
+	}
+	return added.length > 0 && found === added.length;
 }
 
 function withRetainedTurns(incoming: string, existing: string, joinReplies: boolean): string | undefined {
 	const retained = comparableTurns(existing, joinReplies);
-	const retainedTexts = retained.map(({ text }) => withoutLineBreaks(text));
 	let found = 0;
 	const turns = comparableTurns(incoming, joinReplies).map((turn) => {
 		const kept = retained[found];
-		if (kept?.role !== turn.role || retainedTexts[found] !== withoutLineBreaks(turn.text)) return turn.source;
+		if (kept?.role !== turn.role || kept.flat !== turn.flat) return turn.source;
 		found++;
-		return kept.text !== turn.text && kept.text.includes("\n") ? kept.source : turn.source;
+		return kept.text !== turn.text && covers(kept, turn) ? kept.source : turn.source;
 	});
 	return retained.length > 0 && found === retained.length ? turns.join("\n") : undefined;
 }
@@ -94,23 +115,33 @@ function matchingTurns(retained: readonly string[], added: readonly string[]): R
 	return matched;
 }
 
-function combinedTurns(existing: string, incoming: string): string {
-	const retained = comparableTurns(existing, false);
-	const added = comparableTurns(incoming, false);
-	const keyOf = ({ role, text }: ComparableTurn): string => `${role}:${withoutLineBreaks(text)}`;
+function interleavedTurns(retained: readonly ComparableTurn[], added: readonly ComparableTurn[]): readonly string[] {
+	const keyOf = ({ role, flat }: ComparableTurn): string => `${role}:${flat}`;
 	const matched = matchingTurns(retained.map(keyOf), added.map(keyOf));
 	const merged: string[] = [];
 	let cursor = 0;
 	for (const [index, turn] of retained.entries()) {
 		const match = matched.get(index);
+		const same = match === undefined ? undefined : added[match];
 		if (match !== undefined) {
 			for (const { source } of added.slice(cursor, match)) merged.push(source);
 			cursor = match + 1;
 		}
-		merged.push(turn.source);
+		merged.push(same && !covers(turn, same) ? same.source : turn.source);
 	}
 	for (const { source } of added.slice(cursor)) merged.push(source);
-	return merged.join("\n");
+	return merged;
+}
+
+function combinedTurns(existing: string, incoming: string): string {
+	const retained = comparableTurns(existing, false);
+	const added = comparableTurns(incoming, false);
+	const unlabeled = ({ role }: ComparableTurn): boolean => role === "unknown";
+	const labeled = ({ role }: ComparableTurn): boolean => role !== "unknown";
+	return [
+		...interleavedTurns(retained.filter(unlabeled), added.filter(unlabeled)),
+		...interleavedTurns(retained.filter(labeled), added.filter(labeled)),
+	].join("\n");
 }
 
 export function mergeTranscriptContent(existing: string, incoming: string): string {
@@ -119,5 +150,6 @@ export function mergeTranscriptContent(existing: string, incoming: string): stri
 	if (incoming.includes(existing)) return incoming;
 	const extended = withRetainedTurns(incoming, existing, false) ?? withRetainedTurns(incoming, existing, true);
 	if (extended !== undefined) return extended;
-	return withRetainedTurns(existing, incoming, false) === undefined ? combinedTurns(existing, incoming) : existing;
+	if (coversEveryTurn(existing, incoming, false) || coversEveryTurn(existing, incoming, true)) return existing;
+	return combinedTurns(existing, incoming);
 }
