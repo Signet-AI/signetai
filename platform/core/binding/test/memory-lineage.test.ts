@@ -1,0 +1,167 @@
+import { expect, test } from "bun:test";
+import { type DomainWriteHeader, domainCall, domainParentCall, open } from "@signet/core-binding";
+
+test("compaction persists one scoped summary and replays without rewriting it", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		for (const agent of ["writer", "neighbor"]) {
+			db.prepare(
+				"INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at) VALUES('shared',?,'alpha','test','transcript',?,?)",
+			).run(agent, now, now);
+		}
+		const commit = (agent: string, project = "alpha", summary = "Committed compaction evidence.") =>
+			domainCall(handle, "memory.commitCompaction", {
+				...header(agent, project, "shared"),
+				requestId: `compact-${agent}`,
+				input: {
+					input: {
+						summaryId: `${agent}-summary`,
+						summary,
+						harness: "test",
+						author: { credential: "local", userId: null },
+					},
+				},
+			});
+		expect(() => commit("writer", "beta")).toThrow("scope");
+		expect(commit("writer")).toBe(true);
+		expect(commit("writer")).toBe(true);
+		expect(() => commit("writer", "alpha", "Changed body.")).toThrow("request id");
+		expect(commit("neighbor")).toBe(true);
+		expect(db.prepare("SELECT agent_id,session_key FROM session_summaries ORDER BY agent_id").all()).toEqual([
+			{ agent_id: "neighbor", session_key: "shared" },
+			{ agent_id: "writer", session_key: "shared" },
+		]);
+		expect(db.prepare("SELECT agent_id FROM memory_thread_heads ORDER BY agent_id").all()).toEqual([
+			{ agent_id: "neighbor" },
+			{ agent_id: "writer" },
+		]);
+		expect(db.prepare("SELECT count(*) AS n FROM evidence_citations WHERE evidence_kind='summary'").get()).toEqual({
+			n: 2,
+		});
+		const node = db.prepare("SELECT id FROM session_summaries WHERE agent_id='writer'").get<{ id: string }>();
+		if (!node) throw new Error("Missing summary witness");
+		const purge = (agent: string) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.purgeSummary", header(agent, "alpha", "shared"), { summaryId: node.id }),
+				)
+				.immediate();
+		expect(() => purge("neighbor")).toThrow("not_found");
+		expect(purge("writer")).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT agent_id FROM memory_thread_heads").all()).toEqual([{ agent_id: "neighbor" }]);
+		expect(db.prepare("SELECT agent_id FROM memories ORDER BY agent_id").all()).toEqual([
+			{ agent_id: "neighbor" },
+			{ agent_id: "writer" },
+		]);
+		expect(db.prepare("SELECT stale_at FROM memories WHERE id='writer-summary'").get()).toEqual({ stale_at: now });
+	} finally {
+		handle.close();
+	}
+});
+
+const now = "2026-12-27T00:00:00.000Z";
+const header = (agentId: string, project = "alpha", sessionKey: string | null = null): DomainWriteHeader => ({
+	requestId: "lineage-parent",
+	now,
+	deadlineMs: 5000,
+	actor: { kind: "principal", principal: { kind: "local" } },
+	target: { kind: "agent", scope: { agentId, project, compartmentId: null, sessionKey } },
+});
+
+test("premise linking rejects foreign rows and rolls back a mixed batch", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		for (const [id, agent, project] of [
+			["target", "writer", "alpha"],
+			["premise", "writer", "alpha"],
+			["sibling", "neighbor", "alpha"],
+			["other-project", "writer", "beta"],
+		] as const) {
+			db.prepare("INSERT INTO memories(id,content,agent_id,project,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(
+				id,
+				id,
+				agent,
+				project,
+				now,
+				now,
+			);
+		}
+		const link = (...ids: readonly string[]) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.link", header("writer"), {
+						memoryId: "target",
+						premises: ids.map((id) => ({ kind: "memory", id })),
+					}),
+				)
+				.immediate();
+		expect(() => link("premise", "sibling")).toThrow("not_found");
+		expect(() => link("premise", "other-project")).toThrow("not_found");
+		expect(db.prepare("SELECT count(*) AS n FROM derived_memory_sources").get()).toEqual({ n: 0 });
+		expect(link("premise", "premise")).toEqual({ changed: 1 });
+		expect(link("premise")).toEqual({ changed: 0 });
+		expect(db.prepare("SELECT agent_id,evidence_id FROM evidence_citations WHERE derived_id='target'").all()).toEqual([
+			{ agent_id: "writer", evidence_id: "premise" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("hard purge removes only the exact memory and its hot and cold projections", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.core("shards.fts_prepare_writer", {});
+		db.exec(
+			`DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)`,
+		);
+		for (const agent of ["writer", "neighbor"]) {
+			const id = `${agent}-note`;
+			const vector = new Float32Array([1, 0, 0]);
+			db.prepare("INSERT INTO memories(id,content,agent_id,project,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(
+				id,
+				`${agent} sentinel`,
+				agent,
+				"alpha",
+				now,
+				now,
+			);
+			db.prepare(`INSERT INTO embeddings(id,source_id,content_hash,agent_id,source_type,dimensions,vector,created_at,chunk_text)
+			VALUES(?,?,?,?,'memory',3,?,?,'')`).run(id, id, id, agent, vector, now);
+			db.prepare("INSERT INTO vec_embeddings VALUES(?,?)").run(id, vector);
+			db.prepare("INSERT INTO memory_hints(id,memory_id,agent_id,hint,created_at) VALUES(?,?,?,?,?)").run(
+				id,
+				`${agent}-note`,
+				agent,
+				"purge hint",
+				now,
+			);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,?,?,?,?,?,'fixture','{}',1)",
+			).run(agent, id, "cold evidence", agent, "alpha", now, now);
+		}
+		const purge = (agent: string, project = "alpha", version = 1) =>
+			db
+				.transaction(() => domainParentCall(db, "memory.purge", header(agent, project), { id: "writer-note", version }))
+				.immediate();
+		expect(() => purge("neighbor")).toThrow("not_found");
+		expect(() => purge("writer", "beta")).toThrow("not_found");
+		expect(() => purge("writer", "alpha", 2)).toThrow("Memory version changed");
+		expect(purge("writer")).toEqual({ changed: 1 });
+		for (const table of ["memories", "memory_hints", "memory_history", "memories_cold", "embeddings"]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+		}
+		expect(db.prepare("SELECT id FROM vec_embeddings").all()).toEqual([{ id: "neighbor-note" }]);
+		expect(db.prepare("SELECT content FROM memories_fts WHERE memories_fts MATCH 'sentinel'").all()).toEqual([
+			{ content: "neighbor sentinel" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
