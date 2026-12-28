@@ -299,6 +299,16 @@ fn lease_document(
         ]),
     )?;
     let Some(id) = text(&rows, "id") else {
+        if workspace {
+            tx.execute(
+                "UPDATE memory_jobs SET status='dead',attempts=attempts+1,error='missing document',failed_at=?1,updated_at=?1,
+                 leased_at=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL
+                 WHERE id=(SELECT j.id FROM memory_jobs j WHERE j.job_type='document_ingest' AND j.status='pending'
+                   AND NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=j.document_id)
+                   ORDER BY j.created_at,j.id LIMIT 1)",
+                Params::Positional(&[permit.now().into()]),
+            )?;
+        }
         return Ok(None);
     };
     tx.execute(

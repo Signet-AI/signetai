@@ -332,10 +332,20 @@ describe("document routes", () => {
 		try {
 			await waitFor(() =>
 				getDbAccessor().withReadDb((db) => {
-					const row = db.prepare("SELECT attempts FROM memory_jobs WHERE id = 'job-invalid'").get() as {
-						attempts: number;
-					};
-					return row.attempts >= 1;
+					const row: unknown = db
+						.prepare("SELECT attempts, status, error FROM memory_jobs WHERE id = 'job-invalid'")
+						.get();
+					return (
+						typeof row === "object" &&
+						row !== null &&
+						"attempts" in row &&
+						typeof row.attempts === "number" &&
+						row.attempts >= 1 &&
+						"status" in row &&
+						row.status === "dead" &&
+						"error" in row &&
+						row.error === "missing document"
+					);
 				}),
 			);
 		} finally {
