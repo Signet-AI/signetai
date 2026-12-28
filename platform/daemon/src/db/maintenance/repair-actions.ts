@@ -9,6 +9,7 @@ import {
 	type JobRepairResult,
 	type MemoryDedupResult,
 	type OperationOutcome,
+	type ReaderInput,
 } from "@signet/core-binding";
 import { QUEUE_BATCH } from "../../runtime/operator/queue-batch";
 import { linkMemoryToEntities, previewMemoryEntityLinks } from "../../recall/graph/inline-entity-linker.js";
@@ -39,7 +40,6 @@ import {
 import { activeVectorProjectionTable } from "@signet/core";
 
 import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
-import { type QuarantinedCaptureFilter, requeueQuarantinedCapturesInTx } from "../../transcripts/capture/owner";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";
 import type { DbAccessor, ReadDb, SyncDbCallSiteToken, WriteDb } from "../owner/accessor";
 import { toFtsSchemaQueryDb } from "../owner/accessor";
@@ -318,8 +318,22 @@ export async function requeueDeadJobs(
 		return { action, outcome: refusal(gate), affected: 0, message: gate.reason ?? "denied by policy gate" };
 	}
 
-	const result = options.tables?.includes("capture")
-		? await withRepairWriteTx(accessor, (db) => requeueDeadJobsInTx(db, ctx, options), "db:repair.requeue-dead.write")
+	const { readScope, ...queueOptions } = options;
+	const result = queueOptions.tables?.includes("capture")
+		? await (await getDbOwnerForAccessor(accessor)).submit<ReturnType<typeof requeueDeadJobsInTx>>(
+				{
+					kind: "queue_requeue",
+					context: ctx,
+					options: queueOptions,
+					reader: readScope ? scopeReader(readScope) : undefined,
+				},
+				{
+					operation: "repair.requeue-dead",
+					lane: "maintenance",
+					deadlineMs: 10_000,
+					estimatedWorkUnits: options.maxBatch ?? DEFAULT_REQUEUE_BATCH,
+				},
+			).result
 		: await repairMemoryJobs(accessor, "job.requeue", ctx, options);
 
 	if (!dryRun) limiter.record(action);
@@ -3243,22 +3257,27 @@ export async function rebuildDerivedIndexes(
 
 type MemoryJobRepair = "job.requeue" | "job.cancel" | "job.prune";
 
-function memoryJobRepairPayload(
-	op: MemoryJobRepair,
-	ctx: RepairContext,
-	options: JobFilterOptions,
-	now: string,
-): DomainRequests["job.requeue"] {
-	const readScope = options.readScope ? { ...scopeReader(options.readScope), now } : undefined;
-	const principal = readScope?.principal ?? ctx.principal;
+function repairJobHeader(ctx: RepairContext, now: string, reader?: ReaderInput): DomainWriteHeader {
+	const principal = ctx.principal ?? reader?.principal;
 	if (!principal) throw new Error("Repair principal required");
-	const header: DomainWriteHeader = {
+	return {
 		requestId: ctx.requestId ?? randomUUID(),
 		now,
 		deadlineMs: 10_000,
 		actor: { kind: "principal", principal },
 		target: { kind: "workspace" },
 	};
+}
+
+function memoryJobRepairPayload(
+	op: MemoryJobRepair,
+	ctx: RepairContext,
+	options: JobFilterOptions,
+	now: string,
+	reader = options.readScope ? scopeReader(options.readScope) : undefined,
+): DomainRequests["job.requeue"] {
+	const readScope = reader ? { ...reader, now } : undefined;
+	const header = repairJobHeader(ctx, now, readScope);
 	const limit = Math.min(
 		options.maxBatch ?? (op === "job.requeue" ? DEFAULT_REQUEUE_BATCH : MAX_BATCH_HARD_CAP),
 		MAX_BATCH_HARD_CAP,
@@ -3287,9 +3306,10 @@ function repairMemoryJobsInTx(
 	ctx: RepairContext,
 	options: JobFilterOptions,
 	now: string,
+	reader?: ReaderInput,
 ): JobRepairResult {
 	if (options.tables && !options.tables.includes("memory")) return { affected: 0, preview: [], totalMatching: 0 };
-	const { input, ...header } = memoryJobRepairPayload(op, ctx, options, now);
+	const { input, ...header } = memoryJobRepairPayload(op, ctx, options, now, reader);
 	return domainParentCall(db, op, header, input);
 }
 
@@ -3313,16 +3333,29 @@ async function repairMemoryJobs(
 	).result;
 }
 
-export function requeueDeadJobsInTx(db: WriteDb, ctx: RepairContext, options: JobFilterOptions = {}) {
+export function requeueDeadJobsInTx(
+	db: WriteDb,
+	ctx: RepairContext,
+	options: JobFilterOptions = {},
+	reader = options.readScope ? scopeReader(options.readScope) : undefined,
+) {
 	const now = new Date().toISOString();
-	const dryRun = options.dryRun === true;
-	const memory = repairMemoryJobsInTx(db, "job.requeue", ctx, options, now);
+	const memory = repairMemoryJobsInTx(db, "job.requeue", ctx, options, now, reader);
 	if (!options.tables?.includes("capture")) return memory;
-	const captures = requeueQuarantinedCapturesInTx(
-		db,
-		quarantinedCaptureFilter(options, dryRun, options.maxBatch ?? DEFAULT_REQUEUE_BATCH),
-		now,
-	);
+	const maxBatch = Math.min(options.maxBatch ?? DEFAULT_REQUEUE_BATCH, MAX_BATCH_HARD_CAP);
+	const captures = domainParentCall(db, "capture.requeueQuarantined", repairJobHeader(ctx, now, reader), {
+		page: { limit: maxBatch, cursor: null },
+		maxBatch,
+		dryRun: options.dryRun === true,
+		ids: options.ids?.length ? [...options.ids] : undefined,
+		projects: reader?.projects,
+		olderThan:
+			options.olderThanMs && options.olderThanMs > 0
+				? new Date(Date.parse(now) - options.olderThanMs).toISOString()
+				: undefined,
+		errorPattern: options.errorPattern,
+		readScope: reader ? { ...reader, now } : undefined,
+	});
 	if (captures.affected > 0) {
 		writeRepairAudit(
 			db,
@@ -3337,27 +3370,6 @@ export function requeueDeadJobsInTx(db: WriteDb, ctx: RepairContext, options: Jo
 		preview: [...memory.preview, ...captures.preview].slice(0, PREVIEW_CAP),
 		totalMatching: memory.totalMatching + captures.totalMatching,
 		capturesAffected: captures.affected,
-	};
-}
-
-function quarantinedCaptureFilter(
-	options: JobFilterOptions,
-	dryRun: boolean,
-	maxBatch: number,
-): QuarantinedCaptureFilter {
-	const reach = options.readScope?.reach;
-	return {
-		dryRun,
-		maxBatch,
-		ids: options.ids,
-		agentId: reach && reach.kind !== "all" ? reach.agentId : undefined,
-		projects: options.readScope?.projects ?? null,
-		olderThan:
-			options.olderThanMs !== undefined && options.olderThanMs > 0
-				? new Date(Date.now() - options.olderThanMs).toISOString()
-				: undefined,
-		errorPattern: options.errorPattern,
-		readScope: options.readScope,
 	};
 }
 

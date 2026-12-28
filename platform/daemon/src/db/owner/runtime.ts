@@ -371,6 +371,7 @@ async function executeInlineOwnerRequest(
 		case "connector_errors":
 		case "organization_purge_plan":
 		case "operator_job":
+		case "queue_requeue":
 		case "initialize":
 		case "recall":
 		case "source_snapshot_import":

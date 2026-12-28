@@ -770,6 +770,25 @@ fn require_audience_in_tx(
     Ok(())
 }
 
+pub(crate) fn authorize_capture_repair_parent_in_tx(
+    tx: &mut Tx<'_>,
+    header: &DomainWriteHeader,
+) -> Result<Permit> {
+    if !matches!(&header.target, DomainTarget::Workspace) {
+        return authorize_write_in_tx(tx, DomainOperation::RequeueQuarantinedCaptures, header);
+    }
+    checked_time(&header.now)?;
+    let DomainActor::Principal { principal } = &header.actor else {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
+    };
+    let authority = principal_in_tx(tx, principal, &header.now)?;
+    require_permission(&authority, IsolationPermission::Admin)?;
+    if authority.bound_agent_id().is_some() || authority.allowed_projects().is_some() {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
+    }
+    Ok(permit(&header.target, &header.now, Some(authority), None))
+}
+
 #[derive(Clone, Copy)]
 pub enum MixedParent {
     Proposal,

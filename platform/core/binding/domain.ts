@@ -33,6 +33,7 @@ export function domainCommand(handle: CoreHandle, command: DomainCommand, admiss
 }
 
 export interface DomainParentResponses {
+	readonly "capture.requeueQuarantined": Wire.JobRepairResult;
 	readonly "job.cancel": Wire.JobRepairResult;
 	readonly "job.requeue": Wire.JobRepairResult;
 	readonly "job.prune": Wire.JobRepairResult;

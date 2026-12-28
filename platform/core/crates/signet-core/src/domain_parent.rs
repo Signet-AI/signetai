@@ -1,4 +1,7 @@
-use crate::domain_authority::{MixedParent, Permit, authorize_parent_in_tx, authorize_write_in_tx};
+use crate::domain_authority::{
+    MixedParent, Permit, authorize_capture_repair_parent_in_tx, authorize_parent_in_tx,
+    authorize_write_in_tx,
+};
 use crate::domain_contract::*;
 use crate::domain_types::*;
 use crate::executor::Tx;
@@ -55,6 +58,8 @@ pub enum DomainParentOperation {
     CancelBoardProjection(BoardProjectionDeletion),
     #[serde(rename = "capture.purgeSession")]
     PurgeCaptureSession(TranscriptDeletion),
+    #[serde(rename = "capture.requeueQuarantined")]
+    RequeueQuarantinedCaptures(RequeueQuarantinedCapturesPayload),
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -235,6 +240,12 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
         CancelBoardProjection(input) => {
             let permit = principal(tx, &header, MixedParent::BoardDeletion)?;
             result(crate::jobs::cancel_board_projection_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        RequeueQuarantinedCaptures(input) => {
+            let permit = authorize_capture_repair_parent_in_tx(tx, &header)?;
+            result(crate::capture_jobs::requeue_quarantined_in_tx(
                 tx, &permit, &input,
             ))
         }

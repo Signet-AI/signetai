@@ -517,6 +517,12 @@ export type DbOwnerRequest =
 			readonly input: import("../../transcripts/capture/owner").CaptureTransitionInput;
 	  }
 	| { readonly kind: "operator_job"; readonly request: import("../../runtime/operator/job-contract").OperatorRequest }
+	| {
+			readonly kind: "queue_requeue";
+			readonly context: import("../maintenance/repair-actions").RepairContext;
+			readonly reader?: import("@signet/core-binding").ReaderInput;
+			readonly options: Omit<import("../maintenance/repair-actions").JobFilterOptions, "readScope">;
+	  }
 	| { readonly kind: "memory_head"; readonly request: MemoryHeadRequest }
 	| { readonly kind: "initialize"; readonly agentsDir?: string }
 	| {

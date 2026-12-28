@@ -8246,6 +8246,23 @@
             "input"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RequeueQuarantinedCapturesPayload"
+            },
+            "op": {
+              "const": "capture.requeueQuarantined",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
         }
       ],
       "title": "DomainParentOperation"

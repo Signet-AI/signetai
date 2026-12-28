@@ -1767,6 +1767,13 @@ export function runDbOwnerWorker(): void {
 			if (mutating) context.committed = true;
 			return result;
 		}
+		if (job.request.kind === "queue_requeue") {
+			if (job.lane !== "write" && job.lane !== "maintenance")
+				throw new Error("Queue repair requires a writable owner lane");
+			const { requeueDeadJobsInTx } = await import("../maintenance/repair-actions");
+			const request = job.request;
+			return withBusyRetry(() => requeueDeadJobsInTx(db, request.context, request.options, request.reader), context);
+		}
 		if (job.request.kind === "operator_job") {
 			const { executeOperatorJob } = await import("../../runtime/operator/jobs-owner");
 			const result = executeOperatorJob(db, job.request.request);

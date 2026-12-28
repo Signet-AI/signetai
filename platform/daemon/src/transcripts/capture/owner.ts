@@ -651,62 +651,6 @@ function countWaitingCapturesInDb(db: WriteDb, input: CaptureCountInput & { read
 		).get(olderThan, agentId, agentId, ...readable.args)?.count ?? 0
 	);
 }
-export interface QuarantinedCaptureFilter {
-	readonly dryRun: boolean;
-	readonly maxBatch: number;
-	readonly ids?: readonly string[];
-	readonly agentId?: string;
-	readonly projects?: readonly string[] | null;
-	readonly olderThan?: string;
-	readonly errorPattern?: string;
-	readonly readScope?: ReadScope;
-}
-export function requeueQuarantinedCapturesInTx(
-	db: WriteDb,
-	filter: QuarantinedCaptureFilter,
-	at: string,
-): { readonly affected: number; readonly preview: readonly string[]; readonly totalMatching: number } {
-	const where = `status = 'quarantined'
-		AND (? IS NULL OR agent_id = ?)
-		AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))
-		AND (? IS NULL OR project IN (SELECT value FROM json_each(?)))
-		AND (? IS NULL OR updated_at < ?)
-		AND (? IS NULL OR error LIKE ?)${readableCaptureSql(filter.readScope).sql}`;
-	const ids = filter.ids?.length ? JSON.stringify(filter.ids) : null;
-	const projects = filter.projects ? JSON.stringify(filter.projects) : null;
-	const pattern = filter.errorPattern ? `%${filter.errorPattern}%` : null;
-	const params = [
-		filter.agentId ?? null,
-		filter.agentId ?? null,
-		ids,
-		ids,
-		projects,
-		projects,
-		filter.olderThan ?? null,
-		filter.olderThan ?? null,
-		pattern,
-		pattern,
-		...readableCaptureSql(filter.readScope).args,
-	];
-	const totalMatching =
-		prepareTypedStatement<{ count: number }>(
-			db,
-			`SELECT COUNT(*) AS count FROM transcript_capture_jobs WHERE ${where}`,
-		).get(...params)?.count ?? 0;
-	const selected = prepareTypedStatement<{ id: string }>(
-		db,
-		`SELECT id FROM transcript_capture_jobs WHERE ${where} ORDER BY updated_at ASC, id ASC LIMIT ?`,
-	)
-		.all(...params, filter.maxBatch)
-		.map((row) => row.id);
-	if (filter.dryRun || selected.length === 0) return { affected: 0, preview: selected, totalMatching };
-	const affected = prepareTypedStatement<{ id: string }>(
-		db,
-		"UPDATE transcript_capture_jobs SET status = 'pending', attempts = 0, error = NULL, updated_at = ? WHERE status = 'quarantined' AND id IN (SELECT value FROM json_each(?)) RETURNING id",
-	).all(at, JSON.stringify(selected)).length;
-	return { affected, preview: [], totalMatching };
-}
-
 function optionalText(value: string | undefined): string | null {
 	const trimmed = value?.trim();
 	return trimmed && trimmed.length > 0 ? trimmed : null;

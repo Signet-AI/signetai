@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 parent_kernels! {
     "capture.purgeSession", purge_capture_session_in_tx, TranscriptDeletion, DomainProgress, "purge_capture_session";
+    "capture.requeueQuarantined", requeue_quarantined_in_tx, RequeueQuarantinedCapturesPayload, JobRepairResult, "requeue_quarantined", requeue_quarantined_parent;
 }
 
 fn authorize_retry_dead(
@@ -1728,10 +1729,15 @@ fn authorize_quarantine_repair(
     permit: &Permit,
     input: &RequeueQuarantinedCapturesPayload,
 ) -> Result<()> {
-    validate_page(&input.page)?;
-    if !(1..=256).contains(&input.max_batch)
+    if !(1..=1000).contains(&input.page.limit)
+        || input
+            .page
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.is_empty() || cursor.len() > 4096)
+        || !(1..=1000).contains(&input.max_batch)
         || input.ids.as_ref().is_some_and(|ids| {
-            ids.len() > 256 || ids.iter().any(|id| id.is_empty() || id.len() > 512)
+            ids.len() > 1000 || ids.iter().any(|id| id.is_empty() || id.len() > 512)
         })
         || input.projects.as_ref().is_some_and(|projects| {
             projects.len() > 256 || projects.iter().any(|project| project.len() > 4096)
@@ -1750,6 +1756,15 @@ fn authorize_quarantine_repair(
         parse_time(at)?;
     }
     Ok(())
+}
+
+fn requeue_quarantined_parent(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &RequeueQuarantinedCapturesPayload,
+) -> Result<JobRepairResult> {
+    authorize_quarantine_repair(tx, permit, input)?;
+    requeue_quarantined(tx, permit, input)
 }
 
 fn requeue_quarantined(
