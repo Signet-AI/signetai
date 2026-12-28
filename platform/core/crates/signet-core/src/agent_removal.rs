@@ -272,6 +272,9 @@ fn begin_purge(
     if running.len() >= 2 {
         return Err(Error::LimitExceeded("capacity".into()));
     }
+    if let Some(status) = purge_status(tx, permit, &ReadAgentPurgePayload { job_id: job.into() })? {
+        return retry_purge(tx, permit, status, input.remove_roster);
+    }
     install_fence(tx, agent, job, now)?;
     let plan =
         serde_json::json!({ "agentId": agent, "removeRoster": input.remove_roster }).to_string();
@@ -293,6 +296,44 @@ fn begin_purge(
         artifacts: Vec::new(),
         error: None,
     })
+}
+
+fn retry_purge(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    mut status: PurgeStatus,
+    remove_roster: bool,
+) -> Result<PurgeProgress> {
+    if !matches!(status.phase, PurgePhase::Failed) {
+        return Err(Error::Conflict("purge_already_admitted".into()));
+    }
+    let agent = agent_only(permit)?;
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let job = status.job_id.as_str();
+    let plan = tx.query(
+        "UPDATE org_jobs SET status='running',error=NULL,finished_at=NULL,started_at=?5
+         WHERE id=?1 AND kind='agent_purge' AND status='incomplete' AND created_by IS ?2
+           AND json_extract(params_json,'$.agentId')=?3 AND json_extract(params_json,'$.removeRoster')=?4
+         RETURNING json_extract(progress_json,'$.resumePhase') AS phase",
+        Params::Positional(&[job.into(), actor.user_id().into(), agent.into(), i64::from(remove_roster).into(), permit.now().into()]),
+    )?;
+    let saved_phase = plan
+        .first("phase")
+        .and_then(Value::as_str)
+        .ok_or(Error::AuthorityChanged)?;
+    let phase = parse_phase(saved_phase)?;
+    if matches!(phase, PurgePhase::Complete | PurgePhase::Failed) {
+        return Err(Error::AuthorityChanged);
+    }
+    let generation = tx.query(
+        "UPDATE agent_purge_progress SET generation=generation+1 WHERE agent_id=?1 AND phase='failed'
+           AND generation<9223372036854775807 RETURNING generation",
+        Params::Positional(&[agent.into()]),
+    )?;
+    status.generation = read_generation(&generation)?;
+    let cursor = status.cursor.clone();
+    audit_agent(tx, permit, "agent.purge_retried", agent)?;
+    set_progress(tx, permit, status, saved_phase, phase, cursor, None)
 }
 
 fn exact_progress(
@@ -501,7 +542,9 @@ fn fail_purge(
         return Err(Error::AuthorityChanged);
     }
     let updated = tx.execute(
-        "UPDATE org_jobs SET status='incomplete',error=?2,finished_at=?3 WHERE id=?1 AND status='running'",
+        "UPDATE org_jobs SET status='incomplete',error=?2,finished_at=?3,
+         progress_json=json_set(progress_json,'$.resumePhase',(SELECT phase FROM agent_purge_progress WHERE job_id=?1))
+         WHERE id=?1 AND status='running'",
         Params::Positional(&[input.job_id.as_str().into(), input.reason.as_str().into(), permit.now().into()]),
     )?;
     if updated.changes != 1 {
@@ -572,31 +615,38 @@ fn purge_status(
     if progress.is_empty() {
         return Ok(None);
     }
-    let generation = progress
+    let generation = read_generation(&progress)?;
+    let text = |name| progress.first(name).and_then(Value::as_str);
+    Ok(Some(PurgeStatus {
+        job_id: input.job_id.clone(),
+        generation,
+        phase: parse_phase(text("phase").unwrap_or_default())?,
+        cursor: text("cursor").map(str::to_owned),
+        error: text("error").map(str::to_owned),
+    }))
+}
+
+fn read_generation(progress: &crate::Rows) -> Result<u64> {
+    progress
         .first("generation")
         .and_then(Value::as_i64)
         .and_then(|value| u64::try_from(value).ok())
         .filter(|value| *value > 0)
-        .ok_or_else(|| Error::Invalid("Invalid purge generation".into()))?;
-    let text = |name| progress.first(name).and_then(Value::as_str);
-    let phase = match text("phase") {
-        Some("fenced") => PurgePhase::Fenced,
-        Some("authored_evidence") => PurgePhase::AuthoredEvidence,
-        Some("transcripts") => PurgePhase::Transcripts,
-        Some("sources") => PurgePhase::Sources,
-        Some("references") => PurgePhase::References,
-        Some("artifacts") => PurgePhase::Artifacts,
-        Some("complete") => PurgePhase::Complete,
-        Some("failed") => PurgePhase::Failed,
+        .ok_or_else(|| Error::Invalid("Invalid purge generation".into()))
+}
+
+fn parse_phase(value: &str) -> Result<PurgePhase> {
+    Ok(match value {
+        "fenced" => PurgePhase::Fenced,
+        "authored_evidence" => PurgePhase::AuthoredEvidence,
+        "transcripts" => PurgePhase::Transcripts,
+        "sources" => PurgePhase::Sources,
+        "references" => PurgePhase::References,
+        "artifacts" => PurgePhase::Artifacts,
+        "complete" => PurgePhase::Complete,
+        "failed" => PurgePhase::Failed,
         _ => return Err(Error::Invalid("Invalid purge phase".into())),
-    };
-    Ok(Some(PurgeStatus {
-        job_id: input.job_id.clone(),
-        generation,
-        phase,
-        cursor: text("cursor").map(str::to_owned),
-        error: text("error").map(str::to_owned),
-    }))
+    })
 }
 
 pub(crate) fn register_legacy_agent_in_tx(

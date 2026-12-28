@@ -276,6 +276,27 @@ test("purge begin commits a fenced job before acknowledgement and reopen", () =>
 				phase: "failed",
 				error: "transcript_purge_incomplete",
 			});
+			const retry = { ...header, requestId: "retry-failed", input: { jobId, removeRoster: true } };
+			expect(() =>
+				domainCall(restarted, "agent.purgeBegin", {
+					...retry,
+					requestId: "retry-changed-plan",
+					input: { jobId, removeRoster: false },
+				}),
+			).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+			const reopened = domainCall(restarted, "agent.purgeBegin", retry);
+			expect(reopened).toMatchObject({
+				jobId,
+				phase: "transcripts",
+				generation: 2,
+				cursor: "old-session",
+				error: null,
+			});
+			expect(domainCall(restarted, "agent.purgeBegin", retry)).toEqual(reopened);
+			expect(() =>
+				domainCall(restarted, "agent.purgeNext", { ...continuation, requestId: "stale-generation" }),
+			).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+			expect(domainCall(restarted, "agent.purgeStatus", read)).toMatchObject({ phase: "transcripts", generation: 2 });
 		} finally {
 			restarted.close();
 		}
