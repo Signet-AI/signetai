@@ -13,6 +13,40 @@ const header = {
 	},
 } satisfies DomainWriteHeader;
 
+test("capture recovery pages do not reopen unproved dead jobs or touch other scopes", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const insert = db.prepare(`INSERT INTO transcript_capture_jobs (
+			id, agent_id, harness, project, session_id, session_key, transcript, source_identity,
+			status, attempts, max_attempts, error, failure_phase, captured_at, created_at, updated_at
+		) VALUES (?, ?, 'codex', '/repo', 'session', 'session', 'evidence', ?, ?, ?, 3, 'same error', ?, ?, ?, ?)`);
+		insert.run("first", "capture-agent", "first", "dead", 3, "pre_processing", now, now, now);
+		insert.run("later", "capture-agent", "later", "processing", 1, null, now, now, now);
+		insert.run("unproved", "capture-agent", "unproved", "dead", 3, null, now, now, now);
+		insert.run("wrong", "another-agent", "wrong", "processing", 1, null, now, now, now);
+		const run = (requestId: string, cursor: string | null) =>
+			domainCall(handle, "capture.recover", {
+				...header,
+				actor: { kind: "scheduler" },
+				requestId,
+				input: { page: { limit: 1, cursor } },
+			});
+		const first = run("recover-1", null);
+		expect(first).toEqual({ changed: 1, cursor: "first", complete: false });
+		expect(run("recover-1", null)).toEqual(first);
+		expect(run("recover-2", first.cursor)).toEqual({ changed: 1, cursor: null, complete: true });
+		expect(db.prepare("SELECT id, status, attempts FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
+			{ id: "first", status: "pending", attempts: 2 },
+			{ id: "later", status: "failed", attempts: 1 },
+			{ id: "unproved", status: "dead", attempts: 3 },
+			{ id: "wrong", status: "processing", attempts: 1 },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("retryDead requires the exact reason and scope before requeuing a dead capture", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {

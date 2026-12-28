@@ -86,9 +86,7 @@ import {
 } from "../../agents/cross-agent/wake";
 import { getDbAccessor, type ReadDb } from "../../db/owner/accessor";
 import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
-import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { isolationPrincipal } from "../../auth/principal";
-import type { JobSettlement } from "@signet/core-binding";
 import { z } from "zod";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import type { EmbeddingRole } from "../../embeddings/index/profile";
@@ -161,7 +159,7 @@ import { ensureAgentRegistered } from "../../agents/identity/agent-id";
 import { reportSkillInvocation } from "../../transcripts/capture/skill-invocations";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { validateTemporalTimeOptions } from "../../recall/temporal/recall";
-import { getTranscriptCaptureJobStatus } from "../../transcripts/capture/worker";
+import { getTranscriptCaptureJobStatus, retryDeadCaptureJob } from "../../transcripts/capture/worker";
 import { scheduleTranscriptSkillScan } from "../../transcripts/capture/skill-transcript-scan";
 import { normalizeSessionBoundaryReason } from "../../sessions/end-state";
 import { isRetryableWritePressure, transcriptCapturePressureReason } from "../../db/maintenance/write-pressure";
@@ -1193,35 +1191,13 @@ function registerCaptureRetry(app: Hono): void {
 		);
 		if (!jobId.success || !body?.success) return c.json({ error: "Invalid capture retry request" }, 400);
 		const { agentId, project, sessionKey, compartmentId, expectedReason } = body.data;
-		const deadlineMs = 5_000;
 		try {
-			const owner = await getDbOwnerForAccessor(getDbAccessor());
-			const result = await owner.submit<JobSettlement>(
-				{
-					kind: "domain",
-					ownerKind: "transcript_capture_transition",
-					command: {
-						op: "capture.retryDead",
-						payload: {
-							requestId: crypto.randomUUID(),
-							now: new Date().toISOString(),
-							deadlineMs,
-							actor: { kind: "principal", principal: isolationPrincipal(principal) },
-							target: {
-								kind: "agent",
-								scope: {
-									agentId,
-									project: project ?? null,
-									sessionKey: sessionKey ?? null,
-									compartmentId: compartmentId ?? null,
-								},
-							},
-							input: { jobId: jobId.data, expectedReason },
-						},
-					},
-				},
-				{ lane: "write", operation: "capture.retryDead", deadlineMs },
-			).result;
+			const result = await retryDeadCaptureJob(
+				getDbAccessor(),
+				isolationPrincipal(principal),
+				{ agentId, project: project ?? null, sessionKey: sessionKey ?? null, compartmentId: compartmentId ?? null },
+				{ jobId: jobId.data, expectedReason },
+			);
 			return c.json(result);
 		} catch (error) {
 			if (isDbOwnerUnavailable(error)) return c.json({ error: "Capture retry unavailable", code: error.code }, 503);
