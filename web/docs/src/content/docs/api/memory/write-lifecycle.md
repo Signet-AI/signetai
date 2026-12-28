@@ -151,10 +151,12 @@ A match stores nothing new and returns `200` with the existing memory:
   "pinned": false,
   "importance": 0.9,
   "content": "User prefers vim keybindings",
+  "embedded": false,
   "deduped": true
 }
 ```
 
+- `embedded` reports whether the existing memory has a current vector in its scope. It is not set merely because the request was deduplicated. A deduplication receipt without readable content may contain only `id` and `deduped`.
 - Hints, `structured`, `transcript`, and `supersedes` are not applied, and their response fields are omitted.
 - On a `sourceId` or content match, temporal fields in the request (`occurredAt`, `observedAt`, `sourceCreatedAt`, `validFrom`/`validUntil`) are added to the existing memory.
 - On an `idempotencyKey` match, nothing is changed. If the stored `type`, `tags`, `pinned`, `importance`, or `content` differ from the request, the response can include `replayMismatch: true`; choose a new key if you meant a new memory.
@@ -191,7 +193,8 @@ of about `chunkTargetChars` (default 600). The response is:
 ```
 
 - Each chunk is its own memory with `sourceType: "chunk"` and the group ID as its `sourceId`.
-- Every chunk gets the requested `type`; without one, the type is inferred per chunk.
+- Recognized prefixes are removed before splitting. Every chunk gets the requested `type`, creation time, temporal metadata, and hints. Without an explicit type, the type is inferred per chunk.
+- If you supply a transcript with `sourceId`, an eligible transcript is attached once to the original source session, not to each chunk or to the chunk group.
 - Retrying the same content with the same `idempotencyKey` returns the same chunk IDs with `deduped: true`.
 
 Chunk errors return `409`: `idempotencyKey already used for non-chunk content`,
@@ -546,7 +549,8 @@ evidence, save a new memory with `supersedes`.
 { "id": "uuid", "status": "updated", "currentVersion": 2, "newVersion": 3, "contentChanged": true, "embedded": true }
 ```
 
-`embedded` is present only when content changed and a vector was produced.
+When content changes, `embedded` is `true` if the new vector was stored and
+`false` otherwise. Metadata-only updates omit it.
 
 | Status | Code | Meaning |
 |---|---|---|

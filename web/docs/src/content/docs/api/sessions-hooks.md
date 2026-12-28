@@ -457,7 +457,9 @@ Use the status endpoint above to follow capture. `400` means invalid input,
 `403` means the caller lacks permission, `404` means no job matches the supplied
 scope, and `409` means the job is no longer dead, the failure reason changed,
 or the capture is fenced. `503` means the owner is unavailable; check status
-before retrying. This route does not retry quarantined captures.
+before retrying. This route does not retry quarantined captures. The CLI command
+`signet repair queue retry-dead-capture` and MCP tool `signet_capture_retry_dead`
+submit the same scoped request.
 
 ### POST /api/hooks/session-end/uploads
 

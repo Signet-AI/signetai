@@ -218,6 +218,8 @@ Omit `--project`, `--session`, or `--compartment` only when the corresponding
 field is unset in the capture. The command commits a retry immediately; it is
 not a preview. The JSON response reports `pending`, not capture completion.
 Use `signet repair queue requeue --tables capture` for quarantined captures.
+On a conflict or an unavailable daemon, check the capture's status before
+retrying: the stored reason may have changed, or the retry may already have committed.
 
 ## `signet repair background-sessions`
 
