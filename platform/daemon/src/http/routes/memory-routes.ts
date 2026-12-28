@@ -2531,12 +2531,15 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		});
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const agentId = scopedAgent.agentId;
+		const session = await validateSessionControl(c, sessionKey, agentId, { context: "sessionKey" });
+		if (!session.ok) return c.json({ error: session.error }, 403);
+		const scope = { agentId, project: session.project ?? null, readScope: await resolveHookReadScope(c, agentId) };
 		const cfg = loadMemoryConfig(AGENTS_DIR).pipelineV2.feedback;
 		try {
-			const result = recordPathFeedback(getDbAccessor(), {
+			const result = await recordPathFeedback(getDbAccessor(), {
 				author: requireWriteAuthor(c.get("author")),
 				sessionKey,
-				agentId,
+				scope,
 				ratings: parsed,
 				paths: payload.paths,
 				rewards: payload.rewards,
@@ -2554,12 +2557,14 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				acceptanceRule: "accepted means the memory id was recorded for this session and agent",
 			});
 		} catch (error) {
-			recordAgentFeedback(sessionKey, parsed, agentId);
-			logger.warn("daemon", "Path feedback failed; fell back to legacy feedback", {
+			const recorded = await recordAgentFeedback(sessionKey, parsed, scope);
+			logger.warn("daemon", "Path feedback failed", {
 				error: error instanceof Error ? error.message : String(error),
 				sessionKey,
 			});
-			return c.json({ ok: true, recorded: Object.keys(parsed).length, fallback: true });
+			return recorded
+				? c.json({ ok: true, recorded: Object.keys(parsed).length, fallback: true })
+				: c.json({ error: "Unable to record feedback" }, 503);
 		}
 	});
 	app.post("/api/memory/forget", async (c) => {

@@ -1266,7 +1266,11 @@ export async function handleSessionStart(
 		inject = boundedContext.inject;
 	}
 	const injectedSet = new Set(sessionContinuity.included.map((memory) => memory.id));
-	await recordSessionCandidates(req.sessionKey, held ? [] : candidatesForRecording, injectedSet, agentId);
+	await recordSessionCandidates(req.sessionKey, held ? [] : candidatesForRecording, injectedSet, {
+		agentId,
+		project: req.project ?? null,
+		readScope: scope,
+	});
 
 	logger.info("hooks", "Session start completed", {
 		harness: req.harness,
@@ -1568,7 +1572,7 @@ type UserPromptSubmitDeps = {
 	readonly resolveAgentId: typeof resolveAgentId;
 	readonly getAgentScope: typeof getAgentScope;
 	readonly parseFeedback: typeof parseFeedback;
-	readonly recordAgentFeedback: typeof recordAgentFeedback;
+	readonly recordAgentFeedback: (...args: Parameters<typeof recordAgentFeedback>) => void | Promise<boolean>;
 	readonly recordPrompt: typeof recordPrompt;
 	readonly shouldCheckpoint: typeof shouldCheckpoint;
 	readonly consumeState: typeof consumeState;
@@ -1578,7 +1582,7 @@ type UserPromptSubmitDeps = {
 	readonly hybridRecall: typeof hybridRecall;
 	readonly fetchEmbedding: typeof fetchEmbedding;
 	readonly matchPromptEntities: typeof matchPromptEntities;
-	readonly trackFtsHits: typeof trackFtsHits;
+	readonly trackFtsHits: (...args: Parameters<typeof trackFtsHits>) => void | Promise<void>;
 };
 
 const DEFAULT_USER_PROMPT_SUBMIT_DEPS: UserPromptSubmitDeps = {
@@ -1636,7 +1640,11 @@ async function submitUserPrompt(
 		try {
 			const parsed = deps.parseFeedback(req.memory_feedback);
 			if (parsed) {
-				deps.recordAgentFeedback(req.sessionKey, parsed, deps.resolveAgentId(req));
+				await deps.recordAgentFeedback(req.sessionKey, parsed, {
+					agentId,
+					project: scope.project ?? null,
+					readScope: promptScope,
+				});
 			} else {
 				deps.logger.warn("hooks", "Invalid memory_feedback format, skipping", {
 					sessionKey: req.sessionKey,
@@ -1930,10 +1938,10 @@ async function submitUserPrompt(
 				deps.logger,
 			);
 		}
-		deps.trackFtsHits(
+		await deps.trackFtsHits(
 			req.sessionKey,
 			delivered.map((row) => row.id),
-			agentId,
+			{ agentId, project: scope.project ?? null, readScope: promptScope },
 		);
 		const inject = buildPromptRecallInject(recall.entities, delivered);
 		return finalizeUserPromptSubmitSuccess(

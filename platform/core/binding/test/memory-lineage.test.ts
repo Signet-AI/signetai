@@ -141,6 +141,77 @@ test("lineage invalidation stales only dependents in its exact scope", () => {
 	}
 });
 
+test("session lineage preserves candidate rank and accumulates hits and feedback once per receipt", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at) VALUES ('shared','writer','alpha','codex','evidence',?,?)",
+		).run(now, now);
+		const insert = db.prepare(
+			"INSERT INTO memories(id,agent_id,project,content,type,created_at,updated_at) VALUES (?,?,?,?,'fact',?,?)",
+		);
+		insert.run("hit", "writer", "alpha", "target", now, now);
+		insert.run("peer", "neighbor", "alpha", "peer", now, now);
+		const scope = header("writer", "alpha", "shared");
+		const candidates = {
+			candidates: [
+				{ id: "hit", source: "ka_traversal_pinned", effScore: 0.5, finalScore: 0.75, pathJson: "[]" },
+			] as const,
+			injectedIds: ["hit"],
+		};
+		expect(
+			domainCall(handle, "lineage.recordSessionCandidates", {
+				...scope,
+				requestId: "candidates",
+				input: { ...candidates, candidates: [...candidates.candidates] },
+			}),
+		).toEqual({ changed: 1 });
+		const fts = { ...scope, requestId: "hits", input: { memoryIds: ["hit", "hit", "peer"] } };
+		expect(domainCall(handle, "lineage.trackFts", fts)).toEqual({ changed: 2 });
+		expect(domainCall(handle, "lineage.trackFts", fts)).toEqual({ changed: 2 });
+		const score = { ...scope, requestId: "score-1", input: { feedback: { hit: 0.5 } } };
+		expect(domainCall(handle, "lineage.sessionFeedback", score)).toEqual({ changed: 1 });
+		expect(domainCall(handle, "lineage.sessionFeedback", score)).toEqual({ changed: 1 });
+		expect(
+			domainCall(handle, "lineage.sessionFeedback", {
+				...score,
+				requestId: "score-2",
+				input: { feedback: { hit: -0.5 } },
+			}),
+		).toEqual({ changed: 1 });
+		expect(() =>
+			domainCall(handle, "lineage.trackFts", {
+				...header("writer", "beta", "shared"),
+				requestId: "foreign-project",
+				input: { memoryIds: ["hit"] },
+			}),
+		).toThrow("AUTHORITY_CHANGED");
+		expect(
+			db
+				.prepare(
+					"SELECT agent_id,memory_id,source,rank,was_injected,final_score,fts_hit_count,agent_relevance_score,agent_feedback_count,path_json FROM session_memories",
+				)
+				.all(),
+		).toEqual([
+			{
+				agent_id: "writer",
+				memory_id: "hit",
+				source: "ka_traversal_pinned",
+				rank: 0,
+				was_injected: 1,
+				final_score: 0.75,
+				fts_hit_count: 2,
+				agent_relevance_score: 0,
+				agent_feedback_count: 2,
+				path_json: "[]",
+			},
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("only the matching fenced agent purge can admit transcript erasure", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

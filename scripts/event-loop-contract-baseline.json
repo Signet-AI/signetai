@@ -1527,7 +1527,7 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 3200,
+      "line": 3205,
       "api": "withReadDbAsync",
       "source": "const index = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -1535,7 +1535,7 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 3217,
+      "line": 3222,
       "api": "withReadDbAsync",
       "source": "const report = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -2205,41 +2205,6 @@
       "source": ".withReadDbAsync(",
       "category": "hot-path",
       "siteToken": "db:recall.final-candidates.hydrate"
-    },
-    {
-      "path": "recall/search/session-memories.ts",
-      "line": 31,
-      "api": "existsSync",
-      "source": "if (!sessionKey || candidates.length === 0 || !existsSync(getMemoryDbPath())) return;",
-      "category": "hot-path"
-    },
-    {
-      "path": "recall/search/session-memories.ts",
-      "line": 104,
-      "api": "existsSync",
-      "source": "if (!sessionKey || matchedIds.length === 0 || !existsSync(getMemoryDbPath())) return;",
-      "category": "hot-path"
-    },
-    {
-      "path": "recall/search/session-memories.ts",
-      "line": 108,
-      "api": "withWriteTx",
-      "source": "getDbAccessor().withWriteTx((db: import(\"../../db/owner/accessor\").WriteDb) => {",
-      "category": "hot-path"
-    },
-    {
-      "path": "recall/search/session-memories.ts",
-      "line": 188,
-      "api": "existsSync",
-      "source": "if (!sessionKey || Object.keys(feedback).length === 0 || !existsSync(getMemoryDbPath())) return;",
-      "category": "hot-path"
-    },
-    {
-      "path": "recall/search/session-memories.ts",
-      "line": 192,
-      "api": "withWriteTx",
-      "source": "getDbAccessor().withWriteTx((db: import(\"../../db/owner/accessor\").WriteDb) => {",
-      "category": "hot-path"
     },
     {
       "path": "recall/temporal/fallback.ts",

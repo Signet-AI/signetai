@@ -1,3 +1,4 @@
+import { localAllReadScope } from "@signet/core";
 import { initTestDbAccessor as initDbAccessor } from "../../../test-support/joined-accessor";
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -11,9 +12,30 @@ const TEST_DIR = join(tmpdir(), `signet-session-mem-test-${Date.now()}`);
 process.env.SIGNET_PATH = TEST_DIR;
 
 const { closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor");
-const { recordSessionCandidates, trackFtsHits, parseFeedback, recordAgentFeedbackInner } = await import(
-	"./session-memories"
-);
+const telemetry = await import("./session-memories");
+const { parseFeedback } = telemetry;
+function scope(agentId: string) {
+	return { agentId, project: null, readScope: localAllReadScope({ kind: "own", agentId: "default" }) };
+}
+function recordSessionCandidates(
+	session: string | undefined,
+	candidates: readonly import("./session-memories").SessionMemoryCandidate[],
+	injected: ReadonlySet<string>,
+	agentId = "default",
+) {
+	return telemetry.recordSessionCandidates(session, candidates, injected, scope(agentId));
+}
+function trackFtsHits(session: string | undefined, ids: readonly string[], agentId = "default") {
+	return telemetry.trackFtsHits(session, ids, scope(agentId));
+}
+function recordAgentFeedbackInner(
+	db: Parameters<typeof telemetry.recordAgentFeedbackInner>[0],
+	session: string,
+	scores: Readonly<Record<string, number>>,
+	agentId = "default",
+) {
+	telemetry.recordAgentFeedbackInner(db, session, scores, scope(agentId));
+}
 
 function ensureDir(path: string): void {
 	mkdirSync(path, { recursive: true });
@@ -285,7 +307,7 @@ describe("trackFtsHits", () => {
 			new Set(["mem-aaa-111"]),
 		);
 
-		trackFtsHits("session-fts-1", ["mem-aaa-111"]);
+		await trackFtsHits("session-fts-1", ["mem-aaa-111"]);
 
 		const testDb = openTestDb();
 		const rows = getSessionMemoryRows(testDb, "session-fts-1");
@@ -303,9 +325,9 @@ describe("trackFtsHits", () => {
 			new Set(["mem-aaa-111"]),
 		);
 
-		trackFtsHits("session-fts-2", ["mem-aaa-111"]);
-		trackFtsHits("session-fts-2", ["mem-aaa-111"]);
-		trackFtsHits("session-fts-2", ["mem-aaa-111"]);
+		await trackFtsHits("session-fts-2", ["mem-aaa-111"]);
+		await trackFtsHits("session-fts-2", ["mem-aaa-111"]);
+		await trackFtsHits("session-fts-2", ["mem-aaa-111"]);
 
 		const testDb = openTestDb();
 		const rows = getSessionMemoryRows(testDb, "session-fts-2");
@@ -328,9 +350,9 @@ describe("trackFtsHits", () => {
 			"agent-b",
 		);
 
-		trackFtsHits("session-fts-agent", ["mem-aaa-111"], "agent-a");
-		trackFtsHits("session-fts-agent", ["mem-aaa-111"], "agent-a");
-		trackFtsHits("session-fts-agent", ["mem-aaa-111"], "agent-b");
+		await trackFtsHits("session-fts-agent", ["mem-aaa-111"], "agent-a");
+		await trackFtsHits("session-fts-agent", ["mem-aaa-111"], "agent-a");
+		await trackFtsHits("session-fts-agent", ["mem-aaa-111"], "agent-b");
 
 		const testDb = openTestDb();
 		const rows = testDb
@@ -350,7 +372,7 @@ describe("trackFtsHits", () => {
 	});
 
 	it("creates fts_only rows for memories not in candidate pool", async () => {
-		trackFtsHits("session-fts-3", ["mem-bbb-222"]);
+		await trackFtsHits("session-fts-3", ["mem-bbb-222"]);
 
 		const testDb = openTestDb();
 		const rows = getSessionMemoryRows(testDb, "session-fts-3");
@@ -364,7 +386,7 @@ describe("trackFtsHits", () => {
 	});
 
 	it("bails on undefined sessionKey", async () => {
-		trackFtsHits(undefined, ["mem-aaa-111"]);
+		await trackFtsHits(undefined, ["mem-aaa-111"]);
 
 		const testDb = openTestDb();
 		const count = testDb.prepare("SELECT COUNT(*) as cnt FROM session_memories").get() as { cnt: number };
@@ -374,7 +396,7 @@ describe("trackFtsHits", () => {
 	});
 
 	it("bails on empty matchedIds", async () => {
-		trackFtsHits("session-fts-4", []);
+		await trackFtsHits("session-fts-4", []);
 
 		const testDb = openTestDb();
 		const count = testDb.prepare("SELECT COUNT(*) as cnt FROM session_memories").get() as { cnt: number };
@@ -390,7 +412,7 @@ describe("trackFtsHits", () => {
 			new Set(["mem-aaa-111"]),
 		);
 
-		trackFtsHits("session-fts-5", ["mem-aaa-111", "mem-bbb-222"]);
+		await trackFtsHits("session-fts-5", ["mem-aaa-111", "mem-bbb-222"]);
 
 		const testDb = openTestDb();
 		const rows = getSessionMemoryRows(testDb, "session-fts-5");

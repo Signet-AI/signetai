@@ -28,6 +28,8 @@ pub enum DomainParentOperation {
     InvalidateProposal(crate::memory_lineage::ProposalInvalidation),
     #[serde(rename = "lineage.invalidateImportedSource")]
     InvalidateImportedSource(crate::memory_lineage::ImportedSourceInvalidation),
+    #[serde(rename = "lineage.sessionFeedback")]
+    RecordSessionFeedback(RecordSessionFeedbackPayload),
     #[serde(rename = "lineage.temporal")]
     WriteTemporal(TemporalMemory),
     #[serde(rename = "lineage.deleteSource")]
@@ -238,6 +240,13 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
             result(crate::memory_lineage::invalidate_imported_source_in_tx(
                 tx, &permit, &input,
             ))
+        }
+        RecordSessionFeedback(input) => {
+            let permit =
+                authorize_write_in_tx(tx, DomainOperation::RecordSessionFeedback, &header)?;
+            result(
+                crate::memory_lineage::session_telemetry::record_path_feedback(tx, &permit, &input),
+            )
         }
         WriteTemporal(input) => {
             let permit = match input.proposal_id.as_deref() {

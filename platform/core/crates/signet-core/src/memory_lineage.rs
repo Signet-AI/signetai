@@ -7,6 +7,8 @@ use crate::executor::Tx;
 use crate::isolation_contract::IsolationErrorCode;
 use crate::{Error, Params, Value};
 
+pub(crate) mod session_telemetry;
+
 fn not_found() -> Error {
     Error::Isolation(IsolationErrorCode::NotFound)
 }
@@ -1753,9 +1755,33 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_invalidation,
         invalidate_lineage
     ),
-    domain_registration!(RecordSessionCandidates, ChangedRows, "memory_lineage"),
-    domain_registration!(TrackSessionFts, ChangedRows, "memory_lineage"),
-    domain_registration!(RecordSessionFeedback, ChangedRows, "memory_lineage"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        RecordSessionCandidates,
+        ChangedRows,
+        "memory_lineage",
+        session_telemetry::authorize_candidates,
+        session_telemetry::record_candidates
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        TrackSessionFts,
+        ChangedRows,
+        "memory_lineage",
+        session_telemetry::authorize_fts,
+        session_telemetry::track_fts
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        RecordSessionFeedback,
+        ChangedRows,
+        "memory_lineage",
+        session_telemetry::authorize_feedback,
+        session_telemetry::record_feedback
+    ),
     domain_registration!(SaveAggregateMemory, AggregateSaveResult, "memory_lineage"),
     domain_registration!(
         Write,

@@ -3,7 +3,7 @@ import type { DependencyType } from "@signet/core";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 import { applyOntologyOperationBatchInTx } from "../../ontology/proposals/proposals";
-import { recordAgentFeedbackInner } from "../search/session-memories";
+import { recordAgentFeedbackInner, type SessionMemoryScope } from "../search/session-memories";
 
 export interface FeedbackPath {
 	readonly entityIds: ReadonlyArray<string>;
@@ -594,7 +594,7 @@ export function recordPathFeedback(
 	input: {
 		readonly author: WriteAuthor;
 		readonly sessionKey: string;
-		readonly agentId: string;
+		readonly scope: SessionMemoryScope;
 		readonly ratings: Readonly<Record<string, number>>;
 		readonly paths?: unknown;
 		readonly rewards?: unknown;
@@ -612,16 +612,16 @@ export function recordPathFeedback(
 
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	return accessor.withWriteTx((db: WriteDb) => {
-		recordAgentFeedbackInner(db, input.sessionKey, input.ratings, input.agentId);
+		recordAgentFeedbackInner(db, input.sessionKey, input.ratings, input.scope);
 		const ts = new Date().toISOString();
 		const ids = Object.keys(input.ratings);
-		const sessionData = loadSessionData(db, input.sessionKey, input.agentId, ids);
+		const sessionData = loadSessionData(db, input.sessionKey, input.scope.agentId, ids);
 		const sessionIds = sessionData.sessionIds;
 		const storedById = sessionData.storedById;
 		db.prepare(
 			`INSERT OR IGNORE INTO path_feedback_sessions (agent_id, session_key, created_at)
 			 VALUES (?, ?, ?)`,
-		).run(input.agentId, input.sessionKey, ts);
+		).run(input.scope.agentId, input.sessionKey, ts);
 
 		let accepted = 0;
 		let propagated = 0;
@@ -633,7 +633,7 @@ export function recordPathFeedback(
 			if (!sessionIds.has(memoryId)) continue;
 			accepted++;
 			const rating = clamp(ratingRaw, -1, 1);
-			const path = pathById.get(memoryId) ?? storedById.get(memoryId) ?? inferPath(db, memoryId, input.agentId);
+			const path = pathById.get(memoryId) ?? storedById.get(memoryId) ?? inferPath(db, memoryId, input.scope.agentId);
 			if (!path) continue;
 			const reward = rewardById.get(memoryId) ?? normalizeReward(null);
 			const score = rewardScore(reward);
@@ -651,7 +651,7 @@ export function recordPathFeedback(
 				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			).run(
 				crypto.randomUUID(),
-				input.agentId,
+				input.scope.agentId,
 				input.sessionKey,
 				memoryId,
 				hash,
@@ -664,9 +664,9 @@ export function recordPathFeedback(
 				reward.deadEnd,
 				ts,
 			);
-			upsertPathStats(db, input.agentId, hash, path, rating, score, cfg, ts);
-			updateAspects(db, input.agentId, path, rating, cfg, ts);
-			dependenciesUpdated += updateDependencies(db, input.agentId, path, rating, cfg, {
+			upsertPathStats(db, input.scope.agentId, hash, path, rating, score, cfg, ts);
+			updateAspects(db, input.scope.agentId, path, rating, cfg, ts);
+			dependenciesUpdated += updateDependencies(db, input.scope.agentId, path, rating, cfg, {
 				memoryId,
 				author: input.author,
 				sessionKey: input.sessionKey,
@@ -681,7 +681,7 @@ export function recordPathFeedback(
 
 		const entities = [...entitySet];
 		if (entities.length > 0) {
-			updateEntityStats(db, input.agentId, input.sessionKey, entities, ts);
+			updateEntityStats(db, input.scope.agentId, input.sessionKey, entities, ts);
 		}
 		const pairs: Array<readonly [string, string]> = [];
 		for (let i = 0; i < entities.length; i++) {
@@ -693,12 +693,12 @@ export function recordPathFeedback(
 			}
 		}
 		if (pairs.length > 0) {
-			updatePairStats(db, input.agentId, input.sessionKey, pairs, ts);
+			updatePairStats(db, input.scope.agentId, input.sessionKey, pairs, ts);
 		}
-		const total = sessionCount(db, input.agentId);
+		const total = sessionCount(db, input.scope.agentId);
 		let cooccurrenceUpdated = 0;
 		for (const [source, target] of pairs) {
-			const promoted = maybePromotePair(db, input.agentId, source, target, total, cfg, {
+			const promoted = maybePromotePair(db, input.scope.agentId, source, target, total, cfg, {
 				memoryIds: positiveMemoryIds,
 				author: input.author,
 				sessionKey: input.sessionKey,

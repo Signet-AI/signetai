@@ -11,6 +11,7 @@ const { initDbAccessor, closeDbAccessor } = await import("../../db/owner/accesso
 const { recordSessionCandidates, trackFtsHits } = await import("./session-memories");
 const { handleSessionStart } = await import("../../http/hooks/hooks");
 const BENCH_SCOPE = localAllReadScope({ kind: "own", agentId: "default" });
+const TELEMETRY_SCOPE = { agentId: "default", project: null, readScope: BENCH_SCOPE };
 
 function setupDb(memoryCount: number): void {
 	const dbPath = join(TEST_DIR, "memory", "memories.db");
@@ -130,13 +131,13 @@ const r30 = await bench(
 		const key = `bench-session-${sessionCounter++}`;
 		const candidates = makeCandidates(30);
 		const injected = new Set(candidates.slice(0, 15).map((c) => c.id));
-		recordSessionCandidates(key, candidates, injected);
+		return recordSessionCandidates(key, candidates, injected, TELEMETRY_SCOPE);
 	},
 	ITERS,
 );
 printResult(r30);
 
-closeDbAccessor();
+await closeDbAccessor();
 setupDb(200);
 sessionCounter = 0;
 
@@ -146,31 +147,36 @@ const r100 = await bench(
 		const key = `bench-heavy-${sessionCounter++}`;
 		const candidates = makeCandidates(100);
 		const injected = new Set(candidates.slice(0, 30).map((c) => c.id));
-		recordSessionCandidates(key, candidates, injected);
+		return recordSessionCandidates(key, candidates, injected, TELEMETRY_SCOPE);
 	},
 	ITERS,
 );
 printResult(r100);
 
-closeDbAccessor();
+await closeDbAccessor();
 setupDb(100);
 sessionCounter = 0;
 
 const preCandidates = makeCandidates(30);
-recordSessionCandidates("bench-fts-session", preCandidates, new Set(preCandidates.slice(0, 15).map((c) => c.id)));
+await recordSessionCandidates(
+	"bench-fts-session",
+	preCandidates,
+	new Set(preCandidates.slice(0, 15).map((c) => c.id)),
+	TELEMETRY_SCOPE,
+);
 
 const rFts = await bench(
 	"trackFtsHits (10 mixed: 5 existing + 5 new)",
 	() => {
 		const existing = preCandidates.slice(0, 5).map((c) => c.id);
 		const newOnes = Array.from({ length: 5 }, (_, i) => `mem-bench-fts-new-${sessionCounter++}-${i}`);
-		trackFtsHits("bench-fts-session", [...existing, ...newOnes]);
+		return trackFtsHits("bench-fts-session", [...existing, ...newOnes], TELEMETRY_SCOPE);
 	},
 	ITERS,
 );
 printResult(rFts);
 
-closeDbAccessor();
+await closeDbAccessor();
 setupDb(50);
 writeFileSync(join(TEST_DIR, "agent.yaml"), "version: 1\n");
 
@@ -200,7 +206,7 @@ const rWithRecording = await bench(
 );
 printResult(rWithRecording);
 
-closeDbAccessor();
+await closeDbAccessor();
 setupDb(50);
 writeFileSync(join(TEST_DIR, "agent.yaml"), "version: 1\n");
 
@@ -263,7 +269,7 @@ for (const t of thresholds) {
 	const icon = pass ? "PASS" : "FAIL";
 	console.log(`  [${icon}] ${t.name}: ${t.actual.toFixed(3)}ms (limit: ${t.limit}ms)`);
 }
-closeDbAccessor();
+await closeDbAccessor();
 if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
 
 console.log(`\n  ${allPassed ? "All thresholds passed." : "THRESHOLD VIOLATIONS DETECTED."}\n`);

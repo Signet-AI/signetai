@@ -8060,6 +8060,23 @@
           "additionalProperties": false,
           "properties": {
             "input": {
+              "$ref": "#/components/schemas/RecordSessionFeedbackPayload"
+            },
+            "op": {
+              "const": "lineage.sessionFeedback",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
               "$ref": "#/components/schemas/TemporalMemory"
             },
             "op": {
@@ -18414,6 +18431,16 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "reader": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReaderInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -18432,6 +18459,16 @@
             "type": "number"
           },
           "type": "object"
+        },
+        "reader": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReaderInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -21805,6 +21842,16 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "reader": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReaderInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
