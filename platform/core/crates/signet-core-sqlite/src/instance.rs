@@ -285,7 +285,7 @@ impl Instance {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         let cleanup = self.conn.end_maintenance_budget();
         match result {
-            Ok(result) => cleanup.and(result),
+            Ok(result) => result.or_else(|error| cleanup.and(Err(error))),
             Err(panic) => std::panic::resume_unwind(panic),
         }
     }
