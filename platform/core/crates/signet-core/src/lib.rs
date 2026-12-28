@@ -1,7 +1,12 @@
 #![forbid(unsafe_code)]
 
+pub mod agent_removal;
+pub mod capture_jobs;
 pub mod compartment_cache;
 pub mod compartments;
+pub mod domain_authority;
+pub mod domain_contract;
+pub mod domain_types;
 pub mod error;
 pub mod executor;
 pub mod fts;
@@ -15,7 +20,11 @@ pub mod isolation_relabel;
 pub mod isolation_scope;
 pub mod isolation_search;
 pub mod isolation_shards;
+pub mod jobs;
+pub mod memory_heads;
+pub mod memory_lineage;
 pub mod memory_provenance;
+pub mod memory_write;
 pub mod migrations;
 pub mod normalization;
 pub mod ordering;

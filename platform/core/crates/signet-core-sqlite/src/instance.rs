@@ -219,6 +219,63 @@ impl Instance {
         }
     }
 
+    pub fn domain_call(
+        &mut self,
+        request: &signet_core::domain_contract::DomainRequest,
+        fingerprint: &str,
+        admission: Option<&signet_core::maintenance_contract::OwnerAdmission>,
+    ) -> Result<serde_json::Value> {
+        use signet_core::{
+            domain_authority, domain_contract::DomainRequest, executor,
+            maintenance_contract::MaintenanceBudget,
+        };
+        match request {
+            DomainRequest::Write(request) => {
+                let operation = request.operation.operation();
+                let header = request.header();
+                let budget = MaintenanceBudget {
+                    deadline_ms: header.deadline_ms,
+                    ..MaintenanceBudget::default()
+                }
+                .admitted(admission)?;
+                budget.validate()?;
+                self.guard_maintenance(|instance| {
+                    instance.in_job(&budget, |instance| {
+                        executor::run_permitted_write(
+                            &mut instance.conn,
+                            instance.epoch,
+                            Some(&header.request_id),
+                            operation.name(),
+                            fingerprint,
+                            &header.now,
+                            |tx| {
+                                let permit = domain_authority::authorize_write_in_tx(
+                                    tx, operation, &header,
+                                )?;
+                                request.operation.authorize(tx, &permit)?;
+                                Ok(permit)
+                            },
+                            |tx, permit| request.operation.execute(tx, &permit),
+                        )
+                    })
+                })
+            }
+            DomainRequest::Read(request) => {
+                let header = request.header();
+                let operation = request.operation.operation();
+                let budget = MaintenanceBudget::default().admitted(admission)?;
+                self.in_job(&budget, |instance| {
+                    executor::run_read(&mut instance.conn, |tx| {
+                        let permit =
+                            domain_authority::authorize_read_in_tx(tx, operation, &header)?;
+                        request.operation.authorize(tx, &permit)?;
+                        request.operation.execute(tx, &permit)
+                    })
+                })
+            }
+        }
+    }
+
     fn in_job<R>(
         &mut self,
         budget: &signet_core::maintenance_contract::MaintenanceBudget,
@@ -228,7 +285,7 @@ impl Instance {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         let cleanup = self.conn.end_maintenance_budget();
         match result {
-            Ok(result) => result.or_else(|error| cleanup.and(Err(error))),
+            Ok(result) => cleanup.and(result),
             Err(panic) => std::panic::resume_unwind(panic),
         }
     }

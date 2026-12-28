@@ -528,3 +528,5 @@ export class Connection {
 		this.cache.clear();
 	}
 }
+
+export * from "./domain.ts";

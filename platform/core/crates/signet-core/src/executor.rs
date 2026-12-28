@@ -382,6 +382,29 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
     authorize: impl FnOnce(&mut Tx<'_>) -> Result<()>,
     f: impl FnOnce(&mut Tx<'_>) -> Result<R>,
 ) -> Result<R> {
+    run_permitted_write(
+        conn,
+        epoch,
+        request_id,
+        op,
+        fingerprint,
+        now,
+        authorize,
+        |tx, ()| f(tx),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_permitted_write<A, R: Serialize + DeserializeOwned>(
+    conn: &mut dyn Connection,
+    epoch: u64,
+    request_id: Option<&str>,
+    op: &str,
+    fingerprint: &str,
+    now: &str,
+    authorize: impl FnOnce(&mut Tx<'_>) -> Result<A>,
+    f: impl FnOnce(&mut Tx<'_>, A) -> Result<R>,
+) -> Result<R> {
     if op.is_empty() || request_id.is_some_and(str::is_empty) {
         return Err(Error::Invalid(
             "operation and request id must not be empty".into(),
@@ -396,7 +419,7 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
     };
     transaction(conn, mode, |conn| {
         crate::ordering::check_epoch(conn, epoch)?;
-        authorize(&mut Tx {
+        let permit = authorize(&mut Tx {
             conn,
             validity: None,
         })?;
@@ -424,10 +447,13 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
         {
             return Ok(result);
         }
-        let result = f(&mut Tx {
-            conn,
-            validity: None,
-        })?;
+        let result = f(
+            &mut Tx {
+                conn,
+                validity: None,
+            },
+            permit,
+        )?;
         if let Some(id) = request_id {
             let encoded =
                 rmp_serde::to_vec_named(&result).map_err(|e| Error::Invalid(e.to_string()))?;

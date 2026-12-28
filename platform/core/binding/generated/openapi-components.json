@@ -1,5 +1,24 @@
 {
   "schemas": {
+    "AckHeadPublicationPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "contentHash": {
+          "type": "string"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "contentHash"
+      ],
+      "title": "AckHeadPublicationPayload",
+      "type": "object"
+    },
     "Admission": {
       "oneOf": [
         {
@@ -42,6 +61,59 @@
       "title": "AdmissionState",
       "type": "string"
     },
+    "AdmitDocumentJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptCap": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input": {
+          "$ref": "#/components/schemas/DocumentInput"
+        }
+      },
+      "required": [
+        "input",
+        "attemptCap"
+      ],
+      "title": "AdmitDocumentJobPayload",
+      "type": "object"
+    },
+    "AdvanceDocumentJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "stage": {
+          "$ref": "#/components/schemas/DocumentStage"
+        }
+      },
+      "required": [
+        "stage"
+      ],
+      "title": "AdvanceDocumentJobPayload",
+      "type": "object"
+    },
+    "AgentArchive": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "rosterRemoved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agentId",
+        "archived",
+        "rosterRemoved"
+      ],
+      "title": "AgentArchive",
+      "type": "object"
+    },
     "AgentPolicyResult": {
       "additionalProperties": false,
       "properties": {
@@ -71,6 +143,23 @@
       ],
       "title": "AllCompartments",
       "type": "string"
+    },
+    "AnswerReflectionPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "answer": {
+          "$ref": "#/components/schemas/MemoryInput"
+        },
+        "reflectionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reflectionId",
+        "answer"
+      ],
+      "title": "AnswerReflectionPayload",
+      "type": "object"
     },
     "ApiKeyCreateBody": {
       "additionalProperties": false,
@@ -172,6 +261,61 @@
       ],
       "title": "ApiKeyRole",
       "type": "string"
+    },
+    "ApplyBoardRecipientPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "recipientAgentId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "recipientAgentId"
+      ],
+      "title": "ApplyBoardRecipientPayload",
+      "type": "object"
+    },
+    "ApplyDocumentChunkPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/components/schemas/DomainDocumentChunk"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "ApplyDocumentChunkPayload",
+      "type": "object"
+    },
+    "ApplyMemoryEmbeddingPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/EmbeddingUpdate"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "title": "ApplyMemoryEmbeddingPayload",
+      "type": "object"
+    },
+    "ArchiveAndRemoveAgentPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ArchiveAndRemoveAgentPayload",
+      "type": "object"
     },
     "AttributedMemory": {
       "properties": {
@@ -502,6 +646,23 @@
       "title": "BackfillHintsBody",
       "type": "object"
     },
+    "BeginAgentPurgePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "removeRoster": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "jobId",
+        "removeRoster"
+      ],
+      "title": "BeginAgentPurgePayload",
+      "type": "object"
+    },
     "BlackBoxEvent": {
       "properties": {
         "at": {
@@ -750,6 +911,114 @@
       "title": "BlackBoxSessionSummary",
       "type": "object"
     },
+    "BoardLease": {
+      "additionalProperties": false,
+      "properties": {
+        "lease": {
+          "$ref": "#/components/schemas/LeaseWitness"
+        },
+        "postId": {
+          "type": "string"
+        },
+        "recipients": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/DomainScope"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "lease",
+        "scope",
+        "threadId",
+        "postId",
+        "recipients"
+      ],
+      "title": "BoardLease",
+      "type": "object"
+    },
+    "BoardOutcome": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "retryAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason",
+            "retryAt"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "BoardOutcome"
+    },
+    "BoardProjectionDeletion": {
+      "additionalProperties": false,
+      "properties": {
+        "postIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "postIds"
+      ],
+      "title": "BoardProjectionDeletion",
+      "type": "object"
+    },
+    "CancelDomainJobsPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/components/schemas/MemoryJobKind"
+        },
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "kind",
+        "page"
+      ],
+      "title": "CancelDomainJobsPayload",
+      "type": "object"
+    },
     "Cancellation": {
       "enum": [
         "pending",
@@ -758,6 +1027,178 @@
       ],
       "title": "Cancellation",
       "type": "string"
+    },
+    "CandidateSource": {
+      "enum": [
+        "recall",
+        "fts",
+        "graph"
+      ],
+      "title": "CandidateSource",
+      "type": "string"
+    },
+    "CaptureCompletion": {
+      "additionalProperties": false,
+      "properties": {
+        "auditPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceFormat": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceMtimeMs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sourceSha256": {
+          "type": "string"
+        },
+        "sourceSizeBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "supersedesLiveIndex": {
+          "type": "boolean"
+        },
+        "transcriptId": {
+          "type": "string"
+        },
+        "upload": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/HookSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "transcriptId",
+        "sourceSha256",
+        "supersedesLiveIndex"
+      ],
+      "title": "CaptureCompletion",
+      "type": "object"
+    },
+    "CaptureInput": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptCap": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "capturedAt": {
+          "type": "string"
+        },
+        "endedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "type": "string"
+        },
+        "rawTranscript": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sourceIdentity": {
+          "type": "string"
+        },
+        "transcript": {
+          "type": "string"
+        },
+        "transcriptPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "harness",
+        "sessionId",
+        "sourceIdentity",
+        "transcript",
+        "capturedAt",
+        "attemptCap"
+      ],
+      "title": "CaptureInput",
+      "type": "object"
+    },
+    "CaptureLease": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptCap": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "capture": {
+          "$ref": "#/components/schemas/CaptureInput"
+        },
+        "lease": {
+          "$ref": "#/components/schemas/LeaseWitness"
+        },
+        "lifecycleToken": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/DomainScope"
+        }
+      },
+      "required": [
+        "lease",
+        "scope",
+        "capture",
+        "lifecycleToken",
+        "attempts",
+        "attemptCap"
+      ],
+      "title": "CaptureLease",
+      "type": "object"
+    },
+    "ChangedRows": {
+      "additionalProperties": false,
+      "properties": {
+        "changed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "changed"
+      ],
+      "title": "ChangedRows",
+      "type": "object"
     },
     "CheckFtsBody": {
       "additionalProperties": false,
@@ -841,6 +1282,35 @@
         "createdAt"
       ],
       "title": "CheckpointRow",
+      "type": "object"
+    },
+    "ChunkEmbedding": {
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "storeId": {
+          "type": "string"
+        },
+        "vector": {
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "model",
+        "storeId",
+        "profileId",
+        "vector"
+      ],
+      "title": "ChunkEmbedding",
       "type": "object"
     },
     "ClassificationDefinition": {
@@ -2639,6 +3109,90 @@
         }
       ],
       "title": "CliTelemetryValue"
+    },
+    "CommitLiveCaptureTurnPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {
+          "$ref": "#/components/schemas/LiveTurnCommit"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "title": "CommitLiveCaptureTurnPayload",
+      "type": "object"
+    },
+    "CommitMemoryCompactionPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/components/schemas/CompactionInput"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "CommitMemoryCompactionPayload",
+      "type": "object"
+    },
+    "CommitMemoryHeadPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/components/schemas/HeadCommit"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "CommitMemoryHeadPayload",
+      "type": "object"
+    },
+    "CompactionInput": {
+      "additionalProperties": false,
+      "properties": {
+        "capturedAt": {
+          "type": "string"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "harness": {
+          "type": "string"
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "summaryId": {
+          "type": "string"
+        },
+        "transcriptHash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "summaryId",
+        "capturedAt",
+        "generation",
+        "transcriptHash",
+        "summary",
+        "harness"
+      ],
+      "title": "CompactionInput",
+      "type": "object"
     },
     "CompartmentRef": {
       "anyOf": [
@@ -5468,6 +6022,83 @@
       "title": "DeduplicateBody",
       "type": "object"
     },
+    "DeduplicateMemoryPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "duplicates": {
+          "items": {
+            "$ref": "#/components/schemas/MemoryVersion"
+          },
+          "type": "array"
+        },
+        "keeper": {
+          "$ref": "#/components/schemas/MemoryVersion"
+        }
+      },
+      "required": [
+        "keeper",
+        "duplicates"
+      ],
+      "title": "DeduplicateMemoryPayload",
+      "type": "object"
+    },
+    "DeferCaptureJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "retryAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "retryAt"
+      ],
+      "title": "DeferCaptureJobPayload",
+      "type": "object"
+    },
+    "DeleteDocumentJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "documentId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "documentId"
+      ],
+      "title": "DeleteDocumentJobPayload",
+      "type": "object"
+    },
+    "DocumentAdmission": {
+      "additionalProperties": false,
+      "properties": {
+        "deduplicated": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "jobId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/components/schemas/DocumentStatus"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "deduplicated"
+      ],
+      "title": "DocumentAdmission",
+      "type": "object"
+    },
     "DocumentChunk": {
       "properties": {
         "authorUserId": {
@@ -5504,6 +6135,135 @@
       ],
       "title": "DocumentChunk",
       "type": "object"
+    },
+    "DocumentInput": {
+      "additionalProperties": false,
+      "properties": {
+        "connectorId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contentType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/components/schemas/DocumentSource"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "source"
+      ],
+      "title": "DocumentInput",
+      "type": "object"
+    },
+    "DocumentLease": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptCap": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "document": {
+          "$ref": "#/components/schemas/DocumentInput"
+        },
+        "lease": {
+          "$ref": "#/components/schemas/LeaseWitness"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/DomainScope"
+        }
+      },
+      "required": [
+        "lease",
+        "scope",
+        "document",
+        "attempts",
+        "attemptCap"
+      ],
+      "title": "DocumentLease",
+      "type": "object"
+    },
+    "DocumentOutcome": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "chunkCount": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "completed",
+              "type": "string"
+            },
+            "memoryCount": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "chunkCount",
+            "memoryCount"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "permanent": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason",
+            "permanent"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "DocumentOutcome"
     },
     "DocumentRow": {
       "properties": {
@@ -5601,6 +6361,133 @@
       "title": "DocumentRow",
       "type": "object"
     },
+    "DocumentSource": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "url",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "file",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "DocumentSource"
+    },
+    "DocumentStage": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "fetching",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "extracting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "chunkCount": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "contentHash": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "indexing",
+              "type": "string"
+            },
+            "rawContent": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "rawContent",
+            "contentHash",
+            "chunkCount"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "DocumentStage"
+    },
+    "DocumentStatus": {
+      "enum": [
+        "queued",
+        "fetching",
+        "extracting",
+        "indexing",
+        "done",
+        "failed",
+        "deleted"
+      ],
+      "title": "DocumentStatus",
+      "type": "string"
+    },
     "DocumentsMode": {
       "enum": [
         "list",
@@ -5683,6 +6570,1712 @@
       ],
       "title": "DocumentsResponse"
     },
+    "DomainActor": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "principal",
+              "type": "string"
+            },
+            "principal": {
+              "$ref": "#/components/schemas/IsolationPrincipal"
+            }
+          },
+          "required": [
+            "kind",
+            "principal"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "continuation": {
+              "$ref": "#/components/schemas/DomainContinuation"
+            },
+            "kind": {
+              "const": "continuation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "continuation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "scheduler",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "DomainActor"
+    },
+    "DomainContinuation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "document",
+              "type": "string"
+            },
+            "lease": {
+              "$ref": "#/components/schemas/LeaseWitness"
+            }
+          },
+          "required": [
+            "kind",
+            "lease"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "hints",
+              "type": "string"
+            },
+            "lease": {
+              "$ref": "#/components/schemas/LeaseWitness"
+            }
+          },
+          "required": [
+            "kind",
+            "lease"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "capture",
+              "type": "string"
+            },
+            "lease": {
+              "$ref": "#/components/schemas/LeaseWitness"
+            },
+            "lifecycleToken": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "lease",
+            "lifecycleToken"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "board",
+              "type": "string"
+            },
+            "lease": {
+              "$ref": "#/components/schemas/LeaseWitness"
+            }
+          },
+          "required": [
+            "kind",
+            "lease"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "DomainContinuation"
+    },
+    "DomainDocumentChunk": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "contentHash": {
+          "type": "string"
+        },
+        "embedding": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ChunkEmbedding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "endOffset": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ordinal": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startOffset": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ordinal",
+        "startOffset",
+        "endOffset",
+        "content",
+        "contentHash"
+      ],
+      "title": "DomainDocumentChunk",
+      "type": "object"
+    },
+    "DomainEvidenceKind": {
+      "enum": [
+        "memory",
+        "transcript",
+        "summary",
+        "artifact",
+        "document",
+        "claim",
+        "attribute"
+      ],
+      "title": "DomainEvidenceKind",
+      "type": "string"
+    },
+    "DomainJobStatus": {
+      "enum": [
+        "pending",
+        "processing",
+        "dropped",
+        "leased",
+        "deferred",
+        "completed",
+        "failed",
+        "dead",
+        "cancelled",
+        "quarantined"
+      ],
+      "title": "DomainJobStatus",
+      "type": "string"
+    },
+    "DomainOperation": {
+      "enum": [
+        "memory.remember",
+        "memory.modify",
+        "memory.forget",
+        "memory.recover",
+        "memory.supersede",
+        "memory.recordAccess",
+        "memory.applyEmbedding",
+        "memory.deduplicate",
+        "memory.forgetStaleBatch",
+        "memory.setEmbeddingModel",
+        "memory.retireLegacyExtraction",
+        "memory.answerReflection",
+        "lineage.invalidate",
+        "lineage.recordSessionCandidates",
+        "lineage.trackFts",
+        "lineage.sessionFeedback",
+        "memory.saveAggregate",
+        "memory.commitCompaction",
+        "memory.purgeAuthoredPage",
+        "head.commit",
+        "head.read",
+        "head.inspect",
+        "head.publicationPlan",
+        "head.ackPublication",
+        "agent.setArchived",
+        "agent.archiveAndRemove",
+        "agent.purgeBegin",
+        "agent.purgeNext",
+        "agent.purgeFinish",
+        "agent.purgeFail",
+        "agent.purgeStatus",
+        "memory.retentionPage",
+        "job.admitDocument",
+        "job.leaseDocument",
+        "job.advanceDocument",
+        "job.applyDocumentChunk",
+        "job.settleDocument",
+        "job.deleteDocument",
+        "job.enqueueHints",
+        "job.leaseHints",
+        "job.renewHints",
+        "job.settleHints",
+        "job.releaseHints",
+        "job.failHints",
+        "job.recoverHints",
+        "job.cancel",
+        "job.requeue",
+        "job.prune",
+        "job.leaseBoardProjection",
+        "job.applyBoardRecipient",
+        "job.settleBoardProjection",
+        "job.recoverBoardProjections",
+        "capture.lease",
+        "capture.enqueue",
+        "capture.enqueueHook",
+        "capture.recordLivePrompt",
+        "capture.promote",
+        "capture.scheduleLiveIndex",
+        "capture.dropConflictingTurn",
+        "capture.recover",
+        "capture.settleUpload",
+        "capture.requeueQuarantined",
+        "capture.retryDead",
+        "capture.commitLiveTurn",
+        "capture.finish",
+        "capture.fail",
+        "capture.release",
+        "capture.drop",
+        "capture.defer",
+        "capture.scrub"
+      ],
+      "title": "DomainOperation",
+      "type": "string"
+    },
+    "DomainPage": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "limit"
+      ],
+      "title": "DomainPage",
+      "type": "object"
+    },
+    "DomainProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "changed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "changed",
+        "complete"
+      ],
+      "title": "DomainProgress",
+      "type": "object"
+    },
+    "DomainReadHeader": {
+      "additionalProperties": false,
+      "properties": {
+        "reader": {
+          "$ref": "#/components/schemas/ReaderInput"
+        },
+        "target": {
+          "$ref": "#/components/schemas/DomainScope"
+        }
+      },
+      "required": [
+        "reader",
+        "target"
+      ],
+      "title": "DomainReadHeader",
+      "type": "object"
+    },
+    "DomainReadOperation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ReadMemoryHeadPayload"
+            },
+            "op": {
+              "const": "head.read",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/InspectMemoryHeadPayload"
+            },
+            "op": {
+              "const": "head.inspect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/PlanHeadPublicationPayload"
+            },
+            "op": {
+              "const": "head.publicationPlan",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ReadAgentPurgePayload"
+            },
+            "op": {
+              "const": "agent.purgeStatus",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "DomainReadOperation"
+    },
+    "DomainReadRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "$ref": "#/components/schemas/DomainReadOperation"
+        },
+        "reader": {
+          "$ref": "#/components/schemas/ReaderInput"
+        },
+        "target": {
+          "$ref": "#/components/schemas/DomainScope"
+        }
+      },
+      "required": [
+        "reader",
+        "target",
+        "operation"
+      ],
+      "title": "DomainReadRequest",
+      "type": "object"
+    },
+    "DomainScope": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "compartmentId": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agentId"
+      ],
+      "title": "DomainScope",
+      "type": "object"
+    },
+    "DomainTarget": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "workspace",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            },
+            "scope": {
+              "$ref": "#/components/schemas/DomainScope"
+            }
+          },
+          "required": [
+            "kind",
+            "scope"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "DomainTarget"
+    },
+    "DomainVisibility": {
+      "enum": [
+        "global",
+        "archived",
+        "project",
+        "private"
+      ],
+      "title": "DomainVisibility",
+      "type": "string"
+    },
+    "DomainWriteHeader": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "$ref": "#/components/schemas/DomainActor"
+        },
+        "deadlineMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/components/schemas/DomainTarget"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "deadlineMs",
+        "actor",
+        "target"
+      ],
+      "title": "DomainWriteHeader",
+      "type": "object"
+    },
+    "DomainWriteOperation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RememberMemoryPayload"
+            },
+            "op": {
+              "const": "memory.remember",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ModifyMemoryPayload"
+            },
+            "op": {
+              "const": "memory.modify",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ForgetMemoryPayload"
+            },
+            "op": {
+              "const": "memory.forget",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecoverMemoryPayload"
+            },
+            "op": {
+              "const": "memory.recover",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/SupersedeMemoryPayload"
+            },
+            "op": {
+              "const": "memory.supersede",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecordMemoryAccessPayload"
+            },
+            "op": {
+              "const": "memory.recordAccess",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ApplyMemoryEmbeddingPayload"
+            },
+            "op": {
+              "const": "memory.applyEmbedding",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/DeduplicateMemoryPayload"
+            },
+            "op": {
+              "const": "memory.deduplicate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ForgetStaleMemoryBatchPayload"
+            },
+            "op": {
+              "const": "memory.forgetStaleBatch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/SetMemoryEmbeddingModelPayload"
+            },
+            "op": {
+              "const": "memory.setEmbeddingModel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RetireLegacyExtractionPayload"
+            },
+            "op": {
+              "const": "memory.retireLegacyExtraction",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/AnswerReflectionPayload"
+            },
+            "op": {
+              "const": "memory.answerReflection",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/InvalidateMemoryLineagePayload"
+            },
+            "op": {
+              "const": "lineage.invalidate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecordSessionCandidatesPayload"
+            },
+            "op": {
+              "const": "lineage.recordSessionCandidates",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/TrackSessionFtsPayload"
+            },
+            "op": {
+              "const": "lineage.trackFts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecordSessionFeedbackPayload"
+            },
+            "op": {
+              "const": "lineage.sessionFeedback",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/SaveAggregateMemoryPayload"
+            },
+            "op": {
+              "const": "memory.saveAggregate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/CommitMemoryCompactionPayload"
+            },
+            "op": {
+              "const": "memory.commitCompaction",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/PurgeAuthoredMemoryPagePayload"
+            },
+            "op": {
+              "const": "memory.purgeAuthoredPage",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/CommitMemoryHeadPayload"
+            },
+            "op": {
+              "const": "head.commit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/AckHeadPublicationPayload"
+            },
+            "op": {
+              "const": "head.ackPublication",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/SetAgentArchivedPayload"
+            },
+            "op": {
+              "const": "agent.setArchived",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ArchiveAndRemoveAgentPayload"
+            },
+            "op": {
+              "const": "agent.archiveAndRemove",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/BeginAgentPurgePayload"
+            },
+            "op": {
+              "const": "agent.purgeBegin",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/NextAgentPurgePayload"
+            },
+            "op": {
+              "const": "agent.purgeNext",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/FinishAgentPurgePayload"
+            },
+            "op": {
+              "const": "agent.purgeFinish",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/FailAgentPurgePayload"
+            },
+            "op": {
+              "const": "agent.purgeFail",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RetainMemoryPagePayload"
+            },
+            "op": {
+              "const": "memory.retentionPage",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/AdmitDocumentJobPayload"
+            },
+            "op": {
+              "const": "job.admitDocument",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/LeaseDocumentJobPayload"
+            },
+            "op": {
+              "const": "job.leaseDocument",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/AdvanceDocumentJobPayload"
+            },
+            "op": {
+              "const": "job.advanceDocument",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ApplyDocumentChunkPayload"
+            },
+            "op": {
+              "const": "job.applyDocumentChunk",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/SettleDocumentJobPayload"
+            },
+            "op": {
+              "const": "job.settleDocument",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/DeleteDocumentJobPayload"
+            },
+            "op": {
+              "const": "job.deleteDocument",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/EnqueueHintJobPayload"
+            },
+            "op": {
+              "const": "job.enqueueHints",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/LeaseHintJobPayload"
+            },
+            "op": {
+              "const": "job.leaseHints",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RenewHintJobPayload"
+            },
+            "op": {
+              "const": "job.renewHints",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/SettleHintJobPayload"
+            },
+            "op": {
+              "const": "job.settleHints",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ReleaseHintJobPayload"
+            },
+            "op": {
+              "const": "job.releaseHints",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/FailHintJobPayload"
+            },
+            "op": {
+              "const": "job.failHints",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecoverHintJobsPayload"
+            },
+            "op": {
+              "const": "job.recoverHints",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/CancelDomainJobsPayload"
+            },
+            "op": {
+              "const": "job.cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RequeueDomainJobsPayload"
+            },
+            "op": {
+              "const": "job.requeue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/PruneDomainJobsPayload"
+            },
+            "op": {
+              "const": "job.prune",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/LeaseBoardProjectionPayload"
+            },
+            "op": {
+              "const": "job.leaseBoardProjection",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ApplyBoardRecipientPayload"
+            },
+            "op": {
+              "const": "job.applyBoardRecipient",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/SettleBoardProjectionPayload"
+            },
+            "op": {
+              "const": "job.settleBoardProjection",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecoverBoardProjectionsPayload"
+            },
+            "op": {
+              "const": "job.recoverBoardProjections",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/LeaseCaptureJobPayload"
+            },
+            "op": {
+              "const": "capture.lease",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/EnqueueCaptureJobPayload"
+            },
+            "op": {
+              "const": "capture.enqueue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/EnqueueHookCapturePayload"
+            },
+            "op": {
+              "const": "capture.enqueueHook",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecordLivePromptPayload"
+            },
+            "op": {
+              "const": "capture.recordLivePrompt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/PromoteDeferredCapturesPayload"
+            },
+            "op": {
+              "const": "capture.promote",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ScheduleLiveCaptureIndexPayload"
+            },
+            "op": {
+              "const": "capture.scheduleLiveIndex",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/DropConflictingCapturePayload"
+            },
+            "op": {
+              "const": "capture.dropConflictingTurn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecoverCaptureJobsPayload"
+            },
+            "op": {
+              "const": "capture.recover",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/SettleCaptureUploadPayload"
+            },
+            "op": {
+              "const": "capture.settleUpload",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RequeueQuarantinedCapturesPayload"
+            },
+            "op": {
+              "const": "capture.requeueQuarantined",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RetryDeadCapturePayload"
+            },
+            "op": {
+              "const": "capture.retryDead",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/CommitLiveCaptureTurnPayload"
+            },
+            "op": {
+              "const": "capture.commitLiveTurn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/FinishCaptureJobPayload"
+            },
+            "op": {
+              "const": "capture.finish",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/FailCaptureJobPayload"
+            },
+            "op": {
+              "const": "capture.fail",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ReleaseCaptureJobPayload"
+            },
+            "op": {
+              "const": "capture.release",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/DropCaptureJobPayload"
+            },
+            "op": {
+              "const": "capture.drop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/DeferCaptureJobPayload"
+            },
+            "op": {
+              "const": "capture.defer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ScrubCaptureJobsPayload"
+            },
+            "op": {
+              "const": "capture.scrub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "DomainWriteOperation"
+    },
+    "DomainWriteRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "$ref": "#/components/schemas/DomainActor"
+        },
+        "deadlineMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/components/schemas/DomainWriteOperation"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/components/schemas/DomainTarget"
+        }
+      },
+      "required": [
+        "requestId",
+        "now",
+        "deadlineMs",
+        "actor",
+        "target",
+        "operation"
+      ],
+      "title": "DomainWriteRequest",
+      "type": "object"
+    },
     "DreamPassReview": {
       "properties": {
         "author": {
@@ -5716,6 +8309,32 @@
         "author"
       ],
       "title": "DreamPassReview",
+      "type": "object"
+    },
+    "DreamingHeadEffects": {
+      "additionalProperties": false,
+      "properties": {
+        "head": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/HeadCommit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threads": {
+          "items": {
+            "$ref": "#/components/schemas/ThreadHead"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "threads"
+      ],
+      "title": "DreamingHeadEffects",
       "type": "object"
     },
     "DreamingReviewedEvidence": {
@@ -5760,6 +8379,32 @@
         "reviewedAt"
       ],
       "title": "DreamingReviewedEvidence",
+      "type": "object"
+    },
+    "DropCaptureJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "DropCaptureJobPayload",
+      "type": "object"
+    },
+    "DropConflictingCapturePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "sourceIdentity": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceIdentity"
+      ],
+      "title": "DropConflictingCapturePayload",
       "type": "object"
     },
     "Effect": {
@@ -5934,6 +8579,43 @@
       "title": "EmbeddingListRow",
       "type": "object"
     },
+    "EmbeddingUpdate": {
+      "additionalProperties": false,
+      "properties": {
+        "contentHash": {
+          "type": "string"
+        },
+        "memory": {
+          "$ref": "#/components/schemas/MemoryVersion"
+        },
+        "model": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "storeId": {
+          "type": "string"
+        },
+        "vector": {
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "memory",
+        "contentHash",
+        "storeId",
+        "profileId",
+        "model",
+        "vector"
+      ],
+      "title": "EmbeddingUpdate",
+      "type": "object"
+    },
     "EmbeddingsResponse": {
       "properties": {
         "rows": {
@@ -5953,6 +8635,88 @@
         "total"
       ],
       "title": "EmbeddingsResponse",
+      "type": "object"
+    },
+    "EnqueueCaptureJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/components/schemas/CaptureInput"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "EnqueueCaptureJobPayload",
+      "type": "object"
+    },
+    "EnqueueHintJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptCap": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memory": {
+          "$ref": "#/components/schemas/MemoryVersion"
+        }
+      },
+      "required": [
+        "memory",
+        "attemptCap"
+      ],
+      "title": "EnqueueHintJobPayload",
+      "type": "object"
+    },
+    "EnqueueHookCapturePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/components/schemas/HookCaptureInput"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "EnqueueHookCapturePayload",
+      "type": "object"
+    },
+    "EvidenceLink": {
+      "additionalProperties": false,
+      "properties": {
+        "memoryId": {
+          "type": "string"
+        },
+        "premises": {
+          "items": {
+            "$ref": "#/components/schemas/EvidenceRef"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "memoryId",
+        "premises"
+      ],
+      "title": "EvidenceLink",
+      "type": "object"
+    },
+    "EvidenceRef": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/components/schemas/DomainEvidenceKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "EvidenceRef",
       "type": "object"
     },
     "ExportContentResponse": {
@@ -5990,6 +8754,98 @@
         "scopeFingerprint"
       ],
       "title": "ExportResponse",
+      "type": "object"
+    },
+    "FailAgentPurgePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId",
+        "generation",
+        "reason"
+      ],
+      "title": "FailAgentPurgePayload",
+      "type": "object"
+    },
+    "FailCaptureJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "permanent": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "permanent"
+      ],
+      "title": "FailCaptureJobPayload",
+      "type": "object"
+    },
+    "FailHintJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "FailHintJobPayload",
+      "type": "object"
+    },
+    "FinishAgentPurgePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "removedArtifacts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "jobId",
+        "generation",
+        "removedArtifacts"
+      ],
+      "title": "FinishAgentPurgePayload",
+      "type": "object"
+    },
+    "FinishCaptureJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {
+          "$ref": "#/components/schemas/CaptureCompletion"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "title": "FinishCaptureJobPayload",
       "type": "object"
     },
     "ForgetCandidate": {
@@ -6069,6 +8925,45 @@
         "limit"
       ],
       "title": "ForgetCandidatesQuery",
+      "type": "object"
+    },
+    "ForgetMemoryPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "memory": {
+          "$ref": "#/components/schemas/MemoryVersion"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "memory"
+      ],
+      "title": "ForgetMemoryPayload",
+      "type": "object"
+    },
+    "ForgetStaleMemoryBatchPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "memories": {
+          "items": {
+            "$ref": "#/components/schemas/MemoryVersion"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "memories",
+        "reason"
+      ],
+      "title": "ForgetStaleMemoryBatchPayload",
       "type": "object"
     },
     "FtsBase": {
@@ -6245,6 +9140,301 @@
         "complete"
       ],
       "title": "FtsPartitionResponse",
+      "type": "object"
+    },
+    "HeadCommit": {
+      "additionalProperties": false,
+      "properties": {
+        "baseRevision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/components/schemas/HeadEntryChange"
+          },
+          "type": "array"
+        },
+        "passId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "passId",
+        "entries"
+      ],
+      "title": "HeadCommit",
+      "type": "object"
+    },
+    "HeadEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "support": {
+          "items": {
+            "$ref": "#/components/schemas/EvidenceRef"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "content",
+        "support"
+      ],
+      "title": "HeadEntry",
+      "type": "object"
+    },
+    "HeadEntryChange": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entry": {
+              "$ref": "#/components/schemas/HeadEntry"
+            },
+            "kind": {
+              "const": "put",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "entry"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "remove",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "HeadEntryChange"
+    },
+    "HeadInspection": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generated": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/components/schemas/InspectedHeadStatus"
+        }
+      },
+      "required": [
+        "generated",
+        "status"
+      ],
+      "title": "HeadInspection",
+      "type": "object"
+    },
+    "HeadRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "committedEntries": {
+          "items": {
+            "$ref": "#/components/schemas/HeadEntry"
+          },
+          "type": "array"
+        },
+        "committedTokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contentHash": {
+          "type": "string"
+        },
+        "current": {
+          "type": "boolean"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/components/schemas/HeadEntry"
+          },
+          "type": "array"
+        },
+        "maxTokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "passId": {
+          "type": "string"
+        },
+        "publication": {
+          "$ref": "#/components/schemas/PublicationState"
+        },
+        "readableEntries": {
+          "items": {
+            "$ref": "#/components/schemas/HeadEntry"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revisionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "passId",
+        "contentHash",
+        "current",
+        "publication",
+        "entries",
+        "readableEntries",
+        "committedEntries",
+        "maxTokens",
+        "tokens",
+        "committedTokens"
+      ],
+      "title": "HeadRevision",
+      "type": "object"
+    },
+    "HintLease": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptCap": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "content": {
+          "type": "string"
+        },
+        "lease": {
+          "$ref": "#/components/schemas/LeaseWitness"
+        },
+        "memory": {
+          "$ref": "#/components/schemas/MemoryVersion"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/DomainScope"
+        }
+      },
+      "required": [
+        "lease",
+        "scope",
+        "memory",
+        "content",
+        "attempts",
+        "attemptCap"
+      ],
+      "title": "HintLease",
+      "type": "object"
+    },
+    "HistoryEvent": {
+      "enum": [
+        "created",
+        "updated",
+        "deleted",
+        "recovered",
+        "superseded",
+        "archived"
+      ],
+      "title": "HistoryEvent",
+      "type": "string"
+    },
+    "HookCaptureInput": {
+      "additionalProperties": false,
+      "properties": {
+        "capture": {
+          "$ref": "#/components/schemas/CaptureInput"
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/HookSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "capture"
+      ],
+      "title": "HookCaptureInput",
+      "type": "object"
+    },
+    "HookSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "receiptId": {
+          "type": "string"
+        },
+        "sourceSha256": {
+          "type": "string"
+        },
+        "uploadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uploadId",
+        "receiptId",
+        "generation",
+        "sourceSha256"
+      ],
+      "title": "HookSnapshot",
       "type": "object"
     },
     "IdRow": {
@@ -6986,6 +10176,28 @@
       "title": "IndexVectorRepairNeededRequest",
       "type": "object"
     },
+    "InspectMemoryHeadPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "title": "InspectMemoryHeadPayload",
+      "type": "object"
+    },
+    "InspectedHeadStatus": {
+      "enum": [
+        "authored",
+        "current",
+        "stale"
+      ],
+      "title": "InspectedHeadStatus",
+      "type": "string"
+    },
     "IntegrityCheckMode": {
       "enum": [
         "quick",
@@ -7637,6 +10849,19 @@
       "title": "IntegrityTelemetryRepairResponse",
       "type": "object"
     },
+    "InvalidateMemoryLineagePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "$ref": "#/components/schemas/EvidenceRef"
+        }
+      },
+      "required": [
+        "evidence"
+      ],
+      "title": "InvalidateMemoryLineagePayload",
+      "type": "object"
+    },
     "IsolationCredential": {
       "additionalProperties": false,
       "properties": {
@@ -7954,6 +11179,56 @@
       "title": "Job",
       "type": "object"
     },
+    "JobAdmission": {
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/components/schemas/DomainJobStatus"
+        }
+      },
+      "required": [
+        "jobId",
+        "reused",
+        "status"
+      ],
+      "title": "JobAdmission",
+      "type": "object"
+    },
+    "JobSettlement": {
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "nextAttemptAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/components/schemas/DomainJobStatus"
+        }
+      },
+      "required": [
+        "jobId",
+        "status"
+      ],
+      "title": "JobSettlement",
+      "type": "object"
+    },
     "JsonValue": {
       "anyOf": [
         {
@@ -8034,6 +11309,102 @@
       ],
       "title": "Lane",
       "type": "string"
+    },
+    "LeaseBoardProjectionPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "lease": {
+          "$ref": "#/components/schemas/LeaseInput"
+        }
+      },
+      "required": [
+        "lease"
+      ],
+      "title": "LeaseBoardProjectionPayload",
+      "type": "object"
+    },
+    "LeaseCaptureJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "lease": {
+          "$ref": "#/components/schemas/LeaseInput"
+        }
+      },
+      "required": [
+        "lease"
+      ],
+      "title": "LeaseCaptureJobPayload",
+      "type": "object"
+    },
+    "LeaseDocumentJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "lease": {
+          "$ref": "#/components/schemas/LeaseInput"
+        }
+      },
+      "required": [
+        "lease"
+      ],
+      "title": "LeaseDocumentJobPayload",
+      "type": "object"
+    },
+    "LeaseHintJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "lease": {
+          "$ref": "#/components/schemas/LeaseInput"
+        }
+      },
+      "required": [
+        "lease"
+      ],
+      "title": "LeaseHintJobPayload",
+      "type": "object"
+    },
+    "LeaseInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expiresAt": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token",
+        "expiresAt"
+      ],
+      "title": "LeaseInput",
+      "type": "object"
+    },
+    "LeaseWitness": {
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "leaseToken": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId",
+        "leaseToken",
+        "generation",
+        "targetId"
+      ],
+      "title": "LeaseWitness",
+      "type": "object"
     },
     "LedgerArtifactRow": {
       "properties": {
@@ -8148,6 +11519,100 @@
         "createdAt"
       ],
       "title": "LegacyImportSource",
+      "type": "object"
+    },
+    "LiveCaptureInput": {
+      "additionalProperties": false,
+      "properties": {
+        "activityAt": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "harness": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/components/schemas/LiveCaptureRole"
+        },
+        "sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "harness",
+        "sessionId",
+        "turnId",
+        "sequence",
+        "content",
+        "activityAt"
+      ],
+      "title": "LiveCaptureInput",
+      "type": "object"
+    },
+    "LiveCaptureRole": {
+      "enum": [
+        "user",
+        "assistant"
+      ],
+      "title": "LiveCaptureRole",
+      "type": "string"
+    },
+    "LiveTurnCommit": {
+      "additionalProperties": false,
+      "properties": {
+        "answered": {
+          "type": "boolean"
+        },
+        "present": {
+          "type": "boolean"
+        },
+        "rawTranscript": {
+          "type": "string"
+        },
+        "rebuild": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TranscriptRebuild"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceSha256": {
+          "type": "string"
+        },
+        "superseded": {
+          "type": "boolean"
+        },
+        "transcript": {
+          "type": "string"
+        },
+        "transcriptId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "transcriptId",
+        "transcript",
+        "rawTranscript",
+        "sourceSha256",
+        "answered",
+        "present",
+        "superseded"
+      ],
+      "title": "LiveTurnCommit",
       "type": "object"
     },
     "LogSubject": {
@@ -8549,6 +12014,302 @@
       "title": "MemoriesFtsState",
       "type": "object"
     },
+    "MemoryEntityAspect": {
+      "additionalProperties": false,
+      "properties": {
+        "aspect": {
+          "type": "string"
+        },
+        "attributes": {
+          "items": {
+            "$ref": "#/components/schemas/MemoryEntityAttribute"
+          },
+          "type": "array"
+        },
+        "entityName": {
+          "type": "string"
+        },
+        "entityType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "entityName",
+        "aspect",
+        "attributes"
+      ],
+      "title": "MemoryEntityAspect",
+      "type": "object"
+    },
+    "MemoryEntityAttribute": {
+      "additionalProperties": false,
+      "properties": {
+        "claimKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confidence": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "content": {
+          "type": "string"
+        },
+        "groupKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "importance": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "title": "MemoryEntityAttribute",
+      "type": "object"
+    },
+    "MemoryEntityRelation": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "format": "double",
+          "type": "number"
+        },
+        "relationship": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "sourceType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": "string"
+        },
+        "targetType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "relationship",
+        "target",
+        "confidence"
+      ],
+      "title": "MemoryEntityRelation",
+      "type": "object"
+    },
+    "MemoryHistory": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "$ref": "#/components/schemas/HistoryEvent"
+        },
+        "memoryId": {
+          "type": "string"
+        },
+        "newContent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "oldContent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "memoryId",
+        "event"
+      ],
+      "title": "MemoryHistory",
+      "type": "object"
+    },
+    "MemoryInput": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "idempotencyKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "importance": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "memoryType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pinned": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reviewAfter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtimePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "structured": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/StructuredMemory"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "time": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/MemoryTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "visibility": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/DomainVisibility"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "who": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "content",
+        "tags",
+        "hints"
+      ],
+      "title": "MemoryInput",
+      "type": "object"
+    },
+    "MemoryJobKind": {
+      "enum": [
+        "documentIngest",
+        "prospectiveIndex"
+      ],
+      "title": "MemoryJobKind",
+      "type": "string"
+    },
     "MemoryListItem": {
       "properties": {
         "agentId": {
@@ -8693,6 +12454,106 @@
       "title": "MemoryMutationScope",
       "type": "object"
     },
+    "MemoryPatch": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "importance": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "memoryType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reviewAfter": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReviewDate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "title": "MemoryPatch",
+      "type": "object"
+    },
+    "MemoryRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "embedded": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "embedded"
+      ],
+      "title": "MemoryRevision",
+      "type": "object"
+    },
+    "MemorySaved": {
+      "additionalProperties": false,
+      "properties": {
+        "deduplicated": {
+          "type": "boolean"
+        },
+        "groupId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "memories": {
+          "items": {
+            "$ref": "#/components/schemas/MemoryRevision"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "memories",
+        "deduplicated"
+      ],
+      "title": "MemorySaved",
+      "type": "object"
+    },
     "MemorySearchFilters": {
       "additionalProperties": false,
       "properties": {
@@ -8759,6 +12620,43 @@
         }
       },
       "title": "MemorySearchFilters",
+      "type": "object"
+    },
+    "MemoryTime": {
+      "additionalProperties": false,
+      "properties": {
+        "observedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "occurredAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceCreatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "validFrom": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "validUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "MemoryTime",
       "type": "object"
     },
     "MemoryTimelineBucket": {
@@ -8929,6 +12827,25 @@
       "title": "MemoryTimelineResponse",
       "type": "object"
     },
+    "MemoryVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "title": "MemoryVersion",
+      "type": "object"
+    },
     "MigrateResult": {
       "properties": {
         "applied": {
@@ -9013,6 +12930,23 @@
       "title": "MigrationVerifyBody",
       "type": "object"
     },
+    "ModifyMemoryPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "memory": {
+          "$ref": "#/components/schemas/MemoryVersion"
+        },
+        "patch": {
+          "$ref": "#/components/schemas/MemoryPatch"
+        }
+      },
+      "required": [
+        "memory",
+        "patch"
+      ],
+      "title": "ModifyMemoryPayload",
+      "type": "object"
+    },
     "NamedRef": {
       "properties": {
         "id": {
@@ -9027,6 +12961,29 @@
         "name"
       ],
       "title": "NamedRef",
+      "type": "object"
+    },
+    "NextAgentPurgePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "jobId",
+        "generation",
+        "page"
+      ],
+      "title": "NextAgentPurgePayload",
       "type": "object"
     },
     "OfflineExportCloseRequest": {
@@ -9798,6 +13755,21 @@
         "end"
       ],
       "title": "PathRange",
+      "type": "object"
+    },
+    "PlanHeadPublicationPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "PlanHeadPublicationPayload",
       "type": "object"
     },
     "PointerKind": {
@@ -10867,6 +14839,126 @@
       "title": "ProjectionSummaryRow",
       "type": "object"
     },
+    "PromoteDeferredCapturesPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "page"
+      ],
+      "title": "PromoteDeferredCapturesPayload",
+      "type": "object"
+    },
+    "ProposalMemoryEffect": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attributeId": {
+              "type": "string"
+            },
+            "input": {
+              "$ref": "#/components/schemas/MemoryInput"
+            },
+            "kind": {
+              "const": "materialize",
+              "type": "string"
+            },
+            "premises": {
+              "items": {
+                "$ref": "#/components/schemas/EvidenceRef"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "attributeId",
+            "input",
+            "premises"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attributeId": {
+              "type": "string"
+            },
+            "input": {
+              "$ref": "#/components/schemas/MemoryInput"
+            },
+            "kind": {
+              "const": "supersede",
+              "type": "string"
+            },
+            "premises": {
+              "items": {
+                "$ref": "#/components/schemas/EvidenceRef"
+              },
+              "type": "array"
+            },
+            "previous": {
+              "$ref": "#/components/schemas/MemoryVersion"
+            }
+          },
+          "required": [
+            "kind",
+            "attributeId",
+            "previous",
+            "input",
+            "premises"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attributeId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "archive",
+              "type": "string"
+            },
+            "memory": {
+              "$ref": "#/components/schemas/MemoryVersion"
+            }
+          },
+          "required": [
+            "kind",
+            "attributeId",
+            "memory"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attributeId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "restore",
+              "type": "string"
+            },
+            "memory": {
+              "$ref": "#/components/schemas/MemoryVersion"
+            }
+          },
+          "required": [
+            "kind",
+            "attributeId",
+            "memory"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "ProposalMemoryEffect"
+    },
     "PruneChunkGroupsBody": {
       "additionalProperties": false,
       "properties": {
@@ -10909,6 +15001,27 @@
         }
       },
       "title": "PruneChunkGroupsBody",
+      "type": "object"
+    },
+    "PruneDomainJobsPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "cutoff": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/components/schemas/MemoryJobKind"
+        },
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "kind",
+        "cutoff",
+        "page"
+      ],
+      "title": "PruneDomainJobsPayload",
       "type": "object"
     },
     "PruneEntitiesBody": {
@@ -11021,6 +15134,124 @@
         }
       },
       "title": "PruneGenericEntitiesBody",
+      "type": "object"
+    },
+    "PublicationState": {
+      "enum": [
+        "pending",
+        "complete",
+        "superseded",
+        "notApplicable"
+      ],
+      "title": "PublicationState",
+      "type": "string"
+    },
+    "PurgeArtifact": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/components/schemas/PurgeArtifactKind"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "kind",
+        "path"
+      ],
+      "title": "PurgeArtifact",
+      "type": "object"
+    },
+    "PurgeArtifactKind": {
+      "enum": [
+        "generatedHead",
+        "captureAudit",
+        "captureStaging",
+        "transcript",
+        "source",
+        "runtimeCache"
+      ],
+      "title": "PurgeArtifactKind",
+      "type": "string"
+    },
+    "PurgeAuthoredMemoryPagePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "authorUserId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "page"
+      ],
+      "title": "PurgeAuthoredMemoryPagePayload",
+      "type": "object"
+    },
+    "PurgePhase": {
+      "enum": [
+        "fenced",
+        "authoredEvidence",
+        "transcripts",
+        "sources",
+        "references",
+        "artifacts",
+        "complete",
+        "failed"
+      ],
+      "title": "PurgePhase",
+      "type": "string"
+    },
+    "PurgeProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "items": {
+            "$ref": "#/components/schemas/PurgeArtifact"
+          },
+          "type": "array"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/components/schemas/PurgePhase"
+        }
+      },
+      "required": [
+        "jobId",
+        "generation",
+        "phase",
+        "artifacts"
+      ],
+      "title": "PurgeProgress",
       "type": "object"
     },
     "QueueRepairAction": {
@@ -11445,6 +15676,40 @@
       "title": "QueueTable",
       "type": "string"
     },
+    "ReadAgentPurgePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "title": "ReadAgentPurgePayload",
+      "type": "object"
+    },
+    "ReadMemoryHeadPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "passId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "ReadMemoryHeadPayload",
+      "type": "object"
+    },
     "ReadRestrictions": {
       "additionalProperties": false,
       "properties": {
@@ -11532,6 +15797,120 @@
         "updated"
       ],
       "title": "RebuildCursor",
+      "type": "object"
+    },
+    "RecordLivePromptPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/components/schemas/LiveCaptureInput"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "RecordLivePromptPayload",
+      "type": "object"
+    },
+    "RecordMemoryAccessPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "memoryIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "memoryIds"
+      ],
+      "title": "RecordMemoryAccessPayload",
+      "type": "object"
+    },
+    "RecordSessionCandidatesPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/components/schemas/SessionCandidate"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "candidates"
+      ],
+      "title": "RecordSessionCandidatesPayload",
+      "type": "object"
+    },
+    "RecordSessionFeedbackPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "feedback": {
+          "$ref": "#/components/schemas/SessionFeedback"
+        },
+        "memoryId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "memoryId",
+        "feedback"
+      ],
+      "title": "RecordSessionFeedbackPayload",
+      "type": "object"
+    },
+    "RecoverBoardProjectionsPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "page"
+      ],
+      "title": "RecoverBoardProjectionsPayload",
+      "type": "object"
+    },
+    "RecoverCaptureJobsPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "page"
+      ],
+      "title": "RecoverCaptureJobsPayload",
+      "type": "object"
+    },
+    "RecoverHintJobsPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "page"
+      ],
+      "title": "RecoverHintJobsPayload",
+      "type": "object"
+    },
+    "RecoverMemoryPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "memory": {
+          "$ref": "#/components/schemas/MemoryVersion"
+        }
+      },
+      "required": [
+        "memory"
+      ],
+      "title": "RecoverMemoryPayload",
       "type": "object"
     },
     "RecoveryLeaseAudit": {
@@ -11852,6 +16231,105 @@
       "title": "Rejection",
       "type": "string"
     },
+    "ReleaseCaptureJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "retryAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "retryAt"
+      ],
+      "title": "ReleaseCaptureJobPayload",
+      "type": "object"
+    },
+    "ReleaseHintJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "ReleaseHintJobPayload",
+      "type": "object"
+    },
+    "RememberMemoryPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/components/schemas/MemoryInput"
+        },
+        "supersede": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/MemoryVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transcript": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/RememberTranscript"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "RememberMemoryPayload",
+      "type": "object"
+    },
+    "RememberTranscript": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "harness": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "content",
+        "harness",
+        "generation"
+      ],
+      "title": "RememberTranscript",
+      "type": "object"
+    },
+    "RenewHintJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "expiresAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expiresAt"
+      ],
+      "title": "RenewHintJobPayload",
+      "type": "object"
+    },
     "RepairProgress": {
       "additionalProperties": false,
       "properties": {
@@ -11993,6 +16471,36 @@
       ],
       "title": "RequestedReach"
     },
+    "RequeueDomainJobsPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/components/schemas/MemoryJobKind"
+        },
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "kind",
+        "page"
+      ],
+      "title": "RequeueDomainJobsPayload",
+      "type": "object"
+    },
+    "RequeueQuarantinedCapturesPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "page"
+      ],
+      "title": "RequeueQuarantinedCapturesPayload",
+      "type": "object"
+    },
     "ResultAttributionResponse": {
       "properties": {
         "agents": {
@@ -12026,6 +16534,92 @@
       "title": "ResultAttributionResponse",
       "type": "object"
     },
+    "RetainMemoryPagePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "cold": {
+          "type": "boolean"
+        },
+        "cutoff": {
+          "type": "string"
+        },
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "cutoff",
+        "cold",
+        "page"
+      ],
+      "title": "RetainMemoryPagePayload",
+      "type": "object"
+    },
+    "RetireLegacyExtractionPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "page"
+      ],
+      "title": "RetireLegacyExtractionPayload",
+      "type": "object"
+    },
+    "RetryDeadCapturePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedReason": {
+          "type": "string"
+        },
+        "jobId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId",
+        "expectedReason"
+      ],
+      "title": "RetryDeadCapturePayload",
+      "type": "object"
+    },
+    "ReviewDate": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "at"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "clear",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "ReviewDate"
+    },
     "ReviewedSourceKind": {
       "enum": [
         "memory",
@@ -12035,6 +16629,43 @@
       ],
       "title": "ReviewedSourceKind",
       "type": "string"
+    },
+    "SaveAggregateMemoryPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/components/schemas/MemoryInput"
+        },
+        "premises": {
+          "items": {
+            "$ref": "#/components/schemas/EvidenceRef"
+          },
+          "type": "array"
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query",
+        "input",
+        "premises"
+      ],
+      "title": "SaveAggregateMemoryPayload",
+      "type": "object"
+    },
+    "ScheduleLiveCaptureIndexPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "activityAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "activityAt"
+      ],
+      "title": "ScheduleLiveCaptureIndexPayload",
+      "type": "object"
     },
     "SchemaConstants": {
       "properties": {
@@ -12262,6 +16893,23 @@
         "score"
       ],
       "title": "ScoredId",
+      "type": "object"
+    },
+    "ScrubCaptureJobsPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "cutoff": {
+          "type": "string"
+        },
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "cutoff",
+        "page"
+      ],
+      "title": "ScrubCaptureJobsPayload",
       "type": "object"
     },
     "SearchCompleteness": {
@@ -12624,6 +17272,34 @@
       ],
       "title": "SessionBindingOutcome"
     },
+    "SessionCandidate": {
+      "additionalProperties": false,
+      "properties": {
+        "memoryId": {
+          "type": "string"
+        },
+        "position": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "score": {
+          "format": "double",
+          "type": "number"
+        },
+        "source": {
+          "$ref": "#/components/schemas/CandidateSource"
+        }
+      },
+      "required": [
+        "memoryId",
+        "score",
+        "position",
+        "source"
+      ],
+      "title": "SessionCandidate",
+      "type": "object"
+    },
     "SessionCeiling": {
       "additionalProperties": false,
       "properties": {
@@ -12672,6 +17348,15 @@
       "title": "SessionDenial",
       "type": "string"
     },
+    "SessionFeedback": {
+      "enum": [
+        "used",
+        "ignored",
+        "rejected"
+      ],
+      "title": "SessionFeedback",
+      "type": "string"
+    },
     "SessionLimits": {
       "properties": {
         "agentId": {
@@ -12718,6 +17403,96 @@
         }
       },
       "title": "SessionLimits",
+      "type": "object"
+    },
+    "SetAgentArchivedPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "archived"
+      ],
+      "title": "SetAgentArchivedPayload",
+      "type": "object"
+    },
+    "SetMemoryEmbeddingModelPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "memories": {
+          "items": {
+            "$ref": "#/components/schemas/MemoryVersion"
+          },
+          "type": "array"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "memories"
+      ],
+      "title": "SetMemoryEmbeddingModelPayload",
+      "type": "object"
+    },
+    "SettleBoardProjectionPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {
+          "$ref": "#/components/schemas/BoardOutcome"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "title": "SettleBoardProjectionPayload",
+      "type": "object"
+    },
+    "SettleCaptureUploadPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        }
+      },
+      "required": [
+        "page"
+      ],
+      "title": "SettleCaptureUploadPayload",
+      "type": "object"
+    },
+    "SettleDocumentJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {
+          "$ref": "#/components/schemas/DocumentOutcome"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "title": "SettleDocumentJobPayload",
+      "type": "object"
+    },
+    "SettleHintJobPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "hints"
+      ],
+      "title": "SettleHintJobPayload",
       "type": "object"
     },
     "SimilarMethod": {
@@ -12868,6 +17643,29 @@
         "end"
       ],
       "title": "SourceChunkRange",
+      "type": "object"
+    },
+    "SourceDeletion": {
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        },
+        "sourceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceId",
+        "generation",
+        "page"
+      ],
+      "title": "SourceDeletion",
       "type": "object"
     },
     "SourceDiscordRow": {
@@ -13310,6 +18108,36 @@
       "title": "StoredSessionCeilings",
       "type": "object"
     },
+    "StructuredMemory": {
+      "additionalProperties": false,
+      "properties": {
+        "aspects": {
+          "items": {
+            "$ref": "#/components/schemas/MemoryEntityAspect"
+          },
+          "type": "array"
+        },
+        "entities": {
+          "items": {
+            "$ref": "#/components/schemas/MemoryEntityRelation"
+          },
+          "type": "array"
+        },
+        "hints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entities",
+        "aspects",
+        "hints"
+      ],
+      "title": "StructuredMemory",
+      "type": "object"
+    },
     "SummariesResponse": {
       "properties": {
         "summaries": {
@@ -13460,6 +18288,29 @@
         "childCount"
       ],
       "title": "SummaryRow",
+      "type": "object"
+    },
+    "SupersedeMemoryPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "memory": {
+          "$ref": "#/components/schemas/MemoryVersion"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replacement": {
+          "$ref": "#/components/schemas/MemoryVersion"
+        }
+      },
+      "required": [
+        "memory",
+        "replacement"
+      ],
+      "title": "SupersedeMemoryPayload",
       "type": "object"
     },
     "SupersedeOutcome": {
@@ -13811,6 +18662,58 @@
       "title": "TemporalExpandTranscript",
       "type": "object"
     },
+    "TemporalMemory": {
+      "additionalProperties": false,
+      "properties": {
+        "memoryId": {
+          "type": "string"
+        },
+        "time": {
+          "$ref": "#/components/schemas/MemoryTime"
+        }
+      },
+      "required": [
+        "memoryId",
+        "time"
+      ],
+      "title": "TemporalMemory",
+      "type": "object"
+    },
+    "ThreadHead": {
+      "additionalProperties": false,
+      "properties": {
+        "authorUserId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "latestAt": {
+          "type": "string"
+        },
+        "node": {
+          "$ref": "#/components/schemas/ThreadNode"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "threadKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadKey",
+        "node",
+        "label",
+        "summary",
+        "latestAt"
+      ],
+      "title": "ThreadHead",
+      "type": "object"
+    },
     "ThreadHeadRow": {
       "properties": {
         "harness": {
@@ -13865,6 +18768,31 @@
       "title": "ThreadHeadRow",
       "type": "object"
     },
+    "ThreadNode": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/components/schemas/ThreadNodeKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "ThreadNode",
+      "type": "object"
+    },
+    "ThreadNodeKind": {
+      "enum": [
+        "memory",
+        "summary"
+      ],
+      "title": "ThreadNodeKind",
+      "type": "string"
+    },
     "TimelineMetric": {
       "properties": {
         "count": {
@@ -13891,6 +18819,45 @@
       ],
       "title": "TimelineRangeKey",
       "type": "string"
+    },
+    "TrackSessionFtsPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "memoryIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "memoryIds"
+      ],
+      "title": "TrackSessionFtsPayload",
+      "type": "object"
+    },
+    "TranscriptDeletion": {
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "$ref": "#/components/schemas/DomainPage"
+        },
+        "sessionKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionKey",
+        "generation",
+        "page"
+      ],
+      "title": "TranscriptDeletion",
+      "type": "object"
     },
     "TranscriptExportCursor": {
       "additionalProperties": false,
@@ -14022,6 +18989,23 @@
         "rank"
       ],
       "title": "TranscriptFtsCandidate",
+      "type": "object"
+    },
+    "TranscriptRebuild": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "TranscriptRebuild",
       "type": "object"
     },
     "TranscriptRow": {

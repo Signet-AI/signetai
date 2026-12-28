@@ -1,0 +1,411 @@
+import { expect, test } from "bun:test";
+import {
+	coreOperationMutates,
+	domainCall,
+	open,
+	type DomainCommand,
+	type DomainOperation,
+	type DomainReadHeader,
+	type DomainScope,
+	type DomainActor,
+	type IsolationPrincipal,
+	type DomainTarget,
+	type DomainRequests,
+} from "@signet/core-binding";
+import { pack } from "msgpackr/pack";
+
+const now = "2026-12-27T00:00:00.000Z";
+const expiresAt = "2026-12-27T00:01:00.000Z";
+const principal = { kind: "local" } satisfies IsolationPrincipal;
+const scope = { agentId: "other", project: null, compartmentId: null, sessionKey: null } satisfies DomainScope;
+const agent = { kind: "agent", scope } satisfies DomainTarget;
+const actor = { kind: "principal", principal } satisfies DomainActor;
+const workspace = { kind: "workspace" } satisfies DomainTarget;
+const scheduler = { kind: "scheduler" } satisfies DomainActor;
+const mutation = { requestId: "freeze", now, deadlineMs: 1_000, actor, target: agent };
+const read = {
+	reader: { now, principal, requestedReach: { kind: "own", agentId: scope.agentId }, projects: null },
+	target: scope,
+} satisfies DomainReadHeader;
+const lease = { jobId: "job", leaseToken: "lease", generation: 1, targetId: "doc" };
+const docActor = { kind: "continuation", continuation: { kind: "document", lease } } satisfies DomainActor;
+const hintActor = {
+	kind: "continuation",
+	continuation: { kind: "hints", lease: { ...lease, jobId: "hint", targetId: "memory" } },
+} satisfies DomainActor;
+const captureActor = {
+	kind: "continuation",
+	continuation: {
+		kind: "capture",
+		lifecycleToken: "lifecycle",
+		lease: { ...lease, jobId: "capture", targetId: "source" },
+	},
+} satisfies DomainActor;
+const boardActor = {
+	kind: "continuation",
+	continuation: { kind: "board", lease: { ...lease, jobId: "post", targetId: "thread" } },
+} satisfies DomainActor;
+const memory = { id: "memory", version: 1 };
+const input = {
+	content: "evidence",
+	memoryType: null,
+	tags: [],
+	importance: null,
+	pinned: null,
+	visibility: null,
+	createdAt: null,
+	reviewAfter: null,
+	sourceId: null,
+	sourceType: null,
+	idempotencyKey: null,
+	who: null,
+	why: null,
+	time: null,
+	hints: [],
+	structured: null,
+	metadata: null,
+	scope: null,
+	sourcePath: null,
+	runtimePath: null,
+};
+const capture = {
+	harness: "codex",
+	sessionId: "session",
+	sourceIdentity: "source",
+	transcript: "evidence",
+	rawTranscript: null,
+	transcriptPath: null,
+	capturedAt: now,
+	endedAt: null,
+	attemptCap: 3,
+};
+const page = { limit: 1, cursor: null };
+
+const cases = [
+	{ op: "memory.remember", payload: { ...mutation, input: { input: input, transcript: null, supersede: null } } },
+	{
+		op: "memory.modify",
+		payload: {
+			...mutation,
+			input: {
+				memory: memory,
+				patch: { content: "new", memoryType: null, tags: null, importance: null, pinned: null, reviewAfter: null },
+			},
+		},
+	},
+	{ op: "memory.forget", payload: { ...mutation, input: { memory: memory, reason: null } } },
+	{ op: "memory.recover", payload: { ...mutation, input: { memory: memory } } },
+	{ op: "memory.supersede", payload: { ...mutation, input: { memory: memory, replacement: memory, reason: null } } },
+	{ op: "memory.recordAccess", payload: { ...mutation, input: { memoryIds: [] } } },
+	{ op: "memory.applyEmbedding", payload: { ...mutation, input: { items: [] } } },
+	{ op: "memory.deduplicate", payload: { ...mutation, input: { keeper: memory, duplicates: [] } } },
+	{ op: "memory.forgetStaleBatch", payload: { ...mutation, input: { memories: [], reason: "value" } } },
+	{ op: "memory.setEmbeddingModel", payload: { ...mutation, input: { memories: [], model: null } } },
+	{ op: "memory.retireLegacyExtraction", payload: { ...mutation, input: { page: page } } },
+	{ op: "memory.answerReflection", payload: { ...mutation, input: { reflectionId: "value", answer: input } } },
+	{ op: "lineage.invalidate", payload: { ...mutation, input: { evidence: { kind: "memory", id: "memory" } } } },
+	{ op: "lineage.recordSessionCandidates", payload: { ...mutation, input: { candidates: [] } } },
+	{ op: "lineage.trackFts", payload: { ...mutation, input: { memoryIds: [] } } },
+	{ op: "lineage.sessionFeedback", payload: { ...mutation, input: { memoryId: "value", feedback: "used" } } },
+	{ op: "memory.saveAggregate", payload: { ...mutation, input: { query: "value", input: input, premises: [] } } },
+	{
+		op: "memory.commitCompaction",
+		payload: {
+			...mutation,
+			input: {
+				input: {
+					summaryId: "summary",
+					capturedAt: now,
+					generation: 1,
+					transcriptHash: "hash",
+					summary: "text",
+					harness: "codex",
+					metadata: null,
+				},
+			},
+		},
+	},
+	{ op: "memory.purgeAuthoredPage", payload: { ...mutation, input: { authorUserId: null, page: page } } },
+	{
+		op: "head.commit",
+		payload: { ...mutation, input: { input: { passId: "pass", baseRevision: null, entries: [] } } },
+	},
+	{ op: "head.read", payload: { ...read, input: { revision: null, passId: null } } },
+	{ op: "head.inspect", payload: { ...read, input: { content: "evidence" } } },
+	{ op: "head.publicationPlan", payload: { ...read, input: { revision: null } } },
+	{ op: "head.ackPublication", payload: { ...mutation, input: { revision: 1, contentHash: "value" } } },
+	{ op: "agent.setArchived", payload: { ...mutation, input: { archived: false } } },
+	{ op: "agent.archiveAndRemove", payload: { ...mutation, input: { reason: null } } },
+	{ op: "agent.purgeBegin", payload: { ...mutation, input: { jobId: "value", removeRoster: false } } },
+	{ op: "agent.purgeNext", payload: { ...mutation, input: { jobId: "value", generation: 1, page: page } } },
+	{ op: "agent.purgeFinish", payload: { ...mutation, input: { jobId: "value", generation: 1, removedArtifacts: [] } } },
+	{ op: "agent.purgeFail", payload: { ...mutation, input: { jobId: "value", generation: 1, reason: "value" } } },
+	{ op: "agent.purgeStatus", payload: { ...read, input: { jobId: "value" } } },
+	{
+		op: "memory.retentionPage",
+		payload: { ...mutation, actor: scheduler, target: workspace, input: { cutoff: "value", cold: false, page: page } },
+	},
+	{
+		op: "job.admitDocument",
+		payload: {
+			...mutation,
+			input: {
+				input: {
+					id: "doc",
+					source: { kind: "text", content: "text" },
+					title: null,
+					connectorId: null,
+					contentType: null,
+					metadata: null,
+				},
+				attemptCap: 1,
+			},
+		},
+	},
+	{
+		op: "job.leaseDocument",
+		payload: { ...mutation, actor: scheduler, target: workspace, input: { lease: { token: "token", expiresAt } } },
+	},
+	{ op: "job.advanceDocument", payload: { ...mutation, actor: docActor, input: { stage: { kind: "fetching" } } } },
+	{
+		op: "job.applyDocumentChunk",
+		payload: {
+			...mutation,
+			actor: docActor,
+			input: {
+				input: { ordinal: 1, startOffset: 0, endOffset: 4, content: "text", contentHash: "hash", embedding: null },
+			},
+		},
+	},
+	{
+		op: "job.settleDocument",
+		payload: { ...mutation, actor: docActor, input: { outcome: { kind: "completed", chunkCount: 1, memoryCount: 1 } } },
+	},
+	{ op: "job.deleteDocument", payload: { ...mutation, input: { documentId: "value" } } },
+	{ op: "job.enqueueHints", payload: { ...mutation, input: { memory: memory, attemptCap: 1 } } },
+	{
+		op: "job.leaseHints",
+		payload: { ...mutation, actor: scheduler, target: workspace, input: { lease: { token: "token", expiresAt } } },
+	},
+	{ op: "job.renewHints", payload: { ...mutation, actor: hintActor, input: { expiresAt: "value" } } },
+	{ op: "job.settleHints", payload: { ...mutation, actor: hintActor, input: { hints: [] } } },
+	{ op: "job.releaseHints", payload: { ...mutation, actor: hintActor, input: { reason: "value" } } },
+	{ op: "job.failHints", payload: { ...mutation, actor: hintActor, input: { reason: "value" } } },
+	{ op: "job.recoverHints", payload: { ...mutation, actor: scheduler, target: workspace, input: { page: page } } },
+	{ op: "job.cancel", payload: { ...mutation, input: { kind: "documentIngest", page: page } } },
+	{ op: "job.requeue", payload: { ...mutation, input: { kind: "documentIngest", page: page } } },
+	{ op: "job.prune", payload: { ...mutation, input: { kind: "documentIngest", cutoff: "value", page: page } } },
+	{
+		op: "job.leaseBoardProjection",
+		payload: { ...mutation, actor: scheduler, target: workspace, input: { lease: { token: "token", expiresAt } } },
+	},
+	{ op: "job.applyBoardRecipient", payload: { ...mutation, actor: boardActor, input: { recipientAgentId: "value" } } },
+	{
+		op: "job.settleBoardProjection",
+		payload: { ...mutation, actor: boardActor, input: { outcome: { kind: "completed" } } },
+	},
+	{
+		op: "job.recoverBoardProjections",
+		payload: { ...mutation, actor: scheduler, target: workspace, input: { page: page } },
+	},
+	{
+		op: "capture.lease",
+		payload: { ...mutation, actor: scheduler, target: workspace, input: { lease: { token: "token", expiresAt } } },
+	},
+	{ op: "capture.enqueue", payload: { ...mutation, input: { input: capture } } },
+	{ op: "capture.enqueueHook", payload: { ...mutation, input: { input: { capture, snapshot: null } } } },
+	{
+		op: "capture.recordLivePrompt",
+		payload: {
+			...mutation,
+			input: {
+				input: {
+					harness: "codex",
+					sessionId: "session",
+					turnId: "turn",
+					sequence: 1,
+					role: "user",
+					content: "text",
+					activityAt: now,
+				},
+			},
+		},
+	},
+	{ op: "capture.promote", payload: { ...mutation, actor: scheduler, target: workspace, input: { page: page } } },
+	{ op: "capture.scheduleLiveIndex", payload: { ...mutation, input: { activityAt: "value" } } },
+	{ op: "capture.dropConflictingTurn", payload: { ...mutation, input: { sourceIdentity: "value" } } },
+	{ op: "capture.recover", payload: { ...mutation, actor: scheduler, target: workspace, input: { page: page } } },
+	{ op: "capture.settleUpload", payload: { ...mutation, actor: scheduler, target: workspace, input: { page: page } } },
+	{ op: "capture.requeueQuarantined", payload: { ...mutation, input: { page: page } } },
+	{ op: "capture.retryDead", payload: { ...mutation, input: { jobId: "value", expectedReason: "value" } } },
+	{
+		op: "capture.commitLiveTurn",
+		payload: {
+			...mutation,
+			actor: captureActor,
+			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
+			input: {
+				outcome: {
+					transcriptId: "transcript",
+					transcript: "text",
+					rawTranscript: "raw",
+					sourceSha256: "hash",
+					answered: true,
+					present: true,
+					superseded: false,
+					rebuild: null,
+				},
+			},
+		},
+	},
+	{
+		op: "capture.finish",
+		payload: {
+			...mutation,
+			actor: captureActor,
+			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
+			input: {
+				outcome: {
+					transcriptId: "transcript",
+					auditPath: null,
+					sourceFormat: null,
+					sourceSha256: "hash",
+					sourceSizeBytes: null,
+					sourceMtimeMs: null,
+					supersedesLiveIndex: false,
+					upload: null,
+				},
+			},
+		},
+	},
+	{
+		op: "capture.fail",
+		payload: {
+			...mutation,
+			actor: captureActor,
+			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
+			input: { reason: "value", permanent: false },
+		},
+	},
+	{
+		op: "capture.release",
+		payload: {
+			...mutation,
+			actor: captureActor,
+			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
+			input: { reason: "value", retryAt: "value" },
+		},
+	},
+	{
+		op: "capture.drop",
+		payload: {
+			...mutation,
+			actor: captureActor,
+			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
+			input: { reason: "value" },
+		},
+	},
+	{
+		op: "capture.defer",
+		payload: {
+			...mutation,
+			actor: captureActor,
+			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
+			input: { reason: "value", retryAt: "value" },
+		},
+	},
+	{
+		op: "capture.scrub",
+		payload: { ...mutation, actor: scheduler, target: workspace, input: { cutoff: "value", page: page } },
+	},
+] satisfies readonly DomainCommand[];
+
+function fixture() {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	const db = handle.connection();
+	db.exec(`INSERT INTO documents(id, source_type, agent_id, created_at, updated_at) VALUES ('doc','text','other','${now}','${now}');
+        INSERT INTO memories(id, content, agent_id, created_at, updated_at) VALUES ('memory','evidence','other','${now}','${now}');
+        INSERT INTO memory_jobs(id, document_id, job_type, status, lease_token, lease_generation, lease_expires_at, created_at, updated_at)
+            VALUES ('job','doc','document_ingest','leased','lease',1,'${expiresAt}','${now}','${now}');
+        INSERT INTO memory_jobs(id, memory_id, job_type, status, lease_token, lease_generation, lease_expires_at, created_at, updated_at)
+            VALUES ('hint','memory','prospective_index','leased','lease',1,'${expiresAt}','${now}','${now}');
+        INSERT INTO transcript_capture_jobs(id, agent_id, harness, session_id, session_key, transcript, source_identity, status, lease_token, lease_generation, lease_expires_at, lifecycle_token, captured_at, created_at, updated_at)
+            VALUES ('capture','other','codex','session','session','evidence','source','processing','lease',1,'${expiresAt}','lifecycle','${now}','${now}','${now}');
+        INSERT INTO board_threads(id, topic_slug, title, author_agent_id, created_at, updated_at, last_post_at)
+            VALUES ('thread','topic','title','other','${now}','${now}','${now}');
+        INSERT INTO board_posts(id, seq, thread_id, author_agent_id, body, created_at, lease_token, lease_generation, lease_expires_at)
+            VALUES ('post',1,'thread','other','body','${now}','lease',1,'${expiresAt}');`);
+	return handle;
+}
+
+test("every frozen domain operation reaches its typed stub through the native binding", () => {
+	const handle = fixture();
+	try {
+		const complete: Exclude<DomainOperation, (typeof cases)[number]["op"]> extends never ? true : false = true;
+		expect(complete).toBe(true);
+		const advertised = handle.call<readonly { readonly name: string }[]>("operations", {});
+		for (const { op, payload } of cases) {
+			expect(coreOperationMutates(op)).toBe("requestId" in payload);
+			expect(advertised.some((entry) => entry.name === op)).toBe(false);
+			expect(() => domainCall(handle, op, payload)).toThrow(
+				expect.objectContaining({ code: "UNSUPPORTED", message: expect.stringContaining(op) }),
+			);
+		}
+		expect(handle.connection().prepare("SELECT request_id FROM core_request_results").all()).toEqual([]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("lease type, generation, live destination and deadline are checked before the durable receipt", () => {
+	const handle = fixture();
+	const call = (override: Partial<DomainRequests["job.advanceDocument"]>) =>
+		domainCall(handle, "job.advanceDocument", {
+			...mutation,
+			actor: docActor,
+			input: { stage: { kind: "fetching" } },
+			...override,
+		});
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO core_request_results (request_id,op,fingerprint,result,epoch,committed_at) VALUES (?, ?, ?, ?, ?, ?)",
+		).run("freeze", "job.advanceDocument", "another fingerprint", pack({ changed: 1 }), handle.epoch, now);
+		expect(() => call({})).toThrow(expect.objectContaining({ code: "REQUEST_ID_CONFLICT" }));
+		expect(() => call({ actor: hintActor })).toThrow(expect.objectContaining({ code: "invalid_job" }));
+		expect(() => call({ actor: scheduler })).toThrow(expect.objectContaining({ code: "permission" }));
+		expect(() => call({ now: expiresAt })).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		expect(() => call({ target: { kind: "agent", scope: { ...scope, project: "/wrong" } } })).toThrow(
+			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+		);
+		expect(() => call({ target: { kind: "agent", scope: { ...scope, compartmentId: 99 } } })).toThrow(
+			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+		);
+		expect(() => call({ target: { kind: "agent", scope: { ...scope, agentId: "sibling" } } })).toThrow(
+			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+		);
+		db.exec("UPDATE memory_jobs SET lease_generation=2 WHERE id='job'");
+		expect(() => call({})).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		expect(() =>
+			domainCall(
+				handle,
+				"job.advanceDocument",
+				{ ...mutation, actor: docActor, input: { stage: { kind: "fetching" } } },
+				{ grantedMs: 50, waitedMs: 50 },
+			),
+		).toThrow(expect.objectContaining({ code: "DEADLINE" }));
+		expect(() =>
+			handle.call(
+				"job.advanceDocument",
+				{
+					...mutation,
+					actor: docActor,
+					operation: { op: "job.advanceDocument", input: { stage: { kind: "fetching" } } },
+				},
+				"mismatched",
+			),
+		).toThrow(expect.objectContaining({ code: "INVALID_REQUEST" }));
+	} finally {
+		handle.close();
+	}
+});
