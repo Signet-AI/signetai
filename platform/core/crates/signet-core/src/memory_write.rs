@@ -1816,7 +1816,7 @@ fn authorize_forget(_: &mut Tx<'_>, permit: &Permit, input: &ForgetMemoryPayload
     )
 }
 
-fn forget(
+pub(crate) fn forget(
     tx: &mut Tx<'_>,
     permit: &Permit,
     input: &ForgetMemoryPayload,
