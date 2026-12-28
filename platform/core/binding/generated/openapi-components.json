@@ -21764,6 +21764,12 @@
             "null"
           ]
         },
+        "cleanup": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "generation": {
           "format": "uint64",
           "minimum": 0,

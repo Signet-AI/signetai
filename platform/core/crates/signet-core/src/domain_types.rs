@@ -723,6 +723,9 @@ pub struct TranscriptDeletion {
     pub admit_hard: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional))]
+    pub cleanup: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
     pub purge: Option<TranscriptPurgeAuthority>,
 }
 

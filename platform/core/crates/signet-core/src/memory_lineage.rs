@@ -970,6 +970,106 @@ fn delete_source_lineage(
     })
 }
 
+fn cleanup_transcript_projections(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    session: &str,
+    limit: u32,
+) -> Result<(u32, u32)> {
+    let scope = permit.scope()?;
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let args = [
+        scope.agent_id.as_str().into(),
+        session.into(),
+        scope.project.as_deref().into(),
+        i64::from(actor.allowed_projects().is_none()).into(),
+        scope.compartment_id.into(),
+        i64::from(actor.audience_user().is_none()).into(),
+        actor.audience_user().flatten().into(),
+        i64::from(limit).into(),
+    ];
+    let audience = "AND (?6 OR NOT EXISTS(SELECT 1 FROM compartment_members m WHERE m.compartment_id=t.compartment_id
+                 AND NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=m.classification_id
+                    AND ((a.principal_kind='user' AND a.principal_id=?7) OR (a.principal_kind='group'
+                    AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?7))))))";
+    let partition = "t.agent_id=?1 AND (t.project IS ?3 OR (?4 AND t.project IS NULL)) AND (?5 IS NULL OR t.compartment_id IS ?5)";
+    let cold = tx.query(&format!("SELECT t.archive_id,t.memory_id,t.project,t.compartment_id FROM memories_cold t
+        WHERE {partition} AND (t.source_id IN (?2,'session:'||?2) OR t.cold_source_id IN (?2,'session:'||?2))
+          AND t.provenance_resolved=1 AND (COALESCE(json_extract(t.original_row_json,'$.visibility'),'global') IN ('global','project') OR ?6 OR t.author_user_id=?7)
+        {audience} ORDER BY t.archive_id LIMIT ?8"),Params::Positional(&args))?;
+    for i in 0..cold.len() {
+        let archive = cold
+            .value(i, "archive_id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let memory = cold
+            .value(i, "memory_id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let member = permit.for_transcript_memory(
+            tx,
+            cold.value(i, "project")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            cold.value(i, "compartment_id").and_then(Value::as_i64),
+        )?;
+        let labels = crate::isolation_admission::classifications_for_write_in_tx(
+            tx,
+            &crate::compartments::CompartmentWriteScope {
+                agent_id: scope.agent_id.as_str(),
+                memory_id: Some(memory),
+                session_key: Some(session),
+                parent_compartment: member.scope()?.compartment_id,
+                principal_user_id: actor.audience_user(),
+                ..Default::default()
+            },
+        )?;
+        if tx.compartment_for(&labels, permit.now())? != member.scope()?.compartment_id {
+            return Err(Error::AuthorityChanged);
+        }
+        tx.execute(
+            "DELETE FROM memories_cold WHERE archive_id=? AND agent_id=?",
+            Params::Positional(&[archive.into(), scope.agent_id.as_str().into()]),
+        )?;
+        purge_orphaned_memory(tx, &member, memory)?;
+    }
+    let archived = cold.len() as u32;
+    if archived == limit {
+        return Ok((archived, 0));
+    }
+    let mut args = args;
+    args[7] = i64::from(limit - archived).into();
+    let summaries = tx.query(
+        &format!(
+            "SELECT t.id,t.project,t.compartment_id FROM session_summaries t WHERE {partition}
+        AND t.session_key IN (?2,'session:'||?2) {audience} ORDER BY t.id LIMIT ?8"
+        ),
+        Params::Positional(&args),
+    )?;
+    for i in 0..summaries.len() {
+        let id = summaries
+            .value(i, "id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let member = permit.for_transcript_memory(
+            tx,
+            summaries
+                .value(i, "project")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            summaries.value(i, "compartment_id").and_then(Value::as_i64),
+        )?;
+        purge_summary_in_tx(
+            tx,
+            &member,
+            &SummaryDeletion {
+                summary_id: id.into(),
+            },
+        )?;
+    }
+    Ok((archived, summaries.len() as u32))
+}
+
 fn detach_transcript(
     tx: &mut Tx<'_>,
     permit: &Permit,
@@ -1016,9 +1116,15 @@ fn detach_transcript(
         session.into(),
         generation.into(),
         scope.project.as_deref().into(),
+        if input.cleanup == Some(true) {
+            "cleanup"
+        } else {
+            "memories"
+        }
+        .into(),
     ];
     let receipt = tx.query("SELECT watermark,hard,counts FROM session_transcript_deletions WHERE agent_id=?1 AND session_key=?2
-        AND generation=?3 AND receipt_generation=?3 AND project IS ?4 AND blocked=1 AND phase='memories'",Params::Positional(&scope_args))?;
+        AND generation=?3 AND receipt_generation=?3 AND project IS ?4 AND blocked=1 AND phase=?5",Params::Positional(&scope_args))?;
     let watermark = receipt
         .first("watermark")
         .and_then(Value::as_str)
@@ -1040,6 +1146,27 @@ fn detach_transcript(
             .ok_or(Error::AuthorityChanged)?,
     )
     .map_err(|err| Error::Invalid(err.to_string()))?;
+    if input.cleanup == Some(true) {
+        let (archived, summaries) =
+            cleanup_transcript_projections(tx, permit, session, input.page.limit)?;
+        if archived != 0 {
+            *counts.entry("coldMemories".into()).or_default() += u64::from(archived);
+        }
+        if summaries != 0 {
+            *counts.entry("summaries".into()).or_default() += u64::from(summaries);
+        }
+        let counts =
+            serde_json::to_string(&counts).map_err(|err| Error::Invalid(err.to_string()))?;
+        tx.execute("UPDATE session_transcript_deletions SET counts=?4 WHERE agent_id=?1 AND session_key=?2 AND generation=?3 AND phase='cleanup'",
+            Params::Positional(&[agent.into(),session.into(),generation.into(),counts.into()]))?;
+        crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
+        let changed = archived + summaries;
+        return Ok(DomainProgress {
+            changed,
+            cursor: None,
+            complete: changed < input.page.limit,
+        });
+    }
     let limit = i64::from(input.page.limit);
     let user = actor.audience_user().flatten();
     let labels = if actor.audience_user().is_some() {
