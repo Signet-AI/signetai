@@ -22,6 +22,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+	CLIENT_TRANSCRIPT_CHUNK_BYTES,
 	ClientTranscriptRefusedError,
 	isPermanentTranscriptRefusal,
 	type ClientTranscriptRefusal,
@@ -30,6 +31,7 @@ import {
 	statClientTranscriptFile,
 	transcriptFileErrorRefusal,
 	walkedPathRefusal,
+	withClientTranscriptChunks,
 } from "./client-file";
 
 const CLAUDE_LINE = '{"type":"user","sessionId":"s1","message":{"role":"user","content":"hi"}}';
@@ -355,6 +357,38 @@ describe("readClientTranscriptFile", () => {
 			expect(await refusal(readClientTranscriptFile(path, { agentsDir: [agentsDir] }))).toBe("not_transcript");
 		} finally {
 			read.mockRestore();
+		}
+	});
+
+	it("stops checking a long first line when the read is cancelled and closes the file", async () => {
+		const path = file("long.jsonl", `${JSON.stringify({ text: "a".repeat(4 * CLIENT_TRANSCRIPT_CHUNK_BYTES) })}\n`);
+		const probe = await open(path, "r");
+		const proto: HandleRead & { close(): Promise<void> } = Object.getPrototypeOf(probe);
+		await probe.close();
+		const original = proto.read;
+		const close = spyOn(proto, "close");
+		const controller = new AbortController();
+		let reads = 0;
+		const read = spyOn(proto, "read").mockImplementation(async function (
+			this: FileHandle,
+			buffer,
+			offset,
+			length,
+			position,
+		) {
+			reads++;
+			controller.abort(new Error("stop requested"));
+			return original.call(this, buffer, offset, length, position);
+		});
+		try {
+			await expect(
+				withClientTranscriptChunks(path, { agentsDir: [agentsDir] }, async () => "read", { signal: controller.signal }),
+			).rejects.toThrow("stop requested");
+			expect(reads).toBe(1);
+			expect(close).toHaveBeenCalledTimes(1);
+		} finally {
+			read.mockRestore();
+			close.mockRestore();
 		}
 	});
 

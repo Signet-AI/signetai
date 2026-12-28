@@ -65,6 +65,7 @@ function workerUrl(): string | URL {
 export function createContentComputeClient(options: { readonly memoryLimitBytes: number }): ContentComputeClient {
 	const memoryLimitBytes = options.memoryLimitBytes;
 	let worker: Worker | null = null;
+	const closingReaders = new Set<Worker>();
 	let active: ComputeJob | null = null;
 	let nextId = 0;
 	let idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -95,6 +96,8 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 
 	const releaseSourceReader = (target: Worker): void => {
 		if (!detachWorker(target)) return;
+		closingReaders.add(target);
+		target.once("exit", () => closingReaders.delete(target));
 		target.once("message", () => void target.terminate());
 		target.postMessage({ kind: "cancel" });
 	};
@@ -242,9 +245,8 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 				job.reject(stopping);
 			}
 			const target = worker;
-			if (!target) return;
-			discardWorker(target);
-			await target.terminate();
+			if (target) discardWorker(target);
+			await Promise.all([...(target ? [target] : []), ...closingReaders].map((ending) => ending.terminate()));
 		},
 	};
 }
