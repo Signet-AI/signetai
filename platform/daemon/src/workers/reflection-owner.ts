@@ -11,8 +11,6 @@ import { readScopeSql, type ReadScope } from "../recall/scope/read-scope";
 import { citedEvidenceReadScopeSql } from "../telemetry/diagnostics/diagnostics";
 import { prepareTypedStatement } from "../db/owner/accessor";
 import { type CitationEvidence, evidenceCompartmentInTx, recordEvidenceCitationsInTx } from "../db/owner/helpers";
-import { txIngestEnvelope } from "../memory/transactions";
-import { WriteProject } from "../memory/write-project";
 
 export interface ReflectionRow {
 	id: string;
@@ -219,56 +217,6 @@ export async function answerReflection(
 		},
 		{ lane: "write", operation: "memory.answerReflection", deadlineMs },
 	).result;
-}
-
-export function txAnswerReflection(db: WriteDb, input: ReflectionAnswerInput): boolean {
-	if (input.sourceAgentId !== input.agentId) throw new Error("reflection_agent_conflict");
-	const reflection = prepareTypedStatement<{ compartment_id: number | null; memory_ids: string; summary_ids: string }>(
-		db,
-		"SELECT compartment_id,memory_ids,summary_ids FROM daily_reflections WHERE id=? AND agent_id=? AND answer IS NULL",
-	).get(input.id, input.agentId);
-	if (!reflection) return false;
-	const evidence = prepareTypedStatement<{ evidence_kind: CitationEvidence["kind"]; evidence_id: string }>(
-		db,
-		"SELECT evidence_kind,evidence_id FROM evidence_citations WHERE derived_kind='reflection' AND derived_id=? AND agent_id=?",
-	)
-		.all(input.id, input.agentId)
-		.map((ref): CitationEvidence => ({ kind: ref.evidence_kind, id: ref.evidence_id }));
-	for (const [kind, raw] of [
-		["memory", reflection.memory_ids],
-		["summary", reflection.summary_ids],
-	] as const) {
-		const ids: unknown = JSON.parse(raw);
-		if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string")) throw new Error("invalid_reflection_evidence");
-		for (const id of ids) if (typeof id === "string") evidence.push({ kind, id });
-	}
-	const changed = db
-		.prepare(
-			"UPDATE daily_reflections SET answer=?,answer_memory_id=?,answered_at=?,agent_id=? WHERE id=? AND agent_id=? AND answer IS NULL",
-		)
-		.run(input.answer, input.memoryId, input.now, input.agentId, input.id, input.sourceAgentId);
-	if (changed.changes === 0) return false;
-	txIngestEnvelope(db, {
-		author: input.author,
-		evidence,
-		parentCompartment: reflection.compartment_id,
-		id: input.memoryId,
-		content: input.answer,
-		contentHash: `reflection-a-${input.id}`,
-		who: input.agentId,
-		why: "daily-reflection-answer",
-		project: WriteProject.fromSource(null),
-		importance: 0.6,
-		type: "reflection",
-		tags: "reflection,answered",
-		pinned: 0,
-		memoryKind: "episodic",
-		sourceType: "reflection-answer",
-		sourceId: input.id,
-		agentId: input.agentId,
-		createdAt: input.now,
-	});
-	return true;
 }
 
 export interface CreateDailyReflectionsInput {

@@ -2087,11 +2087,6 @@ export function runDbOwnerWorker(): void {
 			const { readReflectionInOwner } = await import("../../workers/reflection-owner");
 			return readReflectionInOwner(db, job.request.scope, job.request.id);
 		}
-		if (job.request.kind === "reflection_answer") {
-			const { txAnswerReflection } = await import("../../workers/reflection-owner");
-			const input = job.request.input;
-			return withBusyRetry(() => txAnswerReflection(db, input), context);
-		}
 		if (job.request.kind === "connector_errors") {
 			const { connectorErrorsInOwner } = await import("../../auth/audit-owner");
 			return connectorErrorsInOwner(db, ownerDbPath, job.request.input);

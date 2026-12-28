@@ -3,7 +3,6 @@ import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
 import type { AgentRemovalInput } from "../../agents/identity/removal";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import type { MemoryHeadCommitInput, MemoryHeadRequest } from "../../dreaming/head/head";
-import type { ReflectionAnswerInput } from "../../workers/reflection-owner";
 import type {
 	TranscriptCaptureInput,
 	TranscriptDeleteInput,
@@ -578,7 +577,6 @@ export type DbOwnerRequest =
 			readonly threadId: string;
 			readonly principal: import("@signet/core-binding").IsolationPrincipal;
 	  }
-	| { readonly kind: "reflection_answer"; readonly input: ReflectionAnswerInput }
 	| {
 			readonly kind: "reflection_generate";
 			readonly input: import("../../workers/reflection-owner").CreateDailyReflectionsInput;

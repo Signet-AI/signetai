@@ -4,7 +4,8 @@ import { expect, test } from "bun:test";
 import { compartmentFor } from "../../../core/src/compartment-shards";
 import { currentClassificationFixture } from "./classifications/test-support/classification-fixture.test";
 import { linkDerivedMemorySourcesInTx } from "./derived-memory-provenance";
-import { txAnswerReflection, txCreateDailyReflections } from "../workers/reflection-owner";
+import { domainParentCall } from "@signet/core-binding";
+import { txCreateDailyReflections } from "../workers/reflection-owner";
 import { txInsertMemoryTemporalEdges } from "../recall/temporal/edges";
 
 function fixture() {
@@ -94,17 +95,30 @@ test("reflection answers inherit the brief evidence label", () => {
 		"INSERT INTO daily_reflections(id,agent_id,date,summary,patterns,memory_ids,summary_ids,model,created_at,compartment_id) VALUES('r','default','2026-11-25','secret','[]','[\"m\"]','[]','test','now',?)",
 	).run(a);
 	db.exec("INSERT INTO evidence_citations VALUES('reflection','r','default','memory','m')");
-	db.transaction(() =>
-		txAnswerReflection(db, {
-			id: "r",
-			sourceAgentId: "default",
-			agentId: "default",
-			memoryId: "answer",
-			answer: "response",
-			now: "now",
-			author: { userId: "alice", credential: "session:alice" },
-		}),
-	)();
+	const now = "2026-11-25T12:00:00.000Z";
+	const answer = (compartmentId: number | null) =>
+		db.transaction(() =>
+			domainParentCall(
+				db,
+				"memory.answerReflection",
+				{
+					requestId: "answer",
+					now,
+					deadlineMs: 5000,
+					actor: { kind: "principal", principal: { kind: "local" } },
+					target: { kind: "agent", scope: { agentId: "default", project: null, sessionKey: null, compartmentId } },
+				},
+				{
+					reflectionId: "r",
+					sourceAgentId: "default",
+					memoryId: "answer",
+					answer: "response",
+					author: { userId: "alice", credential: "session:alice" },
+				},
+			),
+		)();
+	expect(answer(null)).toBe(false);
+	expect(answer(a)).toBe(true);
 	expect(db.prepare("SELECT compartment_id,author_user_id FROM memories WHERE id='answer'").get()).toEqual({
 		compartment_id: a,
 		author_user_id: "alice",

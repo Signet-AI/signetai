@@ -48,7 +48,6 @@ import type {
 	DbOwnerTranscriptBulkCommit,
 	DbOwnerWorkloadClass,
 } from "./protocol";
-import { type ReflectionAnswerInput, txAnswerReflection } from "../../workers/reflection-owner";
 import type {
 	CompactionSummaryInput,
 	SessionTranscriptWriteInput,
@@ -354,11 +353,6 @@ async function executeInlineOwnerRequest(
 			readReflectionInOwner(db, request.scope, request.id),
 		);
 	}
-	if (request.kind === "reflection_answer")
-		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			if (!("exec" in db)) throw new Error("Reflection requires writer");
-			return txAnswerReflection(db, request.input);
-		});
 	if (request.kind === "organization_memory_purge")
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
 			if (!("exec" in db)) throw new Error("Purge requires writer");
@@ -1066,13 +1060,6 @@ export async function dbOwnerReflectionGet(
 		await getDbOwner(),
 		{ kind: "reflection_get", scope, id },
 		{ operation: "reflection.get", lane: "read", deadlineMs: 3000 },
-	);
-}
-export async function dbOwnerReflectionAnswer(input: ReflectionAnswerInput, accessor: DbAccessor): Promise<boolean> {
-	return submitWithAdmission(
-		await getDbOwnerForAccessor(accessor),
-		{ kind: "reflection_answer", input },
-		{ operation: "reflection.answer", lane: "write", deadlineMs: 10000 },
 	);
 }
 export async function dbOwnerOrganizationPurgePlan(
