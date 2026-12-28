@@ -19,7 +19,7 @@ AND (a.id IS NULL OR a.read_policy='shared' OR
     ((r.agent_id=t.author_agent_id OR (a.read_policy='group' AND a.policy_group=ta.policy_group))
      AND (r.agent_id=p.author_agent_id OR (a.read_policy='group' AND a.policy_group=pa.policy_group))))";
 
-fn witness(permit: &Permit) -> Result<&LeaseWitness> {
+fn witness<'a>(permit: &'a Permit<'_>) -> Result<&'a LeaseWitness> {
     match permit.continuation() {
         Some(DomainContinuation::Board { lease }) => Ok(lease),
         _ => Err(Error::AuthorityChanged),
