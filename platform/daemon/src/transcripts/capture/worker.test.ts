@@ -3796,6 +3796,55 @@ describe("transcript capture worker", () => {
 		).toEqual({ content: "User: new array turn\nAssistant: new reply" });
 	});
 
+	it.each([
+		{
+			name: "stored with its tool output",
+			stored: "User: question\nUser: tool output\nAssistant: answer\nUser: more output Stop.",
+		},
+		{ name: "stored without its tool output", stored: "User: question\nAssistant: answer\nUser: Stop." },
+		{ name: "stored partly with it", stored: "User: question\nUser: tool output\nAssistant: answer\nUser: Stop." },
+	])("keeps a deleted session deleted when it was $name", async ({ stored }) => {
+		const session = "deleted-with-tools";
+		const source = join(sources, `${session}.jsonl`);
+		const line = (role: string, content: unknown): string => JSON.stringify({ message: { role, content } });
+		const output = (content: string) => ({ type: "tool_result", tool_use_id: "toolu_1", content });
+		await upsertSessionTranscriptAsync(session, stored, "claude-code", null, "agent-a", "2020-01-01T00:00:00.000Z");
+		await deleteSessionTranscript({ agentId: "agent-a", sessionKey: session, hard: false, changedBy: "test" });
+		await updateTranscriptLifecycle({ agentId: "agent-a", sessionKey: session, action: "start" });
+		writeFileSync(
+			source,
+			[
+				line("user", "question"),
+				line("user", [output("tool output")]),
+				line("assistant", "answer"),
+				line("user", [output("more output"), { type: "text", text: "Stop." }]),
+				line("user", [output("later output")]),
+				line("user", "new question"),
+			].join("\n"),
+		);
+		const at = new Date(Date.now() + 60_000).toISOString();
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "claude-code",
+			sessionKey: session,
+			sessionId: session,
+			project: null,
+			transcript: "",
+			transcriptPath: source,
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt: at,
+			endedAt: at,
+		});
+		if (!id) throw new Error("expected a capture job");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(capturedJob(id)).toMatchObject({ status: "completed" });
+		const row = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get(session),
+		);
+		expect(row).toEqual({ content: "User: new question" });
+	});
+
 	it("keeps deleted text out when every record left in the source is empty", async () => {
 		const session = "replayed-empty-source";
 		const source = join(sources, `${session}.jsonl`);

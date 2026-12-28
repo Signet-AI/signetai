@@ -198,7 +198,7 @@ A real snapshot is merged turn by turn (`mergeTranscriptContent`). Every stored 
 
 Text before the first role label has no label of its own, so it is merged separately and stays at the top. Anywhere else it would become part of the turn above it when the row is read again.
 
-Tool output is not part of the conversation. Claude Code stores it in user messages, so storing it would make it look like something the user said (`extractMessageText` skips `tool_result` blocks). Sessions captured before this rule keep the tool output they have, and the merge matches the turns around it.
+Tool output is not part of the conversation. Claude Code stores it in user messages, so storing it would make it look like something the user said (`extractMessageText` skips `tool_result` blocks). Sessions captured before this rule keep the tool output they have, and the merge matches the turns around it. Receipts of deleted sessions may include it too, so the deletion filter compares each turn both with and without its tool output (`deletedTurnsWithToolOutput`). Without that, a replayed source without timestamps would bring deleted text back.
 
 Trap: never fall back to appending a whole snapshot. One differing turn is then enough to double the session, and the next merge starts from the doubled text.
 
