@@ -2354,6 +2354,56 @@ describe("transcript capture worker", () => {
 		expect(row).toEqual({ content: stored, completed_at: "2026-06-20T13:00:00.000Z" });
 	});
 
+	it("does not store tool output as something the user said", async () => {
+		const session = "tool-output";
+		const source = join(sources, `${session}.jsonl`);
+		const line = (role: string, content: unknown): string =>
+			`${JSON.stringify({ type: role, sessionId: session, message: { role, content } })}\n`;
+		const result = (content: unknown) => ({ type: "tool_result", tool_use_id: "toolu_1", content });
+		const first = [
+			line("user", "List the files."),
+			line("assistant", [
+				{ type: "text", text: "Looking." },
+				{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "ls" } },
+			]),
+			line("user", [result("plain output")]),
+			line("user", [result([{ type: "text", text: "listed output" }])]),
+			line("user", [result("output before a prompt"), { type: "text", text: "Now stop." }]),
+		].join("");
+		const stored = "User: List the files.\nAssistant: Looking.\nUser: Now stop.";
+		const capture = async (raw: string, at: string): Promise<unknown> => {
+			writeFileSync(source, raw);
+			const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				agentId: "agent-a",
+				harness: "claude-code",
+				sessionKey: session,
+				sessionId: session,
+				project: null,
+				transcript: "",
+				transcriptPath: source,
+				basePath: dir,
+				workspaceRoots: [dir],
+				capturedAt: at,
+				endedAt: at,
+			});
+			if (!id) throw new Error("expected a capture job");
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(capturedJob(id)).toMatchObject({ status: "completed" });
+			return getDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT content FROM session_transcripts WHERE session_key = ?").get(session),
+			);
+		};
+		expect(await capture(first, "2026-06-20T10:00:00.000Z")).toEqual({ content: stored });
+
+		const older = "User: List the files.\nAssistant: Looking.\nUser: plain output\nUser: Now stop.";
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE session_transcripts SET content = ? WHERE session_key = ?").run(older, session);
+		});
+		expect(await capture(`${first}${line("assistant", "Stopped.")}`, "2026-06-20T11:00:00.000Z")).toEqual({
+			content: `${older}\nAssistant: Stopped.`,
+		});
+	});
+
 	it("ten shutdowns mid-capture consume no attempt and a clean run stores the transcript once", async () => {
 		const sourcePath = join(sources, "restarted-source.jsonl");
 		const turns = Array.from(
