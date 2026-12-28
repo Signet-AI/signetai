@@ -1,5 +1,5 @@
-use super::helpers::has_table;
-use crate::{Connection, Params, Result};
+use crate::{Connection, Params, Result, Rows, Value};
+use std::collections::BTreeSet;
 
 const VIEW: &str = "agent_write_fence";
 
@@ -50,13 +50,28 @@ fn trigger_name(table: &str, action: &str) -> String {
     format!("agent_write_fence_{table}_{action}")
 }
 
+fn names(rows: &Rows) -> BTreeSet<&str> {
+    (0..rows.len())
+        .filter_map(|index| rows.value(index, "name").and_then(Value::as_str))
+        .collect()
+}
+
+fn table_names(conn: &mut dyn Connection) -> Result<Rows> {
+    conn.query(
+        "SELECT name FROM sqlite_schema WHERE type='table'",
+        Params::None,
+    )
+}
+
 pub(super) fn install(conn: &mut dyn Connection) -> Result<()> {
     conn.execute_batch(&format!(
         "CREATE VIEW IF NOT EXISTS {VIEW} AS SELECT agent_id FROM agent_purge_progress
          UNION ALL SELECT id AS agent_id FROM agents WHERE archived_at IS NOT NULL;"
     ))?;
+    let tables = table_names(conn)?;
+    let existing = names(&tables);
     for (table, columns, targets) in conditions() {
-        if table == "embeddings" && !has_table(conn, table)? {
+        if !existing.contains(table) {
             continue;
         }
         let changed = columns
@@ -112,16 +127,16 @@ pub(super) fn verify(conn: &mut dyn Connection) -> Result<Option<String>> {
         "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'agent_write_fence_*'",
         Params::None,
     )?;
+    let installed = names(&triggers);
+    let tables = table_names(conn)?;
+    let existing = names(&tables);
     for (table, _, _) in conditions() {
-        if table == "embeddings" && !has_table(conn, table)? {
+        if !existing.contains(table) {
             continue;
         }
         for action in ["insert", "retarget"] {
             let expected = trigger_name(table, action);
-            if !(0..triggers.len()).any(|index| {
-                triggers.value(index, "name").and_then(crate::Value::as_str)
-                    == Some(expected.as_str())
-            }) {
+            if !installed.contains(expected.as_str()) {
                 return Ok(Some(format!("missing trigger {expected}")));
             }
         }
