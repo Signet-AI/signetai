@@ -33,7 +33,7 @@ function purgeWorkerHeader(agentId: string, deadlineMs: number): DomainWriteHead
 	};
 }
 
-async function resumeAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () => boolean): Promise<void> {
+export async function resumeAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () => boolean): Promise<void> {
 	const { agentId, jobId, generation } = checkpoint;
 	let { cursor } = checkpoint;
 	const deadline = Date.now() + 60_000;

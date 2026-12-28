@@ -1004,8 +1004,19 @@ export async function job(p: Principal, jobId: string) {
 	}
 	if (["restart", "agent_purge"].includes(result.kind) && (p.boundAgentId !== null || p.allowedProjects !== null))
 		throw new IdentityError(404, "not_found");
-	if (result.kind === "agent_purge")
-		return operatorRequest({ op: "agent-purge", stage: "read", actor: operatorActor(p), jobId, runtimeId: "" });
+	if (result.kind === "agent_purge") {
+		const actor = operatorActor(p);
+		const checkpoint = await organizationQuery<{ paramsJson: string } | undefined>(
+			statement(
+				"SELECT json_object('agentId',agent_id) AS paramsJson FROM agent_purge_progress WHERE job_id=?",
+				[jobId],
+				"get",
+			),
+		);
+		if (!checkpoint) return operatorRequest({ op: "agent-purge", stage: "read", actor, jobId, runtimeId: "" });
+		await operatorRequest({ op: "authorize-global", actor });
+		return { ...result, params_json: checkpoint.paramsJson };
+	}
 	if (result.kind === "operator") return operatorRequest({ op: "get", actor: operatorActor(p), jobId });
 	if (result.created_by !== p.userId) requireAdmin(p);
 	return jobView(result);
