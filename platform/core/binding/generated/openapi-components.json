@@ -21644,6 +21644,12 @@
     "TranscriptDeletion": {
       "additionalProperties": false,
       "properties": {
+        "changedBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "generation": {
           "format": "uint64",
           "minimum": 0,

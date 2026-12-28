@@ -1,3 +1,4 @@
+import { isolationPrincipal } from "../../auth/principal";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
 import type { Hono } from "hono";
 import { resolveAgentId } from "../../agents/identity/agent-id.js";
@@ -247,8 +248,11 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		});
 		if (!access.ok) return c.json({ error: "Transcript not found" }, 404);
 		const presence = getAgentPresenceForSessionAgent(key, agent.agentId);
+		const principal = c.get("principal");
+		if (!principal) return c.json({ error: "Transcript not found" }, 404);
 		const result = await deleteSessionTranscript(
 			{
+				principal: isolationPrincipal(principal),
 				sessionKey: key,
 				generation,
 				agentId: agent.agentId,
