@@ -40,22 +40,47 @@ fn record_access(
     input: &RecordMemoryAccessPayload,
 ) -> Result<ChangedRows> {
     let scope = permit.scope()?;
+    let (predicate, selection) = if let Some(recall) = &input.recall {
+        use crate::isolation_contract::RequestedReach;
+        let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+        let reader = crate::isolation_authorization::require_principal_in_tx(
+            tx,
+            &recall.reader.principal,
+            Some(permit.now()),
+        )?;
+        let same_agent = match &recall.reader.requested_reach {
+            RequestedReach::All => authority.bound_agent_id().is_none(),
+            RequestedReach::Own { agent_id }
+            | RequestedReach::Shared { agent_id }
+            | RequestedReach::Group { agent_id, .. } => *agent_id == scope.agent_id,
+        };
+        if !same_agent
+            || authority.kind() != reader.kind()
+            || authority.credential() != reader.credential()
+            || authority.user_id() != reader.user_id()
+            || scope.project.is_some()
+            || scope.compartment_id.is_some()
+            || scope.session_key.is_some()
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        let read_scope =
+            crate::isolation_scope::resolve_scope_in_tx(tx, authority, &recall.reader)?;
+        let filter = crate::isolation_search::memory_search_filter(&recall.filters, &read_scope)?;
+        (filter.sql, filter.params)
+    } else {
+        (
+            " AND m.agent_id=? AND m.project IS ? AND m.compartment_id IS ? AND (? IS NULL OR m.source_id IN (?,'session:'||?))".into(),
+            vec![scope.agent_id.as_str().into(), text(scope.project.as_deref()), nullable_compartment(scope.compartment_id),
+                text(scope.session_key.as_deref()), text(scope.session_key.as_deref()), text(scope.session_key.as_deref())],
+        )
+    };
+    let mut args = vec![permit.now().into(), json_param(&input.memory_ids)?];
+    args.extend(selection);
     let rows = tx.execute(
-        "UPDATE memories SET access_count=COALESCE(access_count,0)+1,last_accessed=datetime(?5)
-         WHERE agent_id=?1 AND project IS ?2 AND compartment_id IS ?3
-           AND (?4 IS NULL OR source_id IN (?4,'session:'||?4)) AND is_deleted=0
-           AND id IN (SELECT value FROM json_each(?6))",
-        Params::Positional(&[
-            scope.agent_id.as_str().into(),
-            scope.project.as_deref().map_or(Value::Null, Value::from),
-            scope.compartment_id.map_or(Value::Null, Value::from),
-            scope
-                .session_key
-                .as_deref()
-                .map_or(Value::Null, Value::from),
-            permit.now().into(),
-            json_param(&input.memory_ids)?,
-        ]),
+        &format!("UPDATE memories AS m SET access_count=COALESCE(access_count,0)+1,last_accessed=datetime(?)
+          WHERE m.is_deleted=0 AND m.id IN (SELECT value FROM json_each(?)){predicate}"),
+        Params::Positional(&args),
     )?;
     Ok(ChangedRows {
         changed: rows.changes as u32,

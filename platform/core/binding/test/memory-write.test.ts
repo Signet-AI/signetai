@@ -589,6 +589,41 @@ test("records scoped access once across owner restart and refuses changed reques
 	}
 });
 
+test("recording delivered recall honors reader reach and search filters", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		const input = {
+			memoryIds: [...ids],
+			recall: {
+				reader: {
+					principal: { kind: "local" },
+					requestedReach: { kind: "own", agentId: "writer" },
+					projects: null,
+					now,
+				},
+				filters: { project: "alpha" },
+			},
+		} as const;
+		expect(() =>
+			domainCall(handle, "memory.recordAccess", {
+				...header("wrong-access-agent", "another", null),
+				input: { ...input, memoryIds: [...ids] },
+			}),
+		).toThrow("AUTHORITY_CHANGED");
+		expect(
+			domainCall(handle, "memory.recordAccess", {
+				...header("recall-access", "writer", null),
+				input: { ...input, memoryIds: [...ids] },
+			}),
+		).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT id FROM memories WHERE access_count=1 ORDER BY id").all()).toEqual([{ id: "in-scope" }]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("sets model metadata for live memories in the exact partition at the witnessed version", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

@@ -86,6 +86,17 @@ pub struct SupersedeMemoryPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordMemoryAccessPayload {
     pub memory_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub recall: Option<MemoryAccessRecall>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryAccessRecall {
+    pub reader: crate::isolation_contract::ReaderInput,
+    pub filters: crate::isolation_contract::MemorySearchFilters,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

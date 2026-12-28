@@ -13847,6 +13847,23 @@
       "title": "MemoriesFtsState",
       "type": "object"
     },
+    "MemoryAccessRecall": {
+      "additionalProperties": false,
+      "properties": {
+        "filters": {
+          "$ref": "#/components/schemas/MemorySearchFilters"
+        },
+        "reader": {
+          "$ref": "#/components/schemas/ReaderInput"
+        }
+      },
+      "required": [
+        "reader",
+        "filters"
+      ],
+      "title": "MemoryAccessRecall",
+      "type": "object"
+    },
     "MemoryCondition": {
       "additionalProperties": false,
       "properties": {
@@ -18228,6 +18245,16 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "recall": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/MemoryAccessRecall"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

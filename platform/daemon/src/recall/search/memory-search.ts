@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { recallAgentId } from "./filters";
 import {
 	type AccountingProvenance,
-	TransactionRollbackError,
 	type AccountingSummaryProvenance,
 	type AgentRosterReadPolicy,
 	LEGACY_OBSIDIAN_CHUNK_SOURCE_TYPE,
@@ -18,7 +17,7 @@ import {
 import type { FtsBase, MemorySearchFilters, SearchCompleteness, SearchDegradation } from "@signet/core-binding";
 import { expandScopeSlots, scopeSlotSql, type ScopeSlot } from "../../db/owner/statement-scope";
 import { normalizeAndHashContent } from "../text/content-normalization";
-import { getDbAccessor, getDbAccessorPath, runWriteTxAsync, withoutReadSnapshot } from "../../db/owner/accessor";
+import { getDbAccessor, getDbAccessorPath, withoutReadSnapshot } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { ownerContentRead, type ContentReadOf } from "../scope/content-read";
 import { scopeReader } from "../scope/read-scope";
@@ -2387,26 +2386,38 @@ async function scopedHybridRecall(
 			const trackedIds = response.results.map((row) => row.id).filter((id) => !id.includes(":"));
 			if (params.trackRecallAccess !== false && trackedIds.length > 0) {
 				await timings.timeAsync("access_tracking_update", async () => {
-					const trackedPlaceholders = trackedIds.map(() => "?").join(", ");
-					await runWriteTxAsync(getDbAccessor(), (db) => {
-						const update = expandScopeSlots(
-							db,
-							`UPDATE memories
-							 SET last_accessed = datetime('now'), access_count = access_count + 1
-							 WHERE id IN (
-							   SELECT m.id
-							   FROM memories m
-							   WHERE m.id IN (${trackedPlaceholders})
-							     AND m.is_deleted = 0${filter.sql}
-							 )`,
-							[...trackedIds, ...filter.args],
-						);
-						db.prepare(update.sql).run(...update.params);
-					});
+					const now = new Date().toISOString();
+					const reader = { ...scopeReader(readScope), now };
+					const owner = await getGraphOwner();
+					await owner.submit(
+						{
+							kind: "domain",
+							ownerKind: "memory_write",
+							command: {
+								op: "memory.recordAccess",
+								payload: {
+									requestId: randomUUID(),
+									now,
+									deadlineMs: 5_000,
+									actor: { kind: "principal", principal: reader.principal },
+									target: {
+										kind: "agent",
+										scope: { agentId: actingAgentId, project: null, compartmentId: null, sessionKey: null },
+									},
+									input: { memoryIds: trackedIds, recall: { reader, filters: searchFilters(params) } },
+								},
+							},
+						},
+						{
+							operation: "memory.recordAccess",
+							lane: "write",
+							deadlineMs: 5_000,
+							estimatedWorkUnits: trackedIds.length,
+						},
+					).result;
 				});
 			}
 		} catch (e) {
-			if (e instanceof TransactionRollbackError) throw e;
 			if (e instanceof Error && "code" in e && e.code === "ROLLBACK_FAILED") throw e;
 			logger.warn("memory", "Failed to update access tracking", e instanceof Error ? e : new Error(String(e)));
 		}
