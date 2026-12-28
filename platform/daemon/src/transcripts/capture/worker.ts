@@ -219,7 +219,7 @@ function fallsBackToStoredTranscript(error: unknown): boolean {
 }
 
 async function statSource(path: string, workspaceRoots: readonly string[]): Promise<SourceMetadata> {
-	const file = await statClientTranscriptFile(path, { agentsDir: workspaceRoots });
+	const file = await statClientTranscriptFile(path, { agentsDir: workspaceRoots, admitOversizeLine: true });
 	return { path: file.realPath, sizeBytes: file.sizeBytes, mtimeMs: file.mtimeMs };
 }
 

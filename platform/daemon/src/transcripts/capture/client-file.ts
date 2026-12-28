@@ -259,13 +259,22 @@ class FirstObjectLine {
 	private finished = false;
 	private invalid = false;
 	private inspected = 0;
+	private lineStart = 0;
+
+	get lineLimit(): number {
+		return this.lineStart + CLIENT_TRANSCRIPT_MAX_LINE_BYTES;
+	}
 
 	write(bytes: Buffer): void {
 		if (this.finished || this.invalid) return;
 		let chunk = bytes.subarray(0, CLIENT_TRANSCRIPT_MAX_BYTES - this.inspected);
+		const offset = this.inspected;
 		this.inspected += chunk.length;
 		if (!this.started) {
-			chunk = chunk.subarray(firstContentOffset(chunk));
+			const content = firstContentOffset(chunk);
+			const previous = chunk.subarray(0, content).lastIndexOf(NEWLINE);
+			if (previous >= 0) this.lineStart = offset + previous + 1;
+			chunk = chunk.subarray(content);
 			this.started = chunk.length > 0;
 			if (!this.started) return;
 		}
@@ -284,7 +293,32 @@ class FirstObjectLine {
 	}
 }
 
-async function scanFirstLine(source: FileHandle | Buffer, sizeBytes: number): Promise<void> {
+async function exceedsFirstLineLimit(
+	handle: FileHandle,
+	buffer: Buffer,
+	size: number,
+	start: number,
+	max: number,
+): Promise<boolean> {
+	let offset = start;
+	let previous = 0;
+	const end = Math.min(size, max + 2);
+	while (offset < end) {
+		const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, end - offset), offset);
+		if (!bytesRead) throw new ClientTranscriptChangedError();
+		const chunk = buffer.subarray(0, bytesRead);
+		const lf = chunk.indexOf(NEWLINE);
+		if (lf >= 0) {
+			const cr = (lf === 0 ? previous : chunk[lf - 1]) === 13;
+			return offset + lf - Number(cr) > max;
+		}
+		previous = chunk[bytesRead - 1] ?? 0;
+		offset += bytesRead;
+	}
+	return offset > max;
+}
+
+async function scanFirstLine(source: FileHandle | Buffer, sizeBytes: number, capture = false): Promise<boolean> {
 	const limit = Math.min(sizeBytes, CLIENT_TRANSCRIPT_MAX_BYTES);
 	const scan = new FirstObjectLine();
 	const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(CLIENT_TRANSCRIPT_CHUNK_BYTES, limit)));
@@ -299,17 +333,23 @@ async function scanFirstLine(source: FileHandle | Buffer, sizeBytes: number): Pr
 		total += bytesRead;
 		scan.write(buffer.subarray(0, bytesRead));
 	}
+	if (capture && !scan.done && sizeBytes > scan.lineLimit && !Buffer.isBuffer(source)) {
+		if (await exceedsFirstLineLimit(source, buffer, sizeBytes, total, scan.lineLimit)) return true;
+	}
 	scan.check(sizeBytes);
+	return false;
 }
 
 async function checkFirstLine(
 	handle: FileHandle,
 	stamp: ClientTranscriptStamp,
 	maxBytes: number | undefined,
-): Promise<void> {
+	capture = false,
+): Promise<boolean> {
+	let oversized = false;
 	let failure: unknown = null;
 	try {
-		await scanFirstLine(handle, stamp.sizeBytes);
+		oversized = await scanFirstLine(handle, stamp.sizeBytes, capture);
 	} catch (error) {
 		failure = error;
 	}
@@ -317,6 +357,7 @@ async function checkFirstLine(
 	checkSize(after.size, maxBytes);
 	if (after.size !== stamp.sizeBytes || after.mtimeMs !== stamp.mtimeMs) throw new ClientTranscriptChangedError();
 	if (failure !== null) throw failure;
+	return oversized;
 }
 
 export async function readClientTranscriptFile(
@@ -360,7 +401,7 @@ export async function withClientTranscriptChunks<T>(
 	chunkBytes = CLIENT_TRANSCRIPT_CHUNK_BYTES,
 ): Promise<T> {
 	return withCheckedFile(path, options, async ({ handle, ...file }) => {
-		await checkFirstLine(handle, file, options.maxBytes);
+		if (await checkFirstLine(handle, file, options.maxBytes, true)) throw oversizedTranscript("line");
 		const buffer = Buffer.allocUnsafe(chunkBytes);
 		return consume(file, async (feed) => {
 			const scan = new FirstObjectLine();
@@ -393,10 +434,10 @@ export async function withClientTranscriptChunks<T>(
 
 export async function statClientTranscriptFile(
 	path: string,
-	options: ClientTranscriptReadOptions,
+	options: ClientTranscriptReadOptions & { readonly admitOversizeLine?: true },
 ): Promise<ClientTranscriptFileInfo> {
 	return withCheckedFile(path, options, async ({ realPath, handle, sizeBytes, mtimeMs, links }) => {
-		await checkFirstLine(handle, { sizeBytes, mtimeMs }, options.maxBytes);
+		await checkFirstLine(handle, { sizeBytes, mtimeMs }, options.maxBytes, options.admitOversizeLine);
 		return { realPath, sizeBytes, mtimeMs, links };
 	});
 }
