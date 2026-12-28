@@ -1,5 +1,5 @@
 use super::helpers::add_column;
-use super::{Artifacts, ColumnArtifact, Context};
+use super::{Artifacts, ColumnArtifact, Context, agent_write_fence};
 use crate::{Connection, Result};
 
 const COLUMNS: &[(&str, &str, &str)] = &[
@@ -48,7 +48,7 @@ pub(super) const ARTIFACTS: Artifacts = Artifacts {
         "idx_capture_pending_attempt",
         "idx_board_projection_pending",
     ],
-    verify: None,
+    verify: Some(agent_write_fence::verify),
     columns: &[
         ColumnArtifact {
             table: "memory_jobs",
@@ -263,5 +263,6 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &Context) -> Result<()> {
             ON transcript_capture_jobs(next_attempt_at, created_at, id) WHERE status IN ('pending', 'failed');
         CREATE INDEX IF NOT EXISTS idx_board_projection_pending
             ON board_posts(projection_next_attempt_at, created_at, id) WHERE projected_at IS NULL;",
-    )
+    )?;
+    agent_write_fence::install(conn)
 }

@@ -135,7 +135,7 @@ test("the migration fences late inserts in every write family on the owner conne
 		],
 	];
 	try {
-		migrate(path, { ...opts, targetVersion: 205 });
+		migrate(path, { ...opts, targetVersion: 204 });
 		const before = openConnection(path, { ...opts, repair: true });
 		try {
 			const db = before;
@@ -148,15 +148,15 @@ test("the migration fences late inserts in every write family on the owner conne
 					"INSERT INTO board_threads(id,author_agent_id,topic_slug,title,created_at,updated_at,last_post_at) VALUES (?1||'-parent',?1,'topic','title',?2,?2,?2)",
 				).run(id, now);
 			}
-			db.prepare(
-				"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES (?,'job-fence',1,'fenced',?)",
-			).run(fenced, now);
 		} finally {
 			before.close();
 		}
 		const upgraded = open(path, opts);
 		try {
 			const db = upgraded.connection();
+			db.prepare(
+				"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES (?,'job-fence',1,'fenced',?)",
+			).run(fenced, now);
 			const admitted: string[] = [];
 			for (const [kind, sql] of statements) {
 				if (kind === undefined || sql === undefined) throw new Error("missing fixture");

@@ -64,11 +64,4 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(super::v205_domain_lifecycle::ARTIFACTS),
         foreign_keys_off: false,
     },
-    Migration {
-        version: 206,
-        name: "Agent offboarding write fence",
-        up: super::v206_agent_write_fence::up,
-        artifacts: Some(super::v206_agent_write_fence::ARTIFACTS),
-        foreign_keys_off: false,
-    },
 ];

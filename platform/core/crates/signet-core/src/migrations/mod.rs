@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::storage::Connection;
 
+mod agent_write_fence;
 mod range_a;
 mod range_b;
 mod range_c;
@@ -14,7 +15,6 @@ mod v202_authority_version;
 mod v203_projection_cursor_generation;
 mod v204_relabel_admission;
 mod v205_domain_lifecycle;
-mod v206_agent_write_fence;
 
 pub(crate) use v202_authority_version::{
     TRIGGERS_SQL as AUTHORITY_TRIGGERS_SQL, missing_trigger as missing_authority_trigger,

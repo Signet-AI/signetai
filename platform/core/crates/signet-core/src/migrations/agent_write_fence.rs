@@ -1,14 +1,7 @@
-use super::{Artifacts, Context, helpers::has_table};
+use super::helpers::has_table;
 use crate::{Connection, Params, Result};
 
-pub(crate) const VIEW: &str = "agent_write_fence";
-
-pub(super) const ARTIFACTS: Artifacts = Artifacts {
-    tables: &[],
-    indexes: &[],
-    columns: &[],
-    verify: Some(verify),
-};
+const VIEW: &str = "agent_write_fence";
 
 const AGENT_TABLES: &[&str] = &[
     "agents",
@@ -57,7 +50,7 @@ fn trigger_name(table: &str, action: &str) -> String {
     format!("agent_write_fence_{table}_{action}")
 }
 
-pub(super) fn up(conn: &mut dyn Connection, _ctx: &Context) -> Result<()> {
+pub(super) fn install(conn: &mut dyn Connection) -> Result<()> {
     conn.execute_batch(&format!(
         "CREATE VIEW IF NOT EXISTS {VIEW} AS SELECT agent_id FROM agent_purge_progress
          UNION ALL SELECT id AS agent_id FROM agents WHERE archived_at IS NOT NULL;"
@@ -107,7 +100,7 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &Context) -> Result<()> {
     Ok(())
 }
 
-fn verify(conn: &mut dyn Connection) -> Result<Option<String>> {
+pub(super) fn verify(conn: &mut dyn Connection) -> Result<Option<String>> {
     let views = conn.query(
         "SELECT name FROM sqlite_schema WHERE type='view' AND name=?",
         Params::Positional(&[VIEW.into()]),
