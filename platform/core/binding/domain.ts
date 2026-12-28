@@ -34,10 +34,10 @@ export function domainCommand(handle: CoreHandle, command: DomainCommand, admiss
 
 export interface DomainParentResponses {
 	readonly "memory.applySemanticEffect": Wire.MemoryRevision;
-	readonly "memory.answerReflection": Wire.MemoryRevision;
+	readonly "memory.answerReflection": boolean;
 	readonly "memory.insert": Wire.MemoryRevision;
 	readonly "memory.historyAppend": Wire.ChangedRows;
-	readonly "memory.commitCompaction": Wire.MemoryRevision;
+	readonly "memory.commitCompaction": boolean;
 	readonly "lineage.link": Wire.ChangedRows;
 	readonly "lineage.temporal": Wire.ChangedRows;
 	readonly "lineage.deleteSource": Wire.DomainProgress;

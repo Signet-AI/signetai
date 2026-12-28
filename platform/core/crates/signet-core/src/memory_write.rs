@@ -8,7 +8,7 @@ pub fn answer_reflection_in_tx(
     _tx: &mut Tx<'_>,
     _permit: &Permit,
     _input: &AnswerReflectionPayload,
-) -> Result<MemoryRevision> {
+) -> Result<bool> {
     Err(Error::Unsupported("memory.answerReflection".into()))
 }
 
@@ -48,5 +48,5 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(ForgetStaleMemoryBatch, ChangedRows, "memory_write"),
     domain_registration!(SetMemoryEmbeddingModel, ChangedRows, "memory_write"),
     domain_registration!(RetireLegacyExtraction, DomainProgress, "memory_write"),
-    domain_registration!(AnswerReflection, MemoryRevision, "reflection_answer"),
+    domain_registration!(AnswerReflection, bool, "reflection_answer"),
 ];

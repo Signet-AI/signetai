@@ -40,12 +40,12 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     ),
     domain_registration!(
         ScheduleLiveCaptureIndex,
-        JobAdmission,
+        (),
         "transcript_capture_transition"
     ),
     domain_registration!(
         DropConflictingCapture,
-        ChangedRows,
+        Option<CaptureDropReason>,
         "transcript_capture_transition"
     ),
     domain_registration!(
@@ -68,36 +68,12 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         JobSettlement,
         "transcript_capture_transition"
     ),
-    domain_registration!(
-        CommitLiveCaptureTurn,
-        JobSettlement,
-        "transcript_capture_transition"
-    ),
-    domain_registration!(
-        FinishCaptureJob,
-        JobSettlement,
-        "transcript_capture_transition"
-    ),
-    domain_registration!(
-        FailCaptureJob,
-        JobSettlement,
-        "transcript_capture_transition"
-    ),
-    domain_registration!(
-        ReleaseCaptureJob,
-        JobSettlement,
-        "transcript_capture_transition"
-    ),
-    domain_registration!(
-        DropCaptureJob,
-        JobSettlement,
-        "transcript_capture_transition"
-    ),
-    domain_registration!(
-        DeferCaptureJob,
-        JobSettlement,
-        "transcript_capture_transition"
-    ),
+    domain_registration!(CommitLiveCaptureTurn, u32, "transcript_capture_transition"),
+    domain_registration!(FinishCaptureJob, u32, "transcript_capture_transition"),
+    domain_registration!(FailCaptureJob, u32, "transcript_capture_transition"),
+    domain_registration!(ReleaseCaptureJob, u32, "transcript_capture_transition"),
+    domain_registration!(DropCaptureJob, u32, "transcript_capture_transition"),
+    domain_registration!(DeferCaptureJob, u32, "transcript_capture_transition"),
     domain_registration!(
         ScrubCaptureJobs,
         DomainProgress,

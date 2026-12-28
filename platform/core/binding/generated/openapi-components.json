@@ -64,18 +64,12 @@
     "AdmitDocumentJobPayload": {
       "additionalProperties": false,
       "properties": {
-        "attemptCap": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "input": {
-          "$ref": "#/components/schemas/DocumentInput"
+          "$ref": "#/components/schemas/DocumentAdmissionInput"
         }
       },
       "required": [
-        "input",
-        "attemptCap"
+        "input"
       ],
       "title": "AdmitDocumentJobPayload",
       "type": "object"
@@ -148,14 +142,26 @@
       "additionalProperties": false,
       "properties": {
         "answer": {
-          "$ref": "#/components/schemas/MemoryInput"
+          "type": "string"
+        },
+        "author": {
+          "$ref": "#/components/schemas/DomainWriteAuthor"
+        },
+        "memoryId": {
+          "type": "string"
         },
         "reflectionId": {
+          "type": "string"
+        },
+        "sourceAgentId": {
           "type": "string"
         }
       },
       "required": [
         "reflectionId",
+        "sourceAgentId",
+        "memoryId",
+        "author",
         "answer"
       ],
       "title": "AnswerReflectionPayload",
@@ -1200,6 +1206,14 @@
       "title": "CaptureCompletion",
       "type": "object"
     },
+    "CaptureDropReason": {
+      "enum": [
+        "backlog_full",
+        "speaker_conflict"
+      ],
+      "title": "CaptureDropReason",
+      "type": "string"
+    },
     "CaptureEnqueue": {
       "additionalProperties": false,
       "properties": {
@@ -1283,6 +1297,37 @@
         "maxAttempts"
       ],
       "title": "CaptureEnqueue",
+      "type": "object"
+    },
+    "CaptureIndexTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "answered": {
+          "type": "boolean"
+        },
+        "harness": {
+          "type": "string"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "sessionKey",
+        "harness",
+        "answered"
+      ],
+      "title": "CaptureIndexTarget",
       "type": "object"
     },
     "CaptureInput": {
@@ -1518,6 +1563,99 @@
         "lifecycleToken"
       ],
       "title": "CaptureLease",
+      "type": "object"
+    },
+    "CaptureProjection": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "append": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/DomainWriteAuthor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capturedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "completedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "type": "string"
+        },
+        "preserveExistingContent": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "preserveLongerContent": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rawTranscript": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "replace": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TranscriptRebuild"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sameProjectOnly": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sessionKey": {
+          "type": "string"
+        },
+        "transcript": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "sessionKey",
+        "harness",
+        "transcript"
+      ],
+      "title": "CaptureProjection",
       "type": "object"
     },
     "CaptureSource": {
@@ -3531,44 +3669,30 @@
     "CompactionInput": {
       "additionalProperties": false,
       "properties": {
-        "capturedAt": {
-          "type": "string"
+        "author": {
+          "$ref": "#/components/schemas/DomainWriteAuthor"
         },
-        "generation": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+        "capturedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "harness": {
           "type": "string"
-        },
-        "metadata": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/JsonValue"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "summary": {
           "type": "string"
         },
         "summaryId": {
           "type": "string"
-        },
-        "transcriptHash": {
-          "type": "string"
         }
       },
       "required": [
         "summaryId",
-        "capturedAt",
-        "generation",
-        "transcriptHash",
         "summary",
-        "harness"
+        "harness",
+        "author"
       ],
       "title": "CompactionInput",
       "type": "object"
@@ -6425,16 +6549,18 @@
       "additionalProperties": false,
       "properties": {
         "reason": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "retryAt": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
-      "required": [
-        "reason",
-        "retryAt"
-      ],
       "title": "DeferCaptureJobPayload",
       "type": "object"
     },
@@ -6476,6 +6602,67 @@
         "deduplicated"
       ],
       "title": "DocumentAdmission",
+      "type": "object"
+    },
+    "DocumentAdmissionInput": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptCap": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "author": {
+          "$ref": "#/components/schemas/DomainWriteAuthor"
+        },
+        "connectorId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contentType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "metadataJson": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/components/schemas/ReaderInput"
+        },
+        "source": {
+          "$ref": "#/components/schemas/DocumentSource"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "writeScope": {
+          "$ref": "#/components/schemas/DocumentWriteScope"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "author",
+        "writeScope",
+        "scope"
+      ],
+      "title": "DocumentAdmissionInput",
       "type": "object"
     },
     "DocumentChunk": {
@@ -6556,14 +6743,10 @@
         "id": {
           "type": "string"
         },
-        "metadata": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/JsonValue"
-            },
-            {
-              "type": "null"
-            }
+        "metadataJson": {
+          "type": [
+            "string",
+            "null"
           ]
         },
         "source": {
@@ -6768,7 +6951,10 @@
         {
           "additionalProperties": false,
           "properties": {
-            "kind": {
+            "content": {
+              "type": "null"
+            },
+            "sourceType": {
               "const": "url",
               "type": "string"
             },
@@ -6777,8 +6963,9 @@
             }
           },
           "required": [
-            "kind",
-            "url"
+            "sourceType",
+            "url",
+            "content"
           ],
           "type": "object"
         },
@@ -6788,31 +6975,18 @@
             "content": {
               "type": "string"
             },
-            "kind": {
+            "sourceType": {
               "const": "text",
               "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "content"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "file",
-              "type": "string"
             },
-            "path": {
-              "type": "string"
+            "url": {
+              "type": "null"
             }
           },
           "required": [
-            "kind",
-            "path"
+            "sourceType",
+            "url",
+            "content"
           ],
           "type": "object"
         }
@@ -6889,6 +7063,29 @@
       ],
       "title": "DocumentStatus",
       "type": "string"
+    },
+    "DocumentWriteScope": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "sessionKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "sourceId"
+      ],
+      "title": "DocumentWriteScope",
+      "type": "object"
     },
     "DocumentsMode": {
       "enum": [
@@ -9151,24 +9348,24 @@
       "additionalProperties": false,
       "properties": {
         "reason": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
-      "required": [
-        "reason"
-      ],
       "title": "DropCaptureJobPayload",
       "type": "object"
     },
     "DropConflictingCapturePayload": {
       "additionalProperties": false,
       "properties": {
-        "sourceIdentity": {
+        "jobId": {
           "type": "string"
         }
       },
       "required": [
-        "sourceIdentity"
+        "jobId"
       ],
       "title": "DropConflictingCapturePayload",
       "type": "object"
@@ -9548,16 +9745,16 @@
     "FailCaptureJobPayload": {
       "additionalProperties": false,
       "properties": {
-        "permanent": {
-          "type": "boolean"
-        },
-        "reason": {
+        "error": {
           "type": "string"
+        },
+        "terminal": {
+          "type": "boolean"
         }
       },
       "required": [
-        "reason",
-        "permanent"
+        "error",
+        "terminal"
       ],
       "title": "FailCaptureJobPayload",
       "type": "object"
@@ -12377,14 +12574,14 @@
     "LiveTurnCommit": {
       "additionalProperties": false,
       "properties": {
-        "answered": {
-          "type": "boolean"
+        "index": {
+          "$ref": "#/components/schemas/CaptureIndexTarget"
         },
         "present": {
           "type": "boolean"
         },
-        "rawTranscript": {
-          "type": "string"
+        "projection": {
+          "$ref": "#/components/schemas/CaptureProjection"
         },
         "rebuild": {
           "anyOf": [
@@ -12396,27 +12593,17 @@
             }
           ]
         },
-        "sourceSha256": {
-          "type": "string"
-        },
         "superseded": {
-          "type": "boolean"
-        },
-        "transcript": {
-          "type": "string"
-        },
-        "transcriptId": {
-          "type": "string"
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
-        "transcriptId",
-        "transcript",
-        "rawTranscript",
-        "sourceSha256",
-        "answered",
-        "present",
-        "superseded"
+        "index",
+        "projection",
+        "present"
       ],
       "title": "LiveTurnCommit",
       "type": "object"
@@ -17162,16 +17349,18 @@
       "additionalProperties": false,
       "properties": {
         "reason": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "retryAt": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
-      "required": [
-        "reason",
-        "retryAt"
-      ],
       "title": "ReleaseCaptureJobPayload",
       "type": "object"
     },
@@ -17605,10 +17794,18 @@
       "properties": {
         "activityAt": {
           "type": "string"
+        },
+        "answered": {
+          "type": "boolean"
+        },
+        "harness": {
+          "type": "string"
         }
       },
       "required": [
-        "activityAt"
+        "activityAt",
+        "harness",
+        "answered"
       ],
       "title": "ScheduleLiveCaptureIndexPayload",
       "type": "object"
@@ -17845,14 +18042,16 @@
       "additionalProperties": false,
       "properties": {
         "cutoff": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
         }
       },
       "required": [
-        "cutoff",
         "page"
       ],
       "title": "ScrubCaptureJobsPayload",
@@ -18428,6 +18627,12 @@
     "SettleCaptureUploadPayload": {
       "additionalProperties": false,
       "properties": {
+        "idleBefore": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
         }

@@ -205,12 +205,12 @@ pub struct SessionCandidate {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompactionInput {
     pub summary_id: String,
-    pub captured_at: String,
-    pub generation: u64,
-    pub transcript_hash: String,
     pub summary: String,
     pub harness: String,
-    pub metadata: Option<crate::isolation_contract::JsonValue>,
+    pub author: DomainWriteAuthor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub captured_at: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -329,7 +329,7 @@ pub struct DocumentInput {
     pub title: Option<String>,
     pub connector_id: Option<String>,
     pub content_type: Option<String>,
-    pub metadata: Option<crate::isolation_contract::JsonValue>,
+    pub metadata_json: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -692,14 +692,10 @@ pub enum ReviewDate {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(tag = "sourceType", rename_all = "camelCase", deny_unknown_fields)]
 pub enum DocumentSource {
-    #[serde(rename_all = "camelCase")]
-    Url { url: String },
-    #[serde(rename_all = "camelCase")]
-    Text { content: String },
-    #[serde(rename_all = "camelCase")]
-    File { path: String },
+    Url { url: String, content: () },
+    Text { url: (), content: String },
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -851,6 +847,8 @@ pub struct DocumentAdmission {
     pub id: String,
     pub status: DocumentStatus,
     pub deduplicated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
     pub job_id: Option<String>,
 }
 
@@ -858,14 +856,13 @@ pub struct DocumentAdmission {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LiveTurnCommit {
-    pub transcript_id: String,
-    pub transcript: String,
-    pub raw_transcript: String,
-    pub source_sha256: String,
-    pub answered: bool,
+    pub index: CaptureIndexTarget,
+    pub projection: CaptureProjection,
     pub present: bool,
-    pub superseded: bool,
     pub rebuild: Option<TranscriptRebuild>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub superseded: Option<bool>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1140,4 +1137,88 @@ pub struct DocumentDeletion {
     pub document_id: String,
     pub generation: u64,
     pub page: DomainPage,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentWriteScope {
+    pub agent_id: String,
+    pub session_key: Option<String>,
+    pub source_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentAdmissionInput {
+    pub id: String,
+    pub source: DocumentSource,
+    pub title: Option<String>,
+    pub connector_id: Option<String>,
+    pub content_type: Option<String>,
+    pub metadata_json: Option<String>,
+    pub author: DomainWriteAuthor,
+    pub write_scope: DocumentWriteScope,
+    pub scope: crate::isolation_contract::ReaderInput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub attempt_cap: Option<u32>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaptureIndexTarget {
+    pub agent_id: String,
+    pub session_key: String,
+    pub harness: String,
+    pub project: Option<String>,
+    pub answered: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaptureProjection {
+    pub agent_id: String,
+    pub session_key: String,
+    pub harness: String,
+    pub project: Option<String>,
+    pub transcript: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub author: Option<DomainWriteAuthor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub raw_transcript: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub completed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub preserve_existing_content: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub preserve_longer_content: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub captured_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub same_project_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub append: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub replace: Option<TranscriptRebuild>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureDropReason {
+    BacklogFull,
+    SpeakerConflict,
 }

@@ -8,7 +8,7 @@ pub fn commit_memory_compaction_in_tx(
     _tx: &mut Tx<'_>,
     _permit: &Permit,
     _input: &CommitMemoryCompactionPayload,
-) -> Result<MemoryRevision> {
+) -> Result<bool> {
     Err(Error::Unsupported("memory.commitCompaction".into()))
 }
 
@@ -74,11 +74,7 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(TrackSessionFts, ChangedRows, "memory_lineage"),
     domain_registration!(RecordSessionFeedback, ChangedRows, "memory_lineage"),
     domain_registration!(SaveAggregateMemory, MemorySaved, "memory_lineage"),
-    domain_registration!(
-        CommitMemoryCompaction,
-        MemoryRevision,
-        "session_compaction_summary"
-    ),
+    domain_registration!(CommitMemoryCompaction, bool, "session_compaction_summary"),
     domain_registration!(
         PurgeAuthoredMemoryPage,
         AuthoredPurgeProgress,

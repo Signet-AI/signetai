@@ -50,6 +50,7 @@ const boardActor = {
 	continuation: { kind: "board", lease: { ...lease, jobId: "post", targetId: "thread" } },
 } satisfies DomainActor;
 const memory = { id: "memory", version: 1 };
+const localAuthor = { userId: null, credential: "local" };
 const input = {
 	content: "evidence",
 	memoryType: null,
@@ -120,7 +121,13 @@ const cases = [
 	{ op: "memory.forgetStaleBatch", payload: { ...mutation, input: { memories: [], reason: "value" } } },
 	{ op: "memory.setEmbeddingModel", payload: { ...mutation, input: { memories: [], model: null } } },
 	{ op: "memory.retireLegacyExtraction", payload: { ...mutation, input: { page: page } } },
-	{ op: "memory.answerReflection", payload: { ...mutation, input: { reflectionId: "value", answer: input } } },
+	{
+		op: "memory.answerReflection",
+		payload: {
+			...mutation,
+			input: { reflectionId: "value", sourceAgentId: "other", memoryId: "answer", author: localAuthor, answer: "text" },
+		},
+	},
 	{ op: "lineage.invalidate", payload: { ...mutation, input: { evidence: { kind: "memory", id: "memory" } } } },
 	{ op: "lineage.recordSessionCandidates", payload: { ...mutation, input: { candidates: [], injectedIds: [] } } },
 	{ op: "lineage.trackFts", payload: { ...mutation, input: { memoryIds: [] } } },
@@ -134,11 +141,9 @@ const cases = [
 				input: {
 					summaryId: "summary",
 					capturedAt: now,
-					generation: 1,
-					transcriptHash: "hash",
 					summary: "text",
 					harness: "codex",
-					metadata: null,
+					author: localAuthor,
 				},
 			},
 		},
@@ -173,13 +178,15 @@ const cases = [
 			input: {
 				input: {
 					id: "doc",
-					source: { kind: "text", content: "text" },
+					source: { sourceType: "text", url: null, content: "text" },
 					title: null,
 					connectorId: null,
 					contentType: null,
-					metadata: null,
+					metadataJson: null,
+					author: localAuthor,
+					writeScope: { agentId: "other", sessionKey: null, sourceId: "doc" },
+					scope: read.reader,
 				},
-				attemptCap: 1,
 			},
 		},
 	},
@@ -250,8 +257,11 @@ const cases = [
 		},
 	},
 	{ op: "capture.promote", payload: { ...mutation, actor: scheduler, target: workspace, input: { page: page } } },
-	{ op: "capture.scheduleLiveIndex", payload: { ...mutation, input: { activityAt: "value" } } },
-	{ op: "capture.dropConflictingTurn", payload: { ...mutation, input: { sourceIdentity: "value" } } },
+	{
+		op: "capture.scheduleLiveIndex",
+		payload: { ...mutation, input: { activityAt: now, harness: "codex", answered: true } },
+	},
+	{ op: "capture.dropConflictingTurn", payload: { ...mutation, input: { jobId: "capture" } } },
 	{ op: "capture.recover", payload: { ...mutation, actor: scheduler, target: workspace, input: { page: page } } },
 	{ op: "capture.settleUpload", payload: { ...mutation, actor: scheduler, target: workspace, input: { page: page } } },
 	{ op: "capture.requeueQuarantined", payload: { ...mutation, input: { page: page } } },
@@ -264,11 +274,15 @@ const cases = [
 			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
 			input: {
 				outcome: {
-					transcriptId: "transcript",
-					transcript: "text",
-					rawTranscript: "raw",
-					sourceSha256: "hash",
-					answered: true,
+					index: { agentId: "other", sessionKey: "session", harness: "codex", project: null, answered: true },
+					projection: {
+						agentId: "other",
+						sessionKey: "session",
+						harness: "codex",
+						project: null,
+						transcript: "text",
+						rawTranscript: "raw",
+					},
 					present: true,
 					superseded: false,
 					rebuild: null,
@@ -300,7 +314,7 @@ const cases = [
 			...mutation,
 			actor: captureActor,
 			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
-			input: { reason: "value", permanent: false },
+			input: { error: "failed", terminal: false },
 		},
 	},
 	{
@@ -441,6 +455,52 @@ test.each([
 	}
 });
 
+test.each([
+	[
+		"memory.answerReflection",
+		{
+			reflectionId: "reflection",
+			sourceAgentId: "other",
+			memoryId: "answer",
+			author: { userId: null, credential: "local" },
+			answer: "text",
+		},
+	],
+	[
+		"memory.commitCompaction",
+		{
+			input: { summaryId: "summary", author: { userId: null, credential: "local" }, summary: "text", harness: "codex" },
+		},
+	],
+	[
+		"job.admitDocument",
+		{
+			input: {
+				id: "doc",
+				source: { sourceType: "url", url: "https://example.test/doc", content: null },
+				title: "doc",
+				connectorId: null,
+				contentType: null,
+				metadataJson: null,
+				author: { userId: null, credential: "local" },
+				writeScope: { agentId: "other", sessionKey: null, sourceId: "doc" },
+				scope: read.reader,
+			},
+		},
+	],
+	["capture.scheduleLiveIndex", { harness: "codex", answered: true, activityAt: now }],
+	["capture.dropConflictingTurn", { jobId: "capture" }],
+] as const)("binding accepts additional owner inputs for %s", (op, input) => {
+	const handle = fixture();
+	try {
+		expect(() => handle.call(op, { ...mutation, operation: { op, input } }, mutation.requestId)).toThrow(
+			expect.objectContaining({ code: "UNSUPPORTED" }),
+		);
+	} finally {
+		handle.close();
+	}
+});
+
 test("a lane-registered read is advertised and returns only its target's purge status", () => {
 	const handle = fixture();
 	try {
@@ -475,7 +535,19 @@ const compoundCases = [
 		{ op: "memory.applySemanticEffect", input: { kind: "archive", attributeId: "attribute", memory } },
 		"apply_proposal_effect",
 	],
-	[{ op: "memory.answerReflection", input: { reflectionId: "reflection", answer: input } }, "memory.answerReflection"],
+	[
+		{
+			op: "memory.answerReflection",
+			input: {
+				reflectionId: "reflection",
+				sourceAgentId: "other",
+				memoryId: "answer",
+				author: localAuthor,
+				answer: "text",
+			},
+		},
+		"memory.answerReflection",
+	],
 	[{ op: "memory.insert", input }, "insert_memory"],
 	[
 		{
@@ -491,11 +563,9 @@ const compoundCases = [
 				input: {
 					summaryId: "summary",
 					capturedAt: now,
-					generation: 1,
-					transcriptHash: "hash",
 					summary: "text",
 					harness: "codex",
-					metadata: null,
+					author: localAuthor,
 				},
 			},
 		},

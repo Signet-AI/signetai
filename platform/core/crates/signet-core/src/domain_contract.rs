@@ -115,7 +115,10 @@ pub struct RetireLegacyExtractionPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnswerReflectionPayload {
     pub reflection_id: String,
-    pub answer: MemoryInput,
+    pub source_agent_id: String,
+    pub memory_id: String,
+    pub author: DomainWriteAuthor,
+    pub answer: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -278,8 +281,7 @@ pub struct RetainMemoryPagePayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdmitDocumentJobPayload {
-    pub input: DocumentInput,
-    pub attempt_cap: u32,
+    pub input: DocumentAdmissionInput,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -460,13 +462,15 @@ pub struct PromoteDeferredCapturesPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleLiveCaptureIndexPayload {
     pub activity_at: String,
+    pub harness: String,
+    pub answered: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DropConflictingCapturePayload {
-    pub source_identity: String,
+    pub job_id: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -481,6 +485,9 @@ pub struct RecoverCaptureJobsPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettleCaptureUploadPayload {
     pub page: DomainPage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub idle_before: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -509,39 +516,51 @@ pub struct FinishCaptureJobPayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FailCaptureJobPayload {
-    pub reason: String,
-    pub permanent: bool,
+    pub error: String,
+    pub terminal: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReleaseCaptureJobPayload {
-    pub reason: String,
-    pub retry_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub retry_at: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DropCaptureJobPayload {
-    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeferCaptureJobPayload {
-    pub reason: String,
-    pub retry_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub retry_at: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScrubCaptureJobsPayload {
-    pub cutoff: String,
     pub page: DomainPage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub cutoff: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
