@@ -1,4 +1,4 @@
-import type { Principal } from "../../auth/principal";
+import { isolationPrincipal, type Principal } from "../../auth/principal";
 import {
 	HookUploadBusy,
 	hookUploadScope,
@@ -1687,6 +1687,7 @@ async function submitUserPrompt(
 		try {
 			const recorded = await transcriptCapture.enqueueLivePromptCapture({
 				author: req.author,
+				...(scope.principal ? { principal: isolationPrincipal(scope.principal) } : {}),
 				basePath: getAgentsDir(),
 				agentId,
 				harness: req.harness,
