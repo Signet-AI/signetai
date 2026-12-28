@@ -64,7 +64,8 @@ import {
 	transcriptPrefix,
 	transcriptTextToTurns,
 } from "./jsonl";
-import { normalizeSessionTranscript, withoutLineBreaks } from "./normalization";
+import { normalizeSessionTranscript } from "./normalization";
+import { mergeTranscriptContent } from "./turn-merge";
 import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
 interface EvidenceTurn {
@@ -1168,6 +1169,7 @@ export interface SessionTranscriptUpsertOptions {
 	readonly completedAt?: string;
 	readonly preserveExistingContent?: boolean;
 	readonly preserveLongerContent?: boolean;
+	readonly fromStoredContent?: boolean;
 	readonly signal?: AbortSignal;
 }
 
@@ -1652,14 +1654,16 @@ export function writeSessionTranscriptRow(
 		if (owner != null && owner.project !== (project ?? "")) return "conflict";
 	}
 	const stored =
-		input.append || input.preserveExistingContent || input.preserveLongerContent
+		input.append || input.preserveExistingContent || input.preserveLongerContent || input.fromStoredContent
 			? readExactTranscriptContent(db, sessionKey, agentId)
 			: undefined;
 	const replace = input.replace;
 	const existing = replace && stored ? stored.replace(replace.from, () => replace.to) : stored;
 	const retainedTranscript = input.append
 		? [existing?.trimEnd(), transcript.trim()].filter((part) => part && part.trim().length > 0).join("\n")
-		: mergeTranscriptContent(input.preserveExistingContent ? (existing ?? "") : "", transcript);
+		: input.fromStoredContent && existing
+			? existing
+			: mergeTranscriptContent(input.preserveExistingContent ? (existing ?? "") : "", transcript);
 	const now = capturedAt ?? new Date().toISOString();
 	const cols = db.prepare("PRAGMA table_info(session_transcripts)").all<Record<string, unknown>>();
 	const hasUpdated = cols.some((col) => col.name === "updated_at");
@@ -1772,46 +1776,6 @@ function readExactTranscriptContent(db: WriteDb, sessionKey: string, agentId: st
 	return row?.content;
 }
 
-const TURN_LABELS = { user: "User: ", assistant: "Assistant: ", unknown: "" } as const;
-
-function mergeTranscriptContent(existing: string, incoming: string): string {
-	if (existing.length === 0) return incoming;
-	if (incoming.length === 0 || existing === incoming || existing.includes(incoming)) return existing;
-	if (incoming.includes(existing)) return incoming;
-	return (
-		withRetainedTurns(incoming, existing, false) ??
-		withRetainedTurns(incoming, existing, true) ??
-		`${existing}\n${incoming}`
-	);
-}
-function comparableTurns(
-	transcript: string,
-	joinReplies: boolean,
-): readonly { readonly role: string; readonly text: string; readonly source: string }[] {
-	const turns: { role: string; text: string; source: string }[] = [];
-	for (const { role, content } of transcriptTextToTurns(transcript)) {
-		const text = content.trim();
-		const source = `${TURN_LABELS[role]}${content}`;
-		const last = turns.at(-1);
-		if (joinReplies && role === "assistant" && last?.role === role) {
-			last.text += `\n${text}`;
-			last.source += `\n${source}`;
-		} else turns.push({ role, text, source });
-	}
-	return turns;
-}
-function withRetainedTurns(incoming: string, existing: string, joinReplies: boolean): string | undefined {
-	const retained = comparableTurns(existing, joinReplies);
-	const retainedTexts = retained.map(({ text }) => withoutLineBreaks(text));
-	let found = 0;
-	const turns = comparableTurns(incoming, joinReplies).map((turn) => {
-		const kept = retained[found];
-		if (kept?.role !== turn.role || retainedTexts[found] !== withoutLineBreaks(turn.text)) return turn.source;
-		found++;
-		return kept.text !== turn.text && kept.text.includes("\n") ? kept.source : turn.source;
-	});
-	return retained.length > 0 && found === retained.length ? turns.join("\n") : undefined;
-}
 export function markSessionTranscriptCompletedInTx(
 	db: WriteDb,
 	sessionKey: string,

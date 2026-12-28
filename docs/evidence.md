@@ -186,6 +186,16 @@ Replay dedupe: a prompt row replays only when the session's trailing JSONL recor
 
 Owner: `platform/daemon/src/transcripts/capture/owner.ts` (`record-turn`, `plan-turn`, `commit-turn`, `defer-turn`, `abandon-turn`), `platform/daemon/src/transcripts/store/lifecycle.ts` (`commitLiveTurns`), `platform/daemon/src/transcripts/store/jsonl.ts` (gaps, fills, tail scan), `platform/daemon/src/transcripts/capture/worker.ts` (lease order).
 
+## A stored session is never merged with itself
+
+A session that ends without a transcript file is finished from its stored text. That text is not a new snapshot: the row keeps its content unchanged, and only its completion is recorded. Normalizing it and merging it back made the two copies differ in one turn, and the merge then stored both. The session doubled on every end.
+
+A real snapshot is merged turn by turn (`mergeTranscriptContent`). Every stored turn and every snapshot turn stays, in order, and a turn both hold is stored once. A turn counts as the same only when a neighboring turn matches too, because a short reply such as "done" can occur in two different places. When it is unclear, both stay. Merging the same snapshot again changes nothing.
+
+Trap: never fall back to appending a whole snapshot. One differing turn is then enough to double the session, and the next merge starts from the doubled text.
+
+Owner: `platform/daemon/src/transcripts/store/turn-merge.ts`, `platform/daemon/src/transcripts/capture/worker.ts` (`fromStoredContent`).
+
 ## Live sessions are indexed when they go idle, not per prompt
 
 A live turn's `commit-turn` transaction upserts the session's live-index row (`live-index:<sessionKey>`), the durable record that the stored transcript has turns the search index does not. The worker leases it once the session has been quiet (`LIVE_INDEX_IDLE_MS`, or `LIVE_INDEX_UNANSWERED_MS` while the last turn is unanswered), or once the row is `LIVE_INDEX_MAX_WAIT_MS` old even if the session is still active, and indexes all covered turns once. The session barrier never waits for an index.
