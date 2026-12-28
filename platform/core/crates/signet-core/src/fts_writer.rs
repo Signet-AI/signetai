@@ -987,6 +987,52 @@ pub(super) fn repair(tx: &mut Tx<'_>, base: &str) -> Result<Step> {
     repair_step(tx, base, &mut RepairTurn::rows(PAGE), None)
 }
 
+fn purge_agent_pending_page(tx: &mut Tx<'_>, agent: &str, limit: i64) -> Result<bool> {
+    let rows = query(
+        &mut *tx.conn,
+        "SELECT base,rowid,fingerprint FROM fts_shard_pending_rows WHERE agent_id=? LIMIT ?",
+        &[agent.into(), limit.into()],
+    )?;
+    for index in 0..rows.len() {
+        let base = base_name(
+            rows.value(index, "base")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("invalid_fts_dirty_row"))?,
+        )?;
+        let rowid = rows
+            .value(index, "rowid")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| invalid("invalid_fts_dirty_row"))?;
+        let fingerprint = rows
+            .value(index, "fingerprint")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("invalid_fts_dirty_row"))?;
+        if !query(&mut *tx.conn, "SELECT 1 FROM fts_shard_pending WHERE base=?1 AND fingerprint=?2 AND agent_id IS NOT ?3", &[base.into(), fingerprint.into(), agent.into()])?.is_empty() {
+            return Err(invalid("invalid_fts_pending_owner"));
+        }
+        run(
+            &mut *tx.conn,
+            "DELETE FROM fts_shard_pending_rows WHERE base=?1 AND rowid=?2 AND fingerprint=?3 AND agent_id=?4",
+            &[base.into(), rowid.into(), fingerprint.into(), agent.into()],
+        )?;
+        let (table, _) = c::fts_source(base)?;
+        run(
+            &mut *tx.conn,
+            &format!(
+                "DELETE FROM fts_shard_dirty WHERE base=?1 AND rowid=?2 AND NOT EXISTS(SELECT 1 FROM {table} WHERE rowid=?2) AND NOT EXISTS(SELECT 1 FROM fts_shard_pending_rows WHERE base=?1 AND rowid=?2)"
+            ),
+            &[base.into(), rowid.into()],
+        )?;
+    }
+    if !rows.is_empty() {
+        return Ok(true);
+    }
+    Ok(tx.execute(
+        "DELETE FROM fts_shard_pending WHERE agent_id=?1 AND (base,fingerprint) IN (SELECT base,fingerprint FROM fts_shard_pending WHERE agent_id=?1 LIMIT ?2)",
+        Params::Positional(&[agent.into(), limit.into()]),
+    )?.changes != 0)
+}
+
 fn purge_agent_page(tx: &mut Tx<'_>, agent: &str, limit: i64) -> Result<Option<bool>> {
     if !exists(tx, "fts_shard_keys")? {
         return Ok(None);
@@ -1283,7 +1329,9 @@ impl Tx<'_> {
     }
 
     pub(crate) fn fts_purge_agent_page(&mut self, agent: &str, limit: u32) -> Result<bool> {
-        Ok(purge_agent_page(self, agent, i64::from(limit))?.is_some())
+        let limit = i64::from(limit);
+        Ok(purge_agent_pending_page(self, agent, limit)?
+            || purge_agent_page(self, agent, limit)?.is_some())
     }
 
     pub(crate) fn fts_prepare_fence(&mut self, job: &str, turn: &mut RepairTurn) -> Result<bool> {

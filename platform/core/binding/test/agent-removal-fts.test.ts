@@ -28,6 +28,12 @@ test("agent purge drains FTS memberships and partition tables across pages while
 					"INSERT INTO fts_shard_members(base,generation,rowid,partition_id) VALUES ('memories_fts',1,?,?)",
 				).run(id * 2 + offset, id);
 			}
+			for (const rowid of [id + 100, 900]) {
+				db.prepare(
+					"INSERT INTO fts_shard_pending_rows(base,rowid,fingerprint,agent_id,visibility,in_flight_jobs) VALUES ('memories_fts',?1,?2,?2,'global','[]')",
+				).run(rowid, agent);
+				db.prepare("INSERT OR IGNORE INTO fts_shard_dirty(base,rowid) VALUES ('memories_fts',?)").run(rowid);
+			}
 		}
 		const keys = () => db.prepare("SELECT * FROM fts_shard_keys WHERE id IN (501,502) ORDER BY id").all();
 		const members = () =>
@@ -46,6 +52,15 @@ test("agent purge drains FTS memberships and partition tables across pages while
 					"SELECT rowid,content FROM memories_fts__admission_502 WHERE memories_fts__admission_502 MATCH 'peer' ORDER BY rowid",
 				)
 				.all();
+		const pending = (agent: string) =>
+			db.prepare("SELECT * FROM fts_shard_pending_rows WHERE agent_id=? ORDER BY rowid").all(agent);
+		const pendingSummary = (agent: string) => db.prepare("SELECT * FROM fts_shard_pending WHERE agent_id=?").all(agent);
+		const remainingDirty = () =>
+			db.prepare("SELECT rowid FROM fts_shard_dirty WHERE base='memories_fts' ORDER BY rowid").all();
+		const peerPending = [pending("peer"), pendingSummary("peer")];
+		expect(peerPending.map((rows) => rows.length)).toEqual([2, 1]);
+		expect([pending("victim").length, pendingSummary("victim").length]).toEqual([2, 1]);
+		expect(remainingDirty()).toEqual([{ rowid: 601 }, { rowid: 602 }, { rowid: 900 }]);
 		const peer = [keys().slice(1), members().slice(2), repairs().slice(1), shadow(502), peerSearch()];
 		expect(peer.map((result) => result.length)).toEqual([1, 2, 1, 6, 2]);
 		expect(shadow(501)).toHaveLength(6);
@@ -75,6 +90,9 @@ test("agent purge drains FTS memberships and partition tables across pages while
 		expect(reachedArtifacts).toBe(true);
 		expect(shadow(501)).toEqual([]);
 		expect([keys(), members(), repairs(), shadow(502), peerSearch()]).toEqual(peer);
+		expect([pending("victim"), pendingSummary("victim")]).toEqual([[], []]);
+		expect([pending("peer"), pendingSummary("peer")]).toEqual(peerPending);
+		expect(remainingDirty()).toEqual([{ rowid: 602 }, { rowid: 900 }]);
 	} finally {
 		core.close();
 	}
