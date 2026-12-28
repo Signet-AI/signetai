@@ -93,6 +93,68 @@ test("native document deletion tombstones only its last scoped reference and rev
 	}
 });
 
+test("document purge removes the fenced parent and cannot race a newer worker", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+			scope.agentId,
+			scope.agentId,
+			now,
+			now,
+		);
+		db.prepare(
+			"INSERT INTO documents(id,source_type,agent_id,project,status,created_at,updated_at) VALUES('purge-doc','text',?,?,'queued',?,?)",
+		).run(scope.agentId, scope.project, now, now);
+		db.prepare(
+			"INSERT INTO memory_jobs(id,document_id,job_type,status,max_attempts,created_at,updated_at) VALUES('purge-job','purge-doc','document_ingest','pending',2,?,?)",
+		).run(now, now);
+		const grant = domainCall(handle, "job.leaseDocument", {
+			...head,
+			requestId: "purge-lease",
+			target,
+			actor: { kind: "scheduler" },
+			input: { lease: { token: "purge-token", expiresAt } },
+		});
+		if (!grant) throw new Error("expected leased document");
+		const purge = (generation: number, project = scope.project) =>
+			db
+				.transaction(() =>
+					domainParentCall(
+						db,
+						"job.purgeDocument",
+						{
+							...head,
+							requestId: "purge-request",
+							target: { kind: "agent", scope: { ...scope, project } },
+							actor: { kind: "principal", principal },
+						},
+						{ documentId: "purge-doc", generation, page: { limit: 10, cursor: null } },
+					),
+				)
+				.immediate();
+		expect(() => purge(grant.lease.generation - 1)).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		expect(() => purge(grant.lease.generation, "wrong-project")).toThrow(
+			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+		);
+		expect(db.prepare("SELECT count(*) n FROM memory_jobs WHERE document_id='purge-doc'").get()).toEqual({ n: 1 });
+		expect(purge(grant.lease.generation)).toEqual({ changed: 1, cursor: null, complete: true });
+		expect(db.prepare("SELECT count(*) n FROM memory_jobs WHERE document_id='purge-doc'").get()).toEqual({ n: 0 });
+		expect(db.prepare("SELECT count(*) n FROM documents WHERE id='purge-doc'").get()).toEqual({ n: 0 });
+		expect(() =>
+			domainCall(handle, "job.advanceDocument", {
+				...head,
+				requestId: "purge-late",
+				target,
+				actor: { kind: "continuation", continuation: { kind: "document", lease: grant.lease } },
+				input: { stage: { kind: "extracting" } },
+			}),
+		).toThrow();
+	} finally {
+		handle.close();
+	}
+});
+
 test("operator repair requeues, cancels and archives only matching scoped jobs", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

@@ -13,7 +13,7 @@ mod board;
 
 parent_kernels! {
     "job.applyDocumentChunk", apply_document_chunk_in_tx, ApplyDocumentChunkPayload, MemoryRevision, "job.applyDocumentChunk", apply_document_chunk_parent;
-    "job.purgeDocument", purge_document_in_tx, DocumentDeletion, DomainProgress, "purge_document";
+    "job.purgeDocument", purge_document_in_tx, DocumentDeletion, DomainProgress, "purge_document", purge_document;
     "job.cancelBoardProjection", cancel_board_projection_in_tx, BoardProjectionDeletion, ChangedRows, "cancel_board_projection", board::cancel;
 }
 
@@ -616,6 +616,77 @@ fn delete_document(
     }
     Ok(ChangedRows {
         changed: u32::try_from(rows.len()).map_err(|_| invalid("Invalid deleted memory count"))?,
+    })
+}
+
+fn purge_document(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &DocumentDeletion,
+) -> Result<DomainProgress> {
+    permit.require_fresh()?;
+    let scope = permit.scope()?;
+    if input.document_id.trim().is_empty()
+        || input.document_id.len() > 4096
+        || !(1..=1000).contains(&input.page.limit)
+        || input.page.cursor.is_some()
+        || scope.session_key.is_some()
+    {
+        return Err(invalid("Invalid document purge fence"));
+    }
+    let id = input.document_id.as_str();
+    let document = tx.query(
+        "SELECT d.agent_id,d.project,d.compartment_id,
+           EXISTS(SELECT 1 FROM document_memories l WHERE l.document_id=d.id) AS linked,
+           COALESCE((SELECT MAX(lease_generation) FROM memory_jobs j WHERE j.document_id=d.id),0) AS generation
+         FROM documents d WHERE d.id=?",
+        Params::Positional(&[id.into()]),
+    )?;
+    if document.is_empty() {
+        return Ok(DomainProgress {
+            changed: 0,
+            cursor: None,
+            complete: true,
+        });
+    }
+    if document.first("agent_id").and_then(Value::as_str) != Some(scope.agent_id.as_str())
+        || document.first("project").and_then(Value::as_str) != scope.project.as_deref()
+        || document.first("compartment_id").and_then(Value::as_i64) != scope.compartment_id
+        || document
+            .first("generation")
+            .and_then(Value::as_i64)
+            .and_then(|value| u64::try_from(value).ok())
+            != Some(input.generation)
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    if document.first("linked").and_then(Value::as_i64) != Some(0) {
+        return Err(invalid("Document still owns memory"));
+    }
+    let limit = i64::from(input.page.limit);
+    let jobs = tx.query(
+        "SELECT count(*) AS n FROM (SELECT 1 FROM memory_jobs WHERE document_id=? LIMIT ?)",
+        Params::Positional(&[id.into(), (limit + 1).into()]),
+    )?;
+    if jobs
+        .first("n")
+        .and_then(Value::as_i64)
+        .is_none_or(|count| count > limit)
+    {
+        return Err(invalid("Document purge job budget exceeded"));
+    }
+    tx.execute(
+        "DELETE FROM memory_jobs WHERE document_id=?",
+        Params::Positional(&[id.into()]),
+    )?;
+    tx.execute(
+        "DELETE FROM documents WHERE id=?",
+        Params::Positional(&[id.into()]),
+    )?;
+    Ok(DomainProgress {
+        changed: 1,
+        cursor: None,
+        complete: true,
     })
 }
 
