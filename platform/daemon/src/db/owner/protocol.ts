@@ -424,7 +424,7 @@ export type DbOwnerMaintenanceRequest =
 			readonly kind: "startup_recovery";
 			readonly command: Extract<
 				import("@signet/core-binding").MaintenanceCommand,
-				{ readonly op: "recovery.startupStep" }
+				{ readonly op: "recovery.startupStep" | "recovery.agentPurgeCheckpoints" | "recovery.agentPurgeRetryPlan" }
 			>;
 	  }
 	| {

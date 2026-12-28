@@ -70,6 +70,10 @@ test("agent purge drains shared-source projections by page without deleting a pe
 				input: { jobId, generation: 1, page: { limit: 1, cursor } },
 			});
 		expect(next(1, null).phase).toBe("transcripts");
+		const recovery = "recovery.agentPurgeCheckpoints";
+		const principal = { kind: "workspaceMaintenance", operatorId: "test-recovery", local: true };
+		expect(core.call(recovery, { principal })).toEqual([{ agentId: "victim", jobId, generation: 1, cursor: null }]);
+		expect(() => core.call(recovery, { principal: { ...principal, local: false } })).toThrow();
 		expect(next(2, null).phase).toBe("authoredEvidence");
 		expect(next(3, null).phase).toBe("sources");
 		const rows = () =>

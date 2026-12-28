@@ -22,6 +22,12 @@ export interface MaintenanceRequests {
 	readonly "integrity.fullCheck": Wire.IntegrityFullCheckRequest;
 	readonly "integrity.telemetryRepair": Wire.IntegrityTelemetryRepairRequest;
 	readonly "recovery.startupStep": Wire.RecoveryStartupStepRequest;
+	readonly "recovery.agentPurgeCheckpoints": { readonly principal: Wire.MaintenancePrincipal };
+	readonly "recovery.agentPurgeRetryPlan": {
+		readonly principal: Wire.IsolationPrincipal;
+		readonly agentId: string;
+		readonly now: string;
+	};
 	readonly "telemetry.cliEnqueue": Wire.TelemetryCliEnqueueRequest;
 	readonly "telemetry.cliClaim": Wire.TelemetryCliClaimRequest;
 	readonly "telemetry.cliFinish": Wire.TelemetryCliFinishRequest;
@@ -49,6 +55,12 @@ export interface MaintenanceResponses {
 	readonly "integrity.fullCheck": Wire.IntegrityFullCheckResponse;
 	readonly "integrity.telemetryRepair": Wire.IntegrityTelemetryRepairResponse;
 	readonly "recovery.startupStep": Wire.RecoveryStartupStepResponse;
+	readonly "recovery.agentPurgeCheckpoints": readonly (Pick<Wire.PurgeStatus, "jobId" | "generation" | "cursor"> & {
+		readonly agentId: string;
+	})[];
+	readonly "recovery.agentPurgeRetryPlan":
+		| (Pick<Wire.PurgeStatus, "jobId" | "phase"> & { readonly removeRoster: boolean })
+		| null;
 	readonly "telemetry.cliEnqueue": Wire.TelemetryCliEnqueueResponse;
 	readonly "telemetry.cliClaim": Wire.TelemetryCliClaimResponse;
 	readonly "telemetry.cliFinish": Wire.TelemetryCliFinishResponse;

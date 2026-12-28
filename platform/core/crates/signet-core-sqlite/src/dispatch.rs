@@ -195,6 +195,14 @@ pub const OPERATIONS: &[Operation] = &[
         mutating: true,
     },
     Operation {
+        name: "recovery.agentPurgeCheckpoints",
+        mutating: false,
+    },
+    Operation {
+        name: "recovery.agentPurgeRetryPlan",
+        mutating: false,
+    },
+    Operation {
         name: "telemetry.cliEnqueue",
         mutating: true,
     },
@@ -516,6 +524,8 @@ pub fn call(instance: &mut Instance, request: &[u8]) -> Vec<u8> {
                     | "integrity.fullCheck"
                     | "integrity.telemetryRepair"
                     | "recovery.startupStep"
+                    | "recovery.agentPurgeCheckpoints"
+                    | "recovery.agentPurgeRetryPlan"
                     | "telemetry.cliEnqueue"
                     | "telemetry.cliClaim"
                     | "telemetry.cliFinish"

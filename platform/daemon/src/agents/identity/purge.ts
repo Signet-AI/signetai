@@ -1,14 +1,14 @@
 import { attemptAsync } from "@signet/core";
-import type { PurgeProgress } from "@signet/core-binding";
+import type { PurgePhase, PurgeProgress } from "@signet/core-binding";
 import { operatorActor, operatorRequest } from "../../runtime/operator/jobs";
 import { invalidateAgentScopeCache } from "./agent-id";
 import { IdentityError } from "../../auth/organization-store";
-import type { Principal } from "../../auth/principal";
+import { isolationPrincipal, type Principal } from "../../auth/principal";
 import type { OperatorActor } from "../../runtime/operator/job-contract";
 import { purgeSessionTranscript } from "../../transcripts/store/purge";
 import { logger } from "../../runtime/logging/logger";
 import { reconcileAgentSources } from "../../auth/agent-access";
-import { dbOwnerQuery, getDbOwner } from "../../db/owner/runtime";
+import { getDbOwner } from "../../db/owner/runtime";
 import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
 import { agentLifecycleHeader } from "./removal";
 import { resumeAgentPurge } from "./purge-recovery";
@@ -17,18 +17,9 @@ export async function startAgentPurge(p: Principal, agentId: string, headerAgent
 	const reconciled = reconcileAgentSources([agentId, headerAgent]);
 	if (!reconciled.ok) throw new IdentityError(reconciled.error.status, reconciled.error.reason);
 	const actor = operatorActor(p);
-	const admitted = await dbOwnerQuery<NativePurgeRetry | undefined>(
-		{
-			sql: `SELECT p.job_id AS jobId,p.phase,j.created_by AS createdBy,json_extract(j.params_json,'$.removeRoster') AS removeRoster
-			      FROM agent_purge_progress p JOIN org_jobs j ON j.id=p.job_id
-			      WHERE p.agent_id=? AND j.kind='agent_purge' AND json_extract(j.params_json,'$.agentId')=p.agent_id`,
-			params: [agentId],
-			result: "get",
-		},
-		{ operation: "agents.purge.retry_lookup", lane: "read", deadlineMs: 5_000 },
-	);
+	await operatorRequest({ op: "authorize-global", actor });
+	const admitted = await nativePurgeRetryPlan(p, agentId);
 	if (admitted) {
-		await operatorRequest({ op: "authorize-global", actor });
 		return await retryAgentPurge(p, agentId, admitted);
 	}
 	if (active.size >= 2) throw new IdentityError(429, "capacity");
@@ -46,15 +37,30 @@ export async function startAgentPurge(p: Principal, agentId: string, headerAgent
 
 type NativePurgeRetry = {
 	readonly jobId: string;
-	readonly phase: string;
-	readonly createdBy: string;
-	readonly removeRoster: number | null;
+	readonly phase: PurgePhase;
+	readonly removeRoster: boolean;
 };
 
+async function nativePurgeRetryPlan(p: Principal, agentId: string): Promise<NativePurgeRetry | null> {
+	const op = "recovery.agentPurgeRetryPlan";
+	try {
+		return await (await getDbOwner()).submit<NativePurgeRetry | null>(
+			{
+				kind: "startup_recovery",
+				command: { op, payload: { agentId, now: new Date().toISOString(), principal: isolationPrincipal(p) } },
+			},
+			{ operation: op, lane: "read", deadlineMs: 5_000 },
+		).result;
+	} catch (error) {
+		if (isDbOwnerUnavailable(error)) throw new IdentityError(503, "busy");
+		if (error instanceof Error && "code" in error && error.code === "permission")
+			throw new IdentityError(403, "permission");
+		throw error;
+	}
+}
+
 async function retryAgentPurge(p: Principal, agentId: string, plan: NativePurgeRetry) {
-	if (p.userId !== plan.createdBy) throw new IdentityError(403, "permission");
 	if (plan.phase !== "failed") throw new IdentityError(409, "purge_already_admitted");
-	if (plan.removeRoster !== 0 && plan.removeRoster !== 1) throw new IdentityError(409, "purge_retry_conflict");
 	const op = "agent.purgeBegin";
 	const header = agentLifecycleHeader(p, agentId);
 	const resumed = await (await getDbOwner())
@@ -62,7 +68,7 @@ async function retryAgentPurge(p: Principal, agentId: string, plan: NativePurgeR
 			{
 				kind: "domain",
 				ownerKind: "operator_job",
-				command: { op, payload: { ...header, input: { jobId: plan.jobId, removeRoster: plan.removeRoster === 1 } } },
+				command: { op, payload: { ...header, input: { jobId: plan.jobId, removeRoster: plan.removeRoster } } },
 			},
 			{ operation: op, lane: "maintenance", deadlineMs: header.deadlineMs },
 		)

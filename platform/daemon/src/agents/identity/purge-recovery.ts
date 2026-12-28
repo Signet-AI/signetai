@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { attemptAsync } from "@signet/core";
 import type { DomainWriteHeader, PurgeProgress, PurgeStatus } from "@signet/core-binding";
-import { dbOwnerQuery, getDbOwner } from "../../db/owner/runtime";
+import { getDbOwner } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
 import { purgeSessionTranscript } from "../../transcripts/store/purge";
 import { agentScope } from "./removal";
@@ -9,17 +9,17 @@ import { agentScope } from "./removal";
 type NativePurgeCheckpoint = Pick<PurgeStatus, "jobId" | "generation" | "cursor"> & { readonly agentId: string };
 
 export async function resumeAgentPurges(shouldStop: () => boolean): Promise<void> {
-	const checkpoints = await dbOwnerQuery<readonly NativePurgeCheckpoint[]>(
+	const op = "recovery.agentPurgeCheckpoints";
+	const checkpoints = await (await getDbOwner()).submit<readonly NativePurgeCheckpoint[]>(
 		{
-			sql: `SELECT p.agent_id AS agentId,p.job_id AS jobId,p.generation,p.cursor
-			      FROM agent_purge_progress p JOIN org_jobs j ON j.id=p.job_id
-			      WHERE j.kind='agent_purge' AND j.status='running' AND p.phase NOT IN ('complete','failed')
-			        AND json_extract(j.params_json,'$.agentId')=p.agent_id
-			      ORDER BY j.created_at,j.id LIMIT 2`,
-			result: "all",
+			kind: "startup_recovery",
+			command: {
+				op,
+				payload: { principal: { kind: "workspaceMaintenance", operatorId: "daemon:agent-purge", local: true } },
+			},
 		},
-		{ operation: "agents.purge.recover", lane: "read", deadlineMs: 5_000 },
-	);
+		{ operation: op, lane: "read", deadlineMs: 5_000 },
+	).result;
 	await Promise.all(checkpoints.map((checkpoint) => resumeAgentPurge(checkpoint, shouldStop)));
 }
 

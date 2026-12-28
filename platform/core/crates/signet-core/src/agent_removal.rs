@@ -963,6 +963,123 @@ fn set_progress(
     })
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentPurgeRecoveryRead {
+    pub principal: crate::maintenance_contract::MaintenancePrincipal,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentPurgeRetryRead {
+    pub principal: crate::isolation_contract::IsolationPrincipal,
+    pub agent_id: String,
+    pub now: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPurgeRecoveryRow {
+    agent_id: String,
+    job_id: String,
+    generation: u64,
+    cursor: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPurgeRetryPlan {
+    job_id: String,
+    phase: PurgePhase,
+    remove_roster: bool,
+}
+
+pub fn recovery_checkpoints(
+    tx: &mut Tx<'_>,
+    input: &AgentPurgeRecoveryRead,
+) -> Result<Vec<AgentPurgeRecoveryRow>> {
+    input.principal.require_workspace()?;
+    let rows = tx.query(
+        "SELECT p.agent_id,p.job_id,p.generation,p.cursor
+         FROM org_jobs j JOIN agent_purge_progress p ON p.job_id=j.id
+         WHERE j.kind='agent_purge' AND j.status='running' AND p.phase NOT IN ('complete','failed')
+           AND json_extract(j.params_json,'$.agentId')=p.agent_id
+         ORDER BY j.created_at,j.id LIMIT 2",
+        Params::None,
+    )?;
+    (0..rows.len())
+        .map(|index| {
+            let text = |column| {
+                rows.value(index, column)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            };
+            Ok(AgentPurgeRecoveryRow {
+                agent_id: text("agent_id").ok_or(Error::AuthorityChanged)?,
+                job_id: text("job_id").ok_or(Error::AuthorityChanged)?,
+                generation: rows
+                    .value(index, "generation")
+                    .and_then(Value::as_i64)
+                    .and_then(|value| u64::try_from(value).ok())
+                    .filter(|value| *value > 0)
+                    .ok_or(Error::AuthorityChanged)?,
+                cursor: text("cursor"),
+            })
+        })
+        .collect()
+}
+
+pub fn retry_plan(
+    tx: &mut Tx<'_>,
+    input: &AgentPurgeRetryRead,
+) -> Result<Option<AgentPurgeRetryPlan>> {
+    use crate::isolation_authorization::{require_permission, require_principal_in_tx};
+    use crate::isolation_contract::{IsolationPermission, IsolationPrincipal};
+    if !matches!(input.principal, IsolationPrincipal::User { .. })
+        || input.agent_id.trim().is_empty()
+        || input.agent_id.len() > 4096
+    {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
+    }
+    let actor = require_principal_in_tx(tx, &input.principal, Some(&input.now))?;
+    require_permission(&actor, IsolationPermission::Admin)?;
+    if actor.bound_agent_id().is_some()
+        || actor.allowed_projects().is_some()
+        || actor.user_id().is_none()
+    {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
+    }
+    let rows = tx.query(
+        "SELECT p.job_id,p.phase,j.created_by,json_extract(j.params_json,'$.removeRoster') AS remove_roster
+         FROM agent_purge_progress p JOIN org_jobs j ON j.id=p.job_id
+         WHERE p.agent_id=?1 AND j.kind='agent_purge' AND json_extract(j.params_json,'$.agentId')=p.agent_id",
+        Params::Positional(&[input.agent_id.as_str().into()]),
+    )?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    if rows.first("created_by").and_then(Value::as_str) != actor.user_id() {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
+    }
+    Ok(Some(AgentPurgeRetryPlan {
+        job_id: rows
+            .first("job_id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?
+            .into(),
+        phase: parse_phase(
+            rows.first("phase")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)?,
+        )?,
+        remove_roster: match rows.first("remove_roster").and_then(Value::as_i64) {
+            Some(0) => false,
+            Some(1) => true,
+            _ => return Err(Error::AuthorityChanged),
+        },
+    }))
+}
+
 fn validate_job_id(job: &str) -> Result<()> {
     if job.trim().is_empty() || job.len() > 4096 {
         return Err(Error::Invalid("Invalid purge job id".into()));
