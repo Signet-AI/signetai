@@ -448,28 +448,29 @@ export interface DbOwnerDomainKinds {
 		| "memory.deduplicate"
 		| "memory.forgetStaleBatch"
 		| "memory.setEmbeddingModel"
-		| "memory.retireLegacyExtraction"
-		| "memory.answerReflection";
+		| "memory.retireLegacyExtraction";
+	readonly reflection_answer: "memory.answerReflection";
 	readonly memory_lineage:
 		| "lineage.invalidate"
 		| "lineage.recordSessionCandidates"
 		| "lineage.trackFts"
 		| "lineage.sessionFeedback"
-		| "memory.saveAggregate"
-		| "memory.commitCompaction"
-		| "memory.purgeAuthoredPage";
+		| "memory.saveAggregate";
+	readonly session_compaction_summary: "memory.commitCompaction";
+	readonly organization_memory_purge: "memory.purgeAuthoredPage";
 	readonly memory_head: "head.commit" | "head.read" | "head.inspect" | "head.publicationPlan" | "head.ackPublication";
-	readonly agent_remove:
-		| "agent.setArchived"
-		| "agent.archiveAndRemove"
+	readonly agent_remove: "agent.setArchived" | "agent.archiveAndRemove" | "memory.retentionPage";
+	readonly operator_job:
 		| "agent.purgeBegin"
 		| "agent.purgeNext"
 		| "agent.purgeFinish"
 		| "agent.purgeFail"
 		| "agent.purgeStatus"
-		| "memory.retentionPage";
+		| "job.cancel"
+		| "job.requeue"
+		| "job.prune";
+	readonly document_admission: "job.admitDocument";
 	readonly domain_job:
-		| "job.admitDocument"
 		| "job.leaseDocument"
 		| "job.advanceDocument"
 		| "job.applyDocumentChunk"
@@ -482,9 +483,6 @@ export interface DbOwnerDomainKinds {
 		| "job.releaseHints"
 		| "job.failHints"
 		| "job.recoverHints"
-		| "job.cancel"
-		| "job.requeue"
-		| "job.prune"
 		| "job.leaseBoardProjection"
 		| "job.applyBoardRecipient"
 		| "job.settleBoardProjection"
