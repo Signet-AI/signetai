@@ -408,6 +408,15 @@ describe("createMcpServer", () => {
 		expect(new URL(capture.url ?? "").searchParams.get("agent_id")).toBe("opencode-a");
 	});
 
+	it("sends capture retry to the daemon with exact expected reason", async () => {
+		const capture: { url?: string; body?: string } = {};
+		mockFetch(200, { jobId: "capture:1", status: "pending", reason: null, nextAttemptAt: null }, capture);
+		const scope = { agentId: "agent-a", project: "/repo", sessionKey: "session", expectedReason: "refused " };
+		await callTool(server, "signet_capture_retry_dead", { ...scope, jobId: "capture:1" });
+		expect(new URL(capture.url ?? "").pathname).toBe("/api/hooks/transcript-capture/capture%3A1/retry-dead");
+		expect(JSON.parse(capture.body ?? "{}")).toEqual(scope);
+	});
+
 	it("refuses an all-agents memory_list from a configured agent", async () => {
 		await server.close();
 		server = await createMcpServer({ daemonUrl: "http://localhost:3850", version: "0.0.1-test", agentId: "all" });

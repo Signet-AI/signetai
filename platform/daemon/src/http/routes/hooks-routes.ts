@@ -85,7 +85,11 @@ import {
 	wasWokenSince,
 } from "../../agents/cross-agent/wake";
 import { getDbAccessor, type ReadDb } from "../../db/owner/accessor";
-import { isDbOwnerUnavailable } from "../../db/owner/client";
+import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { isolationPrincipal } from "../../auth/principal";
+import type { JobSettlement } from "@signet/core-binding";
+import { z } from "zod";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import type { EmbeddingRole } from "../../embeddings/index/profile";
 import {
@@ -1163,6 +1167,87 @@ function registerSessionEnd(app: Hono): void {
 		return c.json(job);
 	});
 }
+function registerCaptureRetry(app: Hono): void {
+	const text = z
+		.string()
+		.max(4096)
+		.refine((value) => value.trim().length > 0);
+	const payload = z
+		.object({
+			agentId: text,
+			project: text.nullable().optional(),
+			sessionKey: text.nullable().optional(),
+			compartmentId: z.number().int().positive().nullable().optional(),
+			expectedReason: z.string().max(65536),
+		})
+		.strict();
+	app.post("/api/hooks/transcript-capture/:jobId/retry-dead", bodyLimit({ maxSize: 400_000 }), async (c) => {
+		const denied = await requirePermission("admin", authConfig)(c, () => Promise.resolve());
+		if (denied) return denied;
+		const principal = c.get("principal");
+		if (!principal) return c.json({ error: "Principal required" }, 403);
+		const jobId = text.safeParse(c.req.param("jobId"));
+		const body = await c.req.json().then(
+			(body: unknown) => payload.safeParse(body),
+			() => null,
+		);
+		if (!jobId.success || !body?.success) return c.json({ error: "Invalid capture retry request" }, 400);
+		const { agentId, project, sessionKey, compartmentId, expectedReason } = body.data;
+		const deadlineMs = 5_000;
+		try {
+			const owner = await getDbOwnerForAccessor(getDbAccessor());
+			const result = await owner.submit<JobSettlement>(
+				{
+					kind: "domain",
+					ownerKind: "transcript_capture_transition",
+					command: {
+						op: "capture.retryDead",
+						payload: {
+							requestId: crypto.randomUUID(),
+							now: new Date().toISOString(),
+							deadlineMs,
+							actor: { kind: "principal", principal: isolationPrincipal(principal) },
+							target: {
+								kind: "agent",
+								scope: {
+									agentId,
+									project: project ?? null,
+									sessionKey: sessionKey ?? null,
+									compartmentId: compartmentId ?? null,
+								},
+							},
+							input: { jobId: jobId.data, expectedReason },
+						},
+					},
+				},
+				{ lane: "write", operation: "capture.retryDead", deadlineMs },
+			).result;
+			return c.json(result);
+		} catch (error) {
+			if (isDbOwnerUnavailable(error)) return c.json({ error: "Capture retry unavailable", code: error.code }, 503);
+			if (!(error instanceof DbOwnerError)) throw error;
+			const code = String(error.code);
+			if (code === "not_found") return c.json({ error: "Capture job not found in this scope", code }, 404);
+			if (code === "AUTHORITY_CHANGED") return c.json({ error: "Capture retry precondition changed", code }, 409);
+			if (code === "INVALID_REQUEST") return c.json({ error: "Invalid capture retry request", code }, 400);
+			if (
+				[
+					"permission",
+					"agent_not_permitted",
+					"agent_binding_conflict",
+					"project_not_permitted",
+					"compartment_mismatch",
+					"classified_destination",
+					"principal_required",
+				].includes(code)
+			) {
+				return c.json({ error: "Capture retry not permitted", code }, 403);
+			}
+			throw error;
+		}
+	});
+}
+
 function registerSkillInvocation(app: Hono): void {
 	app.post("/api/hooks/skill-invocation", async (c) => {
 		if (isInternalCall(c)) {
@@ -2530,6 +2615,7 @@ export function registerHooksRoutes(app: Hono): void {
 	registerDirectMessageWakeRelease(app);
 	registerHookUploadRoutes(app);
 	registerSessionEnd(app);
+	registerCaptureRetry(app);
 	registerStop(app);
 	registerSkillInvocation(app);
 	registerCheckpointExtract(app);

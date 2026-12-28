@@ -68,6 +68,42 @@ describe("repair queue exit codes", () => {
 	}
 });
 
+it("sends a capture retry through the daemon without normalizing the expected reason", async () => {
+	const program = new Command().exitOverride();
+	const calls: unknown[] = [];
+	registerRepairQueueCommands(program, {
+		baseUrl: "http://127.0.0.1:9",
+		apiCall: async (method, path, body) => {
+			calls.push({ method, path, body });
+			return { ok: true, data: { jobId: "capture:1", status: "pending", reason: null, nextAttemptAt: null } };
+		},
+	});
+	await program.parseAsync(
+		[
+			"repair",
+			"queue",
+			"retry-dead-capture",
+			"capture:1",
+			"--agent",
+			"agent-a",
+			"--project",
+			"/repo",
+			"--session",
+			"session",
+			"--expected-reason",
+			"refused ",
+		],
+		{ from: "user" },
+	);
+	expect(calls).toEqual([
+		{
+			method: "POST",
+			path: "/api/hooks/transcript-capture/capture%3A1/retry-dead",
+			body: { agentId: "agent-a", project: "/repo", sessionKey: "session", expectedReason: "refused " },
+		},
+	]);
+});
+
 it.each(["cancel", "prune"])("repair queue %s --tables help names the memory default", (name) => {
 	const program = new Command();
 	const repair = registerRepairQueueCommands(program, {

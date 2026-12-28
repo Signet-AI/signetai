@@ -117,6 +117,46 @@ function readAll(sql: string, ...params: readonly unknown[]): Promise<readonly R
 	return getDbAccessor().withReadDbAsync((db) => db.prepare(sql).all(...params));
 }
 
+it("retries only a dead capture in the requested scope and with the exact reason", async () => {
+	const jobId = "operator-retry";
+	const now = new Date().toISOString();
+	await getDbAccessor().withWriteTxAsync((db) => {
+		db.prepare(`INSERT INTO transcript_capture_jobs (
+			id, agent_id, harness, project, session_id, session_key, transcript, source_identity,
+			status, attempts, max_attempts, error, captured_at, created_at, updated_at
+		) VALUES (?, 'agent-a', 'codex', 'proj-a', 'retry-session', 'retry-session', 'evidence', 'retry-source',
+			'dead', 3, 3, 'processor refused', ?, ?, ?)`).run(jobId, now, now, now);
+	});
+	const app = teamApp();
+	const retry = (expectedReason: string, project: string, headers: Record<string, string>) =>
+		hook(
+			app,
+			`transcript-capture/${jobId}/retry-dead`,
+			{
+				agentId: "agent-a",
+				sessionKey: "retry-session",
+				project,
+				expectedReason,
+			},
+			headers,
+		);
+	const admin = bearer("admin", { scope: { agent: "agent-a", project: "proj-a" } });
+	expect((await retry("processor refused", "proj-a", bearer("agent"))).status).toBe(403);
+	expect((await retry("processor refused", "proj-b", admin)).status).toBe(403);
+	expect((await retry("processor refused ", "proj-a", admin)).status).toBe(409);
+	expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id = ?", jobId)).toEqual({
+		status: "dead",
+		attempts: 3,
+	});
+	const response = await retry("processor refused", "proj-a", admin);
+	expect(response.status).toBe(200);
+	expect(await response.json()).toEqual({ jobId, status: "pending", reason: null, nextAttemptAt: null });
+	expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id = ?", jobId)).toEqual({
+		status: "pending",
+		attempts: 0,
+	});
+});
+
 beforeAll(async () => {
 	agentsDir = mkdtempSync(join(tmpdir(), "signet-session-control-"));
 	mkdirSync(join(agentsDir, "memory"), { recursive: true });

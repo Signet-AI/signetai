@@ -432,6 +432,26 @@ administrator can retry it with the queue `requeue` action and
 Returns `404` when the job does not exist or the caller cannot read its
 session.
 
+### POST /api/hooks/transcript-capture/:jobId/retry-dead
+
+After fixing the cause, retry one dead transcript capture. Requires `admin` in
+that capture's scope. Send `agentId`, the exact `expectedReason` from the status
+receipt, and the capture's `project`, `sessionKey`, and `compartmentId` when
+set. Omitted scope fields match only rows where those fields are unset. Do not
+trim or otherwise change the reason, and do not send transcript content.
+
+A `200` means the retry was committed, not that the transcript was captured:
+
+```json
+{ "jobId": "job-id", "status": "pending", "reason": null, "nextAttemptAt": null }
+```
+
+Use the status endpoint above to follow capture. `400` means invalid input,
+`403` means the caller lacks permission, `404` means no job matches the supplied
+scope, and `409` means the job is no longer dead, the failure reason changed,
+or the capture is fenced. `503` means the owner is unavailable; check status
+before retrying. This route does not retry quarantined captures.
+
 ### POST /api/hooks/session-end/uploads
 
 Declares a transcript snapshot to upload in chunks, for evidence larger than
