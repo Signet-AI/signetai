@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Hono } from "hono";
 import { createMigrationDb, runMigrations } from "../../../../core/binding/test/migrations/fixture";
 import { parseAuthConfig } from "../../auth";
+import { localPrincipal } from "../../auth/principal";
 import { logger } from "../../runtime/logging/logger";
 import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
 import { registerRepairRoutes } from "../../http/routes/repair-routes";
@@ -159,6 +160,10 @@ async function interceptOwner(
 
 async function request(path: string, body?: unknown, open = (): DbAccessor => accessor): Promise<Response> {
 	const app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("principal", localPrincipal());
+		await next();
+	});
 	registerRepairRoutes(app, {
 		authConfig: parseAuthConfig(undefined, "/tmp/signet-dedup-scope-test"),
 		getDbAccessor: open,
