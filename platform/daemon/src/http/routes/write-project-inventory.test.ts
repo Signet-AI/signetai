@@ -44,6 +44,10 @@ const memoryInsertSites: Readonly<Record<string, { readonly count: number; reado
 		count: 1,
 		reason: "faithful numbered migration projecting attributes with a NULL project",
 	},
+	"platform/core/crates/signet-core/src/memory_write.rs": {
+		count: 1,
+		reason: "the native memory owner derives the write project from the authorized permit",
+	},
 	"platform/core/crates/signet-core/src/offline_store.rs": {
 		count: 1,
 		reason: "Rust owner of the retired offline Database.addMemory transition",
@@ -86,9 +90,7 @@ const principalProjects: Readonly<Record<string, string>> = {
 };
 
 const sourceProjects: Readonly<Record<string, string>> = {
-	"workers/document.ts": "document chunks keep the project the document row was written with",
 	"ontology/proposals/proposals.ts": "Dreaming attribute projections are agent-level ontology rows",
-	"workers/reflection-owner.ts": "a reflection answer stays with its agent-level reflection",
 };
 
 interface SqlText {
@@ -384,6 +386,11 @@ describe("memory-creating write route inventory", () => {
 			expect(Object.fromEntries([...sites].map(([file, lines]) => [file, lines.length]))).toEqual(
 				Object.fromEntries(Object.entries(memoryInsertSites).map(([file, site]) => [file, site.count])),
 			);
+			const nativeMemoryOwner = await readFile(
+				join(repoRoot, "platform/core/crates/signet-core/src/memory_write.rs"),
+				"utf8",
+			);
+			expect(nativeMemoryOwner).toContain("text(permit.scope()?.project.as_deref())");
 			const triggers = schema
 				.prepare<{ readonly name: string; readonly sql: string }, []>(
 					"SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql IS NOT NULL",
@@ -432,8 +439,14 @@ describe("memory-creating write route inventory", () => {
 		const routes = await writeRoutes();
 		const hooks = routes.filter((route) => route.signature.startsWith("POST /api/hooks/"));
 		expect(hooks.length).toBeGreaterThan(8);
+		const retry = "POST /api/hooks/transcript-capture/:jobId/retry-dead";
+		const authorizedJobRetry = hooks.find((route) => route.signature === retry)?.text;
+		expect(authorizedJobRetry).toContain('requirePermission("admin", authConfig)');
+		expect(authorizedJobRetry).toMatch(
+			/retryDeadCaptureJob\(\s*getDbAccessor\(\),\s*isolationPrincipal\(principal\),\s*\{ agentId, project: project \?\? null, sessionKey: sessionKey \?\? null, compartmentId: compartmentId \?\? null \}/,
+		);
 		const unvalidated = hooks
-			.filter((route) => !/\bvalidateSessionControl\(/.test(route.text))
+			.filter((route) => route.signature !== retry && !/\bvalidateSessionControl\(/.test(route.text))
 			.map((route) => route.signature);
 		expect(unvalidated).toEqual(["POST /api/hooks/synthesis/complete"]);
 		expect(hooks.find((route) => route.signature === "POST /api/hooks/synthesis/complete")?.text).toContain(

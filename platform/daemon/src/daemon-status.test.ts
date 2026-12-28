@@ -520,7 +520,8 @@ describe("daemon status contract", () => {
 		expect(source).toContain("heartbeat.queue-pressure");
 		expect(source).toContain("resolveActiveEmbeddingConfigThroughOwner");
 		expect(extractionFallback).not.toContain("withWriteTxAsync");
-		expect(extractionFallback).toContain("dbOwnerTransaction");
+		expect(extractionFallback).toContain("owner.submit<DomainProgress>");
+		expect(extractionFallback).toContain('op: "memory.retireLegacyExtraction"');
 	});
 
 	it("keeps DB-owner maintenance available when admitting Dreaming", () => {
