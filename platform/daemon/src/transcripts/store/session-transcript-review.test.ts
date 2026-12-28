@@ -355,6 +355,7 @@ test("one normalized hard delete removes both stored forms and preserves other s
 				capturedAt: at,
 				endedAt: null,
 				basePath: root,
+				workspaceRoots: [root],
 				upload: scope,
 				uploadBytes: body.length,
 				expectedSourceSha256: sha,
