@@ -1836,10 +1836,6 @@ fn forget(
     } else if row_int(&row, "pinned") == Some(1) && permit.principal().is_none() {
         result.status = "autonomous_force_denied".into();
     } else {
-        tx.execute("UPDATE memories SET is_deleted=1,deleted_at=?2,updated_at=?2,updated_by=?3,version=version+1 WHERE id=?1", Params::Positional(&[id.as_str().into(),permit.now().into(),input.changed_by.as_str().into()]))?;
-        tx.execute("UPDATE memory_jobs SET status='dead',result=json_object('cancelled','memory_forgotten'),error='Source memory forgotten',failed_at=?2,updated_at=?2
-            WHERE memory_id=?1 AND job_type='extract' AND status IN ('pending','leased')", Params::Positional(&[id.as_str().into(),permit.now().into()]))?;
-        invalidate_memory_derivatives(tx, permit, id, input.preserve_pinned_derived == Some(true))?;
         let mut entry = history(
             id,
             HistoryEvent::Deleted,
@@ -1848,10 +1844,30 @@ fn forget(
             serde_json::json!({"force":force,"ifVersion":input.memory.version}),
         );
         entry.old_content = row_text(&row, "content").map(str::to_owned);
-        store_history(tx, permit, &entry, "deleted")?;
+        settle_forget(
+            tx,
+            permit,
+            &entry,
+            input.preserve_pinned_derived == Some(true),
+        )?;
         mutated(&mut result);
     }
     Ok(result)
+}
+
+fn settle_forget(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    entry: &MemoryHistory,
+    preserve_pinned_derived: bool,
+) -> Result<()> {
+    let id = entry.memory_id.as_str();
+    tx.execute("UPDATE memories SET is_deleted=1,deleted_at=?2,updated_at=?2,updated_by=?3,version=version+1 WHERE id=?1", Params::Positional(&[id.into(),permit.now().into(),entry.changed_by.as_str().into()]))?;
+    tx.execute("UPDATE memory_jobs SET status='dead',result=json_object('cancelled','memory_forgotten'),error='Source memory forgotten',failed_at=?2,updated_at=?2
+        WHERE memory_id=?1 AND job_type='extract' AND status IN ('pending','leased')", Params::Positional(&[id.into(),permit.now().into()]))?;
+    invalidate_memory_derivatives(tx, permit, id, preserve_pinned_derived)?;
+    store_history(tx, permit, entry, "deleted")?;
+    Ok(())
 }
 
 fn authorize_recover(_: &mut Tx<'_>, permit: &Permit, input: &RecoverMemoryPayload) -> Result<()> {
@@ -2286,12 +2302,65 @@ fn authorize_dedup(
     permit: &Permit,
     input: &DeduplicateMemoryPayload,
 ) -> Result<()> {
+    if permit.principal().is_none()
+        && (input.content_hash.is_none()
+            || !matches!(input.audit.actor_type, JobRepairActor::Daemon))
+    {
+        return Err(Error::Isolation(
+            crate::isolation_contract::IsolationErrorCode::Permission,
+        ));
+    }
     authorize_condition(
         permit,
         &input.keeper.id,
         &input.audit.actor,
         Some(&input.audit.reason),
     )?;
+    if input
+        .content_hash
+        .as_deref()
+        .is_some_and(|hash| !valid_id(hash))
+        || input
+            .audit_request_id
+            .as_deref()
+            .is_some_and(|id| !valid_id(id))
+    {
+        return Err(Error::Invalid(
+            "Invalid deduplication witness or audit ID".into(),
+        ));
+    }
+    if let Some(semantic) = &input.semantic {
+        let unique: std::collections::BTreeSet<_> = semantic
+            .members
+            .iter()
+            .map(|item| &item.memory_id)
+            .collect();
+        if input.content_hash.is_some()
+            || !(0.0..=1.0).contains(&semantic.threshold)
+            || semantic.members.len() > MAX_MEMORY_BATCH
+            || unique.len() != semantic.members.len()
+            || !unique.contains(&semantic.seed_id)
+            || !unique.contains(&input.keeper.id)
+            || input
+                .duplicates
+                .iter()
+                .any(|item| !unique.contains(&item.id))
+            || semantic
+                .members
+                .iter()
+                .any(|item| !valid_id(&item.memory_id) || !valid_id(&item.embedding_id))
+            || semantic
+                .members
+                .iter()
+                .map(|item| item.content.len())
+                .sum::<usize>()
+                > 2_000_000
+        {
+            return Err(Error::Invalid(
+                "Invalid semantic deduplication witness".into(),
+            ));
+        }
+    }
     validate_ids(input.duplicates.iter().map(|row| row.id.as_str()))
 }
 
@@ -2305,6 +2374,53 @@ fn eligible_duplicate(row: &crate::Rows) -> bool {
         && row_text(row, "superseded_by").is_none()
 }
 
+fn semantic_dedup_vector(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    index: &crate::isolation_index_profile::ActiveIndex,
+    member: &SemanticDedupMember,
+    row: &crate::Rows,
+) -> Result<Option<Value>> {
+    if row_text(row, "content") != Some(member.content.as_str()) {
+        return Ok(None);
+    }
+    let projection = index.projection_table();
+    let store = index.store_table();
+    let scope = permit.scope()?;
+    let vector = tx.query(
+        &format!("SELECT v.embedding FROM {projection} v JOIN {store} e ON e.id=v.id AND e.vector=v.embedding
+         WHERE e.id=?1 AND e.source_id=?2 AND e.source_type='memory' AND e.agent_id=?3 AND e.compartment_id IS ?4
+         AND e.id=(SELECT id FROM {store} n WHERE n.source_type='memory' AND n.source_id=?2
+                   AND n.agent_id=?3 AND n.compartment_id IS ?4 ORDER BY n.created_at DESC,n.id DESC LIMIT 1)"),
+        Params::Positional(&[member.embedding_id.as_str().into(), member.memory_id.as_str().into(),
+            scope.agent_id.as_str().into(), nullable_compartment(scope.compartment_id)]),
+    )?;
+    Ok(vector
+        .first("embedding")
+        .cloned()
+        .filter(|v| matches!(v, Value::Blob(_))))
+}
+
+fn similar_at_settlement(
+    tx: &mut Tx<'_>,
+    member: &Value,
+    seed: &Value,
+    keeper: &Value,
+    threshold: f64,
+) -> Result<bool> {
+    Ok(!tx
+        .query(
+            "SELECT 1 WHERE 1-vec_distance_cosine(?1,?2)>=?4 AND 1-vec_distance_cosine(?1,?3)>=?4",
+            Params::Positional(&[
+                member.clone(),
+                seed.clone(),
+                keeper.clone(),
+                Value::Real(threshold),
+            ]),
+        )?
+        .is_empty())
+}
+
 fn deduplicate(
     tx: &mut Tx<'_>,
     permit: &Permit,
@@ -2312,9 +2428,50 @@ fn deduplicate(
 ) -> Result<Option<MemoryDedupResult>> {
     let id = &input.keeper.id;
     let keeper = fetch_mutation_row(tx, permit, id, true)?;
-    if !eligible_duplicate(&keeper) || !condition_matches(&input.keeper, &keeper) {
+    let matches_hash = |row: &crate::Rows| {
+        input
+            .content_hash
+            .as_deref()
+            .is_none_or(|hash| row_text(row, "content_hash") == Some(hash))
+    };
+    if !eligible_duplicate(&keeper)
+        || !condition_matches(&input.keeper, &keeper)
+        || !matches_hash(&keeper)
+    {
         return Ok(None);
     }
+    let semantic = if let Some(witness) = &input.semantic {
+        let index = crate::isolation_index_profile::active_index_in_tx(tx)?;
+        let find = |id: &str| witness.members.iter().find(|item| item.memory_id == id);
+        let (Some(seed_member), Some(keeper_member)) = (find(&witness.seed_id), find(id)) else {
+            return Ok(None);
+        };
+        let seed = fetch_mutation_row(tx, permit, &witness.seed_id, true)?;
+        if !eligible_duplicate(&seed)
+            || !same_scope(&keeper, &seed)
+            || row_text(&keeper, "author_user_id") != row_text(&seed, "author_user_id")
+        {
+            return Ok(None);
+        }
+        let (Some(seed_vector), Some(keeper_vector)) = (
+            semantic_dedup_vector(tx, permit, &index, seed_member, &seed)?,
+            semantic_dedup_vector(tx, permit, &index, keeper_member, &keeper)?,
+        ) else {
+            return Ok(None);
+        };
+        if !similar_at_settlement(
+            tx,
+            &keeper_vector,
+            &seed_vector,
+            &keeper_vector,
+            witness.threshold,
+        )? {
+            return Ok(None);
+        }
+        Some((witness, index, seed_vector, keeper_vector))
+    } else {
+        None
+    };
     let mut merged = Vec::<String>::new();
     let mut merge = |raw: Option<&str>| {
         for tag in raw
@@ -2329,6 +2486,20 @@ fn deduplicate(
         }
     };
     merge(row_text(&keeper, "tags"));
+    let scope = permit.scope()?;
+    let identity = serde_json::json!({
+        "agentId": scope.agent_id,
+        "project": scope.project.as_deref().unwrap_or_default(),
+        "scope": row_text(&keeper, "scope"),
+        "visibility": row_text(&keeper, "visibility").unwrap_or("global"),
+        "compartmentId": scope.compartment_id,
+    })
+    .to_string();
+    let actor_type = match input.audit.actor_type {
+        JobRepairActor::Operator => "operator",
+        JobRepairActor::Agent => "agent",
+        JobRepairActor::Daemon => "daemon",
+    };
     let mut removed = Vec::new();
     for condition in &input.duplicates {
         if condition.id == *id {
@@ -2337,10 +2508,26 @@ fn deduplicate(
         let row = fetch_mutation_row(tx, permit, &condition.id, true)?;
         if !eligible_duplicate(&row)
             || !condition_matches(condition, &row)
+            || !matches_hash(&row)
             || !same_scope(&keeper, &row)
             || row_text(&row, "author_user_id") != row_text(&keeper, "author_user_id")
         {
             continue;
+        }
+        if let Some((witness, index, seed, keeper)) = &semantic {
+            let Some(member) = witness
+                .members
+                .iter()
+                .find(|item| item.memory_id == condition.id)
+            else {
+                continue;
+            };
+            let Some(vector) = semantic_dedup_vector(tx, permit, index, member, &row)? else {
+                continue;
+            };
+            if !similar_at_settlement(tx, &vector, seed, keeper, witness.threshold)? {
+                continue;
+            }
         }
         if !crate::isolation_classifications::supersede_audience_covers_in_tx(
             tx,
@@ -2350,20 +2537,18 @@ fn deduplicate(
             continue;
         }
         merge(row_text(&row, "tags"));
-        let result = forget(
-            tx,
-            permit,
-            &ForgetMemoryPayload {
-                memory: condition.clone(),
-                changed_by: input.audit.actor.clone(),
-                reason: "dedup: duplicate".into(),
-                force: Some(false),
-                preserve_pinned_derived: Some(false),
-            },
-        )?;
-        if result.status == "deleted" {
-            removed.push(condition.id.clone());
-        }
+        let mut entry = history(
+            &condition.id,
+            HistoryEvent::Deleted,
+            &input.audit.actor,
+            Some("dedup: duplicate"),
+            serde_json::json!({"duplicateOf":id,"identity":identity}),
+        );
+        entry.old_content = row_text(&row, "content").map(str::to_owned);
+        entry.actor_type = Some(actor_type.into());
+        entry.request_id.clone_from(&input.audit_request_id);
+        settle_forget(tx, permit, &entry, false)?;
+        removed.push(condition.id.clone());
     }
     if removed.is_empty() {
         return Ok(None);
@@ -2377,13 +2562,16 @@ fn deduplicate(
             permit.now().into(),
         ]),
     )?;
-    let entry = history(
+    let reason = format!("dedup: merged {} duplicate(s)", removed.len());
+    let mut entry = history(
         id,
         HistoryEvent::Updated,
         &input.audit.actor,
-        Some(&input.audit.reason),
-        serde_json::json!({"mergedFrom":removed,"mergedTags":merged}),
+        Some(&reason),
+        serde_json::json!({"mergedFrom":removed,"mergedTags":merged,"identity":identity}),
     );
+    entry.actor_type = Some(actor_type.into());
+    entry.request_id.clone_from(&input.audit_request_id);
     store_history(tx, permit, &entry, "merged")?;
     Ok(Some(MemoryDedupResult {
         keeper_id: id.clone(),

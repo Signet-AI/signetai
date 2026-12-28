@@ -559,6 +559,18 @@ fn authorize_write(
     };
     let policy = op.policy();
     match (&header.actor, policy) {
+        (DomainActor::Scheduler {}, DomainPolicy::Admin)
+            if op == DomainOperation::DeduplicateMemory
+                && crate::isolation_authorization::organization_agent_in_tx(tx)?.is_none() =>
+        {
+            let scope =
+                scope.ok_or_else(|| invalid("Deduplication requires an exact agent target"))?;
+            if scope.compartment_id.is_some() || scope.session_key.is_some() {
+                return Err(Error::Isolation(IsolationErrorCode::Permission));
+            }
+            require_writable_agent_in_tx(tx, scope)?;
+            Ok(permit(&header.target, &header.now, None, None))
+        }
         (DomainActor::Scheduler {}, DomainPolicy::Scheduler) => {
             Ok(permit(&header.target, &header.now, None, None))
         }

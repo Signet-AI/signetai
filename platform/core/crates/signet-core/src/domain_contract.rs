@@ -101,7 +101,34 @@ pub struct ApplyMemoryEmbeddingPayload {
 pub struct DeduplicateMemoryPayload {
     pub keeper: MemoryCondition,
     pub duplicates: Vec<MemoryCondition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub audit_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub semantic: Option<SemanticDedupWitness>,
     pub audit: JobRepairAudit,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SemanticDedupWitness {
+    pub seed_id: String,
+    pub threshold: f64,
+    pub members: Vec<SemanticDedupMember>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SemanticDedupMember {
+    pub memory_id: String,
+    pub embedding_id: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

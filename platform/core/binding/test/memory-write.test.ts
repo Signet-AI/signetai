@@ -229,6 +229,120 @@ test("deduplication preserves a manual override on either cluster member", () =>
 		});
 		db.exec("UPDATE memories SET manual_override=0 WHERE id='copy'");
 		expect(deduplicate("unprotected", "in-scope", "copy")).toEqual({ keeperId: "in-scope", removed: 1 });
+		expect(
+			db
+				.prepare(
+					"SELECT actor_type,json_extract(metadata,'$.duplicateOf') AS keeper FROM memory_history WHERE memory_id='copy' AND event='deleted'",
+				)
+				.get(),
+		).toEqual({ actor_type: "operator", keeper: "in-scope" });
+	} finally {
+		handle.close();
+	}
+});
+
+test("exact deduplication rechecks the selected hash even at the same revision", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		db.exec(`INSERT INTO memories(id,content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted,content_hash)
+			SELECT 'repair-copy',content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted,'witnessed-hash' FROM memories WHERE id='in-scope';
+			UPDATE memories SET content_hash='changed-hash' WHERE id='in-scope'`);
+		const payload = {
+			...header("same-version-stale-hash"),
+			operation: {
+				op: "memory.deduplicate",
+				input: {
+					keeper: { id: "repair-copy", version: 2 },
+					duplicates: [{ id: "in-scope", version: 2 }],
+					contentHash: "witnessed-hash",
+					audit,
+				},
+			},
+		};
+		expect(handle.call("memory.deduplicate", payload, payload.requestId)).toBeNull();
+		expect(db.prepare("SELECT is_deleted,version FROM memories WHERE id='in-scope'").get()).toEqual({
+			is_deleted: 0,
+			version: 2,
+		});
+		db.exec(`DROP INDEX idx_memories_content_hash_unique;
+			UPDATE memories SET content_hash='witnessed-hash' WHERE id IN ('in-scope','other-project')`);
+		const requestId = "same-version-current-hash";
+		const current = {
+			...payload,
+			requestId,
+			actor: { kind: "scheduler" },
+			operation: {
+				...payload.operation,
+				input: {
+					...payload.operation.input,
+					audit: { ...audit, actorType: "daemon" },
+					duplicates: [...payload.operation.input.duplicates, { id: "other-project", version: 2 }],
+				},
+			},
+		};
+		expect(handle.call("memory.deduplicate", current, requestId)).toEqual({ keeperId: "repair-copy", removed: 1 });
+		expect(db.prepare("SELECT is_deleted,version FROM memories WHERE id='other-project'").get()).toEqual({
+			is_deleted: 0,
+			version: 2,
+		});
+		db.prepare("UPDATE organization SET claimed_at=? WHERE id=1").run(now);
+		expect(() => handle.call("memory.deduplicate", current, requestId)).toThrow("permission");
+	} finally {
+		handle.close();
+	}
+});
+
+test("semantic dedup checks the current vectors rather than trusting compared IDs", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		db.exec(`DROP TABLE IF EXISTS vec_embeddings;
+			CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);
+			INSERT INTO memories(id,content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted)
+			SELECT 'semantic-copy', 'comparison text',agent_id,project,visibility,type,created_at,updated_at,version,is_deleted FROM memories WHERE id='in-scope'`);
+		const insert =
+			db.prepare(`INSERT INTO embeddings(id,source_id,content_hash,agent_id,source_type,dimensions,vector,created_at,chunk_text)
+			VALUES(?,?,?,'writer','memory',3,?,?,'')`);
+		for (const [id, memory, vector] of [
+			["keeper-vector", "in-scope", new Float32Array([1, 0, 0])],
+			["copy-vector", "semantic-copy", new Float32Array([0, 1, 0])],
+		] as const) {
+			insert.run(id, memory, id, vector, now);
+			db.prepare("INSERT INTO vec_embeddings VALUES(?,?)").run(id, vector);
+		}
+		const run = (requestId: string) =>
+			handle.call(
+				"memory.deduplicate",
+				{
+					...header(requestId),
+					operation: {
+						op: "memory.deduplicate",
+						input: {
+							keeper: { id: "in-scope", version: 2 },
+							duplicates: [{ id: "semantic-copy", version: 2 }],
+							audit,
+							semantic: {
+								seedId: "in-scope",
+								threshold: 0.9,
+								members: [
+									{ memoryId: "in-scope", embeddingId: "keeper-vector", content: "in-scope" },
+									{ memoryId: "semantic-copy", embeddingId: "copy-vector", content: "comparison text" },
+								],
+							},
+						},
+					},
+				},
+				requestId,
+			);
+		expect(run("vectors-diverged")).toBeNull();
+		expect(db.prepare("SELECT is_deleted FROM memories WHERE id='semantic-copy'").get()).toEqual({ is_deleted: 0 });
+		const matching = new Float32Array([1, 0, 0]);
+		db.prepare("UPDATE embeddings SET vector=? WHERE id='copy-vector'").run(matching);
+		db.prepare("UPDATE vec_embeddings SET embedding=? WHERE id='copy-vector'").run(matching);
+		expect(run("vectors-current")).toEqual({ keeperId: "in-scope", removed: 1 });
 	} finally {
 		handle.close();
 	}
