@@ -93,3 +93,62 @@ test("sets model metadata for live memories in the exact partition at the witnes
 		handle.close();
 	}
 });
+
+test("applies only a current embedding witness to the exact live memory version and partition", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		db.prepare("UPDATE memories SET content_hash = 'body-hash'").run();
+		const dimensions = 3;
+		db.exec(`DROP TABLE vec_embeddings;
+			CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)`);
+		const profileId = JSON.stringify({
+			profile: "custom:ollama:fixture",
+			provider: "ollama",
+			model: "fixture",
+			dimensions,
+		});
+		db.prepare(
+			"INSERT INTO embedding_index_state(id,active_profile_json,state,created_at,updated_at) VALUES(1,?,'ready',?,?)",
+		).run(JSON.stringify({ fingerprint: profileId, model: "fixture", dimensions, provider: "ollama" }), now, now);
+		const base = {
+			memory: { id: "in-scope", version: 2 },
+			model: "fixture",
+			contentHash: "body-hash",
+			storeId: "embeddings",
+			profileId,
+			vector: Array.from({ length: dimensions }, (_, index) => (index === 0 ? 1 : 0)),
+			dimensions,
+		};
+		const write = (requestId: string, item = base) =>
+			domainCall(handle, "memory.applyEmbedding", {
+				...header(requestId),
+				input: { items: [item] },
+			});
+		for (const [name, item] of [
+			["wrong agent", { ...base, memory: { id: "other-agent", version: 2 } }],
+			["wrong project", { ...base, memory: { id: "other-project", version: 2 } }],
+			["deleted", { ...base, memory: { id: "deleted", version: 2 } }],
+			["stale version", { ...base, memory: { id: "in-scope", version: 1 } }],
+			["stale hash", { ...base, contentHash: "old-hash" }],
+			["stale profile", { ...base, profileId: profileId.replace("custom:", "stale:") }],
+			["inactive store", { ...base, storeId: "embeddings_staging" }],
+		] as const) {
+			expect(write(name, item)).toEqual({ written: 0, selected: 1, crossAgentHashConflicts: 0 });
+		}
+		expect(db.prepare("SELECT id FROM embeddings").all()).toEqual([]);
+		const saved = write("current");
+		expect(saved).toEqual({ written: 1, selected: 1, crossAgentHashConflicts: 0 });
+		expect(write("current")).toEqual(saved);
+		expect(db.prepare("SELECT source_id,dimensions,agent_id FROM embeddings").all()).toEqual([
+			{ source_id: "in-scope", dimensions, agent_id: "writer" },
+		]);
+		expect(db.prepare("SELECT count(*) AS count FROM vec_embeddings").get()).toEqual({ count: 1 });
+		expect(db.prepare("SELECT embedding_model FROM memories WHERE id='in-scope'").get()).toEqual({
+			embedding_model: "fixture",
+		});
+	} finally {
+		handle.close();
+	}
+});
