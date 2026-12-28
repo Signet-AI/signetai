@@ -1054,7 +1054,8 @@ export async function deleteBoardThread(
 	)
 		throw new BoardForbiddenError("board deletion requires unrestricted admin permission");
 	const thread = await readVisibleThread(threadId, viewer);
-	const result = await getDbOwner().submit<BoardThreadDeletion>(
+	const owner = await getDbOwner();
+	const result = await owner.submit<BoardThreadDeletion>(
 		{ kind: "board_thread_delete", threadId: thread.id, principal },
 		{
 			lane: "write",

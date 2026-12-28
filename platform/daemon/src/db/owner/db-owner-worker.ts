@@ -1615,7 +1615,11 @@ export function runDbOwnerWorker(): void {
 			});
 		}
 		if (job.request.kind === "board_thread_delete") {
+			if (job.lane !== "write") throw new Error("Board deletion requires the write owner lane");
 			const { deleteBoardThreadInTx } = await import("../../agents/board/board");
+			if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+			const remaining = context.deadlineAt - Date.now();
+			if (remaining <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Board deletion deadline exceeded");
 			const { threadId, principal } = job.request;
 			coreConnection.exec("BEGIN IMMEDIATE");
 			try {
@@ -1625,7 +1629,7 @@ export function runDbOwnerWorker(): void {
 					principal,
 					job.id,
 					new Date().toISOString(),
-					10_000,
+					remaining,
 				);
 				commit(context);
 				return result;
