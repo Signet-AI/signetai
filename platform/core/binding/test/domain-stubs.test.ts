@@ -125,7 +125,10 @@ const cases = [
 			},
 		},
 	},
-	{ op: "memory.purgeAuthoredPage", payload: { ...mutation, input: { authorUserId: null, page: page } } },
+	{
+		op: "memory.purgeAuthoredPage",
+		payload: { ...mutation, input: { authorUserId: null, classificationId: null, page: page } },
+	},
 	{
 		op: "head.commit",
 		payload: { ...mutation, input: { input: { passId: "pass", baseRevision: null, entries: [] } } },

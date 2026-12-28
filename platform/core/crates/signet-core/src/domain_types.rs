@@ -879,3 +879,33 @@ pub enum LiveCaptureRole {
     User,
     Assistant,
 }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RememberSupersede {
+    pub memory: MemoryVersion,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthoredPurgeProgress {
+    pub progress: DomainProgress,
+    pub remaining: u32,
+    pub counts: AuthoredPurgeCounts,
+    pub blocked: bool,
+    pub hidden_material_remains: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthoredPurgeCounts {
+    pub memories: u32,
+    pub memories_cold: u32,
+    pub documents: u32,
+    pub memory_artifacts: u32,
+    pub session_summaries: u32,
+}

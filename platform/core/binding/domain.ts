@@ -32,7 +32,7 @@ export interface DomainResponses {
 	readonly "lineage.sessionFeedback": Wire.ChangedRows;
 	readonly "memory.saveAggregate": Wire.MemorySaved;
 	readonly "memory.commitCompaction": Wire.MemoryRevision;
-	readonly "memory.purgeAuthoredPage": Wire.DomainProgress;
+	readonly "memory.purgeAuthoredPage": Wire.AuthoredPurgeProgress;
 	readonly "head.commit": Wire.HeadRevision;
 	readonly "head.read": Wire.HeadRevision | null;
 	readonly "head.inspect": Wire.HeadInspection | null;

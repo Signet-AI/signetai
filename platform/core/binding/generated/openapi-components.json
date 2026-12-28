@@ -623,6 +623,76 @@
       "title": "AuthoredExportTable",
       "type": "string"
     },
+    "AuthoredPurgeCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "documents": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memories": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memoriesCold": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memoryArtifacts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionSummaries": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "memories",
+        "memoriesCold",
+        "documents",
+        "memoryArtifacts",
+        "sessionSummaries"
+      ],
+      "title": "AuthoredPurgeCounts",
+      "type": "object"
+    },
+    "AuthoredPurgeProgress": {
+      "additionalProperties": false,
+      "properties": {
+        "blocked": {
+          "type": "boolean"
+        },
+        "counts": {
+          "$ref": "#/components/schemas/AuthoredPurgeCounts"
+        },
+        "hiddenMaterialRemains": {
+          "type": "boolean"
+        },
+        "progress": {
+          "$ref": "#/components/schemas/DomainProgress"
+        },
+        "remaining": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "progress",
+        "remaining",
+        "counts",
+        "blocked",
+        "hiddenMaterialRemains"
+      ],
+      "title": "AuthoredPurgeProgress",
+      "type": "object"
+    },
     "BackfillHintsBody": {
       "additionalProperties": false,
       "properties": {
@@ -15188,6 +15258,12 @@
             "null"
           ]
         },
+        "classificationId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
         }
@@ -16270,7 +16346,7 @@
         "supersede": {
           "anyOf": [
             {
-              "$ref": "#/components/schemas/MemoryVersion"
+              "$ref": "#/components/schemas/RememberSupersede"
             },
             {
               "type": "null"
@@ -16292,6 +16368,25 @@
         "input"
       ],
       "title": "RememberMemoryPayload",
+      "type": "object"
+    },
+    "RememberSupersede": {
+      "additionalProperties": false,
+      "properties": {
+        "memory": {
+          "$ref": "#/components/schemas/MemoryVersion"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "memory"
+      ],
+      "title": "RememberSupersede",
       "type": "object"
     },
     "RememberTranscript": {

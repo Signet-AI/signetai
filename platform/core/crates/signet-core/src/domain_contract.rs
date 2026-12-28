@@ -9,7 +9,7 @@ use crate::{Error, Result};
 pub struct RememberMemoryPayload {
     pub input: MemoryInput,
     pub transcript: Option<RememberTranscript>,
-    pub supersede: Option<MemoryVersion>,
+    pub supersede: Option<RememberSupersede>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -147,6 +147,7 @@ pub struct CommitMemoryCompactionPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PurgeAuthoredMemoryPagePayload {
     pub author_user_id: Option<String>,
+    pub classification_id: Option<String>,
     pub page: DomainPage,
 }
 

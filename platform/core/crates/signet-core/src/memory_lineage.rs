@@ -112,7 +112,7 @@ pub(crate) fn purge_authored_memory_page(
     _tx: &mut Tx<'_>,
     _permit: &Permit,
     _input: &PurgeAuthoredMemoryPagePayload,
-) -> Result<DomainProgress> {
+) -> Result<AuthoredPurgeProgress> {
     Err(Error::Unsupported("memory.purgeAuthoredPage".into()))
 }
 
