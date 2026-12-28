@@ -34,6 +34,10 @@ const AGENT_TABLES: &[&str] = &[
     "hook_transcript_receipts",
     "cross_agent_message_receipts",
     "cross_agent_message_wakes",
+    "api_keys",
+    "source_import_jobs",
+    "source_import_files",
+    "import_admission_ledger",
 ];
 
 fn conditions() -> impl Iterator<Item = (&'static str, &'static str, String)> {

@@ -1000,6 +1000,7 @@ fn purge_scoped_reference_page(
         "dreaming_tool_calls",
         "dreaming_state",
         "session_claims",
+        "task_scope_hints",
         "cross_agent_message_receipts",
         "cross_agent_message_wakes",
         "skill_invocations",
@@ -1066,6 +1067,17 @@ fn purge_scoped_reference_page(
                 None,
             );
         }
+    }
+    if purge_agent_keys(tx, agent, limit)? {
+        return set_progress(
+            tx,
+            permit,
+            status,
+            "references",
+            PurgePhase::References,
+            Some("reference:api_keys".into()),
+            None,
+        );
     }
     if let Some(table) = purge_graph_page(tx, agent, limit)? {
         return set_progress(
@@ -1145,6 +1157,35 @@ fn require_no_unplanned_artifacts(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn purge_agent_keys(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<bool> {
+    let target = [agent.into()];
+    if !tx.query(
+        "SELECT 1 FROM api_keys p JOIN api_keys c ON c.parent_key_id=p.id WHERE p.agent_id=?1 AND c.agent_id IS NOT ?1 LIMIT 1",
+        Params::Positional(&target),
+    )?.is_empty() {
+        return Err(Error::Conflict("Agent purge would invalidate another agent's credential".into()));
+    }
+    let changes = tx.execute(
+        "DELETE FROM api_keys WHERE agent_id=?1 AND id IN (SELECT p.id FROM api_keys p WHERE p.agent_id=?1 AND NOT EXISTS (SELECT 1 FROM api_keys c WHERE c.parent_key_id=p.id) LIMIT ?2)",
+        Params::Positional(&[agent.into(),i64::from(limit).into()]),
+    )?.changes;
+    if changes != 0 {
+        return Ok(true);
+    }
+    if !tx
+        .query(
+            "SELECT 1 FROM api_keys WHERE agent_id=?1 LIMIT 1",
+            Params::Positional(&target),
+        )?
+        .is_empty()
+    {
+        return Err(Error::Conflict(
+            "Agent credential ancestry cannot be retired".into(),
+        ));
+    }
+    Ok(false)
 }
 
 fn purge_graph_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&'static str>> {

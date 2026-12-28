@@ -130,6 +130,18 @@ test("the migration fences late inserts in every write family on the owner conne
 			"INSERT INTO cross_agent_message_wakes(message_id,agent_id,session_key,harness,woken_at) VALUES (?1||'-message',?1,'session','codex',?2)",
 		],
 		[
+			"credential issuance",
+			"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,agent_id) VALUES (?1||'-key',?1||'-prefix','fixture','not-a-credential',?2,?1)",
+		],
+		[
+			"new import job",
+			"INSERT INTO source_import_jobs(id,kind,agent_id,schema_id,adapter_version,state,created_at) VALUES (?1||'-import','import',?1,'fixture',1,'staging',?2)",
+		],
+		[
+			"new import original",
+			"INSERT INTO import_admission_ledger(key,agent_id,file_name,status,original_path,sha256,size_bytes,created_at,updated_at) VALUES (?1||'-ledger',?1,'fixture','pending','fixture','digest',1,?2,?2)",
+		],
+		[
 			"document",
 			"INSERT INTO documents(id,agent_id,source_type,created_at,updated_at) VALUES (?1||'-document',?1,'text',?2,?2)",
 		],
