@@ -971,12 +971,37 @@ pub(crate) fn authorize_user_transcript_offboard_in_tx(
     {
         return Err(Error::AuthorityChanged);
     }
-    require_agent_in_tx(tx, &authority, &scope.agent_id)?;
     require_project(&authority, scope.project.as_deref())?;
     require_writable_agent_in_tx(tx, scope)?;
     require_audience_in_tx(tx, &authority, scope)?;
+    let reader = crate::isolation_scope::resolve_reader_in_tx(
+        tx,
+        &crate::isolation_contract::ReaderInput {
+            principal: principal.clone(),
+            requested_reach: authority
+                .bound_agent_id()
+                .map_or(RequestedReach::All, |agent| RequestedReach::Own {
+                    agent_id: agent.into(),
+                }),
+            projects: authority.allowed_projects().map(<[String]>::to_vec),
+            now: now.into(),
+            session_key: None,
+            restrictions: None,
+        },
+    )?;
+    let visibility = crate::read_scope::read_scope_sql(
+        "t",
+        &reader,
+        &crate::read_scope::ScopeColumns {
+            visibility: Some(None),
+            memory: Some(None),
+            session: Some(Some("session_key")),
+            source: Some(Some("source_id")),
+            ..Default::default()
+        },
+    )?;
     let generation = i64::try_from(generation).map_err(|_| Error::AuthorityChanged)?;
-    let args = [
+    let mut args = vec![
         scope.agent_id.as_str().into(),
         session.into(),
         generation.into(),
@@ -985,17 +1010,22 @@ pub(crate) fn authorize_user_transcript_offboard_in_tx(
         scope.project.as_deref().into(),
         i64::from(admitting).into(),
     ];
-    let allowed = tx.query("SELECT j.kind FROM org_jobs j JOIN users u ON u.id=json_extract(j.params_json,'$.userId')
+    args.extend(visibility.params);
+    let allowed = tx.query(&format!("SELECT j.kind FROM org_jobs j JOIN users u ON u.id=json_extract(j.params_json,'$.userId')
         WHERE j.id=?4 AND j.status='running' AND j.created_by=?5 AND u.status='deactivated'
-          AND ((j.kind='offboard' AND json_extract(j.params_json,'$.mode')='purge') OR j.kind='classification_author_purge')
+          AND ((j.kind='offboard' AND json_extract(j.params_json,'$.mode')='purge')
+            OR (j.kind='classification_author_purge' AND EXISTS(SELECT 1 FROM classification_audience a
+                WHERE a.classification_id=json_extract(j.params_json,'$.classificationId')
+                  AND ((a.principal_kind='user' AND a.principal_id=?5) OR (a.principal_kind='group'
+                    AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?5))))))
           AND (EXISTS(SELECT 1 FROM session_transcript_deleted_sources s JOIN session_transcript_deletions d
               ON d.agent_id=s.agent_id AND d.session_key=s.session_key AND d.generation=s.generation
               WHERE s.agent_id=?1 AND s.session_key=?2 AND s.generation=?3 AND s.kind='offboardAuthority' AND s.id=?4 AND d.project IS ?6)
             OR (?7 AND ?3=COALESCE((SELECT generation FROM session_transcript_deletions WHERE agent_id=?1 AND session_key=?2),1)
               AND EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id=?1 AND t.session_key IN (?2,'session:'||?2) AND t.project IS ?6)
               AND NOT EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id=?1 AND t.session_key IN (?2,'session:'||?2)
-                AND (t.speaker_user_id IS NOT u.id OR (j.kind='classification_author_purge' AND NOT EXISTS(SELECT 1 FROM compartment_members m
-                  WHERE m.compartment_id=t.compartment_id AND m.classification_id=json_extract(j.params_json,'$.classificationId')))))))",
+                AND (NOT (1 {}) OR t.speaker_user_id IS NOT u.id OR (j.kind='classification_author_purge' AND NOT EXISTS(SELECT 1 FROM compartment_members m
+                  WHERE m.compartment_id=t.compartment_id AND m.classification_id=json_extract(j.params_json,'$.classificationId')))))))", visibility.sql),
         Params::Positional(&args))?;
     match allowed.first("kind").and_then(Value::as_str) {
         Some("offboard") => require_permission(&authority, IsolationPermission::Admin)?,

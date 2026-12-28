@@ -1098,6 +1098,34 @@ fn detach_transcript(
                 actor,
                 if hard { Admin } else { Forget },
             )?;
+            let aliases = tx.query(
+                "SELECT source_id,project,compartment_id FROM session_transcripts
+                WHERE agent_id=?1 AND session_key IN (?2,'session:'||?2)",
+                Params::Positional(&[agent.into(), session.into()]),
+            )?;
+            for i in 0..aliases.len() {
+                permit.for_transcript_memory(
+                    tx,
+                    aliases
+                        .value(i, "project")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    aliases.value(i, "compartment_id").and_then(Value::as_i64),
+                )?;
+                crate::isolation_admission::classifications_for_write_in_tx(
+                    tx,
+                    &crate::compartments::CompartmentWriteScope {
+                        agent_id: agent,
+                        session_key: Some(session),
+                        source_id: aliases.value(i, "source_id").and_then(Value::as_str),
+                        parent_compartment: aliases
+                            .value(i, "compartment_id")
+                            .and_then(Value::as_i64),
+                        principal_user_id: actor.audience_user(),
+                        ..Default::default()
+                    },
+                )?;
+            }
         }
         return Ok(DomainProgress {
             changed: 0,
