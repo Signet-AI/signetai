@@ -91,14 +91,25 @@ interface DocumentRow {
 	readonly project: string | null;
 }
 
-function chunkText(text: string, chunkSize: number, overlap: number): readonly string[] {
-	if (text.length <= chunkSize) return [text];
-
-	const chunks: string[] = [];
-	for (let start = 0; ; start += chunkSize - overlap) {
-		chunks.push(text.slice(start, start + chunkSize));
-		if (start + chunkSize >= text.length) return chunks;
+function chunkText(
+	text: string,
+	chunkSize: number,
+	overlap: number,
+): readonly Omit<DomainDocumentChunk, "ordinal" | "contentHash" | "embedding">[] {
+	const chunks: Omit<DomainDocumentChunk, "ordinal" | "contentHash" | "embedding">[] = [];
+	const splitsCharacter = (offset: number) => {
+		const suffix = text.charCodeAt(offset);
+		const prefix = text.charCodeAt(offset - 1);
+		return suffix >= 0xdc00 && suffix <= 0xdfff && prefix >= 0xd800 && prefix <= 0xdbff;
+	};
+	for (let offset = 0; offset < text.length; offset += chunkSize - overlap) {
+		const startOffset = offset + Number(splitsCharacter(offset));
+		const end = Math.min(offset + chunkSize, text.length);
+		const endOffset = end + Number(splitsCharacter(end));
+		if (endOffset > startOffset) chunks.push({ startOffset, endOffset, content: text.slice(startOffset, endOffset) });
+		if (endOffset === text.length) break;
 	}
+	return chunks;
 }
 
 async function leaseDocumentJob(deps: DocumentWorkerDeps): Promise<DocumentJobRow | null> {
@@ -263,8 +274,8 @@ async function processDocument(
 	let memoriesCreated = 0;
 
 	for (let i = 0; i < chunks.length; i++) {
-		const chunkText = chunks[i]?.toWellFormed();
-		if (!chunkText || chunkText.trim().length === 0) {
+		const chunk = chunks[i];
+		if (!chunk || chunk.content.trim().length === 0) {
 			operation.skipped++;
 			continue;
 		}
@@ -273,20 +284,17 @@ async function processDocument(
 			profileId: embeddingProfileFingerprint(embeddingCfg),
 			model: embeddingCfg.model,
 		};
-		const vector = await fetchEmbedding(chunkText, embeddingCfg, "document", {
+		const vector = await fetchEmbedding(chunk.content, embeddingCfg, "document", {
 			usage: { source: "artifact-index", agentId: job.grant.scope.agentId },
 			onFailure: (causeFamily) => {
 				operation.failed++;
 				operation.causeFamily ??= causeFamily;
 			},
 		});
-		const startOffset = i * (pipelineCfg.documents.chunkSize - pipelineCfg.documents.chunkOverlap);
 		const revision = await applyDocumentChunk(deps, job, {
+			...chunk,
 			ordinal: i,
-			startOffset,
-			endOffset: startOffset + chunkText.length,
-			content: chunkText,
-			contentHash: normalizeAndHashContent(chunkText).contentHash,
+			contentHash: normalizeAndHashContent(chunk.content).contentHash,
 			embedding: vector === null ? null : { ...witness, vector },
 		});
 		if (revision.type === "document_chunk") {

@@ -180,6 +180,32 @@ describe("document worker admission", () => {
 		});
 	}
 
+	it("preserves surrogate pairs across native chunk offsets", async () => {
+		const accessor = getDbAccessor();
+		await runWriteTxAsync(accessor, (db) => insertDocumentJob(db, "unicode-doc", "unicode-agent", "ABC😀DEF"));
+		const cfg = workerConfig();
+		const worker = startDocumentWorker({
+			accessor,
+			embeddingCfg,
+			pipelineCfg: { ...cfg, documents: { ...cfg.documents, chunkSize: 4 } },
+			fetchEmbedding: async () => null,
+		});
+		try {
+			await waitFor(async () => (await jobStatus("unicode-doc-job")) === "completed");
+			expect(
+				await accessor.withReadDbAsync(async (db) =>
+					db
+						.prepare(
+							"SELECT m.content FROM document_memories l JOIN memories m ON m.id=l.memory_id WHERE l.document_id='unicode-doc' ORDER BY l.chunk_index",
+						)
+						.all(),
+				),
+			).toEqual([{ content: "ABC😀" }, { content: "DEF" }]);
+		} finally {
+			await worker.stop();
+		}
+	});
+
 	it("discards the old vector when the embedding profile changes during provider work", async () => {
 		const accessor = getDbAccessor();
 		const oldProfile: EmbeddingConfig = { provider: "ollama", model: "old-model", dimensions: 3, base_url: "" };
