@@ -652,16 +652,21 @@ fn commit_compaction(
     };
     let count = i64::try_from(input.summary.encode_utf16().count().div_ceil(4))
         .map_err(|_| Error::Invalid("Compaction summary too long".into()))?;
-    tx.execute("INSERT INTO session_summaries (id,project,depth,kind,content,token_count,earliest_at,latest_at,session_key,harness,agent_id,source_type,source_ref,meta_json,created_at,compartment_id,author_user_id)
+    let node = tx.query("INSERT INTO session_summaries (id,project,depth,kind,content,token_count,earliest_at,latest_at,session_key,harness,agent_id,source_type,source_ref,meta_json,created_at,compartment_id,author_user_id)
         SELECT ?1,m.project,0,'session',m.content,?2,?3,?3,?4,?5,m.agent_id,'compaction',?4,json_object('source','compaction-complete'),?3,m.compartment_id,m.author_user_id FROM memories m WHERE m.id=?6 AND m.agent_id=?7
         ON CONFLICT(id) DO UPDATE SET content=excluded.content,token_count=excluded.token_count,latest_at=excluded.latest_at,compartment_id=excluded.compartment_id,author_user_id=excluded.author_user_id
-        WHERE session_summaries.agent_id=excluded.agent_id AND session_summaries.project IS excluded.project AND session_summaries.compartment_id IS excluded.compartment_id",
+        WHERE session_summaries.agent_id=excluded.agent_id AND session_summaries.project IS excluded.project AND session_summaries.compartment_id IS excluded.compartment_id RETURNING compartment_id",
         Params::Positional(&[node_id.as_str().into(),count.into(),permit.now().into(),scope.session_key.as_deref().map_or(Value::Null,Value::from),input.harness.as_str().into(),item.id.as_str().into(),scope.agent_id.as_str().into()]))?;
+    let compartment = node
+        .first("compartment_id")
+        .ok_or(Error::AuthorityChanged)?;
     tx.execute("INSERT OR IGNORE INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id)
         SELECT 'memory',?1,agent_id,'summary',id FROM session_summaries WHERE id=?2 AND agent_id=?3 AND project IS ?4", Params::Positional(&[
         item.id.as_str().into(), node_id.as_str().into(), scope.agent_id.as_str().into(),scope.project.as_deref().map_or(Value::Null,Value::from),
     ]))?;
-    compaction_head(tx, permit, input, &node_id)?;
+    if matches!(compartment, Value::Null) {
+        compaction_head(tx, permit, input, &node_id)?;
+    }
     crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
     Ok(true)
 }

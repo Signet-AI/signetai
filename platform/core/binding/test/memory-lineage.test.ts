@@ -69,6 +69,35 @@ const header = (agentId: string, project = "alpha", sessionKey: string | null = 
 	target: { kind: "agent", scope: { agentId, project, compartmentId: null, sessionKey } },
 });
 
+test("classified compaction keeps content out of the unpartitioned thread projection", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(`INSERT INTO classifications(id,name) VALUES ('cls_compaction','Compaction label');
+			INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_at)
+			VALUES ('session','hidden-session','writer','cls_compaction','2026-12-27T00:00:00.000Z')`);
+		expect(
+			domainCall(handle, "memory.commitCompaction", {
+				...header("writer", "alpha", "hidden-session"),
+				input: {
+					input: {
+						summaryId: "classified-summary",
+						summary: "Classified compaction sample",
+						harness: "test",
+						author: { userId: null, credential: "local" },
+					},
+				},
+			}),
+		).toBe(true);
+		expect(db.prepare("SELECT compartment_id FROM session_summaries WHERE agent_id='writer'").get()).toEqual({
+			compartment_id: expect.any(Number),
+		});
+		expect(db.prepare("SELECT sample FROM memory_thread_heads WHERE agent_id='writer'").all()).toEqual([]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("premise linking rejects foreign rows and rolls back a mixed batch", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
