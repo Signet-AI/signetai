@@ -153,7 +153,7 @@ describe("compaction summary commits through the database owner process", () => 
 						agentId: "agent-a",
 						sessionKey: "owner-deleted",
 						harness: "claude-code",
-						project: null,
+						project: "atlas",
 						transcript: "User: doomed",
 					},
 				},
