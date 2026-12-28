@@ -273,10 +273,8 @@ fn lease_document(
     permit: &Permit,
     payload: &LeaseDocumentJobPayload,
 ) -> Result<Option<DocumentLease>> {
-    let (workspace, scope) = match permit.target() {
-        DomainTarget::Workspace => (true, None),
-        DomainTarget::Agent { scope } => (false, Some(scope)),
-    };
+    let scope = permit.scope_or_workspace()?;
+    let workspace = scope.is_none();
     let rows = tx.query(
         "UPDATE memory_jobs SET status='leased',leased_at=?1,updated_at=?1,lease_token=?2,
          lease_expires_at=?3,lease_generation=lease_generation+1,settled_request_id=NULL
@@ -497,13 +495,6 @@ fn authorize_hint_lease(
     check_lease(&payload.lease, permit.now())
 }
 
-fn job_scope(permit: &Permit) -> Option<&DomainScope> {
-    match permit.target() {
-        DomainTarget::Workspace => None,
-        DomainTarget::Agent { scope } => Some(scope),
-    }
-}
-
 fn load_hint(tx: &mut Tx<'_>, id: &str) -> Result<HintLease> {
     let row=tx.query(
         "SELECT j.lease_token,j.lease_generation,j.payload,j.attempts,j.max_attempts,m.id,m.version,m.content,m.agent_id,m.project,m.compartment_id
@@ -552,7 +543,7 @@ fn lease_hint(
     permit: &Permit,
     payload: &LeaseHintJobPayload,
 ) -> Result<Option<HintLease>> {
-    let scope = job_scope(permit);
+    let scope = permit.scope_or_workspace()?;
     let row=tx.query(
         "UPDATE memory_jobs SET status='leased',leased_at=?1,updated_at=?1,lease_token=?2,lease_expires_at=?3,lease_generation=lease_generation+1,settled_request_id=NULL,attempts=attempts+1,
          payload=CASE WHEN json_valid(payload) THEN json_set(payload,'$.leaseVersion',(SELECT version FROM memories WHERE id=memory_jobs.memory_id)) ELSE payload END
@@ -746,7 +737,7 @@ fn recover_hint(
     permit: &Permit,
     payload: &RecoverHintJobsPayload,
 ) -> Result<DomainProgress> {
-    let scope = job_scope(permit);
+    let scope = permit.scope_or_workspace()?;
     let rows=tx.query(
         "UPDATE memory_jobs SET status=CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'pending' END,
          leased_at=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,updated_at=?1,

@@ -34,6 +34,40 @@ const ids = ["in-scope", "other-agent", "other-project", "deleted"];
 const mutation = { changedBy: "operator label", reason: "test correction" };
 const audit = { actor: "operator label", actorType: "operator", reason: "maintenance" } as const;
 
+test("object-targeted memory writes resolve the row and fence receipt replay to its resolved scope", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		const modify = (requestId: string, agentId: string | null, project: string | null) =>
+			handle.call(
+				"memory.modify",
+				{
+					...header(requestId),
+					target: { kind: "memory", agentId, project },
+					operation: {
+						op: "memory.modify",
+						input: { ...mutation, memory: { id: "in-scope", version: 2 }, patch: { tags: "changed" } },
+					},
+				},
+				requestId,
+			);
+		expect(() => modify("wrong-agent", "another", "alpha")).toThrow("not_found");
+		expect(() => modify("wrong-project", "writer", "beta")).toThrow("not_found");
+		const saved = modify("resolved-scope", null, null);
+		expect(saved).toMatchObject({ status: "updated", newVersion: 3 });
+		expect(modify("resolved-scope", null, null)).toEqual(saved);
+		db.exec("UPDATE memories SET project='beta' WHERE id='in-scope'");
+		expect(() => modify("resolved-scope", null, null)).toThrow("AUTHORITY_CHANGED");
+		expect(db.prepare("SELECT version, tags FROM memories WHERE id='in-scope'").get()).toEqual({
+			version: 3,
+			tags: "changed",
+		});
+	} finally {
+		handle.close();
+	}
+});
+
 const cases = [
 	[
 		"modify",

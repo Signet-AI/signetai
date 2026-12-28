@@ -7,7 +7,7 @@ import type {
 	MemorySaved,
 } from "@signet/core-binding";
 import { isolationPrincipal } from "../../auth/principal";
-import { rethrowCoreIsolationError } from "../../auth/write-destination";
+import { classifyCoreIsolationError, rethrowCoreIsolationError } from "../../auth/write-destination";
 import type { AuthoredExportRow, DocumentRow, ScopeFingerprint, ForgetCandidatesQuery } from "@signet/core-binding";
 import { resolveHome as resolveCodexHome } from "@signet/connector-codex/home";
 import { auditOrgExport } from "../../auth/organization-admin";
@@ -485,7 +485,6 @@ function ownerParameters(values: readonly unknown[]): DbOwnerParameter[] {
 }
 
 interface MemoryMutationScope {
-	readonly readScope: ReadScope | "internal";
 	readonly sql: string;
 	readonly args: readonly DbOwnerParameter[];
 	readonly target: { readonly agentId: string | null; readonly project: string | null };
@@ -500,10 +499,9 @@ async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationSco
 		const readScope: ReadScope = { ...read.readScope, reach: { kind: "own", agentId: resolved.agentId } };
 		const access = readScopeSql("m", readScope);
 		return {
-			readScope,
 			sql: access.sql,
 			args: ownerParameters(access.args),
-			target: { agentId: resolved.agentId, project: null },
+			target: { agentId: resolved.agentId, project: read.project ?? null },
 		};
 	}
 	const requestedAgentId = c.req.query("agentId") ?? c.req.query("agent_id") ?? c.req.header("x-signet-agent-id");
@@ -528,40 +526,10 @@ async function resolveMemoryMutationScope(c: Context): Promise<MemoryMutationSco
 		args.push(project);
 	}
 	return {
-		readScope: "internal",
 		sql: parts.join(""),
 		args,
 		target: { agentId: agentId ?? null, project: project ?? null },
 	};
-}
-
-async function memoriesOutsideMutationScope(
-	scope: MemoryMutationScope,
-	memoryIds: readonly string[],
-): Promise<readonly string[]> {
-	if (!scope.sql) return [];
-	const ids = [...new Set(memoryIds.map((id) => id.trim()).filter(Boolean))];
-	if (ids.length === 0) return [];
-	const rows = await dbOwnerQuery<Array<{ id: string }>>(
-		{
-			sql: `SELECT m.id FROM memories m WHERE m.id IN (${ids.map(() => "?").join(", ")})${scope.sql}`,
-			params: [...ids, ...scope.args],
-			result: "all",
-		},
-		{ operation: "memory.authorize_mutation", lane: "read", deadlineMs: 2_000 },
-	);
-	const visible = new Set(rows.map((row) => row.id));
-	return ids.filter((id) => !visible.has(id));
-}
-
-async function denyMemoryMutation(
-	c: Context,
-	scope: MemoryMutationScope,
-	memoryIds: readonly string[],
-): Promise<Response | undefined> {
-	const hidden = await memoriesOutsideMutationScope(scope, memoryIds);
-	if (hidden.length === 0) return undefined;
-	return c.json({ id: hidden[0], status: "not_found", error: "Not found" }, 404);
 }
 
 type MemoryCrudCommand = Extract<
@@ -569,98 +537,30 @@ type MemoryCrudCommand = Extract<
 	{ op: "memory.modify" | "memory.forget" | "memory.recover" | "memory.supersede" }
 >;
 
-type MutationWitness = {
-	id: string;
-	agent_id: string;
-	project: string | null;
-	compartment_id: number | null;
-	version: number;
-};
-
-async function mutationWitnesses(scope: MemoryMutationScope, ids: readonly string[]): Promise<MutationWitness[]> {
-	return dbOwnerQuery<MutationWitness[]>(
-		{
-			sql: `SELECT m.id,m.agent_id,m.project,m.compartment_id,m.version FROM memories m
-			WHERE m.id IN (${ids.map(() => "?").join(", ")}) AND length(m.agent_id)>0 ${scope.sql}`,
-			params: [...ids, ...scope.args],
-			result: "all",
-		},
-		{ operation: "memory.mutation_target", lane: "read", deadlineMs: 2_000 },
-	);
-}
-
 async function memoryMutation(
 	c: Context,
 	scope: MemoryMutationScope,
 	memoryId: string,
 	now: string,
-	make: (header: DomainWriteHeader, witness: MutationWitness) => MemoryCrudCommand,
-	otherId?: string,
-): Promise<MemoryMutationResult & { embedded?: boolean }> {
+	make: (header: DomainWriteHeader) => MemoryCrudCommand,
+): Promise<MemoryMutationResult> {
 	const principal = c.get("principal");
 	if (!principal) return { memoryId, status: "not_found" };
-	const witnesses = await mutationWitnesses(scope, otherId === undefined ? [memoryId] : [memoryId, otherId]);
-	const witness = witnesses.find(({ id }) => id === memoryId);
-	if (!witness) return { memoryId, status: "not_found" };
-	if (otherId !== undefined) {
-		const other = witnesses.find(({ id }) => id === otherId);
-		if (!other) return { memoryId, status: "target_not_found" };
-		if (other.agent_id !== witness.agent_id || other.project !== witness.project)
-			return { memoryId, status: "scope_mismatch" };
-	}
 	const deadlineMs = 5_000;
-	const command = make(
-		{
-			requestId: randomUUID(),
-			now,
-			deadlineMs,
-			actor: { kind: "principal", principal: isolationPrincipal(principal) },
-			target: {
-				kind: "agent",
-				scope: {
-					agentId: witness.agent_id,
-					project: witness.project,
-					compartmentId: witness.compartment_id,
-					sessionKey: null,
-				},
-			},
-		},
-		witness,
-	);
+	const command = make({
+		requestId: randomUUID(),
+		now,
+		deadlineMs,
+		actor: { kind: "principal", principal: isolationPrincipal(principal) },
+		target: { kind: "memory", ...scope.target },
+	});
 	try {
-		const result = await (await getDbOwner()).submit<MemoryMutationResult>(
+		return await (await getDbOwner()).submit<MemoryMutationResult>(
 			{ kind: "domain", ownerKind: "memory_write", command },
 			{ lane: "write", operation: command.op, deadlineMs },
 		).result;
-		if (
-			command.op !== "memory.modify" ||
-			!command.payload.input.embeddingVector ||
-			!result.contentChanged ||
-			result.newVersion === undefined
-		)
-			return result;
-		const saved = await dbOwnerQuery<{ present: number } | null>(
-			{
-				sql: `SELECT 1 AS present FROM memories m JOIN embeddings e ON e.source_type='memory' AND e.source_id=m.id
-			 AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id
-			 WHERE m.id=? AND m.agent_id=? AND m.project IS ? AND m.compartment_id IS ? AND m.version=? AND m.is_deleted=0
-			 AND m.embedding_model=? AND e.content_hash IN (m.content_hash, m.content_hash||':'||m.scope)
-			 AND typeof(e.vector)='blob' AND e.dimensions>0 AND length(e.vector)=4*e.dimensions`,
-				params: [
-					memoryId,
-					witness.agent_id,
-					witness.project,
-					witness.compartment_id,
-					result.newVersion,
-					command.payload.input.embeddingConfig?.model ?? null,
-				],
-				result: "get",
-			},
-			{ operation: "memory.modify.embedding-settlement", lane: "read", deadlineMs },
-		);
-		return { ...result, embedded: saved?.present === 1 };
 	} catch (error) {
-		rethrowCoreIsolationError(error);
+		if (classifyCoreIsolationError(error)?.status === 404) return { memoryId, status: "not_found" };
 		throw error;
 	}
 }
@@ -2179,14 +2079,12 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 		const ifVersion = ifVersionBody ?? ifVersionQuery;
 
-		const cfg = await withActiveEmbeddingConfig(loadMemoryConfig(AGENTS_DIR));
+		const cfg = loadMemoryConfig(AGENTS_DIR);
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
-		if (denied) return denied;
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
@@ -2275,25 +2173,28 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ error: parsedPatch.error }, 400);
 		}
 
-		const cfg = await withActiveEmbeddingConfig(loadMemoryConfig(AGENTS_DIR));
+		const cfg = loadMemoryConfig(AGENTS_DIR);
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
-		if (denied) return denied;
 
-		const embeddingConfig = {
-			model: cfg.embedding.model,
-			dimensions: cfg.embedding.dimensions,
-			profile: embeddingProfileFingerprint(cfg.embedding),
-		};
+		const embedding =
+			parsedPatch.value.contentForEmbedding === null ? null : (await withActiveEmbeddingConfig(cfg)).embedding;
+		const embeddingConfig =
+			embedding === null
+				? undefined
+				: {
+						model: embedding.model,
+						dimensions: embedding.dimensions,
+						profile: embeddingProfileFingerprint(embedding),
+					};
 		let embeddingVector: number[] | null = null;
-		if (parsedPatch.value.contentForEmbedding !== null) {
+		if (parsedPatch.value.contentForEmbedding !== null && embedding !== null) {
 			embeddingVector = await fetchEmbeddingFn(
 				parsedPatch.value.contentForEmbedding,
-				{ ...cfg.embedding, profile: cfg.embedding.profile ?? "legacy-raw" },
+				{ ...embedding, profile: embedding.profile ?? "legacy-raw" },
 				"document",
 				{ usage: { source: "memory-capture" } },
 			);
@@ -2430,14 +2331,12 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		}
 		const ifVersion = ifVersionBody ?? ifVersionQuery;
 
-		const cfg = await withActiveEmbeddingConfig(loadMemoryConfig(AGENTS_DIR));
+		const cfg = loadMemoryConfig(AGENTS_DIR);
 		if (cfg.pipelineV2.mutationsFrozen) {
 			return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		}
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
-		if (denied) return denied;
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
@@ -2513,12 +2412,10 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const memoryId = c.req.param("id")?.trim();
 		if (!memoryId) return c.json({ error: "memory id is required" }, 400);
 
-		const cfg = await withActiveEmbeddingConfig(loadMemoryConfig(AGENTS_DIR));
+		const cfg = loadMemoryConfig(AGENTS_DIR);
 		if (cfg.pipelineV2.mutationsFrozen) return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
-		if (denied) return denied;
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
@@ -2561,31 +2458,22 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		if (cfg.pipelineV2.mutationsFrozen) return c.json({ error: "Mutations are frozen (kill switch active)" }, 503);
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const denied = await denyMemoryMutation(c, mutationScope, [memoryId, supersededBy]);
-		if (denied) return denied;
 
 		const now = new Date().toISOString();
 		const actor = resolveMutationActor(c, parseOptionalString(payload.changed_by));
 		const reason = parseOptionalString(payload.reason) ?? null;
-		const txResult = await memoryMutation(
-			c,
-			mutationScope,
-			memoryId,
-			now,
-			(header) => ({
-				op: "memory.supersede",
-				payload: {
-					...header,
-					input: {
-						changedBy: actor.changedBy,
-						reason,
-						memoryId,
-						supersededBy,
-					},
+		const txResult = await memoryMutation(c, mutationScope, memoryId, now, (header) => ({
+			op: "memory.supersede",
+			payload: {
+				...header,
+				input: {
+					changedBy: actor.changedBy,
+					reason,
+					memoryId,
+					supersededBy,
 				},
-			}),
-			supersededBy,
-		);
+			},
+		}));
 
 		if (txResult.status === "superseded" || txResult.status === "already_superseded") {
 			return c.json({
@@ -2885,13 +2773,6 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const changedAt = new Date().toISOString();
 		const mutationScope = await resolveMemoryMutationScope(c);
 		if (mutationScope instanceof Response) return mutationScope;
-		const hidden = new Set(
-			await memoriesOutsideMutationScope(
-				mutationScope,
-				payload.patches.map((patch) => parseOptionalString(toRecord(patch)?.id) ?? ""),
-			),
-		);
-
 		const results: Array<{
 			id: string | null;
 			status: string;
@@ -2921,10 +2802,6 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					status: "invalid_request",
 					error: "Patch id is required",
 				});
-				continue;
-			}
-			if (hidden.has(memoryId)) {
-				results.push({ id: memoryId, status: "not_found", error: "Not found" });
 				continue;
 			}
 

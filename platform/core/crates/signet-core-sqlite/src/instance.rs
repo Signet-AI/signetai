@@ -249,8 +249,10 @@ impl Instance {
                             fingerprint,
                             &header.now,
                             |tx| {
-                                let permit = domain_authority::authorize_write_in_tx(
-                                    tx, operation, &header,
+                                let permit = domain_authority::authorize_dispatch_in_tx(
+                                    tx,
+                                    &request.operation,
+                                    &header,
                                 )?;
                                 if !permit.replay_only() {
                                     request.operation.authorize(tx, &permit)?;

@@ -8357,6 +8357,31 @@
             "scope"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agentId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "memory",
+              "type": "string"
+            },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ],
       "title": "DomainTarget"
@@ -14283,6 +14308,12 @@
         "duplicateMemoryId": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "embedded": {
+          "type": [
+            "boolean",
             "null"
           ]
         },

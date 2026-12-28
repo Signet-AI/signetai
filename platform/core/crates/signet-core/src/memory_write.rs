@@ -342,9 +342,9 @@ fn retire_legacy_extraction(
     permit: &Permit,
     input: &RetireLegacyExtractionPayload,
 ) -> Result<DomainProgress> {
-    let (agent, project, compartment, session) = match permit.target() {
-        DomainTarget::Workspace => (Value::Null, Value::Null, Value::Null, Value::Null),
-        DomainTarget::Agent { scope } => (
+    let (agent, project, compartment, session) = match permit.scope_or_workspace()? {
+        None => (Value::Null, Value::Null, Value::Null, Value::Null),
+        Some(scope) => (
             scope.agent_id.as_str().into(),
             scope.project.as_deref().map_or(Value::Null, Value::from),
             scope.compartment_id.map_or(Value::Null, Value::from),
@@ -1596,7 +1596,61 @@ fn fetch_mutation_row(
     exact: bool,
 ) -> Result<crate::Rows> {
     let scope = permit.scope()?;
-    let actor = permit.principal();
+    mutation_rows(
+        tx,
+        permit.principal(),
+        id,
+        &MutationFilter {
+            agent_id: Some(&scope.agent_id),
+            project: Some(scope.project.as_deref()),
+            compartment_id: exact.then_some(scope.compartment_id),
+            session_key: scope.session_key.as_deref(),
+        },
+        "m.*",
+    )
+}
+
+#[derive(Default)]
+struct MutationFilter<'a> {
+    agent_id: Option<&'a str>,
+    project: Option<Option<&'a str>>,
+    compartment_id: Option<Option<i64>>,
+    session_key: Option<&'a str>,
+}
+
+pub(crate) fn resolve_mutation_scope_in_tx(
+    tx: &mut Tx<'_>,
+    authority: &crate::isolation_authorization::Authority,
+    id: &str,
+    agent_id: Option<&str>,
+    project: Option<&str>,
+) -> Result<Option<DomainScope>> {
+    let row = mutation_rows(
+        tx,
+        Some(authority),
+        id,
+        &MutationFilter {
+            agent_id,
+            project: project.map(Some),
+            ..MutationFilter::default()
+        },
+        "m.agent_id,m.project,m.compartment_id",
+    )?;
+    Ok(row_text(&row, "agent_id").map(|agent_id| DomainScope {
+        agent_id: agent_id.into(),
+        project: row_text(&row, "project").map(str::to_owned),
+        compartment_id: row_int(&row, "compartment_id"),
+        session_key: None,
+    }))
+}
+
+fn mutation_rows(
+    tx: &mut Tx<'_>,
+    actor: Option<&crate::isolation_authorization::Authority>,
+    id: &str,
+    filter: &MutationFilter<'_>,
+    columns: &str,
+) -> Result<crate::Rows> {
     let audience = actor.and_then(|actor| actor.audience_user());
     let local = actor.is_none_or(|actor| actor.local());
     let labels = if audience.is_some() {
@@ -1608,15 +1662,16 @@ fn fetch_mutation_row(
     } else {
         "'[]'".into()
     };
-    tx.query(&format!("SELECT m.* FROM memories m WHERE m.id=?1 AND m.agent_id=?2
-        AND m.project IS ?3 AND (NOT ?8 OR m.compartment_id IS ?4)
+    tx.query(&format!("SELECT {columns} FROM memories m WHERE m.id=?1 AND length(trim(m.agent_id))>0 AND (?2 IS NULL OR m.agent_id=?2)
+        AND (NOT ?9 OR m.project IS ?3) AND (NOT ?8 OR m.compartment_id IS ?4)
         AND (?5 IS NULL OR m.source_id IN (?5,'session:'||?5))
         AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?6 OR m.author_user_id=?7)
         AND NOT EXISTS (SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS (SELECT 1 FROM classification_audience a
           WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?7)
           OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?7)))))"), Params::Positional(&[
-        id.into(),scope.agent_id.as_str().into(),text(scope.project.as_deref()),nullable_compartment(scope.compartment_id),
-        text(scope.session_key.as_deref()),i64::from(local).into(),text(audience.flatten()),i64::from(exact).into(),
+        id.into(),text(filter.agent_id),text(filter.project.flatten()),nullable_compartment(filter.compartment_id.flatten()),
+        text(filter.session_key),i64::from(local).into(),text(audience.flatten()),i64::from(filter.compartment_id.is_some()).into(),
+        i64::from(filter.project.is_some()).into(),
     ]))
 }
 
@@ -1636,6 +1691,7 @@ fn mutation_result(id: &str, rows: &crate::Rows, status: &str) -> MemoryMutation
         new_version: None,
         duplicate_memory_id: None,
         content_changed: None,
+        embedded: None,
         superseded_by: None,
     }
 }
@@ -2035,13 +2091,16 @@ fn modify(
         if row_text(&row, "content_hash") != Some(hash.as_str()) {
             delete_old_embeddings(tx, permit, id)?;
         }
+        if content.is_some() && input.embedding_vector.as_ref().is_some_and(Option::is_some) {
+            result.embedded = Some(false);
+        }
         if let (Some(version), Some(cfg), Some(vector)) = (
             result.new_version,
             input.embedding_config.as_ref(),
             input.embedding_vector.as_ref().and_then(Option::as_ref),
         ) && let Some(profile) = &cfg.profile
         {
-            apply_embedding(
+            let settlement = apply_embedding(
                 tx,
                 permit,
                 &ApplyMemoryEmbeddingPayload {
@@ -2064,6 +2123,9 @@ fn modify(
                     }],
                 },
             )?;
+            if content.is_some() && cfg.index_generation.is_none() {
+                result.embedded = Some(settlement.written == 1);
+            }
         }
     }
     let mut entry = history(
@@ -2127,8 +2189,24 @@ fn supersede_transition(
         result.status = "not_found".into();
         return Ok(result);
     }
-    let successor = fetch_mutation_row(tx, permit, target, false)?;
     result.superseded_by = Some(target.clone());
+    if let Some(resolved) = permit.memory_objects() {
+        match &resolved.successor {
+            None => {
+                result.status = "target_not_found".into();
+                return Ok(result);
+            }
+            Some(next)
+                if next.agent_id != resolved.primary.agent_id
+                    || next.project != resolved.primary.project =>
+            {
+                result.status = "scope_mismatch".into();
+                return Ok(result);
+            }
+            Some(_) => {}
+        }
+    }
+    let successor = fetch_mutation_row(tx, permit, target, false)?;
     if successor.is_empty() {
         result.status = "target_not_found".into();
     } else if id == target {

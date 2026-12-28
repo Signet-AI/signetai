@@ -1,4 +1,4 @@
-use crate::domain_contract::DomainOperation;
+use crate::domain_contract::{DomainOperation, DomainWriteOperation};
 use crate::domain_types::{
     CaptureSourceVersion, DomainActor, DomainContinuation, DomainReadHeader, DomainScope,
     DomainTarget, DomainWriteHeader, LeaseWitness,
@@ -40,11 +40,24 @@ enum ContinuationUse {
 
 pub struct Permit {
     target: DomainTarget,
+    memory_objects: Option<MemoryObjects>,
     principal: Option<Authority>,
     continuation: Option<DomainContinuation>,
     now: String,
     reader: Option<ReadScope>,
     continuation_use: ContinuationUse,
+}
+
+#[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct MemoryObjects {
+    pub primary: DomainScope,
+    pub successor: Option<DomainScope>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MemoryObjectReceipt {
+    objects: MemoryObjects,
+    reply: serde_json::Value,
 }
 
 impl Permit {
@@ -58,10 +71,18 @@ impl Permit {
         !matches!(self.continuation_use, ContinuationUse::Live)
     }
     pub fn scope(&self) -> Result<&DomainScope> {
+        self.scope_or_workspace()?
+            .ok_or(Error::Isolation(IsolationErrorCode::AgentRequired))
+    }
+    pub(crate) fn scope_or_workspace(&self) -> Result<Option<&DomainScope>> {
         match &self.target {
-            DomainTarget::Agent { scope } => Ok(scope),
-            DomainTarget::Workspace => Err(Error::Isolation(IsolationErrorCode::AgentRequired)),
+            DomainTarget::Agent { scope } => Ok(Some(scope)),
+            DomainTarget::Workspace => Ok(None),
+            DomainTarget::Memory { .. } => Err(Error::AuthorityChanged),
         }
+    }
+    pub(crate) fn memory_objects(&self) -> Option<&MemoryObjects> {
+        self.memory_objects.as_ref()
     }
     pub fn target(&self) -> &DomainTarget {
         &self.target
@@ -113,6 +134,7 @@ fn permit(
 ) -> Permit {
     Permit {
         target: target.clone(),
+        memory_objects: None,
         now: now.into(),
         principal,
         continuation,
@@ -370,6 +392,10 @@ pub fn record_domain_reply_in_tx(
     request_id: &str,
     reply: serde_json::Value,
 ) -> Result<WriteResult<serde_json::Value>> {
+    if let Some(objects) = permit.memory_objects() {
+        let receipt = serde_json::json!({"objects": objects, "reply": reply});
+        return Ok(WriteResult::Separate { reply, receipt });
+    }
     if consumes_lease(op)
         && let Some(continuation) = permit.continuation()
     {
@@ -439,6 +465,14 @@ pub fn replay_domain_reply_in_tx(
     receipt: serde_json::Value,
     load_grant: impl FnOnce(&mut Tx<'_>, &Permit) -> Result<serde_json::Value>,
 ) -> Result<serde_json::Value> {
+    if let Some(objects) = permit.memory_objects() {
+        let receipt: MemoryObjectReceipt =
+            serde_json::from_value(receipt).map_err(|_| Error::AuthorityChanged)?;
+        if &receipt.objects != objects {
+            return Err(Error::AuthorityChanged);
+        }
+        return Ok(receipt.reply);
+    }
     if let ContinuationUse::Removed(session_generation) = permit.continuation_use {
         let result: RemovedSettlement =
             serde_json::from_value(receipt).map_err(|_| Error::AuthorityChanged)?;
@@ -477,6 +511,32 @@ pub fn authorize_write_in_tx(
     op: DomainOperation,
     header: &DomainWriteHeader,
 ) -> Result<Permit> {
+    authorize_write(tx, op, header, None)
+}
+
+pub fn authorize_dispatch_in_tx(
+    tx: &mut Tx<'_>,
+    operation: &DomainWriteOperation,
+    header: &DomainWriteHeader,
+) -> Result<Permit> {
+    let objects = match operation {
+        DomainWriteOperation::ModifyMemory(input) => Some((input.memory.id.as_str(), None)),
+        DomainWriteOperation::ForgetMemory(input) => Some((input.memory.id.as_str(), None)),
+        DomainWriteOperation::RecoverMemory(input) => Some((input.memory.id.as_str(), None)),
+        DomainWriteOperation::SupersedeMemory(input) => {
+            Some((input.memory_id.as_str(), Some(input.superseded_by.as_str())))
+        }
+        _ => None,
+    };
+    authorize_write(tx, operation.operation(), header, objects)
+}
+
+fn authorize_write(
+    tx: &mut Tx<'_>,
+    op: DomainOperation,
+    header: &DomainWriteHeader,
+    objects: Option<(&str, Option<&str>)>,
+) -> Result<Permit> {
     let now = checked_time(&header.now)?;
     if !identifier(&header.request_id)
         || header.deadline_ms == 0
@@ -490,6 +550,12 @@ pub fn authorize_write_in_tx(
             Some(scope)
         }
         DomainTarget::Workspace => None,
+        DomainTarget::Memory { .. } => {
+            if objects.is_none() || !matches!(header.actor, DomainActor::Principal { .. }) {
+                return Err(invalid("Operation does not accept a memory target"));
+            }
+            None
+        }
     };
     let policy = op.policy();
     match (&header.actor, policy) {
@@ -534,6 +600,43 @@ pub fn authorize_write_in_tx(
                 _ => return Err(Error::Isolation(IsolationErrorCode::Permission)),
             };
             require_permission(&authority, permission)?;
+            if let DomainTarget::Memory { agent_id, project } = &header.target {
+                let (id, successor) =
+                    objects.ok_or_else(|| invalid("Operation does not accept a memory target"))?;
+                if !identifier(id)
+                    || successor.is_some_and(|value| !identifier(value))
+                    || agent_id.as_deref().is_some_and(|value| !identifier(value))
+                    || project.as_deref().is_some_and(|value| !identifier(value))
+                {
+                    return Err(invalid("Invalid memory target"));
+                }
+                let resolved = |tx: &mut Tx<'_>, id| {
+                    resolve_memory_object(
+                        tx,
+                        &authority,
+                        id,
+                        agent_id.as_deref(),
+                        project.as_deref(),
+                    )
+                };
+                let primary =
+                    resolved(tx, id)?.ok_or(Error::Isolation(IsolationErrorCode::NotFound))?;
+                require_writable_agent_in_tx(tx, &primary)?;
+                let successor = match successor {
+                    Some(id) => resolved(tx, id)?,
+                    None => None,
+                };
+                let mut admitted = permit(
+                    &DomainTarget::Agent {
+                        scope: primary.clone(),
+                    },
+                    &header.now,
+                    Some(authority),
+                    None,
+                );
+                admitted.memory_objects = Some(MemoryObjects { primary, successor });
+                return Ok(admitted);
+            }
             if let Some(scope) = scope {
                 require_project(&authority, scope.project.as_deref())?;
                 if !matches!(
@@ -569,6 +672,41 @@ pub fn authorize_write_in_tx(
             Ok(permit(&header.target, &header.now, Some(authority), None))
         }
         _ => Err(Error::Isolation(IsolationErrorCode::Permission)),
+    }
+}
+
+fn resolve_memory_object(
+    tx: &mut Tx<'_>,
+    authority: &Authority,
+    id: &str,
+    agent_id: Option<&str>,
+    project: Option<&str>,
+) -> Result<Option<DomainScope>> {
+    let Some(scope) =
+        crate::memory_write::resolve_mutation_scope_in_tx(tx, authority, id, agent_id, project)?
+    else {
+        return Ok(None);
+    };
+    scope_shape(&scope)?;
+    if scope.project.is_none() && authority.allowed_projects().is_some() {
+        return Ok(None);
+    }
+    let checked = require_project(authority, scope.project.as_deref())
+        .and_then(|()| require_agent_in_tx(tx, authority, &scope.agent_id))
+        .and_then(|()| {
+            require_reach(
+                tx,
+                authority,
+                &RequestedReach::Own {
+                    agent_id: scope.agent_id.clone(),
+                },
+            )
+        })
+        .and_then(|()| require_audience_in_tx(tx, authority, &scope));
+    match checked {
+        Ok(()) => Ok(Some(scope)),
+        Err(Error::Isolation(_) | Error::ClassifiedDestination) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
