@@ -438,6 +438,16 @@ fn next_purge(
                     session,
                     None,
                 )
+            } else if let Some(session) = journal_capture_only_erasure(tx, permit, id)? {
+                set_progress(
+                    tx,
+                    permit,
+                    status,
+                    "transcripts",
+                    PurgePhase::Transcripts,
+                    Some(session),
+                    None,
+                )
             } else {
                 set_progress(
                     tx,
@@ -458,6 +468,66 @@ fn next_purge(
             "Agent purge cannot advance from this phase".into(),
         )),
     }
+}
+
+fn journal_capture_only_erasure(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    agent: &str,
+) -> Result<Option<String>> {
+    let rows = tx.query(
+        "SELECT id,harness,project,audit_path,COALESCE(NULLIF(trim(session_key),''),trim(session_id)) AS session_key
+         FROM transcript_capture_jobs WHERE agent_id=?1 ORDER BY id LIMIT 1",
+        Params::Positional(&[agent.into()]),
+    )?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let id = rows
+        .first("id")
+        .and_then(Value::as_str)
+        .ok_or(Error::AuthorityChanged)?;
+    let session = rows
+        .first("session_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or(Error::AuthorityChanged)?;
+    let session = session.strip_prefix("session:").unwrap_or(session);
+    if session.is_empty() || session.len() > 4096 || session.starts_with("session:") {
+        return Err(Error::Conflict(
+            "Capture-only evidence has no canonical session".into(),
+        ));
+    }
+    let receipt = tx.query(
+        "INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,harness,project,hard,ended,phase,counts)
+         VALUES (?1,?2,?3,?4,?5,1,1,'files',json_object('captureJobs',1))
+         ON CONFLICT(agent_id,session_key) DO UPDATE SET phase='files',receipt_generation=generation,hard=1,blocked=1,ended=1,
+         counts=json_set(counts,'$.captureJobs',COALESCE(json_extract(counts,'$.captureJobs'),0)+1)
+         WHERE phase='complete' RETURNING receipt_generation",
+        Params::Positional(&[agent.into(),session.into(),permit.now().into(),rows.first("harness").cloned().unwrap_or(Value::Null),rows.first("project").cloned().unwrap_or(Value::Null)]),
+    )?;
+    let generation = receipt
+        .first("receipt_generation")
+        .and_then(Value::as_i64)
+        .ok_or(Error::AuthorityChanged)?;
+    if let Some(path) = rows.first("audit_path").and_then(Value::as_str) {
+        tx.execute(
+            "INSERT INTO session_transcript_delete_files(agent_id,session_key,generation,path) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(agent_id,session_key,generation,path) DO UPDATE SET done=0,checkpoint=NULL",
+            Params::Positional(&[agent.into(),session.into(),generation.into(),path.into()]),
+        )?;
+    }
+    if tx
+        .execute(
+            "DELETE FROM transcript_capture_jobs WHERE id=?1 AND agent_id=?2",
+            Params::Positional(&[id.into(), agent.into()]),
+        )?
+        .changes
+        != 1
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(Some(session.into()))
 }
 
 fn head_checkpoint(permit: &Permit, status: &PurgeStatus) -> Result<HeadRetirement> {
