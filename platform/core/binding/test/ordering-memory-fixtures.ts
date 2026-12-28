@@ -1,4 +1,4 @@
-import { type Context, type Fixtures, local, page, payload, workspace } from "./ordering-domain-fixtures";
+import { type Context, type Fixtures, local, page, payload, scope, workspace } from "./ordering-domain-fixtures";
 
 export function memoryFixtures({ handle, now }: Context): Fixtures {
 	const memory = "ordering-memory-write-seed";
@@ -9,6 +9,22 @@ export function memoryFixtures({ handle, now }: Context): Fixtures {
 		)
 		.run(memory, now, now);
 	return {
+		"memory.commitCompaction": () =>
+			payload(
+				{
+					op: "memory.commitCompaction",
+					input: {
+						input: {
+							summaryId: "ordering-compaction",
+							summary: "Ordering compaction fixture",
+							harness: "test",
+							author: { userId: null, credential: "local" },
+						},
+					},
+				},
+				local,
+				{ kind: "agent", scope: { ...scope, sessionKey: "ordering-compaction" } },
+			),
 		"agent.ensureLegacyRegistration": () =>
 			payload({ op: "agent.ensureLegacyRegistration", input: {} }, { kind: "scheduler" }),
 		"memory.remember": () =>

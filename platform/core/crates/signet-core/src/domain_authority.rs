@@ -38,10 +38,15 @@ enum ContinuationUse {
     Removed(i64),
 }
 
-pub struct Permit {
+enum PermitPrincipal<'a> {
+    Owned(Box<Authority>),
+    Borrowed(&'a Authority),
+}
+
+pub struct Permit<'a> {
     target: DomainTarget,
     memory_objects: Option<MemoryObjects>,
-    principal: Option<Authority>,
+    principal: Option<PermitPrincipal<'a>>,
     continuation: Option<DomainContinuation>,
     now: String,
     reader: Option<ReadScope>,
@@ -61,7 +66,7 @@ struct MemoryObjectReceipt {
     reply: serde_json::Value,
 }
 
-impl Permit {
+impl Permit<'_> {
     pub fn require_fresh(&self) -> Result<()> {
         if self.replay_only() {
             return Err(Error::AuthorityChanged);
@@ -89,16 +94,80 @@ impl Permit {
         &self.target
     }
     pub fn principal(&self) -> Option<&Authority> {
-        self.principal.as_ref()
+        self.principal.as_ref().map(|principal| match principal {
+            PermitPrincipal::Owned(authority) => authority.as_ref(),
+            PermitPrincipal::Borrowed(authority) => *authority,
+        })
     }
     pub fn continuation(&self) -> Option<&DomainContinuation> {
         self.continuation.as_ref()
+    }
+    pub(crate) fn for_row(
+        &self,
+        tx: &mut Tx<'_>,
+        project: Option<String>,
+        compartment_id: Option<i64>,
+    ) -> Result<Permit<'_>> {
+        self.admit_row(tx, project, compartment_id, false)
+    }
+    pub(crate) fn for_transcript_memory(
+        &self,
+        tx: &mut Tx<'_>,
+        project: Option<String>,
+        compartment_id: Option<i64>,
+    ) -> Result<Permit<'_>> {
+        let unresolved_project = self.scope()?.session_key.is_some()
+            && project.is_none()
+            && self
+                .principal()
+                .is_some_and(|actor| actor.allowed_projects().is_none());
+        self.admit_row(tx, project, compartment_id, unresolved_project)
+    }
+    fn admit_row(
+        &self,
+        tx: &mut Tx<'_>,
+        project: Option<String>,
+        compartment_id: Option<i64>,
+        unresolved_project: bool,
+    ) -> Result<Permit<'_>> {
+        let current = self.scope()?;
+        let authority = self.principal().ok_or(Error::AuthorityChanged)?;
+        if (!unresolved_project
+            && current
+                .project
+                .as_ref()
+                .is_some_and(|p| Some(p) != project.as_ref()))
+            || current
+                .compartment_id
+                .is_some_and(|c| Some(c) != compartment_id)
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        require_project(authority, project.as_deref())?;
+        let scope = DomainScope {
+            agent_id: current.agent_id.clone(),
+            project,
+            compartment_id,
+            session_key: None,
+        };
+        require_audience_in_tx(tx, authority, &scope)?;
+        Ok(scoped_permit(
+            &DomainTarget::Agent { scope },
+            self.now(),
+            Some(PermitPrincipal::Borrowed(authority)),
+            None,
+        ))
     }
     pub fn reader(&self) -> Option<&ReadScope> {
         self.reader.as_ref()
     }
     pub fn request_id(&self) -> Option<&str> {
         self.request_id.as_deref()
+    }
+    pub(crate) fn with_mutation_time(mut self, now: &str) -> Result<Self> {
+        checked_time(now)?;
+        self.now = now.to_owned();
+        Ok(self)
     }
     pub fn now(&self) -> &str {
         &self.now
@@ -135,7 +204,21 @@ fn permit(
     now: &str,
     principal: Option<Authority>,
     continuation: Option<DomainContinuation>,
-) -> Permit {
+) -> Permit<'static> {
+    scoped_permit(
+        target,
+        now,
+        principal.map(|authority| PermitPrincipal::Owned(Box::new(authority))),
+        continuation,
+    )
+}
+
+fn scoped_permit<'a>(
+    target: &DomainTarget,
+    now: &str,
+    principal: Option<PermitPrincipal<'a>>,
+    continuation: Option<DomainContinuation>,
+) -> Permit<'a> {
     Permit {
         target: target.clone(),
         memory_objects: None,
@@ -521,7 +604,7 @@ pub fn authorize_write_in_tx(
     tx: &mut Tx<'_>,
     op: DomainOperation,
     header: &DomainWriteHeader,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     authorize_write(tx, op, header, None)
 }
 
@@ -529,7 +612,7 @@ pub fn authorize_dispatch_in_tx(
     tx: &mut Tx<'_>,
     operation: &DomainWriteOperation,
     header: &DomainWriteHeader,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     let objects = match operation {
         DomainWriteOperation::ModifyMemory(input) => Some((input.memory.id.as_str(), None)),
         DomainWriteOperation::ForgetMemory(input) => Some((input.memory.id.as_str(), None)),
@@ -547,7 +630,7 @@ fn authorize_write(
     op: DomainOperation,
     header: &DomainWriteHeader,
     objects: Option<(&str, Option<&str>)>,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     let now = checked_time(&header.now)?;
     if !identifier(&header.request_id)
         || header.deadline_ms == 0
@@ -779,7 +862,7 @@ fn require_audience_in_tx(
 pub(crate) fn authorize_capture_repair_parent_in_tx(
     tx: &mut Tx<'_>,
     header: &DomainWriteHeader,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     if !matches!(&header.target, DomainTarget::Workspace) {
         return authorize_write_in_tx(tx, DomainOperation::RequeueQuarantinedCaptures, header);
     }
@@ -804,6 +887,7 @@ pub enum MixedParent {
     BoardDeletion,
     SourceDeletion,
     TranscriptDeletion,
+    TranscriptDetach,
 }
 
 pub fn authorize_parent_in_tx(
@@ -812,7 +896,7 @@ pub fn authorize_parent_in_tx(
     principal: &IsolationPrincipal,
     scope: &DomainScope,
     now: &str,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     checked_time(now)?;
     scope_shape(scope)?;
     let authority = principal_in_tx(tx, principal, now)?;
@@ -825,6 +909,10 @@ pub fn authorize_parent_in_tx(
             MixedParent::BoardDeletion => IsolationPermission::Forget,
             MixedParent::SourceDeletion => IsolationPermission::Connectors,
             MixedParent::TranscriptDeletion => IsolationPermission::Forget,
+            MixedParent::TranscriptDetach if authority.has(IsolationPermission::Admin) => {
+                IsolationPermission::Admin
+            }
+            MixedParent::TranscriptDetach => IsolationPermission::Forget,
         },
     )?;
     require_agent_in_tx(tx, &authority, &scope.agent_id)?;
@@ -845,7 +933,7 @@ pub fn authorize_read_in_tx(
     tx: &mut Tx<'_>,
     op: DomainOperation,
     header: &DomainReadHeader,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     let now = &header.reader.now;
     checked_time(now)?;
     scope_shape(&header.target)?;

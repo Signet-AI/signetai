@@ -1,3 +1,4 @@
+import { requireSourcePurgeGeneration } from "../../sources/lifecycle/source-deletion-receipts";
 import { stat } from "node:fs/promises";
 import { coreCall, coreOperationMutates, type IsolationCommand } from "@signet/core-binding";
 import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cache";
@@ -49,15 +50,13 @@ import type {
 	DbOwnerWorkloadClass,
 } from "./protocol";
 import type {
-	CompactionSummaryInput,
 	SessionTranscriptWriteInput,
 	writeSessionTranscriptRow,
 } from "../../transcripts/store/session-transcripts";
-import { purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
+import { purgeAdmittedSourceLineageInTx, purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
 import { commitTranscriptImportBatchInTx, purgeTranscriptImportSourceInTx } from "../../transcripts/import/commit";
 import { applyVectorRepairBatch } from "../../embeddings/vectors/repair-owner";
 import { MigrationControlBoundary } from "../maintenance/workspace-writer-barrier";
-import { requireWriteProject } from "../../memory/write-project";
 
 let isolatedTestAccessor: DbAccessor | null = null;
 export function registerDbOwnerIsolatedTestAccessor(accessor: DbAccessor): void {
@@ -279,27 +278,31 @@ async function executeInlineOwnerRequest(
 			writeSessionTranscriptRow(db as WriteDb, request.input),
 		);
 	}
-	if (request.kind === "session_compaction_summary") {
-		const { commitCompactionSummaryInTx } = await import("../../transcripts/store/session-transcripts");
-		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			if (!("exec" in db)) throw new Error("Compaction summary requires owner write access");
-			return commitCompactionSummaryInTx(db, request.input);
-		});
-	}
 	if (request.kind === "transcript_bulk_commit") {
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
 			return commitTranscriptImportBatchInTx(db as never, request.input);
 		});
 	}
-	if (request.kind === "source_purge")
+	if (request.kind === "source_purge") {
+		const input = request.input;
+		const admission = input.admission;
+		if (admission) {
+			if (!input.agentId) throw new Error("Source deletion requires a resolved agent");
+			requireSourcePurgeGeneration(admission.workspace, input.agentId, input.sourceId, admission.generation);
+		}
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			const input = request.input;
-			const sourceInput = { sourceId: input.sourceId, agentId: input.agentId };
-			const purged = purgeSourceOwnedRowsInTx(db as never, sourceInput);
+			if (!("exec" in db)) throw new Error("Source purge requires owner write access");
+			const lineage =
+				admission && input.agentId
+					? purgeAdmittedSourceLineageInTx(db, input.sourceId, input.agentId, admission)
+					: null;
+			if (lineage && !lineage.complete) return { purged: lineage.changed, complete: false };
+			const purged = (lineage?.changed ?? 0) + purgeSourceOwnedRowsInTx(db, input);
 			return {
-				purged: purged + purgeTranscriptImportSourceInTx(db as never, input.agentId, input.sourceId),
+				purged: purged + purgeTranscriptImportSourceInTx(db, input.agentId, input.sourceId),
 			};
 		});
+	}
 	if (request.kind === "reflection_generate") {
 		const { txCreateDailyReflections } = await import("../../workers/reflection-owner");
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
@@ -876,21 +879,6 @@ export async function dbOwnerTranscriptOperation<Result>(
 	return await submitWithAdmission<Result>(owner, request, { ...options, lane: "write" });
 }
 
-export async function dbOwnerCommitCompactionSummary(
-	owner: DbOwnerClient,
-	input: CompactionSummaryInput,
-	options: DbOwnerSqlOptions,
-): Promise<boolean> {
-	return await submitWithAdmission(
-		owner,
-		{
-			kind: "session_compaction_summary",
-			input: { ...input, project: requireWriteProject(input.project).toOwnerMessage() },
-		},
-		{ ...options, lane: "write", workloadClass: "foreground", estimatedWorkUnits: 1 },
-	);
-}
-
 export async function dbOwnerWriteSessionTranscript(
 	owner: DbOwnerClient,
 	input: SessionTranscriptWriteInput,
@@ -993,9 +981,9 @@ export async function dbOwnerTranscriptBulkCommit(
 export async function dbOwnerSourcePurge(
 	input: DbOwnerSourcePurge,
 	options: DbOwnerSqlOptions,
-): Promise<{ readonly purged: number }> {
+): Promise<{ readonly purged: number; readonly complete?: boolean }> {
 	const owner = await getDbOwner();
-	return await submitWithAdmission<{ readonly purged: number }>(
+	return await submitWithAdmission<{ readonly purged: number; readonly complete?: boolean }>(
 		owner,
 		{ kind: "source_purge", input },
 		{ ...options, lane: options.lane ?? "write" },

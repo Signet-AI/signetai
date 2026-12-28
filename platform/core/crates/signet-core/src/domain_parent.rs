@@ -101,7 +101,11 @@ pub fn enabled_kernels() -> impl Iterator<Item = &'static str> {
     .filter_map(|(name, wired)| wired.then_some(*name))
 }
 
-fn principal(tx: &mut Tx<'_>, header: &DomainWriteHeader, parent: MixedParent) -> Result<Permit> {
+fn principal(
+    tx: &mut Tx<'_>,
+    header: &DomainWriteHeader,
+    parent: MixedParent,
+) -> Result<Permit<'static>> {
     let DomainActor::Principal { principal } = &header.actor else {
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     };
@@ -173,14 +177,16 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
                 return Err(Error::Isolation(IsolationErrorCode::Permission));
             }
             if input.generation.trim().is_empty() || input.generation.len() > 4096 {
-                return Err(Error::Invalid("Invalid configured source generation".into()));
+                return Err(Error::Invalid(
+                    "Invalid configured source generation".into(),
+                ));
             }
             result(crate::memory_lineage::delete_source_lineage_in_tx(
                 tx, &permit, &input,
             ))
         }
         DetachTranscript(input) => {
-            let permit = principal(tx, &header, MixedParent::TranscriptDeletion)?;
+            let permit = principal(tx, &header, MixedParent::TranscriptDetach)?;
             result(crate::memory_lineage::detach_transcript_in_tx(
                 tx, &permit, &input,
             ))

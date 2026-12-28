@@ -6,13 +6,9 @@ import { join } from "node:path";
 import { deleteBoardThreadInTx } from "../../../daemon/src/agents/board/board";
 import { finalizeDreamingPassInDb } from "../../../daemon/src/dreaming/passes/dreaming";
 import { currentClassificationFixture } from "../../../daemon/src/memory/classifications/test-support/classification-fixture.test";
-import { WriteProject } from "../../../daemon/src/memory/write-project";
 import { applyOntologyOperationBatchInTx } from "../../../daemon/src/ontology/proposals/proposals";
 import { purgeSourceOwnedRowsInTx } from "../../../daemon/src/sources/lifecycle/purge-tx";
-import {
-	commitCompactionSummaryInTx,
-	deleteSessionTranscriptInTx,
-} from "../../../daemon/src/transcripts/store/session-transcripts";
+import { deleteSessionTranscriptInTx } from "../../../daemon/src/transcripts/store/session-transcripts";
 import { normalizeAndHashContent } from "../../../daemon/src/recall/text/content-normalization";
 
 import { unwiredParent } from "./domain-registry-fixture";
@@ -115,28 +111,21 @@ test.each([
 	},
 );
 
-test("the compaction transaction admits its native binding without a nested commit", () => {
+test("native compaction rolls back with its parent transaction", () => {
 	const db = currentClassificationFixture();
 	try {
 		const input = { author, summaryId: "compaction", summary: "Compaction evidence", harness: "test", capturedAt: now };
-		proveRollback(
-			db,
-			() => db.prepare("SELECT id FROM memories WHERE id='compaction'").all(),
-			() => {
-				expect(
-					commitCompactionSummaryInTx(db, {
-						...input,
-						agentId: "default",
-						sessionKey: null,
-						project: WriteProject.fromSource(null).toOwnerMessage(),
-						now,
-					}),
-				).toBe(true);
-			},
-			"memory.commitCompaction",
-			{ input },
-			"memory.commitCompaction",
-		);
+		expect(() =>
+			db
+				.transaction(() => {
+					expect(domainParentCall(db, "memory.commitCompaction", header, { input })).toBe(true);
+					expect(db.prepare("SELECT id FROM memories WHERE id='compaction'").get()).toEqual({ id: "compaction" });
+					throw new Error("parent rollback");
+				})
+				.immediate(),
+		).toThrow("parent rollback");
+		expect(db.prepare("SELECT id FROM memories WHERE id='compaction'").all()).toEqual([]);
+		expect(db.prepare("SELECT id FROM session_summaries WHERE content='Compaction evidence'").all()).toEqual([]);
 	} finally {
 		db.close();
 	}
@@ -249,7 +238,10 @@ test.each([
 );
 
 test.each([
-	[{ op: "lineage.deleteSource", input: { sourceId: "src", generation: 1, page } }, "delete_source_lineage"],
+	[
+		{ op: "lineage.deleteSource", input: { sourceId: "src", generation: "source-generation", page } },
+		"delete_source_lineage",
+	],
 	[{ op: "memory.purge", input: { id: "m", version: 1 } }, "purge_memory"],
 	[{ op: "memory.purgeCold", input: { id: "m", version: 1 } }, "purge_cold_memory"],
 	[{ op: "job.purgeDocument", input: { documentId: "doc", generation: 1, page } }, "purge_document"],

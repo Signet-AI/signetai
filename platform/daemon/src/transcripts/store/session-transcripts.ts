@@ -1,4 +1,4 @@
-import { compartmentForWrite } from "@signet/core-binding";
+import { compartmentForWrite, domainParentCall } from "@signet/core-binding";
 import { readScopeSql } from "../../recall/scope/read-scope";
 import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } from "../capture/owner";
 import { createHash } from "node:crypto";
@@ -6,14 +6,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 
 import { dirname, join } from "node:path";
 import { attempt, resolveWorkspaceLayout, redactCredentials } from "@signet/core";
-import {
-	evidenceCompartmentInTx,
-	recordEvidenceCitationsInTx,
-	readSessionFinalizerAuthorInTx,
-	type CitationEvidence,
-} from "../../db/owner/helpers";
+import { readSessionFinalizerAuthorInTx } from "../../db/owner/helpers";
 import type { WriteCheckpointParams } from "../../sessions/checkpoints";
-import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
+import { requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
 import {
 	type DbAccessor,
 	getDbAccessor,
@@ -23,7 +18,6 @@ import {
 } from "../../db/owner/accessor";
 import {
 	dbOwnerSessionFinalizerAuthor,
-	dbOwnerCommitCompactionSummary,
 	dbOwnerWriteSessionTranscript,
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
@@ -48,7 +42,6 @@ import {
 	purgeMemoryEmbeddingsInTx,
 	purgeMemoryInTx,
 } from "../../sources/lifecycle/purge-tx";
-import { upsertThreadHead } from "../../memory/thread-heads";
 import { txForgetMemory } from "../../memory/transactions";
 import { writeTranscriptAudit } from "./audit";
 import { redactSessionTranscriptUploadBatchInTx } from "../import/commit";
@@ -65,7 +58,6 @@ import {
 	transcriptTextToTurns,
 } from "./jsonl";
 import { normalizeSessionTranscript, withoutLineBreaks } from "./normalization";
-import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
 interface EvidenceTurn {
 	readonly role: string;
@@ -159,28 +151,6 @@ export function filterTranscriptRecordsInDb(
 		.join("\n");
 }
 
-export async function commitCompactionSummary(accessor: DbAccessor, input: CompactionSummaryInput): Promise<boolean> {
-	return await dbOwnerCommitCompactionSummary(await getDbOwnerForAccessor(accessor), input, {
-		operation: "hooks.session-summary.memory.write",
-	});
-}
-
-export interface CompactionSummaryInput {
-	readonly author: WriteAuthor;
-	readonly agentId: string;
-	readonly sessionKey: string | null;
-	readonly harness: string;
-	readonly project: WriteProject;
-	readonly summary: string;
-	readonly summaryId: string;
-	readonly now: string;
-	readonly capturedAt?: string;
-}
-
-export interface CompactionSummaryOwnerInput extends Omit<CompactionSummaryInput, "project"> {
-	readonly project: WriteProjectMessage;
-}
-
 export async function sessionFinalizerAuthor(
 	accessor: DbAccessor,
 	agentId: string,
@@ -224,104 +194,6 @@ export function writeSessionCheckpointInTx(db: WriteDb, params: WriteCheckpointP
 	db.prepare(`DELETE FROM session_checkpoints WHERE id IN (
 		SELECT id FROM session_checkpoints WHERE session_key=? AND agent_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?
 	)`).run(params.sessionKey, params.agentId, maxPerSession);
-}
-
-export function commitCompactionSummaryInTx(db: WriteDb, input: CompactionSummaryOwnerInput): boolean {
-	const project = WriteProject.fromOwnerMessage(input.project).value;
-	if (
-		!admitSessionTranscriptInDb(db, {
-			agentId: input.agentId,
-			sessionKey: input.sessionKey,
-			capturedAt: input.capturedAt,
-		})
-	)
-		return false;
-	const evidence: CitationEvidence[] =
-		input.sessionKey &&
-		prepareTypedStatement<{ session_key: string }>(
-			db,
-			"SELECT session_key FROM session_transcripts WHERE agent_id=? AND session_key=?",
-		).get(input.agentId, input.sessionKey)
-			? [{ kind: "transcript", id: input.sessionKey }]
-			: [];
-	const compartmentId = compartmentForWrite(db, {
-		agentId: input.agentId,
-		sessionKey: input.sessionKey,
-		memoryId: input.summaryId,
-		parentCompartment: evidenceCompartmentInTx(db, input.agentId, evidence),
-	});
-	db.prepare(
-		`INSERT INTO memories (
-			id, content, type, importance, source_id, source_type,
-			who, tags, project, agent_id, created_at, updated_at, updated_by,
-			memory_kind, compartment_id, author_user_id
-		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-	).run(
-		input.summaryId,
-		input.summary,
-		"session_summary",
-		0.8,
-		input.sessionKey,
-		input.harness,
-		"system",
-		`session,summary,${input.harness}`,
-		project,
-		input.agentId,
-		input.now,
-		input.now,
-		"system",
-		null,
-		compartmentId,
-		input.author.userId,
-	);
-
-	auditAuthoredWriteInTx(db, input.author, "summary.created", "memory", input.summaryId, input.agentId);
-	const table = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_summaries'`).get();
-	if (!table) return true;
-	const nodeId = input.sessionKey
-		? `${JSON.stringify([input.agentId, input.sessionKey])}:compaction:${Date.parse(input.now)}`
-		: crypto.randomUUID();
-	db.prepare(
-		`INSERT INTO session_summaries (
-			id, project, depth, kind, content, token_count,
-			earliest_at, latest_at, session_key, harness,
-			agent_id, source_type, source_ref, meta_json, created_at, compartment_id, author_user_id
-		) VALUES (?, ?, 0, 'session', ?, ?, ?, ?, ?, ?, ?, 'compaction', ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,token_count=excluded.token_count,latest_at=excluded.latest_at,compartment_id=excluded.compartment_id,author_user_id=excluded.author_user_id`,
-	).run(
-		nodeId,
-		project,
-		input.summary,
-		Math.ceil(input.summary.length / 4),
-		input.now,
-		input.now,
-		input.sessionKey,
-		input.harness,
-		input.agentId,
-		input.sessionKey,
-		JSON.stringify({ source: "compaction-complete" }),
-		input.now,
-		compartmentId,
-		input.author.userId,
-	);
-	recordEvidenceCitationsInTx(db, {
-		agentId: input.agentId,
-		derivedKind: "memory",
-		derivedId: input.summaryId,
-		evidence: [...evidence, { kind: "summary", id: nodeId }],
-	});
-	upsertThreadHead(db, {
-		agentId: input.agentId,
-		nodeId,
-		content: input.summary,
-		latestAt: input.now,
-		project,
-		sessionKey: input.sessionKey,
-		sourceType: "compaction",
-		sourceRef: input.sessionKey,
-		harness: input.harness,
-	});
-	return true;
 }
 
 interface StoredTranscriptBackfillRow {
@@ -707,6 +579,34 @@ export function deleteSessionTranscriptInTx(
 			if (budget === 0) break;
 		}
 		if (budget > 0) phase = "memories";
+	}
+	if (phase === "memories" && budget > 0 && input.principal) {
+		if (row.phase !== "memories") {
+			db.prepare(
+				"UPDATE session_transcript_deletions SET phase = 'memories' WHERE agent_id = ? AND session_key = ? AND receipt_generation = ?",
+			).run(...scope);
+		}
+		const lineage = domainParentCall(
+			db,
+			"lineage.detachTranscript",
+			{
+				requestId: crypto.randomUUID(),
+				now: new Date().toISOString(),
+				deadlineMs: Math.max(1, deadlineAt - Date.now()),
+				actor: { kind: "principal", principal: input.principal },
+				target: {
+					kind: "agent",
+					scope: { agentId: input.agentId, project: row.project, sessionKey: input.sessionKey, compartmentId: null },
+				},
+			},
+			{ sessionKey: input.sessionKey, generation, changedBy: input.changedBy, page: { limit: budget, cursor: null } },
+		);
+		const updated = transcriptDeletion(db, input.agentId, input.sessionKey);
+		if (!updated) throw new Error("Deletion state disappeared");
+		if (!lineage.complete) return deletionResult(updated);
+		phase = updated.phase;
+		budget -= lineage.changed;
+		Object.assign(counts, deletionCounts(updated.counts));
 	}
 	const affected =
 		"SELECT kind,id FROM session_transcript_deleted_sources WHERE agent_id = ? AND session_key = ? AND generation = ? AND outcome = 'deleted'";

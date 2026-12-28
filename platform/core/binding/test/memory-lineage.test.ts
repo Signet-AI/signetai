@@ -28,6 +28,16 @@ test("compaction persists one scoped summary and replays without rewriting it", 
 		expect(commit("writer")).toBe(true);
 		expect(() => commit("writer", "alpha", "Changed body.")).toThrow("request id");
 		expect(commit("neighbor")).toBe(true);
+		expect(
+			db
+				.prepare(
+					"SELECT action, target_id FROM audit_events WHERE target_id IN ('neighbor-summary','writer-summary') ORDER BY target_id",
+				)
+				.all(),
+		).toEqual([
+			{ action: "summary.created", target_id: "neighbor-summary" },
+			{ action: "summary.created", target_id: "writer-summary" },
+		]);
 		expect(db.prepare("SELECT agent_id,session_key FROM session_summaries ORDER BY agent_id").all()).toEqual([
 			{ agent_id: "neighbor", session_key: "shared" },
 			{ agent_id: "writer", session_key: "shared" },
@@ -41,6 +51,15 @@ test("compaction persists one scoped summary and replays without rewriting it", 
 		});
 		const node = db.prepare("SELECT id FROM session_summaries WHERE agent_id='writer'").get<{ id: string }>();
 		if (!node) throw new Error("Missing summary witness");
+		for (const agent of ["writer", "neighbor"]) {
+			const id = `${agent}-archived-summary`;
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,cold_source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,?,?,?,?,?,?,'fixture','{}',1)",
+			).run(id, id, "archived summary", agent, "alpha", node.id, now, now);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+		}
 		const purge = (agent: string) =>
 			db
 				.transaction(() =>
@@ -49,6 +68,10 @@ test("compaction persists one scoped summary and replays without rewriting it", 
 				.immediate();
 		expect(() => purge("neighbor")).toThrow("not_found");
 		expect(purge("writer")).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT agent_id FROM memories_cold").all()).toEqual([{ agent_id: "neighbor" }]);
+		expect(db.prepare("SELECT agent_id FROM memory_history WHERE memory_id LIKE '%-archived-summary'").all()).toEqual([
+			{ agent_id: "neighbor" },
+		]);
 		expect(db.prepare("SELECT agent_id FROM memory_thread_heads").all()).toEqual([{ agent_id: "neighbor" }]);
 		expect(db.prepare("SELECT agent_id FROM memories ORDER BY agent_id").all()).toEqual([
 			{ agent_id: "neighbor" },
@@ -139,13 +162,155 @@ test("premise linking rejects foreign rows and rolls back a mixed batch", () => 
 	}
 });
 
+test("transcript detach checks generation and keeps mixed and out-of-scope rows", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(`INSERT INTO session_transcript_deletions(agent_id,session_key,project,watermark,hard,phase) VALUES ('writer','sess','alpha','2026-12-27T00:00:00.000Z',1,'memories');
+        INSERT INTO session_transcript_deleted_sources(agent_id,session_key,generation,kind,id) VALUES ('writer','sess',1,'transcript','sess');
+        INSERT INTO memories(id,agent_id,content,type,project,source_type,source_id,created_at,updated_at) VALUES
+        ('target','writer','target','fact','alpha','transcript','sess','now','now'),
+        ('neighbor','neighbor','neighbor','fact','alpha','transcript','sess','now','now'),
+        ('other-project','writer','other-project','fact','beta','transcript','sess','now','now'),
+        ('mixed','writer','mixed','fact','alpha','transcript','sess','now','now');
+        INSERT INTO derived_memory_sources(derived_memory_id,source_kind,source_id,agent_id,created_at)
+        VALUES ('mixed','transcript','elsewhere','writer','now');`);
+		const run = (generation: number) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.detachTranscript", header("writer", "alpha", "sess"), {
+						sessionKey: "sess",
+						generation,
+						changedBy: "fixture",
+						page: { limit: 2, cursor: null },
+					}),
+				)
+				.immediate();
+		expect(() => run(2)).toThrow();
+		expect(run(1)).toEqual({ changed: 2, complete: false, cursor: null });
+		expect(run(1)).toEqual({ changed: 0, complete: true, cursor: null });
+		expect(db.prepare("SELECT id, source_id, stale_at FROM memories ORDER BY id").all()).toEqual([
+			{ id: "mixed", source_id: null, stale_at: now },
+			{ id: "neighbor", source_id: "sess", stale_at: null },
+			{ id: "other-project", source_id: "sess", stale_at: null },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("source lineage pages erase only the admitted agent and roll back with the parent", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const add =
+			db.prepare(`INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved)
+			VALUES(?,?,'archived',?,'alpha','shared-source',?,?,'fixture','{}',1)`);
+		for (const [id, agent] of [
+			["a", "writer"],
+			["b", "writer"],
+			["c", "neighbor"],
+		] as const) {
+			add.run(id, id, agent, now, now);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+		}
+		const purge = (generation = "source-generation") =>
+			domainParentCall(
+				db,
+				"lineage.deleteSource",
+				{
+					...header("writer"),
+					target: { kind: "agent", scope: { agentId: "writer", project: null, sessionKey: null, compartmentId: null } },
+				},
+				{ sourceId: "shared-source", generation, page: { limit: 1, cursor: null } },
+			);
+		expect(() => db.transaction(() => purge("")).immediate()).toThrow("generation");
+		expect(() =>
+			db
+				.transaction(() => {
+					purge();
+					throw new Error("parent rollback");
+				})
+				.immediate(),
+		).toThrow("parent rollback");
+		expect(db.prepare("SELECT count(*) AS n FROM memories_cold").get()).toEqual({ n: 3 });
+		expect(db.transaction(() => purge()).immediate()).toEqual({ changed: 1, complete: false, cursor: null });
+		expect(db.transaction(() => purge()).immediate()).toEqual({ changed: 1, complete: false, cursor: null });
+		expect(db.transaction(() => purge()).immediate()).toEqual({ changed: 0, complete: true, cursor: null });
+		for (const table of ["memories_cold", "memory_history"]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+		}
+	} finally {
+		handle.close();
+	}
+});
+
+test("temporal lineage normalizes timestamps and rolls back a rejected range", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,project,created_at,updated_at) VALUES('timed','memory','writer','alpha',?,?)",
+		).run(now, now);
+		const write = (agent: string, validUntil: string) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.temporal", header(agent), {
+						memoryId: "timed",
+						time: { observedAt: "2026-12-26T19:00:00-05:00", validFrom: now, validUntil },
+					}),
+				)
+				.immediate();
+		expect(() => write("neighbor", "2026-12-28T00:00:00Z")).toThrow("not_found");
+		expect(() => write("writer", "2026-12-26T00:00:00Z")).toThrow("validUntil");
+		expect(db.prepare("SELECT facet FROM temporal_edges").all()).toEqual([]);
+		expect(write("writer", "2026-12-28T00:00:00Z")).toEqual({ changed: 2 });
+		expect(db.prepare("SELECT facet,start_at,end_at FROM temporal_edges ORDER BY facet").all()).toEqual([
+			{ facet: "observed", start_at: now, end_at: now },
+			{ facet: "valid", start_at: now, end_at: "2026-12-28T00:00:00.000Z" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("cold-only memory purge removes linked projections without touching other agents", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		for (const agent of ["writer", "neighbor"]) {
+			const id = `${agent}-cold`;
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,?,?,?,?,?,'fixture','{}',1)",
+			).run(id, id, "cold", agent, "alpha", now, now);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+		}
+		const remove = (agent: string) =>
+			db
+				.transaction(() => domainParentCall(db, "memory.purgeCold", header(agent), { id: "writer-cold", version: 1 }))
+				.immediate();
+		expect(remove("neighbor")).toEqual({ changed: 0 });
+		expect(remove("writer")).toEqual({ changed: 1 });
+		for (const table of ["memories_cold", "memory_history"]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+		}
+	} finally {
+		handle.close();
+	}
+});
+
 test("hard purge removes only the exact memory and its hot and cold projections", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
 		const db = handle.connection();
 		db.core("shards.fts_prepare_writer", {});
 		db.exec(
-			`DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)`,
+			`DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);
+			CREATE TABLE future_memory_projection(agent_id TEXT NOT NULL, memory_id TEXT NOT NULL REFERENCES memories(id));`,
 		);
 		for (const agent of ["writer", "neighbor"]) {
 			const id = `${agent}-note`;
@@ -161,6 +326,7 @@ test("hard purge removes only the exact memory and its hot and cold projections"
 			db.prepare(`INSERT INTO embeddings(id,source_id,content_hash,agent_id,source_type,dimensions,vector,created_at,chunk_text)
 			VALUES(?,?,?,?,'memory',3,?,?,'')`).run(id, id, id, agent, vector, now);
 			db.prepare("INSERT INTO vec_embeddings VALUES(?,?)").run(id, vector);
+			db.prepare("INSERT INTO future_memory_projection VALUES(?,?)").run(agent, id);
 			db.prepare("INSERT INTO memory_hints(id,memory_id,agent_id,hint,created_at) VALUES(?,?,?,?,?)").run(
 				id,
 				`${agent}-note`,
@@ -183,7 +349,14 @@ test("hard purge removes only the exact memory and its hot and cold projections"
 		expect(() => purge("writer", "beta")).toThrow("not_found");
 		expect(() => purge("writer", "alpha", 2)).toThrow("Memory version changed");
 		expect(purge("writer")).toEqual({ changed: 1 });
-		for (const table of ["memories", "memory_hints", "memory_history", "memories_cold", "embeddings"]) {
+		for (const table of [
+			"memories",
+			"memory_hints",
+			"memory_history",
+			"memories_cold",
+			"embeddings",
+			"future_memory_projection",
+		]) {
 			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
 		}
 		expect(db.prepare("SELECT id FROM vec_embeddings").all()).toEqual([{ id: "neighbor-note" }]);

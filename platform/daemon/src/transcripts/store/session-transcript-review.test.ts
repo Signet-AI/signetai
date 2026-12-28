@@ -15,8 +15,6 @@ import { DbOwnerError } from "../../db/owner/client";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "./lifecycle";
 import {
 	admitSessionTranscriptInDb,
-	commitCompactionSummary,
-	commitCompactionSummaryInTx,
 	getStoredSessionTranscriptInfoAsync,
 	updateTranscriptLifecycleInTx,
 	upsertSessionTranscriptAsync,
@@ -34,7 +32,7 @@ import { createHookUpload, getHookUpload, hookUploadScope, hookUploadStaging } f
 import { enqueueTranscriptCaptureJob } from "../capture/worker";
 import { normalizeSessionTranscript } from "./normalization";
 import { redactTranscriptFileBatch } from "./files";
-import { WriteProject } from "../../memory/write-project";
+import { commitCompactionFixture } from "../../../test-support/compaction";
 
 let root = "";
 beforeEach(async () => {
@@ -385,12 +383,12 @@ test("one normalized hard delete removes both stored forms and preserves other s
 		});
 		const summaryId = `summary-${agentId}-${key}`;
 		expect(
-			await commitCompactionSummary(getDbAccessor(), {
-				author: { userId: null, credential: "system" },
+			await commitCompactionFixture(await runtime.getDbOwnerForAccessor(getDbAccessor()), {
+				author: { userId: null, credential: "local" },
 				agentId,
 				sessionKey: key,
 				harness: "codex",
-				project: WriteProject.fromSource(null),
+				project: null,
 				summary: `Summary ${agentId} ${key}`,
 				summaryId,
 				now: at,
@@ -988,12 +986,12 @@ test("compaction summaries isolate agents sharing a key and timestamp", async ()
 	const now = new Date().toISOString();
 	for (const agentId of ["summary-a", "summary-b"]) {
 		expect(
-			await commitCompactionSummary(getDbAccessor(), {
-				author: { userId: null, credential: "system" },
+			await commitCompactionFixture(await runtime.getDbOwnerForAccessor(getDbAccessor()), {
+				author: { userId: null, credential: "local" },
 				agentId,
 				sessionKey: "shared-compaction",
 				harness: "codex",
-				project: WriteProject.fromSource(null),
+				project: null,
 				summary: agentId,
 				summaryId: `memory-${agentId}`,
 				now,
@@ -1013,34 +1011,24 @@ test("compaction summaries isolate agents sharing a key and timestamp", async ()
 	]);
 });
 
-test("the DB owner writes a compaction summary only with a resolved write project", async () => {
+test("the DB owner rejects a compaction project different from its transcript", async () => {
 	const now = new Date().toISOString();
+	const agentId = "summary-owner";
+	const sessionKey = "compaction-owner-project";
+	const owner = await runtime.getDbOwnerForAccessor(getDbAccessor());
+	await upsertSessionTranscriptAsync(sessionKey, "User: evidence", "codex", "atlas", agentId, now);
 	const base = {
-		author: { userId: null, credential: "system" },
-		agentId: "summary-owner",
-		sessionKey: null,
+		author: { userId: null, credential: "local" },
+		agentId,
+		sessionKey,
 		harness: "codex",
 		summary: "owner boundary summary",
 		now,
 	};
-	const owner = await runtime.getDbOwnerForAccessor(getDbAccessor());
-	for (const [index, project] of ["atlas", null, { value: "atlas" }].entries()) {
-		const unresolved = JSON.parse(JSON.stringify({ ...base, project, summaryId: `unresolved-${index}` }));
-		await expect(
-			runtime.dbOwnerCommitCompactionSummary(owner, unresolved, { operation: "test.compaction" }),
-		).rejects.toThrow("write_project_unresolved");
-		await expect(getDbAccessor().withWriteTxAsync((db) => commitCompactionSummaryInTx(db, unresolved))).rejects.toThrow(
-			"write_project_unresolved",
-		);
-	}
-	expect(
-		await commitCompactionSummary(getDbAccessor(), {
-			...base,
-			author: { userId: null, credential: "system" },
-			project: WriteProject.fromSource("atlas"),
-			summaryId: "resolved",
-		}),
-	).toBe(true);
+	await expect(commitCompactionFixture(owner, { ...base, project: "wrong", summaryId: "unresolved" })).rejects.toThrow(
+		"scope",
+	);
+	expect(await commitCompactionFixture(owner, { ...base, project: "atlas", summaryId: "resolved" })).toBe(true);
 	expect(
 		await getDbAccessor().withReadDbAsync((db) =>
 			db.prepare("SELECT id, project FROM memories WHERE agent_id = 'summary-owner' ORDER BY id").all(),

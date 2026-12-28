@@ -1,3 +1,4 @@
+import { requireSourcePurgeGeneration } from "../../sources/lifecycle/source-deletion-receipts";
 import {
 	compartmentForWrite,
 	configureEvidencePurgeConnection,
@@ -100,7 +101,7 @@ import {
 	indexSourceArtifactStructureInTx,
 	purgeSourceArtifactStructureInTx,
 } from "../../sources/lifecycle/artifact-graph";
-import { purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
+import { purgeAdmittedSourceLineageInTx, purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
 import { applySourceSnapshotImportInTx } from "../../sources/lifecycle/snapshots";
 import { commitTranscriptImportBatchInTx, purgeTranscriptImportSourceInTx } from "../../transcripts/import/commit";
 import { applyVectorRepairBatch, VectorRepairAbortError } from "../../embeddings/vectors/repair-owner";
@@ -765,14 +766,6 @@ export function runDbOwnerWorker(): void {
 			rollbackActiveTransaction(db, error);
 			throw error;
 		}
-	}
-
-	async function executeSessionCompactionSummary(
-		request: Extract<DbOwnerJob["request"], { readonly kind: "session_compaction_summary" }>,
-		context: JobExecutionContext,
-	): Promise<boolean> {
-		const { commitCompactionSummaryInTx } = await import("../../transcripts/store/session-transcripts");
-		return withBusyRetry(() => commitCompactionSummaryInTx(db, request.input), context);
 	}
 
 	function executeTranscriptBulkCommit(
@@ -2045,8 +2038,6 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "session_transcript_write")
 			return await executeSessionTranscriptWrite(job.request, context);
-		if (job.request.kind === "session_compaction_summary")
-			return await executeSessionCompactionSummary(job.request, context);
 		if (job.request.kind === "dreaming_hygiene_attention") return executeDreamingHygieneAttention(job.request, context);
 		if (job.request.kind === "dreaming_surprisal_attention")
 			return executeDreamingSurprisalAttention(job.request, context);
@@ -2135,13 +2126,28 @@ export function runDbOwnerWorker(): void {
 		if (job.request.kind === "source_artifact_upsert" || job.request.kind === "source_artifact_upsert_batch")
 			return executeSourceArtifactUpsert(job.request, context);
 		if (job.request.kind === "source_purge") {
+			const input = job.request.input;
+			const admission = input.admission;
+			if (admission) {
+				if (!input.agentId) throw new Error("Source deletion requires a resolved agent");
+				requireSourcePurgeGeneration(
+					bindTranscriptWorkspace(admission.workspace),
+					input.agentId,
+					input.sourceId,
+					admission.generation,
+				);
+			}
 			db.exec("BEGIN IMMEDIATE");
 			try {
-				const input = job.request.input;
-				const purged = purgeSourceOwnedRowsInTx(db as never, {
-					sourceId: input.sourceId,
-					agentId: input.agentId,
-				});
+				const lineage =
+					admission && input.agentId
+						? purgeAdmittedSourceLineageInTx(db, input.sourceId, input.agentId, admission)
+						: null;
+				if (lineage && !lineage.complete) {
+					commit(context);
+					return { purged: lineage.changed, complete: false };
+				}
+				const purged = (lineage?.changed ?? 0) + purgeSourceOwnedRowsInTx(db, input);
 				const transcriptPurged = purgeTranscriptImportSourceInTx(db as never, input.agentId, input.sourceId);
 				commit(context);
 				return { purged: purged + transcriptPurged };

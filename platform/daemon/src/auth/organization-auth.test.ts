@@ -444,21 +444,35 @@ describe("organization credential boundary", () => {
 		).toEqual({ agent_id: agentId, author_user_id: userId });
 	});
 	test("R2 compaction summaries retain their explicit principal author", async () => {
-		const { commitCompactionSummary } = await import("../transcripts/store/session-transcripts");
+		const { commitCompactionFixture } = await import("../../test-support/compaction");
 		const { getDbAccessor } = await import("../db/owner/accessor");
+		const { getDbOwnerForAccessor } = await import("../db/owner/runtime");
+		const { isolationPrincipal } = await import("./principal");
+		const owner = await getDbOwnerForAccessor(getDbAccessor());
 		const agentId = `personal-${userId.slice(4)}`;
-		expect(
-			await commitCompactionSummary(getDbAccessor(), {
-				agentId,
-				author: { userId, credential: "session:review" },
-				sessionKey: null,
-				harness: "test",
-				project: WriteProject.fromSource(null),
-				summary: "An attributed summary",
-				summaryId: "review-summary",
-				now: new Date().toISOString(),
-			}),
-		).toBe(true);
+		app.post("/compaction-fixture", async (c) => {
+			const principal = c.get("principal");
+			if (!principal) return c.json({ saved: false }, 403);
+			return c.json({
+				saved: await commitCompactionFixture(owner, {
+					agentId,
+					principal: isolationPrincipal(principal),
+					author: c.get("author"),
+					sessionKey: null,
+					harness: "test",
+					project: null,
+					summary: "An attributed summary",
+					summaryId: "review-summary",
+					now: new Date().toISOString(),
+				}),
+			});
+		});
+		const response = await app.request("/compaction-fixture", {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}` },
+		});
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ saved: true });
 		expect(
 			await organizationQuery(statement("SELECT author_user_id FROM memories WHERE id='review-summary'", [], "get")),
 		).toEqual({ author_user_id: userId });

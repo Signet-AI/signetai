@@ -257,7 +257,7 @@ fn load_document(tx: &mut Tx<'_>, id: &str) -> Result<Option<DocumentLease>> {
     }))
 }
 
-fn document_witness(permit: &Permit) -> Result<&LeaseWitness> {
+fn document_witness<'a>(permit: &'a Permit<'_>) -> Result<&'a LeaseWitness> {
     match permit.continuation() {
         Some(DomainContinuation::Document { lease }) => Ok(lease),
         _ => Err(Error::AuthorityChanged),
@@ -527,7 +527,7 @@ fn settle_document(
     })
 }
 
-fn hint_witness(permit: &Permit) -> Result<&LeaseWitness> {
+fn hint_witness<'a>(permit: &'a Permit<'_>) -> Result<&'a LeaseWitness> {
     match permit.continuation() {
         Some(DomainContinuation::Hints { lease }) => Ok(lease),
         _ => Err(Error::AuthorityChanged),
