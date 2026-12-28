@@ -59,11 +59,6 @@ export interface IngestEnvelope {
 	evidence?: readonly import("../db/owner/helpers").CitationEvidence[];
 }
 
-export interface AccessUpdate {
-	id: string;
-	lastAccessed: string;
-}
-
 export interface ModifyMemoryPatch {
 	content?: string;
 	normalizedContent?: string;
@@ -957,17 +952,4 @@ export function txRecoverMemory(db: WriteDb, input: RecoverMemoryTxInput): Recov
 		currentVersion: existing.version,
 		newVersion: existing.version + 1,
 	};
-}
-export function txFinalizeAccessAndHistory(db: WriteDb, updates: ReadonlyArray<AccessUpdate>): void {
-	if (updates.length === 0) return;
-
-	const stmt = db.prepare(
-		`UPDATE memories
-		 SET access_count = access_count + 1, last_accessed = ?
-		 WHERE id = ?`,
-	);
-
-	for (const update of updates) {
-		stmt.run(update.lastAccessed, update.id);
-	}
 }
