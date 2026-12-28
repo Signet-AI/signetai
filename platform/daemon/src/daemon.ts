@@ -22,6 +22,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	type AgentDefinition,
+	attemptAsync,
 	buildArchitectureDoc,
 	configuredRoutingTargetRefs,
 	DAEMON_RUNTIME_ENV,
@@ -1654,10 +1655,15 @@ async function syncAgentRoster(agentsDir: string): Promise<void> {
 	});
 	if (results.length !== entries.length) throw new Error("Agent roster sync returned incomplete results");
 	const retired = entries.filter((_, index) => results[index] == null).map((entry) => entry.name);
-	await pruneAgentRosterProjection(agentsDir, retired).catch((error: unknown) => {
-		logger.warn("daemon", "Could not reconcile removed agents in the YAML roster", { error: String(error) });
+	const projected = await attemptAsync(async () => {
+		await pruneAgentRosterProjection(agentsDir, retired);
+		return true;
 	});
-	logger.info("daemon", "Agent roster synced", { count: entries.length - retired.length });
+	if (projected) logger.info("daemon", "Agent roster synced", { count: entries.length - retired.length });
+	else
+		logger.warn("daemon", "Removed agents remain fenced; YAML roster reconciliation will retry at the next startup", {
+			pending: retired.length,
+		});
 }
 
 function configuredInferenceMode(agentsDir: string): "local" | "remote" | "unknown" {
