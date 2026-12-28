@@ -774,6 +774,17 @@ fn purge_source_page(
     limit: u32,
 ) -> Result<PurgeProgress> {
     let agent = agent_only(permit)?;
+    if let Some(cursor) = agent_import_page(tx, agent, limit)? {
+        return set_progress(
+            tx,
+            permit,
+            status,
+            "sources",
+            PurgePhase::Sources,
+            Some(cursor),
+            None,
+        );
+    }
     let discovered;
     let source = if let Some(pending) = status
         .cursor
@@ -819,6 +830,136 @@ fn purge_source_page(
         cursor,
         None,
     )
+}
+
+fn agent_import_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<String>> {
+    let args = [agent.into()];
+    let job = tx.query(
+        "SELECT id FROM source_import_jobs WHERE agent_id=?1 AND state NOT IN ('completed','completed_with_rejections','cancelled') ORDER BY id LIMIT 1",
+        Params::Positional(&args),
+    )?;
+    let plan = if let Some(id) = job.first("id").and_then(Value::as_str) {
+        Some(serde_json::json!({"kind":"cancel", "jobId":id}))
+    } else {
+        let original = tx.query(
+            "SELECT l.key,l.workspace_id,l.original_path,EXISTS(SELECT 1 FROM import_admission_ledger p WHERE p.agent_id IS NOT ?1 AND (p.key=l.key OR p.original_path=l.original_path)) AS shared
+             FROM import_admission_ledger l WHERE l.agent_id=?1 ORDER BY l.key,l.workspace_id LIMIT 1",
+            Params::Positional(&args),
+        )?;
+        if !original.is_empty() {
+            if original.first("shared").and_then(Value::as_i64) != Some(0) {
+                return Err(Error::Conflict(
+                    "Managed import original also belongs to another agent".into(),
+                ));
+            }
+            let key = original
+                .first("key")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)?;
+            let workspace = original
+                .first("workspace_id")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)?;
+            let path = original
+                .first("original_path")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)?;
+            Some(
+                serde_json::json!({"kind":"original", "key":key,"workspaceId":workspace,"originalPath":path}),
+            )
+        } else {
+            let file = tx.query(
+                "SELECT f.id,f.job_id,f.managed_path,EXISTS(SELECT 1 FROM source_import_files p WHERE f.managed_path<>'' AND p.agent_id IS NOT ?1 AND p.managed_path=f.managed_path) AS shared
+                 FROM source_import_files f WHERE f.agent_id=?1 AND (f.storage_state<>'purged' OR f.managed_path<>'' OR f.reserved_bytes<>0)
+                 ORDER BY f.id LIMIT 1",
+                Params::Positional(&args),
+            )?;
+            if file.is_empty() {
+                None
+            } else {
+                if file.first("shared").and_then(Value::as_i64) != Some(0) {
+                    return Err(Error::Conflict(
+                        "Managed import file also belongs to another agent".into(),
+                    ));
+                }
+                let id = file
+                    .first("id")
+                    .and_then(Value::as_str)
+                    .ok_or(Error::AuthorityChanged)?;
+                let job = file
+                    .first("job_id")
+                    .and_then(Value::as_str)
+                    .ok_or(Error::AuthorityChanged)?;
+                let path = file
+                    .first("managed_path")
+                    .and_then(Value::as_str)
+                    .ok_or(Error::AuthorityChanged)?;
+                Some(
+                    serde_json::json!({"kind":"file", "fileId":id,"jobId":job,"migrate":!path.is_empty()}),
+                )
+            }
+        }
+    };
+    if let Some(plan) = plan {
+        let cursor = format!("import:{plan}");
+        if cursor.len() > 4096 {
+            return Err(Error::LimitExceeded("Agent import plan".into()));
+        }
+        return Ok(Some(cursor));
+    }
+    let args = [agent.into(), i64::from(limit).into()];
+    for (table, key) in [
+        ("source_import_chunks", "file_id,generation,byte_offset"),
+        ("source_import_records", "rowid"),
+        ("source_import_record_attempts", "rowid"),
+        ("import_admission_events", "rowid"),
+        ("source_import_migration_counts", "job_id"),
+        ("source_import_migration_streams", "stem"),
+        ("source_import_migrations", "rowid"),
+        ("transcript_import_conversations", "rowid"),
+    ] {
+        let removed = tx.execute(
+            &format!("DELETE FROM {table} WHERE agent_id=?1 AND ({key}) IN (SELECT {key} FROM {table} WHERE agent_id=?1 LIMIT ?2)"),
+            Params::Positional(&args),
+        )?.changes;
+        if removed != 0 {
+            return Ok(Some(format!("import-rows:{table}")));
+        }
+    }
+    for (table, dependencies) in [
+        (
+            "source_import_files",
+            "EXISTS (SELECT 1 FROM source_import_chunks c WHERE c.file_id=p.id) OR EXISTS (SELECT 1 FROM source_import_records r WHERE r.file_id=p.id)",
+        ),
+        (
+            "source_import_jobs",
+            "EXISTS (SELECT 1 FROM source_import_files f WHERE f.job_id=p.id) OR EXISTS (SELECT 1 FROM source_import_records r WHERE r.job_id=p.id)",
+        ),
+    ] {
+        let parent = tx.query(
+            &format!("SELECT p.id, ({dependencies}) AS retained FROM {table} p WHERE p.agent_id=?1 ORDER BY p.id LIMIT ?2"),
+            Params::Positional(&args),
+        )?;
+        for index in 0..parent.len() {
+            let id = parent
+                .value(index, "id")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)?;
+            if parent.value(index, "retained").and_then(Value::as_i64) != Some(0) {
+                return Err(Error::Conflict(
+                    "Managed import has a remaining scoped dependency".into(),
+                ));
+            }
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE agent_id=?1 AND id=?2"),
+                Params::Positional(&[agent.into(), id.into()]),
+            )?;
+        }
+        if !parent.is_empty() {
+            return Ok(Some(format!("import-rows:{table}")));
+        }
+    }
+    Ok(None)
 }
 
 fn purge_scoped_reference_page(

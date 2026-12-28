@@ -1,14 +1,45 @@
 import { randomUUID } from "node:crypto";
 import { attemptAsync, resolveWorkspacePath } from "@signet/core";
 import type { DomainWriteHeader, PurgeProgress, PurgeStatus } from "@signet/core-binding";
+import { z } from "zod";
 import { coreOperation } from "../../db/maintenance/core-operation";
 import { getDbOwner } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
+import { purgeManagedImportOriginal } from "../../sources/lifecycle/item-purge";
+import { purgeTranscriptBytes } from "../../transcripts/import/bytes";
+import { migrateTranscriptImportFile } from "../../transcripts/import/migration";
+import { withTranscriptImportOperationLock } from "../../transcripts/import/operation-lock";
+import { controlImport, createOwnerTranscriptImportStore } from "../../transcripts/import/store";
 import { purgeSessionTranscript } from "../../transcripts/store/purge";
 import { invalidateAgentScopeCache } from "./agent-id";
 import { agentScope } from "./removal";
 
 type NativePurgeCheckpoint = Pick<PurgeStatus, "jobId" | "generation" | "cursor"> & { readonly agentId: string };
+
+const importWork = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("cancel"), jobId: z.string().min(1) }),
+	z.object({ kind: z.literal("original"), key: z.string().min(1), workspaceId: z.string(), originalPath: z.string() }),
+	z.object({ kind: z.literal("file"), fileId: z.string().min(1), jobId: z.string().min(1), migrate: z.boolean() }),
+]);
+
+async function retireAgentImport(agentId: string, work: string, active: () => boolean): Promise<void> {
+	const plan = importWork.parse(JSON.parse(work));
+	await withTranscriptImportOperationLock("transcript-import", async () => {
+		if (!active()) return;
+		const root = resolveWorkspacePath().path;
+		switch (plan.kind) {
+			case "cancel":
+				await controlImport(createOwnerTranscriptImportStore(), { agentId, jobId: plan.jobId, control: "cancel" });
+				return;
+			case "original":
+				await purgeManagedImportOriginal(root, { ...plan, agentId });
+				return;
+			case "file":
+				if (plan.migrate) await migrateTranscriptImportFile(root, agentId, plan.fileId, active);
+				if (active()) await purgeTranscriptBytes({ agentId, jobId: plan.jobId, fileId: plan.fileId }, active);
+		}
+	});
+}
 
 export async function resumeAgentPurges(shouldStop: () => boolean): Promise<void> {
 	const checkpoints = await coreOperation(
@@ -67,6 +98,8 @@ export async function resumeAgentPurge(checkpoint: NativePurgeCheckpoint, should
 				);
 				if (!removed) throw new Error("Agent transcript cleanup incomplete");
 			}
+			if (phase === "sources" && cursor?.startsWith("import:"))
+				await retireAgentImport(agentId, cursor.slice("import:".length), () => !shouldStop() && Date.now() < deadline);
 			if (phase === "artifacts" && artifacts.length > 0) {
 				const [head] = artifacts;
 				if (artifacts.length !== 1 || head?.kind !== "generatedHead")

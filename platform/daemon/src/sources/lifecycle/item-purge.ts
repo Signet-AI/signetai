@@ -1,6 +1,7 @@
-import { rm } from "node:fs/promises";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
+import { resolveWorkspaceLayout } from "@signet/core";
 import { dbOwnerQuery, dbOwnerSourceGraphFilePurge, dbOwnerTransaction, ownerStatement } from "../../db/owner/runtime";
+import { removeContainedTranscriptPath } from "../../transcripts/import/safe-fs";
 import { managedImportPaths } from "../imports/inbox";
 import { purgeObsidianSourceFileEmbeddingsViaOwner } from "../providers/obsidian/embeddings";
 import { purgeSourceArtifactStructureAsync } from "./artifact-graph";
@@ -32,6 +33,31 @@ export interface SourceItemPurgeResult {
 export interface ImportOriginalPurgeResult {
 	readonly originals: number;
 	readonly admissions: number;
+}
+
+export async function purgeManagedImportOriginal(
+	root: string,
+	row: { readonly key: string; readonly agentId: string; readonly workspaceId: string; readonly originalPath: string },
+): Promise<void> {
+	if (!row.key || basename(row.key) !== row.key || row.key === "." || row.key === "..")
+		throw new Error("Managed import identity is not a leaf name");
+	const layout = resolveWorkspaceLayout(root);
+	const managed = managedImportPaths(root, row.key, layout);
+	if (resolve(row.originalPath) !== managed.original)
+		throw new Error(`Retained import original is outside managed storage: ${row.key}`);
+	const remove = async (path: string, directory: boolean) => {
+		try {
+			await removeContainedTranscriptPath(layout.imports, path, { directory, force: true });
+		} catch (error) {
+			if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+		}
+	};
+	await remove(managed.original, false);
+	await remove(managed.managed, true);
+	await dbOwnerTransaction(
+		deleteImportAdmissionStatements(row).map((statement) => ownerStatement(statement.sql, [...statement.params])),
+		{ operation: "sources.import.admission.delete", lane: "write", deadlineMs: 10_000, estimatedWorkUnits: 2 },
+	);
 }
 
 const ITEM_BATCH = 100;
@@ -104,17 +130,13 @@ export async function purgeImportOriginals(
 		>(sourceImportAdmissionsStatement(sourceId, agentId), { operation: "sources.import.admissions", lane: "read" });
 		if (rows.length === 0) return { originals, admissions };
 		for (const row of rows) {
-			const managed = managedImportPaths(root, row.key);
-			if (resolve(row.original_path) !== managed.original)
-				throw new Error(`Retained import original is outside managed storage: ${row.key}`);
-			await rm(managed.managed, { recursive: true, force: true });
+			await purgeManagedImportOriginal(root, {
+				key: row.key,
+				agentId: row.agent_id,
+				workspaceId: row.workspace_id,
+				originalPath: row.original_path,
+			});
 			originals++;
-			await dbOwnerTransaction(
-				deleteImportAdmissionStatements({ key: row.key, agentId: row.agent_id, workspaceId: row.workspace_id }).map(
-					(statement) => ownerStatement(statement.sql, [...statement.params]),
-				),
-				{ operation: "sources.import.admission.delete", lane: "write", deadlineMs: 10_000, estimatedWorkUnits: 2 },
-			);
 			admissions++;
 		}
 	}
