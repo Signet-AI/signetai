@@ -2034,10 +2034,14 @@ async function cleanup() {
 	}
 	await stopContentCompute();
 	await stopPipelineRuntime();
-	await stopBoardProjectionWake?.().catch((error) =>
-		logger.warn("board", "Board projection wake stopped with an unsettled pass", { error: String(error) }),
-	);
-	stopBoardProjectionWake = null;
+	let boardShutdownError: Error | null = null;
+	try {
+		await stopBoardProjectionWake?.();
+	} catch (error) {
+		boardShutdownError = error instanceof Error ? error : new Error(String(error));
+	} finally {
+		stopBoardProjectionWake = null;
+	}
 	await classificationResumption?.stop();
 	classificationResumption = null;
 
@@ -2095,7 +2099,11 @@ async function cleanup() {
 			unlinkSync(PID_FILE);
 		} catch {}
 	}
+	if (organizationShutdownError && boardShutdownError) {
+		throw new AggregateError([organizationShutdownError, boardShutdownError], "Daemon background shutdown failed");
+	}
 	if (organizationShutdownError) throw organizationShutdownError;
+	if (boardShutdownError) throw boardShutdownError;
 }
 
 let lifecycleStartedAt = "";
