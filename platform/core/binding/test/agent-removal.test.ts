@@ -179,6 +179,43 @@ test("the migration fences late inserts in every write family on the owner conne
 	}
 });
 
+test("agent erasure removes pinned project memories one page at a time and preserves its peer", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		const jobId = "agent-erasure-fixture";
+		for (const id of [scope.agentId, "keeper"]) {
+			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(id, now);
+			for (const suffix of ["1", "2"]) {
+				db.prepare(
+					"INSERT INTO memories(id,agent_id,project,visibility,content,pinned,created_at,updated_at) VALUES (?1||?2,?1,'same-project','project','same content',1,?3,?3)",
+				).run(id, suffix, now);
+			}
+		}
+		domainCall(core, "agent.purgeBegin", {
+			...header,
+			requestId: "agent-erasure-start",
+			input: { jobId, removeRoster: true },
+		});
+		const next = (step: number, cursor: string | null) =>
+			domainCall(core, "agent.purgeNext", {
+				...header,
+				requestId: `agent-erasure-page-${step}`,
+				input: { jobId, generation: 1, page: { limit: 1, cursor } },
+			});
+		expect(next(1, null)).toMatchObject({ phase: "transcripts", cursor: null });
+		expect(next(2, null)).toMatchObject({ phase: "authoredEvidence", cursor: null });
+		const first = next(3, null);
+		expect(first).toMatchObject({ phase: "authoredEvidence", cursor: `memory:${scope.agentId}1` });
+		const rows = () => db.prepare("SELECT id FROM memories ORDER BY id").all();
+		expect(rows()).toEqual([{ id: `${scope.agentId}2` }, { id: "keeper1" }, { id: "keeper2" }]);
+		expect(next(4, first.cursor)).toMatchObject({ phase: "authoredEvidence", cursor: `memory:${scope.agentId}2` });
+		expect(rows()).toEqual([{ id: "keeper1" }, { id: "keeper2" }]);
+	} finally {
+		core.close();
+	}
+});
+
 test("purge begin commits a fenced job before acknowledgement and reopen", () => {
 	const dir = mkdtempSync(join(tmpdir(), "agent-purge-"));
 	const path = join(dir, "core.db");

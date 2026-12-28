@@ -52,6 +52,7 @@ pub struct Permit<'a> {
     reader: Option<ReadScope>,
     request_id: Option<String>,
     continuation_use: ContinuationUse,
+    agent_erasure: bool,
 }
 
 #[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -169,6 +170,45 @@ impl Permit<'_> {
         self.now = now.to_owned();
         Ok(self)
     }
+    pub(crate) fn agent_erasure(&self) -> bool {
+        self.agent_erasure
+    }
+    pub(crate) fn authorize_agent_erasure_in_tx(
+        &self,
+        tx: &mut Tx<'_>,
+        scope: DomainScope,
+        job: &str,
+        generation: u64,
+    ) -> Result<Self> {
+        self.require_fresh()?;
+        let target = self.scope()?;
+        let actor = self.principal().ok_or(Error::AuthorityChanged)?;
+        require_permission(actor, IsolationPermission::Admin)?;
+        if scope.agent_id != target.agent_id
+            || target.project.is_some()
+            || target.compartment_id.is_some()
+            || target.session_key.is_some()
+            || scope.session_key.is_some()
+            || actor.bound_agent_id().is_some()
+            || actor.allowed_projects().is_some()
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        let generation = i64::try_from(generation).map_err(|_| Error::AuthorityChanged)?;
+        if tx.query(
+            "SELECT 1 FROM agent_purge_progress p JOIN org_jobs j ON j.id=p.job_id
+            WHERE p.agent_id=?1 AND p.job_id=?2 AND p.generation=?3
+              AND p.phase IN ('authored_evidence','sources') AND j.kind='agent_purge'
+              AND j.created_by IS ?4 AND j.status='running' AND json_extract(j.params_json,'$.agentId')=p.agent_id",
+            Params::Positional(&[scope.agent_id.as_str().into(), job.into(), generation.into(), actor.user_id().into()]),
+        )?.is_empty() {
+            return Err(Error::AuthorityChanged);
+        }
+        scope_shape(&scope)?;
+        let mut admitted = permit(&DomainTarget::Agent { scope }, self.now(), None, None);
+        admitted.agent_erasure = true;
+        Ok(admitted)
+    }
     pub fn now(&self) -> &str {
         &self.now
     }
@@ -228,6 +268,7 @@ fn scoped_permit<'a>(
         reader: None,
         request_id: None,
         continuation_use: ContinuationUse::Live,
+        agent_erasure: false,
     }
 }
 

@@ -428,10 +428,86 @@ fn next_purge(
             }
         }
         PurgePhase::AuthoredEvidence => purge_evidence_page(tx, permit, status, input.page.limit),
+        PurgePhase::Sources => purge_document_page(tx, permit, status, input.page.limit),
         _ => Err(Error::Conflict(
             "Agent purge cannot advance from this phase".into(),
         )),
     }
+}
+
+fn row_scope(agent: &str, page: &crate::Rows, index: usize) -> DomainScope {
+    DomainScope {
+        agent_id: agent.into(),
+        project: page
+            .value(index, "project")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        compartment_id: page.value(index, "compartment_id").and_then(Value::as_i64),
+        session_key: None,
+    }
+}
+
+fn purge_document_page(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    status: PurgeStatus,
+    limit: u32,
+) -> Result<PurgeProgress> {
+    let agent = agent_only(permit)?;
+    let page = tx.query(
+        "SELECT d.id,d.project,d.compartment_id,
+            COALESCE((SELECT MAX(j.lease_generation) FROM memory_jobs j WHERE j.document_id=d.id),0) AS generation
+         FROM documents d WHERE d.agent_id=?1 ORDER BY d.id LIMIT ?2",
+        Params::Positional(&[agent.into(), i64::from(limit).into()]),
+    )?;
+    if page.is_empty() {
+        return Err(Error::Conflict(
+            "Agent purge requires source and artifact cleanup".into(),
+        ));
+    }
+    let mut cursor = None;
+    for index in 0..page.len() {
+        let id = page
+            .value(index, "id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let generation = page
+            .value(index, "generation")
+            .and_then(Value::as_i64)
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or(Error::AuthorityChanged)?;
+        let child = permit.authorize_agent_erasure_in_tx(
+            tx,
+            row_scope(agent, &page, index),
+            &status.job_id,
+            status.generation,
+        )?;
+        let removed = crate::jobs::purge_document_in_tx(
+            tx,
+            &child,
+            &DocumentDeletion {
+                document_id: id.into(),
+                generation,
+                page: DomainPage {
+                    cursor: None,
+                    limit: 1000,
+                },
+            },
+        )?;
+        if !removed.complete || removed.changed != 1 {
+            return Err(Error::AuthorityChanged);
+        }
+        cursor = Some(format!("document:{id}"));
+    }
+    set_progress(
+        tx,
+        permit,
+        status,
+        "sources",
+        PurgePhase::Sources,
+        cursor,
+        None,
+    )
 }
 
 fn purge_evidence_page(
@@ -444,15 +520,15 @@ fn purge_evidence_page(
     for (kind, sql) in [
         (
             "summary",
-            "SELECT id,0 AS version FROM session_summaries WHERE agent_id=?1 ORDER BY id LIMIT ?2",
+            "SELECT id,0 AS version,project,compartment_id FROM session_summaries WHERE agent_id=?1 ORDER BY id LIMIT ?2",
         ),
         (
             "memory",
-            "SELECT id,version FROM memories WHERE agent_id=?1 ORDER BY id LIMIT ?2",
+            "SELECT id,version,project,compartment_id FROM memories WHERE agent_id=?1 ORDER BY id LIMIT ?2",
         ),
         (
             "cold",
-            "SELECT memory_id AS id, CASE WHEN json_valid(original_row_json) THEN COALESCE(json_extract(original_row_json,'$.version'),1) ELSE 1 END AS version FROM memories_cold WHERE agent_id=?1 GROUP BY id,version ORDER BY id,version LIMIT ?2",
+            "SELECT memory_id AS id, CASE WHEN json_valid(original_row_json) THEN COALESCE(json_extract(original_row_json,'$.version'),1) ELSE 1 END AS version, project, compartment_id FROM memories_cold WHERE agent_id=?1 GROUP BY id,version,project,compartment_id ORDER BY id,version,project,compartment_id LIMIT ?2",
         ),
     ] {
         let page = tx.query(
@@ -473,17 +549,23 @@ fn purge_evidence_page(
                 .and_then(Value::as_i64)
                 .and_then(|value| u64::try_from(value).ok())
                 .ok_or(Error::AuthorityChanged)?;
+            let child = permit.authorize_agent_erasure_in_tx(
+                tx,
+                row_scope(agent, &page, index),
+                &status.job_id,
+                status.generation,
+            )?;
             let changed = match kind {
                 "summary" => crate::memory_lineage::purge_summary_in_tx(
                     tx,
-                    permit,
+                    &child,
                     &SummaryDeletion {
                         summary_id: id.into(),
                     },
                 )?,
                 "memory" => crate::memory_lineage::purge_memory_in_tx(
                     tx,
-                    permit,
+                    &child,
                     &MemoryVersion {
                         id: id.into(),
                         version,
@@ -491,7 +573,7 @@ fn purge_evidence_page(
                 )?,
                 _ => crate::memory_lineage::purge_cold_memory_in_tx(
                     tx,
-                    permit,
+                    &child,
                     &MemoryVersion {
                         id: id.into(),
                         version,
