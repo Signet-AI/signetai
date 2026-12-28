@@ -586,7 +586,7 @@ export function deleteSessionTranscriptInTx(
 				"UPDATE session_transcript_deletions SET phase = 'memories' WHERE agent_id = ? AND session_key = ? AND receipt_generation = ?",
 			).run(...scope);
 		}
-		domainParentCall(
+		const lineage = domainParentCall(
 			db,
 			"lineage.detachTranscript",
 			{
@@ -603,7 +603,10 @@ export function deleteSessionTranscriptInTx(
 		);
 		const updated = transcriptDeletion(db, input.agentId, input.sessionKey);
 		if (!updated) throw new Error("Deletion state disappeared");
-		return deletionResult(updated);
+		if (!lineage.complete) return deletionResult(updated);
+		phase = updated.phase;
+		budget -= lineage.changed;
+		Object.assign(counts, deletionCounts(updated.counts));
 	}
 	const affected =
 		"SELECT kind,id FROM session_transcript_deleted_sources WHERE agent_id = ? AND session_key = ? AND generation = ? AND outcome = 'deleted'";
