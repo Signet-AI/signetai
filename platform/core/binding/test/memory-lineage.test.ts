@@ -162,6 +162,43 @@ test("premise linking rejects foreign rows and rolls back a mixed batch", () => 
 	}
 });
 
+test("transcript detach checks generation and keeps mixed and out-of-scope rows", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(`INSERT INTO session_transcript_deletions(agent_id,session_key,project,watermark,hard,phase) VALUES ('writer','sess','alpha','2026-12-27T00:00:00.000Z',1,'memories');
+        INSERT INTO session_transcript_deleted_sources(agent_id,session_key,generation,kind,id) VALUES ('writer','sess',1,'transcript','sess');
+        INSERT INTO memories(id,agent_id,content,type,project,source_type,source_id,created_at,updated_at) VALUES
+        ('target','writer','target','fact','alpha','transcript','sess','now','now'),
+        ('neighbor','neighbor','neighbor','fact','alpha','transcript','sess','now','now'),
+        ('other-project','writer','other-project','fact','beta','transcript','sess','now','now'),
+        ('mixed','writer','mixed','fact','alpha','transcript','sess','now','now');
+        INSERT INTO derived_memory_sources(derived_memory_id,source_kind,source_id,agent_id,created_at)
+        VALUES ('mixed','transcript','elsewhere','writer','now');`);
+		const run = (generation: number) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.detachTranscript", header("writer", "alpha", "sess"), {
+						sessionKey: "sess",
+						generation,
+						changedBy: "fixture",
+						page: { limit: 2, cursor: null },
+					}),
+				)
+				.immediate();
+		expect(() => run(2)).toThrow();
+		expect(run(1)).toEqual({ changed: 2, complete: false, cursor: null });
+		expect(run(1)).toEqual({ changed: 0, complete: true, cursor: null });
+		expect(db.prepare("SELECT id, source_id, stale_at FROM memories ORDER BY id").all()).toEqual([
+			{ id: "mixed", source_id: null, stale_at: now },
+			{ id: "neighbor", source_id: "sess", stale_at: null },
+			{ id: "other-project", source_id: "sess", stale_at: null },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("source lineage pages erase only the admitted agent and roll back with the parent", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
