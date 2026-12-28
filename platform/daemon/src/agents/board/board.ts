@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { AgentRosterReadPolicy } from "@signet/core";
 import { getAgentScope } from "../identity/agent-id";
-import type { ClassificationRelabelGuard } from "@signet/core-binding";
+import type {
+	BoardLease,
+	ChangedRows,
+	ClassificationRelabelGuard,
+	DomainProgress,
+	DomainWriteHeader,
+	JobSettlement,
+} from "@signet/core-binding";
 import { agentMessageReadPredicate } from "../cross-agent/message-owner";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import { authoredAuditStatements, requireWriteAuthor } from "../../auth/audit-owner";
@@ -13,9 +20,8 @@ import {
 	rowToAgentMessage,
 } from "../cross-agent/messages";
 import type { DbOwnerParameter, DbOwnerStatement } from "../../db/owner/protocol";
-import { dbOwnerBatch, dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
+import { dbOwnerBatch, dbOwnerQuery, getDbOwner, ownerStatement } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
-import { indexExternalMemoryArtifact } from "../../sources/lifecycle/memory-lineage";
 import type { BoardActivityNotice } from "../cross-agent/notifications";
 
 export type BoardThreadStatus = "open" | "resolved" | "archived";
@@ -40,7 +46,6 @@ export const BOARD_LIMITS = {
 const TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const TAG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const BOARD_HARNESS = "signet-board";
 const BOARD_POST_KIND = "board_post";
 
 export type BoardViewer =
@@ -336,10 +341,6 @@ function clamp(value: number | undefined, fallback: number, min: number, max: nu
 
 function threadPath(threadId: string): string {
 	return `signet-board://thread/${threadId}`;
-}
-
-function postPath(threadId: string, postId: string): string {
-	return `${threadPath(threadId)}/post/${postId}`;
 }
 
 interface ThreadRow {
@@ -1127,81 +1128,8 @@ export async function claimBoardActivityNotices(input: {
 		.map(({ seq: _seq, ...notice }) => notice);
 }
 
-function renderPostArtifact(thread: BoardThread, post: BoardPost): string {
-	const author = post.authorSessionKey
-		? `${post.authorAgentId} (session ${post.authorSessionKey})`
-		: post.authorAgentId;
-	const lines = [
-		`# Message board post in ${thread.topic}: ${thread.title}`,
-		"",
-		`- Thread: ${thread.id}`,
-		`- Post: ${post.id}`,
-		`- Author: ${author}${post.authorHarness ? ` via ${post.authorHarness}` : ""}`,
-		`- Posted: ${post.createdAt}`,
-	];
-	if (thread.tags.length > 0) lines.push(`- Tags: ${thread.tags.join(", ")}`);
-	if (post.replyToPostId) lines.push(`- In reply to post: ${post.replyToPostId}`);
-	if (thread.sourceMessageId) lines.push(`- Promoted from direct message: ${thread.sourceMessageId}`);
-	lines.push("", post.body);
-	return lines.join("\n");
-}
-
-export async function projectBoardPost(postId: string): Promise<boolean> {
-	const row = await readPostRow(postId);
-	if (!row) return false;
-	const post = postFromRow(row);
-	const thread = await readVisibleThread(post.threadId, { kind: "operator" });
-	const author: WriteAuthor = { userId: row.author_user_id, credential: row.author_credential ?? "system" };
-
-	const participants = await readAll<{ readonly author_agent_id: string }>(
-		`SELECT DISTINCT author_agent_id FROM board_posts
-		 WHERE thread_id = ? AND created_at <= ?`,
-		[thread.id, post.createdAt],
-		"board.projection.participants",
-	);
-	const agents = new Set<string>([thread.authorAgentId, ...participants.map((row) => row.author_agent_id)]);
-	const content = renderPostArtifact(thread, post);
-	const path = postPath(thread.id, post.id);
-	for (const agentId of agents) {
-		await indexExternalMemoryArtifact({
-			author,
-			agentId,
-			harness: BOARD_HARNESS,
-			sourcePath: path,
-			sourceParentPath: threadPath(thread.id),
-			sourceExternalId: post.id,
-			sourceKind: BOARD_POST_KIND,
-			sourceMtimeMs: Date.parse(post.createdAt),
-			capturedAt: post.createdAt,
-			content,
-			sourceMeta: {
-				threadId: thread.id,
-				postId: post.id,
-				topic: thread.topic,
-				authorAgentId: post.authorAgentId,
-				authorSessionKey: post.authorSessionKey,
-				authorHarness: post.authorHarness,
-				replyToPostId: post.replyToPostId,
-				sourceMessageId: thread.sourceMessageId,
-			},
-		});
-	}
-	await write(
-		[
-			ownerStatement("UPDATE board_posts SET projected_at = ? WHERE id = ? AND projected_at IS NULL", [
-				new Date().toISOString(),
-				post.id,
-			]),
-			ownerStatement(
-				`DELETE FROM memory_artifacts
-				 WHERE source_path = ? AND source_kind = ?
-				   AND NOT EXISTS (SELECT 1 FROM board_posts WHERE id = ?)`,
-				[path, BOARD_POST_KIND, post.id],
-			),
-		],
-		"board.projection.mark",
-	);
-	return true;
+function projectionHeader(actor: DomainWriteHeader["actor"], target: DomainWriteHeader["target"]): DomainWriteHeader {
+	return { requestId: randomUUID(), now: new Date().toISOString(), deadlineMs: 3_000, actor, target };
 }
 
 let drainFlight: Promise<number> | null = null;
@@ -1209,20 +1137,85 @@ let drainFlight: Promise<number> | null = null;
 export async function drainBoardProjections(limit: number = BOARD_LIMITS.projectionBatch): Promise<number> {
 	if (drainFlight) return await drainFlight;
 	drainFlight = (async () => {
-		const rows = await readAll<{ readonly id: string }>(
-			"SELECT id FROM board_posts WHERE projected_at IS NULL ORDER BY created_at ASC, id ASC LIMIT ?",
-			[clamp(limit, BOARD_LIMITS.projectionBatch, 1, 100)],
-			"board.projection.pending",
-		);
+		const owner = await getDbOwner();
+		const scheduler = () => projectionHeader({ kind: "scheduler" }, { kind: "workspace" });
+		const submit = <Result>(
+			command: Extract<
+				import("@signet/core-binding").DomainCommand,
+				{
+					op:
+						| "job.leaseBoardProjection"
+						| "job.applyBoardRecipient"
+						| "job.settleBoardProjection"
+						| "job.recoverBoardProjections";
+				}
+			>,
+		): Promise<Result> =>
+			owner.submit<Result>(
+				{ kind: "domain", ownerKind: "domain_job", command },
+				{ operation: command.op, lane: "write", deadlineMs: command.payload.deadlineMs, estimatedWorkUnits: 4 },
+			).result;
+		const batchSize = clamp(limit, BOARD_LIMITS.projectionBatch, 1, 100);
+		await submit<DomainProgress>({
+			op: "job.recoverBoardProjections",
+			payload: {
+				...scheduler(),
+				input: { page: { limit: batchSize, cursor: null } },
+			},
+		});
 		let projected = 0;
-		for (const row of rows) {
+		for (let i = 0; i < batchSize; i++) {
+			const header = scheduler();
+			const item = await submit<BoardLease | null>({
+				op: "job.leaseBoardProjection",
+				payload: {
+					...header,
+					input: {
+						lease: { token: randomUUID(), expiresAt: new Date(Date.parse(header.now) + 120_000).toISOString() },
+					},
+				},
+			});
+			if (!item) break;
+			const continuation = () =>
+				projectionHeader(
+					{ kind: "continuation", continuation: { kind: "board", lease: item.lease } },
+					{ kind: "agent", scope: item.scope },
+				);
 			try {
-				if (await projectBoardPost(row.id)) projected += 1;
-			} catch (error) {
-				logger.warn("board", "Board post projection failed", {
-					postId: row.id,
-					error: error instanceof Error ? error.message : String(error),
+				for (const recipientAgentId of item.recipients) {
+					await submit<ChangedRows>({
+						op: "job.applyBoardRecipient",
+						payload: {
+							...continuation(),
+							input: { recipientAgentId, artifact: item.artifact },
+						},
+					});
+				}
+				const result = await submit<JobSettlement>({
+					op: "job.settleBoardProjection",
+					payload: {
+						...continuation(),
+						input: { outcome: { kind: "completed" } },
+					},
 				});
+				if (result.status === "completed") projected++;
+			} catch (error) {
+				const reason = (error instanceof Error ? error.message : String(error)).slice(0, 1_000) || "Projection failed";
+				logger.warn("board", "Board post projection failed", { postId: item.lease.jobId, error: reason });
+				try {
+					await submit<JobSettlement>({
+						op: "job.settleBoardProjection",
+						payload: {
+							...continuation(),
+							input: { outcome: { kind: "failed", reason, retryAt: new Date().toISOString() } },
+						},
+					});
+				} catch (settlementError) {
+					logger.warn("board", "Board projection failure was not settled", {
+						postId: item.lease.jobId,
+						error: String(settlementError),
+					});
+				}
 			}
 		}
 		return projected;
@@ -1232,6 +1225,23 @@ export async function drainBoardProjections(limit: number = BOARD_LIMITS.project
 	} finally {
 		drainFlight = null;
 	}
+}
+
+export function startBoardProjectionWake(intervalMs = 5_000): () => Promise<void> {
+	const wake = () => {
+		void drainBoardProjections().catch((error) =>
+			logger.warn("board", "Board projection wake failed", {
+				error: String(error),
+			}),
+		);
+	};
+	const timer = setInterval(wake, intervalMs);
+	timer.unref();
+	wake();
+	return async () => {
+		clearInterval(timer);
+		await drainFlight;
+	};
 }
 
 async function projectAfterWrite(postId: string): Promise<"projected" | "pending"> {

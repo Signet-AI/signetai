@@ -15,12 +15,14 @@ import {
 	createBoardEventVisibility,
 	createBoardThread,
 	deleteBoardThread,
+	drainBoardProjections,
 	listBoardThreads,
 	listBoardTopics,
 	markBoardThreadRead,
 	readBoardThread,
 	replyToBoardThread,
 	resetBoardStateForTest,
+	startBoardProjectionWake,
 	subscribeBoardEvents,
 	updateBoardThread,
 } from "./board";
@@ -394,6 +396,64 @@ describe("message board", () => {
 			body: "z",
 		});
 		expect(await artifacts()).toHaveLength(2);
+	});
+
+	it("does not let a failing post starve subsequent posts in a bounded projection pass", async () => {
+		await dbOwnerBatch(
+			[
+				ownerStatement(`CREATE TRIGGER reject_board_projection BEFORE INSERT ON memory_artifacts
+		WHEN NEW.source_kind = 'board_post' BEGIN SELECT RAISE(ABORT, 'test projection fault'); END`),
+			],
+			{ operation: "test.board-project-fault", lane: "write" },
+		);
+		try {
+			const create = (title: string, nowMs: number) =>
+				createBoardThread({
+					viewer: agent("alpha"),
+					author: { principalAuthor: { userId: null, credential: "system" }, agentId: "alpha" },
+					topic: "projection",
+					title,
+					body: title,
+					nowMs,
+				});
+			const now = Date.now();
+			const poison = await create("Poison", now);
+			const good = await create("Good", now + 1);
+			expect(poison.projection).toBe("pending");
+			expect(good.projection).toBe("pending");
+			await dbOwnerBatch(
+				[
+					ownerStatement("UPDATE board_posts SET projection_next_attempt_at = NULL WHERE id = ?", [good.post.id]),
+					ownerStatement("DROP TRIGGER reject_board_projection"),
+					ownerStatement(`CREATE TRIGGER reject_board_projection BEFORE INSERT ON memory_artifacts
+				WHEN NEW.source_kind = 'board_post' AND NEW.content LIKE '%Poison%'
+				BEGIN SELECT RAISE(ABORT, 'test projection fault'); END`),
+				],
+				{ operation: "test.board-project-one-fault", lane: "write" },
+			);
+			await drainBoardProjections(1);
+			expect(await artifacts()).toHaveLength(1);
+			await dbOwnerBatch(
+				[
+					ownerStatement("DROP TRIGGER reject_board_projection"),
+					ownerStatement("UPDATE board_posts SET projection_next_attempt_at = NULL WHERE id = ?", [poison.post.id]),
+				],
+				{ operation: "test.board-project-retry-due", lane: "write" },
+			);
+			const stop = startBoardProjectionWake(25);
+			try {
+				const deadline = Date.now() + 2_000;
+				while ((await artifacts()).length < 2 && Date.now() < deadline) await Bun.sleep(25);
+				expect(await artifacts()).toHaveLength(2);
+			} finally {
+				await stop();
+			}
+		} finally {
+			await dbOwnerBatch([ownerStatement("DROP TRIGGER IF EXISTS reject_board_projection")], {
+				operation: "test.board-project-clear-fault",
+				lane: "write",
+			});
+		}
 	});
 
 	it("surfaces new replies by other sessions once, without waking", async () => {

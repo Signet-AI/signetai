@@ -8,6 +8,8 @@ use crate::isolation_authorization::require_principal_in_tx;
 use crate::isolation_scope::{Compartments, resolve_scope_in_tx};
 use crate::{Error, Params, Result, Rows, Value};
 
+mod board;
+
 parent_kernels! {
     "job.applyDocumentChunk", apply_document_chunk_in_tx, ApplyDocumentChunkPayload, MemoryRevision, "job.applyDocumentChunk";
     "job.purgeDocument", purge_document_in_tx, DocumentDeletion, DomainProgress, "purge_document";
@@ -409,8 +411,41 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(CancelDomainJobs, JobRepairResult, "operator_job"),
     domain_registration!(RequeueDomainJobs, JobRepairResult, "operator_job"),
     domain_registration!(PruneDomainJobs, JobRepairResult, "operator_job"),
-    domain_registration!(LeaseBoardProjection, Option<BoardLease>, "domain_job"),
-    domain_registration!(ApplyBoardRecipient, ChangedRows, "domain_job"),
-    domain_registration!(SettleBoardProjection, JobSettlement, "domain_job"),
-    domain_registration!(RecoverBoardProjections, DomainProgress, "domain_job"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        LeaseBoardProjection,
+        Option<BoardLease>,
+        "domain_job",
+        board::authorize_lease,
+        board::lease,
+        board::rehydrate
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        ApplyBoardRecipient,
+        ChangedRows,
+        "domain_job",
+        board::authorize_recipient,
+        board::apply
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        SettleBoardProjection,
+        JobSettlement,
+        "domain_job",
+        board::authorize_settle,
+        board::settle
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        RecoverBoardProjections,
+        DomainProgress,
+        "domain_job",
+        board::authorize_recover,
+        board::recover
+    ),
 ];
