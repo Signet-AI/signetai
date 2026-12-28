@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DomainWriteHeader, domainCall, open } from "@signet/core-binding";
+import { type DomainWriteHeader, domainCall, domainParentCall, open } from "@signet/core-binding";
 
 const now = "2026-12-27T00:00:00.000Z";
 const header = (requestId: string, agentId = "writer", project: string | null = "alpha"): DomainWriteHeader => ({
@@ -30,6 +30,75 @@ function seed(db: ReturnType<ReturnType<typeof open>["connection"]>) {
 }
 
 const ids = ["in-scope", "other-agent", "other-project", "deleted"];
+
+test("native remember does not reuse a sibling project's memory", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const input = {
+			input: { content: "Shared text", idempotencyKey: "writer-key" },
+			maxContentChars: 800,
+			chunkTargetChars: 600,
+		};
+		const alpha = domainCall(handle, "memory.remember", { ...header("alpha"), input });
+		const beta = domainCall(handle, "memory.remember", { ...header("beta", "writer", "beta"), input });
+		expect(alpha.deduplicated).toBe(false);
+		expect(beta.deduplicated).toBe(false);
+		expect(beta.memories[0]?.id).not.toBe(alpha.memories[0]?.id);
+		const replay = domainCall(handle, "memory.remember", { ...header("retry-alpha"), input });
+		expect(replay.deduplicated).toBe(true);
+		expect(replay.memories).toEqual(alpha.memories);
+	} finally {
+		handle.close();
+	}
+});
+
+test("native insert preserves the producer ID, author, and scoped evidence in its parent transaction", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		seed(db);
+		function insert(evidenceId: string) {
+			return domainParentCall(db, "memory.insert", header("parent-insert"), {
+				id: "producer-id",
+				contentHash: "producer-hash",
+				normalizedContent: "producer normalized",
+				author: { userId: null, credential: "system" },
+				evidence: [{ kind: "memory", id: evidenceId }],
+				input: { content: "evidence-derived record", scope: "producer-scope", createdAt: now },
+			});
+		}
+		db.exec("BEGIN IMMEDIATE");
+		expect(insert("in-scope")).toMatchObject({ id: "producer-id", version: 1, embedded: false });
+		expect(
+			db
+				.prepare("SELECT content_hash,normalized_content,scope,agent_id,project FROM memories WHERE id='producer-id'")
+				.get(),
+		).toEqual({
+			content_hash: "producer-hash",
+			normalized_content: "producer normalized",
+			scope: "producer-scope",
+			agent_id: "writer",
+			project: "alpha",
+		});
+		expect(db.prepare("SELECT actor_credential FROM audit_events WHERE target_id='producer-id'").get()).toEqual({
+			actor_credential: "system",
+		});
+		expect(db.prepare("SELECT evidence_id FROM evidence_citations WHERE derived_id='producer-id'").get()).toEqual({
+			evidence_id: "in-scope",
+		});
+		db.exec("ROLLBACK");
+		expect(db.prepare("SELECT id FROM memories WHERE id='producer-id'").all()).toEqual([]);
+		expect(db.prepare("SELECT evidence_id FROM evidence_citations WHERE derived_id='producer-id'").all()).toEqual([]);
+		for (const bad of ["other-agent", "other-project", "deleted"]) {
+			db.exec("BEGIN IMMEDIATE");
+			expect(() => insert(bad)).toThrow(/evidence missing from target scope/);
+			db.exec("ROLLBACK");
+		}
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
 
 test("records scoped access once across owner restart and refuses changed request contents", () => {
 	const dir = mkdtempSync(join(tmpdir(), "memory-access-"));

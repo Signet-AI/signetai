@@ -458,3 +458,176 @@ describe("agents registered by memory writes", () => {
 		expect([...(await recall(app, "default"))].sort()).toEqual([fromA, fromB].sort());
 	});
 });
+
+function postRemember(app: Hono, body: Record<string, unknown>): Promise<Response> | Response {
+	return app.request("/api/memory/remember", {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+	});
+}
+
+for (const [key, input, replay] of [
+	["content hash", {}, {}],
+	["source ID", { sourceId: "source-replay" }, { sourceId: "source-replay", content: "new source body" }],
+	[
+		"idempotency key",
+		{ idempotencyKey: "remember-2439" },
+		{ idempotencyKey: "remember-2439", content: "new key body" },
+	],
+] as const) {
+	it(`reports no vector on ${key} replay with no provider (#2439)`, async () => {
+		const app = makeApp();
+		const initial = await postRemember(app, { content: `original ${key} body`, ...input });
+		expect(initial.status).toBe(200);
+		const saved: unknown = await initial.json();
+		expect(saved).toMatchObject({ embedded: false });
+		const second = await postRemember(app, { content: `original ${key} body`, ...replay });
+		expect(second.status).toBe(200);
+		expect(await second.json()).toMatchObject({ embedded: false, deduped: true });
+	});
+}
+
+it("reports a current parent vector after ignoring a sibling-agent vector (#2439)", async () => {
+	const app = makeApp();
+	const body = { content: "The marker is painted vermilion.", idempotencyKey: "remember-vector-ready" };
+	const initial = await postRemember(app, body);
+	expect(initial.status).toBe(200);
+	const saved: unknown = await initial.json();
+	if (typeof saved !== "object" || saved === null || !("id" in saved) || typeof saved.id !== "string") {
+		throw new Error("Remember did not return a memory ID");
+	}
+	const id = saved.id;
+	const vector = new Float32Array([1, 0, 0]);
+	async function seedEmbedding(embeddingId: string, agentId: string): Promise<void> {
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db
+				.prepare(
+					`INSERT INTO embeddings(id,source_type,source_id,content_hash,agent_id,compartment_id,vector,dimensions,chunk_text,created_at)
+			 SELECT ?, 'memory', id,content_hash,?,compartment_id,?,3,content,created_at FROM memories WHERE id=?`,
+				)
+				.run(embeddingId, agentId, vector, id),
+		);
+	}
+	await seedEmbedding("other-vector", "another-agent");
+	const withoutParent = await postRemember(app, body);
+	expect(await withoutParent.json()).toMatchObject({ id, embedded: false, deduped: true });
+	await seedEmbedding("correct-vector", "default");
+	const withParent = await postRemember(app, body);
+	expect(await withParent.json()).toMatchObject({ id, embedded: true, deduped: true });
+});
+
+const rememberLongContent = Array.from(
+	{ length: 53 },
+	(_, index) => `Paragraph ${index} records the observed color of the calibration panel at the research station.`,
+).join("\n\n");
+
+it("retains dates and hints for every chunk and attaches one source transcript (#2440)", async () => {
+	const app = makeApp();
+	const body = {
+		content: rememberLongContent,
+		createdAt: "2026-06-01T00:00:00.000Z",
+		sourceCreatedAt: "2026-06-02T00:00:00.000Z",
+		observedAt: "2026-06-03T00:00:00.000Z",
+		occurredAt: "2026-06-04T00:00:00.000Z",
+		validFrom: "2026-06-05T00:00:00.000Z",
+		validUntil: "2026-06-06T00:00:00.000Z",
+		hints: ["calibration panel"],
+		sourceId: "original-calibration-session",
+		transcript: "Observation: panel calibration started.",
+		idempotencyKey: "remember-2440",
+	};
+	const first = await postRemember(app, body);
+	expect(first.status).toBe(200);
+	expect(await first.json()).toMatchObject({ chunked: true });
+	const repeat = await postRemember(app, body);
+	expect(repeat.status).toBe(200);
+	expect(await repeat.json()).toMatchObject({ chunked: true, deduped: true });
+	const stored = await getDbAccessor().withReadDbAsync((db) => ({
+		chunks: db.prepare("SELECT id,created_at FROM memories WHERE source_type='chunk' ORDER BY id").all(),
+		facets: db.prepare("SELECT subject_id,facet,start_at,end_at FROM temporal_edges ORDER BY subject_id,facet").all(),
+		hints: db.prepare("SELECT memory_id,hint FROM memory_hints ORDER BY memory_id").all(),
+		transcripts: db.prepare("SELECT session_key FROM session_transcripts ORDER BY session_key").all(),
+	}));
+	expect(stored.chunks.length).toBeGreaterThan(1);
+	for (const row of stored.chunks) {
+		expect(row.created_at).toBe(body.createdAt);
+		expect(stored.facets.filter((edge) => edge.subject_id === row.id)).toEqual([
+			{ subject_id: row.id, facet: "observed", start_at: body.observedAt, end_at: body.observedAt },
+			{ subject_id: row.id, facet: "occurred", start_at: body.occurredAt, end_at: body.occurredAt },
+			{ subject_id: row.id, facet: "source", start_at: body.sourceCreatedAt, end_at: body.sourceCreatedAt },
+			{ subject_id: row.id, facet: "valid", start_at: body.validFrom, end_at: body.validUntil },
+		]);
+		expect(stored.hints.filter((hint) => hint.memory_id === row.id)).toEqual([
+			{ memory_id: row.id, hint: "calibration panel" },
+		]);
+	}
+	expect(stored.transcripts).toEqual([{ session_key: body.sourceId }]);
+});
+
+it("rolls back all chunk rows, hints and facets when the one transcript write fails (#2440)", async () => {
+	const app = makeApp();
+	await getDbAccessor().withWriteTxAsync((db) =>
+		db.exec(`CREATE TRIGGER reject_fixture_transcript
+		BEFORE INSERT ON session_transcripts WHEN NEW.session_key='blocked-source-session'
+		BEGIN SELECT RAISE(ABORT, 'fixture transcript failed'); END`),
+	);
+	const rejected = await postRemember(app, {
+		content: rememberLongContent,
+		sourceId: "blocked-source-session",
+		transcript: "This fixture rejects the transcript write.",
+		observedAt: "2026-06-03T00:00:00.000Z",
+		hints: ["calibration panel"],
+	});
+	expect(rejected.status).toBe(500);
+	expect(
+		await getDbAccessor().withReadDbAsync((db) =>
+			db
+				.prepare(`SELECT
+		(SELECT count(*) FROM memories) AS memory,
+		(SELECT count(*) FROM temporal_edges) AS time,
+		(SELECT count(*) FROM memory_hints) AS hints,
+		(SELECT count(*) FROM session_transcripts) AS transcripts`)
+				.get(),
+		),
+	).toEqual({
+		memory: 0,
+		time: 0,
+		hints: 0,
+		transcripts: 0,
+	});
+});
+
+it("strips a leading prefix before chunking and hashes the same text as a plain save (#2452)", async () => {
+	const app = makeApp();
+	const body = { type: "fact", pinned: false, importance: 0.4, tags: "explicit", idempotencyKey: "remember-2452" };
+	const prefixed = await postRemember(app, { content: `critical: ${rememberLongContent}`, ...body });
+	expect(prefixed.status).toBe(200);
+	expect(await prefixed.json()).toMatchObject({ chunked: true });
+	const stored = await getDbAccessor().withReadDbAsync((db) =>
+		db.prepare("SELECT content,type,tags,pinned,importance FROM memories WHERE source_type='chunk'").all(),
+	);
+	expect(stored.length).toBeGreaterThan(1);
+	for (const row of stored) {
+		expect(row).toMatchObject({ type: "fact", tags: "explicit", pinned: 0, importance: 0.4 });
+		expect(row.content).not.toMatch(/^critical:/i);
+	}
+	const plain = await postRemember(app, { content: rememberLongContent, ...body });
+	expect(plain.status).toBe(200);
+	expect(await plain.json()).toMatchObject({ chunked: true, deduped: true });
+});
+
+it("strips the bracketed prefix but preserves explicit null tags (#2452)", async () => {
+	const app = makeApp();
+	const prefixed = await postRemember(app, { content: `[generated]: ${rememberLongContent}`, tags: null });
+	expect(prefixed.status).toBe(200);
+	expect(await prefixed.json()).toMatchObject({ chunked: true });
+	const rows = await getDbAccessor().withReadDbAsync((db) =>
+		db.prepare("SELECT content,tags FROM memories WHERE source_type='chunk'").all(),
+	);
+	expect(rows.length).toBeGreaterThan(1);
+	for (const row of rows) {
+		expect(row.content).not.toMatch(/^\[generated\]:/);
+		expect(row.tags).toBeNull();
+	}
+});
