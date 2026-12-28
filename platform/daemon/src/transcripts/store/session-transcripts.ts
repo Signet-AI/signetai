@@ -61,7 +61,10 @@ import {
 	sessionSeqCacheKey,
 	type TranscriptIdentity,
 	type TranscriptSessionKeyClassification,
+	TRANSCRIPT_PREFIX_SEED,
+	chainTranscriptRecord,
 	transcriptPrefix,
+	turnContentDigest,
 	transcriptTextToTurns,
 } from "./jsonl";
 import { decodeEvidenceTurns, evidenceTurns, type EvidenceTurn } from "./evidence-turns";
@@ -85,6 +88,25 @@ function transcriptFilterWatermark(
 	).get(input.agentId, normalizeSessionKey(key));
 }
 
+function deletedTurnsWithToolOutput(turns: readonly EvidenceTurn[], receipts: readonly string[]): number {
+	let hash = TRANSCRIPT_PREFIX_SEED;
+	let position = 0;
+	let index = 0;
+	for (; index < turns.length && position < receipts.length; index++) {
+		const turn = turns[index];
+		if (!turn) break;
+		const digests = [turn.digestWithToolOutput, turn.content ? turnContentDigest(turn.content) : undefined];
+		const next = digests
+			.flatMap((digest) => (digest ? [chainTranscriptRecord(hash, turn.role, digest)] : []))
+			.find((candidate) => candidate === receipts[position]);
+		if (next === undefined && turn.content) return 0;
+		if (next === undefined) continue;
+		hash = next;
+		position++;
+	}
+	return position > 0 ? index : 0;
+}
+
 export function filterTranscriptMessagesInDb<T extends EvidenceTurn>(
 	db: ReadDb,
 	input: { readonly agentId: string; readonly sessionKey: string | null; readonly sessionId?: string | null },
@@ -97,10 +119,25 @@ export function filterTranscriptMessagesInDb<T extends EvidenceTurn>(
 		db,
 		"SELECT generation,origin,record_count FROM session_transcript_deleted_prefixes WHERE agent_id = ? AND session_key = ? ORDER BY generation,origin",
 	).all(input.agentId, normalizeSessionKey(key));
+	const withToolOutput = turns.some((turn) => turn.digestWithToolOutput !== undefined);
 	let offset = 0;
 	for (const generation of new Set(prefixes.map((prefix) => prefix.generation))) {
 		let longest = 0;
 		for (const prefix of prefixes.filter((prefix) => prefix.generation === generation)) {
+			if (withToolOutput) {
+				const receipts = prepareTypedStatement<{ record_hash: string }>(
+					db,
+					"SELECT record_hash FROM session_transcript_deleted_positions WHERE agent_id = ? AND session_key = ? AND generation = ? AND origin = ? AND position BETWEEN 1 AND ? ORDER BY position",
+				).all(input.agentId, normalizeSessionKey(key), generation, prefix.origin, prefix.record_count);
+				longest = Math.max(
+					longest,
+					deletedTurnsWithToolOutput(
+						turns.slice(offset),
+						receipts.map(({ record_hash }) => record_hash),
+					),
+				);
+				continue;
+			}
 			const count = Math.min(turns.length - offset, prefix.record_count);
 			const receipt = prepareTypedStatement<{ record_hash: string }>(
 				db,
@@ -136,6 +173,7 @@ export function filterTranscriptRecordsInDb(
 	if (kept === turns || (kept.length === turns.length && !input.rawTranscript && input.sourceEvidence === undefined))
 		return input.transcript;
 	return kept
+		.filter((turn) => turn.content.length > 0)
 		.map((turn) =>
 			turn.role === "unknown" ? turn.content : `${turn.role === "user" ? "User" : "Assistant"}: ${turn.content}`,
 		)
@@ -960,7 +998,9 @@ export async function deleteSessionTranscriptOwned(
 		).all(input.agentId, ...keys);
 		for (const stored of rows) {
 			const origin = stored.session_key === keys[0] ? "row" : keys[1];
-			const turns = evidenceTurns(stored.harness ?? "unknown", stored.content, stored.content);
+			const turns = evidenceTurns(stored.harness ?? "unknown", stored.content, stored.content).filter(
+				(turn) => turn.content.length > 0,
+			);
 			const receipt = prepareTypedStatement<{ record_count: number; record_hash: string }>(
 				db,
 				"SELECT record_count,record_hash FROM session_transcript_deleted_prefixes WHERE agent_id = ? AND session_key = ? AND generation = ? AND origin = ?",

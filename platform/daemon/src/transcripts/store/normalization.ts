@@ -71,7 +71,7 @@ export function normalizeJsonConversationTranscript(raw: string): string | null 
 	return stripInternalMemoryContext(conversationLines.join("\n"));
 }
 
-export function normalizeJsonConversationRecord(record: Record<string, unknown>): string {
+export function normalizeJsonConversationRecord(record: Record<string, unknown>, toolOutput = false): string {
 	if (record.type === "item.completed") {
 		if (isRecord(record.item) && record.item.type === "agent_message") {
 			const itemRecord = record.item;
@@ -91,14 +91,14 @@ export function normalizeJsonConversationRecord(record: Record<string, unknown>)
 	if (isRecord(record.message)) {
 		const msg = record.message;
 		const role = extractString(msg, ["role", "speaker", "author"]);
-		const text = extractMessageText(msg);
+		const text = extractMessageText(msg, toolOutput);
 		const label = normalizeRoleLabel(role);
 		if (label && text) return `${label}: ${text}`;
 	}
 
 	const role = extractString(record, ["role", "speaker", "author"]);
 	if (role) {
-		const text = extractMessageText(record);
+		const text = extractMessageText(record, toolOutput);
 		const label = normalizeRoleLabel(role);
 		if (label && text) return `${label}: ${text}`;
 	}
@@ -152,7 +152,7 @@ function extractString(record: Record<string, unknown>, keys: readonly string[])
 	return "";
 }
 
-function extractMessageText(record: Record<string, unknown>): string {
+function extractMessageText(record: Record<string, unknown>, toolOutput: boolean): string {
 	const direct = extractString(record, ["content", "text", "message", "output"]);
 	if (direct) return direct;
 
@@ -161,7 +161,7 @@ function extractMessageText(record: Record<string, unknown>): string {
 
 	const parts = content.flatMap((item) => {
 		if (typeof item === "string") return [withoutLineBreaks(item.trim())].filter(Boolean);
-		if (!isRecord(item) || item.type === "tool_result") return [];
+		if (!isRecord(item) || (item.type === "tool_result" && !toolOutput)) return [];
 		const text = extractString(item, ["text", "input_text", "content", "message"]);
 		return text ? [text] : [];
 	});

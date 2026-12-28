@@ -75,12 +75,16 @@ export function chainTranscriptRecord(previous: string, role: string, contentHas
 	return createHash("sha256").update(Buffer.from(previous, "hex")).update(record).digest("hex");
 }
 
+export function turnContentDigest(content: string): string {
+	return sha256(cleanTurnContent(content));
+}
+
 export function transcriptPrefix(
 	turns: readonly { readonly role: string; readonly content: string }[],
 	previous = TRANSCRIPT_PREFIX_SEED,
 ): string {
 	let hash = previous;
-	for (const turn of turns) hash = chainTranscriptRecord(hash, turn.role, sha256(cleanTurnContent(turn.content)));
+	for (const turn of turns) hash = chainTranscriptRecord(hash, turn.role, turnContentDigest(turn.content));
 	return hash;
 }
 
