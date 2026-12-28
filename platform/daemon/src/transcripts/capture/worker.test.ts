@@ -43,6 +43,7 @@ import {
 	countStuckLiveTurnSessions,
 	getTranscriptCaptureJobStatus,
 	getTranscriptCaptureStatus,
+	recoverTranscriptCaptureJobs,
 	cleanupTranscriptCaptureStorage,
 	runTranscriptCaptureOnce,
 	startTranscriptCaptureWorker,
@@ -457,18 +458,19 @@ describe("transcript capture worker", () => {
 			expect(performance.now() - started).toBeLessThan(2_000);
 		}
 		expect(liveJob(indexId)).toMatchObject({ status: "pending", attempts: 0, error: null });
-		const crashAndBoot = () =>
+		const crashAndBoot = async () => {
 			getDbAccessor().withWriteTx((db) => {
 				db.prepare(
 					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
 				).run(indexId);
-				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
 			});
-		crashAndBoot();
+			await recoverTranscriptCaptureJobs(getDbAccessor());
+		};
+		await crashAndBoot();
 		expect(liveJob(indexId)).toMatchObject({ status: "failed", attempts: 1 });
 		expect(liveJob(indexId)?.error).toStartWith("crashed_daemon (1/2)");
 		await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "index-crash");
-		crashAndBoot();
+		await crashAndBoot();
 		expect(liveJob(indexId)).toMatchObject({ status: "quarantined", attempts: 2 });
 		await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "index-crash");
 		index.release();
@@ -1322,8 +1324,8 @@ describe("transcript capture worker", () => {
 				db.prepare(
 					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
 				).run(held);
-				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
 			});
+			await recoverTranscriptCaptureJobs(getDbAccessor());
 		}
 		const payload = (id: string) =>
 			getDbAccessor().withReadDb((db) =>
@@ -1460,8 +1462,8 @@ describe("transcript capture worker", () => {
 				db.prepare(
 					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
 				).run(held);
-				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
 			});
+			await recoverTranscriptCaptureJobs(getDbAccessor());
 		}
 		expect(liveJob(held)?.status).toBe("quarantined");
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
@@ -1525,8 +1527,8 @@ describe("transcript capture worker", () => {
 				db.prepare(
 					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
 				).run(held);
-				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
 			});
+			await recoverTranscriptCaptureJobs(getDbAccessor());
 		}
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
@@ -1702,8 +1704,8 @@ describe("transcript capture worker", () => {
 				db.prepare(
 					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
 				).run(held);
-				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
 			});
+			await recoverTranscriptCaptureJobs(getDbAccessor());
 		}
 		expect(liveJob(held)?.status).toBe("quarantined");
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
@@ -1866,7 +1868,7 @@ describe("transcript capture worker", () => {
 		expect(existsSync(join(dir, "memory", "pi", "transcripts", "transcript.jsonl"))).toBe(false);
 	});
 
-	it("marks the job failed when the source lock cannot be taken", async () => {
+	it("retries a blocked source-lock path without spending extraction attempts", async () => {
 		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
 			basePath: dir,
 			workspaceRoots: [dir],
@@ -1886,21 +1888,33 @@ describe("transcript capture worker", () => {
 		mkdirSync(dirname(locks), { recursive: true });
 		writeFileSync(locks, "not a directory");
 
-		await expect(runTranscriptCaptureOnce(getDbAccessor(), dir)).rejects.toThrow();
-
-		const status = await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id);
-		expect(status?.status).toBe("failed");
-		expect(await getTranscriptCaptureStatus(getDbAccessor(), "agent-a")).toMatchObject({ processing: 0, failed: 1 });
-
+		const makeEligible = () =>
+			getSyncDbAccessor().withWriteTx((db) =>
+				db
+					.prepare("UPDATE transcript_capture_jobs SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE id = ?")
+					.run(id),
+			);
+		for (let attempt = 0; attempt < 5; attempt++) {
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(capturedJob(id)).toMatchObject({ status: "pending", attempts: 0 });
+			const row = getSyncDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT next_attempt_at FROM transcript_capture_jobs WHERE id = ?").get(id),
+			);
+			const next = typeof row === "object" && row !== null ? Reflect.get(row, "next_attempt_at") : null;
+			expect(typeof next === "string" ? Date.parse(next) : 0).toBeGreaterThan(Date.now());
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
+			if (attempt < 4) makeEligible();
+		}
+		await closeDbAccessor();
+		await initTestDbAccessor(join(dir, "memory/memories.db"));
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
 		rmSync(locks, { force: true });
-		getDbAccessor().withWriteTx((db) =>
-			db.prepare("UPDATE transcript_capture_jobs SET updated_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").run(id),
-		);
+		makeEligible();
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		expect((await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id))?.status).toBe("completed");
 	});
 
-	it("resets attempts when reviving a dead capture job", async () => {
+	it("keeps a dead capture with an ambiguous failure dead on repeated admission", async () => {
 		const input = {
 			basePath: dir,
 			workspaceRoots: [dir],
@@ -1918,7 +1932,7 @@ describe("transcript capture worker", () => {
 		expect(id).toBeTruthy();
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare(
-				"UPDATE transcript_capture_jobs SET status = 'dead', attempts = max_attempts, error = 'boom' WHERE id = ?",
+				"UPDATE transcript_capture_jobs SET status = 'dead', attempts = 3, max_attempts = 3, error = 'boom' WHERE id = ?",
 			).run(id);
 		});
 
@@ -1926,7 +1940,32 @@ describe("transcript capture worker", () => {
 		const row = getDbAccessor().withReadDb((db) =>
 			db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
 		) as { status: string; attempts: number; error: string | null } | undefined;
-		expect(row).toEqual({ status: "pending", attempts: 0, error: null });
+		expect(row).toEqual({ status: "dead", attempts: 3, error: "boom" });
+	});
+
+	it("recovers only dead captures with a recorded pre-processing failure at startup", async () => {
+		const at = new Date().toISOString();
+		getSyncDbAccessor().withWriteTx((db) => {
+			const insert = db.prepare(`INSERT INTO transcript_capture_jobs (
+				id, agent_id, harness, session_id, session_key, transcript, source_identity, status,
+				attempts, max_attempts, error, failure_phase, captured_at, created_at, updated_at
+			) VALUES (?, 'agent-a', 'codex', ?, ?, 'evidence', ?, 'dead', 3, 3, 'lock error', ?, ?, ?, ?)`);
+			for (const [id, phase] of [
+				["proved", "pre_processing"],
+				["ambiguous", null],
+				["started", "processing"],
+			]) {
+				insert.run(id, id, id, id, phase, at, at, at);
+			}
+		});
+		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
+		try {
+			expect(capturedJob("proved")).toMatchObject({ status: "pending", attempts: 2 });
+			expect(capturedJob("ambiguous")).toEqual({ status: "dead", attempts: 3, error: "lock error" });
+			expect(capturedJob("started")).toEqual({ status: "dead", attempts: 3, error: "lock error" });
+		} finally {
+			await worker.stop();
+		}
 	});
 
 	it("returns only the requesting agent's capture receipt", async () => {
@@ -2337,13 +2376,10 @@ describe("transcript capture worker", () => {
 					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
 				).run(id);
 			});
-		const boot = () =>
-			getDbAccessor().withWriteTx((db) =>
-				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() }),
-			);
+		const boot = () => recoverTranscriptCaptureJobs(getDbAccessor());
 
 		crash();
-		boot();
+		await boot();
 		expect(row()).toMatchObject({ status: "failed", attempts: 1 });
 		expect(row().error).toStartWith("crashed_daemon (1/2)");
 
@@ -2354,7 +2390,7 @@ describe("transcript capture worker", () => {
 		expect(row().error).toStartWith("crashed_daemon (1/2)");
 
 		crash();
-		boot();
+		await boot();
 		expect(row()).toMatchObject({ status: "quarantined", attempts: 2 });
 		expect(row().error).toStartWith("crashed_daemon (2/2)");
 		expect(row().error).toContain("quarantined");
@@ -2592,14 +2628,15 @@ describe("transcript capture worker", () => {
 			getDbAccessor().withReadDb((db) =>
 				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = ?").get(id),
 			) as { status: string; attempts: number; error: string | null };
-		const crashAndBoot = () =>
+		const crashAndBoot = async () => {
 			getDbAccessor().withWriteTx((db) => {
 				db.prepare(
 					"UPDATE transcript_capture_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
 				).run(id);
-				transitionTranscriptCaptureInTx(db, { action: "recover", at: new Date().toISOString() });
 			});
-		crashAndBoot();
+			await recoverTranscriptCaptureJobs(getDbAccessor());
+		};
+		await crashAndBoot();
 		expect(row().error).toStartWith("crashed_daemon (1/2)");
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		expect(row()).toEqual({ status: "completed", attempts: 2, error: null });
@@ -2610,7 +2647,7 @@ describe("transcript capture worker", () => {
 				rawTranscript: "second generation",
 			}),
 		).toBe(id);
-		crashAndBoot();
+		await crashAndBoot();
 		expect(row()).toMatchObject({ status: "failed", attempts: 1 });
 		expect(row().error).toStartWith("crashed_daemon (1/2)");
 	});

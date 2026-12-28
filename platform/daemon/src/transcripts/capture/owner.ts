@@ -37,20 +37,11 @@ export interface CaptureEnqueueInput {
 }
 const MAX_INLINE_CAPTURE_BYTES = 4 * 1024 * 1024;
 const MAX_INLINE_CAPTURE_TOTAL_BYTES = 64 * 1024 * 1024;
-export const CAPTURE_CRASH_QUARANTINE_BOUND = 2;
+export const CAPTURE_LOCK_BACKOFF_MS = 5_000;
 export const LIVE_INDEX_IDENTITY_PREFIX = "live-index:";
 export const LIVE_INDEX_RANGE_SQL = "source_identity >= 'live-index:' AND source_identity < 'live-index;'";
 const CRASH_REASON_PREFIX = "crashed_daemon (";
 export const CRASH_MARKER_SQL = `substr(COALESCE(error, ''), 1, ${CRASH_REASON_PREFIX.length}) = '${CRASH_REASON_PREFIX}'`;
-function captureCrashCount(error: string | null): number {
-	if (!error?.startsWith(CRASH_REASON_PREFIX)) return 0;
-	const count = Number.parseInt(error.slice(CRASH_REASON_PREFIX.length), 10);
-	return Number.isSafeInteger(count) && count > 0 ? count : 0;
-}
-function crashReason(crashes: number, quarantined: boolean): string {
-	const reason = `${CRASH_REASON_PREFIX}${crashes}/${CAPTURE_CRASH_QUARANTINE_BOUND}): the daemon exited while this capture was processing`;
-	return quarantined ? `${reason}; quarantined until an operator retries it` : reason;
-}
 const scalarString = (value: unknown): string | null =>
 	typeof value === "string" && value.trim().length > 0 ? value : null;
 function inlineBytes(transcript: string, raw: string | null): number {
@@ -91,9 +82,9 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 		`SELECT id, status, source_sha256, source_size_bytes, source_mtime_ms, completed_at, ended_at FROM transcript_capture_jobs WHERE agent_id = ? AND source_identity = ? ORDER BY created_at ASC LIMIT 1`,
 	).get(input.agentId, sourceIdentity);
 	resolvedId = scalarString(existing?.id) ?? id;
+	if (existing?.status === "dead") return resolvedId;
 	const sameGeneration =
 		Boolean(existing?.id) &&
-		existing?.status !== "dead" &&
 		(source
 			? (existing?.status === "pending" || existing?.status === "processing") &&
 				existing?.source_size_bytes === source.sizeBytes &&
@@ -129,7 +120,7 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 		     summary_status = 'not_requested',
 		     status = CASE WHEN status = 'quarantined' THEN 'quarantined' ELSE 'pending' END,
 		     attempts = CASE WHEN status = 'quarantined' THEN attempts ELSE 0 END,
-		     max_attempts = ?, completed_at = ?,
+		     max_attempts = ?, completed_at = ?, next_attempt_at = NULL, failure_phase = NULL,
 		     error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE NULL END, updated_at = ?
 		 WHERE id = ?`,
 		).run(
@@ -993,9 +984,12 @@ export type CaptureTransitionInput =
 	  }
 	| { readonly action: "record-skills"; readonly records: readonly SkillInvocationRecord[] }
 	| { readonly action: "report-skill"; readonly record: SkillInvocationRecord }
-	| { readonly action: "recover"; readonly at: string }
-	| { readonly action: "cleanup"; readonly at: string }
-	| { readonly action: "release"; readonly job: CaptureGeneration; readonly at: string }
+	| {
+			readonly action: "release";
+			readonly job: CaptureGeneration;
+			readonly at: string;
+			readonly obstruction?: { readonly reason: string; readonly beforeProcessing: boolean };
+	  }
 	| { readonly action: "settle"; readonly idleBefore?: string }
 	| ({ readonly action: "quarantined" } & CaptureCountInput)
 	| ({ readonly action: "stuck-sessions" } & CaptureCountInput)
@@ -1083,23 +1077,6 @@ function settleCompletedUploads(db: WriteDb): number {
 		`SELECT u.agent_id,json_extract(u.result_json,'$.transcriptCaptureJobId') AS id FROM hook_transcript_uploads u WHERE u.storage_state = 'consumed' AND (u.reserved_bytes > 0 OR NOT EXISTS (SELECT 1 FROM hook_transcript_heads h WHERE h.agent_id = u.agent_id AND h.upload_id = u.id AND h.closed = 0)) AND EXISTS (SELECT 1 FROM transcript_capture_jobs j WHERE j.agent_id = u.agent_id AND j.id = json_extract(u.result_json,'$.transcriptCaptureJobId') AND (j.status = 'completed' OR (j.status = 'dead' AND json_extract(u.result_json,'$.captureFailed') IS NOT 1))) LIMIT 16`,
 	).all();
 	return jobs.reduce((count, job) => count + settleCaptureUpload(db, job.agent_id, job.id), 0);
-}
-const RECOVER_BATCH = 64;
-function recoverInterruptedCaptures(db: WriteDb, at: string): void {
-	for (;;) {
-		const rows = prepareTypedStatement<{ id: string; error: string | null; attempts: number; max_attempts: number }>(
-			db,
-			"SELECT id, error, attempts, max_attempts FROM transcript_capture_jobs WHERE status = 'processing' LIMIT ?",
-		).all(RECOVER_BATCH);
-		for (const row of rows) {
-			const crashes = captureCrashCount(row.error) + 1;
-			const quarantined = crashes >= CAPTURE_CRASH_QUARANTINE_BOUND || row.attempts >= row.max_attempts;
-			db.prepare(
-				"UPDATE transcript_capture_jobs SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'processing'",
-			).run(quarantined ? "quarantined" : "failed", crashReason(crashes, quarantined), at, row.id);
-		}
-		if (rows.length < RECOVER_BATCH) return;
-	}
 }
 function readableCaptureSql(scope: ReadScope | undefined): { readonly sql: string; readonly args: unknown[] } {
 	if (!scope) return { sql: "", args: [] };
@@ -1353,15 +1330,6 @@ export function transitionTranscriptCaptureInTx(
 	}
 	if (input.action === "record-skills") return recordSkillsInTx(db, input.records);
 	if (input.action === "report-skill") return recordSkillsInTx(db, [input.record], true);
-	if (input.action === "recover") {
-		recoverInterruptedCaptures(db, input.at);
-		return settleCompletedUploads(db);
-	}
-	if (input.action === "cleanup")
-		return prepareTypedStatement<{ id: string }>(
-			db,
-			"UPDATE transcript_capture_jobs SET transcript = '', raw_transcript = NULL, updated_at = ? WHERE status = 'completed' AND (length(CAST(transcript AS BLOB)) > 0 OR raw_transcript IS NOT NULL) RETURNING id",
-		).all(input.at).length;
 	if (input.action === "settle") {
 		if (input.idleBefore) {
 			const heads = prepareTypedStatement<{ agent_id: string; session_key: string }>(
@@ -1462,10 +1430,20 @@ export function transitionTranscriptCaptureInTx(
 		return 0;
 	}
 	if (input.action === "release") {
-		db.prepare(
-			`UPDATE transcript_capture_jobs SET status = 'pending', attempts = MAX(attempts - 1, 0), updated_at = ? ${match}`,
-		).run(input.at, ...params);
-		return 0;
+		const obstruction = input.obstruction;
+		const retryAt = obstruction ? new Date(Date.parse(input.at) + CAPTURE_LOCK_BACKOFF_MS).toISOString() : null;
+		return prepareTypedStatement<{ id: string }>(
+			db,
+			`UPDATE transcript_capture_jobs SET status = 'pending', attempts = MAX(attempts - 1, 0), updated_at = ?, next_attempt_at = ?, failure_phase = ?, error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE ? END ${match} RETURNING id`,
+		).get(
+			input.at,
+			retryAt,
+			obstruction ? (obstruction.beforeProcessing ? "pre_processing" : "lock_contention") : null,
+			obstruction?.beforeProcessing ? obstruction.reason : null,
+			...params,
+		)
+			? 1
+			: 0;
 	}
 	if (input.action === "complete") {
 		const result = input.result;

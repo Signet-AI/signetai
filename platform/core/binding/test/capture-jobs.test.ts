@@ -1,0 +1,138 @@
+import { expect, test } from "bun:test";
+import { type DomainWriteHeader, domainCall, open } from "@signet/core-binding";
+
+const now = "2026-12-27T00:00:00.000Z";
+const header = {
+	requestId: "retry",
+	now,
+	deadlineMs: 1_000,
+	actor: { kind: "principal", principal: { kind: "local" } },
+	target: {
+		kind: "agent",
+		scope: { agentId: "capture-agent", project: "/repo", compartmentId: null, sessionKey: "session" },
+	},
+} satisfies DomainWriteHeader;
+
+test("capture recovery pages do not reopen unproved dead jobs or touch other scopes", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const insert = db.prepare(`INSERT INTO transcript_capture_jobs (
+			id, agent_id, harness, project, session_id, session_key, transcript, source_identity,
+			status, attempts, max_attempts, error, failure_phase, captured_at, created_at, updated_at
+		) VALUES (?, ?, 'codex', '/repo', 'session', 'session', 'evidence', ?, ?, ?, 3, 'same error', ?, ?, ?, ?)`);
+		insert.run("first", "capture-agent", "first", "dead", 3, "pre_processing", now, now, now);
+		insert.run("later", "capture-agent", "later", "processing", 1, null, now, now, now);
+		insert.run("unproved", "capture-agent", "unproved", "dead", 3, null, now, now, now);
+		insert.run("wrong", "another-agent", "wrong", "processing", 1, null, now, now, now);
+		const run = (requestId: string, cursor: string | null) =>
+			domainCall(handle, "capture.recover", {
+				...header,
+				actor: { kind: "scheduler" },
+				requestId,
+				input: { page: { limit: 1, cursor } },
+			});
+		const first = run("recover-1", null);
+		expect(first).toEqual({ changed: 1, cursor: "first", complete: false });
+		expect(run("recover-1", null)).toEqual(first);
+		expect(run("recover-2", first.cursor)).toEqual({ changed: 1, cursor: null, complete: true });
+		expect(db.prepare("SELECT id, status, attempts FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
+			{ id: "first", status: "pending", attempts: 2 },
+			{ id: "later", status: "failed", attempts: 1 },
+			{ id: "unproved", status: "dead", attempts: 3 },
+			{ id: "wrong", status: "processing", attempts: 1 },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("capture scrub removes only completed payloads at the scoped cutoff", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const insert = db.prepare(`INSERT INTO transcript_capture_jobs (
+			id, agent_id, harness, project, session_id, session_key, transcript, raw_transcript, source_identity,
+			status, captured_at, created_at, updated_at, completed_at, audit_path
+		) VALUES (?, ?, 'codex', '/repo', 'session', 'session', 'evidence', 'raw', ?, ?, ?, ?, ?, ?, '/audit')`);
+		const later = "2026-12-27T01:00:00.000Z";
+		insert.run("old", "capture-agent", "old", "completed", now, now, now, now);
+		insert.run("recent", "capture-agent", "recent", "completed", now, now, now, later);
+		insert.run("pending", "capture-agent", "pending", "pending", now, now, now, null);
+		insert.run("wrong", "another-agent", "wrong", "completed", now, now, now, now);
+		const input = { page: { limit: 1, cursor: null }, cutoff: now };
+		const run = (requestId: string) =>
+			domainCall(handle, "capture.scrub", {
+				...header,
+				actor: { kind: "scheduler" },
+				requestId,
+				input,
+			});
+		expect(run("scrub")).toEqual({ changed: 1, cursor: null, complete: true });
+		expect(run("scrub")).toEqual({ changed: 1, cursor: null, complete: true });
+		expect(run("scrub-repeat")).toEqual({ changed: 0, cursor: null, complete: true });
+		expect(
+			db.prepare("SELECT id, transcript, raw_transcript, audit_path FROM transcript_capture_jobs ORDER BY id").all(),
+		).toEqual([
+			{ id: "old", transcript: "", raw_transcript: null, audit_path: "/audit" },
+			{ id: "pending", transcript: "evidence", raw_transcript: "raw", audit_path: "/audit" },
+			{ id: "recent", transcript: "evidence", raw_transcript: "raw", audit_path: "/audit" },
+			{ id: "wrong", transcript: "evidence", raw_transcript: "raw", audit_path: "/audit" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("retryDead requires the exact reason and scope before requeuing a dead capture", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO transcript_capture_jobs (
+			id, agent_id, harness, project, session_id, session_key, transcript, source_identity,
+			status, attempts, max_attempts, error, captured_at, created_at, updated_at
+		) VALUES ('job', 'capture-agent', 'codex', '/repo', 'session', 'session', 'evidence', 'source',
+			'dead', 3, 3, 'refused', ?, ?, ?)`).run(now, now, now);
+		const call = (expectedReason: string, overrides: Partial<DomainWriteHeader> = {}) =>
+			domainCall(handle, "capture.retryDead", {
+				...header,
+				...overrides,
+				input: { jobId: "job", expectedReason },
+			});
+		expect(() => call("refused ")).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		const row = db.prepare(
+			"SELECT status, attempts, error, next_attempt_at FROM transcript_capture_jobs WHERE id = 'job'",
+		);
+		expect(row.get()).toEqual({ status: "dead", attempts: 3, error: "refused", next_attempt_at: null });
+		db.prepare("INSERT INTO session_transcript_deletions(agent_id, session_key, watermark) VALUES (?, ?, ?)").run(
+			"capture-agent",
+			"session",
+			now,
+		);
+		expect(() => call("refused")).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		expect(row.get()).toEqual({ status: "dead", attempts: 3, error: "refused", next_attempt_at: null });
+		db.prepare("UPDATE session_transcript_deletions SET blocked=0 WHERE agent_id=? AND session_key=?").run(
+			"capture-agent",
+			"session",
+		);
+		const result = call("refused");
+		expect(result).toEqual({ jobId: "job", status: "pending", nextAttemptAt: null, reason: null });
+		expect(row.get()).toEqual({ status: "pending", attempts: 0, error: null, next_attempt_at: null });
+		expect(call("refused")).toEqual(result);
+		expect(() => call("other")).toThrow(expect.objectContaining({ code: "REQUEST_ID_CONFLICT" }));
+		expect(() => call("refused", { requestId: "second" })).toThrow(
+			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+		);
+		for (const scope of [
+			{ ...header.target.scope, agentId: "sibling" },
+			{ ...header.target.scope, project: "/other" },
+			{ ...header.target.scope, sessionKey: "other" },
+		]) {
+			expect(() => call("refused", { target: { kind: "agent", scope } })).toThrow(
+				expect.objectContaining({ code: "not_found" }),
+			);
+		}
+	} finally {
+		handle.close();
+	}
+});

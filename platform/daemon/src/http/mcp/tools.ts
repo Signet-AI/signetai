@@ -520,6 +520,27 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 	);
 	registerMcpTool(
 		server,
+		"signet_capture_retry_dead",
+		{
+			title: "Retry Dead Transcript Capture",
+			description:
+				"Retry one dead capture with its exact stored failure reason after correcting the cause. Requires administrator permission in the capture scope. Pending does not mean captured.",
+			inputSchema: z
+				.object({
+					jobId: z.string().min(1).max(4096),
+					agentId: z.string().min(1).max(4096),
+					expectedReason: z.string().max(65536),
+					project: z.string().min(1).max(4096).nullable().optional(),
+					sessionKey: z.string().min(1).max(4096).nullable().optional(),
+					compartmentId: z.number().int().positive().nullable().optional(),
+				})
+				.strict(),
+		},
+		async ({ jobId, ...input }) =>
+			organizationResult(`/api/hooks/transcript-capture/${encodeURIComponent(jobId)}/retry-dead`, "POST", input),
+	);
+	registerMcpTool(
+		server,
 		"signet_operator_logs",
 		{
 			title: "Operator Log Metadata",

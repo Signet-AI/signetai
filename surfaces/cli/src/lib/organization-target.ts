@@ -220,6 +220,7 @@ const remoteCommands = new Set([
 	"embed audit",
 	"embed backfill",
 	"repair queue requeue",
+	"repair queue retry-dead-capture",
 	"repair queue cancel",
 	"repair queue prune",
 	"agent use",

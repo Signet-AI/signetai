@@ -12,10 +12,18 @@ import {
 	dbOwnerCaptureTransition,
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
+import type {
+	DomainProgress,
+	DomainScope,
+	IsolationPrincipal,
+	JobSettlement,
+	RetryDeadCapturePayload,
+} from "@signet/core-binding";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-uploads";
 import { recordSkillsFromContent } from "./skill-transcript-scan";
 export { TranscriptCaptureBacklogFullError } from "./owner";
 import {
+	CAPTURE_LOCK_BACKOFF_MS,
 	type CaptureAuthor,
 	CRASH_MARKER_SQL,
 	LIVE_INDEX_IDENTITY_PREFIX,
@@ -154,8 +162,6 @@ const DEFAULT_MAX_ATTEMPTS = 5;
 const POLL_INTERVAL_MS = 30_000;
 const FAILURE_SETTLE_RETRY_MS = 1_000;
 const MAX_JOBS_PER_DRAIN_TICK = 5;
-const CONTENTION_RETRY_MIN_MS = 250;
-const CONTENTION_RETRY_MAX_MS = 30_000;
 const SESSION_BARRIER_MS = 2_000;
 const SESSION_BARRIER_FINAL_CHECK_MS = 250;
 export const LIVE_INDEX_IDLE_MS = 2_000;
@@ -293,39 +299,6 @@ export async function enqueueTranscriptCaptureJob(
 	return result;
 }
 
-const contendedJobs = new WeakMap<DbAccessor, Map<string, { until: number; delayMs: number }>>();
-function contendedFor(dbAccessor: DbAccessor): Map<string, { until: number; delayMs: number }> {
-	const existing = contendedJobs.get(dbAccessor);
-	if (existing) return existing;
-	const created = new Map<string, { until: number; delayMs: number }>();
-	contendedJobs.set(dbAccessor, created);
-	return created;
-}
-function deferContendedJob(dbAccessor: DbAccessor, jobId: string): void {
-	const contended = contendedFor(dbAccessor);
-	const previous = contended.get(jobId);
-	const delayMs = previous ? Math.min(previous.delayMs * 2, CONTENTION_RETRY_MAX_MS) : CONTENTION_RETRY_MIN_MS;
-	contended.set(jobId, { until: Date.now() + delayMs, delayMs });
-}
-function backedOffJobIds(dbAccessor: DbAccessor): string[] {
-	const contended = contendedJobs.get(dbAccessor);
-	if (!contended) return [];
-	const now = Date.now();
-	const waiting: string[] = [];
-	for (const [id, entry] of contended) {
-		if (entry.until > now) waiting.push(id);
-		else if (now - entry.until > CONTENTION_RETRY_MAX_MS) contended.delete(id);
-	}
-	return waiting;
-}
-function nextContentionRetryMs(dbAccessor: DbAccessor): number | null {
-	const now = Date.now();
-	let next: number | null = null;
-	for (const entry of contendedJobs.get(dbAccessor)?.values() ?? []) {
-		if (entry.until > now) next = Math.min(next ?? Number.POSITIVE_INFINITY, entry.until - now);
-	}
-	return next;
-}
 function lockContended(error: unknown): boolean {
 	return error instanceof TranscriptCapturePendingError || error instanceof TranscriptLockTimeoutError;
 }
@@ -336,7 +309,7 @@ function nextLiveIndexMs(dbAccessor: DbAccessor): number | null {
 	return due === undefined ? null : Math.max(0, due - Date.now());
 }
 
-async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): Promise<TranscriptCaptureJobRow | null> {
+async function leaseJob(dbAccessor: DbAccessor): Promise<TranscriptCaptureJobRow | null> {
 	let leased: TranscriptCaptureJobRow | null = null;
 	deferredLiveIndexes.delete(dbAccessor);
 	await dbOwnerCaptureTransition(
@@ -355,7 +328,7 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 				 WHERE (status = 'pending' OR (status = 'failed' AND (${CRASH_MARKER_SQL}
 				   OR (julianday('now') - julianday(updated_at)) * 86400000.0 >= MIN(60000, 1000 << MIN(attempts, 6)))))
 				   AND attempts < max_attempts
-				   AND id NOT IN (SELECT value FROM json_each(?))
+				   AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
 				   AND NOT (${LIVE_TURNS_RANGE_SQL} AND EXISTS (
 				     SELECT 1 FROM transcript_capture_jobs earlier
 				     WHERE earlier.agent_id = transcript_capture_jobs.agent_id
@@ -380,7 +353,7 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 				   created_at ASC
 				 LIMIT 1`,
 			)
-			.get(LIVE_INDEX_UNANSWERED_MS, LIVE_INDEX_IDLE_MS, LIVE_INDEX_MAX_WAIT_MS, now, JSON.stringify(backedOff)) as
+			.get(LIVE_INDEX_UNANSWERED_MS, LIVE_INDEX_IDLE_MS, LIVE_INDEX_MAX_WAIT_MS, now, new Date(now).toISOString()) as
 			| Record<string, unknown>
 			| undefined;
 		if (!row) return;
@@ -395,6 +368,7 @@ async function leaseJob(dbAccessor: DbAccessor, backedOff: readonly string[]): P
 			.prepare(
 				`UPDATE transcript_capture_jobs
 			 SET status = 'processing', attempts = attempts + 1, updated_at = ?,
+			     next_attempt_at = NULL, failure_phase = NULL,
 			     lifecycle_token = CASE WHEN lifecycle_token = '' THEN lower(hex(randomblob(16))) ELSE lifecycle_token END,
 			     error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE NULL END
 			 WHERE id = ? AND status IN ('pending', 'failed') RETURNING lifecycle_token`,
@@ -792,12 +766,17 @@ function interruptedBy(signal: AbortSignal | undefined, error: unknown): boolean
 	if (error === signal.reason || error instanceof DbOwnerCancelledError) return true;
 	return typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
 }
-async function releaseLease(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow): Promise<void> {
-	await dbOwnerCaptureTransition(
+async function releaseLease(
+	dbAccessor: DbAccessor,
+	job: TranscriptCaptureJobRow,
+	obstruction?: { readonly reason: string; readonly beforeProcessing: boolean },
+): Promise<void> {
+	const changed = await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
-		{ action: "release", job: captureGeneration(job), at: nowIso() },
+		{ action: "release", job: captureGeneration(job), at: nowIso(), obstruction },
 		{ operation: "transcript-capture.release" },
 	);
+	if (changed && obstruction) activeCaptureWorkers.get(dbAccessor)?.wakeIn(CAPTURE_LOCK_BACKOFF_MS);
 }
 async function markFailed(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow, error: unknown): Promise<void> {
 	const failures = unsettledFailures.get(dbAccessor) ?? new Map();
@@ -813,13 +792,7 @@ async function markFailed(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow, 
 export async function cleanupTranscriptCaptureStorage(
 	dbAccessor: DbAccessor,
 ): Promise<{ readonly clearedRows: number }> {
-	return {
-		clearedRows: await dbOwnerCaptureTransition(
-			await getDbOwnerForAccessor(dbAccessor),
-			{ action: "cleanup", at: nowIso() },
-			{ operation: "transcript-capture.cleanup" },
-		),
-	};
+	return { clearedRows: await runCaptureMaintenance(dbAccessor, "capture.scrub") };
 }
 
 async function runTranscriptCaptureOnceInternal(
@@ -829,12 +802,14 @@ async function runTranscriptCaptureOnceInternal(
 	signal?: AbortSignal,
 ): Promise<boolean> {
 	await settleFailures(dbAccessor);
-	const job = await leaseJob(dbAccessor, backedOffJobIds(dbAccessor));
+	const job = await leaseJob(dbAccessor);
 	if (!job) return false;
 	const identity = job.sourceIdentity ?? `legacy:${job.id}`;
-	const contended = async (): Promise<true> => {
-		await releaseLease(dbAccessor, job);
-		deferContendedJob(dbAccessor, job.id);
+	const contended = async (error: unknown, beforeProcessing: boolean): Promise<true> => {
+		await releaseLease(dbAccessor, job, {
+			reason: error instanceof Error ? error.message : String(error),
+			beforeProcessing,
+		});
 		return true;
 	};
 	let locked = false;
@@ -846,15 +821,13 @@ async function runTranscriptCaptureOnceInternal(
 				if (!(await currentJobMatches(dbAccessor, job))) return true;
 				try {
 					const result = await processTranscriptCaptureJob(dbAccessor, basePath, workspaceRoots, job, signal);
-					contendedJobs.get(dbAccessor)?.delete(job.id);
 					if (result) await markDone(dbAccessor, job, result);
 				} catch (error) {
 					if (interruptedBy(signal, error)) {
 						await releaseLease(dbAccessor, job);
 						return false;
 					}
-					if (lockContended(error)) return await contended();
-					contendedJobs.get(dbAccessor)?.delete(job.id);
+					if (lockContended(error)) return await contended(error, false);
 					await markFailed(dbAccessor, job, error);
 					logger.warn("transcripts", "Transcript capture job failed; other captures continue", {
 						jobId: job.id,
@@ -873,7 +846,7 @@ async function runTranscriptCaptureOnceInternal(
 			await releaseLease(dbAccessor, job);
 			return false;
 		}
-		if (error instanceof TranscriptLockTimeoutError) return await contended();
+		if (!locked) return await contended(error, true);
 		await markFailed(dbAccessor, job, error);
 		throw error;
 	}
@@ -976,6 +949,76 @@ export async function runTranscriptCaptureOnce(
 	}
 }
 
+export async function retryDeadCaptureJob(
+	dbAccessor: DbAccessor,
+	principal: IsolationPrincipal,
+	scope: DomainScope,
+	input: RetryDeadCapturePayload,
+): Promise<JobSettlement> {
+	const owner = await getDbOwnerForAccessor(dbAccessor);
+	const deadlineMs = 5_000;
+	const result = await owner.submit<JobSettlement>(
+		{
+			kind: "domain",
+			ownerKind: "transcript_capture_transition",
+			command: {
+				op: "capture.retryDead",
+				payload: {
+					requestId: crypto.randomUUID(),
+					now: nowIso(),
+					deadlineMs,
+					actor: { kind: "principal", principal },
+					target: { kind: "agent", scope },
+					input,
+				},
+			},
+		},
+		{ lane: "write", operation: "capture.retryDead", deadlineMs },
+	).result;
+	nudgeTranscriptCaptureWorker(dbAccessor);
+	return result;
+}
+
+export async function recoverTranscriptCaptureJobs(dbAccessor: DbAccessor): Promise<void> {
+	await runCaptureMaintenance(dbAccessor, "capture.recover");
+}
+
+async function runCaptureMaintenance(
+	dbAccessor: DbAccessor,
+	operation: "capture.recover" | "capture.scrub",
+): Promise<number> {
+	const deadline = performance.now() + 30_000;
+	const owner = await getDbOwnerForAccessor(dbAccessor);
+	const now = nowIso();
+	let cursor: string | null = null;
+	let changed = 0;
+	for (;;) {
+		const deadlineMs = Math.min(5_000, Math.floor(deadline - performance.now()));
+		if (deadlineMs <= 0) throw new Error(`${operation} exceeded its deadline`);
+		const payload = {
+			requestId: crypto.randomUUID(),
+			now,
+			deadlineMs,
+			actor: { kind: "scheduler" },
+			target: { kind: "workspace" },
+			input: { page: { limit: 64, cursor } },
+		} as const;
+		const result: DomainProgress = await owner.submit<DomainProgress>(
+			{
+				kind: "domain",
+				ownerKind: "transcript_capture_transition",
+				command:
+					operation === "capture.recover" ? { op: "capture.recover", payload } : { op: "capture.scrub", payload },
+			},
+			{ lane: "write", operation, deadlineMs },
+		).result;
+		changed += result.changed;
+		if (result.complete) return changed;
+		if (result.cursor === null || result.cursor === cursor) throw new Error(`${operation} did not advance`);
+		cursor = result.cursor;
+	}
+}
+
 export async function startTranscriptCaptureWorker(
 	dbAccessor: DbAccessor,
 	basePath: string,
@@ -990,10 +1033,11 @@ export async function startTranscriptCaptureWorker(
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let timerDue = 0;
 
+	await recoverTranscriptCaptureJobs(dbAccessor);
 	await dbOwnerCaptureTransition(
 		await getDbOwnerForAccessor(dbAccessor),
-		{ action: "recover", at: nowIso() },
-		{ operation: "transcript-capture.recover" },
+		{ action: "settle" },
+		{ operation: "transcript-capture.settle" },
 	);
 	const cleanup = await cleanupTranscriptCaptureStorage(dbAccessor);
 	const auditCleanup = await pruneTranscriptAudit(basePath);
@@ -1040,13 +1084,7 @@ export async function startTranscriptCaptureWorker(
 			if (rerun) nextDelayMs = 0;
 			rerun = false;
 			const settleDelayMs = unsettledFailures.get(dbAccessor)?.size ? FAILURE_SETTLE_RETRY_MS : nextDelayMs;
-			schedule(
-				Math.min(
-					settleDelayMs,
-					nextContentionRetryMs(dbAccessor) ?? settleDelayMs,
-					nextLiveIndexMs(dbAccessor) ?? settleDelayMs,
-				),
-			);
+			schedule(Math.min(settleDelayMs, nextLiveIndexMs(dbAccessor) ?? settleDelayMs));
 			wakeCaptureWaiters(dbAccessor);
 		}
 	};

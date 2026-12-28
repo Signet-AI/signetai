@@ -85,7 +85,9 @@ import {
 	wasWokenSince,
 } from "../../agents/cross-agent/wake";
 import { getDbAccessor, type ReadDb } from "../../db/owner/accessor";
-import { isDbOwnerUnavailable } from "../../db/owner/client";
+import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
+import { isolationPrincipal } from "../../auth/principal";
+import { z } from "zod";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import type { EmbeddingRole } from "../../embeddings/index/profile";
 import {
@@ -129,7 +131,7 @@ import {
 } from "../../runtime/logging/pipeline-operation";
 import { effectiveRecallLimit, recordRecallAttempt, recordRecallOutcome } from "../../telemetry/search/recall";
 import { respondInvalid, respondOutcome } from "../server/outcome";
-import { jsonBody } from "../server/request-body";
+import { JsonBodyError, jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
 import { isNoiseSession } from "../../sessions/noise";
 import { advanceRecallContextEpochAsync } from "../../recall/context/session-recall-dedupe";
@@ -157,7 +159,7 @@ import { ensureAgentRegistered } from "../../agents/identity/agent-id";
 import { reportSkillInvocation } from "../../transcripts/capture/skill-invocations";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { validateTemporalTimeOptions } from "../../recall/temporal/recall";
-import { getTranscriptCaptureJobStatus } from "../../transcripts/capture/worker";
+import { getTranscriptCaptureJobStatus, retryDeadCaptureJob } from "../../transcripts/capture/worker";
 import { scheduleTranscriptSkillScan } from "../../transcripts/capture/skill-transcript-scan";
 import { normalizeSessionBoundaryReason } from "../../sessions/end-state";
 import { isRetryableWritePressure, transcriptCapturePressureReason } from "../../db/maintenance/write-pressure";
@@ -1163,6 +1165,63 @@ function registerSessionEnd(app: Hono): void {
 		return c.json(job);
 	});
 }
+function registerCaptureRetry(app: Hono): void {
+	const text = z
+		.string()
+		.max(4096)
+		.refine((value) => value.trim().length > 0);
+	const payload = z
+		.object({
+			agentId: text,
+			project: text.nullable().optional(),
+			sessionKey: text.nullable().optional(),
+			compartmentId: z.number().int().positive().nullable().optional(),
+			expectedReason: z.string().max(65536),
+		})
+		.strict();
+	app.post("/api/hooks/transcript-capture/:jobId/retry-dead", bodyLimit({ maxSize: 400_000 }), async (c) => {
+		const denied = await requirePermission("admin", authConfig)(c, () => Promise.resolve());
+		if (denied) return denied;
+		const principal = c.get("principal");
+		if (!principal) return c.json({ error: "Principal required" }, 403);
+		try {
+			const jobId = text.safeParse(c.req.param("jobId"));
+			const body = payload.safeParse(await jsonBody(c)<unknown>());
+			if (!jobId.success || !body.success) return c.json({ error: "Invalid capture retry request" }, 400);
+			const { agentId, project, sessionKey, compartmentId, expectedReason } = body.data;
+			const result = await retryDeadCaptureJob(
+				getDbAccessor(),
+				isolationPrincipal(principal),
+				{ agentId, project: project ?? null, sessionKey: sessionKey ?? null, compartmentId: compartmentId ?? null },
+				{ jobId: jobId.data, expectedReason },
+			);
+			return c.json(result);
+		} catch (error) {
+			if (error instanceof JsonBodyError) return c.json({ error: error.reason }, error.status);
+			if (isDbOwnerUnavailable(error)) return c.json({ error: "Capture retry unavailable", code: error.code }, 503);
+			if (!(error instanceof DbOwnerError)) throw error;
+			const code = String(error.code);
+			if (code === "not_found") return c.json({ error: "Capture job not found in this scope", code }, 404);
+			if (code === "AUTHORITY_CHANGED") return c.json({ error: "Capture retry precondition changed", code }, 409);
+			if (code === "INVALID_REQUEST") return c.json({ error: "Invalid capture retry request", code }, 400);
+			if (
+				[
+					"permission",
+					"agent_not_permitted",
+					"agent_binding_conflict",
+					"project_not_permitted",
+					"compartment_mismatch",
+					"classified_destination",
+					"principal_required",
+				].includes(code)
+			) {
+				return c.json({ error: "Capture retry not permitted", code }, 403);
+			}
+			throw error;
+		}
+	});
+}
+
 function registerSkillInvocation(app: Hono): void {
 	app.post("/api/hooks/skill-invocation", async (c) => {
 		if (isInternalCall(c)) {
@@ -2530,6 +2589,7 @@ export function registerHooksRoutes(app: Hono): void {
 	registerDirectMessageWakeRelease(app);
 	registerHookUploadRoutes(app);
 	registerSessionEnd(app);
+	registerCaptureRetry(app);
 	registerStop(app);
 	registerSkillInvocation(app);
 	registerCheckpointExtract(app);
