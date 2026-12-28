@@ -1110,10 +1110,78 @@ fn detach_transcript(
     })
 }
 
+fn temporal_stamp(value: &str) -> Result<String> {
+    crate::memory_write::timestamp(value)
+}
+
+pub(crate) fn store_temporal(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    id: &str,
+    compartment: Option<i64>,
+    time: &MemoryTime,
+) -> Result<ChangedRows> {
+    let agent = permit.scope()?.agent_id.as_str();
+    let mut changed = 0;
+    static TEMPORAL_ID_SANITIZER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new("[^a-zA-Z0-9:._-]+").expect("valid temporal ID regex")
+        });
+    let end = time
+        .valid_until
+        .as_deref()
+        .map(temporal_stamp)
+        .transpose()?;
+    for (facet, start, provenance) in [
+        (
+            "source",
+            &time.source_created_at,
+            "remember.sourceCreatedAt",
+        ),
+        ("observed", &time.observed_at, "remember.observedAt"),
+        ("occurred", &time.occurred_at, "remember.occurredAt"),
+        ("valid", &time.valid_from, "remember.validRange"),
+    ] {
+        let Some(start) = start.as_deref().map(temporal_stamp).transpose()? else {
+            continue;
+        };
+        let stop = if facet == "valid" {
+            end.as_deref()
+        } else {
+            Some(start.as_str())
+        };
+        if facet == "valid" && stop.is_some_and(|stop| stop <= start.as_str()) {
+            return Err(Error::Invalid("validUntil must be after validFrom".into()));
+        }
+        let key = format!("temporal:{agent}:memory:{id}:{facet}:{start}");
+        let key = TEMPORAL_ID_SANITIZER.replace_all(&key, "-");
+        let rows = tx.query("INSERT INTO temporal_edges(id,agent_id,subject_type,subject_id,facet,start_at,end_at,confidence,provenance_json,created_at,updated_at,compartment_id)
+            VALUES(?,?,'memory',?,?,?,?,1,json_object('source',?),?,?,?) ON CONFLICT(id) DO UPDATE SET
+            end_at=excluded.end_at,confidence=1,provenance_json=excluded.provenance_json,metadata_json=NULL,updated_at=excluded.updated_at,compartment_id=excluded.compartment_id WHERE temporal_edges.agent_id=excluded.agent_id AND temporal_edges.subject_id=excluded.subject_id RETURNING id",
+            Params::Positional(&[key.as_ref().into(),agent.into(),id.into(),facet.into(),start.as_str().into(),stop.map_or(Value::Null, Value::from),provenance.into(),permit.now().into(),permit.now().into(),compartment.map_or(Value::Null, Value::from)]))?;
+        if rows.is_empty() {
+            return Err(Error::Conflict("Temporal edge identity collision".into()));
+        }
+        changed += rows.len() as u32;
+    }
+    Ok(ChangedRows { changed })
+}
+
+fn write_temporal(tx: &mut Tx<'_>, permit: &Permit, input: &TemporalMemory) -> Result<ChangedRows> {
+    scoped_memory(tx, permit, &input.memory_id, true)?;
+    store_temporal(
+        tx,
+        permit,
+        &input.memory_id,
+        permit.scope()?.compartment_id,
+        &input.time,
+    )
+}
+
 parent_kernels! {
     "memory.commitCompaction", commit_memory_compaction_in_tx, CommitMemoryCompactionPayload, bool, "memory.commitCompaction", commit_compaction;
     "lineage.link", link_premises_in_tx, EvidenceLink, ChangedRows, "link_premises", link_premises;
-    "lineage.temporal", write_temporal_in_tx, TemporalMemory, ChangedRows, "write_temporal";
+    "lineage.temporal", write_temporal_in_tx, TemporalMemory, ChangedRows, "write_temporal", write_temporal;
     "lineage.deleteSource", delete_source_lineage_in_tx, SourceDeletion, DomainProgress, "delete_source_lineage", delete_source_lineage;
     "lineage.detachTranscript", detach_transcript_in_tx, TranscriptDeletion, DomainProgress, "detach_transcript", detach_transcript;
     "memory.purge", purge_memory_in_tx, MemoryVersion, ChangedRows, "purge_memory", erase_memory;

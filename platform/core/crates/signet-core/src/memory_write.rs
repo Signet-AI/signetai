@@ -606,7 +606,7 @@ fn evidence_compartment(
     Ok(compartment)
 }
 
-fn timestamp(value: &str) -> Result<String> {
+pub(crate) fn timestamp(value: &str) -> Result<String> {
     chrono::DateTime::parse_from_rfc3339(value)
         .map(|parsed| {
             parsed
@@ -640,39 +640,7 @@ fn remember_metadata(
 ) -> Result<u32> {
     let agent = permit.scope()?.agent_id.as_str();
     if let Some(time) = &input.time {
-        static TEMPORAL_ID_SANITIZER: std::sync::LazyLock<regex::Regex> =
-            std::sync::LazyLock::new(|| {
-                regex::Regex::new("[^a-zA-Z0-9:._-]+").expect("valid temporal ID regex")
-            });
-        let end = time.valid_until.as_deref().map(timestamp).transpose()?;
-        for (facet, start, provenance) in [
-            (
-                "source",
-                &time.source_created_at,
-                "remember.sourceCreatedAt",
-            ),
-            ("observed", &time.observed_at, "remember.observedAt"),
-            ("occurred", &time.occurred_at, "remember.occurredAt"),
-            ("valid", &time.valid_from, "remember.validRange"),
-        ] {
-            let Some(start) = start.as_deref().map(timestamp).transpose()? else {
-                continue;
-            };
-            let stop = if facet == "valid" {
-                end.as_deref()
-            } else {
-                Some(start.as_str())
-            };
-            if facet == "valid" && stop.is_some_and(|stop| stop <= start.as_str()) {
-                return Err(Error::Invalid("validUntil must be after validFrom".into()));
-            }
-            let key = format!("temporal:{agent}:memory:{id}:{facet}:{start}");
-            let key = TEMPORAL_ID_SANITIZER.replace_all(&key, "-");
-            tx.execute("INSERT INTO temporal_edges(id,agent_id,subject_type,subject_id,facet,start_at,end_at,confidence,provenance_json,created_at,updated_at,compartment_id)
-                VALUES(?,?,'memory',?,?,?,?,1,json_object('source',?),?,?,?) ON CONFLICT(id) DO UPDATE SET
-                end_at=excluded.end_at,confidence=1,provenance_json=excluded.provenance_json,metadata_json=NULL,updated_at=excluded.updated_at,compartment_id=excluded.compartment_id",
-                Params::Positional(&[key.as_ref().into(),agent.into(),id.into(),facet.into(),start.as_str().into(),text(stop),provenance.into(),permit.now().into(),permit.now().into(),nullable_compartment(compartment)]))?;
-        }
+        crate::memory_lineage::store_temporal(tx, permit, id, compartment, time)?;
     }
     if !hints {
         return Ok(0);
