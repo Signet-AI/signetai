@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import {
 	attempt,
 	loadSourcesConfig,
+	normalizeSourceEntry,
 	removeSourceIfGeneration,
 	resolveWorkspacePath,
 	resolveWorkspaceLayout,
@@ -224,7 +225,16 @@ function loadSourceDeletionTombstones(agentsDir: string): readonly SourceDeletio
 	const path = tombstonesPath(agentsDir);
 	if (!existsSync(path)) return [];
 	const parsed = attempt((): unknown => JSON.parse(readFileSync(path, "utf8")));
-	return Array.isArray(parsed) ? parsed.filter(isSourceDeletionTombstone) : [];
+	return Array.isArray(parsed)
+		? parsed.filter(isSourceDeletionTombstone).map((entry) => {
+				if (entry.source.generation) return entry;
+				const source =
+					typeof entry.source.createdAt === "string" && typeof entry.source.updatedAt === "string"
+						? normalizeSourceEntry(entry.source)
+						: { ...entry.source, generation: `legacy-receipt:${entry.id}` };
+				return { ...entry, source };
+			})
+		: [];
 }
 
 function saveTombstones(tombstones: readonly SourceDeletionTombstone[], agentsDir: string): void {

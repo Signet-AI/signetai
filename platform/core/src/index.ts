@@ -471,6 +471,7 @@ export {
 	getAgentsDir,
 	getSourcesConfigPath,
 	loadSourcesConfig,
+	normalizeSourceEntry,
 	markSourceIndexed,
 	parseDiscordSettings,
 	parseGitHubSettings,
