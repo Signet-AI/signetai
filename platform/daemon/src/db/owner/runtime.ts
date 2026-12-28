@@ -1,3 +1,4 @@
+import { requireSourcePurgeGeneration } from "../../sources/lifecycle/source-deletion-receipts";
 import { stat } from "node:fs/promises";
 import { coreCall, coreOperationMutates, type IsolationCommand } from "@signet/core-binding";
 import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cache";
@@ -287,7 +288,6 @@ async function executeInlineOwnerRequest(
 		const admission = input.admission;
 		if (admission) {
 			if (!input.agentId) throw new Error("Source deletion requires a resolved agent");
-			const { requireSourcePurgeGeneration } = await import("../../sources/lifecycle/source-removal");
 			requireSourcePurgeGeneration(admission.workspace, input.agentId, input.sourceId, admission.generation);
 		}
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {

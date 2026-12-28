@@ -1,13 +1,17 @@
+import {
+	loadSourceDeletionTombstones,
+	requireSourcePurgeGeneration,
+	tombstonesPath,
+	type SourceDeletionTombstone,
+} from "./source-deletion-receipts";
 import type { IsolationPrincipal } from "@signet/core-binding";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import {
-	attempt,
 	loadSourcesConfig,
 	removeSourceIfGeneration,
 	resolveWorkspacePath,
-	resolveWorkspaceLayout,
 	type SignetSourceEntry,
 } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
@@ -41,14 +45,6 @@ export interface SourceRemovalInput {
 export type SourceRemoval =
 	| { readonly status: "busy"; readonly error: string }
 	| { readonly status: "removed" | "cleanup_pending" | "pending"; readonly purged: number };
-
-interface SourceDeletionTombstone {
-	readonly principal?: unknown;
-	readonly id: string;
-	readonly source: SignetSourceEntry;
-	readonly agentId: string;
-	readonly deletedAt: string;
-}
 
 export async function removeConfiguredSource(input: SourceRemovalInput): Promise<SourceRemoval> {
 	const { source, agentId, agentsDir } = input;
@@ -220,58 +216,10 @@ function withoutTombstone(
 	);
 }
 
-function loadSourceDeletionTombstones(agentsDir: string): readonly SourceDeletionTombstone[] {
-	const path = tombstonesPath(agentsDir);
-	if (!existsSync(path)) return [];
-	const parsed = attempt((): unknown => JSON.parse(readFileSync(path, "utf8")));
-	return Array.isArray(parsed)
-		? parsed.filter(isSourceDeletionTombstone).map((entry) => {
-				if (entry.source.generation) return entry;
-				return { ...entry, source: { ...entry.source, generation: `legacy-receipt:${entry.id}` } };
-			})
-		: [];
-}
-
 function saveTombstones(tombstones: readonly SourceDeletionTombstone[], agentsDir: string): void {
 	const path = tombstonesPath(agentsDir);
 	mkdirSync(dirname(path), { recursive: true });
 	const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
 	writeFileSync(tmp, `${JSON.stringify(tombstones, null, 2)}\n`, "utf8");
 	renameSync(tmp, path);
-}
-
-export function requireSourcePurgeGeneration(
-	workspace: string,
-	agentId: string,
-	sourceId: string,
-	generation: string,
-): void {
-	const admitted = loadSourceDeletionTombstones(workspace).some(
-		(entry) => entry.agentId === agentId && entry.source.id === sourceId && entry.source.generation === generation,
-	);
-	if (!admitted) throw new Error("Source deletion generation was not admitted");
-	const configured = loadSourcesConfig(workspace).sources.find((source) => source.id === sourceId);
-	if (
-		configured &&
-		(configured.generation !== generation || (configured.writeIdentity && configured.writeIdentity.agentId !== agentId))
-	) {
-		throw new Error("Configured source generation changed during deletion");
-	}
-}
-
-function tombstonesPath(agentsDir: string): string {
-	return join(resolveWorkspaceLayout(agentsDir).runtime, "source-deletion-tombstones.json");
-}
-
-function isSourceDeletionTombstone(value: unknown): value is SourceDeletionTombstone {
-	if (typeof value !== "object" || value === null) return false;
-	const source: unknown = Reflect.get(value, "source");
-	if (typeof source !== "object" || source === null) return false;
-	return [
-		Reflect.get(value, "id"),
-		Reflect.get(value, "agentId"),
-		Reflect.get(value, "deletedAt"),
-		Reflect.get(source, "id"),
-		Reflect.get(source, "kind"),
-	].every((field) => typeof field === "string");
 }

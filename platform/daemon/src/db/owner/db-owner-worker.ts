@@ -1,3 +1,4 @@
+import { requireSourcePurgeGeneration } from "../../sources/lifecycle/source-deletion-receipts";
 import {
 	compartmentForWrite,
 	configureEvidencePurgeConnection,
@@ -2129,7 +2130,6 @@ export function runDbOwnerWorker(): void {
 			const admission = input.admission;
 			if (admission) {
 				if (!input.agentId) throw new Error("Source deletion requires a resolved agent");
-				const { requireSourcePurgeGeneration } = await import("../../sources/lifecycle/source-removal");
 				requireSourcePurgeGeneration(
 					bindTranscriptWorkspace(admission.workspace),
 					input.agentId,
