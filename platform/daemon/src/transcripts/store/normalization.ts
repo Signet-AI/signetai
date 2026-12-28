@@ -161,7 +161,7 @@ function extractMessageText(record: Record<string, unknown>): string {
 
 	const parts = content.flatMap((item) => {
 		if (typeof item === "string") return [withoutLineBreaks(item.trim())].filter(Boolean);
-		if (!isRecord(item)) return [];
+		if (!isRecord(item) || item.type === "tool_result") return [];
 		const text = extractString(item, ["text", "input_text", "content", "message"]);
 		return text ? [text] : [];
 	});

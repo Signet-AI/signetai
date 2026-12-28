@@ -92,13 +92,23 @@ function longestIncreasing(pairs: readonly (readonly [number, number])[]): reado
 function matchingTurns(retained: readonly string[], added: readonly string[]): ReadonlyMap<number, number> {
 	const retainedAt = positionsByKey(retained);
 	const addedAt = positionsByKey(added);
-	const unique = retained.flatMap((key, index) => {
-		const matches = addedAt.get(key);
-		const match = matches?.[0];
-		if (match === undefined || matches?.length !== 1 || retainedAt.get(key)?.length !== 1) return [];
-		const follows = index > 0 && match > 0 && retained[index - 1] === added[match - 1];
-		const leads = index + 1 < retained.length && match + 1 < added.length && retained[index + 1] === added[match + 1];
-		return follows || leads ? [[index, match] as const] : [];
+	const kept = retained.flatMap((key, index) => (addedAt.has(key) ? [index] : []));
+	const found = added.flatMap((key, index) => (retainedAt.has(key) ? [index] : []));
+	const foundAt = new Map(found.map((position, index) => [position, index]));
+	const keptKey = (index: number): string | undefined => retained[kept[index] ?? -1];
+	const foundKey = (match: number): string | undefined => added[found[match] ?? -1];
+	const adjoins = (index: number, match: number, step: 1 | -1): boolean => {
+		const key = keptKey(index + step);
+		if (key === undefined || key !== foundKey(match + step)) return false;
+		const gap = Math.abs((kept[index + step] ?? 0) - (kept[index] ?? 0));
+		return gap === 1 || Math.abs((found[match + step] ?? 0) - (found[match] ?? 0)) === 1;
+	};
+	const unique = kept.flatMap((position, index) => {
+		const key = retained[position] ?? "";
+		const positions = addedAt.get(key);
+		const match = foundAt.get(positions?.[0] ?? -1);
+		if (match === undefined || positions?.length !== 1 || retainedAt.get(key)?.length !== 1) return [];
+		return adjoins(index, match, -1) || adjoins(index, match, 1) ? [[index, match] as const] : [];
 	});
 	const matched = new Map(longestIncreasing(unique));
 	const taken = new Set(matched.values());
@@ -106,13 +116,13 @@ function matchingTurns(retained: readonly string[], added: readonly string[]): R
 		const neighbor = matched.get(index - step);
 		if (neighbor === undefined || matched.has(index)) return;
 		const match = neighbor + step;
-		if (taken.has(match) || match < 0 || match >= added.length || retained[index] !== added[match]) return;
+		if (taken.has(match) || !adjoins(index - step, neighbor, step)) return;
 		matched.set(index, match);
 		taken.add(match);
 	};
-	for (let index = 1; index < retained.length; index++) extend(index, 1);
-	for (let index = retained.length - 2; index >= 0; index--) extend(index, -1);
-	return matched;
+	for (let index = 1; index < kept.length; index++) extend(index, 1);
+	for (let index = kept.length - 2; index >= 0; index--) extend(index, -1);
+	return new Map([...matched].map(([index, match]) => [kept[index] ?? -1, found[match] ?? -1]));
 }
 
 function interleavedTurns(retained: readonly ComparableTurn[], added: readonly ComparableTurn[]): readonly string[] {

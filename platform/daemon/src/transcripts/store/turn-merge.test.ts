@@ -25,6 +25,13 @@ describe("transcript turn merge", () => {
 		expect(mergeTranscriptContent(stored, snapshot)).toBe(`${stored}\nUser: later`);
 	});
 
+	it("matches turns across stored text that the snapshot no longer holds", () => {
+		const steps = Array.from({ length: 30 }, (_, i) => i);
+		const stored = steps.map((i) => `Assistant: step ${i}\nUser: tool output ${i}`).join("\n");
+		const snapshot = `${steps.map((i) => `Assistant: step ${i}`).join("\n")}\nUser: later`;
+		expect(mergeTranscriptContent(stored, snapshot)).toBe(`${stored}\nUser: later`);
+	});
+
 	it("does not grow when the same snapshots arrive again and again", () => {
 		const first = session(20);
 		const second = `${first.replace("answer 7", "answer seven")}\nUser: later`;
