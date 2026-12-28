@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentRosterReadPolicy } from "@signet/core";
 import { getAgentScope } from "../identity/agent-id";
+import { domainParentCall, type Connection, type IsolationPrincipal } from "@signet/core-binding";
 import type {
 	BoardLease,
 	ChangedRows,
@@ -46,7 +47,6 @@ export const BOARD_LIMITS = {
 const TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const TAG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const BOARD_POST_KIND = "board_post";
 
 export type BoardViewer =
 	| { readonly kind: "operator" }
@@ -337,10 +337,6 @@ function optionalBounded(value: string | undefined, field: string, max: number):
 function clamp(value: number | undefined, fallback: number, min: number, max: number): number {
 	if (value === undefined || !Number.isFinite(value)) return fallback;
 	return Math.max(min, Math.min(max, Math.round(value)));
-}
-
-function threadPath(threadId: string): string {
-	return `signet-board://thread/${threadId}`;
 }
 
 interface ThreadRow {
@@ -999,28 +995,76 @@ export async function updateBoardThread(input: {
 	return await readVisibleThread(thread.id, input.viewer);
 }
 
-export function boardThreadDeletionStatements(threadId: string) {
-	const parent = threadPath(threadId);
-	return [
-		ownerStatement("DELETE FROM memory_artifacts WHERE source_parent_path = ? AND source_kind = ?", [
-			parent,
-			BOARD_POST_KIND,
-		]),
-		ownerStatement("DELETE FROM board_posts WHERE thread_id = ?", [threadId]),
-		ownerStatement("DELETE FROM board_thread_tags WHERE thread_id = ?", [threadId]),
-		ownerStatement("DELETE FROM board_reads WHERE thread_id = ?", [threadId]),
-		ownerStatement("DELETE FROM board_notices WHERE thread_id = ?", [threadId]),
-		ownerStatement("DELETE FROM board_threads WHERE id = ?", [threadId]),
-	];
+export type BoardThreadDeletion =
+	| { readonly status: "not_found" | "too_large" }
+	| { readonly status: "deleted"; readonly deletedPosts: number };
+
+export function deleteBoardThreadInTx(
+	db: Connection,
+	threadId: string,
+	principal: IsolationPrincipal,
+	requestId: string,
+	now: string,
+	deadlineMs: number,
+): BoardThreadDeletion {
+	const thread = db
+		.prepare<{ author_agent_id: string }>("SELECT author_agent_id FROM board_threads WHERE id = ?")
+		.get(threadId);
+	if (!thread) return { status: "not_found" };
+	const posts = db
+		.prepare<{ id: string }>("SELECT id FROM board_posts WHERE thread_id = ? ORDER BY seq LIMIT ?")
+		.all(threadId, BOARD_LIMITS.postsPerThread + 1);
+	if (posts.length > BOARD_LIMITS.postsPerThread) return { status: "too_large" };
+	domainParentCall(
+		db,
+		"job.cancelBoardProjection",
+		{
+			requestId,
+			now,
+			deadlineMs,
+			actor: { kind: "principal", principal },
+			target: {
+				kind: "agent",
+				scope: { agentId: thread.author_agent_id, project: null, sessionKey: null, compartmentId: null },
+			},
+		},
+		{ threadId, postIds: posts.map(({ id }) => id) },
+	);
+	const { changes: deletedPosts } = db.prepare("DELETE FROM board_posts WHERE thread_id = ?").run(threadId);
+	db.prepare("DELETE FROM board_thread_tags WHERE thread_id = ?").run(threadId);
+	db.prepare("DELETE FROM board_reads WHERE thread_id = ?").run(threadId);
+	db.prepare("DELETE FROM board_notices WHERE thread_id = ?").run(threadId);
+	db.prepare("DELETE FROM board_threads WHERE id = ?").run(threadId);
+	return { status: "deleted", deletedPosts };
 }
 
 export async function deleteBoardThread(
 	threadId: string,
 	viewer: BoardViewer,
+	principal: IsolationPrincipal,
 ): Promise<{ readonly threadId: string; readonly deletedPosts: number }> {
 	if (viewer.kind !== "operator") throw new BoardForbiddenError("only the operator can delete board threads");
+	if (
+		principal.kind === "systemJob" ||
+		(principal.kind !== "local" &&
+			principal.kind !== "hostOperator" &&
+			(!principal.permissions.includes("admin") ||
+				principal.boundAgentId !== null ||
+				principal.allowedProjects !== null))
+	)
+		throw new BoardForbiddenError("board deletion requires unrestricted admin permission");
 	const thread = await readVisibleThread(threadId, viewer);
-	const results = await write(boardThreadDeletionStatements(thread.id), "board.thread.delete");
+	const result = await getDbOwner().submit<BoardThreadDeletion>(
+		{ kind: "board_thread_delete", threadId: thread.id, principal },
+		{
+			lane: "write",
+			operation: "board.thread.delete",
+			deadlineMs: 10_000,
+			estimatedWorkUnits: BOARD_LIMITS.postsPerThread,
+		},
+	).result;
+	if (result.status === "not_found") throw new BoardNotFoundError(`board thread not found: ${thread.id}`);
+	if (result.status !== "deleted") throw new BoardConflictError("board thread exceeds the bounded deletion limit");
 	emit({
 		type: "board",
 		action: "thread_deleted",
@@ -1029,7 +1073,7 @@ export async function deleteBoardThread(
 		threadAuthorAgentId: thread.authorAgentId,
 		timestamp: new Date().toISOString(),
 	});
-	return { threadId: thread.id, deletedPosts: (results[1] as { readonly changes?: number } | undefined)?.changes ?? 0 };
+	return { threadId: thread.id, deletedPosts: result.deletedPosts };
 }
 
 export async function claimBoardActivityNotices(input: {

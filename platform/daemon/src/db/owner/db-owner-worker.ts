@@ -1614,6 +1614,26 @@ export function runDbOwnerWorker(): void {
 				code: "DB_OWNER_NOT_INITIALIZED",
 			});
 		}
+		if (job.request.kind === "board_thread_delete") {
+			const { deleteBoardThreadInTx } = await import("../../agents/board/board");
+			const { threadId, principal } = job.request;
+			coreConnection.exec("BEGIN IMMEDIATE");
+			try {
+				const result = deleteBoardThreadInTx(
+					coreConnection,
+					threadId,
+					principal,
+					job.id,
+					new Date().toISOString(),
+					10_000,
+				);
+				commit(context);
+				return result;
+			} catch (error) {
+				rollbackActiveTransaction(coreConnection, error);
+				throw error;
+			}
+		}
 		if (job.request.kind === "domain") {
 			const { command, ownerKind } = job.request;
 			if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();

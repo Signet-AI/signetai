@@ -22,6 +22,7 @@ import {
 	updateBoardThread,
 } from "../../agents/board/board";
 import { logger } from "../../runtime/logging/logger";
+import { isolationPrincipal } from "../../auth/principal";
 import { principalMessageReadScope } from "../../auth/message-read-scope";
 import { readPendingResponse } from "../../db/integrity/read-pending";
 import { watchRelabel } from "../../recall/scope/read-scope";
@@ -312,7 +313,9 @@ export function registerBoardRoutes(app: Hono): void {
 		const viewer = await resolveViewer(c, null);
 		if (!viewer.ok) return viewer.response;
 		try {
-			return c.json(await deleteBoardThread(c.req.param("threadId"), viewer.value));
+			const principal = c.get("principal");
+			if (!principal) return c.json({ error: "Principal required" }, 403);
+			return c.json(await deleteBoardThread(c.req.param("threadId"), viewer.value, isolationPrincipal(principal)));
 		} catch (error) {
 			return boardErrorResponse(c, error, "thread delete");
 		}

@@ -3,7 +3,7 @@ import { domainParentCall, type DomainParentOperation, type DomainWriteHeader } 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { boardThreadDeletionStatements } from "../../../daemon/src/agents/board/board";
+import { deleteBoardThreadInTx } from "../../../daemon/src/agents/board/board";
 import { finalizeDreamingPassInDb } from "../../../daemon/src/dreaming/passes/dreaming";
 import { currentClassificationFixture } from "../../../daemon/src/memory/classifications/test-support/classification-fixture.test";
 import { WriteProject } from "../../../daemon/src/memory/write-project";
@@ -348,17 +348,18 @@ test("board deletion can call its native projection cancellation", () => {
 		db.prepare(
 			"INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at) VALUES ('post',1,'thread','default','text',?)",
 		).run(now);
-		proveRollback(
-			db,
-			() => db.prepare("SELECT id FROM board_posts WHERE thread_id='thread'").all(),
-			() => {
-				for (const statement of boardThreadDeletionStatements("thread"))
-					db.prepare(statement.sql).run(...(statement.params ?? []));
-			},
-			"job.cancelBoardProjection",
-			{ threadId: "thread", postIds: ["post"] },
-			"cancel_board_projection",
+		const remove = db.transaction(() =>
+			deleteBoardThreadInTx(db, "thread", { kind: "local" }, "board-delete", now, 1000),
 		);
+		db.exec(
+			"CREATE TRIGGER block_board_delete BEFORE DELETE ON board_threads BEGIN SELECT RAISE(ABORT,'blocked deletion'); END",
+		);
+		expect(() => remove.immediate()).toThrow("blocked deletion");
+		expect(db.prepare("SELECT lease_generation FROM board_posts WHERE id='post'").get()).toEqual({
+			lease_generation: 0,
+		});
+		db.exec("DROP TRIGGER block_board_delete");
+		expect(remove.immediate()).toEqual({ status: "deleted", deletedPosts: 1 });
 	} finally {
 		db.close();
 	}

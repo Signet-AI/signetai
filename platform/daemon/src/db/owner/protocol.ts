@@ -573,6 +573,11 @@ export type DbOwnerRequest =
 	  }
 	| { readonly kind: "connector_errors"; readonly input: import("../../auth/audit-owner").ConnectorErrorRequest }
 	| { readonly kind: "queue_diagnostics_read"; readonly scope: import("../../recall/scope/read-scope").ReadScope }
+	| {
+			readonly kind: "board_thread_delete";
+			readonly threadId: string;
+			readonly principal: import("@signet/core-binding").IsolationPrincipal;
+	  }
 	| { readonly kind: "reflection_answer"; readonly input: ReflectionAnswerInput }
 	| {
 			readonly kind: "reflection_generate";

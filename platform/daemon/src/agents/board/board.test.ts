@@ -35,6 +35,7 @@ import { readRecentEpisodicSources } from "../../dreaming/evidence/episodic-sour
 let tempDir = "";
 
 const operator: BoardViewer = { kind: "operator" };
+const local = { kind: "local" } as const;
 
 function agent(
 	agentId: string,
@@ -343,8 +344,8 @@ describe("message board", () => {
 		expect(first?.content).toContain("alpha (session a1) via pi");
 		expect(first?.content).toContain("Tags: embeddings");
 
-		await expect(deleteBoardThread(created.thread.id, agent("alpha"))).rejects.toThrow(BoardForbiddenError);
-		const deleted = await deleteBoardThread(created.thread.id, operator);
+		await expect(deleteBoardThread(created.thread.id, agent("alpha"), local)).rejects.toThrow(BoardForbiddenError);
+		const deleted = await deleteBoardThread(created.thread.id, operator, local);
 		expect(deleted.deletedPosts).toBe(2);
 		expect(await artifacts()).toEqual([]);
 		await expect(readBoardThread(created.thread.id, operator)).rejects.toThrow(BoardNotFoundError);
@@ -613,7 +614,7 @@ describe("message board", () => {
 		});
 		const [mark] = await Promise.allSettled([
 			markBoardThreadRead(created.thread.id, agent("beta")),
-			deleteBoardThread(created.thread.id, operator),
+			deleteBoardThread(created.thread.id, operator, local),
 		]);
 		expect(mark.status).toBe("rejected");
 		if (mark.status === "rejected") expect(mark.reason).toBeInstanceOf(BoardNotFoundError);
@@ -736,7 +737,7 @@ describe("message board", () => {
 			body: "z",
 		});
 		await updateBoardThread({ viewer: agent("alpha"), threadId: created.thread.id, status: "resolved" });
-		await deleteBoardThread(created.thread.id, operator);
+		await deleteBoardThread(created.thread.id, operator, local);
 		unsubscribe();
 		expect(events).toEqual(["thread_created", "post_created", "thread_updated", "thread_deleted"]);
 	});
