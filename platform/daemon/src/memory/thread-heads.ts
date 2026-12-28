@@ -1,4 +1,5 @@
-import type { Database } from "bun:sqlite";
+import { domainParentCall } from "@signet/core-binding";
+import { randomUUID } from "node:crypto";
 import type { WriteDb } from "../db/owner/accessor";
 
 export interface ThreadHeadSeed {
@@ -87,56 +88,27 @@ export function summarizeThreadContent(content: string, limit = 240): string {
 	return `${base.slice(0, Math.max(1, limit - 3)).trim()}...`;
 }
 
-function hasThreadHeadsTable(db: Pick<Database | WriteDb, "prepare">): boolean {
-	const row = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_thread_heads'`).get();
-	return Boolean(row);
-}
-
-export function upsertThreadHead(db: Pick<Database | WriteDb, "prepare">, seed: ThreadHeadSeed): void {
-	if (!hasThreadHeadsTable(db)) return;
-	const key = deriveThreadKey({
-		project: seed.project,
-		sourceRef: seed.sourceRef,
-		sessionKey: seed.sessionKey,
-		harness: seed.harness,
-	});
-	const label = deriveThreadLabel({
-		project: seed.project,
-		sourceRef: seed.sourceRef,
-		sessionKey: seed.sessionKey,
-		harness: seed.harness,
-	});
-	const sample = summarizeThreadContent(seed.content, 240);
-	const now = new Date().toISOString();
-	db.prepare(
-		`INSERT INTO memory_thread_heads (
-			agent_id, thread_key, label, project, session_key, source_type,
-			source_ref, harness, node_id, latest_at, sample, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(agent_id, thread_key) DO UPDATE SET
-			label = excluded.label,
-			project = excluded.project,
-			session_key = excluded.session_key,
-			source_type = excluded.source_type,
-			source_ref = excluded.source_ref,
-			harness = excluded.harness,
-			node_id = excluded.node_id,
-			latest_at = excluded.latest_at,
-			sample = excluded.sample,
-			updated_at = excluded.updated_at
-		WHERE excluded.latest_at >= memory_thread_heads.latest_at`,
-	).run(
-		seed.agentId,
-		key,
-		label,
-		seed.project,
-		seed.sessionKey,
-		seed.sourceType,
-		seed.sourceRef,
-		seed.harness,
-		seed.nodeId,
-		seed.latestAt,
-		sample,
-		now,
+export function upsertThreadHead(db: Pick<WriteDb, "prepare">, seed: ThreadHeadSeed): void {
+	domainParentCall(
+		db,
+		"head.upsertThread",
+		{
+			requestId: randomUUID(),
+			now: new Date().toISOString(),
+			deadlineMs: 5000,
+			actor: { kind: "principal", principal: { kind: "local" } },
+			target: {
+				kind: "agent",
+				scope: { agentId: seed.agentId, project: seed.project, sessionKey: seed.sessionKey, compartmentId: null },
+			},
+		},
+		{
+			threadKey: deriveThreadKey(seed),
+			label: deriveThreadLabel(seed),
+			node: { kind: "summary", id: seed.nodeId },
+			latestAt: seed.latestAt,
+			summary: summarizeThreadContent(seed.content),
+			authorUserId: null,
+		},
 	);
 }
