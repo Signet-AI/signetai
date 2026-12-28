@@ -619,11 +619,15 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
         }
         "head.admitRetirement" => {
             let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
-            value(signet_core::executor::on_connection(
-                db(conn)?,
-                false,
-                |tx| signet_core::memory_heads::admit_head_retirement(tx, &payload),
-            )?)
+            let conn = db(conn)?;
+            if !conn.is_autocommit() {
+                return Err(invalid(
+                    "Head retirement requires a committed artifact plan",
+                ));
+            }
+            value(signet_core::executor::run_read(conn, |tx| {
+                signet_core::memory_heads::admit_head_retirement_owner(tx, payload)
+            })?)
         }
         op if op.starts_with("classifications.") => {
             let payload: serde_json::Value =

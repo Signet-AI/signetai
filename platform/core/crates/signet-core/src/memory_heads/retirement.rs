@@ -1,6 +1,46 @@
-use super::{HeadArtifact, HeadRetirement};
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+
 use crate::executor::Tx;
 use crate::{Error, Params, Result, Value};
+
+#[derive(Debug)]
+pub struct HeadRetirement {
+    pub agent_id: String,
+    pub job_id: String,
+    pub generation: u64,
+}
+
+#[derive(Debug)]
+pub struct HeadArtifact {
+    pub artifact_key: &'static str,
+    pub path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OwnerAdmission {
+    agent_id: String,
+    job_id: String,
+    generation: u64,
+}
+
+pub fn admit_head_retirement_owner(tx: &mut Tx<'_>, payload: Json) -> Result<Json> {
+    let OwnerAdmission {
+        agent_id,
+        job_id,
+        generation,
+    } = super::revisions::decode(payload)?;
+    let artifact = admit_head_retirement(
+        tx,
+        &HeadRetirement {
+            agent_id,
+            job_id,
+            generation,
+        },
+    )?;
+    Ok(json!({"path": artifact.path, "artifactKey": artifact.artifact_key}))
+}
 
 impl HeadRetirement {
     fn artifact(&self) -> Result<HeadArtifact> {

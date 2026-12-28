@@ -235,7 +235,10 @@ export async function retireMemoryHead(
 		});
 	} catch (error) {
 		if (!entered && agentId !== "default" && missing(error)) {
-			await withRetainedDirectory(root, root, async (dir) => dir.sync());
+			await withRetainedDirectory(root, root, async (dir) => {
+				for await (const _entry of dir.entries()) break;
+				await dir.sync();
+			});
 			return { artifactKey, outcome: "already-absent" };
 		}
 		throw error;
