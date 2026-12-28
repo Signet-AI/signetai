@@ -32,7 +32,11 @@ const artifacts = addedVersions.flatMap((version) => {
 inspector.close();
 const owned = new Set([...artifacts, "idx_recovery_embeddings_duplicate"]);
 const addedVersionValues = new Set<string>(addedVersions.map(String));
-const leaseColumns = ["lease_generation INTEGER NOT NULL DEFAULT 0", "lease_expires_at TEXT"];
+const leaseColumns = [
+	"lease_generation INTEGER NOT NULL DEFAULT 0",
+	"lease_expires_at TEXT",
+	"settled_request_id TEXT",
+];
 const addedColumns = new Map<string, readonly string[]>([
 	["memory_jobs", leaseColumns],
 	[

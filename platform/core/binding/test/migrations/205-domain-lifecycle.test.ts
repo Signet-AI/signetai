@@ -40,7 +40,7 @@ test("v205 preserves existing attempt caps and rows on upgrade and repeat", () =
 			)
 			.run(now);
 		upgraded.exec(
-			"INSERT INTO agent_purge_artifacts (job_id, generation, artifact_key, kind, path) VALUES ('purge', 1, 'head', 'generated_head', 'MEMORY.md')",
+			"INSERT INTO agent_purge_artifacts (job_id, generation, artifact_key, kind, path) VALUES ('purge', 1, 'head', 'generated_head', 'MEMORY.md'); UPDATE memory_jobs SET settled_request_id='settled' WHERE id='doc-job'",
 		);
 		migrationAt(205)(upgraded);
 		expect(
@@ -54,9 +54,11 @@ test("v205 preserves existing attempt caps and rows on upgrade and repeat", () =
 		expect(upgraded.migrate({ now }).applied).toEqual([]);
 		expect(
 			upgraded
-				.prepare("SELECT max_attempts, lease_generation, lease_expires_at FROM memory_jobs WHERE id='doc-job'")
+				.prepare(
+					"SELECT max_attempts, lease_generation, lease_expires_at, settled_request_id FROM memory_jobs WHERE id='doc-job'",
+				)
 				.get(),
-		).toEqual({ max_attempts: 2, lease_generation: 0, lease_expires_at: null });
+		).toEqual({ max_attempts: 2, lease_generation: 0, lease_expires_at: null, settled_request_id: "settled" });
 		expect(
 			upgraded
 				.prepare(
