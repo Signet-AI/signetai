@@ -193,6 +193,138 @@ function completeDocument(db: WriteDb, docId: string, chunkCount: number, memory
 	).run(chunkCount, memoryCount, now, now, docId);
 }
 
+export function applyDocumentChunkInTx(
+	db: WriteDb,
+	input: {
+		readonly docId: string;
+		readonly jobId: string;
+		readonly documentScope: ReturnType<typeof readDocumentScope>;
+		readonly title: string | null;
+		readonly ordinal: number;
+		readonly chunkText: string;
+		readonly vector: readonly number[] | null;
+		readonly embeddingCfg: DocumentWorkerDeps["embeddingCfg"];
+	},
+): "created" | "skipped" | "cancelled" {
+	const { docId, jobId, documentScope, title, ordinal, chunkText, vector, embeddingCfg } = input;
+	if (isDocumentDeleted(db, docId)) {
+		completeJob(db, jobId);
+		return "cancelled";
+	}
+	const storedDocument = readStoredDocument(db, docId);
+	if (!storedDocument || storedDocument.agent_id !== documentScope.agentId) throw new Error("document_scope_changed");
+	const compartment = compartmentForWrite(db, {
+		agentId: documentScope.agentId,
+		sourceId: docId,
+		parentCompartment: storedDocument.compartment_id,
+	});
+	const normalized = normalizeAndHashContent(chunkText);
+	const canStoreVector = vector !== null && isActiveEmbeddingConfig(db, embeddingCfg);
+	const existingLink = db
+		.prepare(
+			`SELECT dm.memory_id FROM document_memories dm
+			 JOIN memories m ON m.id = dm.memory_id
+			 WHERE dm.document_id = ? AND m.content_hash = ?
+			   AND m.is_deleted = 0
+			 LIMIT 1`,
+		)
+		.get(docId, normalized.contentHash);
+	if (existingLink) {
+		return "skipped";
+	}
+
+	const now = new Date().toISOString();
+	const existingScopedMemory = db
+		.prepare(
+			`SELECT id FROM memories
+			 WHERE content_hash = ?
+			   AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
+			   AND COALESCE(project, '') = COALESCE(?, '')
+			   AND COALESCE(scope, '__NULL__') = '__NULL__'
+			   AND visibility = 'private'
+			   AND type = 'document_chunk'
+			   AND source_type = 'document'
+			   AND compartment_id IS ?
+			   AND author_user_id IS ?
+			   AND is_deleted = 0
+			 LIMIT 1`,
+		)
+		.get(
+			normalized.contentHash,
+			documentScope.agentId,
+			documentScope.project,
+			compartment,
+			storedDocument.author_user_id,
+		) as { id: string } | undefined;
+	const memId = existingScopedMemory?.id ?? crypto.randomUUID();
+
+	if (!existingScopedMemory) {
+		txIngestEnvelope(db, {
+			author: { userId: storedDocument.author_user_id, credential: `document:${docId}` },
+			parentCompartment: compartment,
+			id: memId,
+			content: normalized.storageContent,
+			normalizedContent: normalized.normalizedContent,
+			contentHash: normalized.contentHash,
+			who: docId,
+			why: "document_ingest",
+			project: WriteProject.fromSource(documentScope.project),
+			importance: 0.3,
+			type: "document_chunk",
+			tags: title ? `document:${title}` : null,
+			pinned: 0,
+			isDeleted: 0,
+			extractionStatus: "none",
+			embeddingModel: canStoreVector ? embeddingCfg.model : null,
+			extractionModel: null,
+			updatedBy: "document-worker",
+			memoryKind: "episodic",
+			sourceType: "document",
+			sourceId: docId,
+			agentId: documentScope.agentId,
+			visibility: "private",
+			createdAt: now,
+		});
+	}
+	db.prepare(
+		`INSERT OR IGNORE INTO document_memories
+		 (document_id, memory_id, chunk_index)
+		 VALUES (?, ?, ?)`,
+	).run(docId, memId, ordinal);
+	if (canStoreVector && vector) {
+		if (vector.length !== embeddingCfg.dimensions) {
+			logger.warn("document-worker", "Embedding dimension mismatch, skipping vector insert", {
+				got: vector.length,
+				expected: embeddingCfg.dimensions,
+				documentId: docId,
+			});
+		} else {
+			const compartment = evidenceCompartmentInTx(db, documentScope.agentId, [{ kind: "memory", id: memId }]);
+			const previous = db
+				.prepare(
+					"SELECT id FROM embeddings WHERE source_type='memory' AND source_id=? AND agent_id=? AND compartment_id IS ?",
+				)
+				.get(memId, documentScope.agentId, compartment);
+			const embId = typeof previous?.id === "string" ? previous.id : crypto.randomUUID();
+			const blob = vectorToBlob(vector);
+			const embeddingHash = `memory:${documentScope.agentId}:${memId}:${normalized.contentHash}`;
+			db.prepare(
+				`INSERT INTO embeddings
+				 (id, content_hash, vector, dimensions, source_type,
+				  source_id, chunk_text, created_at, agent_id, compartment_id)
+				 VALUES (?, ?, ?, ?, 'memory', ?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO UPDATE SET
+				   vector = excluded.vector,
+				   dimensions = excluded.dimensions,
+				   compartment_id = excluded.compartment_id`,
+			).run(embId, embeddingHash, blob, vector.length, memId, chunkText, now, documentScope.agentId, compartment);
+			syncVecInsert(db, embId, vector);
+		}
+	}
+
+	return "created";
+}
+
 async function processDocument(
 	deps: DocumentWorkerDeps,
 	job: DocumentJobRow,
@@ -336,129 +468,27 @@ async function processDocument(
 				operation.causeFamily ??= causeFamily;
 			},
 		});
-		await writeTx(accessor, (db) => {
-			if (isDocumentDeleted(db, docId)) {
-				completeJob(db, job.id);
-				aborted = true;
-				operation.cancelled = true;
-				return;
-			}
-			const storedDocument = readStoredDocument(db, docId);
-			if (!storedDocument || storedDocument.agent_id !== documentScope.agentId)
-				throw new Error("document_scope_changed");
-			const compartment = compartmentForWrite(db, {
-				agentId: documentScope.agentId,
-				sourceId: docId,
-				parentCompartment: storedDocument.compartment_id,
-			});
-			const normalized = normalizeAndHashContent(chunkText);
-			const canStoreVector = vector !== null && isActiveEmbeddingConfig(db, embeddingCfg);
-			const existingLink = db
-				.prepare(
-					`SELECT dm.memory_id FROM document_memories dm
-					 JOIN memories m ON m.id = dm.memory_id
-					 WHERE dm.document_id = ? AND m.content_hash = ?
-					   AND m.is_deleted = 0
-					 LIMIT 1`,
-				)
-				.get(docId, normalized.contentHash);
-			if (existingLink) {
-				operation.skipped++;
-				return;
-			}
-
-			const now = new Date().toISOString();
-			const existingScopedMemory = db
-				.prepare(
-					`SELECT id FROM memories
-					 WHERE content_hash = ?
-					   AND COALESCE(NULLIF(agent_id, ''), 'default') = ?
-					   AND COALESCE(project, '') = COALESCE(?, '')
-					   AND COALESCE(scope, '__NULL__') = '__NULL__'
-					   AND visibility = 'private'
-					   AND type = 'document_chunk'
-					   AND source_type = 'document'
-					   AND compartment_id IS ?
-					   AND author_user_id IS ?
-					   AND is_deleted = 0
-					 LIMIT 1`,
-				)
-				.get(
-					normalized.contentHash,
-					documentScope.agentId,
-					documentScope.project,
-					compartment,
-					storedDocument.author_user_id,
-				) as { id: string } | undefined;
-			const memId = existingScopedMemory?.id ?? crypto.randomUUID();
-
-			if (!existingScopedMemory) {
-				txIngestEnvelope(db, {
-					author: { userId: storedDocument.author_user_id, credential: `document:${doc.id}` },
-					parentCompartment: compartment,
-					id: memId,
-					content: normalized.storageContent,
-					normalizedContent: normalized.normalizedContent,
-					contentHash: normalized.contentHash,
-					who: docId,
-					why: "document_ingest",
-					project: WriteProject.fromSource(documentScope.project),
-					importance: 0.3,
-					type: "document_chunk",
-					tags: title ? `document:${title}` : null,
-					pinned: 0,
-					isDeleted: 0,
-					extractionStatus: "none",
-					embeddingModel: canStoreVector ? embeddingCfg.model : null,
-					extractionModel: null,
-					updatedBy: "document-worker",
-					memoryKind: "episodic",
-					sourceType: "document",
-					sourceId: docId,
-					agentId: documentScope.agentId,
-					visibility: "private",
-					createdAt: now,
-				});
-			}
-			db.prepare(
-				`INSERT OR IGNORE INTO document_memories
-				 (document_id, memory_id, chunk_index)
-				 VALUES (?, ?, ?)`,
-			).run(docId, memId, i);
-			if (canStoreVector && vector) {
-				if (vector.length !== embeddingCfg.dimensions) {
-					logger.warn("document-worker", "Embedding dimension mismatch, skipping vector insert", {
-						got: vector.length,
-						expected: embeddingCfg.dimensions,
-						documentId: docId,
-					});
-				} else {
-					const compartment = evidenceCompartmentInTx(db, documentScope.agentId, [{ kind: "memory", id: memId }]);
-					const previous = db
-						.prepare(
-							"SELECT id FROM embeddings WHERE source_type='memory' AND source_id=? AND agent_id=? AND compartment_id IS ?",
-						)
-						.get(memId, documentScope.agentId, compartment);
-					const embId = typeof previous?.id === "string" ? previous.id : crypto.randomUUID();
-					const blob = vectorToBlob(vector);
-					const embeddingHash = `memory:${documentScope.agentId}:${memId}:${normalized.contentHash}`;
-					db.prepare(
-						`INSERT INTO embeddings
-						 (id, content_hash, vector, dimensions, source_type,
-						  source_id, chunk_text, created_at, agent_id, compartment_id)
-						 VALUES (?, ?, ?, ?, 'memory', ?, ?, ?, ?, ?)
-						 ON CONFLICT(id) DO UPDATE SET
-						   vector = excluded.vector,
-						   dimensions = excluded.dimensions,
-						   compartment_id = excluded.compartment_id`,
-					).run(embId, embeddingHash, blob, vector.length, memId, chunkText, now, documentScope.agentId, compartment);
-					syncVecInsert(db, embId, vector);
-				}
-			}
-
+		const result = await writeTx(accessor, (db) =>
+			applyDocumentChunkInTx(db, {
+				docId,
+				jobId: job.id,
+				documentScope,
+				title,
+				ordinal: i,
+				chunkText,
+				vector,
+				embeddingCfg,
+			}),
+		);
+		if (result === "created") {
 			memoriesCreated++;
 			operation.accepted++;
-		});
+		} else if (result === "skipped") {
+			operation.skipped++;
+		} else {
+			aborted = true;
+			operation.cancelled = true;
+		}
 		if (aborted) {
 			operation.skipped++;
 			return {

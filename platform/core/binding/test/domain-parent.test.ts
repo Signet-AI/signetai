@@ -1,0 +1,280 @@
+import { expect, test } from "bun:test";
+import { domainParentCall, type DomainParentOperation, type DomainWriteHeader } from "@signet/core-binding";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { finalizeDreamingPassInDb } from "../../../daemon/src/dreaming/passes/dreaming";
+import { currentClassificationFixture } from "../../../daemon/src/memory/classifications/test-support/classification-fixture.test";
+import { WriteProject } from "../../../daemon/src/memory/write-project";
+import { applyOntologyOperationBatchInTx } from "../../../daemon/src/ontology/proposals/proposals";
+import { purgeSourceOwnedRowsInTx } from "../../../daemon/src/sources/lifecycle/purge-tx";
+import {
+	commitCompactionSummaryInTx,
+	deleteSessionTranscriptInTx,
+} from "../../../daemon/src/transcripts/store/session-transcripts";
+import { applyDocumentChunkInTx } from "../../../daemon/src/workers/document";
+import { txAnswerReflection } from "../../../daemon/src/workers/reflection-owner";
+
+const now = "2026-12-27T00:00:00.000Z";
+const author = { userId: null, credential: "system" };
+const header: DomainWriteHeader = {
+	actor: { kind: "principal", principal: { kind: "local" } },
+	target: { kind: "agent", scope: { agentId: "default", project: null, compartmentId: null, sessionKey: null } },
+	requestId: "parent",
+	now,
+	deadlineMs: 1000,
+};
+const page = { limit: 2, cursor: null };
+type Db = ReturnType<typeof currentClassificationFixture>;
+
+function proveRollback<Op extends DomainParentOperation["op"]>(
+	db: Db,
+	read: () => unknown,
+	parent: () => void,
+	op: Op,
+	input: Extract<DomainParentOperation, { op: Op }>["input"],
+	kernel: string,
+	admission = header,
+): void {
+	const before = read();
+	expect(() =>
+		db
+			.transaction(() => {
+				parent();
+				expect(read()).not.toEqual(before);
+				domainParentCall(db, op, admission, input);
+			})
+			.immediate(),
+	).toThrow(expect.objectContaining({ code: "UNSUPPORTED", message: expect.stringContaining(kernel) }));
+	expect(read()).toEqual(before);
+}
+
+test("the proposal transaction can invoke its native semantic effect", () => {
+	const db = currentClassificationFixture();
+	try {
+		proveRollback(
+			db,
+			() => db.prepare("SELECT id FROM entities WHERE name='Parent proposal'").all(),
+			() => {
+				applyOntologyOperationBatchInTx(db, {
+					agentId: "default",
+					actor: "operator",
+					author,
+					operations: [{ operation: "create_entity", payload: { name: "Parent proposal", entity_type: "project" } }],
+				});
+			},
+			"memory.applySemanticEffect",
+			{ kind: "archive", attributeId: "attribute", memory: { id: "m", version: 1 } },
+			"apply_proposal_effect",
+		);
+	} finally {
+		db.close();
+	}
+});
+
+test("the reflection answer calls its native kernel on the same owner transaction", () => {
+	const db = currentClassificationFixture();
+	try {
+		db.exec("INSERT INTO daily_reflections(id,agent_id,date) VALUES('reflection','default','2026-12-27')");
+		const input = {
+			id: "reflection",
+			sourceAgentId: "default",
+			agentId: "default",
+			memoryId: "reflection-answer",
+			answer: "Scoped answer",
+			now,
+			author,
+		};
+		proveRollback(
+			db,
+			() => db.prepare("SELECT answer FROM daily_reflections WHERE id='reflection'").get(),
+			() => {
+				expect(txAnswerReflection(db, input)).toBe(true);
+			},
+			"memory.answerReflection",
+			{
+				reflectionId: input.id,
+				sourceAgentId: input.sourceAgentId,
+				memoryId: input.memoryId,
+				answer: input.answer,
+				author,
+			},
+			"memory.answerReflection",
+		);
+	} finally {
+		db.close();
+	}
+});
+
+test("the compaction transaction admits its native binding without a nested commit", () => {
+	const db = currentClassificationFixture();
+	try {
+		const input = { author, summaryId: "compaction", summary: "Compaction evidence", harness: "test", capturedAt: now };
+		proveRollback(
+			db,
+			() => db.prepare("SELECT id FROM memories WHERE id='compaction'").all(),
+			() => {
+				expect(
+					commitCompactionSummaryInTx(db, {
+						...input,
+						agentId: "default",
+						sessionKey: null,
+						project: WriteProject.fromSource(null).toOwnerMessage(),
+						now,
+					}),
+				).toBe(true);
+			},
+			"memory.commitCompaction",
+			{ input },
+			"memory.commitCompaction",
+		);
+	} finally {
+		db.close();
+	}
+});
+
+test("the document chunk owner can call the typed continuation kernel", () => {
+	const db = currentClassificationFixture();
+	try {
+		db.prepare(
+			"INSERT INTO documents(id,source_type,agent_id,status,created_at,updated_at) VALUES ('doc','text','default','indexing',?,?)",
+		).run(now, now);
+		db.prepare(
+			"INSERT INTO memory_jobs(id,document_id,job_type,status,lease_token,lease_generation,lease_expires_at,created_at,updated_at) VALUES ('job','doc','document_ingest','leased','lease',1,?,?,?)",
+		).run("2026-12-27T00:01:00.000Z", now, now);
+		const chunkText = "A document chunk";
+		proveRollback(
+			db,
+			() => db.prepare("SELECT memory_id FROM document_memories WHERE document_id='doc'").all(),
+			() => {
+				expect(
+					applyDocumentChunkInTx(db, {
+						docId: "doc",
+						jobId: "job",
+						ordinal: 0,
+						title: null,
+						chunkText,
+						vector: null,
+						documentScope: { agentId: "default", project: null },
+						embeddingCfg: { provider: "none", model: "off", dimensions: 3, base_url: "" },
+					}),
+				).toBe("created");
+			},
+			"job.applyDocumentChunk",
+			{
+				input: {
+					ordinal: 0,
+					startOffset: 0,
+					endOffset: chunkText.length,
+					content: chunkText,
+					contentHash: "hash",
+					embedding: null,
+				},
+			},
+			"job.applyDocumentChunk",
+			{
+				...header,
+				actor: {
+					kind: "continuation",
+					continuation: {
+						kind: "document",
+						lease: { jobId: "job", targetId: "doc", generation: 1, leaseToken: "lease" },
+					},
+				},
+			},
+		);
+	} finally {
+		db.close();
+	}
+});
+
+test("Dreaming finalization can invoke head effects before its commit", () => {
+	const db = currentClassificationFixture();
+	try {
+		db.exec(
+			"INSERT INTO dreaming_passes(id,agent_id,mode,status,scope_key,compartment_id) VALUES('pass','default','incremental-hygiene','running','default',NULL)",
+		);
+		proveRollback(
+			db,
+			() => db.prepare("SELECT status FROM dreaming_passes WHERE id='pass'").get(),
+			() => {
+				finalizeDreamingPassInDb(db, {
+					passId: "pass",
+					mode: "incremental-hygiene",
+					agentId: "default",
+					scopes: ["default"],
+					transcriptManifestEntries: [],
+					tokensConsumed: null,
+					inputTokens: null,
+					outputTokens: null,
+					cacheReadTokens: null,
+					cacheCreationTokens: null,
+					peakContextTokens: null,
+					totalCost: null,
+					applied: 0,
+					failed: 0,
+					summary: "done",
+					rejectedEvidence: [],
+					memoryHeadCommitInput: null,
+					hasBacklogByScope: [],
+					nextWatermarkByScope: [],
+				});
+			},
+			"head.finalizeDreaming",
+			{ head: null, threads: [] },
+			"finalize_dreaming_heads",
+		);
+	} finally {
+		db.close();
+	}
+});
+
+test("a source purge rolls its owned deletion back if the lineage kernel fails", () => {
+	const db = currentClassificationFixture();
+	try {
+		db.exec(
+			"INSERT INTO classifications(id,name) VALUES('cls_purge','Purge'); INSERT INTO classification_assignments VALUES('source','src','default','cls_purge','carol','now')",
+		);
+		proveRollback(
+			db,
+			() => db.prepare("SELECT classification_id FROM classification_assignments WHERE target_id='src'").all(),
+			() => {
+				purgeSourceOwnedRowsInTx(db, { sourceId: "src", agentId: "default" });
+			},
+			"lineage.deleteSource",
+			{ sourceId: "src", generation: 1, page },
+			"delete_source_lineage",
+		);
+	} finally {
+		db.close();
+	}
+});
+
+test("a transcript deletion rolls its fence back when the detach kernel fails", () => {
+	const db = currentClassificationFixture();
+	const basePath = mkdtempSync(join(tmpdir(), "domain-transcript-parent-"));
+	try {
+		db.prepare(
+			"INSERT INTO session_transcripts(session_key,content,agent_id,created_at,completed_at) VALUES('session','User: scoped text','default',?,?)",
+		).run(now, now);
+		proveRollback(
+			db,
+			() => db.prepare("SELECT generation FROM session_transcript_deletions WHERE session_key='session'").all(),
+			() => {
+				const result = deleteSessionTranscriptInTx(
+					db,
+					{ agentId: "default", sessionKey: "session", basePath, hard: true, changedBy: "operator" },
+					basePath,
+					Date.now() + 1000,
+				);
+				expect(result).toMatchObject({ status: "pending" });
+			},
+			"lineage.detachTranscript",
+			{ sessionKey: "session", generation: 1, page },
+			"detach_transcript",
+		);
+	} finally {
+		db.close();
+		rmSync(basePath, { force: true, recursive: true });
+	}
+});
