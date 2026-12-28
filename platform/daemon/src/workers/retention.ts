@@ -2,7 +2,7 @@ import { z } from "zod";
 import { classificationCall, continuation, mutation } from "../memory/classifications/classifications";
 import { pruneSessionRecallEventsInTx } from "../db/owner/helpers";
 import { withWritePrincipal } from "@signet/core";
-import type { DbAccessor, WriteDb } from "../db/owner/accessor";
+import { type DbAccessor, type WriteDb, prepareTypedStatement } from "../db/owner/accessor";
 import type { DbOwnerMaintenance } from "../db/maintenance/maintenance";
 import { startDependencyHistoryCompaction } from "../ontology/history/compaction";
 import { refreshQueryPlannerStatisticsThroughOwner } from "../db/maintenance/query-planner-statistics";
@@ -119,21 +119,13 @@ function purgeGraphLinks(db: WriteDb, cutoff: string, limit: number): number {
 
 	const placeholders = expiredIds.map(() => "?").join(", ");
 	const ids = expiredIds.map((r) => r.id);
-	const affectedEntities = db
-		.prepare(
-			`SELECT DISTINCT entity_id FROM memory_entity_mentions
-			 WHERE memory_id IN (${placeholders})`,
-		)
-		.all(...ids) as Array<{ entity_id: string }>;
-
-	const result = db
-		.prepare(
-			`DELETE FROM memory_entity_mentions
-			 WHERE memory_id IN (${placeholders})`,
-		)
-		.run(...ids);
-	txDecrementEntityMentions(db, { entityIds: affectedEntities.map((r) => r.entity_id) });
-	return countChanges(result);
+	const removed = prepareTypedStatement<{ entity_id: string }>(
+		db,
+		`DELETE FROM memory_entity_mentions
+		 WHERE memory_id IN (${placeholders}) RETURNING entity_id`,
+	).all(...ids);
+	txDecrementEntityMentions(db, { entityIds: removed.map((row) => row.entity_id) });
+	return removed.length;
 }
 
 function purgeEmbeddings(db: WriteDb, cutoff: string, limit: number): number {
