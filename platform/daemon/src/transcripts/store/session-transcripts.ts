@@ -1,4 +1,4 @@
-import { compartmentForWrite } from "@signet/core-binding";
+import { compartmentForWrite, domainParentCall } from "@signet/core-binding";
 import { readScopeSql } from "../../recall/scope/read-scope";
 import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } from "../capture/owner";
 import { createHash } from "node:crypto";
@@ -707,6 +707,31 @@ export function deleteSessionTranscriptInTx(
 			if (budget === 0) break;
 		}
 		if (budget > 0) phase = "memories";
+	}
+	if (phase === "memories" && budget > 0 && input.principal) {
+		if (row.phase !== "memories") {
+			db.prepare(
+				"UPDATE session_transcript_deletions SET phase = 'memories' WHERE agent_id = ? AND session_key = ? AND receipt_generation = ?",
+			).run(...scope);
+		}
+		domainParentCall(
+			db,
+			"lineage.detachTranscript",
+			{
+				requestId: crypto.randomUUID(),
+				now: new Date().toISOString(),
+				deadlineMs: Math.max(1, deadlineAt - Date.now()),
+				actor: { kind: "principal", principal: input.principal },
+				target: {
+					kind: "agent",
+					scope: { agentId: input.agentId, project: row.project, sessionKey: input.sessionKey, compartmentId: null },
+				},
+			},
+			{ sessionKey: input.sessionKey, generation, changedBy: input.changedBy, page: { limit: budget, cursor: null } },
+		);
+		const updated = transcriptDeletion(db, input.agentId, input.sessionKey);
+		if (!updated) throw new Error("Deletion state disappeared");
+		return deletionResult(updated);
 	}
 	const affected =
 		"SELECT kind,id FROM session_transcript_deleted_sources WHERE agent_id = ? AND session_key = ? AND generation = ? AND outcome = 'deleted'";
