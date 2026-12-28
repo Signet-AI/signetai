@@ -101,6 +101,11 @@ export function jobFixtures({ handle, memory, now }: Context): Fixtures {
 				op: "job.settleDocument",
 				input: { outcome: { kind: "failed", reason: "fixture", permanent: true } },
 			}),
+		"job.deleteDocument": () => {
+			const id = "ordering-delete-document";
+			doc(id);
+			return payload({ op: "job.deleteDocument", input: { documentId: id, changedBy: "local", reason: "fixture" } });
+		},
 		"job.enqueueHints": () =>
 			payload({ op: "job.enqueueHints", input: { memory: { id: memory, version: 1 }, attemptCap: 3 } }),
 		"job.leaseHints": () => {

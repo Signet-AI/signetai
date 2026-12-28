@@ -12,6 +12,87 @@ const principal = { kind: "local" } as const;
 const target = { kind: "agent", scope } as const;
 const head = { now, deadlineMs: 1_000 };
 
+test("native document deletion tombstones only its last scoped reference and revokes the lease", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+			scope.agentId,
+			scope.agentId,
+			now,
+			now,
+		);
+		for (const id of ["delete-me", "keep-live"]) {
+			db.prepare(
+				"INSERT INTO documents(id,source_type,raw_content,status,agent_id,project,created_at,updated_at) VALUES (?,'text','text','queued',?,?,?,?)",
+			).run(id, scope.agentId, scope.project, now, now);
+		}
+		db.prepare(
+			"INSERT INTO memory_jobs(id,document_id,job_type,status,max_attempts,created_at,updated_at) VALUES ('delete-job','delete-me','document_ingest','pending',2,?,?)",
+		).run(now, now);
+		for (const [id, project] of [
+			["exclusive", scope.project],
+			["shared", scope.project],
+			["other-project", "project-b"],
+		]) {
+			db.prepare(
+				"INSERT INTO memories(id,type,content,agent_id,project,created_at,updated_at,visibility) VALUES (?,'document_chunk','text',?,?,?,?,'private')",
+			).run(id, scope.agentId, project, now, now);
+			db.prepare("INSERT INTO document_memories(document_id,memory_id,chunk_index) VALUES ('delete-me',?,0)").run(id);
+		}
+		db.prepare(
+			"INSERT INTO document_memories(document_id,memory_id,chunk_index) VALUES ('keep-live','shared',0)",
+		).run();
+		const grant = domainCall(handle, "job.leaseDocument", {
+			...head,
+			requestId: "pre-delete-lease",
+			actor: { kind: "scheduler" },
+			target,
+			input: { lease: { token: "old-token", expiresAt } },
+		});
+		if (!grant) throw new Error("Expected document lease");
+		const deletion = {
+			...head,
+			requestId: "delete-one",
+			actor: { kind: "principal", principal } as const,
+			target,
+			input: { documentId: "delete-me", changedBy: "document-api", reason: "fixture" },
+		};
+		expect(() =>
+			domainCall(handle, "job.deleteDocument", {
+				...deletion,
+				target: { kind: "agent", scope: { ...scope, project: "project-b" } },
+			}),
+		).toThrow();
+		expect(domainCall(handle, "job.deleteDocument", deletion)).toEqual({ changed: 1 });
+		expect(domainCall(handle, "job.deleteDocument", deletion)).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT id,is_deleted,version FROM memories ORDER BY id").all()).toEqual([
+			{ id: "exclusive", is_deleted: 1, version: 2 },
+			{ id: "other-project", is_deleted: 0, version: 1 },
+			{ id: "shared", is_deleted: 0, version: 1 },
+		]);
+		expect(db.prepare("SELECT memory_id,event,changed_by,reason FROM memory_history").all()).toEqual([
+			{ memory_id: "exclusive", event: "deleted", changed_by: "document-api", reason: "Document deleted: fixture" },
+		]);
+		expect(
+			db
+				.prepare("SELECT status,lease_token,lease_expires_at,lease_generation FROM memory_jobs WHERE id='delete-job'")
+				.get(),
+		).toEqual({ status: "completed", lease_token: null, lease_expires_at: null, lease_generation: 2 });
+		expect(() =>
+			domainCall(handle, "job.advanceDocument", {
+				...head,
+				requestId: "late-after-delete",
+				target,
+				actor: { kind: "continuation", continuation: { kind: "document", lease: grant.lease } },
+				input: { stage: { kind: "extracting" } },
+			}),
+		).toThrow();
+	} finally {
+		handle.close();
+	}
+});
+
 test("document startup recovery honors existing caps after reopen", () => {
 	const root = mkdtempSync(join(tmpdir(), "document-lease-restart-"));
 	const path = join(root, "memory.db");

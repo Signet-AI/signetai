@@ -9,7 +9,7 @@ import { closeDbAccessor, getDbAccessor, runWriteTxAsync, type WriteDb } from ".
 import { closeDbOwner } from "../db/owner/runtime";
 import { ensureEmbeddingIndexState } from "../embeddings/index/state";
 import { createConcurrencyAdmission } from "../runtime/concurrency/admission";
-import { admitDocument } from "../sources/imports/document-admission";
+import { admitDocument, deleteDocument } from "../sources/imports/document-admission";
 import { startDocumentWorker } from "./document";
 
 let directory = "";
@@ -73,6 +73,47 @@ function jobStatus(id: string): Promise<unknown> {
 }
 
 describe("document worker admission", () => {
+	it("does not commit a provider result after native document deletion", async () => {
+		const accessor = getDbAccessor();
+		const documentId = "deleted-during-provider";
+		const agentId = "document-deletion-agent";
+		await runWriteTxAsync(accessor, (db) => insertDocumentJob(db, documentId, agentId, "document content"));
+		const providerStarted = Promise.withResolvers<void>();
+		const providerResult = Promise.withResolvers<number[] | null>();
+		const worker = startDocumentWorker({
+			accessor,
+			embeddingCfg,
+			pipelineCfg: workerConfig(),
+			fetchEmbedding: async () => {
+				providerStarted.resolve();
+				return providerResult.promise;
+			},
+		});
+		try {
+			await providerStarted.promise;
+			expect(
+				await deleteDocument(accessor, {
+					requestId: "delete-during-provider",
+					now: new Date().toISOString(),
+					deadlineMs: 5_000,
+					actor: { kind: "principal", principal: { kind: "local" } },
+					target: { kind: "agent", scope: { agentId, project: null, compartmentId: null, sessionKey: null } },
+					input: { documentId, reason: "deleted mid-chunk", changedBy: "document-api" },
+				}),
+			).toEqual({ changed: 0 });
+		} finally {
+			providerResult.resolve([1]);
+			await worker.stop();
+		}
+		await accessor.withReadDbAsync(async (db) => {
+			expect(db.prepare("SELECT status, error FROM documents WHERE id=?").get(documentId)).toEqual({
+				status: "deleted",
+				error: "deleted mid-chunk",
+			});
+			expect(db.prepare("SELECT memory_id FROM document_memories WHERE document_id=?").all(documentId)).toEqual([]);
+			expect(db.prepare("SELECT id FROM memories WHERE agent_id=?").all(agentId)).toEqual([]);
+		});
+	});
 	it("preserves the original configured cap when URL admission deduplicates", async () => {
 		const accessor = getDbAccessor();
 		const agentId = "document-owner";

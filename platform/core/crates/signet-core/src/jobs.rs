@@ -439,6 +439,88 @@ fn hint_witness(permit: &Permit) -> Result<&LeaseWitness> {
     }
 }
 
+fn authorize_delete_document(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &DeleteDocumentJobPayload,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    if scope.session_key.is_some()
+        || payload.reason.trim().is_empty()
+        || payload.reason.len() > 4096
+        || payload.changed_by.trim().is_empty()
+        || payload.changed_by.len() > 4096
+    {
+        return Err(invalid("Invalid document deletion"));
+    }
+    let row = tx.query(
+        "SELECT id FROM documents WHERE id=? AND agent_id=? AND project IS ? AND compartment_id IS ?",
+        Params::Positional(&[payload.document_id.as_str().into(),scope.agent_id.as_str().into(),scope.project.as_deref().into(),scope.compartment_id.into()]),
+    )?;
+    if row.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn delete_document(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &DeleteDocumentJobPayload,
+) -> Result<ChangedRows> {
+    let id = payload.document_id.as_str();
+    let now = permit.now();
+    let reason = format!("Document deleted: {}", payload.reason);
+    tx.execute(
+        "UPDATE documents SET status='deleted',error=?,updated_at=? WHERE id=?",
+        Params::Positional(&[payload.reason.as_str().into(), now.into(), id.into()]),
+    )?;
+    tx.execute(
+        "UPDATE memory_jobs SET status='completed',error=?1,completed_at=?2,updated_at=?2,leased_at=NULL,lease_token=NULL,
+           lease_expires_at=NULL,settled_request_id=NULL,lease_generation=lease_generation+1
+         WHERE job_type='document_ingest' AND memory_id IS NULL AND document_id=?3 AND status IN ('pending','leased')",
+        Params::Positional(&[reason.as_str().into(), now.into(), id.into()]),
+    )?;
+    let rows = tx.query(
+        "WITH candidates AS MATERIALIZED (
+           SELECT linked.id FROM document_memories dm JOIN documents d ON d.id=dm.document_id
+           JOIN memories linked ON linked.id=dm.memory_id
+           WHERE d.id=?1 AND linked.agent_id=d.agent_id AND linked.project IS d.project
+             AND linked.compartment_id IS d.compartment_id AND linked.author_user_id IS d.author_user_id
+             AND linked.is_deleted=0 AND linked.visibility<>'archived'
+         ) UPDATE memories SET is_deleted=1,deleted_at=?2,updated_at=?2,updated_by=?3,version=version+1
+         WHERE id IN (
+           SELECT id FROM candidates
+           EXCEPT SELECT other.memory_id FROM document_memories other JOIN documents live ON live.id=other.document_id
+           WHERE live.id<>?1 AND live.status<>'deleted' AND other.memory_id IN (SELECT id FROM candidates)
+         ) RETURNING id",
+        Params::Positional(&[id.into(), now.into(), payload.changed_by.as_str().into()]),
+    )?;
+    let ids = (0..rows.len())
+        .map(|index| {
+            rows.value(index, "id")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !ids.is_empty() {
+        let ids = serde_json::to_string(&ids).map_err(|_| invalid("Invalid deleted memory IDs"))?;
+        tx.execute(
+            "INSERT INTO memory_history(id,memory_id,event,changed_by,reason,created_at)
+             SELECT lower(hex(randomblob(16))),value,'deleted',?2,?3,?4 FROM json_each(?1)",
+            Params::Positional(&[
+                ids.into(),
+                payload.changed_by.as_str().into(),
+                reason.as_str().into(),
+                now.into(),
+            ]),
+        )?;
+    }
+    Ok(ChangedRows {
+        changed: u32::try_from(rows.len()).map_err(|_| invalid("Invalid deleted memory count"))?,
+    })
+}
+
 fn authorize_enqueue_hints(
     tx: &mut Tx<'_>,
     permit: &Permit,
@@ -814,7 +896,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_settle_document,
         settle_document
     ),
-    domain_registration!(DeleteDocumentJob, ChangedRows, "domain_job"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        DeleteDocumentJob,
+        ChangedRows,
+        "domain_job",
+        authorize_delete_document,
+        delete_document
+    ),
     domain_registration!(
         Write,
         DomainWriteOperation,
