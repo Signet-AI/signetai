@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 import { dirname, join } from "node:path";
-import { attempt, resolveWorkspaceLayout, redactCredentials } from "@signet/core";
+import { resolveWorkspaceLayout, redactCredentials } from "@signet/core";
 import {
 	evidenceCompartmentInTx,
 	recordEvidenceCitationsInTx,
@@ -64,33 +64,10 @@ import {
 	transcriptPrefix,
 	transcriptTextToTurns,
 } from "./jsonl";
-import { normalizeSessionTranscript } from "./normalization";
+import { decodeEvidenceTurns, evidenceTurns, type EvidenceTurn } from "./evidence-turns";
+import { oversizedTranscript } from "../capture/client-file";
 import { mergeTranscriptContent } from "./turn-merge";
 import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
-
-interface EvidenceTurn {
-	readonly role: string;
-	readonly content: string;
-	readonly timestamp?: number;
-}
-
-function evidenceTurns(harness: string, transcript: string, raw?: string): readonly EvidenceTurn[] {
-	if (!raw) return transcriptTextToTurns(transcript).filter((turn) => turn.content.length > 0);
-	const records: EvidenceTurn[] = [];
-	for (const line of raw.split(/\r?\n/)) {
-		const value: unknown = attempt(() => JSON.parse(line));
-		const candidates: readonly unknown[] = Array.isArray(value) ? value : [value];
-		for (const record of candidates) {
-			if (typeof record !== "object" || record === null || Array.isArray(record)) continue;
-			const stamp = "timestamp" in record ? record.timestamp : "captured_at" in record ? record.captured_at : undefined;
-			const timestamp = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
-			const normalized = normalizeSessionTranscript(harness, JSON.stringify(record));
-			for (const turn of transcriptTextToTurns(normalized))
-				records.push({ ...turn, ...(Number.isFinite(timestamp) ? { timestamp } : {}) });
-		}
-	}
-	return (records.length > 0 ? records : transcriptTextToTurns(transcript)).filter((turn) => turn.content.length > 0);
-}
 
 function transcriptFilterWatermark(
 	db: ReadDb,
@@ -147,12 +124,17 @@ export function filterTranscriptRecordsInDb(
 		readonly harness: string;
 		readonly transcript: string;
 		readonly rawTranscript?: string;
+		readonly sourceEvidence?: string | null;
 	},
 ): string {
 	if (!transcriptFilterWatermark(db, input)) return input.transcript;
-	const turns = evidenceTurns(input.harness, input.transcript, input.rawTranscript);
+	if (input.sourceEvidence === null) throw oversizedTranscript("conversation");
+	const turns = input.sourceEvidence
+		? decodeEvidenceTurns(input.sourceEvidence)
+		: evidenceTurns(input.harness, input.transcript, input.rawTranscript);
 	const kept = filterTranscriptMessagesInDb(db, input, turns);
-	if (kept === turns || (kept.length === turns.length && !input.rawTranscript)) return input.transcript;
+	if (kept === turns || (kept.length === turns.length && !input.rawTranscript && input.sourceEvidence === undefined))
+		return input.transcript;
 	return kept
 		.map((turn) =>
 			turn.role === "unknown" ? turn.content : `${turn.role === "user" ? "User" : "Assistant"}: ${turn.content}`,

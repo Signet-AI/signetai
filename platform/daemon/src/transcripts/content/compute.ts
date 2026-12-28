@@ -13,7 +13,8 @@ export interface NormalizedTranscript {
 }
 
 export interface TranscriptSourceRead extends NormalizedTranscript {
-	readonly raw: string;
+	readonly evidence: string | null;
+	readonly skills: TranscriptSkillScan;
 	readonly links: number;
 	readonly fingerprint: {
 		readonly path: string;
@@ -39,7 +40,6 @@ export type ContentComputeRequest =
 			readonly path: string;
 			readonly agentsDir: readonly string[];
 			readonly harness: string;
-			readonly expectedBytes: number | null;
 	  }
 	| { readonly op: "normalize"; readonly harness: string; readonly raw: string; readonly transcript?: string }
 	| { readonly op: "snapshot"; readonly raw: string; readonly transcript: string }
@@ -112,7 +112,7 @@ export function plainValueChars(value: unknown, limit: number): number | null {
 export function contentComputeChars(request: ContentComputeRequest): number {
 	switch (request.op) {
 		case "source":
-			return request.expectedBytes ?? Number.POSITIVE_INFINITY;
+			return Number.POSITIVE_INFINITY;
 		case "normalize":
 			return request.raw.length + (request.transcript?.length ?? 0);
 		case "snapshot":

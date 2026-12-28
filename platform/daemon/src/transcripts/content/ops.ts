@@ -7,9 +7,9 @@ import type {
 	ContentComputeResults,
 	NormalizedTranscript,
 	TranscriptSkillScan,
-	TranscriptSourceRead,
 } from "./compute";
 import { ClientTranscriptRefusedError, readClientTranscriptFile } from "../capture/client-file";
+import { readTranscriptSource } from "./source";
 import { normalizeSessionTranscript } from "../store/normalization";
 import { canonicalSessionText, inferTranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
 
@@ -24,26 +24,6 @@ function normalizeTranscript(harness: string, raw: string, transcript?: string):
 		empty: base.trim().length === 0,
 		sourceFormat: raw ? inferTranscriptSourceFormat(raw) : "normalized",
 		sha256: sha256(base || raw),
-	};
-}
-
-async function readTranscriptSource(
-	path: string,
-	agentsDir: readonly string[],
-	harness: string,
-): Promise<TranscriptSourceRead> {
-	const file = await readClientTranscriptFile(path, { agentsDir });
-	if (file.changed) throw new Error(`transcript source changed while reading: ${file.realPath}`);
-	return {
-		...normalizeTranscript(harness, file.content),
-		raw: file.content,
-		links: file.links,
-		fingerprint: {
-			path: file.realPath,
-			sha256: sha256(file.bytes),
-			sizeBytes: file.afterRead.sizeBytes,
-			mtimeMs: file.afterRead.mtimeMs,
-		},
 	};
 }
 

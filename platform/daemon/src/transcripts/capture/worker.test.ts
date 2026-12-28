@@ -53,12 +53,18 @@ import { canonicalTranscriptPath } from "../store/jsonl";
 import { recordSkillsFromTranscript, recordSkillsFromContent } from "./skill-transcript-scan";
 import * as skillScans from "./skill-transcript-scan";
 import * as contentClient from "../content/client";
-import type { ContentComputeRequest, ContentComputeResult } from "../content/compute";
+import { runContentCompute, type ContentComputeRequest, type ContentComputeResult } from "../content/compute";
 import { reportSkillInvocation } from "./skill-invocations";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "../store/lifecycle";
 
-interface HandleReadFile {
-	readFile(this: FileHandle): Promise<Buffer>;
+interface HandleRead {
+	read(
+		this: FileHandle,
+		buffer: Buffer,
+		offset: number,
+		length: number,
+		position: number,
+	): Promise<{ bytesRead: number }>;
 }
 
 let dir = "";
@@ -1017,18 +1023,26 @@ describe("transcript capture worker", () => {
 		if (!id) throw new Error("expected growing source capture job");
 
 		const probe = await open(sourcePath, "r");
-		const proto: HandleReadFile = Object.getPrototypeOf(probe);
+		const proto: HandleRead = Object.getPrototypeOf(probe);
 		await probe.close();
-		const original = proto.readFile;
-		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
-			const bytes = await original.call(this);
-			appendFileSync(sourcePath, `${jsonlTranscript([["assistant", "late"]])}\n`, "utf8");
+		const original = proto.read;
+		const compute = spyOn(contentClient, "computeContent").mockImplementation(runContentCompute);
+		const read = spyOn(proto, "read").mockImplementation(async function (
+			this: FileHandle,
+			buffer,
+			offset,
+			length,
+			position,
+		) {
+			const bytes = await original.call(this, buffer, offset, length, position);
+			if (bytes.bytesRead === 0) appendFileSync(sourcePath, `${jsonlTranscript([["assistant", "late"]])}\n`, "utf8");
 			return bytes;
 		});
 		try {
 			await runTranscriptCaptureOnce(getDbAccessor(), dir);
 		} finally {
-			readFile.mockRestore();
+			read.mockRestore();
+			compute.mockRestore();
 		}
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({
 			status: "failed",
@@ -1056,16 +1070,29 @@ describe("transcript capture worker", () => {
 		if (!id) throw new Error("expected short source capture job");
 
 		const probe = await open(sourcePath, "r");
-		const proto: HandleReadFile = Object.getPrototypeOf(probe);
+		const proto: HandleRead = Object.getPrototypeOf(probe);
 		await probe.close();
-		const original = proto.readFile;
-		const readFile = spyOn(proto, "readFile").mockImplementation(async function (this: FileHandle) {
-			return (await original.call(this)).subarray(0, firstLine.length + 1);
+		const original = proto.read;
+		const compute = spyOn(contentClient, "computeContent").mockImplementation(runContentCompute);
+		let checked = false;
+		const read = spyOn(proto, "read").mockImplementation(async function (
+			this: FileHandle,
+			buffer,
+			offset,
+			length,
+			position,
+		) {
+			const limit = firstLine.length + 1 - position;
+			if (checked && limit <= 0) return { bytesRead: 0 };
+			const bytes = await original.call(this, buffer, offset, checked ? Math.min(length, limit) : length, position);
+			checked = true;
+			return bytes;
 		});
 		try {
 			await runTranscriptCaptureOnce(getDbAccessor(), dir);
 		} finally {
-			readFile.mockRestore();
+			read.mockRestore();
+			compute.mockRestore();
 		}
 		expect(await getTranscriptCaptureJobStatus(getDbAccessor(), "agent-a", id)).toMatchObject({
 			status: "failed",
@@ -2093,6 +2120,48 @@ describe("transcript capture worker", () => {
 			),
 		).toEqual({ attempts: 1 });
 	});
+
+	it.each(["line", "conversation"])(
+		"refuses an oversized %s once and reports it in capture status",
+		async (kind) => {
+			const path = join(sources, `${kind}-limit.jsonl`);
+			const half = "x".repeat(32 * 1024 * 1024);
+			writeFileSync(path, SESSION_META_LINE);
+			if (kind === "line") {
+				appendFileSync(path, '{"padding":"');
+				appendFileSync(path, half);
+				appendFileSync(path, half);
+				appendFileSync(path, '"}\n');
+			} else {
+				appendFileSync(path, `${jsonlTranscript([["user", half]])}\n`);
+				appendFileSync(path, `${jsonlTranscript([["assistant", half]])}\n`);
+			}
+			const at = "2026-06-20T10:00:00.000Z";
+			const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				agentId: "agent-a",
+				harness: "claude-code",
+				sessionKey: kind,
+				sessionId: kind,
+				project: null,
+				transcript: "",
+				transcriptPath: path,
+				basePath: dir,
+				workspaceRoots: [dir],
+				capturedAt: at,
+				endedAt: at,
+			});
+			if (!id) throw new Error("expected a capture job");
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(capturedJob(id)).toEqual({ status: "dead", attempts: 1, error: expect.stringContaining("too_large") });
+			expect(await getTranscriptCaptureStatus(getDbAccessor(), "agent-a")).toMatchObject({
+				dead: 1,
+				pending: 0,
+				lastError: expect.stringContaining("too_large"),
+			});
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
+		},
+		60_000,
+	);
 
 	it("captures a large short-line source without blocking the event loop", async () => {
 		const sourcePath = join(sources, "short-lines.jsonl");
@@ -3623,6 +3692,53 @@ describe("transcript capture worker", () => {
 				db.prepare("SELECT source_path FROM memory_artifacts WHERE session_key = ?").all(sessionKey),
 			),
 		).toEqual([]);
+	});
+
+	it("filters streamed source records after deletion without losing array turns or timestamps", async () => {
+		const session = "replayed-source";
+		const source = join(sources, `${session}.jsonl`);
+		const watermark = "2026-06-20T10:00:00.000Z";
+		const capturedAt = "2026-06-20T10:01:00.000Z";
+		const user = (content: string, timestamp: string) => ({ role: "user", content, timestamp });
+		writeFileSync(
+			source,
+			[
+				{},
+				user("deleted prompt", watermark),
+				[user("new array turn", capturedAt)],
+				{ role: "assistant", content: "new reply", captured_at: capturedAt },
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n"),
+		);
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,phase,blocked,opened_at) VALUES ('agent-a',?,?,'complete',0,?)",
+			).run(session, watermark, capturedAt);
+		});
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "claude-code",
+			sessionKey: session,
+			sessionId: session,
+			project: null,
+			transcript: "",
+			transcriptPath: source,
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt,
+			endedAt: capturedAt,
+		});
+		if (!id) throw new Error("expected a capture job");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(capturedJob(id)).toEqual({ status: "completed", attempts: 1, error: null });
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare("SELECT content FROM session_transcripts WHERE agent_id = 'agent-a' AND session_key = ?")
+					.get(session),
+			),
+		).toEqual({ content: "User: new array turn\nAssistant: new reply" });
 	});
 
 	it("completes a job when deletion is admitted between canonical commit and skill scan", async () => {

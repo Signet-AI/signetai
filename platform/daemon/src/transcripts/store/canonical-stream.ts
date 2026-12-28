@@ -8,7 +8,7 @@ export interface CanonicalTranscriptFingerprint {
 	readonly units: number;
 }
 
-interface TextStage {
+export interface TextStage {
 	write(text: string): void;
 	end(): void;
 	clone(): TextStage;
@@ -267,7 +267,7 @@ type FenceState =
 	| { readonly kind: "closeEnd" }
 	| { readonly kind: "body"; readonly quote: string | null };
 
-class FenceStripper implements TextStage {
+export class FenceStripper implements TextStage {
 	private constructor(
 		private next: TextStage,
 		private depth: number,

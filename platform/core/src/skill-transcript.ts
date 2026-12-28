@@ -30,24 +30,17 @@ function toMs(ts: unknown): number {
 function toStr(value: unknown): string {
 	return typeof value === "string" ? value : "";
 }
-export function parseTranscriptSkills(content: string): { records: ParsedSkillInvocation[]; skipped: number } {
-	const uses = new Map<string, PendingUse>();
-	const results = new Map<string, { readonly failed: boolean; readonly at: number }>();
+export class TranscriptSkillParser {
+	private readonly uses = new Map<string, PendingUse>();
+	private readonly results = new Map<string, { readonly failed: boolean; readonly at: number }>();
 
-	for (const line of content.split("\n")) {
-		if (!line.trim()) continue;
-		let row: unknown;
-		try {
-			row = JSON.parse(line);
-		} catch {
-			continue;
-		}
-		if (!isRecord(row)) continue;
+	add(row: unknown): void {
+		if (!isRecord(row)) return;
 
 		const message = row.message;
-		if (!isRecord(message)) continue;
+		if (!isRecord(message)) return;
 		const contentBlocks = message.content;
-		if (!Array.isArray(contentBlocks)) continue;
+		if (!Array.isArray(contentBlocks)) return;
 
 		const at = toMs(row.timestamp);
 
@@ -58,7 +51,7 @@ export function parseTranscriptSkills(content: string): { records: ParsedSkillIn
 				const input = isRecord(part.input) ? part.input : {};
 				const skillName = toStr(input.skill) || toStr(input.name) || toStr(input.skill_name);
 				if (!skillName) continue;
-				uses.set(toStr(part.id), {
+				this.uses.set(toStr(part.id), {
 					skillName,
 					sessionId: toStr(row.sessionId),
 					cwd: toStr(row.cwd),
@@ -70,32 +63,49 @@ export function parseTranscriptSkills(content: string): { records: ParsedSkillIn
 			if (part.type === "tool_result") {
 				const id = toStr(part.tool_use_id);
 				if (id) {
-					results.set(id, { failed: part.is_error === true, at });
+					this.results.set(id, { failed: part.is_error === true, at });
 				}
 			}
 		}
 	}
 
-	let skipped = 0;
-	const records: ParsedSkillInvocation[] = [];
-	for (const [id, use] of uses) {
-		const result = results.get(id);
-		if (!result) {
-			skipped++;
+	finish(): { records: ParsedSkillInvocation[]; skipped: number } {
+		let skipped = 0;
+		const records: ParsedSkillInvocation[] = [];
+		for (const [id, use] of this.uses) {
+			const result = this.results.get(id);
+			if (!result) {
+				skipped++;
+				continue;
+			}
+			const latencyMs = use.at > 0 && result.at >= use.at ? result.at - use.at : 0;
+			records.push({
+				skillName: use.skillName,
+				sessionId: use.sessionId,
+				toolUseId: id,
+				cwd: use.cwd,
+				args: use.args.slice(0, 2000),
+				success: !result.failed,
+				latencyMs,
+				createdAtMs: use.at,
+			});
+		}
+
+		return { records, skipped };
+	}
+}
+
+export function parseTranscriptSkills(content: string): { records: ParsedSkillInvocation[]; skipped: number } {
+	const parser = new TranscriptSkillParser();
+	for (const line of content.split("\n")) {
+		if (!line.trim()) continue;
+		let row: unknown;
+		try {
+			row = JSON.parse(line);
+		} catch {
 			continue;
 		}
-		const latencyMs = use.at > 0 && result.at >= use.at ? result.at - use.at : 0;
-		records.push({
-			skillName: use.skillName,
-			sessionId: use.sessionId,
-			toolUseId: id,
-			cwd: use.cwd,
-			args: use.args.slice(0, 2000),
-			success: !result.failed,
-			latencyMs,
-			createdAtMs: use.at,
-		});
+		parser.add(row);
 	}
-
-	return { records, skipped };
+	return parser.finish();
 }
