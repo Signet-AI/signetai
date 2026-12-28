@@ -1146,7 +1146,7 @@ fn repair_scope(
     where_sql: &mut String,
     args: &mut Vec<Value>,
 ) -> Result<()> {
-    if let Some(scope) = permit.scope().ok() {
+    if let Ok(scope) = permit.scope() {
         where_sql.push_str(" AND ((j.job_type='document_ingest' AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ?) OR (j.job_type<>'document_ingest' AND m.agent_id=? AND m.project IS ? AND m.compartment_id IS ?))");
         for _ in 0..2 {
             args.extend([
