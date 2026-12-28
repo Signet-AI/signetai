@@ -266,12 +266,14 @@ describe("session transcript live turns", () => {
 			live: code,
 			snapshot: "User: write it\nAssistant: Here:\nAssistant: ```python def f(): return 1 ```",
 			one: false,
+			adds: "Assistant: Here:\nAssistant: ```python def f(): return 1 ```",
 		},
 		{
 			name: "an answer indented differently",
 			live: code,
 			snapshot: code.replace("    return", "  return"),
 			one: false,
+			adds: code.replace("    return", "  return").replace("User: write it\n", ""),
 		},
 		{
 			name: "the same words in other prompts",
@@ -285,24 +287,28 @@ describe("session transcript live turns", () => {
 			live: "User: first\nAssistant: Let me check.\nall done",
 			snapshot: split,
 			one: false,
+			adds: "Assistant: Let me check.\nAssistant: done",
 		},
-	])("keeps one copy only when the snapshot holds the live turns: $name", async ({ live, snapshot, one }) => {
-		const accessor = await init();
-		for (const transcript of [live, snapshot])
-			await upsertSessionTranscriptAsync(
-				"live-session",
-				transcript,
-				"claude-code",
-				"/repo",
-				"agent-a",
-				undefined,
-				accessor,
-				{ preserveExistingContent: true },
+	])(
+		"keeps one copy only when the snapshot holds the live turns: $name",
+		async ({ live, snapshot, one, adds = snapshot }) => {
+			const accessor = await init();
+			for (const transcript of [live, snapshot])
+				await upsertSessionTranscriptAsync(
+					"live-session",
+					transcript,
+					"claude-code",
+					"/repo",
+					"agent-a",
+					undefined,
+					accessor,
+					{ preserveExistingContent: true },
+				);
+			expect((await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content).toBe(
+				one ? snapshot : `${live}\n${adds}`,
 			);
-		expect((await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content).toBe(
-			one ? snapshot : `${live}\n${snapshot}`,
-		);
-	});
+		},
+	);
 
 	const answer = code.slice(code.indexOf("Here:"));
 	it.each([
