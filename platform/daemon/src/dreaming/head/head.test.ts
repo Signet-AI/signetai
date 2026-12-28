@@ -1212,6 +1212,26 @@ describe("memory head owner runtime", () => {
 		expect(await snapshot()).toMatchObject({ status: "stale", revision: 2 });
 	});
 
+	it("denies read and commit when the running pass belongs to another agent", async () => {
+		await pass("owned");
+		const target = { action: "read", agentId: "other", passId: "owned" } as const;
+		await expect(head(target)).rejects.toThrow("agent_not_permitted");
+		await expect(head({ action: "commit", input: { agentId: "other", passId: "owned", entries: [] } })).rejects.toThrow(
+			"agent_not_permitted",
+		);
+		expect(await snapshot("other")).toMatchObject({ revision: 0, content: null, status: "stale" });
+		expect(
+			await submitEntries("owned", [
+				{ entryId: "meeting", text: "Tuesday", support: [{ source_ref: "memory:meeting", quote: "Tuesday" }] },
+			]),
+		).toMatchObject({ ok: true, code: "COMMITTED", revision: 1 });
+		expect(await head({ ...target, agentId: "default" })).toMatchObject({
+			revision: 1,
+			status: "current",
+			content: "- Tuesday",
+		});
+	});
+
 	it("rejects oversized, cross-scope and obsolete evidence before publishing", async () => {
 		expect(await commit("oversized", "alpha beta gamma ".repeat(1500))).toMatchObject({ ok: false });
 		expect(await commit("foreign", "Meeting is Tuesday.", "other")).toMatchObject({
