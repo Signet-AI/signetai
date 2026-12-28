@@ -231,12 +231,64 @@ fn erase_memory_at_depth(
         Params::Positional(&[id.into(), agent.into()]),
     )?;
     purge_memory_children(tx, permit, id, sibling.is_empty())?;
+    purge_declared_memory_dependents(tx, id, agent, scope.compartment_id)?;
     tx.execute(
         "DELETE FROM memories WHERE id=? AND agent_id=?",
         Params::Positional(&[id.into(), agent.into()]),
     )?;
     crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
     Ok(ChangedRows { changed: 1 })
+}
+
+fn purge_declared_memory_dependents(
+    tx: &mut Tx<'_>,
+    id: &str,
+    agent: &str,
+    compartment: Option<i64>,
+) -> Result<()> {
+    let rows = tx.query(r#"SELECT s.name AS table_name, f."from" AS column_name,
+        EXISTS (SELECT 1 FROM pragma_table_info(s.name) WHERE name='agent_id') AS scoped,
+        EXISTS (SELECT 1 FROM pragma_table_info(s.name) WHERE name='compartment_id') AS partitioned
+        FROM sqlite_schema s, pragma_foreign_key_list(s.name) f
+        WHERE s.type='table' AND s.name NOT LIKE 'sqlite_%' AND s.name NOT IN ('memories','memories_cold')
+          AND f."table"='memories' AND (f."to"='id' OR f."to" IS NULL)
+          AND (SELECT count(*) FROM pragma_foreign_key_list(s.name) member WHERE member.id=f.id)=1
+        LIMIT 257"#, Params::None)?;
+    if rows.len() > 256 {
+        return Err(Error::LimitExceeded(
+            "Too many declared memory projections".into(),
+        ));
+    }
+    for i in 0..rows.len() {
+        let name = rows
+            .value(i, "table_name")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let column = rows
+            .value(i, "column_name")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let quote = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
+        let mut args = vec![id.into()];
+        let mut filter = String::new();
+        if rows.value(i, "scoped").and_then(Value::as_i64) == Some(1) {
+            filter.push_str(" AND agent_id=?");
+            args.push(agent.into());
+        }
+        if rows.value(i, "partitioned").and_then(Value::as_i64) == Some(1) {
+            filter.push_str(" AND compartment_id IS ?");
+            args.push(compartment.into());
+        }
+        tx.execute(
+            &format!(
+                "DELETE FROM {} WHERE {}=?{filter}",
+                quote(name),
+                quote(column)
+            ),
+            Params::Positional(&args),
+        )?;
+    }
+    Ok(())
 }
 
 fn purge_memory_children(

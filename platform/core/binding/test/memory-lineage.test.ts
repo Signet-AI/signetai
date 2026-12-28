@@ -253,7 +253,8 @@ test("hard purge removes only the exact memory and its hot and cold projections"
 		const db = handle.connection();
 		db.core("shards.fts_prepare_writer", {});
 		db.exec(
-			`DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)`,
+			`DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);
+			CREATE TABLE future_memory_projection(agent_id TEXT NOT NULL, memory_id TEXT NOT NULL REFERENCES memories(id));`,
 		);
 		for (const agent of ["writer", "neighbor"]) {
 			const id = `${agent}-note`;
@@ -269,6 +270,7 @@ test("hard purge removes only the exact memory and its hot and cold projections"
 			db.prepare(`INSERT INTO embeddings(id,source_id,content_hash,agent_id,source_type,dimensions,vector,created_at,chunk_text)
 			VALUES(?,?,?,?,'memory',3,?,?,'')`).run(id, id, id, agent, vector, now);
 			db.prepare("INSERT INTO vec_embeddings VALUES(?,?)").run(id, vector);
+			db.prepare("INSERT INTO future_memory_projection VALUES(?,?)").run(agent, id);
 			db.prepare("INSERT INTO memory_hints(id,memory_id,agent_id,hint,created_at) VALUES(?,?,?,?,?)").run(
 				id,
 				`${agent}-note`,
@@ -291,7 +293,14 @@ test("hard purge removes only the exact memory and its hot and cold projections"
 		expect(() => purge("writer", "beta")).toThrow("not_found");
 		expect(() => purge("writer", "alpha", 2)).toThrow("Memory version changed");
 		expect(purge("writer")).toEqual({ changed: 1 });
-		for (const table of ["memories", "memory_hints", "memory_history", "memories_cold", "embeddings"]) {
+		for (const table of [
+			"memories",
+			"memory_hints",
+			"memory_history",
+			"memories_cold",
+			"embeddings",
+			"future_memory_projection",
+		]) {
 			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
 		}
 		expect(db.prepare("SELECT id FROM vec_embeddings").all()).toEqual([{ id: "neighbor-note" }]);
