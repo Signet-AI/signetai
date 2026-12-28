@@ -263,6 +263,7 @@ fn lease(
     let scope = match permit.target() {
         DomainTarget::Agent { scope } => Some(scope),
         DomainTarget::Workspace => None,
+        DomainTarget::Memory { .. } => return Err(Error::AuthorityChanged),
     };
     promote(
         tx,
@@ -615,6 +616,7 @@ fn reconcile_uploads(
     let scope = match permit.target() {
         DomainTarget::Agent { scope } => Some(scope),
         DomainTarget::Workspace => None,
+        DomainTarget::Memory { .. } => return Err(Error::AuthorityChanged),
     };
     let rows = tx.query(
         "SELECT u.id,u.agent_id,u.session_key,j.id AS job_id,j.status,
@@ -1042,6 +1044,7 @@ fn promote(
     let scope = match permit.target() {
         DomainTarget::Agent { scope } => Some(scope),
         DomainTarget::Workspace => None,
+        DomainTarget::Memory { .. } => return Err(Error::AuthorityChanged),
     };
     if let Some(scope) = scope {
         let changed = promote_agent(
