@@ -10,7 +10,7 @@ use crate::isolation_authorization::organization_agent_in_tx;
 use crate::isolation_contract::IsolationErrorCode;
 use crate::{Error, Params, Result, Value};
 
-fn agent_only(permit: &Permit) -> Result<&str> {
+fn agent_only<'a>(permit: &'a Permit<'_>) -> Result<&'a str> {
     let scope = permit.scope()?;
     if scope.project.is_some() || scope.compartment_id.is_some() || scope.session_key.is_some() {
         return Err(Error::Invalid(
