@@ -1747,12 +1747,12 @@ fn authorize_quarantine_repair(
             .error_pattern
             .as_ref()
             .is_some_and(|pattern| pattern.len() > 2000)
-        || (input.read_scope.is_none() && !permit.principal().is_some_and(|a| a.local()))
     {
         return Err(Error::Invalid(
             "Invalid capture quarantine repair filter".into(),
         ));
     }
+    permit.job_operator(input.read_scope.is_some())?;
     if let Some(at) = &input.older_than {
         parse_time(at)?;
     }

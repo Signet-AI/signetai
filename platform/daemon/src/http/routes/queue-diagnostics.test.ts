@@ -8,12 +8,15 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { createToken, generateSecret, parseAuthConfig } from "../../auth";
+import { createIdentityMiddleware } from "../../auth/identity-middleware";
 import { localPrincipal } from "../../auth/principal";
 import { closeDbAccessor, getDbAccessor, type DbAccessor, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { createRateLimiter } from "../../db/maintenance/repair-actions";
 import { registerPipelineRoutes } from "./pipeline-routes";
 import { registerQueueDiagnosticsRoutes } from "./queue-diagnostics";
+import { registerRepairRoutes } from "./repair-routes";
 
 function makeAccessor(db: Database): DbAccessor {
 	return {
@@ -235,6 +238,66 @@ describe("POST /api/diagnostics/queue/repair", () => {
 		expect(body.message).toContain("1 quarantined transcript capture(s)");
 		expect(await status()).toEqual({ status: "pending", attempts: 0, error: null });
 	});
+
+	for (const mode of ["local", "team"] as const) {
+		it.each([
+			["requeue", "memory", "/api/diagnostics/queue/repair", { status: "pending" }],
+			["cancel", "memory", "/api/diagnostics/queue/repair", { status: "cancelled" }],
+			["prune", "memory", "/api/diagnostics/queue/repair", null],
+			["requeue", "capture", "/api/diagnostics/queue/repair", { status: "pending" }],
+			["requeue", "memory", "/api/repair/requeue-dead", { status: "pending" }],
+		] as const)(`admits %s of %s via %s in ${mode} mode`, async (action, table, path, expected) => {
+			const secret = generateSecret();
+			const config = { ...parseAuthConfig(undefined, root), mode };
+			const routes = new Hono();
+			routes.use("*", createIdentityMiddleware(config, secret));
+			registerQueueDiagnosticsRoutes(routes, { accessor, limiter: createRateLimiter(), authConfig: config });
+			registerRepairRoutes(routes, { getDbAccessor: () => accessor, authConfig: config });
+			const at = "2020-01-01T00:00:00.000Z";
+			await accessor.withWriteTxAsync((db) => {
+				db.prepare("UPDATE memory_jobs SET created_at=?, updated_at=? WHERE id='dead-mem-1'").run(at, at);
+				db.prepare(`INSERT INTO transcript_capture_jobs (id,agent_id,harness,session_key,session_id,transcript,
+					captured_at,status,attempts,max_attempts,created_at,updated_at)
+					VALUES ('quarantined-1','default','codex','s','s','User: evidence',?,'quarantined',2,5,?,?)`).run(at, at, at);
+			});
+			const send = (role: "admin" | "operator", dryRun: boolean) =>
+				routes.request(path, {
+					method: "POST",
+					headers: {
+						"content-type": "application/json",
+						...(mode === "team"
+							? {
+									authorization: `Bearer ${createToken(secret, { sub: "review-w1", role, scope: role === "admin" ? {} : { agent: "default" } }, 60)}`,
+								}
+							: {}),
+					},
+					body: JSON.stringify({ action, tables: [table], dryRun }),
+				});
+			const state = () =>
+				accessor.withReadDbAsync((db) =>
+					table === "capture"
+						? (db.prepare("SELECT status FROM transcript_capture_jobs WHERE id='quarantined-1'").get() ?? null)
+						: (db.prepare("SELECT status FROM memory_jobs WHERE id='dead-mem-1'").get() ?? null),
+				);
+			const initial = { status: table === "capture" ? "quarantined" : "dead" };
+			if (mode === "team") {
+				expect((await send("operator", false)).status).toBe(403);
+				expect(await state()).toEqual(initial);
+			}
+			if (path === "/api/diagnostics/queue/repair") {
+				const preview = await send("admin", true);
+				const body = await preview.json();
+				expect(preview.status, body.message).toBe(200);
+				expect(body).toMatchObject({ success: true, affected: 0, message: expect.stringContaining("1") });
+				expect(await state()).toEqual(initial);
+			}
+			const response = await send("admin", false);
+			const body = await response.json();
+			expect(response.status, body.message).toBe(200);
+			expect(body).toMatchObject({ success: true, affected: 1 });
+			expect(await state()).toEqual(expected);
+		});
+	}
 
 	it("rejects invalid action with 400", async () => {
 		const res = await app.request("/api/diagnostics/queue/repair", {

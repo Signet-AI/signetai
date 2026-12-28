@@ -1124,14 +1124,18 @@ fn authorize_repair(permit: &Permit, data: &RepairInput<'_>, action: RepairActio
     {
         return Err(invalid("Invalid memory job repair request"));
     }
-    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
-    if !authority.local()
-        && (authority.user_id() != Some(data.audit.actor.as_str())
-            || data
-                .filter
-                .and_then(|filter| filter.read_scope.as_ref())
-                .is_none())
-    {
+    let authority = permit.job_operator(
+        data.filter
+            .is_some_and(|filter| filter.read_scope.is_some()),
+    )?;
+    let actor = data.audit.actor.as_str();
+    let credential = authority.credential();
+    let matches_actor = authority.user_id() == Some(actor)
+        || credential.strip_prefix("token:") == Some(actor)
+        || credential
+            .strip_prefix("api_key:")
+            .is_some_and(|id| actor.strip_prefix("api-key:") == Some(id));
+    if !authority.local() && !matches_actor {
         return Err(Error::AuthorityChanged);
     }
     repair_cutoff(action, data, permit.now())?;

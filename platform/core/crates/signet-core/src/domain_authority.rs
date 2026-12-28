@@ -6,7 +6,8 @@ use crate::domain_types::{
 use crate::executor::{Tx, WriteResult};
 use crate::isolation_admission::{CompartmentWriteScope, classifications_for_write_in_tx};
 use crate::isolation_authorization::{
-    Authority, require_agent_in_tx, require_permission, require_principal_in_tx, require_project,
+    Authority, AuthorityKind, require_agent_in_tx, require_permission, require_principal_in_tx,
+    require_project,
 };
 use crate::isolation_contract::{
     IsolationErrorCode, IsolationPermission, IsolationPrincipal, RequestedReach,
@@ -90,6 +91,20 @@ impl Permit {
     }
     pub fn principal(&self) -> Option<&Authority> {
         self.principal.as_ref()
+    }
+    pub(crate) fn job_operator(&self, has_reader: bool) -> Result<&Authority> {
+        let authority = self.principal().ok_or(Error::AuthorityChanged)?;
+        if has_reader
+            || authority.local()
+            || (matches!(self.target(), DomainTarget::Workspace)
+                && authority.kind() == AuthorityKind::Legacy
+                && !authority.organization_mode()
+                && authority.bound_agent_id().is_none()
+                && authority.allowed_projects().is_none())
+        {
+            return Ok(authority);
+        }
+        Err(Error::Isolation(IsolationErrorCode::Permission))
     }
     pub fn continuation(&self) -> Option<&DomainContinuation> {
         self.continuation.as_ref()
