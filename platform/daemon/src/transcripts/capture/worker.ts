@@ -102,6 +102,7 @@ interface ResolvedTranscript {
 	readonly sourceSizeBytes: number | null;
 	readonly sourceMtimeMs: number | null;
 	readonly sessionCompleted: boolean;
+	readonly fromStoredContent: boolean;
 }
 
 interface TranscriptCaptureResult {
@@ -528,6 +529,7 @@ async function resolveJobTranscript(
 			sourceSizeBytes: source.fingerprint.sizeBytes,
 			sourceMtimeMs: source.fingerprint.mtimeMs,
 			sessionCompleted: stored.completed || upload?.everFinalized === true,
+			fromStoredContent: false,
 		};
 	}
 	const raw = stored.content || job.rawTranscript || job.transcript;
@@ -544,6 +546,7 @@ async function resolveJobTranscript(
 		sourceSizeBytes: null,
 		sourceMtimeMs: null,
 		sessionCompleted: stored.completed,
+		fromStoredContent: job.transcript.length === 0 && stored.content.length > 0,
 	};
 }
 
@@ -711,6 +714,7 @@ async function processTranscriptCaptureJob(
 					endedAt: job.endedAt,
 					capturedAt: job.endedAt ?? job.capturedAt,
 					preserveExistingContent: !uploadedSnapshot,
+					fromStoredContent: resolved.fromStoredContent,
 					index: true,
 				},
 	});

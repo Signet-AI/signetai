@@ -2236,6 +2236,50 @@ describe("transcript capture worker", () => {
 		}
 	}, 30_000);
 
+	it.each([
+		{ name: "a memory block", text: "line\n<signet-memory>recalled</signet-memory>\nend" },
+		{ name: "Windows line breaks", text: "line\r\n\r\nend" },
+		{ name: "bare carriage returns", text: "line\rend" },
+		{ name: "a quoted role label", text: "line\nHuman: quoted\nend" },
+		{ name: "trailing spaces", text: "line  \n  end  " },
+	])("ending a session without a transcript file never changes a stored reply with $name", async ({ text }) => {
+		let stored = `User: question\nAssistant: ${text}\nUser: thanks\nAssistant: welcome`;
+		getDbAccessor().withWriteTx((db) => {
+			db.prepare(
+				"INSERT INTO session_transcripts (session_key, content, harness, project, agent_id, created_at, updated_at) VALUES ('ended', ?, 'hermes-agent', NULL, 'agent-a', '2026-06-20T09:00:00.000Z', '2026-06-20T09:00:00.000Z')",
+			).run(stored);
+		});
+		for (let end = 0; end < 4; end++) {
+			const at = `2026-06-20T1${end}:00:00.000Z`;
+			stored += `\nUser: more ${end}`;
+			getDbAccessor().withWriteTx((db) => {
+				db.prepare(
+					"UPDATE session_transcripts SET content = content || ?, completed_at = NULL WHERE session_key = 'ended'",
+				).run(`\nUser: more ${end}`);
+			});
+			const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+				agentId: "agent-a",
+				harness: "hermes-agent",
+				sessionKey: "ended",
+				sessionId: "ended",
+				project: null,
+				transcript: "",
+				transcriptPath: null,
+				basePath: dir,
+				workspaceRoots: [dir],
+				capturedAt: at,
+				endedAt: at,
+			});
+			if (!id) throw new Error("expected a capture job");
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(capturedJob(id)).toMatchObject({ status: "completed" });
+		}
+		const row = getDbAccessor().withReadDb((db) =>
+			db.prepare("SELECT content, completed_at FROM session_transcripts WHERE session_key = 'ended'").get(),
+		);
+		expect(row).toEqual({ content: stored, completed_at: "2026-06-20T13:00:00.000Z" });
+	});
+
 	it("ten shutdowns mid-capture consume no attempt and a clean run stores the transcript once", async () => {
 		const sourcePath = join(sources, "restarted-source.jsonl");
 		const turns = Array.from(

@@ -53,6 +53,7 @@ export type TranscriptCaptureInput = (
 					readonly endedAt: string | null;
 					readonly writeSession: boolean;
 					readonly preserveExistingContent: boolean;
+					readonly fromStoredContent: boolean;
 					readonly capturedAt: string;
 					readonly index: boolean;
 				};
@@ -501,6 +502,7 @@ async function projectCanonicalCapture(
 			{
 				completedAt: projection.completedAt,
 				preserveExistingContent: projection.preserveExistingContent,
+				fromStoredContent: projection.fromStoredContent,
 				signal,
 			},
 		);
