@@ -73,7 +73,7 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(RecordSessionCandidates, ChangedRows, "memory_lineage"),
     domain_registration!(TrackSessionFts, ChangedRows, "memory_lineage"),
     domain_registration!(RecordSessionFeedback, ChangedRows, "memory_lineage"),
-    domain_registration!(SaveAggregateMemory, MemorySaved, "memory_lineage"),
+    domain_registration!(SaveAggregateMemory, AggregateSaveResult, "memory_lineage"),
     domain_registration!(CommitMemoryCompaction, bool, "session_compaction_summary"),
     domain_registration!(
         PurgeAuthoredMemoryPage,

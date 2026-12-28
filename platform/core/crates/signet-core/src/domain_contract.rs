@@ -28,13 +28,19 @@ pub struct ModifyMemoryPayload {
     pub extraction_status_on_content_change: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional))]
-    pub extraction_model_on_content_change: Option<String>,
+    #[serde(deserialize_with = "crate::domain_types::deserialize_present")]
+    pub extraction_model_on_content_change: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional))]
-    pub embedding_model_on_content_change: Option<String>,
+    #[serde(deserialize_with = "crate::domain_types::deserialize_present")]
+    pub embedding_model_on_content_change: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional))]
-    pub embedding_vector: Option<Vec<f32>>,
+    #[serde(deserialize_with = "crate::domain_types::deserialize_present")]
+    pub embedding_vector: Option<Option<Vec<f32>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub embedding_config: Option<EmbeddingCommitConfig>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -87,16 +93,26 @@ pub struct ApplyMemoryEmbeddingPayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeduplicateMemoryPayload {
-    pub keeper: MemoryVersion,
-    pub duplicates: Vec<MemoryVersion>,
+    pub keeper: MemoryCondition,
+    pub duplicates: Vec<MemoryCondition>,
+    pub audit: JobRepairAudit,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ForgetStaleMemoryBatchPayload {
-    pub memories: Vec<MemoryVersion>,
-    pub reason: String,
+    pub memory_ids: Vec<String>,
+    pub audit: JobRepairAudit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub max_confidence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub max_access_days: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -160,7 +176,15 @@ pub struct RecordSessionFeedbackPayload {
 pub struct SaveAggregateMemoryPayload {
     pub query: String,
     pub input: MemoryInput,
-    pub premises: Vec<EvidenceRef>,
+    pub source_uses: Vec<AggregateEvidenceUse>,
+    pub key: String,
+    pub content_hash: String,
+    pub normalized_content: String,
+    pub scope: crate::isolation_contract::ReaderInput,
+    pub author: DomainWriteAuthor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -233,6 +257,9 @@ pub struct SetAgentArchivedPayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ArchiveAndRemoveAgentPayload {
+    pub changed_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub reason: Option<String>,
 }
 
@@ -242,6 +269,9 @@ pub struct ArchiveAndRemoveAgentPayload {
 pub struct BeginAgentPurgePayload {
     pub job_id: String,
     pub remove_roster: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub changed_by: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -283,8 +313,11 @@ pub struct ReadAgentPurgePayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RetainMemoryPagePayload {
     pub cutoff: String,
-    pub cold: bool,
+    pub phase: RetentionPhase,
     pub page: DomainPage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub cold: Option<bool>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -448,6 +481,7 @@ pub struct LeaseBoardProjectionPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApplyBoardRecipientPayload {
     pub recipient_agent_id: String,
+    pub artifact: BoardArtifact,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

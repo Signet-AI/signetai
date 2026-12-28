@@ -96,6 +96,25 @@ const prepared = {
 	maxAttempts: 3,
 };
 const page = { limit: 1, cursor: null };
+const boardArtifact = {
+	author: localAuthor,
+	sourcePath: "post",
+	sourceParentPath: "thread",
+	sourceExternalId: "post",
+	sourceMtimeMs: 1,
+	capturedAt: now,
+	content: "body",
+	sourceMeta: {
+		threadId: "thread",
+		postId: "post",
+		topic: "topic",
+		authorAgentId: "other",
+		authorSessionKey: null,
+		authorHarness: null,
+		replyToPostId: null,
+		sourceMessageId: null,
+	},
+};
 
 const cases = [
 	{ op: "memory.remember", payload: { ...mutation, input: { input: input, transcript: null, supersede: null } } },
@@ -118,8 +137,8 @@ const cases = [
 	},
 	{ op: "memory.recordAccess", payload: { ...mutation, input: { memoryIds: [] } } },
 	{ op: "memory.applyEmbedding", payload: { ...mutation, input: { items: [] } } },
-	{ op: "memory.deduplicate", payload: { ...mutation, input: { keeper: memory, duplicates: [] } } },
-	{ op: "memory.forgetStaleBatch", payload: { ...mutation, input: { memories: [], reason: "value" } } },
+	{ op: "memory.deduplicate", payload: { ...mutation, input: { keeper: memory, duplicates: [], audit } } },
+	{ op: "memory.forgetStaleBatch", payload: { ...mutation, input: { memoryIds: [], audit } } },
 	{ op: "memory.setEmbeddingModel", payload: { ...mutation, input: { memories: [], model: null } } },
 	{ op: "memory.retireLegacyExtraction", payload: { ...mutation, input: { page: page } } },
 	{
@@ -133,7 +152,22 @@ const cases = [
 	{ op: "lineage.recordSessionCandidates", payload: { ...mutation, input: { candidates: [], injectedIds: [] } } },
 	{ op: "lineage.trackFts", payload: { ...mutation, input: { memoryIds: [] } } },
 	{ op: "lineage.sessionFeedback", payload: { ...mutation, input: { feedback: { memory: 0.5 } } } },
-	{ op: "memory.saveAggregate", payload: { ...mutation, input: { query: "value", input: input, premises: [] } } },
+	{
+		op: "memory.saveAggregate",
+		payload: {
+			...mutation,
+			input: {
+				query: "value",
+				input,
+				sourceUses: [],
+				key: "key",
+				contentHash: "hash",
+				normalizedContent: "answer",
+				scope: read.reader,
+				author: localAuthor,
+			},
+		},
+	},
 	{
 		op: "memory.commitCompaction",
 		payload: {
@@ -162,7 +196,7 @@ const cases = [
 	{ op: "head.publicationPlan", payload: { ...read, input: { revision: null } } },
 	{ op: "head.ackPublication", payload: { ...mutation, input: { revision: 1, contentHash: "value" } } },
 	{ op: "agent.setArchived", payload: { ...mutation, input: { archived: false } } },
-	{ op: "agent.archiveAndRemove", payload: { ...mutation, input: { reason: null } } },
+	{ op: "agent.archiveAndRemove", payload: { ...mutation, input: { changedBy: "operator" } } },
 	{ op: "agent.purgeBegin", payload: { ...mutation, input: { jobId: "value", removeRoster: false } } },
 	{ op: "agent.purgeNext", payload: { ...mutation, input: { jobId: "value", generation: 1, page: page } } },
 	{ op: "agent.purgeFinish", payload: { ...mutation, input: { jobId: "value", generation: 1, removedArtifacts: [] } } },
@@ -170,7 +204,7 @@ const cases = [
 	{ op: "agent.purgeStatus", payload: { ...read, input: { jobId: "value" } } },
 	{
 		op: "memory.retentionPage",
-		payload: { ...mutation, actor: scheduler, target: workspace, input: { cutoff: "value", cold: false, page: page } },
+		payload: { ...mutation, actor: scheduler, target: workspace, input: { cutoff: now, phase: "history", page } },
 	},
 	{
 		op: "job.admitDocument",
@@ -228,7 +262,10 @@ const cases = [
 		op: "job.leaseBoardProjection",
 		payload: { ...mutation, actor: scheduler, target: workspace, input: { lease: { token: "token", expiresAt } } },
 	},
-	{ op: "job.applyBoardRecipient", payload: { ...mutation, actor: boardActor, input: { recipientAgentId: "value" } } },
+	{
+		op: "job.applyBoardRecipient",
+		payload: { ...mutation, actor: boardActor, input: { recipientAgentId: "value", artifact: boardArtifact } },
+	},
 	{
 		op: "job.settleBoardProjection",
 		payload: { ...mutation, actor: boardActor, input: { outcome: { kind: "completed" } } },
@@ -537,6 +574,48 @@ test.each([
 		},
 	],
 ] as const)("binding preserves optional remember and repair selectors for %s", (op, input) => {
+	const handle = fixture();
+	try {
+		expect(() => handle.call(op, { ...mutation, operation: { op, input } }, mutation.requestId)).toThrow(
+			expect.objectContaining({ code: "UNSUPPORTED" }),
+		);
+	} finally {
+		handle.close();
+	}
+});
+
+test.each([
+	[
+		"memory.deduplicate",
+		{
+			keeper: { id: "memory" },
+			duplicates: [],
+			audit: { actor: "operator", actorType: "operator", reason: "duplicates" },
+		},
+	],
+	[
+		"memory.forgetStaleBatch",
+		{
+			memoryIds: ["memory"],
+			audit: { actor: "operator", actorType: "operator", reason: "stale" },
+			maxConfidence: 0.1,
+			maxAccessDays: 30,
+		},
+	],
+	[
+		"memory.saveAggregate",
+		{
+			query: "topic",
+			input: { content: "answer" },
+			sourceUses: [{ sourceKind: "memory", sourceId: "memory", sourcePath: null }],
+			key: "key",
+			contentHash: "hash",
+			normalizedContent: "answer",
+			scope: read.reader,
+			author: { credential: "local", userId: null },
+		},
+	],
+] as const)("binding preserves explicit audit and evidence for %s", (op, input) => {
 	const handle = fixture();
 	try {
 		expect(() => handle.call(op, { ...mutation, operation: { op, input } }, mutation.requestId)).toThrow(

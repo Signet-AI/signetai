@@ -242,6 +242,9 @@ pub struct EmbeddingUpdate {
     pub profile_id: String,
     pub model: String,
     pub vector: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub dimensions: Option<u32>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -507,8 +510,7 @@ pub struct HintLease {
 pub struct BoardLease {
     pub lease: LeaseWitness,
     pub scope: DomainScope,
-    pub thread_id: String,
-    pub post_id: String,
+    pub artifact: BoardArtifact,
     pub recipients: Vec<String>,
 }
 
@@ -1066,7 +1068,7 @@ pub struct MemoryMutationResult {
     pub superseded_by: Option<String>,
 }
 
-fn deserialize_present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
+pub(crate) fn deserialize_present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
     value: D,
 ) -> std::result::Result<Option<T>, D::Error> {
     T::deserialize(value).map(Some)
@@ -1457,4 +1459,174 @@ pub enum JobRepairActor {
     Operator,
     Agent,
     Daemon,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AggregateEvidenceUse {
+    pub source_kind: AggregateEvidenceKind,
+    pub source_id: String,
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AggregateEvidenceKind {
+    Memory,
+    OntologyClaim,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AggregateSaveResult {
+    pub memory: MemoryRevision,
+    pub saved: bool,
+    pub deduplicated: bool,
+    pub refreshed: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryDedupResult {
+    pub keeper_id: String,
+    pub removed: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryEmbeddingResult {
+    pub written: u64,
+    pub selected: u64,
+    pub cross_agent_hash_conflicts: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EmbeddingCommitConfig {
+    pub model: String,
+    pub dimensions: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub index_generation: Option<EmbeddingCommitGeneration>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum EmbeddingCommitGeneration {
+    Staging,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoardArtifact {
+    pub author: DomainWriteAuthor,
+    pub source_path: String,
+    pub source_parent_path: String,
+    pub source_external_id: String,
+    pub source_mtime_ms: f64,
+    pub captured_at: String,
+    pub content: String,
+    pub source_meta: BoardArtifactMeta,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoardArtifactMeta {
+    pub thread_id: String,
+    pub post_id: String,
+    pub topic: String,
+    pub author_agent_id: String,
+    pub author_session_key: Option<String>,
+    pub author_harness: Option<String>,
+    pub reply_to_post_id: Option<String>,
+    pub source_message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRemovalResult {
+    pub status: AgentRemovalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub mode: Option<AgentRemovalMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub rows: Option<std::collections::BTreeMap<String, u64>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRemovalStatus {
+    Removed,
+    NotFound,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRemovalMode {
+    Archive,
+    Purge,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RetentionPhase {
+    Tombstones,
+    History,
+    CompletedJobs,
+    DeadJobs,
+    CompletedCaptures,
+    DeadCaptures,
+    RecallTelemetry,
+    ColdMemories,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetentionPageResult {
+    pub progress: DomainProgress,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub session_recall_events_purged: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub graph_links_purged: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub embeddings_purged: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub tombstones_purged: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub history_purged: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub completed_jobs_purged: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub dead_jobs_purged: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub completed_transcript_capture_jobs_purged: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub dead_transcript_capture_jobs_purged: Option<u64>,
 }

@@ -86,12 +86,12 @@ fn purge_status(
 
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(SetAgentArchived, AgentArchive, "agent_remove"),
-    domain_registration!(ArchiveAndRemoveAgent, AgentArchive, "agent_remove"),
+    domain_registration!(ArchiveAndRemoveAgent, AgentRemovalResult, "agent_remove"),
     domain_registration!(BeginAgentPurge, PurgeProgress, "operator_job"),
     domain_registration!(NextAgentPurge, PurgeProgress, "operator_job"),
     domain_registration!(FinishAgentPurge, PurgeProgress, "operator_job"),
     domain_registration!(FailAgentPurge, PurgeProgress, "operator_job"),
-    domain_registration!(RetainMemoryPage, DomainProgress, "agent_remove"),
+    domain_registration!(RetainMemoryPage, RetentionPageResult, "agent_remove"),
     domain_registration!(
         Read,
         DomainReadOperation,

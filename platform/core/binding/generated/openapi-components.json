@@ -152,6 +152,112 @@
       "title": "AgentPolicyResult",
       "type": "object"
     },
+    "AgentRemovalMode": {
+      "enum": [
+        "archive",
+        "purge"
+      ],
+      "title": "AgentRemovalMode",
+      "type": "string"
+    },
+    "AgentRemovalResult": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/AgentRemovalMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rows": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/components/schemas/AgentRemovalStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "AgentRemovalResult",
+      "type": "object"
+    },
+    "AgentRemovalStatus": {
+      "enum": [
+        "removed",
+        "not_found"
+      ],
+      "title": "AgentRemovalStatus",
+      "type": "string"
+    },
+    "AggregateEvidenceKind": {
+      "enum": [
+        "memory",
+        "ontology_claim"
+      ],
+      "title": "AggregateEvidenceKind",
+      "type": "string"
+    },
+    "AggregateEvidenceUse": {
+      "additionalProperties": false,
+      "properties": {
+        "sourceId": {
+          "type": "string"
+        },
+        "sourceKind": {
+          "$ref": "#/components/schemas/AggregateEvidenceKind"
+        },
+        "sourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sourceKind",
+        "sourceId"
+      ],
+      "title": "AggregateEvidenceUse",
+      "type": "object"
+    },
+    "AggregateSaveResult": {
+      "additionalProperties": false,
+      "properties": {
+        "deduplicated": {
+          "type": "boolean"
+        },
+        "memory": {
+          "$ref": "#/components/schemas/MemoryRevision"
+        },
+        "refreshed": {
+          "type": "boolean"
+        },
+        "saved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "memory",
+        "saved",
+        "deduplicated",
+        "refreshed"
+      ],
+      "title": "AggregateSaveResult",
+      "type": "object"
+    },
     "AllCompartments": {
       "enum": [
         "all"
@@ -292,12 +398,16 @@
     "ApplyBoardRecipientPayload": {
       "additionalProperties": false,
       "properties": {
+        "artifact": {
+          "$ref": "#/components/schemas/BoardArtifact"
+        },
         "recipientAgentId": {
           "type": "string"
         }
       },
       "required": [
-        "recipientAgentId"
+        "recipientAgentId",
+        "artifact"
       ],
       "title": "ApplyBoardRecipientPayload",
       "type": "object"
@@ -334,6 +444,9 @@
     "ArchiveAndRemoveAgentPayload": {
       "additionalProperties": false,
       "properties": {
+        "changedBy": {
+          "type": "string"
+        },
         "reason": {
           "type": [
             "string",
@@ -341,6 +454,9 @@
           ]
         }
       },
+      "required": [
+        "changedBy"
+      ],
       "title": "ArchiveAndRemoveAgentPayload",
       "type": "object"
     },
@@ -746,6 +862,12 @@
     "BeginAgentPurgePayload": {
       "additionalProperties": false,
       "properties": {
+        "changedBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "jobId": {
           "type": "string"
         },
@@ -1008,14 +1130,105 @@
       "title": "BlackBoxSessionSummary",
       "type": "object"
     },
-    "BoardLease": {
+    "BoardArtifact": {
       "additionalProperties": false,
       "properties": {
-        "lease": {
-          "$ref": "#/components/schemas/LeaseWitness"
+        "author": {
+          "$ref": "#/components/schemas/DomainWriteAuthor"
+        },
+        "capturedAt": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "sourceExternalId": {
+          "type": "string"
+        },
+        "sourceMeta": {
+          "$ref": "#/components/schemas/BoardArtifactMeta"
+        },
+        "sourceMtimeMs": {
+          "format": "double",
+          "type": "number"
+        },
+        "sourceParentPath": {
+          "type": "string"
+        },
+        "sourcePath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "author",
+        "sourcePath",
+        "sourceParentPath",
+        "sourceExternalId",
+        "sourceMtimeMs",
+        "capturedAt",
+        "content",
+        "sourceMeta"
+      ],
+      "title": "BoardArtifact",
+      "type": "object"
+    },
+    "BoardArtifactMeta": {
+      "additionalProperties": false,
+      "properties": {
+        "authorAgentId": {
+          "type": "string"
+        },
+        "authorHarness": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authorSessionKey": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "postId": {
           "type": "string"
+        },
+        "replyToPostId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceMessageId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "postId",
+        "topic",
+        "authorAgentId"
+      ],
+      "title": "BoardArtifactMeta",
+      "type": "object"
+    },
+    "BoardLease": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/components/schemas/BoardArtifact"
+        },
+        "lease": {
+          "$ref": "#/components/schemas/LeaseWitness"
         },
         "recipients": {
           "items": {
@@ -1025,16 +1238,12 @@
         },
         "scope": {
           "$ref": "#/components/schemas/DomainScope"
-        },
-        "threadId": {
-          "type": "string"
         }
       },
       "required": [
         "lease",
         "scope",
-        "threadId",
-        "postId",
+        "artifact",
         "recipients"
       ],
       "title": "BoardLease",
@@ -6575,19 +6784,23 @@
     "DeduplicateMemoryPayload": {
       "additionalProperties": false,
       "properties": {
+        "audit": {
+          "$ref": "#/components/schemas/JobRepairAudit"
+        },
         "duplicates": {
           "items": {
-            "$ref": "#/components/schemas/MemoryVersion"
+            "$ref": "#/components/schemas/MemoryCondition"
           },
           "type": "array"
         },
         "keeper": {
-          "$ref": "#/components/schemas/MemoryVersion"
+          "$ref": "#/components/schemas/MemoryCondition"
         }
       },
       "required": [
         "keeper",
-        "duplicates"
+        "duplicates",
+        "audit"
       ],
       "title": "DeduplicateMemoryPayload",
       "type": "object"
@@ -9546,6 +9759,48 @@
       ],
       "title": "Effect"
     },
+    "EmbeddingCommitConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "dimensions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indexGeneration": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/EmbeddingCommitGeneration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "model",
+        "dimensions"
+      ],
+      "title": "EmbeddingCommitConfig",
+      "type": "object"
+    },
+    "EmbeddingCommitGeneration": {
+      "enum": [
+        "staging"
+      ],
+      "title": "EmbeddingCommitGeneration",
+      "type": "string"
+    },
     "EmbeddingListRow": {
       "properties": {
         "authorUserId": {
@@ -9628,6 +9883,14 @@
       "properties": {
         "contentHash": {
           "type": "string"
+        },
+        "dimensions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "memory": {
           "$ref": "#/components/schemas/MemoryVersion"
@@ -10003,19 +10266,41 @@
     "ForgetStaleMemoryBatchPayload": {
       "additionalProperties": false,
       "properties": {
-        "memories": {
+        "audit": {
+          "$ref": "#/components/schemas/JobRepairAudit"
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxAccessDays": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "maxConfidence": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "memoryIds": {
           "items": {
-            "$ref": "#/components/schemas/MemoryVersion"
+            "type": "string"
           },
           "type": "array"
-        },
-        "reason": {
-          "type": "string"
         }
       },
       "required": [
-        "memories",
-        "reason"
+        "memoryIds",
+        "audit"
       ],
       "title": "ForgetStaleMemoryBatchPayload",
       "type": "object"
@@ -13335,6 +13620,52 @@
       "title": "MemoryCondition",
       "type": "object"
     },
+    "MemoryDedupResult": {
+      "additionalProperties": false,
+      "properties": {
+        "keeperId": {
+          "type": "string"
+        },
+        "removed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "keeperId",
+        "removed"
+      ],
+      "title": "MemoryDedupResult",
+      "type": "object"
+    },
+    "MemoryEmbeddingResult": {
+      "additionalProperties": false,
+      "properties": {
+        "crossAgentHashConflicts": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "selected": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "written": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "written",
+        "selected",
+        "crossAgentHashConflicts"
+      ],
+      "title": "MemoryEmbeddingResult",
+      "type": "object"
+    },
     "MemoryEntityAspect": {
       "additionalProperties": false,
       "properties": {
@@ -14367,6 +14698,16 @@
     "ModifyMemoryPayload": {
       "additionalProperties": false,
       "properties": {
+        "embeddingConfig": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/EmbeddingCommitConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "embeddingModelOnContentChange": {
           "type": [
             "string",
@@ -18192,22 +18533,127 @@
       "additionalProperties": false,
       "properties": {
         "cold": {
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "cutoff": {
           "type": "string"
         },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
+        },
+        "phase": {
+          "$ref": "#/components/schemas/RetentionPhase"
         }
       },
       "required": [
         "cutoff",
-        "cold",
+        "phase",
         "page"
       ],
       "title": "RetainMemoryPagePayload",
       "type": "object"
+    },
+    "RetentionPageResult": {
+      "additionalProperties": false,
+      "properties": {
+        "completedJobsPurged": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "completedTranscriptCaptureJobsPurged": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "deadJobsPurged": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "deadTranscriptCaptureJobsPurged": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "embeddingsPurged": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "graphLinksPurged": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "historyPurged": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "progress": {
+          "$ref": "#/components/schemas/DomainProgress"
+        },
+        "sessionRecallEventsPurged": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tombstonesPurged": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "progress"
+      ],
+      "title": "RetentionPageResult",
+      "type": "object"
+    },
+    "RetentionPhase": {
+      "enum": [
+        "tombstones",
+        "history",
+        "completed_jobs",
+        "dead_jobs",
+        "completed_captures",
+        "dead_captures",
+        "recall_telemetry",
+        "cold_memories"
+      ],
+      "title": "RetentionPhase",
+      "type": "string"
     },
     "RetireLegacyExtractionPayload": {
       "additionalProperties": false,
@@ -18287,23 +18733,49 @@
     "SaveAggregateMemoryPayload": {
       "additionalProperties": false,
       "properties": {
+        "author": {
+          "$ref": "#/components/schemas/DomainWriteAuthor"
+        },
+        "contentHash": {
+          "type": "string"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "input": {
           "$ref": "#/components/schemas/MemoryInput"
         },
-        "premises": {
-          "items": {
-            "$ref": "#/components/schemas/EvidenceRef"
-          },
-          "type": "array"
+        "key": {
+          "type": "string"
+        },
+        "normalizedContent": {
+          "type": "string"
         },
         "query": {
           "type": "string"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/ReaderInput"
+        },
+        "sourceUses": {
+          "items": {
+            "$ref": "#/components/schemas/AggregateEvidenceUse"
+          },
+          "type": "array"
         }
       },
       "required": [
         "query",
         "input",
-        "premises"
+        "sourceUses",
+        "key",
+        "contentHash",
+        "normalizedContent",
+        "scope",
+        "author"
       ],
       "title": "SaveAggregateMemoryPayload",
       "type": "object"
