@@ -25,6 +25,7 @@ const LINE_TERMINATOR = /[\r\u2028\u2029]/;
 const WHITESPACE = /\s/;
 const FENCE_WHITESPACE = /[ \t\r\n]*/y;
 const FENCE_NAMES = ["signet-memory-context", "signet-memory", "memory-context"] as const;
+const FENCE_CANDIDATE = /<\\?[ \t\r\n]*(?:\/[ \t\r\n]*)?([a-z-]*)/iy;
 const SPECULATION_CHARS = 4096;
 export const SNAPSHOT_RECORD_MAX_CHARS = 32 * 1024 * 1024;
 
@@ -258,6 +259,15 @@ class TurnHasher implements TextStage {
 	}
 }
 
+function nextFenceCandidate(text: string, from: number): number {
+	for (let lt = text.indexOf("<", from); lt >= 0; lt = text.indexOf("<", FENCE_CANDIDATE.lastIndex)) {
+		FENCE_CANDIDATE.lastIndex = lt;
+		const name = FENCE_CANDIDATE.exec(text)?.[1]?.toLowerCase();
+		if (FENCE_CANDIDATE.lastIndex === text.length || FENCE_NAMES.some((fence) => fence === name)) return lt;
+	}
+	return -1;
+}
+
 type FenceState =
 	| { readonly kind: "text" }
 	| { readonly kind: "lt" }
@@ -298,7 +308,7 @@ export class FenceStripper implements TextStage {
 		while (position < text.length) {
 			const state = this.state;
 			if (state.kind === "text") {
-				const lt = text.indexOf("<", position);
+				const lt = nextFenceCandidate(text, position);
 				const stop = lt < 0 ? text.length : lt;
 				if (this.depth === 0 && stop > position) this.next.write(text.slice(position, stop));
 				if (lt < 0) return;

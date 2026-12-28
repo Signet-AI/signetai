@@ -20,9 +20,10 @@ export function recordEvidenceTurns(
 	const stamp = "timestamp" in record ? record.timestamp : record.captured_at;
 	const timestamp = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
 	const normalized = (codex && stripInternalMemoryContext(codex)) || stripInternalMemoryContext(generic);
-	return transcriptTextToTurns(stripInternalMemoryContext(normalized))
-		.filter((turn) => turn.content.length > 0)
-		.map((turn) => ({ ...turn, ...(Number.isFinite(timestamp) ? { timestamp } : {}) }));
+	return transcriptTextToTurns(stripInternalMemoryContext(normalized)).map((turn) => ({
+		...turn,
+		...(Number.isFinite(timestamp) ? { timestamp } : {}),
+	}));
 }
 
 export function evidenceTurns(harness: string, transcript: string, raw?: string): readonly EvidenceTurn[] {
@@ -43,7 +44,7 @@ export function evidenceTurns(harness: string, transcript: string, raw?: string)
 			}
 		}
 	}
-	return records.length > 0 ? records : transcriptTextToTurns(transcript).filter((turn) => turn.content.length > 0);
+	return (records.length > 0 ? records : transcriptTextToTurns(transcript)).filter((turn) => turn.content.length > 0);
 }
 
 export function decodeEvidenceTurns(encoded: string): readonly EvidenceTurn[] {
@@ -60,7 +61,7 @@ export function decodeEvidenceTurns(encoded: string): readonly EvidenceTurn[] {
 				(timestamp === null || typeof timestamp === "number") &&
 				typeof content === "string"
 			) {
-				turns.push({ role, content, ...(timestamp === null ? {} : { timestamp }) });
+				if (content) turns.push({ role, content, ...(timestamp === null ? {} : { timestamp }) });
 				continue;
 			}
 		}

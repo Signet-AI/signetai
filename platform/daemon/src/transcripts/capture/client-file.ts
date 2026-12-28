@@ -398,7 +398,10 @@ export async function withClientTranscriptChunks<T>(
 		file: ClientTranscriptFileInfo,
 		read: (feed: (bytes: Buffer) => void) => Promise<ClientTranscriptStamp>,
 	) => Promise<T>,
-	chunkBytes = CLIENT_TRANSCRIPT_CHUNK_BYTES,
+	{
+		chunkBytes = CLIENT_TRANSCRIPT_CHUNK_BYTES,
+		signal,
+	}: { readonly chunkBytes?: number; readonly signal?: AbortSignal } = {},
 ): Promise<T> {
 	return withCheckedFile(path, options, async ({ handle, ...file }) => {
 		if (await checkFirstLine(handle, file, options.maxBytes, true)) throw oversizedTranscript("line");
@@ -408,6 +411,7 @@ export async function withClientTranscriptChunks<T>(
 			let size = 0;
 			let refused: ClientTranscriptRefusedError | undefined;
 			while (!refused && size <= file.sizeBytes) {
+				signal?.throwIfAborted();
 				const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, file.sizeBytes + 1 - size), size);
 				if (!bytesRead) break;
 				size += bytesRead;

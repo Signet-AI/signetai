@@ -17,17 +17,19 @@ type Incoming =
 			readonly kind: "request";
 			readonly token: string;
 			readonly holder: { request: ContentComputeRequest };
-	  };
+	  }
+	| { readonly kind: "cancel" };
 
 const port = parentPort;
 if (!port) throw new Error("Content compute requires a worker thread");
 const received = new Map<number, string[]>();
+const cancelled = new AbortController();
 
 async function run(id: number, token: string, holder: { request: ContentComputeRequest }): Promise<void> {
 	try {
 		attachLargeStrings(holder, token, received.get(id) ?? []);
 		received.delete(id);
-		const value = await runContentCompute(holder.request);
+		const value = await runContentCompute(holder.request, cancelled.signal);
 		const strings: string[] = [];
 		const replyToken = `\u0000content-compute:${randomUUID()}:`;
 		const result = detachLargeStrings({ result: value }, replyToken, strings);
@@ -48,6 +50,10 @@ async function run(id: number, token: string, holder: { request: ContentComputeR
 }
 
 port.on("message", (message: Incoming) => {
+	if (message.kind === "cancel") {
+		cancelled.abort();
+		return;
+	}
 	if (message.kind === "strings") {
 		received.set(message.id, stringFields(message, message.count));
 		return;

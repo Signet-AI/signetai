@@ -3741,6 +3741,39 @@ describe("transcript capture worker", () => {
 		).toEqual({ content: "User: new array turn\nAssistant: new reply" });
 	});
 
+	it("keeps deleted text out when every record left in the source is empty", async () => {
+		const session = "replayed-empty-source";
+		const source = join(sources, `${session}.jsonl`);
+		const watermark = "2026-06-20T10:00:00.000Z";
+		const capturedAt = "2026-06-20T10:01:00.000Z";
+		const record = { role: "user", content: "<memory-context>x</memory-context>", timestamp: watermark };
+		writeFileSync(source, `${JSON.stringify(record)}\ndeleted line one\ndeleted line two\n`);
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare(
+				"INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,phase,blocked,opened_at) VALUES ('agent-a',?,?,'complete',0,?)",
+			).run(session, watermark, capturedAt);
+		});
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "claude-code",
+			sessionKey: session,
+			sessionId: session,
+			project: null,
+			transcript: "",
+			transcriptPath: source,
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt,
+			endedAt: capturedAt,
+		});
+		if (!id) throw new Error("expected a capture job");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const rows = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT content FROM session_transcripts WHERE content LIKE '%deleted line%'").all(),
+		);
+		expect(rows).toEqual([]);
+	});
+
 	it("completes a job when deletion is admitted between canonical commit and skill scan", async () => {
 		const key = "deleted-before-skill-scan";
 		const path = join(sources, `${key}.jsonl`);

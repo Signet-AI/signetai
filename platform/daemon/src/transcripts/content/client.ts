@@ -17,6 +17,7 @@ import { type ClientTranscriptRefusal, ClientTranscriptRefusedError } from "../c
 
 const IDLE_TERMINATE_MS = 5_000;
 const MEMORY_SAMPLE_MS = 25;
+const CANCEL_GRACE_MS = 1_000;
 const MEBIBYTE = 1024 * 1024;
 const DEFAULT_MEMORY_LIMIT_BYTES = Math.min(8 * 1024 * MEBIBYTE, Math.floor(totalmem() / 2));
 
@@ -81,12 +82,28 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 		memoryWatch = null;
 	};
 
-	const discardWorker = (target: Worker): void => {
-		if (worker !== target) return;
+	const detachWorker = (target: Worker): boolean => {
+		if (worker !== target) return false;
 		worker = null;
 		clearIdle();
 		stopMemoryWatch();
-		void target.terminate();
+		return true;
+	};
+
+	const discardWorker = (target: Worker): void => {
+		if (detachWorker(target)) void target.terminate();
+	};
+
+	const releaseSourceReader = (target: Worker): void => {
+		if (!detachWorker(target)) return;
+		const terminate = (): void => {
+			clearTimeout(grace);
+			void target.terminate();
+		};
+		const grace = setTimeout(terminate, CANCEL_GRACE_MS);
+		grace.unref();
+		target.once("message", terminate);
+		target.postMessage({ kind: "cancel" });
 	};
 
 	const finish = (job: ComputeJob): void => {
@@ -168,7 +185,7 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 		if (active === job) {
 			const target = job.attached;
 			finish(job);
-			if (target) discardWorker(target);
+			if (target) (job.request.op === "source" ? releaseSourceReader : discardWorker)(target);
 			job.reject(reason);
 			pump();
 			return;

@@ -53,10 +53,11 @@ async function writeSnapshot(input: CanonicalSnapshotInput): Promise<{ readonly 
 
 export async function runContentOperation(
 	request: ContentComputeRequest,
+	signal?: AbortSignal,
 ): Promise<ContentComputeResults[ContentComputeRequest["op"]]> {
 	switch (request.op) {
 		case "source":
-			return readTranscriptSource(request.path, request.agentsDir, request.harness);
+			return readTranscriptSource(request.path, request.agentsDir, request.harness, { signal });
 		case "normalize":
 			return normalizeTranscript(request.harness, request.raw, request.transcript);
 		case "snapshot":
