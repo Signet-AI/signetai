@@ -97,6 +97,50 @@ const header = (agentId: string, project = "alpha", sessionKey: string | null = 
 	target: { kind: "agent", scope: { agentId, project, compartmentId: null, sessionKey } },
 });
 
+test("lineage invalidation stales only dependents in its exact scope", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const insert = db.prepare(
+			"INSERT INTO memories(id,agent_id,project,content,type,created_at,updated_at) VALUES (?,?,?,?,'fact',?,?)",
+		);
+		for (const [id, agent, project] of [
+			["premise", "writer", "alpha"],
+			["dependent", "writer", "alpha"],
+			["other-project", "writer", "beta"],
+			["neighbor-copy", "neighbor", "alpha"],
+		])
+			insert.run(id, agent, project, id, now, now);
+		for (const [id, agent] of [
+			["dependent", "writer"],
+			["other-project", "writer"],
+			["neighbor-copy", "neighbor"],
+		]) {
+			db.prepare(
+				"INSERT INTO derived_memory_sources(derived_memory_id,source_kind,source_id,agent_id,created_at) VALUES (?,'memory','premise',?,?)",
+			).run(id, agent, now);
+		}
+		const invalidate = (agent: string, project: string, requestId: string) =>
+			domainCall(handle, "lineage.invalidate", {
+				...header(agent, project),
+				requestId,
+				input: { evidence: { kind: "memory", id: "premise" } },
+			});
+		expect(invalidate("writer", "alpha", "invalidate-once")).toEqual({ changed: 1 });
+		expect(invalidate("writer", "alpha", "invalidate-once")).toEqual({ changed: 1 });
+		expect(() => invalidate("writer", "beta", "wrong-project")).toThrow("not_found");
+		expect(() => invalidate("neighbor", "alpha", "wrong-agent")).toThrow("not_found");
+		expect(db.prepare("SELECT id,stale_at FROM memories ORDER BY id").all()).toEqual([
+			{ id: "dependent", stale_at: now },
+			{ id: "neighbor-copy", stale_at: null },
+			{ id: "other-project", stale_at: null },
+			{ id: "premise", stale_at: null },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("only the matching fenced agent purge can admit transcript erasure", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

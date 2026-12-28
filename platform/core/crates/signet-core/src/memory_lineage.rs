@@ -580,6 +580,114 @@ fn validate_premise(
     Ok(kind)
 }
 
+fn lineage_source_kind(kind: &str) -> &str {
+    if kind == "attribute" {
+        "ontology_claim"
+    } else {
+        kind
+    }
+}
+
+fn authorize_invalidation(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &InvalidateMemoryLineagePayload,
+) -> Result<()> {
+    if permit.scope()?.session_key.is_some()
+        || input.evidence.id.trim().is_empty()
+        || input.evidence.id.len() > 4096
+    {
+        return Err(Error::Invalid("Invalid lineage invalidation target".into()));
+    }
+    validate_premise(
+        tx,
+        permit,
+        &LineagePremise {
+            kind: input.evidence.kind.clone(),
+            id: input.evidence.id.clone(),
+            source_path: None,
+        },
+        false,
+    )?;
+    Ok(())
+}
+
+fn mark_lineage_stale(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    source_kind: &str,
+    source_id: &str,
+    preserve_pinned: bool,
+    exact_project: bool,
+) -> Result<ChangedRows> {
+    let scope = permit.scope()?;
+    let rows = tx.query(
+        "UPDATE memories AS m SET stale_at=?1 WHERE m.agent_id=?2 AND m.id IN (
+          SELECT d.derived_memory_id FROM derived_memory_sources d
+          JOIN memories child ON child.id=d.derived_memory_id AND child.agent_id=d.agent_id
+          WHERE d.agent_id=?2 AND d.source_kind=?3 AND d.source_id=?4
+            AND child.compartment_id IS ?5 AND d.compartment_id IS child.compartment_id
+            AND (NOT ?6 OR child.project IS ?7) AND (NOT ?8 OR child.pinned=0)
+            AND child.is_deleted=0 AND child.stale_at IS NULL LIMIT 257) RETURNING id",
+        Params::Positional(&[
+            permit.now().into(),
+            scope.agent_id.as_str().into(),
+            source_kind.into(),
+            source_id.into(),
+            scope.compartment_id.into(),
+            i64::from(exact_project).into(),
+            scope.project.as_deref().into(),
+            i64::from(preserve_pinned).into(),
+        ]),
+    )?;
+    if rows.len() > 256 {
+        return Err(Error::LimitExceeded(
+            "Too many dependent memories to invalidate".into(),
+        ));
+    }
+    Ok(ChangedRows {
+        changed: rows.len() as u32,
+    })
+}
+
+fn invalidate_lineage(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &InvalidateMemoryLineagePayload,
+) -> Result<ChangedRows> {
+    let (kind, _, _) = evidence_kind(&input.evidence.kind)?;
+    mark_lineage_stale(
+        tx,
+        permit,
+        lineage_source_kind(kind),
+        &input.evidence.id,
+        false,
+        true,
+    )
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProposalInvalidation {
+    pub proposal_id: String,
+    pub memory_id: String,
+}
+
+fn invalidate_proposal(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ProposalInvalidation,
+) -> Result<ChangedRows> {
+    let exact = permit.scope()?.project.is_some()
+        || permit
+            .principal()
+            .ok_or(Error::AuthorityChanged)?
+            .allowed_projects()
+            .is_some();
+    mark_lineage_stale(tx, permit, "ontology_claim", &input.memory_id, false, exact)
+}
+
 fn link_premises(tx: &mut Tx<'_>, permit: &Permit, input: &EvidenceLink) -> Result<ChangedRows> {
     if input.premises.len() > 256 {
         return Err(Error::LimitExceeded("Too many lineage premises".into()));
@@ -620,11 +728,7 @@ fn link_premises(tx: &mut Tx<'_>, permit: &Permit, input: &EvidenceLink) -> Resu
         if kind == "memory" && premise.id == input.memory_id {
             return Err(Error::Invalid("A memory cannot cite itself".into()));
         }
-        let source_kind = if kind == "attribute" {
-            "ontology_claim"
-        } else {
-            kind
-        };
+        let source_kind = lineage_source_kind(kind);
         let added = tx.query("INSERT OR IGNORE INTO derived_memory_sources (derived_memory_id,source_kind,source_id,agent_id,created_at,compartment_id,source_path,dreaming_pass_id)
             VALUES (?,?,?,?,?,?,?,?) RETURNING source_id", Params::Positional(&[
                 input.memory_id.as_str().into(), source_kind.into(), premise.id.as_str().into(), scope.agent_id.as_str().into(), permit.now().into(),scope.compartment_id.map_or(Value::Null, Value::from),premise.source_path.as_deref().into(),pass.as_deref().into(),
@@ -1556,6 +1660,7 @@ fn write_temporal(tx: &mut Tx<'_>, permit: &Permit, input: &TemporalMemory) -> R
 parent_kernels! {
     "memory.commitCompaction", commit_memory_compaction_in_tx, CommitMemoryCompactionPayload, bool, "memory.commitCompaction", commit_compaction;
     "lineage.link", link_premises_in_tx, EvidenceLink, ChangedRows, "link_premises", link_premises;
+    "lineage.invalidateProposal", invalidate_proposal_in_tx, ProposalInvalidation, ChangedRows, "lineage.invalidateProposal", invalidate_proposal;
     "lineage.temporal", write_temporal_in_tx, TemporalMemory, ChangedRows, "write_temporal", write_temporal;
     "lineage.deleteSource", delete_source_lineage_in_tx, SourceDeletion, DomainProgress, "delete_source_lineage", delete_source_lineage;
     "lineage.detachTranscript", detach_transcript_in_tx, TranscriptDeletion, DomainProgress, "detach_transcript", detach_transcript;
@@ -1565,7 +1670,15 @@ parent_kernels! {
 }
 
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
-    domain_registration!(InvalidateMemoryLineage, ChangedRows, "memory_lineage"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        InvalidateMemoryLineage,
+        ChangedRows,
+        "memory_lineage",
+        authorize_invalidation,
+        invalidate_lineage
+    ),
     domain_registration!(RecordSessionCandidates, ChangedRows, "memory_lineage"),
     domain_registration!(TrackSessionFts, ChangedRows, "memory_lineage"),
     domain_registration!(RecordSessionFeedback, ChangedRows, "memory_lineage"),

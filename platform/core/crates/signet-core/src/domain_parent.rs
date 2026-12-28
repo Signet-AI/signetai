@@ -24,6 +24,8 @@ pub enum DomainParentOperation {
     CommitCompaction(CommitMemoryCompactionPayload),
     #[serde(rename = "lineage.link")]
     LinkPremises(EvidenceLink),
+    #[serde(rename = "lineage.invalidateProposal")]
+    InvalidateProposal(crate::memory_lineage::ProposalInvalidation),
     #[serde(rename = "lineage.temporal")]
     WriteTemporal(TemporalMemory),
     #[serde(rename = "lineage.deleteSource")]
@@ -120,19 +122,23 @@ fn proposal_lineage_permit(
     header: &DomainWriteHeader,
     proposal_id: &str,
     memory_id: &str,
+    invalidating: bool,
 ) -> Result<Permit<'static>> {
     let DomainTarget::Agent { scope } = &header.target else {
         return Err(Error::AuthorityChanged);
     };
     let row = tx.query(
-        "SELECT p.dreaming_pass_id FROM ontology_proposals p
-         JOIN entity_attributes a ON a.proposal_id=p.id AND a.agent_id=p.agent_id
+        "SELECT DISTINCT p.dreaming_pass_id FROM ontology_proposals p
+         JOIN entity_attributes a ON a.agent_id=p.agent_id
          JOIN memories m ON m.id=a.memory_id AND m.agent_id=a.agent_id
          WHERE p.id=?1 AND p.agent_id=?2 AND m.id=?3 AND m.project IS ?4 AND m.compartment_id IS ?5
-           AND p.compartment_id IS ?5 AND a.compartment_id IS ?5 AND p.status='pending' AND m.is_deleted=0",
+           AND p.compartment_id IS ?5 AND a.compartment_id IS ?5 AND p.status='pending'
+           AND ((NOT ?6 AND a.proposal_id=p.id AND m.is_deleted=0) OR (?6
+             AND p.operation IN ('archive_entity','archive_aspect','archive_claim_value','set_claim_value','supersede_claim_value','restore_claim_version')
+             AND (m.is_deleted=1 OR m.superseded_by IS NOT NULL)))",
         crate::Params::Positional(&[
             proposal_id.into(), scope.agent_id.as_str().into(), memory_id.into(),
-            scope.project.as_deref().into(), scope.compartment_id.into(),
+            scope.project.as_deref().into(), scope.compartment_id.into(), i64::from(invalidating).into(),
         ]),
     )?;
     if row.len() != 1 || scope.session_key.is_some() {
@@ -211,16 +217,23 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
         }
         LinkPremises(input) => {
             let permit = match input.proposal_id.as_deref() {
-                Some(id) => proposal_lineage_permit(tx, &header, id, &input.memory_id)?,
+                Some(id) => proposal_lineage_permit(tx, &header, id, &input.memory_id, false)?,
                 None => principal(tx, &header, MixedParent::Proposal)?,
             };
             result(crate::memory_lineage::link_premises_in_tx(
                 tx, &permit, &input,
             ))
         }
+        InvalidateProposal(input) => {
+            let permit =
+                proposal_lineage_permit(tx, &header, &input.proposal_id, &input.memory_id, true)?;
+            result(crate::memory_lineage::invalidate_proposal_in_tx(
+                tx, &permit, &input,
+            ))
+        }
         WriteTemporal(input) => {
             let permit = match input.proposal_id.as_deref() {
-                Some(id) => proposal_lineage_permit(tx, &header, id, &input.memory_id)?,
+                Some(id) => proposal_lineage_permit(tx, &header, id, &input.memory_id, false)?,
                 None if input.claim_edges.is_none() => {
                     principal(tx, &header, MixedParent::Proposal)?
                 }

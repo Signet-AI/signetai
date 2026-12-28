@@ -8026,6 +8026,23 @@
           "additionalProperties": false,
           "properties": {
             "input": {
+              "$ref": "#/components/schemas/ProposalInvalidation"
+            },
+            "op": {
+              "const": "lineage.invalidateProposal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
               "$ref": "#/components/schemas/TemporalMemory"
             },
             "op": {
@@ -17258,6 +17275,23 @@
         "page"
       ],
       "title": "PromoteDeferredCapturesPayload",
+      "type": "object"
+    },
+    "ProposalInvalidation": {
+      "additionalProperties": false,
+      "properties": {
+        "memoryId": {
+          "type": "string"
+        },
+        "proposalId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposalId",
+        "memoryId"
+      ],
+      "title": "ProposalInvalidation",
       "type": "object"
     },
     "ProposalMemoryEffect": {
