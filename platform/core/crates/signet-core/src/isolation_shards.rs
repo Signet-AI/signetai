@@ -754,13 +754,26 @@ pub fn reset_vector_shards_in_tx(
 }
 
 pub fn delete_vectors_in_tx(tx: &mut Tx<'_>, ids: &[String]) -> Result<()> {
+    delete_vectors(tx, ids, None)
+}
+
+pub(crate) fn delete_projection_vectors_in_tx(
+    tx: &mut Tx<'_>,
+    ids: &[String],
+    projection: &MaintenanceProjection,
+) -> Result<()> {
+    delete_vectors(tx, ids, Some(projection_name(projection)))
+}
+
+fn delete_vectors(tx: &mut Tx<'_>, ids: &[String], only: Option<&str>) -> Result<()> {
     for name in vector_tables(tx, "vec_embeddings*")? {
         let admission = name
             .strip_suffix("__admission_0")
             .or_else(|| name.strip_suffix("__admission_1"));
         match admission {
             Some(projection)
-                if ["vec_embeddings", "vec_embeddings_staging"].contains(&projection) =>
+                if ["vec_embeddings", "vec_embeddings_staging"].contains(&projection)
+                    && only.is_none_or(|expected| expected == projection) =>
             {
                 for id in ids {
                     run(
@@ -774,7 +787,10 @@ pub fn delete_vectors_in_tx(tx: &mut Tx<'_>, ids: &[String]) -> Result<()> {
             }
             Some(_) => {}
             None if ["vec_embeddings", "vec_embeddings_staging"].contains(&name.as_str())
-                || compartment_shard(&name).is_some() =>
+                && only.is_none_or(|expected| expected == name)
+                || compartment_shard(&name).is_some_and(|(projection, _)| {
+                    only.is_none_or(|expected| expected == projection)
+                }) =>
             {
                 for id in ids {
                     run(
@@ -791,8 +807,8 @@ pub fn delete_vectors_in_tx(tx: &mut Tx<'_>, ids: &[String]) -> Result<()> {
         for id in ids {
             run(
                 tx,
-                "DELETE FROM vector_shard_members WHERE projection IN ('vec_embeddings','vec_embeddings_staging') AND embedding_id=?",
-                &[id.as_str().into()],
+                "DELETE FROM vector_shard_members WHERE projection IN ('vec_embeddings','vec_embeddings_staging') AND embedding_id=?1 AND (?2 IS NULL OR projection=?2)",
+                &[id.as_str().into(), only.into()],
             )?;
         }
     }

@@ -704,7 +704,7 @@ pub struct CaptureCompletion {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceDeletion {
     pub source_id: String,
-    pub generation: u64,
+    pub generation: String,
     pub page: DomainPage,
 }
 
@@ -715,6 +715,9 @@ pub struct TranscriptDeletion {
     pub session_key: String,
     pub generation: u64,
     pub page: DomainPage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub changed_by: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

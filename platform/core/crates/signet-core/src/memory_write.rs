@@ -1948,22 +1948,7 @@ fn authorize_modify(_: &mut Tx<'_>, permit: &Permit, input: &ModifyMemoryPayload
 
 fn delete_old_embeddings(tx: &mut Tx<'_>, permit: &Permit, id: &str) -> Result<()> {
     let scope = permit.scope()?;
-    let params = [
-        id.into(),
-        scope.agent_id.as_str().into(),
-        nullable_compartment(scope.compartment_id),
-    ];
-    let ids = tx.query("SELECT id FROM embeddings WHERE source_type='memory' AND source_id=?1 AND agent_id=?2 AND compartment_id IS ?3
-        UNION SELECT id FROM embeddings_staging WHERE source_type='memory' AND source_id=?1 AND agent_id=?2 AND compartment_id IS ?3",Params::Positional(&params))?;
-    let ids = ids
-        .rows
-        .iter()
-        .filter_map(|r| r.first().and_then(Value::as_str).map(str::to_owned))
-        .collect::<Vec<_>>();
-    crate::isolation_shards::delete_vectors_in_tx(tx, &ids)?;
-    for table in ["embeddings", "embeddings_staging"] {
-        tx.execute(&format!("DELETE FROM {table} WHERE source_type='memory' AND source_id=?1 AND agent_id=?2 AND compartment_id IS ?3"),Params::Positional(&params))?;
-    }
+    crate::memory_lineage::purge_memory_vectors(tx, &scope.agent_id, scope.compartment_id, id)?;
     Ok(())
 }
 

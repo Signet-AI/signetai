@@ -4,16 +4,731 @@ use crate::domain_contract::*;
 use crate::domain_parent::parent_kernels;
 use crate::domain_types::*;
 use crate::executor::Tx;
+use crate::isolation_contract::IsolationErrorCode;
+use crate::{Error, Params, Value};
+
+fn not_found() -> Error {
+    Error::Isolation(IsolationErrorCode::NotFound)
+}
+
+fn scoped_memory(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    id: &str,
+    match_session: bool,
+) -> Result<crate::Rows> {
+    let scope = permit.scope()?;
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let resolved = crate::memory_write::resolve_mutation_scope_in_tx(
+        tx,
+        actor,
+        id,
+        Some(&scope.agent_id),
+        scope.project.as_deref(),
+    )?;
+    if !resolved.is_some_and(|resolved| {
+        resolved.project == scope.project && resolved.compartment_id == scope.compartment_id
+    }) {
+        return Err(not_found());
+    }
+    let rows = tx.query(
+        "SELECT * FROM memories WHERE id=?1 AND (?2 IS NULL OR source_id IN (?2,'session:'||?2))",
+        Params::Positional(&[
+            id.into(),
+            if match_session {
+                scope
+                    .session_key
+                    .as_deref()
+                    .map_or(Value::Null, Value::from)
+            } else {
+                Value::Null
+            },
+        ]),
+    )?;
+    if rows.is_empty() {
+        return Err(not_found());
+    }
+    Ok(rows)
+}
+
+fn check_version(rows: &crate::Rows, input: &MemoryVersion) -> Result<()> {
+    if rows
+        .first("version")
+        .and_then(Value::as_i64)
+        .and_then(|version| u64::try_from(version).ok())
+        != Some(input.version)
+    {
+        return Err(Error::Conflict("Memory version changed".into()));
+    }
+    Ok(())
+}
+
+fn erase_cold_rows(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> Result<ChangedRows> {
+    let scope = permit.scope()?;
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let removed = tx.query(
+        "DELETE FROM memories_cold WHERE memory_id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4
+          AND provenance_resolved=1 AND (COALESCE(json_extract(original_row_json,'$.visibility'),'global') IN ('global','project') OR ?5 OR author_user_id=?6)
+          AND (?7 IS NULL OR source_id IN (?7,'session:'||?7) OR cold_source_id IN (?7,'session:'||?7))
+          AND (COALESCE(json_extract(original_row_json,'$.version'),1)=?8 OR EXISTS (SELECT 1 FROM memories WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND version=?8)) RETURNING archive_id",
+        Params::Positional(&[
+            input.id.as_str().into(), scope.agent_id.as_str().into(),
+            scope.project.as_deref().map_or(Value::Null, Value::from), scope.compartment_id.map_or(Value::Null, Value::from),
+            i64::from(actor.local()).into(), actor.user_id().map_or(Value::Null, Value::from),
+            scope.session_key.as_deref().map_or(Value::Null, Value::from),
+            i64::try_from(input.version).map_err(|_| Error::Invalid("Invalid memory version".into()))?.into(),
+        ]),
+    )?;
+    Ok(ChangedRows {
+        changed: removed.len() as u32,
+    })
+}
+
+pub(crate) fn purge_memory_vectors(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    compartment: Option<i64>,
+    id: &str,
+) -> Result<u32> {
+    purge_vectors(tx, "memory", agent, id, Some(compartment))
+}
+
+fn purge_vectors(
+    tx: &mut Tx<'_>,
+    kind: &str,
+    agent: &str,
+    id: &str,
+    compartment: Option<Option<i64>>,
+) -> Result<u32> {
+    use crate::maintenance_contract::MaintenanceProjection;
+    let mut changed = 0;
+    for (table, projection) in [
+        ("embeddings", MaintenanceProjection::Embeddings),
+        (
+            "embeddings_staging",
+            MaintenanceProjection::EmbeddingsStaging,
+        ),
+    ] {
+        loop {
+            let prefix = format!("{id}:");
+            let batch = tx.query(&format!("SELECT id FROM {table} WHERE source_type=?1 AND agent_id=?2 AND (?3 IS NULL OR compartment_id IS ?4)
+                AND ((?1='memory' AND source_id=?5) OR (?1='source_chunk' AND source_id>=?6 AND source_id<?7)) LIMIT 128"), Params::Positional(&[
+                    kind.into(), agent.into(), compartment.map(|_| 1_i64).into(), compartment.flatten().into(), id.into(), prefix.as_str().into(), format!("{prefix}\u{ffff}").into(),
+                ]))?;
+            if batch.is_empty() {
+                break;
+            }
+            let ids = batch
+                .rows
+                .iter()
+                .map(|row| {
+                    row.first()
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .ok_or_else(|| Error::Invalid("Missing embedding ID".into()))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            crate::isolation_shards::delete_projection_vectors_in_tx(tx, &ids, &projection)?;
+            for id in ids {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE id=? AND agent_id=?"),
+                    Params::Positional(&[id.into(), agent.into()]),
+                )?;
+                changed += 1;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+fn erase_cold(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> Result<ChangedRows> {
+    let removed = erase_cold_rows(tx, permit, input)?;
+    if removed.changed == 0 {
+        return Ok(removed);
+    }
+    let scope = permit.scope()?;
+    let id = input.id.as_str();
+    let siblings = tx.query("SELECT agent_id FROM memories WHERE id=?1 UNION SELECT agent_id FROM memories_cold WHERE memory_id=?1", Params::Positional(&[id.into()]))?;
+    let owns_another_copy = siblings
+        .rows
+        .iter()
+        .any(|row| row.first().and_then(Value::as_str) == Some(scope.agent_id.as_str()));
+    if !owns_another_copy {
+        purge_dependents(tx, permit, "memory", id, 0)?;
+        tx.execute("DELETE FROM evidence_citations WHERE agent_id=?2 AND ((derived_kind='memory' AND derived_id=?1) OR (evidence_kind='memory' AND evidence_id=?1))", Params::Positional(&[id.into(), scope.agent_id.as_str().into()]))?;
+        purge_memory_children(tx, permit, id, siblings.is_empty())?;
+        crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
+    }
+    Ok(removed)
+}
+
+fn erase_memory(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> Result<ChangedRows> {
+    erase_memory_at_depth(tx, permit, input, true, 0)
+}
+
+fn erase_memory_at_depth(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &MemoryVersion,
+    match_session: bool,
+    depth: usize,
+) -> Result<ChangedRows> {
+    if depth >= 64 {
+        return Err(Error::LimitExceeded(
+            "Memory lineage is too deep to purge".into(),
+        ));
+    }
+    let row = scoped_memory(tx, permit, &input.id, match_session)?;
+    check_version(&row, input)?;
+    if row.first("pinned").and_then(Value::as_i64) == Some(1) {
+        return Err(Error::Conflict(
+            "Pinned memories cannot be purged by source deletion".into(),
+        ));
+    }
+    let scope = permit.scope()?;
+    let id = input.id.as_str();
+    let agent = scope.agent_id.as_str();
+    purge_dependents(tx, permit, "memory", id, depth + 1)?;
+    let attributes = tx.query(
+        "SELECT id FROM entity_attributes WHERE memory_id=? AND agent_id=? LIMIT 257",
+        Params::Positional(&[id.into(), agent.into()]),
+    )?;
+    if attributes.len() > 256 {
+        return Err(Error::LimitExceeded(
+            "Too many memory attributes to purge".into(),
+        ));
+    }
+    for row in &attributes.rows {
+        let attribute = row
+            .first()
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Invalid("Missing attribute ID".into()))?;
+        purge_dependents(tx, permit, "attribute", attribute, depth + 1)?;
+    }
+    erase_cold_rows(tx, permit, input)?;
+    let sibling = tx.query(
+        "SELECT 1 FROM memories_cold WHERE memory_id=?1 AND agent_id<>?2 LIMIT 1",
+        Params::Positional(&[id.into(), agent.into()]),
+    )?;
+    purge_memory_children(tx, permit, id, sibling.is_empty())?;
+    tx.execute(
+        "DELETE FROM memories WHERE id=? AND agent_id=?",
+        Params::Positional(&[id.into(), agent.into()]),
+    )?;
+    crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
+    Ok(ChangedRows { changed: 1 })
+}
+
+fn purge_memory_children(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    id: &str,
+    unambiguous: bool,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    let agent = scope.agent_id.as_str();
+    purge_memory_vectors(tx, agent, scope.compartment_id, id)?;
+    for (table, filter) in [
+        (
+            "aggregate_evidence_sources",
+            "(aggregate_memory_id=?1 OR (source_kind='memory' AND source_id=?1)) AND agent_id=?2",
+        ),
+        (
+            "aggregate_memory_sources",
+            "(aggregate_memory_id=?1 OR source_memory_id=?1) AND agent_id=?2",
+        ),
+        (
+            "derived_memory_sources",
+            "(derived_memory_id=?1 OR (source_kind='memory' AND source_id=?1)) AND agent_id=?2",
+        ),
+        ("entity_attributes", "memory_id=?1 AND agent_id=?2"),
+        ("memory_entity_mentions", "memory_id=?1 AND agent_id=?2"),
+        ("memory_hints", "memory_id=?1 AND agent_id=?2"),
+        ("memory_history", "memory_id=?1 AND agent_id=?2"),
+        ("path_feedback_events", "memory_id=?1 AND agent_id=?2"),
+        ("session_memories", "memory_id=?1 AND agent_id=?2"),
+        ("memory_thread_heads", "node_id=?1 AND agent_id=?2"),
+        (
+            "temporal_edges",
+            "subject_type='memory' AND subject_id=?1 AND agent_id=?2",
+        ),
+        (
+            "dreaming_evidence_consumption",
+            "source_kind='memory' AND source_id=?1 AND agent_id=?2",
+        ),
+        (
+            "dreaming_evidence_reviews",
+            "source_kind='memory' AND source_id=?1 AND agent_id=?2",
+        ),
+        (
+            "dreaming_evidence_exclusions",
+            "source_kind='memory' AND source_id=?1 AND agent_id=?2",
+        ),
+        (
+            "classification_assignments",
+            "target_kind='memory' AND target_id=?1 AND agent_id=?2",
+        ),
+    ] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE {filter}"),
+            Params::Positional(&[id.into(), agent.into()]),
+        )?;
+    }
+    if unambiguous {
+        for table in [
+            "document_memories",
+            "embedding_repair_backoff",
+            "legacy_markdown_chunks",
+            "memory_jobs",
+            "session_summary_memories",
+            "vector_shard_recall_rows",
+        ] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE memory_id=?"),
+                Params::Positional(&[id.into()]),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn purge_dependents(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    kind: &str,
+    id: &str,
+    depth: usize,
+) -> Result<()> {
+    let agent = permit.scope()?.agent_id.as_str();
+    let params = [agent.into(), kind.into(), id.into()];
+    let rows = tx.query("SELECT m.id,m.version,m.pinned,EXISTS(SELECT 1 FROM evidence_citations kept
+        WHERE kept.derived_kind='memory' AND kept.derived_id=m.id AND kept.agent_id=?1
+        AND (kept.evidence_kind<>?2 OR kept.evidence_id<>?3)) AS mixed
+        FROM evidence_citations c JOIN memories m ON m.id=c.derived_id AND m.agent_id=c.agent_id
+        WHERE c.derived_kind='memory' AND c.agent_id=?1 AND c.evidence_kind=?2 AND c.evidence_id=?3 LIMIT 257", Params::Positional(&params))?;
+    if rows.len() > 256 {
+        return Err(Error::LimitExceeded(
+            "Too many dependent memories to purge".into(),
+        ));
+    }
+    for index in 0..rows.len() {
+        let memory_id = rows
+            .value(index, "id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::Invalid("Missing dependent memory ID".into()))?;
+        if rows.value(index, "pinned").and_then(Value::as_i64) == Some(1)
+            || rows.value(index, "mixed").and_then(Value::as_i64) == Some(1)
+        {
+            scoped_memory(tx, permit, memory_id, false)?;
+            tx.execute("UPDATE memories SET stale_at=COALESCE(stale_at,?1) WHERE id=?2 AND agent_id=?3 AND pinned=0", Params::Positional(&[permit.now().into(),memory_id.into(),agent.into()]))?;
+            let source_kind = if kind == "attribute" {
+                "ontology_claim"
+            } else {
+                kind
+            };
+            tx.execute("DELETE FROM derived_memory_sources WHERE agent_id=? AND source_kind=? AND source_id=? AND derived_memory_id=?", Params::Positional(&[agent.into(),source_kind.into(),id.into(),memory_id.into()]))?;
+            tx.execute("DELETE FROM evidence_citations WHERE agent_id=? AND evidence_kind=? AND evidence_id=? AND derived_kind='memory' AND derived_id=?", Params::Positional(&[agent.into(),kind.into(),id.into(),memory_id.into()]))?;
+        } else {
+            let version = rows
+                .value(index, "version")
+                .and_then(Value::as_i64)
+                .and_then(|n| u64::try_from(n).ok())
+                .ok_or_else(|| Error::Invalid("Missing dependent memory version".into()))?;
+            erase_memory_at_depth(
+                tx,
+                permit,
+                &MemoryVersion {
+                    id: memory_id.into(),
+                    version,
+                },
+                false,
+                depth,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn purge_summary(tx: &mut Tx<'_>, permit: &Permit, input: &SummaryDeletion) -> Result<ChangedRows> {
+    let scope = permit.scope()?;
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let id = input.summary_id.as_str();
+    let agent = scope.agent_id.as_str();
+    let row = tx.query("SELECT source_ref,session_key,compartment_id FROM session_summaries WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND (?5 IS NULL OR session_key=?5)", Params::Positional(&[
+        id.into(),agent.into(),scope.project.as_deref().map_or(Value::Null,Value::from),scope.compartment_id.map_or(Value::Null,Value::from),scope.session_key.as_deref().map_or(Value::Null,Value::from),
+    ]))?;
+    if row.is_empty() {
+        return Err(not_found());
+    }
+    let labels = crate::isolation_admission::classifications_for_write_in_tx(
+        tx,
+        &crate::compartments::CompartmentWriteScope {
+            agent_id: agent,
+            source_id: row.first("source_ref").and_then(Value::as_str),
+            session_key: row.first("session_key").and_then(Value::as_str),
+            parent_compartment: scope.compartment_id,
+            principal_user_id: actor.audience_user(),
+            ..Default::default()
+        },
+    )?;
+    if tx.compartment_for(&labels, permit.now())? != scope.compartment_id {
+        return Err(Error::AuthorityChanged);
+    }
+    purge_dependents(tx, permit, "summary", id, 0)?;
+    tx.execute("DELETE FROM memories_cold WHERE (source_id=?1 OR cold_source_id=?1) AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND provenance_resolved=1",
+        Params::Positional(&[id.into(),agent.into(),scope.project.as_deref().map_or(Value::Null,Value::from),scope.compartment_id.map_or(Value::Null,Value::from)]))?;
+    for sql in [
+        "DELETE FROM session_summary_children WHERE parent_id=?1 OR child_id=?1",
+        "DELETE FROM session_summary_memories WHERE summary_id=?1",
+    ] {
+        tx.execute(sql, Params::Positional(&[id.into()]))?;
+    }
+    for sql in [
+        "DELETE FROM memory_thread_heads WHERE agent_id=?2 AND node_id=?1",
+        "DELETE FROM session_summaries WHERE id=?1 AND agent_id=?2",
+    ] {
+        tx.execute(sql, Params::Positional(&[id.into(), agent.into()]))?;
+    }
+    Ok(ChangedRows { changed: 1 })
+}
+
+fn evidence_kind(kind: &DomainEvidenceKind) -> Result<(&'static str, &'static str, &'static str)> {
+    match kind {
+        DomainEvidenceKind::Memory => Ok(("memory", "memories", "id")),
+        DomainEvidenceKind::Transcript => Ok(("transcript", "session_transcripts", "session_key")),
+        DomainEvidenceKind::Artifact => Ok(("artifact", "memory_artifacts", "source_path")),
+        DomainEvidenceKind::Summary => Ok(("summary", "session_summaries", "id")),
+        DomainEvidenceKind::Attribute | DomainEvidenceKind::Claim => {
+            Ok(("attribute", "entity_attributes", "id"))
+        }
+        DomainEvidenceKind::Document => Err(Error::Invalid("Unsupported lineage evidence".into())),
+    }
+}
+
+fn validate_premise(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    evidence: &EvidenceRef,
+) -> Result<&'static str> {
+    let scope = permit.scope()?;
+    let (kind, table, key) = evidence_kind(&evidence.kind)?;
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    if kind == "memory" {
+        let row = scoped_memory(tx, permit, &evidence.id, false)?;
+        if row.first("is_deleted").and_then(Value::as_i64) == Some(1)
+            || row.first("stale_at").and_then(Value::as_str).is_some()
+            || row.first("superseded_by").and_then(Value::as_str).is_some()
+        {
+            return Err(not_found());
+        }
+        return Ok(kind);
+    }
+    let params = [
+        evidence.id.as_str().into(),
+        scope.agent_id.as_str().into(),
+        scope.project.as_deref().map_or(Value::Null, Value::from),
+    ];
+    let rows = if kind == "attribute" {
+        tx.query("SELECT a.compartment_id,a.source_id,NULL AS session_key FROM entity_attributes a
+            JOIN entity_aspects p ON p.id=a.aspect_id AND p.agent_id=a.agent_id
+            JOIN entities e ON e.id=p.entity_id AND e.agent_id=a.agent_id
+            LEFT JOIN memories m ON m.id=a.memory_id WHERE a.id=?1 AND a.agent_id=?2 AND m.project IS ?3
+            AND a.status='active' AND a.superseded_by IS NULL AND a.archived_at IS NULL
+            AND p.status='active' AND p.archived_at IS NULL AND e.status='active' AND e.archived_at IS NULL
+            AND (a.memory_id IS NULL OR (m.agent_id=a.agent_id AND m.is_deleted=0 AND m.stale_at IS NULL AND m.superseded_by IS NULL))", Params::Positional(&params))?
+    } else {
+        let source = if kind == "summary" {
+            "source_ref"
+        } else {
+            "source_id"
+        };
+        tx.query(&format!("SELECT compartment_id,{source} AS source_id,session_key FROM {table} WHERE {key}=?1 AND agent_id=?2 AND project IS ?3"), Params::Positional(&params))?
+    };
+    if rows.len() != 1 {
+        return Err(not_found());
+    }
+    let labels = crate::isolation_admission::classifications_for_write_in_tx(
+        tx,
+        &crate::compartments::CompartmentWriteScope {
+            agent_id: &scope.agent_id,
+            source_id: rows.first("source_id").and_then(Value::as_str),
+            session_key: rows.first("session_key").and_then(Value::as_str),
+            parent_compartment: rows.first("compartment_id").and_then(Value::as_i64),
+            principal_user_id: actor.audience_user(),
+            ..Default::default()
+        },
+    )?;
+    for label in labels {
+        if tx.query("SELECT 1 FROM compartment_members WHERE compartment_id IS ? AND classification_id=?", Params::Positional(&[scope.compartment_id.map_or(Value::Null, Value::from),label.into()]))?.is_empty() {
+            return Err(Error::ClassifiedDestination);
+        }
+    }
+    Ok(kind)
+}
+
+fn link_premises(tx: &mut Tx<'_>, permit: &Permit, input: &EvidenceLink) -> Result<ChangedRows> {
+    if input.premises.len() > 256 {
+        return Err(Error::LimitExceeded("Too many lineage premises".into()));
+    }
+    scoped_memory(tx, permit, &input.memory_id, true)?;
+    let scope = permit.scope()?;
+    let mut changed = 0;
+    for premise in &input.premises {
+        let kind = validate_premise(tx, permit, premise)?;
+        if kind == "memory" && premise.id == input.memory_id {
+            return Err(Error::Invalid("A memory cannot cite itself".into()));
+        }
+        let source_kind = if kind == "attribute" {
+            "ontology_claim"
+        } else {
+            kind
+        };
+        let added = tx.query("INSERT OR IGNORE INTO derived_memory_sources (derived_memory_id,source_kind,source_id,agent_id,created_at,compartment_id)
+            VALUES (?,?,?,?,?,?) RETURNING source_id", Params::Positional(&[
+                input.memory_id.as_str().into(), source_kind.into(), premise.id.as_str().into(), scope.agent_id.as_str().into(), permit.now().into(),scope.compartment_id.map_or(Value::Null, Value::from),
+            ]))?;
+        tx.execute("INSERT OR IGNORE INTO evidence_citations (derived_kind,derived_id,agent_id,evidence_kind,evidence_id)
+            VALUES ('memory',?,?,?,?)", Params::Positional(&[
+                input.memory_id.as_str().into(),scope.agent_id.as_str().into(),kind.into(),premise.id.as_str().into(),
+            ]))?;
+        changed += added.len() as u32;
+    }
+    Ok(ChangedRows { changed })
+}
+
+struct CompactionWitness {
+    admitted: bool,
+    transcript: Option<EvidenceRef>,
+}
+
+fn timestamp(value: &str) -> Result<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map_err(|_| Error::Invalid("Invalid lineage timestamp".into()))
+}
+
+fn compaction_witness(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &CompactionInput,
+) -> Result<CompactionWitness> {
+    let scope = permit.scope()?;
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    if !actor.local()
+        && (input.author.user_id.as_deref() != actor.user_id()
+            || input.author.credential != actor.credential())
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    if input.summary.trim().is_empty()
+        || input.summary.len() > 2_000_000
+        || input.summary_id.trim().is_empty()
+        || input.summary_id.len() > 4096
+        || input.harness.trim().is_empty()
+        || input.harness.len() > 128
+    {
+        return Err(Error::Invalid("Invalid compaction summary".into()));
+    }
+    let mut witness = CompactionWitness {
+        admitted: true,
+        transcript: None,
+    };
+    let Some(session) = scope.session_key.as_deref() else {
+        return Ok(witness);
+    };
+    let canonical = session.strip_prefix("session:").unwrap_or(session);
+    let deletion = tx.query("SELECT project,blocked,phase,watermark,opened_at FROM session_transcript_deletions
+        WHERE agent_id=?1 AND session_key IN (?2,?3,'session:'||?3) ORDER BY session_key=?2 DESC LIMIT 2",
+        Params::Positional(&[scope.agent_id.as_str().into(), session.into(), canonical.into()]))?;
+    let project = scope.project.as_deref();
+    if !deletion.is_empty() {
+        if deletion.len() > 1 || deletion.first("project").and_then(Value::as_str) != project {
+            return Err(Error::Invalid(
+                "Compaction session is outside the resolved scope".into(),
+            ));
+        }
+        witness.admitted = false;
+        if let (Some(captured), Some(watermark), Some(opened)) = (
+            input.captured_at.as_deref(),
+            deletion.first("watermark").and_then(Value::as_str),
+            deletion.first("opened_at").and_then(Value::as_str),
+        ) {
+            witness.admitted = deletion.first("blocked").and_then(Value::as_i64) == Some(0)
+                && deletion.first("phase").and_then(Value::as_str) == Some("complete")
+                && timestamp(captured)? > timestamp(watermark)?
+                && timestamp(captured)? >= timestamp(opened)?;
+        }
+    }
+    let row = tx.query(
+        "SELECT project FROM session_transcripts WHERE agent_id=? AND session_key=?",
+        Params::Positional(&[scope.agent_id.as_str().into(), session.into()]),
+    )?;
+    if !row.is_empty() {
+        if row.first("project").and_then(Value::as_str) != project {
+            return Err(Error::Invalid(
+                "Compaction transcript is outside the resolved scope".into(),
+            ));
+        }
+        witness.transcript = Some(EvidenceRef {
+            kind: DomainEvidenceKind::Transcript,
+            id: session.into(),
+        });
+    }
+    Ok(witness)
+}
+
+fn authorize_compaction(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &CommitMemoryCompactionPayload,
+) -> Result<()> {
+    let witness = compaction_witness(tx, permit, &payload.input)?;
+    if !witness.admitted
+        && let Some(request) = permit.request_id()
+        && !tx
+            .query(
+                "SELECT 1 FROM core_request_results WHERE request_id=?",
+                Params::Positional(&[request.into()]),
+            )?
+            .is_empty()
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn compaction_head(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &CompactionInput,
+    node: &str,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    let project = scope
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let session = scope
+        .session_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let harness = input.harness.trim();
+    let thread = |separator: &str| match (project, session) {
+        (Some(p), Some(s)) => {
+            format!("project:{p}{separator}source:{s}{separator}harness:{harness}")
+        }
+        (None, Some(s)) => format!("source:{s}{separator}harness:{harness}"),
+        (Some(p), None) => format!("project:{p}{separator}harness:{harness}"),
+        (None, None) => format!("harness:{harness}"),
+    };
+    let mut sample = input
+        .summary
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut units = 0;
+    let mut end = 0;
+    for (offset, ch) in sample.char_indices() {
+        units += ch.len_utf16();
+        if units <= 237 {
+            end = offset + ch.len_utf8();
+        }
+        if units > 240 {
+            break;
+        }
+    }
+    if units > 240 {
+        sample = format!("{}...", sample[..end].trim_end());
+    }
+    tx.execute("INSERT INTO memory_thread_heads (agent_id,thread_key,label,project,session_key,source_type,source_ref,harness,node_id,latest_at,sample,updated_at)
+        VALUES (?,?,?,?,?,'compaction',?,?,?,?,?,?) ON CONFLICT(agent_id,thread_key) DO UPDATE SET label=excluded.label,project=excluded.project,session_key=excluded.session_key,
+        source_type=excluded.source_type,source_ref=excluded.source_ref,harness=excluded.harness,node_id=excluded.node_id,latest_at=excluded.latest_at,sample=excluded.sample,updated_at=excluded.updated_at
+        WHERE excluded.latest_at>=memory_thread_heads.latest_at", Params::Positional(&[
+        scope.agent_id.as_str().into(),thread("|").into(),thread("#").into(),scope.project.as_deref().map_or(Value::Null,Value::from),
+        scope.session_key.as_deref().map_or(Value::Null,Value::from),scope.session_key.as_deref().map_or(Value::Null,Value::from),
+        input.harness.as_str().into(),node.into(),permit.now().into(),sample.into(),permit.now().into(),
+    ]))?;
+    Ok(())
+}
+
+fn commit_compaction(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &CommitMemoryCompactionPayload,
+) -> Result<bool> {
+    let input = &payload.input;
+    let CompactionWitness {
+        admitted,
+        transcript,
+    } = compaction_witness(tx, permit, input)?;
+    if !admitted {
+        return Ok(false);
+    }
+    let scope = permit.scope()?;
+    let normalized = crate::normalization::normalize_and_hash_content(input.summary.clone());
+    let content = serde_json::from_value(serde_json::json!({
+        "content": input.summary, "memoryType": "session_summary", "who":"system",
+        "tags":format!("session,summary,{}", input.harness), "sourceId":scope.session_key,
+        "sourceType":input.harness,
+    }))
+    .map_err(|err| Error::Invalid(format!("Invalid compaction memory: {err}")))?;
+    let item = MemoryInsert {
+        id: input.summary_id.clone(),
+        input: Box::new(content),
+        author: input.author.clone(),
+        evidence: transcript.into_iter().collect(),
+        content_hash: normalized.content_hash,
+        normalized_content: Some(normalized.normalized_content),
+        extraction_status: None,
+        embedding_model: None,
+        extraction_model: None,
+        updated_by: Some("system".into()),
+        memory_kind: None,
+        evidence_meta: None,
+    };
+    crate::memory_write::insert_memory_in_tx(tx, permit, &item)?;
+    let node_id = match scope.session_key.as_deref() {
+        Some(session) => {
+            let key = serde_json::to_string(&[scope.agent_id.as_str(), session])
+                .map_err(|err| Error::Invalid(err.to_string()))?;
+            format!(
+                "{key}:compaction:{}",
+                timestamp(permit.now())?.timestamp_millis()
+            )
+        }
+        None => input.summary_id.clone(),
+    };
+    let count = i64::try_from(input.summary.encode_utf16().count().div_ceil(4))
+        .map_err(|_| Error::Invalid("Compaction summary too long".into()))?;
+    let node = tx.query("INSERT INTO session_summaries (id,project,depth,kind,content,token_count,earliest_at,latest_at,session_key,harness,agent_id,source_type,source_ref,meta_json,created_at,compartment_id,author_user_id)
+        SELECT ?1,m.project,0,'session',m.content,?2,?3,?3,?4,?5,m.agent_id,'compaction',?4,json_object('source','compaction-complete'),?3,m.compartment_id,m.author_user_id FROM memories m WHERE m.id=?6 AND m.agent_id=?7
+        ON CONFLICT(id) DO UPDATE SET content=excluded.content,token_count=excluded.token_count,latest_at=excluded.latest_at,compartment_id=excluded.compartment_id,author_user_id=excluded.author_user_id
+        WHERE session_summaries.agent_id=excluded.agent_id AND session_summaries.project IS excluded.project AND session_summaries.compartment_id IS excluded.compartment_id RETURNING compartment_id",
+        Params::Positional(&[node_id.as_str().into(),count.into(),permit.now().into(),scope.session_key.as_deref().map_or(Value::Null,Value::from),input.harness.as_str().into(),item.id.as_str().into(),scope.agent_id.as_str().into()]))?;
+    let compartment = node
+        .first("compartment_id")
+        .ok_or(Error::AuthorityChanged)?;
+    tx.execute("INSERT OR IGNORE INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id)
+        SELECT 'memory',?1,agent_id,'summary',id FROM session_summaries WHERE id=?2 AND agent_id=?3 AND project IS ?4", Params::Positional(&[
+        item.id.as_str().into(), node_id.as_str().into(), scope.agent_id.as_str().into(),scope.project.as_deref().map_or(Value::Null,Value::from),
+    ]))?;
+    if matches!(compartment, Value::Null) {
+        compaction_head(tx, permit, input, &node_id)?;
+    }
+    crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
+    Ok(true)
+}
 
 parent_kernels! {
-    "memory.commitCompaction", commit_memory_compaction_in_tx, CommitMemoryCompactionPayload, bool, "memory.commitCompaction";
-    "lineage.link", link_premises_in_tx, EvidenceLink, ChangedRows, "link_premises";
+    "memory.commitCompaction", commit_memory_compaction_in_tx, CommitMemoryCompactionPayload, bool, "memory.commitCompaction", commit_compaction;
+    "lineage.link", link_premises_in_tx, EvidenceLink, ChangedRows, "link_premises", link_premises;
     "lineage.temporal", write_temporal_in_tx, TemporalMemory, ChangedRows, "write_temporal";
     "lineage.deleteSource", delete_source_lineage_in_tx, SourceDeletion, DomainProgress, "delete_source_lineage";
     "lineage.detachTranscript", detach_transcript_in_tx, TranscriptDeletion, DomainProgress, "detach_transcript";
-    "memory.purge", purge_memory_in_tx, MemoryVersion, ChangedRows, "purge_memory";
-    "memory.purgeCold", purge_cold_memory_in_tx, MemoryVersion, ChangedRows, "purge_cold_memory";
-    "lineage.purgeSummary", purge_summary_in_tx, SummaryDeletion, ChangedRows, "purge_summary";
+    "memory.purge", purge_memory_in_tx, MemoryVersion, ChangedRows, "purge_memory", erase_memory;
+    "memory.purgeCold", purge_cold_memory_in_tx, MemoryVersion, ChangedRows, "purge_cold_memory", erase_cold;
+    "lineage.purgeSummary", purge_summary_in_tx, SummaryDeletion, ChangedRows, "purge_summary", purge_summary;
 }
 
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
@@ -22,7 +737,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(TrackSessionFts, ChangedRows, "memory_lineage"),
     domain_registration!(RecordSessionFeedback, ChangedRows, "memory_lineage"),
     domain_registration!(SaveAggregateMemory, AggregateSaveResult, "memory_lineage"),
-    domain_registration!(CommitMemoryCompaction, bool, "session_compaction_summary"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        CommitMemoryCompaction,
+        bool,
+        "session_compaction_summary",
+        authorize_compaction,
+        commit_compaction
+    ),
     domain_registration!(
         PurgeAuthoredMemoryPage,
         AuthoredPurgeProgress,
