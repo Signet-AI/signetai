@@ -23,7 +23,9 @@ fn authorize_retry_dead(
     }
     let scope = permit.scope()?;
     let row = tx.query(
-        "SELECT 1 FROM transcript_capture_jobs WHERE id=? AND agent_id=? AND project IS ? AND compartment_id IS ? AND session_key IS ?",
+        "SELECT EXISTS(SELECT 1 FROM session_transcript_deletions d
+                     WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0) AS blocked
+         FROM transcript_capture_jobs j WHERE id=? AND agent_id=? AND project IS ? AND compartment_id IS ? AND session_key IS ?",
         Params::Positional(&[
             input.job_id.as_str().into(),
             scope.agent_id.as_str().into(),
@@ -34,6 +36,9 @@ fn authorize_retry_dead(
     )?;
     if row.is_empty() {
         return Err(Error::Isolation(IsolationErrorCode::NotFound));
+    }
+    if row.first("blocked").and_then(Value::as_i64) != Some(0) {
+        return Err(Error::AuthorityChanged);
     }
     Ok(())
 }

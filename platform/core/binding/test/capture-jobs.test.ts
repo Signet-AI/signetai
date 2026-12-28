@@ -67,6 +67,17 @@ test("retryDead requires the exact reason and scope before requeuing a dead capt
 			"SELECT status, attempts, error, next_attempt_at FROM transcript_capture_jobs WHERE id = 'job'",
 		);
 		expect(row.get()).toEqual({ status: "dead", attempts: 3, error: "refused", next_attempt_at: null });
+		db.prepare("INSERT INTO session_transcript_deletions(agent_id, session_key, watermark) VALUES (?, ?, ?)").run(
+			"capture-agent",
+			"session",
+			now,
+		);
+		expect(() => call("refused")).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		expect(row.get()).toEqual({ status: "dead", attempts: 3, error: "refused", next_attempt_at: null });
+		db.prepare("UPDATE session_transcript_deletions SET blocked=0 WHERE agent_id=? AND session_key=?").run(
+			"capture-agent",
+			"session",
+		);
 		const result = call("refused");
 		expect(result).toEqual({ jobId: "job", status: "pending", nextAttemptAt: null, reason: null });
 		expect(row.get()).toEqual({ status: "pending", attempts: 0, error: null, next_attempt_at: null });
