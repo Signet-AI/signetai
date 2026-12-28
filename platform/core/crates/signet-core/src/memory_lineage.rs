@@ -718,20 +718,19 @@ fn compaction_witness(
     Ok(witness)
 }
 
-fn authorize_compaction(
+fn authorize_compaction_replay(
     tx: &mut Tx<'_>,
     permit: &Permit,
     payload: &CommitMemoryCompactionPayload,
 ) -> Result<()> {
-    let witness = compaction_witness(tx, permit, &payload.input)?;
-    if !witness.admitted
-        && let Some(request) = permit.request_id()
+    if let Some(request) = permit.request_id()
         && !tx
             .query(
                 "SELECT 1 FROM core_request_results WHERE request_id=?",
                 Params::Positional(&[request.into()]),
             )?
             .is_empty()
+        && !compaction_witness(tx, permit, &payload.input)?.admitted
     {
         return Err(Error::AuthorityChanged);
     }
@@ -1577,7 +1576,7 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         CommitMemoryCompaction,
         bool,
         "session_compaction_summary",
-        authorize_compaction,
+        authorize_compaction_replay,
         commit_compaction
     ),
     domain_registration!(

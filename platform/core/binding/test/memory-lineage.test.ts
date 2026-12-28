@@ -27,6 +27,11 @@ test("compaction persists one scoped summary and replays without rewriting it", 
 		expect(commit("writer")).toBe(true);
 		expect(commit("writer")).toBe(true);
 		expect(() => commit("writer", "alpha", "Changed body.")).toThrow("request id");
+		db.exec(
+			"INSERT INTO session_transcript_deletions(agent_id,session_key,project,watermark,hard,phase) VALUES ('writer','shared','alpha','2026-12-27T00:00:00.000Z',1,'memories')",
+		);
+		expect(() => commit("writer")).toThrow("AUTHORITY_CHANGED");
+		db.exec("DELETE FROM session_transcript_deletions WHERE agent_id='writer' AND session_key='shared'");
 		expect(commit("neighbor")).toBe(true);
 		expect(
 			db
