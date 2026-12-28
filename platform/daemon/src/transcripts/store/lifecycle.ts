@@ -480,7 +480,8 @@ async function commitLiveTurns(
 			{ operation: "transcript-capture.commit-turn" },
 		);
 	} catch (error) {
-		if (projection.commit) throw error;
+		if (projection.commit || (error instanceof Error && "code" in error && error.code === "AUTHORITY_CHANGED"))
+			throw error;
 		if (!appended) {
 			await dbOwnerCaptureTransition(
 				owner,

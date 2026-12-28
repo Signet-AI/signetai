@@ -475,7 +475,12 @@ describe("transcript capture worker", () => {
 		await waitForPendingPromptCaptures(getDbAccessor(), "agent-a", "index-crash");
 		index.release();
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
-		const ctx = { reason: "test", actor: "operator", actorType: "operator" as const };
+		const ctx = {
+			principal: { kind: "local" } as const,
+			reason: "test",
+			actor: "operator",
+			actorType: "operator" as const,
+		};
 		expect(getDbAccessor().withWriteTx((db) => requeueDeadJobsInTx(db, ctx, { tables: ["capture"] }))).toMatchObject({
 			affected: 1,
 		});
@@ -1383,7 +1388,7 @@ describe("transcript capture worker", () => {
 		const requeued = getDbAccessor().withWriteTx((db) =>
 			requeueDeadJobsInTx(
 				db,
-				{ reason: "test", actor: "operator", actorType: "operator" },
+				{ principal: { kind: "local" } as const, reason: "test", actor: "operator", actorType: "operator" },
 				{ tables: ["capture"], ids: [held] },
 			),
 		);
@@ -1404,7 +1409,7 @@ describe("transcript capture worker", () => {
 		const submit = spyOn(owner, "submit").mockImplementation(
 			(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
 				if (request.kind === "transcript_capture_transition" && request.input.action === "commit-turn") {
-					const id = request.input.job.id;
+					const id = request.input.job.lease.jobId;
 					getSyncDbAccessor().withWriteTx((db) =>
 						db.prepare("DELETE FROM transcript_capture_jobs WHERE id = ?").run(id),
 					);
@@ -1521,7 +1526,7 @@ describe("transcript capture worker", () => {
 		const requeued = getDbAccessor().withWriteTx((db) =>
 			requeueDeadJobsInTx(
 				db,
-				{ reason: "test", actor: "operator", actorType: "operator" },
+				{ principal: { kind: "local" } as const, reason: "test", actor: "operator", actorType: "operator" },
 				{ tables: ["capture"], ids: [held] },
 			),
 		);
@@ -1559,7 +1564,7 @@ describe("transcript capture worker", () => {
 		const requeued = getDbAccessor().withWriteTx((db) =>
 			requeueDeadJobsInTx(
 				db,
-				{ reason: "test", actor: "operator", actorType: "operator" },
+				{ principal: { kind: "local" } as const, reason: "test", actor: "operator", actorType: "operator" },
 				{ tables: ["capture"], ids: [held] },
 			),
 		);
@@ -1775,7 +1780,7 @@ describe("transcript capture worker", () => {
 			const requeued = getDbAccessor().withWriteTx((db) =>
 				requeueDeadJobsInTx(
 					db,
-					{ reason: "test", actor: "operator", actorType: "operator" },
+					{ principal: { kind: "local" } as const, reason: "test", actor: "operator", actorType: "operator" },
 					{ tables: ["capture"], ids: [held] },
 				),
 			);
@@ -2441,11 +2446,16 @@ describe("transcript capture worker", () => {
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(false);
 		expect(existsSync(sourcePath)).toBe(true);
 
-		const ctx = { reason: "test", actor: "operator", actorType: "operator" as const };
+		const ctx = {
+			principal: { kind: "local" } as const,
+			reason: "test",
+			actor: "operator",
+			actorType: "operator" as const,
+		};
 		const foreign = getDbAccessor().withWriteTx((db) =>
 			requeueDeadJobsInTx(db, ctx, {
 				tables: ["capture"],
-				readScope: { reach: { kind: "own", agentId: "agent-b" }, projects: null, compartments: "all" },
+				readScope: captureReader("agent-b", "all", null),
 			}),
 		);
 		expect(foreign).toMatchObject({ affected: 0, totalMatching: 0 });
@@ -2457,7 +2467,7 @@ describe("transcript capture worker", () => {
 		const retried = getDbAccessor().withWriteTx((db) =>
 			requeueDeadJobsInTx(db, ctx, {
 				tables: ["capture"],
-				readScope: { reach: { kind: "own", agentId: "agent-a" }, projects: ["/repo"], compartments: "all" },
+				readScope: captureReader("agent-a", "all", ["/repo"]),
 			}),
 		);
 		expect(retried).toMatchObject({ affected: 1, capturesAffected: 1 });
@@ -2469,6 +2479,23 @@ describe("transcript capture worker", () => {
 		) as { content: string };
 		expect(stored.content).toContain("later turn");
 	});
+
+	function captureReader(agentId: string, compartments: "all" | number[], projects: string[] | null) {
+		return {
+			reach: { kind: "own", agentId },
+			projects,
+			compartments,
+			source: {
+				reader: {
+					principal: { kind: "local" },
+					requestedReach: { kind: "own", agentId },
+					projects,
+					now: new Date().toISOString(),
+					restrictions: compartments === "all" ? null : { compartments },
+				},
+			},
+		} as const;
+	}
 
 	it("counts and requeues quarantined captures only in sessions the reader can see", async () => {
 		const { countQuarantinedTranscriptCaptures } = await import("./worker");
@@ -2488,8 +2515,13 @@ describe("transcript capture worker", () => {
 			return created.id;
 		});
 		const scope = (compartments: "all" | number[], projects: string[] | null) =>
-			({ reach: { kind: "own", agentId: "agent-a" }, projects, compartments }) as const;
-		const ctx = { reason: "test", actor: "operator", actorType: "operator" as const };
+			captureReader("agent-a", compartments, projects);
+		const ctx = {
+			principal: { kind: "local" } as const,
+			reason: "test",
+			actor: "operator",
+			actorType: "operator" as const,
+		};
 		const visible = async (readScope: ReturnType<typeof scope>) => ({
 			count: await countQuarantinedTranscriptCaptures(getDbAccessor(), "agent-a", readScope),
 			preview: getDbAccessor().withWriteTx((db) =>
@@ -2531,7 +2563,7 @@ describe("transcript capture worker", () => {
 			return created.id;
 		});
 		const scope = (compartments: "all" | number[], projects: string[] | null) =>
-			({ reach: { kind: "own", agentId: "agent-a" }, projects, compartments }) as const;
+			captureReader("agent-a", compartments, projects);
 		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a")).toBe(2);
 		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", scope("all", null))).toBe(2);
 		expect(await countWaitingTranscriptCaptures(getDbAccessor(), "agent-a", scope("all", ["/elsewhere"]))).toBe(0);

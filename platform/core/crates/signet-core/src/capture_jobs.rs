@@ -3,7 +3,7 @@ use crate::domain_contract::*;
 use crate::domain_parent::parent_kernels;
 use crate::domain_types::*;
 use crate::executor::Tx;
-use crate::isolation_contract::IsolationErrorCode;
+use crate::isolation_contract::{IsolationErrorCode, RequestedReach};
 use crate::{Error, Params, Result, Value};
 use sha2::{Digest, Sha256};
 
@@ -1804,25 +1804,36 @@ fn requeue_quarantined(
         let mut reader = reader.clone();
         reader.now = permit.now().to_owned();
         let scope = resolve_reader_in_tx(tx, &reader)?;
-        let predicate = read_scope_sql(
-            "j",
-            &scope,
-            &ScopeColumns {
-                visibility: Some(None),
-                memory: Some(None),
-                session: Some(Some("session_key")),
-                source: Some(None),
-                ..Default::default()
-            },
-        )?;
+        let columns = ScopeColumns {
+            visibility: Some(None),
+            memory: Some(None),
+            session: Some(Some("session_key")),
+            source: Some(None),
+            ..Default::default()
+        };
+        let stored = read_scope_sql("t", &scope, &columns)?;
+        let session_row = "FROM session_transcripts t WHERE t.agent_id=j.agent_id AND t.session_key=j.session_key";
+        params.extend(stored.params);
+        if matches!(
+            scope.compartments(),
+            crate::isolation_scope::Compartments::All
+        ) && matches!(
+            scope.reach(),
+            RequestedReach::Own { .. } | RequestedReach::All
+        ) {
+            let pending = read_scope_sql("j", &scope, &columns)?;
+            clauses.push(format!(
+                "(EXISTS(SELECT 1 {session_row}{}) OR (NOT EXISTS(SELECT 1 {session_row}){}))",
+                stored.sql, pending.sql
+            ));
+            params.extend(pending.params);
+        } else {
+            clauses.push(format!("EXISTS(SELECT 1 {session_row}{})", stored.sql));
+        }
         if let Some(session) = &reader.session_key {
             clauses.push("j.session_key=?".into());
             params.push(session.as_str().into());
         }
-        if let Some(predicate) = predicate.sql.strip_prefix(" AND ") {
-            clauses.push(predicate.to_owned());
-        }
-        params.extend(predicate.params);
     }
     if let Some(ids) = input.ids.as_ref().filter(|ids| !ids.is_empty()) {
         clauses.push("j.id IN (SELECT value FROM json_each(?))".into());
