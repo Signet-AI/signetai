@@ -1,0 +1,78 @@
+import { expect, test } from "bun:test";
+import { createMigrationDb, migrationAt } from "./fixture.ts";
+
+const now = "2026-12-27T00:00:00.000Z";
+const tables = [
+	"memory_jobs",
+	"transcript_capture_jobs",
+	"board_posts",
+	"board_projection_recipients",
+	"agent_purge_progress",
+	"agent_purge_artifacts",
+];
+
+function artifacts(db: ReturnType<typeof createMigrationDb>): unknown {
+	return tables.map((table) => db.prepare("SELECT name, type FROM pragma_table_info(?) ORDER BY cid").all(table));
+}
+
+test("v205 preserves existing attempt caps and rows on upgrade and repeat", () => {
+	const upgraded = createMigrationDb();
+	const fresh = createMigrationDb();
+	try {
+		upgraded.migrate({ targetVersion: 204, now });
+		upgraded
+			.prepare(
+				"INSERT INTO memory_jobs (id, job_type, status, max_attempts, created_at, updated_at) VALUES ('doc-job', 'document_ingest', 'pending', 2, ?, ?)",
+			)
+			.run(now, now);
+		upgraded
+			.prepare(
+				"INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_id, transcript, captured_at, status, error, created_at, updated_at) VALUES ('capture', 'other', 'codex', 'session', 'evidence', ?, 'dead', 'legacy error', ?, ?)",
+			)
+			.run(now, now, now);
+		expect(upgraded.migrate({ now }).applied).toEqual([205]);
+		fresh.migrate({ now });
+		const once = artifacts(upgraded);
+		expect(once).toEqual(artifacts(fresh));
+		upgraded
+			.prepare(
+				"INSERT INTO agent_purge_progress (agent_id, job_id, generation, phase, updated_at) VALUES ('other', 'purge', 1, 'artifacts', ?)",
+			)
+			.run(now);
+		upgraded.exec(
+			"INSERT INTO agent_purge_artifacts (job_id, generation, artifact_key, kind, path) VALUES ('purge', 1, 'head', 'generated_head', 'MEMORY.md')",
+		);
+		migrationAt(205)(upgraded);
+		expect(
+			upgraded
+				.prepare(
+					"SELECT artifact_key, path, removed_at FROM agent_purge_artifacts WHERE job_id = 'purge' AND generation = 1",
+				)
+				.get(),
+		).toEqual({ artifact_key: "head", path: "MEMORY.md", removed_at: null });
+		expect(artifacts(upgraded)).toEqual(once);
+		expect(upgraded.migrate({ now }).applied).toEqual([]);
+		expect(
+			upgraded
+				.prepare("SELECT max_attempts, lease_generation, lease_expires_at FROM memory_jobs WHERE id='doc-job'")
+				.get(),
+		).toEqual({ max_attempts: 2, lease_generation: 0, lease_expires_at: null });
+		expect(
+			upgraded
+				.prepare(
+					"SELECT agent_id, transcript, status, error, failure_phase, next_attempt_at FROM transcript_capture_jobs WHERE id='capture'",
+				)
+				.get(),
+		).toEqual({
+			agent_id: "other",
+			transcript: "evidence",
+			status: "dead",
+			error: "legacy error",
+			failure_phase: null,
+			next_attempt_at: null,
+		});
+	} finally {
+		upgraded.close();
+		fresh.close();
+	}
+});

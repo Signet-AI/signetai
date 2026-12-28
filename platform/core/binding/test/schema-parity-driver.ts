@@ -21,7 +21,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198, 199, 200, 201, 202, 203, 204] as const;
+const addedVersions = [197, 198, 199, 200, 201, 202, 203, 204, 205] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",
@@ -32,9 +32,31 @@ const artifacts = addedVersions.flatMap((version) => {
 inspector.close();
 const owned = new Set([...artifacts, "idx_recovery_embeddings_duplicate"]);
 const addedVersionValues = new Set<string>(addedVersions.map(String));
-const addedColumns = new Map([
-	["transcript_capture_jobs", { column: "lifecycle_token", sql: ", lifecycle_token TEXT NOT NULL DEFAULT ''" }],
-	["embedding_index_state", { column: "projection_cursor_generation", sql: ", projection_cursor_generation INTEGER" }],
+const leaseColumns = ["lease_generation INTEGER NOT NULL DEFAULT 0", "lease_expires_at TEXT"];
+const addedColumns = new Map<string, readonly string[]>([
+	["memory_jobs", leaseColumns],
+	[
+		"transcript_capture_jobs",
+		[
+			"lifecycle_token TEXT NOT NULL DEFAULT ''",
+			"lease_token TEXT",
+			...leaseColumns,
+			"next_attempt_at TEXT",
+			"failure_phase TEXT",
+			"compartment_id INTEGER",
+		],
+	],
+	[
+		"board_posts",
+		[
+			"lease_token TEXT",
+			...leaseColumns,
+			"projection_attempts INTEGER NOT NULL DEFAULT 0",
+			"projection_next_attempt_at TEXT",
+			"projection_error TEXT",
+		],
+	],
+	["embedding_index_state", ["projection_cursor_generation INTEGER"]],
 ]);
 const artifactFreshness = {
 	current:
@@ -51,12 +73,13 @@ export function referenceCatalog(actual: Catalog): Catalog {
 						.map(([name, table]) => {
 							const added = addedColumns.get(name);
 							if (added) {
-								const index = table.columns.indexOf(added.column);
+								const removed = new Set(added.map((definition) => definition.split(" ")[0]));
+								const keep = (position: number) => !removed.has(table.columns[position]);
 								return [
 									name,
 									{
-										columns: table.columns.filter((_, position) => position !== index),
-										rows: table.rows.map((row) => row.filter((_, position) => position !== index)),
+										columns: table.columns.filter((_, position) => keep(position)),
+										rows: table.rows.map((row) => row.filter((_, position) => keep(position))),
 									},
 								];
 							}
@@ -84,7 +107,12 @@ export function referenceCatalog(actual: Catalog): Catalog {
 						sql: object.sql?.replace(artifactFreshness.current, artifactFreshness.reference) ?? null,
 					};
 				const added = object.type === "table" ? addedColumns.get(object.name) : undefined;
-				return added ? { ...object, sql: object.sql?.replace(added.sql, "") ?? null } : object;
+				return added
+					? {
+							...object,
+							sql: added.reduce<string | null>((sql, column) => sql?.replace(`, ${column}`, "") ?? null, object.sql),
+						}
+					: object;
 			}),
 		...(data === undefined ? {} : { data }),
 	};

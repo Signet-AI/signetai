@@ -57,4 +57,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(super::v204_relabel_admission::ARTIFACTS),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 205,
+        name: "Domain job leases and purge progress",
+        up: super::v205_domain_lifecycle::up,
+        artifacts: Some(super::v205_domain_lifecycle::ARTIFACTS),
+        foreign_keys_off: false,
+    },
 ];
