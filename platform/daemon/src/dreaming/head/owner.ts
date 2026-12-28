@@ -1,11 +1,17 @@
-import { dreamingPassPartition, type DreamingPartition } from "@signet/core-binding";
+import {
+	domainCall,
+	dreamingPassPartition,
+	type CoreHandle,
+	type HeadPublicationPlan,
+	type DreamingPartition,
+} from "@signet/core-binding";
 import { dreamingReadScope } from "../../recall/scope/read-scope";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { requireReadScope, attempt, type ReadScope, readScopeSql, redactCredentials } from "@signet/core";
 import { prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
-import { MEMORY_HEAD_MAX_TOKENS, type MemoryHeadCommitInput, type MemoryHeadRequest } from "./head";
+import { MEMORY_HEAD_MAX_TOKENS, nativeHeadInput, type MemoryHeadCommitInput, type MemoryHeadRequest } from "./head";
 import { readEpisodicSource, sourceIdCandidates, type EpisodicSourceRecord } from "../evidence/episodic-sources";
 
 import { renderDreamingEvidence } from "../evidence/evidence";
@@ -144,8 +150,7 @@ function isGenerated(db: WriteDb, content: string): boolean {
 		return false;
 	return generatedMarker.test(content.trim());
 }
-function publish(db: WriteDb, root: string, agentId: string, head: Head): void {
-	if (head.is_current !== 1) return;
+function writeProjection(db: WriteDb, root: string, { agentId, revision, content }: HeadPublicationPlan): void {
 	const target = agentId === "default" ? join(root, "MEMORY.md") : join(root, "agents", agentId, "MEMORY.md");
 	let existing = "";
 	if (existsSync(target)) {
@@ -155,21 +160,75 @@ function publish(db: WriteDb, root: string, agentId: string, head: Head): void {
 		if (!isGenerated(db, existing))
 			throw new Error("User-authored MEMORY.md preserved; remove or move it to allow generated projection");
 	}
-	const projection = `<!-- signet-generated-memory agent=${agentId} revision=${head.revision}; inspect only, use Signet for current context -->\n\n${redactCredentials(head.content)}\n`;
-	if ((head.content || existing) && existing !== projection) {
+	const projection = `<!-- signet-generated-memory agent=${agentId} revision=${revision}; inspect only, use Signet for current context -->\n\n${redactCredentials(content)}\n`;
+	if ((content || existing) && existing !== projection) {
 		mkdirSync(dirname(target), { recursive: true });
-		const temporary = `${target}.head-${head.revision}.tmp`;
+		const temporary = `${target}.head-${randomUUID()}.tmp`;
 		try {
-			writeFileSync(temporary, projection, "utf8");
+			writeFileSync(temporary, projection, { encoding: "utf8", flag: "wx" });
 			renameSync(temporary, target);
 		} finally {
 			rmSync(temporary, { force: true });
 		}
 	}
+}
 
-	db.prepare(
-		"UPDATE memory_head_publications SET status='completed', completed_at=? WHERE agent_id=? AND revision=? AND compartment_id IS NULL",
-	).run(new Date().toISOString(), agentId, head.revision);
+export function headTarget(agentId: string, compartmentId: number | null = null) {
+	return { agentId: requireMemoryHeadAgentId(agentId), compartmentId, project: null, sessionKey: null };
+}
+
+export function headReader(agentId: string, now: string) {
+	return {
+		principal: { kind: "local" } as const,
+		requestedReach: { kind: "own", agentId } as const,
+		projects: null,
+		now,
+	};
+}
+
+export function nativeHeadCommitCommand(db: WriteDb, input: MemoryHeadCommitInput, requestId: string, now: string) {
+	const agentId = requireMemoryHeadAgentId(input.agentId);
+	const partition = dreamingPassPartition(db, input.passId, agentId);
+	return {
+		op: "head.commit",
+		payload: {
+			requestId,
+			now,
+			deadlineMs: 5000,
+			actor: { kind: "principal", principal: { kind: "local" } },
+			target: { kind: "agent", scope: headTarget(agentId, partition.compartmentId) },
+			input: { input: nativeHeadInput(input) },
+		},
+	} as const;
+}
+
+export function publishMemoryHead(db: WriteDb, handle: CoreHandle, root: string, agentId: string, revision?: number) {
+	const now = new Date().toISOString();
+	const target = headTarget(agentId);
+	const reader = headReader(agentId, now);
+	const plan = domainCall(handle, "head.publicationPlan", { reader, target, input: { revision: revision ?? null } });
+	if (plan === null) {
+		const head = domainCall(handle, "head.read", { reader, target, input: {} });
+		return { ok: true, publication: head.status === "current" ? "completed" : "stale" };
+	}
+	try {
+		writeProjection(db, root, plan);
+		domainCall(handle, "head.ackPublication", {
+			requestId: randomUUID(),
+			now,
+			deadlineMs: 5000,
+			actor: { kind: "principal", principal: reader.principal },
+			target: { kind: "agent", scope: target },
+			input: { revision: plan.revision, contentHash: plan.hash },
+		});
+		return { ok: true, publication: "completed" };
+	} catch (error) {
+		return {
+			ok: false,
+			publication: "pending",
+			publicationError: error instanceof Error ? error.message : String(error),
+		};
+	}
 }
 
 const headEntryColumns = { memory: null, session: null, source: null } as const;
@@ -357,34 +416,13 @@ export function requireMemoryHeadAgentId(agentId: unknown): string {
 export function executeMemoryHead(
 	db: WriteDb,
 	root: string,
-	request: MemoryHeadRequest,
+	request: Extract<MemoryHeadRequest, { action: "read" | "inspect" }>,
 	dependencies?: Set<string>,
 ): Record<string, unknown> {
-	if (!["read", "inspect", "commit", "publish"].includes(request.action))
-		throw new Error("Unsupported memory head action");
-	const agentId = requireMemoryHeadAgentId(request.action === "commit" ? request.input.agentId : request.agentId);
-	const passId =
-		request.action === "commit" ? request.input.passId : request.action === "read" ? request.passId : undefined;
+	const agentId = requireMemoryHeadAgentId(request.agentId);
+	const passId = request.action === "read" ? request.passId : undefined;
 	const partition =
 		passId === undefined ? { agentId, compartmentId: null } : dreamingPassPartition(db, passId, agentId);
-	if (request.action === "commit") {
-		const result = commitCuratedMemoryHeadInDb(db, request.input);
-		if (result.ok === true && result.code === "COMMITTED" && partition.compartmentId === null) {
-			const next = currentHead(db, partition);
-			if (next == null) throw new Error("Committed head missing");
-			try {
-				publish(db, root, agentId, next);
-			} catch (error) {
-				return {
-					...result,
-					ok: false,
-					code: "PUBLICATION_PENDING",
-					error: error instanceof Error ? error.message : String(error),
-				};
-			}
-		}
-		return result;
-	}
 	const restrictedInspect = request.action === "inspect" && requireReadScope(request.readScope).compartments !== "all";
 	const head =
 		request.action === "inspect"
@@ -429,20 +467,6 @@ export function executeMemoryHead(
 				)
 				.get(agentId, head.revision),
 		);
-	if (request.action === "publish") {
-		if (publicationPending && head) {
-			try {
-				publish(db, root, agentId, head);
-			} catch (error) {
-				return {
-					ok: false,
-					publication: "pending",
-					publicationError: error instanceof Error ? error.message : String(error),
-				};
-			}
-		}
-		return { ok: true, publication: head?.is_current === 1 ? "completed" : "stale" };
-	}
 	const committed = passId === undefined ? null : committedEntries(db, partition, head?.revision_id ?? null).entries;
 	return {
 		agentId,

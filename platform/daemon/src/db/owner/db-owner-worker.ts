@@ -958,13 +958,8 @@ export function runDbOwnerWorker(): void {
 		}, context);
 		if (request.input.mode === "incremental-content") {
 			try {
-				const { executeMemoryHead } = await import("../../dreaming/head/owner");
-				const publication = withBusyRetry(() =>
-					executeMemoryHead(db, dirname(dirname(ownerDbPath)), {
-						action: "publish",
-						agentId: request.input.agentId,
-					}),
-				);
+				const { publishMemoryHead } = await import("../../dreaming/head/owner");
+				const publication = publishMemoryHead(db, coreHandle, dirname(dirname(ownerDbPath)), request.input.agentId);
 				if (publication.publication === "pending") {
 					console.warn(
 						`Dreaming pass ${request.input.passId} completed; MEMORY.md projection remains pending for agent ${request.input.agentId}`,
@@ -1785,7 +1780,15 @@ export function runDbOwnerWorker(): void {
 			return db.prepare("SELECT 1").get();
 		}
 		if (job.request.kind === "memory_head") {
-			const { executeMemoryHead, requireMemoryHeadAgentId } = await import("../../dreaming/head/owner");
+			const {
+				executeMemoryHead,
+				headReader,
+				headTarget,
+				memoryHeadInputError,
+				publishMemoryHead,
+				requireMemoryHeadAgentId,
+				nativeHeadCommitCommand,
+			} = await import("../../dreaming/head/owner");
 			const request = job.request.request;
 			if (request.action === "inspect") {
 				requireMemoryHeadAgentId(request.agentId);
@@ -1878,9 +1881,31 @@ export function runDbOwnerWorker(): void {
 				}
 				return result;
 			}
-			if (request.action === "read") return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+			const root = dirname(dirname(ownerDbPath));
+			const now = new Date().toISOString();
+			if (request.action === "read") {
+				const target = headTarget(request.agentId);
+				return domainCall(coreHandle, "head.read", {
+					reader: headReader(target.agentId, now),
+					target,
+					input: { passId: request.passId ?? null },
+				});
+			}
 			if (job.lane !== "write") throw new Error("Memory head mutation requires the write lane");
-			return withBusyRetry(() => executeMemoryHead(db, dirname(dirname(ownerDbPath)), request), context);
+			if (request.action === "publish") {
+				const result = publishMemoryHead(db, coreHandle, root, request.agentId);
+				context.committed = result.publication === "completed";
+				return result;
+			}
+			const command = nativeHeadCommitCommand(db, request.input, job.id, now);
+			const committed = domainCall(coreHandle, command.op, command.payload, ownerAdmission(command, job));
+			context.committed = true;
+			if (committed.code === "INVALID_HEAD") return { ...committed, ...memoryHeadInputError(request.input) };
+			if (committed.code !== "COMMITTED" || command.payload.target.scope.compartmentId !== null) return committed;
+			const publication = publishMemoryHead(db, coreHandle, root, request.input.agentId, committed.revision);
+			return publication.ok
+				? committed
+				: { ...committed, ok: false, code: "PUBLICATION_PENDING", error: publication.publicationError };
 		}
 		if (job.request.kind === "transaction") return executeTransaction(job.request.transaction.statements, context);
 		if (job.request.kind === "batch")
