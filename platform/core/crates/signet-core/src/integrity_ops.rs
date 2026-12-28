@@ -404,19 +404,22 @@ pub fn full_check_commit(
     })
 }
 
-fn remaining_objects(tx: &mut Tx<'_>, cursor: &str) -> Result<u64> {
+fn catalog_frontier(tx: &mut Tx<'_>, cursor: &str) -> Result<(Rows, u64)> {
     let rows = tx.query(
-        &format!("SELECT count(*) AS n FROM ({CATALOG}) WHERE cursor > ?"),
+        &format!("SELECT name, type, sql, rootpage, min(cursor) AS cursor, count(*) AS n FROM ({CATALOG}) WHERE cursor > ?"),
         Params::Positional(&[cursor.into()]),
     )?;
-    let telemetry = cursor < TELEMETRY_CURSOR
-        && !tx
-            .query(
-                "SELECT name FROM sqlite_schema WHERE type='table' AND name='telemetry_events'",
-                Params::None,
-            )?
-            .is_empty();
-    Ok(number(&rows, "n")? + u64::from(telemetry))
+    let remaining = number(&rows, "n")?;
+    let telemetry = if cursor < TELEMETRY_CURSOR {
+        tx.query(
+            "SELECT name, type, sql, rootpage, ? AS cursor FROM sqlite_schema WHERE type='table' AND name='telemetry_events'",
+            Params::Positional(&[TELEMETRY_CURSOR.into()]),
+        )?
+    } else {
+        Rows::default()
+    };
+    let count = remaining + u64::from(!telemetry.is_empty());
+    Ok((if remaining == 0 { telemetry } else { rows }, count))
 }
 
 fn share(limits: &MaintenanceBudget, parts: u64) -> MaintenanceBudget {
@@ -803,16 +806,16 @@ pub fn step_scan(
             cp.status,
             IntegrityCheckpointStatus::DegradedIntegrityUnverified
         );
-    let mut remaining =
-        remaining_objects(tx, &cp.cursor).map_err(|error| stage(error, "remaining frontier"))?;
+    let (mut rows, mut remaining) =
+        catalog_frontier(tx, &cp.cursor).map_err(|error| stage(error, "remaining frontier"))?;
     if cp.schema_version != i64::from(schema_version)
         || matches!(cp.status, IntegrityCheckpointStatus::Complete)
         || (sweep_degraded && remaining == 0)
     {
         let findings = std::mem::take(&mut cp.needs_integrity_check);
         cp = initial();
-        remaining = remaining_objects(tx, &cp.cursor)
-            .map_err(|error| stage(error, "remaining frontier"))?;
+        (rows, remaining) =
+            catalog_frontier(tx, &cp.cursor).map_err(|error| stage(error, "remaining frontier"))?;
         cp.needs_integrity_check = findings;
         if background && !cp.needs_integrity_check.is_empty() {
             cp.unverified_indexes = cp
@@ -833,13 +836,6 @@ pub fn step_scan(
         return Err(Error::Invalid(
             "Terminal checkpoint cannot run an integrity sweep".into(),
         ));
-    }
-    let mut rows = tx.query(
-        &format!("{CATALOG} AND (name || ':' || type)>? ORDER BY name||':'||type LIMIT 1"),
-        Params::Positional(&[cp.cursor.as_str().into()]),
-    )?;
-    if rows.is_empty() && cp.cursor.as_str() < TELEMETRY_CURSOR {
-        rows = tx.query("SELECT name, type, sql, rootpage, ? AS cursor FROM sqlite_schema WHERE type='table' AND name='telemetry_events'", Params::Positional(&[TELEMETRY_CURSOR.into()]))?;
     }
     let mut repair = None;
     let mut read_error = None;
