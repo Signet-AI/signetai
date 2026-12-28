@@ -369,6 +369,349 @@ fn settle_document(
     })
 }
 
+fn hint_witness(permit: &Permit) -> Result<&LeaseWitness> {
+    match permit.continuation() {
+        Some(DomainContinuation::Hints { lease }) => Ok(lease),
+        _ => Err(Error::AuthorityChanged),
+    }
+}
+
+fn authorize_enqueue_hints(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &EnqueueHintJobPayload,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    if scope.session_key.is_some() || !(1..=25).contains(&payload.attempt_cap) {
+        return Err(invalid("Invalid hint admission scope or cap"));
+    }
+    let rows = tx.query(
+        "SELECT id FROM memories WHERE id=? AND version=? AND agent_id=? AND project IS ? AND compartment_id IS ? AND is_deleted=0 AND superseded_by IS NULL AND visibility<>'archived'",
+        Params::Positional(&[payload.memory.id.as_str().into(),i64::try_from(payload.memory.version).map_err(|_|invalid("Invalid memory version"))?.into(),scope.agent_id.as_str().into(),scope.project.as_deref().into(),scope.compartment_id.into()]),
+    )?;
+    if rows.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn enqueue_hints(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &EnqueueHintJobPayload,
+) -> Result<JobAdmission> {
+    let id = payload.memory.id.as_str();
+    let current = tx.query("SELECT id,status FROM memory_jobs WHERE memory_id=? AND job_type='prospective_index' AND status IN ('pending','leased') ORDER BY created_at,id LIMIT 1",Params::Positional(&[id.into()]))?;
+    if let Some(job_id) = text(&current, "id") {
+        let status = if current.first("status").and_then(Value::as_str) == Some("leased") {
+            DomainJobStatus::Leased
+        } else {
+            DomainJobStatus::Pending
+        };
+        return Ok(JobAdmission {
+            job_id,
+            reused: true,
+            status,
+        });
+    }
+    let rows = tx.query(
+        "INSERT INTO memory_jobs(id,memory_id,job_type,status,payload,attempts,max_attempts,created_at,updated_at)
+         SELECT lower(hex(randomblob(16))),id,'prospective_index','pending',json_object('memoryId',id,'content',content),0,?1,?2,?2 FROM memories WHERE id=?3 RETURNING id",
+        Params::Positional(&[i64::from(payload.attempt_cap).into(),permit.now().into(),id.into()]),
+    )?;
+    Ok(JobAdmission {
+        job_id: text(&rows, "id").ok_or(Error::AuthorityChanged)?,
+        reused: false,
+        status: DomainJobStatus::Pending,
+    })
+}
+
+fn authorize_hint_lease(
+    _tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &LeaseHintJobPayload,
+) -> Result<()> {
+    check_lease(&payload.lease, permit.now())
+}
+
+fn job_scope(permit: &Permit) -> Option<&DomainScope> {
+    match permit.target() {
+        DomainTarget::Workspace => None,
+        DomainTarget::Agent { scope } => Some(scope),
+    }
+}
+
+fn load_hint(tx: &mut Tx<'_>, id: &str) -> Result<HintLease> {
+    let row=tx.query(
+        "SELECT j.lease_token,j.lease_generation,j.payload,j.attempts,j.max_attempts,m.id,m.version,m.content,m.agent_id,m.project,m.compartment_id
+         FROM memory_jobs j JOIN memories m ON m.id=j.memory_id WHERE j.id=? AND j.job_type='prospective_index' AND j.status='leased'",
+        Params::Positional(&[id.into()]),
+    )?;
+    let required = |name| text(&row, name).ok_or(Error::AuthorityChanged);
+    let number = |name| {
+        row.first(name)
+            .and_then(Value::as_i64)
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or(Error::AuthorityChanged)
+    };
+    Ok(HintLease {
+        lease: LeaseWitness {
+            job_id: id.into(),
+            target_id: required("id")?,
+            lease_token: required("lease_token")?,
+            generation: number("lease_generation")?,
+        },
+        scope: DomainScope {
+            agent_id: required("agent_id")?,
+            project: text(&row, "project"),
+            compartment_id: row.first("compartment_id").and_then(Value::as_i64),
+            session_key: None,
+        },
+        memory: MemoryVersion {
+            id: required("id")?,
+            version: number("version")?,
+        },
+        content: required("content")?,
+        attempts: count(&row, "attempts")?,
+        attempt_cap: count(&row, "max_attempts")?,
+        payload: text(&row, "payload"),
+    })
+}
+
+fn rehydrate_hint(tx: &mut Tx<'_>, permit: &Permit) -> Result<Option<HintLease>> {
+    let lease = load_hint(tx, &hint_witness(permit)?.job_id)?;
+    require_hint_version(tx, permit)?;
+    Ok(Some(lease))
+}
+
+fn lease_hint(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &LeaseHintJobPayload,
+) -> Result<Option<HintLease>> {
+    let scope = job_scope(permit);
+    let row=tx.query(
+        "UPDATE memory_jobs SET status='leased',leased_at=?1,updated_at=?1,lease_token=?2,lease_expires_at=?3,lease_generation=lease_generation+1,settled_request_id=NULL,attempts=attempts+1,
+         payload=CASE WHEN json_valid(payload) THEN json_set(payload,'$.leaseVersion',(SELECT version FROM memories WHERE id=memory_jobs.memory_id)) ELSE payload END
+         WHERE id=(SELECT j.id FROM memory_jobs j JOIN memories m ON m.id=j.memory_id
+         WHERE j.job_type='prospective_index' AND j.status='pending' AND j.attempts<j.max_attempts
+         AND (j.failed_at IS NULL OR unixepoch(?1)-unixepoch(j.failed_at)>MIN((1 << MIN(j.attempts,5))*5,120))
+         AND m.is_deleted=0 AND m.superseded_by IS NULL AND m.visibility<>'archived' AND trim(m.agent_id)<>''
+         AND NOT EXISTS(SELECT 1 FROM agents WHERE id=m.agent_id AND archived_at IS NOT NULL)
+         AND NOT EXISTS(SELECT 1 FROM agent_purge_progress WHERE agent_id=m.agent_id)
+         AND (?4 IS NULL OR (m.agent_id=?4 AND m.project IS ?5 AND m.compartment_id IS ?6 AND ?7 IS NULL))
+         ORDER BY j.created_at,j.id LIMIT 1) RETURNING id",
+        Params::Positional(&[permit.now().into(),payload.lease.token.as_str().into(),payload.lease.expires_at.as_str().into(),scope.map(|s|s.agent_id.as_str()).into(),scope.and_then(|s|s.project.as_deref()).into(),scope.and_then(|s|s.compartment_id).into(),scope.and_then(|s|s.session_key.as_deref()).into()]),
+    )?;
+    text(&row, "id").map(|id| load_hint(tx, &id)).transpose()
+}
+
+fn require_hint_version(tx: &mut Tx<'_>, permit: &Permit) -> Result<()> {
+    let row=tx.query(
+        "SELECT 1 FROM memory_jobs j JOIN memories m ON m.id=j.memory_id WHERE j.id=? AND m.visibility<>'archived' AND m.version=CASE WHEN json_valid(j.payload) THEN json_extract(j.payload,'$.leaseVersion') END",
+        Params::Positional(&[hint_witness(permit)?.job_id.as_str().into()]),
+    )?;
+    if row.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn authorize_renew_hint(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &RenewHintJobPayload,
+) -> Result<()> {
+    let witness = hint_witness(permit)?;
+    check_lease(
+        &LeaseInput {
+            token: witness.lease_token.clone(),
+            expires_at: payload.expires_at.clone(),
+        },
+        permit.now(),
+    )?;
+    require_hint_version(tx, permit)
+}
+
+fn renew_hint(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &RenewHintJobPayload,
+) -> Result<ChangedRows> {
+    let row=tx.query("UPDATE memory_jobs SET lease_expires_at=?1,updated_at=?2 WHERE id=?3 AND julianday(lease_expires_at)<julianday(?1) RETURNING id",
+        Params::Positional(&[payload.expires_at.as_str().into(),permit.now().into(),hint_witness(permit)?.job_id.as_str().into()]))?;
+    Ok(ChangedRows {
+        changed: u32::from(!row.is_empty()),
+    })
+}
+
+fn authorize_settle_hint(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &SettleHintJobPayload,
+) -> Result<()> {
+    if payload.hints.len() > 64
+        || payload
+            .hints
+            .iter()
+            .any(|hint| hint.trim().is_empty() || hint.len() > 1_200)
+    {
+        return Err(invalid("Invalid generated hints"));
+    }
+    require_hint_version(tx, permit)
+}
+
+fn settle_hint(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &SettleHintJobPayload,
+) -> Result<JobSettlement> {
+    let lease = hint_witness(permit)?;
+    let scope = permit.scope()?;
+    let labels = classifications_for_write_in_tx(
+        tx,
+        &CompartmentWriteScope {
+            agent_id: &scope.agent_id,
+            memory_id: Some(&lease.target_id),
+            parent_compartment: scope.compartment_id,
+            ..CompartmentWriteScope::default()
+        },
+    )?;
+    let compartment = tx.compartment_for(&labels, permit.now())?;
+    let hints =
+        serde_json::to_string(&payload.hints).map_err(|_| invalid("Invalid generated hints"))?;
+    tx.execute("INSERT OR IGNORE INTO memory_hints(id,memory_id,agent_id,hint,created_at,compartment_id) SELECT lower(hex(randomblob(16))),?1,?2,value,?3,?4 FROM json_each(?5)",
+        Params::Positional(&[lease.target_id.as_str().into(),scope.agent_id.as_str().into(),permit.now().into(),compartment.into(),hints.into()]))?;
+    tx.execute("UPDATE memory_jobs SET status='completed',completed_at=?1,updated_at=?1,leased_at=NULL,lease_token=NULL,lease_expires_at=NULL WHERE id=?2",Params::Positional(&[permit.now().into(),lease.job_id.as_str().into()]))?;
+    Ok(JobSettlement {
+        job_id: lease.job_id.clone(),
+        status: DomainJobStatus::Completed,
+        next_attempt_at: None,
+        reason: None,
+    })
+}
+
+fn authorize_hint_reason(permit: &Permit, reason: &str) -> Result<()> {
+    hint_witness(permit)?;
+    if reason.trim().is_empty() || reason.len() > 4096 {
+        return Err(invalid("Invalid hint job reason"));
+    }
+    Ok(())
+}
+
+fn authorize_fail_hint(_tx: &mut Tx<'_>, permit: &Permit, p: &FailHintJobPayload) -> Result<()> {
+    authorize_hint_reason(permit, &p.reason)
+}
+fn authorize_release_hint(
+    _tx: &mut Tx<'_>,
+    permit: &Permit,
+    p: &ReleaseHintJobPayload,
+) -> Result<()> {
+    authorize_hint_reason(permit, &p.reason)
+}
+
+fn finish_hint(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    reason: &str,
+    failed: bool,
+) -> Result<JobSettlement> {
+    let job_id = hint_witness(permit)?.job_id.clone();
+    let row=tx.query(
+        "UPDATE memory_jobs SET status=CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'pending' END,
+         leased_at=NULL,lease_token=NULL,lease_expires_at=NULL,updated_at=?1,error=?2,
+         failed_at=CASE WHEN ?3 OR attempts>=max_attempts THEN ?1 ELSE failed_at END,
+         payload=CASE WHEN ?3 AND json_valid(payload) THEN json_set(payload,'$.lastError',?2) ELSE payload END
+         WHERE id=?4 RETURNING status,attempts",
+        Params::Positional(&[permit.now().into(),reason.into(),i64::from(failed).into(),job_id.as_str().into()]),
+    )?;
+    let dead = row.first("status").and_then(Value::as_str) == Some("dead");
+    let next_attempt_at = if failed && !dead {
+        let now = chrono::DateTime::parse_from_rfc3339(permit.now())
+            .map_err(|_| invalid("Invalid hint clock"))?;
+        let delay = ((1_i64 << count(&row, "attempts")?.min(5)) * 5).min(120) + 1;
+        Some(
+            (now + chrono::Duration::seconds(delay))
+                .to_utc()
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        )
+    } else {
+        None
+    };
+    Ok(JobSettlement {
+        job_id,
+        status: if dead {
+            DomainJobStatus::Dead
+        } else {
+            DomainJobStatus::Pending
+        },
+        next_attempt_at,
+        reason: Some(reason.into()),
+    })
+}
+
+fn fail_hint(tx: &mut Tx<'_>, permit: &Permit, p: &FailHintJobPayload) -> Result<JobSettlement> {
+    finish_hint(tx, permit, &p.reason, true)
+}
+fn release_hint(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    p: &ReleaseHintJobPayload,
+) -> Result<JobSettlement> {
+    finish_hint(tx, permit, &p.reason, false)
+}
+
+fn authorize_recover_hint(
+    _tx: &mut Tx<'_>,
+    _permit: &Permit,
+    payload: &RecoverHintJobsPayload,
+) -> Result<()> {
+    if !(1..=100).contains(&payload.page.limit)
+        || payload
+            .page
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.len() > 4096)
+    {
+        return Err(invalid("Invalid hint recovery page"));
+    }
+    Ok(())
+}
+
+fn recover_hint(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &RecoverHintJobsPayload,
+) -> Result<DomainProgress> {
+    let scope = job_scope(permit);
+    let rows=tx.query(
+        "UPDATE memory_jobs SET status=CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'pending' END,
+         leased_at=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,updated_at=?1,
+         failed_at=CASE WHEN attempts>=max_attempts THEN ?1 ELSE failed_at END,
+         error=CASE WHEN attempts>=max_attempts THEN COALESCE(error,'lease expired before completion') ELSE error END
+         WHERE id IN (SELECT j.id FROM memory_jobs j JOIN memories m ON m.id=j.memory_id WHERE j.job_type='prospective_index' AND j.status='leased'
+         AND (j.lease_expires_at IS NULL OR julianday(j.lease_expires_at)<=julianday(?1))
+         AND (?2 IS NULL OR (m.agent_id=?2 AND m.project IS ?3 AND m.compartment_id IS ?4 AND ?5 IS NULL))
+         AND (?6 IS NULL OR j.id>?6) ORDER BY j.id LIMIT ?7) RETURNING id",
+        Params::Positional(&[permit.now().into(),scope.map(|s|s.agent_id.as_str()).into(),scope.and_then(|s|s.project.as_deref()).into(),scope.and_then(|s|s.compartment_id).into(),scope.and_then(|s|s.session_key.as_deref()).into(),payload.page.cursor.as_deref().into(),i64::from(payload.page.limit).into()]),
+    )?;
+    let changed = u32::try_from(rows.len()).map_err(|_| invalid("Invalid hint recovery count"))?;
+    let complete = changed < payload.page.limit;
+    let cursor = (!complete)
+        .then(|| {
+            (0..rows.len())
+                .filter_map(|i| rows.value(i, "id").and_then(Value::as_str))
+                .max()
+                .map(str::to_owned)
+        })
+        .flatten();
+    Ok(DomainProgress {
+        changed,
+        cursor,
+        complete,
+    })
+}
+
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(
         Write,
@@ -401,13 +744,70 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         settle_document
     ),
     domain_registration!(DeleteDocumentJob, ChangedRows, "domain_job"),
-    domain_registration!(EnqueueHintJob, JobAdmission, "domain_job"),
-    domain_registration!(LeaseHintJob, Option<HintLease>, "domain_job"),
-    domain_registration!(RenewHintJob, ChangedRows, "domain_job"),
-    domain_registration!(SettleHintJob, JobSettlement, "domain_job"),
-    domain_registration!(ReleaseHintJob, JobSettlement, "domain_job"),
-    domain_registration!(FailHintJob, JobSettlement, "domain_job"),
-    domain_registration!(RecoverHintJobs, DomainProgress, "domain_job"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        EnqueueHintJob,
+        JobAdmission,
+        "domain_job",
+        authorize_enqueue_hints,
+        enqueue_hints
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        LeaseHintJob,
+        Option<HintLease>,
+        "domain_job",
+        authorize_hint_lease,
+        lease_hint,
+        rehydrate_hint
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        RenewHintJob,
+        ChangedRows,
+        "domain_job",
+        authorize_renew_hint,
+        renew_hint
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        SettleHintJob,
+        JobSettlement,
+        "domain_job",
+        authorize_settle_hint,
+        settle_hint
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        ReleaseHintJob,
+        JobSettlement,
+        "domain_job",
+        authorize_release_hint,
+        release_hint
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        FailHintJob,
+        JobSettlement,
+        "domain_job",
+        authorize_fail_hint,
+        fail_hint
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        RecoverHintJobs,
+        DomainProgress,
+        "domain_job",
+        authorize_recover_hint,
+        recover_hint
+    ),
     domain_registration!(CancelDomainJobs, JobRepairResult, "operator_job"),
     domain_registration!(RequeueDomainJobs, JobRepairResult, "operator_job"),
     domain_registration!(PruneDomainJobs, JobRepairResult, "operator_job"),

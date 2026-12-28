@@ -8,6 +8,83 @@ const principal = { kind: "local" } as const;
 const target = { kind: "agent", scope } as const;
 const head = { now, deadlineMs: 1_000 };
 
+test("expired prospective hint leases cannot settle after reallocation", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+			scope.agentId,
+			scope.agentId,
+			now,
+			now,
+		);
+		db.prepare(
+			"INSERT INTO memories(id,type,content,agent_id,project,created_at,updated_at,visibility) VALUES ('memory','fact','fact to index',?,?,?,?,'private')",
+		).run(scope.agentId, scope.project, now, now);
+		const enqueue = {
+			...head,
+			requestId: "enqueue",
+			actor: { kind: "principal", principal } as const,
+			target,
+			input: { memory: { id: "memory", version: 1 }, attemptCap: 3 },
+		};
+		const job = domainCall(handle, "job.enqueueHints", enqueue);
+		expect(domainCall(handle, "job.enqueueHints", enqueue)).toEqual(job);
+		const scheduler = { kind: "scheduler" } as const;
+		const lease = domainCall(handle, "job.leaseHints", {
+			...head,
+			requestId: "lease-1",
+			target,
+			actor: scheduler,
+			input: { lease: { token: "one", expiresAt } },
+		});
+		if (!lease) throw new Error("expected first lease");
+		const later = "2026-12-27T00:02:00.000Z";
+		expect(
+			domainCall(handle, "job.recoverHints", {
+				...head,
+				now: later,
+				requestId: "recover",
+				target,
+				actor: scheduler,
+				input: { page: { limit: 1, cursor: null } },
+			}).changed,
+		).toBe(1);
+		const replacement = domainCall(handle, "job.leaseHints", {
+			...head,
+			now: later,
+			requestId: "lease-2",
+			target,
+			actor: scheduler,
+			input: { lease: { token: "two", expiresAt: "2026-12-27T00:03:00.000Z" } },
+		});
+		if (!replacement) throw new Error("expected replacement lease");
+		const settlement = {
+			...head,
+			now: later,
+			requestId: "settle",
+			target,
+			actor: { kind: "continuation", continuation: { kind: "hints", lease: replacement.lease } } as const,
+			input: { hints: ["What fact should I remember?"] },
+		};
+		expect(() =>
+			domainCall(handle, "job.settleHints", {
+				...settlement,
+				actor: { kind: "continuation", continuation: { kind: "hints", lease: lease.lease } },
+			}),
+		).toThrow();
+		expect(db.prepare("SELECT hint FROM memory_hints").all()).toEqual([]);
+		const result = domainCall(handle, "job.settleHints", settlement);
+		expect(result.status).toBe("completed");
+		expect(domainCall(handle, "job.settleHints", settlement)).toEqual(result);
+		expect(db.prepare("SELECT hint, agent_id FROM memory_hints").all()).toEqual([
+			{ hint: "What fact should I remember?", agent_id: scope.agentId },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 for (const cap of [1, 2, 3]) {
 	test(`document admission and settlement honor the persisted attempt cap ${cap}`, () => {
 		const handle = open(":memory:", { now, networkFilesystem: false });
