@@ -175,7 +175,8 @@ describe("session transcript live turns", () => {
 		return getDbAccessor();
 	}
 
-	const author = { userId: null, credential: "system" } as const;
+	const author = { userId: null, credential: "local" } as const;
+	const principal = { kind: "local" } as const;
 
 	function stop(
 		sessionKey: string,
@@ -191,6 +192,7 @@ describe("session transcript live turns", () => {
 			project,
 			message,
 			author,
+			principal,
 		});
 	}
 
@@ -206,7 +208,7 @@ describe("session transcript live turns", () => {
 				capturedAt: new Date().toISOString(),
 				sourceFormat: "live",
 				turns: [{ role: "user", content }],
-				projection: { author, transcript: `User: ${content}` },
+				projection: { author, principal, transcript: `User: ${content}` },
 			},
 		} as const;
 	}
@@ -409,7 +411,7 @@ describe("session transcript live turns", () => {
 				);
 			}
 			expect(await stop("owner-session", "claude-code", null, "retried")).toBe(true);
-			expect(await captureTranscriptOwned(userTurn("owner-session", "claude-code", null, "again"))).toBe(true);
+			expect(await captureTranscriptOwned(userTurn("owner-session", "claude-code", "/repo", "again"))).toBe(true);
 			expect(await stop("owner-session", "claude-code", null, "retried")).toBe(true);
 			const row = await dbOwnerQuery<{ content: string; project: string; agent_id: string }>(
 				ownerStatement(

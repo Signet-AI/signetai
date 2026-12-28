@@ -549,7 +549,11 @@ describe("session control permissions in team mode", () => {
 					capturedAt: new Date().toISOString(),
 					sourceFormat: "live",
 					turns: [{ role: "user", content: "current generation" }],
-					projection: { author: { userId: null, credential: "system" }, transcript: "User: current generation" },
+					projection: {
+						author: { userId: null, credential: "local" },
+						principal: { kind: "local" },
+						transcript: "User: current generation",
+					},
 				},
 			}),
 		).toBe(true);
