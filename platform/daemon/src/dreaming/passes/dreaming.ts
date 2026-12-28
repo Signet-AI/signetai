@@ -269,7 +269,6 @@ export async function readDreamingHistoryLinePage(
 	);
 }
 
-import type { Database } from "bun:sqlite";
 import { watchAgentRelabel, readScopeSql, scopeReader } from "../../recall/scope/read-scope";
 import { evidenceLeasedByOtherPassesInScopes, releaseDreamingEvidenceLeasesInTx } from "../evidence/leases";
 import { createHash, randomUUID } from "node:crypto";
@@ -2462,7 +2461,7 @@ function writeDreamingTranscriptManifestInTx(
 			typeof speaker === "string" ? speaker : null,
 		);
 		if (compartmentId !== null) continue;
-		upsertThreadHead(db as unknown as Database, {
+		upsertThreadHead(db, {
 			agentId: entry.scope,
 			nodeId,
 			content,
