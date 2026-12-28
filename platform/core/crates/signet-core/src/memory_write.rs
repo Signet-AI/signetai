@@ -1514,55 +1514,13 @@ fn remember_supersede(
     compartment: Option<i64>,
     input: &MemoryInput,
 ) -> Result<String> {
-    let scope = permit.scope()?;
     let writer = author(permit)?;
-    let existing = tx.query("SELECT id,content,version,superseded_by FROM memories WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4
-        AND visibility=?5 AND scope IS ?6 AND is_deleted=0 AND (visibility='global' OR ?7 OR author_user_id=?8)
-        AND (?9 IS NULL OR source_id IN (?9,'session:'||?9))",Params::Positional(&[
-        supersede.memory.id.as_str().into(),scope.agent_id.as_str().into(),text(scope.project.as_deref()),nullable_compartment(compartment),
-        visibility(input).into(),text(input.scope.as_deref()),Value::Integer(i64::from(permit.principal().is_some_and(|p|p.local()))),
-        text(writer.user_id.as_deref()),text(scope.session_key.as_deref()),
-    ]))?;
-    if existing.is_empty() {
-        return Err(Error::Invalid(
-            "supersedes target rejected: not_found".into(),
-        ));
-    }
-    if existing
-        .first("superseded_by")
-        .and_then(Value::as_str)
-        .is_some()
-    {
-        return Err(Error::Invalid(
-            "supersedes target rejected: already superseded by another memory".into(),
-        ));
-    }
-    if supersede.memory.version.is_some_and(|v| {
-        existing
-            .first("version")
-            .and_then(Value::as_i64)
-            .and_then(|n| u64::try_from(n).ok())
-            != Some(v)
-    }) {
-        return Err(Error::Conflict(
-            "supersedes target rejected: version_conflict".into(),
-        ));
-    }
-    if !crate::isolation_classifications::supersede_audience_covers_in_tx(
-        tx,
-        &supersede.memory.id,
-        target,
-    )? {
-        return Err(Error::Conflict(
-            "supersedes target rejected: supersede_narrows_audience".into(),
-        ));
-    }
     let changed_by = writer
         .user_id
         .as_deref()
         .or(input.who.as_deref())
         .unwrap_or("daemon");
-    settle_supersede(
+    let result = supersede_transition(
         tx,
         permit,
         &SupersedeMemoryPayload {
@@ -1571,10 +1529,21 @@ fn remember_supersede(
             superseded_by: target.into(),
             reason: supersede.reason.clone(),
         },
-        &existing,
-        compartment,
+        Some((compartment, supersede.memory.version)),
     )?;
-    Ok("superseded".into())
+    match result.status.as_str() {
+        "superseded" => Ok(result.status),
+        "supersede_narrows_audience" | "version_conflict" => Err(Error::Conflict(format!(
+            "supersedes target rejected: {}",
+            result.status
+        ))),
+        "already_superseded" | "already_superseded_by_other" => Err(Error::Invalid(
+            "supersedes target rejected: already superseded by another memory".into(),
+        )),
+        _ => Err(Error::Invalid(
+            "supersedes target rejected: not_found".into(),
+        )),
+    }
 }
 
 fn invalidate_memory_derivatives(
@@ -2110,11 +2079,24 @@ fn supersede(
     permit: &Permit,
     input: &SupersedeMemoryPayload,
 ) -> Result<MemoryMutationResult> {
+    supersede_transition(tx, permit, input, None)
+}
+
+fn supersede_transition(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &SupersedeMemoryPayload,
+    created: Option<(Option<i64>, Option<u64>)>,
+) -> Result<MemoryMutationResult> {
     let id = &input.memory_id;
     let target = &input.superseded_by;
-    let row = fetch_mutation_row(tx, permit, id, true)?;
+    let row = fetch_mutation_row(tx, permit, id, created.is_none())?;
     let mut result = mutation_result(id, &row, "superseded");
-    if row.is_empty() {
+    let compartment = match created {
+        Some((compartment, _)) => compartment,
+        None => permit.scope()?.compartment_id,
+    };
+    if row.is_empty() || created.is_some() && row_int(&row, "compartment_id") != compartment {
         result.status = "not_found".into();
         return Ok(result);
     }
@@ -2127,13 +2109,17 @@ fn supersede(
     } else if row_int(&row, "is_deleted") == Some(1) {
         result.status = "deleted".into();
     } else if let Some(previous) = row_text(&row, "superseded_by") {
-        let current = crate::isolation_classifications::detach_narrowing_supersede_in_tx(
-            tx,
-            id,
-            "supersede",
-            id,
-            permit.now(),
-        )?;
+        let current = if created.is_some() {
+            Some(previous.into())
+        } else {
+            crate::isolation_classifications::detach_narrowing_supersede_in_tx(
+                tx,
+                id,
+                "supersede",
+                id,
+                permit.now(),
+            )?
+        };
         if current.is_some() {
             result.status = if previous == target {
                 "already_superseded"
@@ -2152,10 +2138,14 @@ fn supersede(
         result.status = "target_deleted".into();
     } else if !same_scope(&row, &successor) {
         result.status = "scope_mismatch".into();
+    } else if let Some((_, Some(version))) = created
+        && row_int(&row, "version").and_then(|value| u64::try_from(value).ok()) != Some(version)
+    {
+        result.status = "version_conflict".into();
     } else if !crate::isolation_classifications::supersede_audience_covers_in_tx(tx, id, target)? {
         result.status = "supersede_narrows_audience".into();
     } else {
-        settle_supersede(tx, permit, input, &row, permit.scope()?.compartment_id)?;
+        settle_supersede(tx, permit, input, &row, compartment)?;
         mutated(&mut result);
     }
     Ok(result)
