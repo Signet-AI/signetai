@@ -116,6 +116,31 @@ impl Permit<'_> {
     ) -> Result<Permit<'_>> {
         self.admit_row(tx, project, compartment_id, false)
     }
+    pub(crate) fn for_source_row(
+        &self,
+        tx: &mut Tx<'_>,
+        project: Option<String>,
+        compartment_id: Option<i64>,
+    ) -> Result<Permit<'_>> {
+        if !self.agent_erasure() {
+            return self.for_row(tx, project, compartment_id);
+        }
+        self.require_fresh()?;
+        let root = self.scope()?;
+        if root.project.is_some() || root.compartment_id.is_some() || root.session_key.is_some() {
+            return Err(Error::AuthorityChanged);
+        }
+        let scope = DomainScope {
+            agent_id: root.agent_id.clone(),
+            project,
+            compartment_id,
+            session_key: None,
+        };
+        scope_shape(&scope)?;
+        let mut child = scoped_permit(&DomainTarget::Agent { scope }, self.now(), None, None);
+        child.agent_erasure = true;
+        Ok(child)
+    }
     pub(crate) fn for_transcript_memory(
         &self,
         tx: &mut Tx<'_>,

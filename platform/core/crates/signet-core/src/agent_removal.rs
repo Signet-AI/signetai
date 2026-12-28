@@ -384,7 +384,7 @@ fn authorize_next(tx: &mut Tx<'_>, permit: &Permit, input: &NextAgentPurgePayloa
             .page
             .cursor
             .as_ref()
-            .is_some_and(|value| value.len() > 4096)
+            .is_some_and(|value| value.strip_prefix("source:").unwrap_or(value).len() > 4096)
     {
         return Err(Error::Invalid("Invalid agent purge page".into()));
     }
@@ -481,9 +481,7 @@ fn purge_document_page(
         Params::Positional(&[agent.into(), i64::from(limit).into()]),
     )?;
     if page.is_empty() {
-        return Err(Error::Conflict(
-            "Agent purge requires source and artifact cleanup".into(),
-        ));
+        return purge_source_page(tx, permit, status, limit.min(256));
     }
     let mut cursor = None;
     for index in 0..page.len() {
@@ -519,6 +517,59 @@ fn purge_document_page(
         }
         cursor = Some(format!("document:{id}"));
     }
+    set_progress(
+        tx,
+        permit,
+        status,
+        "sources",
+        PurgePhase::Sources,
+        cursor,
+        None,
+    )
+}
+
+fn purge_source_page(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    status: PurgeStatus,
+    limit: u32,
+) -> Result<PurgeProgress> {
+    let agent = agent_only(permit)?;
+    let discovered;
+    let source = if let Some(pending) = status
+        .cursor
+        .as_deref()
+        .and_then(|value| value.strip_prefix("source:"))
+    {
+        pending
+    } else {
+        discovered = tx.query(
+            "SELECT source_id FROM (
+                 SELECT source_id FROM memory_artifacts WHERE agent_id=?1 AND source_id IS NOT NULL
+                 UNION ALL SELECT source_id FROM import_content_registry WHERE agent_id=?1
+                 UNION ALL SELECT source_id FROM document_import_jobs WHERE agent_id=?1 AND source_id IS NOT NULL
+             ) LIMIT 1",
+            Params::Positional(&[agent.into()]),
+        )?;
+        let Some(source) = discovered.first("source_id").and_then(Value::as_str) else {
+            return set_progress(
+                tx,
+                permit,
+                status,
+                "references",
+                PurgePhase::References,
+                None,
+                None,
+            );
+        };
+        source
+    };
+    let scope = permit.scope()?.clone();
+    let witness =
+        permit.authorize_agent_erasure_in_tx(tx, scope, &status.job_id, status.generation)?;
+    let progress =
+        crate::memory_lineage::erase_fenced_source_projections_in_tx(tx, &witness, source, limit)?;
+    let cursor = (!progress.complete).then(|| format!("source:{source}"));
     set_progress(
         tx,
         permit,

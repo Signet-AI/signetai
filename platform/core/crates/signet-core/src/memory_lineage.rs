@@ -138,7 +138,7 @@ fn purge_vectors(
             }
             if let Some((permit, _)) = source_page {
                 for index in 0..batch.len() {
-                    permit.for_row(
+                    permit.for_source_row(
                         tx,
                         None,
                         batch.value(index, "compartment_id").and_then(Value::as_i64),
@@ -893,11 +893,7 @@ fn delete_source_lineage(
     let scope = permit.scope()?;
     let agent = scope.agent_id.as_str();
     let source = input.source_id.as_str();
-    if source.trim().is_empty()
-        || source.len() > 4096
-        || input.page.cursor.is_some()
-        || !(1..=256).contains(&input.page.limit)
-    {
+    if input.page.cursor.is_some() {
         return Err(Error::Invalid("Invalid source lineage page".into()));
     }
     let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
@@ -910,7 +906,32 @@ fn delete_source_lineage(
             ..Default::default()
         },
     )?;
-    let limit = i64::from(input.page.limit);
+    erase_source_projections(tx, permit, source, input.page.limit)
+}
+
+pub(crate) fn erase_fenced_source_projections_in_tx(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    source: &str,
+    limit: u32,
+) -> Result<DomainProgress> {
+    if !permit.agent_erasure() {
+        return Err(Error::AuthorityChanged);
+    }
+    erase_source_projections(tx, permit, source, limit)
+}
+
+fn erase_source_projections(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    source: &str,
+    limit: u32,
+) -> Result<DomainProgress> {
+    if source.trim().is_empty() || source.len() > 4096 || !(1..=256).contains(&limit) {
+        return Err(Error::Invalid("Invalid source lineage page".into()));
+    }
+    let agent = permit.scope()?.agent_id.as_str();
+    let limit = i64::from(limit);
     let params = [agent.into(), source.into(), limit.into()];
     let mut changed = 0;
     let cold = tx.query(
@@ -927,7 +948,7 @@ fn delete_source_lineage(
             .value(index, "memory_id")
             .and_then(Value::as_str)
             .ok_or(Error::AuthorityChanged)?;
-        let row_permit = permit.for_row(
+        let row_permit = permit.for_source_row(
             tx,
             cold.value(index, "project")
                 .and_then(Value::as_str)
@@ -951,7 +972,7 @@ fn delete_source_lineage(
             .value(index, "source_path")
             .and_then(Value::as_str)
             .ok_or(Error::AuthorityChanged)?;
-        let row_permit = permit.for_row(
+        let row_permit = permit.for_source_row(
             tx,
             artifacts
                 .value(index, "project")
@@ -961,7 +982,9 @@ fn delete_source_lineage(
                 .value(index, "compartment_id")
                 .and_then(Value::as_i64),
         )?;
-        purge_dependents(tx, &row_permit, "artifact", path, 0)?;
+        if !row_permit.agent_erasure() {
+            purge_dependents(tx, &row_permit, "artifact", path, 0)?;
+        }
         tx.execute(
             "DELETE FROM memory_artifacts WHERE agent_id=? AND source_path=?",
             Params::Positional(&[agent.into(), path.into()]),
@@ -977,17 +1000,21 @@ fn delete_source_lineage(
         Some((permit, limit)),
     )?;
     changed += vectors;
+    let mut registry_complete = true;
     for sql in [
-        "DELETE FROM import_content_registry WHERE agent_id=? AND source_id=?",
-        "DELETE FROM document_import_jobs WHERE agent_id=? AND source_id=?",
+        "DELETE FROM import_content_registry WHERE rowid IN (SELECT rowid FROM import_content_registry WHERE agent_id=?1 AND source_id=?2 LIMIT ?3)",
+        "DELETE FROM document_import_jobs WHERE rowid IN (SELECT rowid FROM document_import_jobs WHERE agent_id=?1 AND source_id=?2 LIMIT ?3)",
     ] {
-        tx.execute(sql, Params::Positional(&[agent.into(), source.into()]))?;
+        let removed = tx.execute(sql, Params::Positional(&params))?.changes;
+        registry_complete &= removed < limit as u64;
+        changed += u32::try_from(removed).map_err(|_| Error::AuthorityChanged)?;
     }
     crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
     Ok(DomainProgress {
         changed,
         cursor: None,
-        complete: vectors_complete
+        complete: registry_complete
+            && vectors_complete
             && cold.len() < limit as usize
             && artifacts.len() < limit as usize,
     })

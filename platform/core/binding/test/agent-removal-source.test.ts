@@ -1,0 +1,64 @@
+import { expect, test } from "bun:test";
+import { domainCall, open } from "@signet/core-binding";
+
+const now = "2026-12-28T00:00:00.000Z";
+
+test("agent purge drains shared-source projections by page without deleting a peer's rows", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		db.prepare(
+			"INSERT INTO agents(id,name,created_at,updated_at) VALUES ('victim','victim',?1,?1),('peer','peer',?1,?1)",
+		).run(now);
+		for (const agentId of ["victim", "peer"]) {
+			for (const path of ["path-a", "path-b"]) {
+				db.prepare(`INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,source_id,session_id,session_token,project,captured_at,updated_at)
+				            VALUES (?1,?2,'hash','document','shared-source','session','session','shared-project',?3,?3)`).run(
+					agentId,
+					path,
+					now,
+				);
+			}
+			db.prepare(`INSERT INTO document_import_jobs(id,agent_id,source_id,author_credential,labels_json,created_at)
+			            VALUES (?1||'-import',?1,'shared-source','test','[]',?2)`).run(agentId, now);
+		}
+		const target = {
+			kind: "agent" as const,
+			scope: { agentId: "victim", project: null, compartmentId: null, sessionKey: null },
+		};
+		const header = { now, deadlineMs: 5000, target };
+		const jobId = "source-projections";
+		domainCall(core, "agent.purgeBegin", {
+			...header,
+			actor: { kind: "principal", principal: { kind: "local" } },
+			requestId: "begin",
+			input: { jobId, removeRoster: true },
+		});
+		const next = (stage: number, cursor: string | null) =>
+			domainCall(core, "agent.purgeNext", {
+				...header,
+				actor: { kind: "scheduler" },
+				requestId: `page-${stage}`,
+				input: { jobId, generation: 1, page: { limit: 1, cursor } },
+			});
+		expect(next(1, null).phase).toBe("transcripts");
+		expect(next(2, null).phase).toBe("authoredEvidence");
+		expect(next(3, null).phase).toBe("sources");
+		const rows = () =>
+			db.prepare("SELECT agent_id,source_path FROM memory_artifacts ORDER BY agent_id,source_path").all();
+		const first = next(4, null);
+		expect(first.cursor).toBe("source:shared-source");
+		expect(rows()).toHaveLength(3);
+		const second = next(5, first.cursor);
+		expect(second.cursor).toBe("source:shared-source");
+		expect(rows()).toEqual([
+			{ agent_id: "peer", source_path: "path-a" },
+			{ agent_id: "peer", source_path: "path-b" },
+		]);
+		expect(db.prepare("SELECT id FROM document_import_jobs").all()).toEqual([{ id: "peer-import" }]);
+		expect(next(6, second.cursor)).toMatchObject({ phase: "sources", cursor: null });
+		expect(next(7, null).phase).toBe("references");
+	} finally {
+		core.close();
+	}
+});
