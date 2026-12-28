@@ -18,6 +18,8 @@ pub enum DomainParentOperation {
     AnswerReflection(AnswerReflectionPayload),
     #[serde(rename = "memory.insert")]
     InsertMemory(MemoryInsert),
+    #[serde(rename = "memory.setEmbeddingModel")]
+    SetEmbeddingModel(SetMemoryEmbeddingModelPayload),
     #[serde(rename = "memory.historyAppend")]
     AppendMemoryHistory(MemoryHistory),
     #[serde(rename = "memory.commitCompaction")]
@@ -99,6 +101,7 @@ pub fn enabled_kernels() -> impl Iterator<Item = &'static str> {
     .into_iter()
     .flatten()
     .filter_map(|(name, wired)| wired.then_some(*name))
+    .chain(std::iter::once("memory.setEmbeddingModel"))
 }
 
 fn principal(tx: &mut Tx<'_>, header: &DomainWriteHeader, parent: MixedParent) -> Result<Permit> {
@@ -135,6 +138,17 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
             let permit = principal(tx, &header, MixedParent::Proposal)?;
             result(crate::memory_write::insert_memory_in_tx(
                 tx, &permit, &input,
+            ))
+        }
+        SetEmbeddingModel(input) => {
+            let permit =
+                authorize_write_in_tx(tx, DomainOperation::SetMemoryEmbeddingModel, &header)?;
+            crate::memory_write::authorize_set_embedding_model(tx, &permit, &input)?;
+            result(crate::memory_write::set_embedding_model_in_tx(
+                tx,
+                &permit,
+                &input,
+                header.deadline_ms,
             ))
         }
         AppendMemoryHistory(input) => {

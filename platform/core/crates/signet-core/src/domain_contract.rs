@@ -168,6 +168,9 @@ pub struct ForgetStaleMemoryBatchPayload {
 pub struct SetMemoryEmbeddingModelPayload {
     pub memories: Vec<MemoryVersion>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub promotion_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

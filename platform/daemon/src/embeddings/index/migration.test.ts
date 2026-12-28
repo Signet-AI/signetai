@@ -4,12 +4,18 @@ const embeddingIndexGenerations = migrationAt(91);
 
 import { openConnection, type Connection as Database } from "@signet/core-binding";
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { activeVectorProjectionTable } from "@signet/core";
 import { findSqliteVecExtension } from "../../../../core/binding/test/sqlite-vec";
 import { syncVecInsert } from "../../db/owner/helpers";
 
 import type { DbAccessor, ReadDb, SqliteStatement, WriteDb } from "../../db/owner/accessor";
-import { backfillVecEmbeddings } from "../../db/owner/accessor";
+import { backfillVecEmbeddings, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { ownerBatch } from "../../db/owner/sql";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { promoteStagingIndex, stageEmbeddingBatch, stagingCoverage, startEmbeddingIndexMigration } from "./migration";
 import { beginEmbeddingIndexBuild, ensureEmbeddingIndexState, readEmbeddingIndexState } from "./state";
 
@@ -418,6 +424,60 @@ describe("staging embedding coverage", () => {
 });
 
 describe("staging promotion", () => {
+	it("rolls back the profile and metadata together when the owner rejects the promotion witness", async () => {
+		const root = mkdtempSync(join(tmpdir(), "embed-promotion-owner-"));
+		try {
+			await initTestDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
+			const accessor = getDbAccessor();
+			const owner = await getDbOwnerForAccessor(accessor);
+			const now = new Date().toISOString();
+			const active = { model: "old-model", fingerprint: "old-profile", dimensions: 3 };
+			const promoted = { model: "new-model", fingerprint: "new-profile", dimensions: 3 };
+			await accessor.withWriteTxAsync((db) => {
+				db.prepare(
+					"INSERT INTO embedding_index_state(id,active_profile_json,state,created_at,updated_at) VALUES(1,?,'ready',?,?) ON CONFLICT(id) DO UPDATE SET active_profile_json=excluded.active_profile_json",
+				).run(JSON.stringify(active), now, now);
+				db.prepare(
+					"INSERT INTO memories(id,content,embedding_model,agent_id,created_at,updated_at) VALUES('model-memory','evidence','old-model','default',?,?)",
+				).run(now, now);
+				db.prepare(`INSERT INTO embeddings(id,source_id,content_hash,agent_id,source_type,dimensions,vector,created_at,chunk_text)
+					VALUES('model-vector','model-memory','fixture-hash','default','memory',3,X'0000803F0000000000000000',?,'evidence')`).run(
+					now,
+				);
+			});
+			const promote = (fingerprint: string) =>
+				ownerBatch(
+					owner,
+					[
+						{
+							sql: "UPDATE embedding_index_state SET active_profile_json=?,state='ready',staging_profile_json=NULL WHERE id=1",
+							params: [JSON.stringify(promoted)],
+							requireChanges: true,
+						},
+					],
+					{ operation: "embedding-index.promote", embeddingModelPromotion: { model: promoted.model, fingerprint } },
+				);
+			const state = () =>
+				accessor.withReadDbAsync((db) => ({
+					profile: db.prepare("SELECT active_profile_json FROM embedding_index_state WHERE id=1").get(),
+					memory: db.prepare("SELECT embedding_model FROM memories WHERE id='model-memory'").get(),
+				}));
+			await expect(promote("stale-profile")).rejects.toMatchObject({ code: "AUTHORITY_CHANGED" });
+			expect(await state()).toEqual({
+				profile: { active_profile_json: JSON.stringify(active) },
+				memory: { embedding_model: active.model },
+			});
+			await promote(promoted.fingerprint);
+			expect(await state()).toEqual({
+				profile: { active_profile_json: JSON.stringify(promoted) },
+				memory: { embedding_model: promoted.model },
+			});
+		} finally {
+			await closeDbAccessor();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("swaps full index slots while retaining the previous active slot", async () => {
 		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
@@ -447,9 +507,15 @@ describe("staging promotion", () => {
 			INSERT INTO vec_embeddings VALUES ('old', X'00');
 			INSERT INTO vec_embeddings_staging VALUES ('new', X'01');
 		`);
-		const accessor = testAccessor(raw, db);
-
+		const accessor = {
+			...testAccessor(raw, db),
+			withWriteTxAsync: async <T>(fn: (write: WriteDb) => T) => testTransaction(raw, db, fn),
+		};
+		ownedEmbeddingFixture(raw);
 		expect(await promoteStagingIndex(accessor)).toBe(true);
+		expect(raw.prepare("SELECT embedding_model FROM memories WHERE id='memory-1'").get()).toEqual({
+			embedding_model: "qwen3-embedding:0.6b",
+		});
 		expect(raw.prepare("SELECT id, dimensions FROM embeddings").get()).toEqual({ id: "new", dimensions: 1024 });
 		expect(raw.prepare("SELECT id, dimensions FROM embeddings_staging").get()).toEqual({ id: "old", dimensions: 768 });
 		expect(raw.prepare("SELECT id FROM vec_embeddings").get()).toEqual({ id: "new" });

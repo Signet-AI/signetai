@@ -87,11 +87,25 @@ fn record_access(
     })
 }
 
-fn authorize_set_embedding_model(
+pub(crate) fn authorize_set_embedding_model(
     _tx: &mut Tx<'_>,
     permit: &Permit,
     input: &SetMemoryEmbeddingModelPayload,
 ) -> Result<()> {
+    if let Some(fingerprint) = &input.promotion_fingerprint {
+        if permit.scope_or_workspace()?.is_some()
+            || !permit
+                .principal()
+                .is_some_and(|authority| authority.local())
+            || !input.memories.is_empty()
+            || input.model.as_deref().is_none_or(|model| !valid_id(model))
+            || fingerprint.is_empty()
+            || fingerprint.len() > 4096
+        {
+            return Err(Error::Invalid("Invalid embedding model promotion".into()));
+        }
+        return Ok(());
+    }
     permit.scope()?;
     validate_ids(input.memories.iter().map(|row| row.id.as_str()))?;
     if input.model.as_deref().is_some_and(|model| !valid_id(model))
@@ -112,6 +126,47 @@ fn set_embedding_model(
     permit: &Permit,
     input: &SetMemoryEmbeddingModelPayload,
 ) -> Result<ChangedRows> {
+    set_embedding_model_in_tx(tx, permit, input, 5_000)
+}
+
+pub(crate) fn set_embedding_model_in_tx(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &SetMemoryEmbeddingModelPayload,
+    deadline_ms: u64,
+) -> Result<ChangedRows> {
+    if let Some(fingerprint) = &input.promotion_fingerprint {
+        let model = text(input.model.as_deref());
+        if tx.query("SELECT 1 FROM embedding_index_state WHERE id=1 AND state='ready' AND staging_profile_json IS NULL
+            AND json_extract(active_profile_json,'$.fingerprint')=? AND json_extract(active_profile_json,'$.model')=?",
+            Params::Positional(&[fingerprint.as_str().into(), model.clone()]))?.is_empty()
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        let budget = crate::executor::RepairTurn::new(
+            tx,
+            i64::MAX,
+            std::time::Duration::from_millis(deadline_ms),
+        )?;
+        let mut after = i64::MIN;
+        let mut changed = 0u32;
+        loop {
+            if budget.expired() {
+                return Err(Error::Deadline);
+            }
+            let end = tx.query("SELECT max(rowid) AS end FROM (SELECT rowid FROM memories WHERE rowid>? ORDER BY rowid LIMIT 256)",
+                Params::Positional(&[after.into()]))?;
+            let Some(end) = row_int(&end, "end") else {
+                return Ok(ChangedRows { changed });
+            };
+            let rows = tx.execute("UPDATE memories AS m SET embedding_model=?1 WHERE m.rowid>?2 AND m.rowid<=?3 AND m.is_deleted=0
+                AND m.embedding_model IS NOT ?1 AND EXISTS(SELECT 1 FROM embeddings e WHERE e.source_type='memory' AND e.source_id=m.id
+                AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id)",
+                Params::Positional(&[model.clone(), after.into(), end.into()]))?;
+            changed = changed.saturating_add(rows.changes as u32);
+            after = end;
+        }
+    }
     let scope = permit.scope()?;
     let rows = tx.execute(
         "UPDATE memories SET embedding_model=?5

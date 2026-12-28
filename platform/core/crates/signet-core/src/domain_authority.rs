@@ -725,6 +725,7 @@ fn authorize_write(
                 || !matches!(
                     op,
                     DomainOperation::RetireLegacyExtraction
+                        | DomainOperation::SetMemoryEmbeddingModel
                         | DomainOperation::RequeueQuarantinedCaptures
                 ))
             {

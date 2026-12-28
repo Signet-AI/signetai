@@ -7911,6 +7911,23 @@
           "additionalProperties": false,
           "properties": {
             "input": {
+              "$ref": "#/components/schemas/SetMemoryEmbeddingModelPayload"
+            },
+            "op": {
+              "const": "memory.setEmbeddingModel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
               "$ref": "#/components/schemas/MemoryHistory"
             },
             "op": {
@@ -20241,6 +20258,12 @@
           "type": "array"
         },
         "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "promotionFingerprint": {
           "type": [
             "string",
             "null"

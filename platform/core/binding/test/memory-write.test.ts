@@ -624,6 +624,43 @@ test("recording delivered recall honors reader reach and search filters", () => 
 	}
 });
 
+test("promoted model metadata requires matching vector ownership and active profile", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		seed(db);
+		db.prepare(
+			"INSERT INTO embedding_index_state(id,active_profile_json,state,created_at,updated_at) VALUES(1,?,'ready',?,?)",
+		).run(JSON.stringify({ fingerprint: "selected-profile", model: "selected-model", dimensions: 3 }), now, now);
+		const insert =
+			db.prepare(`INSERT INTO embeddings(id,source_id,content_hash,agent_id,source_type,dimensions,vector,created_at,chunk_text)
+			VALUES(?,?,?,'writer','memory',3,X'0000803F0000000000000000',?,'fixture')`);
+		insert.run("owns-vector", "in-scope", "hash1", now);
+		insert.run("foreign-vector", "other-agent", "hash2", now);
+		db.exec("BEGIN IMMEDIATE");
+		const promote = (promotionFingerprint: string) =>
+			domainParentCall(
+				db,
+				"memory.setEmbeddingModel",
+				{
+					...header("promote-embedding-model"),
+					target: { kind: "workspace" },
+				},
+				{ memories: [], model: "selected-model", promotionFingerprint },
+			);
+		expect(() => promote("stale-profile")).toThrow("AUTHORITY_CHANGED");
+		expect(promote("selected-profile")).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT id FROM memories WHERE embedding_model='selected-model' ORDER BY id").all()).toEqual([
+			{ id: "in-scope" },
+		]);
+		db.exec("ROLLBACK");
+		expect(db.prepare("SELECT id FROM memories WHERE embedding_model='selected-model'").all()).toEqual([]);
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
+
 test("sets model metadata for live memories in the exact partition at the witnessed version", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

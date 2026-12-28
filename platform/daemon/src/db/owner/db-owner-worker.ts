@@ -5,6 +5,7 @@ import {
 	inFlightClassificationSql,
 } from "@signet/core-binding";
 import { indexProjectMode } from "../../embeddings/vectors/projection";
+import { settlePromotedModel, type EmbeddingModelPromotion } from "../../embeddings/index/model-owner";
 import { registerInlineIsolationCommand } from "./runtime";
 import { expandScopeSlots, hasScopeSlots } from "./statement-scope";
 import { DbOwnerFrameTooLargeError, DbOwnerLineBuffer, encodeDbOwnerMessage } from "./line-buffer";
@@ -711,6 +712,7 @@ export function runDbOwnerWorker(): void {
 		context?: JobExecutionContext,
 		embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest,
 		vectorShardSwap?: import("./protocol").DbOwnerVectorShardSwap,
+		embeddingModelPromotion?: EmbeddingModelPromotion,
 	): readonly unknown[] {
 		if (embeddingProjection?.repair && embeddingProjection.ftsBase === undefined)
 			throw new Error("Vector admission repair requires a standalone owner operation");
@@ -729,6 +731,11 @@ export function runDbOwnerWorker(): void {
 				results.push(result);
 			}
 			if (vectorShardSwap) coreCall(db, "shards.swap_vector_shards", vectorShardSwap);
+			if (embeddingModelPromotion) {
+				const remaining = context ? context.deadlineAt - Date.now() : 0;
+				if (remaining <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Embedding model promotion deadline exceeded");
+				settlePromotedModel(db, embeddingModelPromotion, remaining);
+			}
 			if (embeddingProjection)
 				coreCall(db, "shards.project", {
 					principal: { kind: "local" },
@@ -1890,6 +1897,7 @@ export function runDbOwnerWorker(): void {
 				context,
 				job.request.embeddingProjection,
 				job.request.vectorShardSwap,
+				job.request.embeddingModelPromotion,
 			);
 		if (job.request.kind === "source_snapshot_import") return executeSourceSnapshotImport(job.request, context);
 		if (job.request.kind === "vector_repair") return executeVectorRepair(job.request, context);

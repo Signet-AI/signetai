@@ -12,6 +12,7 @@ import { ownerBatch, ownerReadAll, ownerReadOne, ownerRun } from "../../db/owner
 import { vectorToBlob } from "../../db/owner/helpers";
 import type { EmbeddingFetchOptions } from "../../inference/embeddings/fetch";
 import { type EmbeddingIndexState, type PersistedEmbeddingProfile, readEmbeddingIndexState } from "./state";
+import { settlePromotedModel } from "./model-owner";
 import {
 	MAX_CONSECUTIVE_PROVIDER_FAILURES,
 	MAX_PROVIDER_BACKOFF_MS,
@@ -548,12 +549,11 @@ async function completeProjectionRebuild(
 					params: [JSON.stringify({ ...profile, projectionRebuild: undefined }), new Date().toISOString()],
 					requireChanges: true,
 				},
-				{
-					sql: `UPDATE memories SET embedding_model = ? WHERE id IN (SELECT source_id FROM embeddings WHERE source_type = 'memory')`,
-					params: [profile.model],
-				},
 			],
-			ownerMaintenanceOptions("embedding-index.promote-complete"),
+			{
+				...ownerMaintenanceOptions("embedding-index.promote-complete"),
+				embeddingModelPromotion: { model: profile.model, fingerprint: profile.fingerprint },
+			},
 		);
 		await ownerUpdateProgress(owner, {
 			migration_phase: null,
@@ -573,15 +573,12 @@ async function completeProjectionRebuild(
 		)
 			return false;
 		db.prepare(
-			`UPDATE memories SET embedding_model = ?
-			 WHERE id IN (SELECT source_id FROM embeddings WHERE source_type = 'memory')`,
-		).run(profile.model);
-		db.prepare(
 			`UPDATE embedding_index_state
 			 SET active_profile_json = ?, staging_profile_json = NULL,
 			     state = 'ready', last_error = NULL, updated_at = ?
 			 WHERE id = 1`,
 		).run(JSON.stringify({ ...profile, projectionRebuild: undefined }), new Date().toISOString());
+		settlePromotedModel(db, profile, 5_000);
 		return true;
 	});
 	if (!completed) throw new Error("Embedding vector rebuild state changed before completion");
@@ -1115,22 +1112,12 @@ async function promoteStagingIndexThroughOwner(
 		{ sql: "ALTER TABLE embeddings_next RENAME TO embeddings" },
 	];
 	if (rebuildVectorIndex) {
-		statements.push(
-			{
-				sql: "UPDATE memories SET embedding_model=? WHERE id IN (SELECT source_id FROM embeddings WHERE source_type='memory')",
-				params: [state.staging.model],
-			},
-			{
-				sql: "UPDATE embedding_index_state SET active_profile_json=?,staging_profile_json=NULL,state='ready',last_error=NULL,updated_at=? WHERE id=1",
-				params: [JSON.stringify({ ...state.staging, projectionRebuild: undefined }), new Date().toISOString()],
-			},
-		);
+		statements.push({
+			sql: "UPDATE embedding_index_state SET active_profile_json=?,staging_profile_json=NULL,state='ready',last_error=NULL,updated_at=? WHERE id=1",
+			params: [JSON.stringify({ ...state.staging, projectionRebuild: undefined }), new Date().toISOString()],
+		});
 	} else {
 		statements.push(
-			{
-				sql: `UPDATE memories SET embedding_model = ? WHERE id IN (SELECT source_id FROM embeddings WHERE source_type = 'memory')`,
-				params: [state.staging.model],
-			},
 			{ sql: `ALTER TABLE ${stagingVectorTable} RENAME TO vec_embeddings_next` },
 			{ sql: `ALTER TABLE ${activeVectorTable} RENAME TO vec_embeddings_old` },
 			{ sql: "ALTER TABLE vec_embeddings_next RENAME TO vec_embeddings" },
@@ -1143,6 +1130,7 @@ async function promoteStagingIndexThroughOwner(
 	}
 	await ownerBatch(owner, statements, {
 		...ownerMaintenanceOptions("embedding-index.promote", statements.length),
+		embeddingModelPromotion: { model: state.staging.model, fingerprint: state.staging.fingerprint },
 		...(rebuildVectorIndex ? {} : { vectorShardSwap: { active: activeVectorTable, staging: stagingVectorTable } }),
 	});
 
@@ -1281,16 +1269,9 @@ export async function promoteStagingIndex(
 		db.exec("ALTER TABLE embeddings_next RENAME TO embeddings");
 		if (isVecVirtualTable(db, activeVectorTable) && isVecVirtualTable(db, stagingVectorTable)) {
 			db.prepare(
-				"UPDATE memories SET embedding_model=? WHERE id IN (SELECT source_id FROM embeddings WHERE source_type='memory')",
-			).run(state.staging.model);
-			db.prepare(
 				"UPDATE embedding_index_state SET active_profile_json=?,staging_profile_json=NULL,state='ready',last_error=NULL,updated_at=? WHERE id=1",
 			).run(JSON.stringify({ ...state.staging, projectionRebuild: undefined }), new Date().toISOString());
 		} else {
-			db.prepare(
-				`UPDATE memories SET embedding_model = ?
-				 WHERE id IN (SELECT source_id FROM embeddings WHERE source_type = 'memory')`,
-			).run(state.staging.model);
 			db.exec(`ALTER TABLE ${stagingVectorTable} RENAME TO vec_embeddings_next`);
 			db.exec(`ALTER TABLE ${activeVectorTable} RENAME TO vec_embeddings_old`);
 			db.exec("ALTER TABLE vec_embeddings_next RENAME TO vec_embeddings");
@@ -1303,6 +1284,7 @@ export async function promoteStagingIndex(
 			).run(JSON.stringify({ ...state.staging, projectionSlot: "active" }), new Date().toISOString());
 			coreCall(db, "shards.swap_vector_shards", { active: activeVectorTable, staging: stagingVectorTable });
 		}
+		settlePromotedModel(db, state.staging, 5_000);
 		return true;
 	});
 	if (plan === null) return false;

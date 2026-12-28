@@ -537,6 +537,7 @@ export type DbOwnerRequest =
 			readonly requireChanges?: boolean;
 			readonly embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest;
 			readonly vectorShardSwap?: DbOwnerVectorShardSwap;
+			readonly embeddingModelPromotion?: import("../../embeddings/index/model-owner").EmbeddingModelPromotion;
 	  }
 	| {
 			readonly kind: "recall";
