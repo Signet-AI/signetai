@@ -580,6 +580,7 @@ fn complete_purge(tx: &mut Tx<'_>, permit: &Permit, status: PurgeStatus) -> Resu
         }
         _ => return Err(Error::AuthorityChanged),
     }
+    require_only_agent_fence_and_audit(tx, agent)?;
     audit_agent(tx, permit, "agent.purged", agent)?;
     set_progress(
         tx,
@@ -590,6 +591,37 @@ fn complete_purge(tx: &mut Tx<'_>, permit: &Permit, status: PurgeStatus) -> Resu
         None,
         None,
     )
+}
+
+fn require_only_agent_fence_and_audit(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
+    let tables = tx.query(
+        "SELECT t.name FROM pragma_table_list t WHERE t.schema='main' AND t.type='table'
+         AND t.name NOT IN ('agent_purge_progress','audit_events')
+         AND EXISTS(SELECT 1 FROM pragma_table_info(t.name) c WHERE c.name='agent_id') LIMIT 513",
+        Params::None,
+    )?;
+    if tables.len() > 512 {
+        return Err(Error::LimitExceeded("Agent purge scoped inventory".into()));
+    }
+    for index in 0..tables.len() {
+        let table = tables
+            .value(index, "name")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+        if !tx
+            .query(
+                &format!("SELECT 1 FROM {quoted} WHERE agent_id=? LIMIT 1"),
+                Params::Positional(&[agent.into()]),
+            )?
+            .is_empty()
+        {
+            return Err(Error::Conflict(format!(
+                "Agent purge has remaining scoped rows in {table}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn row_scope(agent: &str, page: &crate::Rows, index: usize) -> DomainScope {
@@ -742,9 +774,30 @@ fn purge_scoped_reference_page(
         "session_transcript_deleted_positions",
         "session_transcript_deleted_prefixes",
         "session_transcript_deleted_sources",
+        "transcript_capture_status",
     ] {
         let removed = tx.execute(
             &format!("DELETE FROM {table} WHERE agent_id=?1 AND rowid IN (SELECT rowid FROM {table} WHERE agent_id=?1 LIMIT ?2)"),
+            Params::Positional(&[agent.into(), i64::from(limit).into()]),
+        )?.changes;
+        if removed != 0 {
+            return set_progress(
+                tx,
+                permit,
+                status,
+                "references",
+                PurgePhase::References,
+                Some(format!("reference:{table}")),
+                None,
+            );
+        }
+    }
+    for (table, complete) in [
+        ("session_transcript_delete_files", "done=1"),
+        ("session_transcript_deletions", "phase='complete'"),
+    ] {
+        let removed = tx.execute(
+            &format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE agent_id=?1 AND {complete} LIMIT ?2)"),
             Params::Positional(&[agent.into(), i64::from(limit).into()]),
         )?.changes;
         if removed != 0 {
