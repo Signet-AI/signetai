@@ -248,7 +248,7 @@ describe("aggregateRecall", () => {
 		getDbAccessor().withWriteTx((db) => ensureEmbeddingIndexState(db, cfg.embedding, new Date().toISOString()));
 		const result = await aggregateRecall({ query: "private facts", agentId: "agent-a", aggregate: true }, cfg, {
 			author: { userId: "alice", credential: "session:alice" },
-			router: new StaticRouter(),
+			router: new StaticRouter("The classified synthesis contains secludedsynthesis."),
 			embedFn: async () => Array.from({ length: cfg.embedding.dimensions }, (_, index) => (index === 0 ? 1 : 0)),
 			logger: quietLogger(),
 			hybridRecall: async (params) =>
@@ -264,6 +264,7 @@ describe("aggregateRecall", () => {
 				.get(id),
 			hint: db.prepare("SELECT compartment_id FROM memory_hints WHERE memory_id=?").get(id),
 			embedding: db.prepare("SELECT compartment_id,agent_id FROM embeddings WHERE source_id=?").get(id),
+			publicFts: db.prepare("SELECT count(*) n FROM memories_fts WHERE memories_fts MATCH 'secludedsynthesis'").get(),
 			citations: db
 				.prepare(
 					"SELECT evidence_kind,evidence_id FROM evidence_citations WHERE derived_kind='memory' AND derived_id=? ORDER BY evidence_id",
@@ -277,6 +278,7 @@ describe("aggregateRecall", () => {
 		});
 		expect(persisted.hint).toEqual({ compartment_id: persisted.memory?.compartment_id });
 		expect(persisted.embedding).toEqual({ compartment_id: persisted.memory?.compartment_id, agent_id: "agent-a" });
+		expect(persisted.publicFts).toEqual({ n: 0 });
 		expect(persisted.citations).toEqual([
 			{ evidence_kind: "memory", evidence_id: "mem-1" },
 			{ evidence_kind: "memory", evidence_id: "mem-2" },
