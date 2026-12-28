@@ -1,11 +1,12 @@
 import { domainCall } from "@signet/core-binding";
-import { type Context, type Fixtures, local, page, payload, scope } from "./ordering-domain-fixtures";
+import { type Context, type Fixtures, local, page, payload, scheduler, scope } from "./ordering-domain-fixtures";
 
 export function agentFixtures({ handle, now }: Context): Fixtures {
 	const db = handle.connection();
+	const targetFor = (agentId: string) => ({ kind: "agent" as const, scope: { ...scope, agentId } });
 	const seed = (id: string) => {
 		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?,?,?,?)").run(id, id, now, now);
-		return { kind: "agent" as const, scope: { ...scope, agentId: id } };
+		return targetFor(id);
 	};
 	const begin = (id: string) => {
 		const target = seed(id);
@@ -14,7 +15,10 @@ export function agentFixtures({ handle, now }: Context): Fixtures {
 		const { generation } = domainCall(handle, "agent.purgeBegin", { ...request, input });
 		return { target, jobId: input.jobId, generation };
 	};
+	let advancing: ReturnType<typeof begin> | undefined;
 	return {
+		"agent.ensureLegacyRegistration": () =>
+			payload({ op: "agent.ensureLegacyRegistration", input: {} }, scheduler, targetFor("register-fixture")),
 		"agent.setArchived": () =>
 			payload({ op: "agent.setArchived", input: { archived: true } }, local, seed("archive-fixture")),
 		"agent.archiveAndRemove": () =>
@@ -26,11 +30,12 @@ export function agentFixtures({ handle, now }: Context): Fixtures {
 				seed("begin-fixture"),
 			),
 		"agent.purgeNext": () => {
-			const { target, jobId, generation } = begin("next-fixture");
+			advancing = begin("next-fixture");
+			const { target, jobId, generation } = advancing;
 			return payload({ op: "agent.purgeNext", input: { jobId, generation, page } }, local, target);
 		},
 		"agent.purgeFail": () => {
-			const { target, jobId, generation } = begin("fail-fixture");
+			const { target, jobId, generation } = advancing ?? begin("fail-fixture");
 			return payload(
 				{ op: "agent.purgeFail", input: { jobId, generation, reason: "fixture_incomplete" } },
 				local,
