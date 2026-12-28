@@ -60,7 +60,7 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     ),
     domain_registration!(
         RequeueQuarantinedCaptures,
-        DomainProgress,
+        JobRepairResult,
         "transcript_capture_transition"
     ),
     domain_registration!(

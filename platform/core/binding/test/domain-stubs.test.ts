@@ -50,6 +50,7 @@ const boardActor = {
 	continuation: { kind: "board", lease: { ...lease, jobId: "post", targetId: "thread" } },
 } satisfies DomainActor;
 const memory = { id: "memory", version: 1 };
+const audit = { actor: "operator", actorType: "operator", reason: "repair" } as const;
 const localAuthor = { userId: null, credential: "local" };
 const input = {
 	content: "evidence",
@@ -220,9 +221,9 @@ const cases = [
 	{ op: "job.releaseHints", payload: { ...mutation, actor: hintActor, input: { reason: "value" } } },
 	{ op: "job.failHints", payload: { ...mutation, actor: hintActor, input: { reason: "value" } } },
 	{ op: "job.recoverHints", payload: { ...mutation, actor: scheduler, target: workspace, input: { page: page } } },
-	{ op: "job.cancel", payload: { ...mutation, input: { kind: "documentIngest", page: page } } },
-	{ op: "job.requeue", payload: { ...mutation, input: { kind: "documentIngest", page: page } } },
-	{ op: "job.prune", payload: { ...mutation, input: { kind: "documentIngest", cutoff: "value", page: page } } },
+	{ op: "job.cancel", payload: { ...mutation, input: { audit, kind: "documentIngest", page } } },
+	{ op: "job.requeue", payload: { ...mutation, input: { audit, kind: "documentIngest", page } } },
+	{ op: "job.prune", payload: { ...mutation, input: { audit, kind: "documentIngest", cutoff: "value", page } } },
 	{
 		op: "job.leaseBoardProjection",
 		payload: { ...mutation, actor: scheduler, target: workspace, input: { lease: { token: "token", expiresAt } } },
@@ -264,7 +265,7 @@ const cases = [
 	{ op: "capture.dropConflictingTurn", payload: { ...mutation, input: { jobId: "capture" } } },
 	{ op: "capture.recover", payload: { ...mutation, actor: scheduler, target: workspace, input: { page: page } } },
 	{ op: "capture.settleUpload", payload: { ...mutation, actor: scheduler, target: workspace, input: { page: page } } },
-	{ op: "capture.requeueQuarantined", payload: { ...mutation, input: { page: page } } },
+	{ op: "capture.requeueQuarantined", payload: { ...mutation, input: { page, dryRun: false, maxBatch: 1 } } },
 	{ op: "capture.retryDead", payload: { ...mutation, input: { jobId: "value", expectedReason: "value" } } },
 	{
 		op: "capture.commitLiveTurn",
@@ -491,6 +492,51 @@ test.each([
 	["capture.scheduleLiveIndex", { harness: "codex", answered: true, activityAt: now }],
 	["capture.dropConflictingTurn", { jobId: "capture" }],
 ] as const)("binding accepts additional owner inputs for %s", (op, input) => {
+	const handle = fixture();
+	try {
+		expect(() => handle.call(op, { ...mutation, operation: { op, input } }, mutation.requestId)).toThrow(
+			expect.objectContaining({ code: "UNSUPPORTED" }),
+		);
+	} finally {
+		handle.close();
+	}
+});
+
+test.each([
+	[
+		"memory.remember",
+		{
+			input: { content: "text", structured: { hints: ["example prompt"] }, time: { occurredAt: now }, tags: "tag-tag" },
+		},
+	],
+	[
+		"job.requeue",
+		{
+			page,
+			audit: { actor: "operator", actorType: "operator", reason: "replay" },
+			filter: {
+				dryRun: true,
+				ids: ["job"],
+				tables: ["memory"],
+				olderThanMs: 1000,
+				errorPattern: "stale",
+				maxBatch: 20,
+			},
+		},
+	],
+	[
+		"capture.requeueQuarantined",
+		{
+			page,
+			dryRun: true,
+			maxBatch: 2,
+			ids: ["capture"],
+			projects: ["/project"],
+			olderThan: now,
+			errorPattern: "crashed",
+		},
+	],
+] as const)("binding preserves optional remember and repair selectors for %s", (op, input) => {
 	const handle = fixture();
 	try {
 		expect(() => handle.call(op, { ...mutation, operation: { op, input } }, mutation.requestId)).toThrow(

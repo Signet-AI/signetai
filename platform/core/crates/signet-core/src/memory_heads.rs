@@ -31,7 +31,11 @@ pub fn unlink_thread_in_tx(
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(CommitMemoryHead, HeadCommitResult, "memory_head"),
     domain_registration!(AckHeadPublication, ChangedRows, "memory_head"),
-    domain_registration!(ReadMemoryHead, Option<HeadRevision>, "memory_head"),
-    domain_registration!(InspectMemoryHead, Option<HeadInspection>, "memory_head"),
-    domain_registration!(PlanHeadPublication, Option<HeadRevision>, "memory_head"),
+    domain_registration!(ReadMemoryHead, HeadRevision, "memory_head"),
+    domain_registration!(InspectMemoryHead, HeadInspection, "memory_head"),
+    domain_registration!(
+        PlanHeadPublication,
+        Option<HeadPublicationPlan>,
+        "memory_head"
+    ),
 ];

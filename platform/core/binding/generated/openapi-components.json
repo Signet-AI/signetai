@@ -19,6 +19,27 @@
       "title": "AckHeadPublicationPayload",
       "type": "object"
     },
+    "ActiveHeadEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "canonical_text": {
+          "type": "string"
+        },
+        "entry_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry_id",
+        "canonical_text",
+        "status"
+      ],
+      "title": "ActiveHeadEntry",
+      "type": "object"
+    },
     "Admission": {
       "oneOf": [
         {
@@ -1081,15 +1102,41 @@
     "CancelDomainJobsPayload": {
       "additionalProperties": false,
       "properties": {
+        "audit": {
+          "$ref": "#/components/schemas/JobRepairAudit"
+        },
+        "cutoff": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/JobRepairFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "kind": {
-          "$ref": "#/components/schemas/MemoryJobKind"
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/MemoryJobKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
         }
       },
       "required": [
-        "kind",
+        "audit",
         "page"
       ],
       "title": "CancelDomainJobsPayload",
@@ -6779,14 +6826,48 @@
           "minimum": 0,
           "type": "integer"
         },
+        "authorUserId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "document": {
           "$ref": "#/components/schemas/DocumentInput"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "lease": {
           "$ref": "#/components/schemas/LeaseWitness"
         },
+        "payload": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "scope": {
           "$ref": "#/components/schemas/DomainScope"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/DocumentStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -10242,19 +10323,70 @@
       "title": "HeadInspection",
       "type": "object"
     },
+    "HeadPublicationPlan": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "hash": {
+          "type": "string"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agentId",
+        "revision",
+        "hash",
+        "content"
+      ],
+      "title": "HeadPublicationPlan",
+      "type": "object"
+    },
+    "HeadReadStatus": {
+      "enum": [
+        "current",
+        "stale"
+      ],
+      "title": "HeadReadStatus",
+      "type": "string"
+    },
     "HeadRevision": {
       "additionalProperties": false,
       "properties": {
+        "agentId": {
+          "type": "string"
+        },
         "committedEntries": {
           "items": {
             "$ref": "#/components/schemas/HeadEntry"
           },
-          "type": "array"
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "committedTokens": {
           "format": "uint32",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "compartmentId": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "content": {
           "type": [
@@ -10262,32 +10394,33 @@
             "null"
           ]
         },
-        "contentHash": {
-          "type": "string"
-        },
-        "current": {
-          "type": "boolean"
-        },
         "entries": {
           "items": {
-            "$ref": "#/components/schemas/HeadEntry"
+            "$ref": "#/components/schemas/ActiveHeadEntry"
           },
           "type": "array"
+        },
+        "hash": {
+          "type": "string"
         },
         "maxTokens": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
-        "passId": {
-          "type": "string"
-        },
         "publication": {
-          "$ref": "#/components/schemas/PublicationState"
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/PublicationState"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "readableEntries": {
           "items": {
-            "$ref": "#/components/schemas/HeadEntry"
+            "$ref": "#/components/schemas/ReadableHeadEntry"
           },
           "type": "array"
         },
@@ -10302,6 +10435,9 @@
             "null"
           ]
         },
+        "status": {
+          "$ref": "#/components/schemas/HeadReadStatus"
+        },
         "tokens": {
           "format": "uint32",
           "minimum": 0,
@@ -10309,17 +10445,14 @@
         }
       },
       "required": [
+        "agentId",
         "revision",
-        "passId",
-        "contentHash",
-        "current",
-        "publication",
+        "hash",
+        "status",
         "entries",
         "readableEntries",
-        "committedEntries",
         "maxTokens",
-        "tokens",
-        "committedTokens"
+        "tokens"
       ],
       "title": "HeadRevision",
       "type": "object"
@@ -10362,6 +10495,12 @@
         },
         "memory": {
           "$ref": "#/components/schemas/MemoryVersion"
+        },
+        "payload": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "scope": {
           "$ref": "#/components/schemas/DomainScope"
@@ -12194,6 +12333,158 @@
       "title": "JobAdmission",
       "type": "object"
     },
+    "JobRepairActor": {
+      "enum": [
+        "operator",
+        "agent",
+        "daemon"
+      ],
+      "title": "JobRepairActor",
+      "type": "string"
+    },
+    "JobRepairAudit": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "actorType": {
+          "$ref": "#/components/schemas/JobRepairActor"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "actor",
+        "actorType",
+        "reason"
+      ],
+      "title": "JobRepairAudit",
+      "type": "object"
+    },
+    "JobRepairFilter": {
+      "additionalProperties": false,
+      "properties": {
+        "dryRun": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "errorPattern": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "maxBatch": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "olderThanMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "readScope": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReaderInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retentionMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tables": {
+          "items": {
+            "$ref": "#/components/schemas/JobRepairTable"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "title": "JobRepairFilter",
+      "type": "object"
+    },
+    "JobRepairResult": {
+      "additionalProperties": false,
+      "properties": {
+        "affected": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "capturesAffected": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "totalMatching": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "affected",
+        "preview",
+        "totalMatching"
+      ],
+      "title": "JobRepairResult",
+      "type": "object"
+    },
+    "JobRepairTable": {
+      "enum": [
+        "memory",
+        "summary",
+        "capture"
+      ],
+      "title": "JobRepairTable",
+      "type": "string"
+    },
     "JobSettlement": {
       "additionalProperties": false,
       "properties": {
@@ -12335,6 +12626,14 @@
       "properties": {
         "lease": {
           "$ref": "#/components/schemas/LeaseInput"
+        },
+        "maxAttempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -12348,6 +12647,14 @@
       "properties": {
         "lease": {
           "$ref": "#/components/schemas/LeaseInput"
+        },
+        "maxAttempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -13186,7 +13493,10 @@
           "items": {
             "type": "string"
           },
-          "type": "array"
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "idempotencyKey": {
           "type": [
@@ -13270,10 +13580,14 @@
           ]
         },
         "tags": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/RememberTags"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "time": {
           "anyOf": [
@@ -13309,9 +13623,7 @@
         }
       },
       "required": [
-        "content",
-        "tags",
-        "hints"
+        "content"
       ],
       "title": "MemoryInput",
       "type": "object"
@@ -13485,6 +13797,12 @@
         },
         "status": {
           "type": "string"
+        },
+        "supersededBy": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -13567,11 +13885,42 @@
     "MemoryRevision": {
       "additionalProperties": false,
       "properties": {
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "embedded": {
           "type": "boolean"
         },
         "id": {
           "type": "string"
+        },
+        "importance": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pinned": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tags": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "version": {
           "format": "uint64",
@@ -13599,11 +13948,37 @@
             "null"
           ]
         },
+        "hintsWritten": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "memories": {
           "items": {
             "$ref": "#/components/schemas/MemoryRevision"
           },
           "type": "array"
+        },
+        "replayMismatch": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "structured": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "superseded": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -16097,19 +16472,41 @@
     "PruneDomainJobsPayload": {
       "additionalProperties": false,
       "properties": {
+        "audit": {
+          "$ref": "#/components/schemas/JobRepairAudit"
+        },
         "cutoff": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/JobRepairFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "kind": {
-          "$ref": "#/components/schemas/MemoryJobKind"
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/MemoryJobKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
         }
       },
       "required": [
-        "kind",
-        "cutoff",
+        "audit",
         "page"
       ],
       "title": "PruneDomainJobsPayload",
@@ -16824,6 +17221,30 @@
       "title": "ReadRestrictions",
       "type": "object"
     },
+    "ReadableHeadEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "canonical_text": {
+          "type": "string"
+        },
+        "compartment_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "entry_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry_id",
+        "canonical_text"
+      ],
+      "title": "ReadableHeadEntry",
+      "type": "object"
+    },
     "ReaderInput": {
       "additionalProperties": false,
       "properties": {
@@ -17414,7 +17835,7 @@
       "additionalProperties": false,
       "properties": {
         "memory": {
-          "$ref": "#/components/schemas/MemoryVersion"
+          "$ref": "#/components/schemas/MemoryCondition"
         },
         "reason": {
           "type": [
@@ -17429,16 +17850,39 @@
       "title": "RememberSupersede",
       "type": "object"
     },
+    "RememberTags": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "title": "RememberTags"
+    },
     "RememberTranscript": {
       "additionalProperties": false,
       "properties": {
+        "capturedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "content": {
           "type": "string"
         },
         "generation": {
           "format": "uint64",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "harness": {
           "type": "string"
@@ -17446,8 +17890,7 @@
       },
       "required": [
         "content",
-        "harness",
-        "generation"
+        "harness"
       ],
       "title": "RememberTranscript",
       "type": "object"
@@ -17609,15 +18052,41 @@
     "RequeueDomainJobsPayload": {
       "additionalProperties": false,
       "properties": {
+        "audit": {
+          "$ref": "#/components/schemas/JobRepairAudit"
+        },
+        "cutoff": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/JobRepairFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "kind": {
-          "$ref": "#/components/schemas/MemoryJobKind"
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/MemoryJobKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
         }
       },
       "required": [
-        "kind",
+        "audit",
         "page"
       ],
       "title": "RequeueDomainJobsPayload",
@@ -17626,12 +18095,62 @@
     "RequeueQuarantinedCapturesPayload": {
       "additionalProperties": false,
       "properties": {
+        "dryRun": {
+          "type": "boolean"
+        },
+        "errorPattern": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "maxBatch": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "olderThan": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
+        },
+        "projects": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "readScope": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReaderInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
-        "page"
+        "page",
+        "dryRun",
+        "maxBatch"
       ],
       "title": "RequeueQuarantinedCapturesPayload",
       "type": "object"
@@ -19292,26 +19811,30 @@
           "items": {
             "$ref": "#/components/schemas/MemoryEntityAspect"
           },
-          "type": "array"
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "entities": {
           "items": {
             "$ref": "#/components/schemas/MemoryEntityRelation"
           },
-          "type": "array"
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "hints": {
           "items": {
             "type": "string"
           },
-          "type": "array"
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
-      "required": [
-        "entities",
-        "aspects",
-        "hints"
-      ],
       "title": "StructuredMemory",
       "type": "object"
     },
