@@ -400,6 +400,7 @@ async function processDocument(
 			causeFamily: "invalid_input",
 		};
 	}
+	const title = (doc.title || fetchedTitle) ?? null;
 	const chunks = chunkText(content, pipelineCfg.documents.chunkSize, pipelineCfg.documents.chunkOverlap);
 	await advanceDocumentJob(deps, job, {
 		kind: "indexing",
@@ -466,7 +467,7 @@ async function processDocument(
 		documentId: docId,
 		chunks: chunks.length,
 		memories: memoriesCreated,
-		title: (doc.title || fetchedTitle) ?? "(untitled)",
+		title: title ?? "(untitled)",
 	});
 	return {
 		accepted: operation.accepted,
