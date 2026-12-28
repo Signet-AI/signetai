@@ -209,6 +209,31 @@ for (const [name, perform, expected] of cases) {
 	});
 }
 
+test("deduplication preserves a manual override on either cluster member", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		db.exec(`INSERT INTO memories(id,content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted)
+			SELECT 'copy',content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted FROM memories WHERE id='in-scope'`);
+		const deduplicate = (requestId: string, keeper: string, duplicate: string) =>
+			domainCall(handle, "memory.deduplicate", {
+				...header(requestId),
+				input: { keeper: { id: keeper, version: 2 }, duplicates: [{ id: duplicate, version: 2 }], audit },
+			});
+		db.exec("UPDATE memories SET manual_override=1 WHERE id='copy'");
+		expect(deduplicate("protected-loser", "in-scope", "copy")).toBeNull();
+		expect(deduplicate("protected-keeper", "copy", "in-scope")).toBeNull();
+		expect(db.prepare("SELECT COUNT(*) n FROM memory_history WHERE memory_id IN ('copy','in-scope')").get()).toEqual({
+			n: 0,
+		});
+		db.exec("UPDATE memories SET manual_override=0 WHERE id='copy'");
+		expect(deduplicate("unprotected", "in-scope", "copy")).toEqual({ keeperId: "in-scope", removed: 1 });
+	} finally {
+		handle.close();
+	}
+});
+
 test("reflection answer and its episodic memory are one native parent effect", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	const db = handle.connection();

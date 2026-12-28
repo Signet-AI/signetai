@@ -2298,7 +2298,8 @@ fn authorize_dedup(
 fn eligible_duplicate(row: &crate::Rows) -> bool {
     !row.is_empty()
         && row_int(row, "is_deleted") == Some(0)
-        && row_int(row, "pinned").unwrap_or(0) == 0
+        && row_int(row, "pinned") == Some(0)
+        && row_int(row, "manual_override") == Some(0)
         && row_text(row, "memory_kind") != Some("episodic")
         && row_text(row, "type") != Some("session_summary")
         && row_text(row, "superseded_by").is_none()
