@@ -414,7 +414,13 @@ test.each([
 		{
 			input: {
 				passId: "pass",
-				entries: [{ entryId: "e", text: "entry", support: [{ sourceRef: "memory:memory", quote: "evidence" }] }],
+				entries: [
+					{
+						entryId: "e",
+						text: "entry",
+						support: [{ sourceRef: "memory:memory", quote: "evidence", annotation: "discard me" }],
+					},
+				],
 			},
 		},
 	],

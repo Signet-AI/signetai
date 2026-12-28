@@ -10779,7 +10779,6 @@
       "type": "object"
     },
     "HeadSupport": {
-      "additionalProperties": false,
       "properties": {
         "quote": {
           "type": "string"

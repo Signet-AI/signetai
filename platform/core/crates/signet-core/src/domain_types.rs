@@ -1089,7 +1089,7 @@ pub(crate) fn deserialize_present<'de, D: serde::Deserializer<'de>, T: serde::De
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct HeadSupport {
     #[serde(rename = "source_ref", alias = "sourceRef")]
     pub source_ref: String,
