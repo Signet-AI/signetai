@@ -1,15 +1,8 @@
-import { type LlmProvider, type PipelineHintsConfig, redactCredentials } from "@signet/core";
+import type { DomainCommand, DomainProgress, DomainWriteHeader, HintLease } from "@signet/core-binding";
+import { attempt, type LlmProvider, type PipelineHintsConfig, redactCredentials } from "@signet/core";
 import { DbWriteQueueFullError, type DbAccessor, type WriteDb } from "../db/owner/accessor";
-import {
-	ownerBatch,
-	ownerChanges,
-	ownerRunStatement,
-	ownerRun,
-	ownerTransaction,
-	ownerWriteQueryOne,
-} from "../db/maintenance/maintenance";
 import { getDbOwnerForAccessor } from "../db/owner/runtime";
-import { isDbOwnerUnavailable } from "../db/owner/client";
+import { type DbOwnerClient, isDbOwnerUnavailable } from "../db/owner/client";
 import { logger } from "../runtime/logging/logger";
 import type { PipelineV2Config } from "../config/memory-config";
 import { isSystemPressureHigh } from "../telemetry/pressure/system-pressure";
@@ -18,16 +11,6 @@ export const HINTS_WORKER_STOP_GRACE_MS = 250;
 export interface HintsWorkerHandle {
 	stop(): Promise<void>;
 	readonly running: boolean;
-}
-
-interface HintJobRow {
-	readonly id: string;
-	readonly memory_id: string;
-	readonly agent_id: string | null;
-	readonly payload: string;
-	readonly attempts: number;
-	readonly max_attempts: number;
-	readonly lease_token: string;
 }
 
 interface HintPayload {
@@ -107,131 +90,29 @@ export async function generateHints(
 	return lines;
 }
 
-async function leaseJob(
-	owner: import("../db/owner/client").DbOwnerClient,
-	maxAttempts: number,
-): Promise<HintJobRow | null> {
-	const now = new Date().toISOString();
-	const epoch = Math.floor(Date.now() / 1000);
-	const leaseToken = crypto.randomUUID();
+type HintCommand = Extract<
+	DomainCommand,
+	{ op: `job.${"lease" | "recover" | "renew" | "release" | "fail" | "settle"}Hints` }
+>;
+
+const HINT_LEASE_MS = 30_000;
+const HINT_OWNER_DEADLINE_MS = 3_000;
+
+function hintHeader(job?: HintLease): DomainWriteHeader {
+	return {
+		requestId: crypto.randomUUID(),
+		now: new Date().toISOString(),
+		deadlineMs: HINT_OWNER_DEADLINE_MS,
+		actor: job ? { kind: "continuation", continuation: { kind: "hints", lease: job.lease } } : { kind: "scheduler" },
+		target: job ? { kind: "agent", scope: job.scope } : { kind: "workspace" },
+	};
+}
+
+function staleHintLease(error: unknown): boolean {
 	return (
-		(await ownerWriteQueryOne<HintJobRow>(
-			owner,
-			"pipeline.prospective-index.lease",
-			`WITH selected AS (
-				 SELECT id
-				 FROM memory_jobs
-				 WHERE (status = 'leased' AND job_type = 'prospective_index' AND lease_token = ?)
-				    OR (job_type = 'prospective_index'
-				        AND status = 'pending'
-				        AND attempts < ?
-				        AND (failed_at IS NULL
-				             OR (? - CAST(strftime('%s', failed_at) AS INTEGER))
-				                > MIN((1 << attempts) * 5, 120)))
-				 ORDER BY CASE WHEN status = 'leased' THEN 0 ELSE 1 END, created_at ASC
-				 LIMIT 1
-			)
-			UPDATE memory_jobs
-			 SET status = 'leased',
-			     leased_at = CASE WHEN status = 'leased' THEN leased_at ELSE ? END,
-			     lease_token = CASE WHEN status = 'leased' THEN lease_token ELSE ? END,
-			     attempts = CASE WHEN status = 'leased' THEN attempts ELSE attempts + 1 END,
-			     updated_at = CASE WHEN status = 'leased' THEN updated_at ELSE ? END
-			 WHERE id = (SELECT id FROM selected)
-			 RETURNING id, memory_id, payload, attempts, max_attempts, lease_token,
-			 (SELECT agent_id FROM memories WHERE id = memory_jobs.memory_id) AS agent_id`,
-			[leaseToken, maxAttempts, epoch, now, leaseToken, now],
-			{ estimatedWorkUnits: 1 },
-		)) ?? null
+		error instanceof Error &&
+		(error.message.startsWith("AUTHORITY_CHANGED:") || ("code" in error && error.code === "AUTHORITY_CHANGED"))
 	);
-}
-
-async function updateJob(
-	owner: import("../db/owner/client").DbOwnerClient,
-	operation: string,
-	sql: string,
-	params: readonly (string | number)[],
-): Promise<void> {
-	await ownerTransaction(owner, operation, [ownerRunStatement(sql, params)], { estimatedWorkUnits: 1 });
-}
-
-async function completeJobAndWriteHints(
-	owner: import("../db/owner/client").DbOwnerClient,
-	job: HintJobRow,
-	memoryId: string,
-	hints: readonly string[],
-): Promise<void> {
-	if (!job.agent_id || memoryId !== job.memory_id) throw new Error("hint_parent_scope_required");
-	const now = new Date().toISOString();
-	await ownerBatch(
-		owner,
-		"pipeline.prospective-index.complete-with-hints",
-		[
-			{
-				...ownerRunStatement(
-					`UPDATE memory_jobs
-					 SET status = 'completed', completed_at = ?, leased_at = NULL, lease_token = NULL, updated_at = ?
-					 WHERE id = ? AND status = 'leased' AND lease_token = ?`,
-					[now, now, job.id, job.lease_token],
-				),
-				requireChanges: true,
-			},
-			ownerRunStatement(
-				`INSERT OR IGNORE INTO memory_hints (id, memory_id, agent_id, hint, created_at, compartment_id)
-				 SELECT lower(hex(randomblob(16))), ?, m.agent_id, value, ?, ?
-				 FROM memories m, json_each(?)
-				 WHERE m.id = ? AND m.is_deleted = 0 AND m.agent_id IS NOT NULL AND m.agent_id <> ''`,
-				[
-					memoryId,
-					now,
-					{ type: "compartment", scope: { agentId: job.agent_id, memoryId }, parentMemoryId: memoryId },
-					JSON.stringify(hints),
-					memoryId,
-				],
-			),
-		],
-		{ estimatedWorkUnits: Math.max(1, hints.length) },
-		false,
-	);
-}
-
-async function completeJob(owner: import("../db/owner/client").DbOwnerClient, job: HintJobRow): Promise<void> {
-	const now = new Date().toISOString();
-	await updateJob(
-		owner,
-		"pipeline.prospective-index.complete-empty",
-		`UPDATE memory_jobs
-		 SET status = 'completed', completed_at = ?, leased_at = NULL, lease_token = NULL, updated_at = ?
-		 WHERE id = ? AND status = 'leased' AND lease_token = ?`,
-		[now, now, job.id, job.lease_token],
-	);
-}
-
-async function recoverStaleLeasesOnOwner(
-	owner: import("../db/owner/client").DbOwnerClient,
-	now: string,
-): Promise<{ readonly total: number }> {
-	const results = await ownerBatch(
-		owner,
-		"pipeline.prospective-index.recover-stale-leases",
-		[
-			ownerRunStatement(
-				`UPDATE memory_jobs
-				 SET status = 'dead', leased_at = NULL, lease_token = NULL,
-				     failed_at = ?, error = COALESCE(error, ?), updated_at = ?
-				 WHERE status = 'leased' AND job_type = 'prospective_index' AND attempts >= max_attempts`,
-				[now, "lease expired before completion", now],
-			),
-			ownerRunStatement(
-				`UPDATE memory_jobs
-				 SET status = 'pending', leased_at = NULL, lease_token = NULL, updated_at = ?
-				 WHERE status = 'leased' AND job_type = 'prospective_index' AND attempts < max_attempts`,
-				[now],
-			),
-		],
-		{ estimatedWorkUnits: 2 },
-	);
-	return { total: ownerChanges(results[0]) + ownerChanges(results[1]) };
 }
 
 function isRetryableWriteAdmissionError(error: unknown): boolean {
@@ -243,6 +124,7 @@ export function startHintsWorker(deps: {
 	readonly provider: LlmProvider;
 	readonly pipelineCfg: PipelineV2Config;
 	readonly recoverLeasesOnStart?: boolean;
+	readonly owner?: Pick<DbOwnerClient, "submit">;
 }): HintsWorkerHandle {
 	const { accessor, provider, pipelineCfg } = deps;
 	const rawCfg = pipelineCfg.hints;
@@ -251,7 +133,26 @@ export function startHintsWorker(deps: {
 	}
 	const cfg = rawCfg;
 	const recoverLeasesOnStart = deps.recoverLeasesOnStart === true;
-	const ownerPromise = getDbOwnerForAccessor(accessor);
+	async function submit<T>(command: HintCommand, operation: string = command.op): Promise<T> {
+		const owner = deps.owner ?? (await getDbOwnerForAccessor(accessor));
+		return owner.submit<T>(
+			{ kind: "domain", ownerKind: "domain_job", command },
+			{
+				operation: `pipeline.prospective-index.${operation}`,
+				lane: "write",
+				deadlineMs: HINT_OWNER_DEADLINE_MS,
+				estimatedWorkUnits: command.op === "job.recoverHints" ? command.payload.input.page.limit : 1,
+			},
+		).result;
+	}
+	async function recoverHints(): Promise<void> {
+		const result = await submit<DomainProgress>({
+			op: "job.recoverHints",
+			payload: { ...hintHeader(), input: { page: { limit: 32, cursor: null } } },
+		});
+		if (result.changed > 0)
+			logger.info("pipeline", "Recovered expired prospective index leases", { count: result.changed });
+	}
 
 	let running = true;
 	let timer: ReturnType<typeof setTimeout> | null = null;
@@ -259,51 +160,22 @@ export function startHintsWorker(deps: {
 	let stopPromise: Promise<void> | null = null;
 	type PendingWrite = {
 		readonly kind: "completion" | "failure" | "recovery";
-		readonly job: HintJobRow;
+		readonly job: HintLease;
 		readonly run: () => Promise<void>;
 		readonly retryAt: number;
 	};
 	let pendingWrite: PendingWrite | null = null;
 
-	function makeRecoveryWrite(job: HintJobRow, error: string): PendingWrite {
+	function failureWrite(job: HintLease, error: string, recovery = false): PendingWrite {
+		const reason = error.slice(0, 1000).trim() || "Hint job failed";
+		const command = { op: "job.failHints", payload: { ...hintHeader(job), input: { reason } } } as const;
 		return {
-			kind: "recovery",
+			kind: recovery ? "recovery" : "failure",
 			job,
-			run: async () => {
-				const owner = await ownerPromise;
-				await ownerRun(
-					owner,
-					"pipeline.prospective-index.recover",
-					`UPDATE memory_jobs
-					 SET status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'pending' END,
-					     leased_at = NULL, lease_token = NULL, failed_at = ?, updated_at = ?,
-					     payload = CASE WHEN json_valid(payload)
-					                    THEN json_set(payload, '$.lastError', ?)
-					                    ELSE payload END
-					 WHERE id = ? AND status = 'leased' AND lease_token = ?`,
-					[new Date().toISOString(), new Date().toISOString(), error, job.id, job.lease_token],
-				);
-			},
 			retryAt: 0,
-		};
-	}
-
-	function makeLeaseReleaseWrite(job: HintJobRow): PendingWrite {
-		return {
-			kind: "recovery",
-			job,
 			run: async () => {
-				const owner = await ownerPromise;
-				await ownerRun(
-					owner,
-					"pipeline.prospective-index.release",
-					`UPDATE memory_jobs
-					 SET status = 'pending', leased_at = NULL, lease_token = NULL, updated_at = ?
-					 WHERE id = ? AND status = 'leased' AND lease_token = ?`,
-					[new Date().toISOString(), job.id, job.lease_token],
-				);
+				await submit(command, recovery ? "recover" : "fail");
 			},
-			retryAt: 0,
 		};
 	}
 
@@ -314,14 +186,18 @@ export function startHintsWorker(deps: {
 			if (pendingWrite === write) pendingWrite = null;
 			return true;
 		} catch (error) {
+			if (staleHintLease(error)) {
+				if (pendingWrite === write) pendingWrite = null;
+				return false;
+			}
 			const retryable = isRetryableWriteAdmissionError(error);
 			if (retryable) {
 				if (pendingWrite === write) {
 					pendingWrite = { ...write, retryAt: Date.now() + Math.max(cfg.poll, 25) };
 				}
 				logger.warn("pipeline", "Hints worker write admission deferred", {
-					jobId: write.job.id,
-					memoryId: write.job.memory_id,
+					jobId: write.job.lease.jobId,
+					memoryId: write.job.memory.id,
 					kind: write.kind,
 					retryable: true,
 					error: error instanceof Error ? error.message : String(error),
@@ -330,33 +206,14 @@ export function startHintsWorker(deps: {
 			}
 			if (write.kind === "completion") {
 				const message = error instanceof Error ? error.message : String(error);
-				const failure: PendingWrite = {
-					kind: "failure",
-					job: write.job,
-					run: async () => {
-						const owner = await ownerPromise;
-						await updateJob(
-							owner,
-							"pipeline.prospective-index.fail-completion",
-							`UPDATE memory_jobs
-							 SET status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'pending' END,
-							     leased_at = NULL, lease_token = NULL, failed_at = ?, updated_at = ?,
-							     payload = CASE WHEN json_valid(payload)
-							                    THEN json_set(payload, '$.lastError', ?)
-							                    ELSE payload END
-							 WHERE id = ? AND status = 'leased' AND lease_token = ?`,
-							[new Date().toISOString(), new Date().toISOString(), message, write.job.id, write.job.lease_token],
-						);
-					},
-					retryAt: 0,
-				};
+				const failure = failureWrite(write.job, message);
 				pendingWrite = failure;
 				await executePendingWrite(failure);
 				return false;
 			}
 			if (write.kind === "failure") {
 				const message = error instanceof Error ? error.message : String(error);
-				const recovery = makeRecoveryWrite(write.job, message);
+				const recovery = failureWrite(write.job, message, true);
 				pendingWrite = recovery;
 				return executePendingWrite(recovery);
 			}
@@ -365,8 +222,8 @@ export function startHintsWorker(deps: {
 					pendingWrite = { ...write, retryAt: Date.now() + Math.max(cfg.poll, 25) };
 				}
 				logger.warn("pipeline", "Hints worker lease recovery deferred", {
-					jobId: write.job.id,
-					memoryId: write.job.memory_id,
+					jobId: write.job.lease.jobId,
+					memoryId: write.job.memory.id,
 					retryable: false,
 					error: error instanceof Error ? error.message : String(error),
 				});
@@ -374,8 +231,8 @@ export function startHintsWorker(deps: {
 			}
 			if (pendingWrite === write) pendingWrite = null;
 			logger.warn("pipeline", "Hints worker write admission failed", {
-				jobId: write.job.id,
-				memoryId: write.job.memory_id,
+				jobId: write.job.lease.jobId,
+				memoryId: write.job.memory.id,
 				kind: write.kind,
 				retryable: false,
 				error: error instanceof Error ? error.message : String(error),
@@ -384,140 +241,134 @@ export function startHintsWorker(deps: {
 		}
 	}
 
-	async function releaseLeasedJob(job: HintJobRow): Promise<void> {
-		const release = makeLeaseReleaseWrite(job);
-		pendingWrite = release;
-		await executePendingWrite(release);
+	async function apply(write: PendingWrite): Promise<boolean> {
+		pendingWrite = write;
+		return executePendingWrite(write);
+	}
+
+	async function release(job: HintLease): Promise<void> {
+		const command = {
+			op: "job.releaseHints",
+			payload: { ...hintHeader(job), input: { reason: "Hints worker stopped" } },
+		} as const;
+		await apply({
+			kind: "recovery",
+			job,
+			retryAt: 0,
+			run: async () => {
+				await submit(command);
+			},
+		});
+	}
+
+	async function generate(job: HintLease): Promise<readonly string[]> {
+		const renew = setInterval(() => {
+			if (!running) return;
+			const header = hintHeader(job);
+			void submit({
+				op: "job.renewHints",
+				payload: { ...header, input: { expiresAt: new Date(Date.now() + HINT_LEASE_MS).toISOString() } },
+			}).catch((error) => {
+				logger.warn("pipeline", "Hints lease renewal failed", { jobId: job.lease.jobId, error: String(error) });
+			});
+		}, HINT_LEASE_MS / 3);
+		try {
+			return await generateHints(provider, job.content, cfg);
+		} finally {
+			clearInterval(renew);
+		}
+	}
+
+	let nextRecoveryAt = Date.now() + HINT_LEASE_MS;
+	let requestedLease: { command: Extract<DomainCommand, { op: "job.leaseHints" }>; expiry: number } | null = null;
+	async function lease(): Promise<HintLease | null> {
+		const now = Date.now();
+		if (!requestedLease || requestedLease.expiry <= now) {
+			const header = hintHeader();
+			const expiry = now + HINT_LEASE_MS;
+			requestedLease = {
+				expiry,
+				command: {
+					op: "job.leaseHints",
+					payload: {
+						...header,
+						input: { lease: { token: header.requestId, expiresAt: new Date(expiry).toISOString() } },
+					},
+				},
+			};
+		}
+		try {
+			const result = await submit<HintLease | null>(requestedLease.command);
+			requestedLease = null;
+			return result;
+		} catch (error) {
+			if (!isRetryableWriteAdmissionError(error)) requestedLease = null;
+			throw error;
+		}
 	}
 
 	async function tick(): Promise<void> {
 		if (!running) return;
-		let job: HintJobRow | null = null;
 		try {
 			if (isSystemPressureHigh()) return;
-
 			if (pendingWrite) {
 				await executePendingWrite(pendingWrite);
 				return;
 			}
-
-			job = await leaseJob(await ownerPromise, 3);
+			if (Date.now() >= nextRecoveryAt) {
+				nextRecoveryAt = Date.now() + HINT_LEASE_MS;
+				await recoverHints();
+			}
+			const job = await lease();
 			if (!job) return;
-			const j = job;
 			if (!running) {
-				await releaseLeasedJob(j);
+				await release(job);
 				return;
 			}
-
-			let payload: HintPayload;
-			try {
-				payload = JSON.parse(j.payload) as HintPayload;
-			} catch {
-				const write: PendingWrite = {
-					kind: "failure",
-					job: j,
-					run: async () => {
-						const owner = await ownerPromise;
-						await updateJob(
-							owner,
-							"pipeline.prospective-index.fail-invalid-payload",
-							`UPDATE memory_jobs
-							 SET status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'pending' END,
-							     leased_at = NULL, lease_token = NULL, failed_at = ?, updated_at = ?,
-							     payload = CASE WHEN json_valid(payload)
-							                    THEN json_set(payload, '$.lastError', ?)
-							                    ELSE payload END
-							 WHERE id = ? AND status = 'leased' AND lease_token = ?`,
-							[new Date().toISOString(), new Date().toISOString(), "invalid payload", j.id, j.lease_token],
-						);
-					},
-					retryAt: 0,
-				};
-				pendingWrite = write;
-				await executePendingWrite(write);
-				return;
-			}
-			const hints = await generateHints(provider, payload.content, cfg);
-			if (!running) {
-				await releaseLeasedJob(j);
-				return;
-			}
-
-			if (hints.length > 0) {
-				const write: PendingWrite = {
-					kind: "completion",
-					job: j,
-					run: async () => {
-						await completeJobAndWriteHints(await ownerPromise, j, payload.memoryId, hints);
-					},
-					retryAt: 0,
-				};
-				pendingWrite = write;
-				if (!(await executePendingWrite(write))) return;
-				logger.info("pipeline", "Prospective hints generated", {
-					memoryId: payload.memoryId,
-					hints: hints.length,
-				});
-			} else {
-				const write: PendingWrite = {
-					kind: "completion",
-					job: j,
-					run: async () => {
-						await completeJob(await ownerPromise, j);
-					},
-					retryAt: 0,
-				};
-				pendingWrite = write;
-				if (!(await executePendingWrite(write))) return;
-				logger.debug("pipeline", "No hints generated (empty LLM response)", {
-					memoryId: payload.memoryId,
-				});
-			}
-		} catch (e) {
-			if (job) {
-				const j = job;
-				const msg = e instanceof Error ? e.message : String(e);
-				if (!running) {
-					await releaseLeasedJob(j);
-				} else {
-					const write: PendingWrite = {
-						kind: "failure",
-						job: j,
-						run: async () => {
-							await updateJob(
-								await ownerPromise,
-								"pipeline.prospective-index.fail",
-								`UPDATE memory_jobs
-								 SET status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'pending' END,
-								     leased_at = NULL, lease_token = NULL, failed_at = ?, updated_at = ?,
-								     payload = CASE WHEN json_valid(payload)
-								                    THEN json_set(payload, '$.lastError', ?)
-								                    ELSE payload END
-								 WHERE id = ? AND status = 'leased' AND lease_token = ?`,
-								[new Date().toISOString(), new Date().toISOString(), msg, j.id, j.lease_token],
-							);
-						},
-						retryAt: 0,
-					};
-					pendingWrite = write;
-					await executePendingWrite(write);
-					logger.warn("pipeline", "Hints worker job failed", {
-						jobId: j.id,
-						memoryId: j.memory_id,
-						error: msg,
-						attempt: j.attempts,
-					});
+			const hints = await (async () => {
+				try {
+					const payload: unknown = attempt(() => JSON.parse(job.payload ?? "null"));
+					if (
+						!payload ||
+						typeof payload !== "object" ||
+						!("memoryId" in payload) ||
+						payload.memoryId !== job.memory.id
+					) {
+						throw new Error("invalid payload");
+					}
+					return await generate(job);
+				} catch (error) {
+					if (!running) await release(job);
+					else await apply(failureWrite(job, error instanceof Error ? error.message : String(error)));
+					return undefined;
 				}
+			})();
+			if (!hints) return;
+			if (!running) {
+				await release(job);
+				return;
 			}
-			logger.warn("pipeline", "Hints worker tick failed", {
-				error: e instanceof Error ? e.message : String(e),
-			});
+			const command: HintCommand = {
+				op: "job.settleHints",
+				payload: { ...hintHeader(job), input: { hints: [...hints] } },
+			};
+			if (
+				await apply({
+					kind: "completion",
+					job,
+					retryAt: 0,
+					run: async () => {
+						await submit(command);
+					},
+				})
+			) {
+				logger.debug("pipeline", "Prospective hint job settled", { memoryId: job.memory.id, hints: hints.length });
+			}
+		} catch (error) {
+			logger.warn("pipeline", "Hints worker tick failed", { error: String(error) });
 		} finally {
-			if (running) {
-				schedule();
-			} else if (pendingWrite) {
-				startDeferredDrain();
-			}
+			if (running) schedule();
+			else if (pendingWrite) startDeferredDrain();
 		}
 	}
 
@@ -548,8 +399,8 @@ export function startHintsWorker(deps: {
 		}
 		if (pendingWrite && logExpired) {
 			logger.warn("pipeline", "Hints worker shutdown drain expired", {
-				jobId: pendingWrite.job.id,
-				memoryId: pendingWrite.job.memory_id,
+				jobId: pendingWrite.job.lease.jobId,
+				memoryId: pendingWrite.job.memory.id,
 				kind: pendingWrite.kind,
 				retryable: false,
 			});
@@ -586,15 +437,7 @@ export function startHintsWorker(deps: {
 		return settled;
 	}
 	if (recoverLeasesOnStart) {
-		void ownerPromise
-			.then((owner) => recoverStaleLeasesOnOwner(owner, new Date().toISOString()))
-			.then((recovered) => {
-				if (recovered.total > 0) {
-					logger.info("pipeline", "Recovered prospective index leases before worker start", {
-						count: recovered.total,
-					});
-				}
-			})
+		void recoverHints()
 			.catch((error) => {
 				logger.warn("pipeline", "Prospective index lease recovery before worker start failed", {
 					error: error instanceof Error ? error.message : String(error),
