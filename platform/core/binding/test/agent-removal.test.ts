@@ -1,0 +1,154 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { domainCall, open, type DomainWriteHeader } from "@signet/core-binding";
+
+const now = "2026-12-28T00:00:00.000Z";
+const scope = { agentId: "fixture-agent", project: null, compartmentId: null, sessionKey: null };
+const header: DomainWriteHeader = {
+	now,
+	deadlineMs: 5000,
+	requestId: "archive",
+	actor: { kind: "principal", principal: { kind: "local" } },
+	target: { kind: "agent", scope },
+};
+
+test("reversible archive fences the agent without removing its roster or memory", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?,'fixture',?,?)").run(
+			scope.agentId,
+			now,
+			now,
+		);
+		db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('kept',?,'body',?,?)").run(
+			scope.agentId,
+			now,
+			now,
+		);
+		const archive = { ...header, input: { archived: true } };
+		expect(() =>
+			domainCall(core, "agent.setArchived", {
+				...archive,
+				target: { kind: "agent", scope: { ...scope, project: "wrong-project" } },
+			}),
+		).toThrow(expect.objectContaining({ code: "INVALID_REQUEST" }));
+		expect(() =>
+			domainCall(core, "agent.setArchived", {
+				...archive,
+				target: { kind: "agent", scope: { ...scope, agentId: "missing" } },
+			}),
+		).toThrow(expect.objectContaining({ code: "not_found" }));
+		const memory = db.prepare("SELECT * FROM memories WHERE id='kept'");
+		const before = memory.get();
+		expect(domainCall(core, "agent.setArchived", archive)).toEqual({
+			agentId: scope.agentId,
+			archived: true,
+			rosterRemoved: false,
+		});
+		expect(db.prepare("SELECT archived_at FROM agents WHERE id=?").get(scope.agentId)).toEqual({ archived_at: now });
+		expect(() =>
+			domainCall(core, "agent.ensureLegacyRegistration", {
+				...header,
+				requestId: "stale",
+				actor: { kind: "scheduler" },
+				input: {},
+			}),
+		).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		expect(
+			domainCall(core, "agent.setArchived", {
+				...archive,
+				requestId: "restore",
+				input: { archived: false },
+			}),
+		).toEqual({ agentId: scope.agentId, archived: false, rosterRemoved: false });
+		expect(db.prepare("SELECT archived_at FROM agents WHERE id=?").get(scope.agentId)).toEqual({ archived_at: null });
+		expect(memory.get()).toEqual(before);
+	} finally {
+		core.close();
+	}
+});
+
+test("legacy removal archives memory, removes roster, and refuses stale registration replay", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		const registration = { ...header, actor: { kind: "scheduler" as const }, requestId: "registration", input: {} };
+		expect(domainCall(core, "agent.ensureLegacyRegistration", registration)).toEqual({ changed: 1 });
+		const memory = db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES (?,?,?, ?,?)");
+		memory.run("kept", scope.agentId, "body", now, now);
+		memory.run("other", "another-agent", "another body", now, now);
+		const remove = { ...header, requestId: "remove", input: { changedBy: "agents-api" } };
+		const result = domainCall(core, "agent.archiveAndRemove", remove);
+		expect(result).toEqual({
+			status: "removed",
+			mode: "archive",
+			rows: { agents: 1, memories: 1, "memory_history.archived": 1 },
+		});
+		expect(domainCall(core, "agent.archiveAndRemove", remove)).toEqual(result);
+		expect(db.prepare("SELECT id FROM agents WHERE id=?").get(scope.agentId)).toBeNull();
+		expect(db.prepare("SELECT id,visibility FROM memories WHERE id IN ('kept','other') ORDER BY id").all()).toEqual([
+			{ id: "kept", visibility: "archived" },
+			{ id: "other", visibility: "global" },
+		]);
+		expect(() => domainCall(core, "agent.ensureLegacyRegistration", registration)).toThrow(
+			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+		);
+	} finally {
+		core.close();
+	}
+});
+
+test("purge begin commits a fenced job before acknowledgement and reopen", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agent-purge-"));
+	const path = join(dir, "core.db");
+	const opts = { now, networkFilesystem: false };
+	const jobId = "purge-fixture";
+	try {
+		const core = open(path, opts);
+		try {
+			core
+				.connection()
+				.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?,'fixture',?,?)")
+				.run(scope.agentId, now, now);
+			const start = { ...header, requestId: "begin", input: { jobId, removeRoster: true } };
+			const progress = domainCall(core, "agent.purgeBegin", start);
+			expect(progress).toMatchObject({ jobId, phase: "fenced", generation: 1, cursor: null });
+			expect(domainCall(core, "agent.purgeBegin", start)).toEqual(progress);
+			expect(() => domainCall(core, "agent.setArchived", { ...header, input: { archived: false } })).toThrow(
+				expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+			);
+		} finally {
+			core.close();
+		}
+		const restarted = open(path, opts);
+		try {
+			const read = {
+				reader: {
+					now,
+					principal: { kind: "local" as const },
+					requestedReach: { kind: "all" as const },
+					projects: null,
+				},
+				target: scope,
+				input: { jobId },
+			};
+			expect(domainCall(restarted, "agent.purgeStatus", read)).toEqual({
+				jobId,
+				phase: "fenced",
+				generation: 1,
+				cursor: null,
+				error: null,
+			});
+			expect(
+				domainCall(restarted, "agent.purgeStatus", { ...read, target: { ...scope, agentId: "another-agent" } }),
+			).toBeNull();
+		} finally {
+			restarted.close();
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
