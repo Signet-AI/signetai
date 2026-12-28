@@ -646,6 +646,16 @@ let promptSubmitAdmission: PromptSubmitAdmission = createPromptSubmitAdmission(P
 export function __setPromptSubmitAdmissionForTests(admission: PromptSubmitAdmission | null): void {
 	promptSubmitAdmission = admission ?? createPromptSubmitAdmission(PROMPT_SUBMIT_MAX_IN_FLIGHT);
 }
+function captureAgentBindingDenial(c: Context, agentId: string): Response | undefined {
+	const principal = c.get("principal");
+	if (principal?.kind === "legacy" && principal.boundAgentId !== null && principal.boundAgentId !== agentId) {
+		return c.json(
+			{ error: "Capture target conflicts with credential agent binding", code: "agent_binding_conflict" },
+			403,
+		);
+	}
+}
+
 function registerUserPromptSubmit(app: Hono): void {
 	app.post("/api/hooks/user-prompt-submit", async (c) => {
 		if (isInternalCall(c)) {
@@ -669,6 +679,8 @@ function registerUserPromptSubmit(app: Hono): void {
 			const scopedAgent = resolveScopedAgentId(c, requestedAgentId, "default");
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 			const agentId = scopedAgent.agentId;
+			const bindingDenial = captureAgentBindingDenial(c, agentId);
+			if (bindingDenial) return bindingDenial;
 			body.agentId = agentId;
 			const promptContext = await resolveHookContext(c, body.context, sessionKey, agentId);
 			if (!promptContext.ok) return promptContext.response;
@@ -980,6 +992,8 @@ function registerStop(app: Hono): void {
 				);
 				if (scope.error) return c.json({ error: scope.error }, 403);
 				const agentId = scope.agentId;
+				const bindingDenial = captureAgentBindingDenial(c, agentId);
+				if (bindingDenial) return bindingDenial;
 				const project = await validateSessionControl(c, sessionKey, agentId, {
 					context: "sessionKey",
 					project: parseOptionalString(body.cwd),
