@@ -1,5 +1,5 @@
-import { compartmentForWrite } from "@signet/core-binding";
-import { readScopeSql } from "../../recall/scope/read-scope";
+import { compartmentForWrite, domainParentCall } from "@signet/core-binding";
+import { readScopeSql, scopeReader } from "../../recall/scope/read-scope";
 import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } from "../capture/owner";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -902,7 +902,29 @@ export function deleteSessionTranscriptInTx(
 				if (table === "session_summaries") {
 					db.prepare("DELETE FROM session_summary_children WHERE parent_id = ? OR child_id = ?").run(item.id, item.id);
 					db.prepare("DELETE FROM session_summary_memories WHERE summary_id = ?").run(item.id);
-					db.prepare("DELETE FROM memory_thread_heads WHERE agent_id = ? AND node_id = ?").run(input.agentId, item.id);
+					domainParentCall(
+						db,
+						"head.unlinkThread",
+						{
+							requestId: crypto.randomUUID(),
+							now: new Date().toISOString(),
+							deadlineMs: 5000,
+							actor: {
+								kind: "principal",
+								principal: input.readScope ? scopeReader(input.readScope).principal : { kind: "local" },
+							},
+							target: {
+								kind: "agent",
+								scope: {
+									agentId: input.agentId,
+									project: input.project ?? null,
+									sessionKey: null,
+									compartmentId: null,
+								},
+							},
+						},
+						{ kind: "summary", id: item.id },
+					);
 				}
 				db.prepare(`DELETE FROM ${table} WHERE agent_id = ? AND ${column} = ?`).run(input.agentId, item.id);
 			}
