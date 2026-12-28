@@ -1007,13 +1007,14 @@ export function deleteBoardThreadInTx(
 	now: string,
 	deadlineMs: number,
 ): BoardThreadDeletion {
-	const thread = db
-		.prepare<{ author_agent_id: string }>("SELECT author_agent_id FROM board_threads WHERE id = ?")
-		.get(threadId);
-	if (!thread) return { status: "not_found" };
 	const posts = db
-		.prepare<{ id: string }>("SELECT id FROM board_posts WHERE thread_id = ? ORDER BY seq LIMIT ?")
+		.prepare<{ author_agent_id: string; id: string | null }>(
+			`SELECT t.author_agent_id, p.id FROM board_threads t LEFT JOIN board_posts p ON p.thread_id = t.id
+			 WHERE t.id = ? ORDER BY p.seq LIMIT ?`,
+		)
 		.all(threadId, BOARD_LIMITS.postsPerThread + 1);
+	const thread = posts[0];
+	if (!thread) return { status: "not_found" };
 	if (posts.length > BOARD_LIMITS.postsPerThread) return { status: "too_large" };
 	domainParentCall(
 		db,
@@ -1028,7 +1029,7 @@ export function deleteBoardThreadInTx(
 				scope: { agentId: thread.author_agent_id, project: null, sessionKey: null, compartmentId: null },
 			},
 		},
-		{ threadId, postIds: posts.map(({ id }) => id) },
+		{ threadId, postIds: posts.flatMap(({ id }) => (id === null ? [] : [id])) },
 	);
 	const { changes: deletedPosts } = db.prepare("DELETE FROM board_posts WHERE thread_id = ?").run(threadId);
 	db.prepare("DELETE FROM board_thread_tags WHERE thread_id = ?").run(threadId);
