@@ -6859,12 +6859,20 @@
     "DeleteDocumentJobPayload": {
       "additionalProperties": false,
       "properties": {
+        "changedBy": {
+          "type": "string"
+        },
         "documentId": {
+          "type": "string"
+        },
+        "reason": {
           "type": "string"
         }
       },
       "required": [
-        "documentId"
+        "changedBy",
+        "documentId",
+        "reason"
       ],
       "title": "DeleteDocumentJobPayload",
       "type": "object"
@@ -7357,6 +7365,12 @@
             },
             "contentHash": {
               "type": "string"
+            },
+            "fetchedTitle": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "kind": {
               "const": "indexing",
@@ -7856,7 +7870,7 @@
           "additionalProperties": false,
           "properties": {
             "input": {
-              "$ref": "#/components/schemas/MemoryInput"
+              "$ref": "#/components/schemas/MemoryInsert"
             },
             "op": {
               "const": "memory.insert",
@@ -10273,6 +10287,9 @@
     "ForgetMemoryPayload": {
       "additionalProperties": false,
       "properties": {
+        "changedBy": {
+          "type": "string"
+        },
         "force": {
           "type": [
             "boolean",
@@ -10293,6 +10310,7 @@
         }
       },
       "required": [
+        "changedBy",
         "memory",
         "reason"
       ],
@@ -13811,11 +13829,36 @@
     "MemoryHistory": {
       "additionalProperties": false,
       "properties": {
+        "actorType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/DomainWriteAuthor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changedBy": {
+          "type": "string"
+        },
         "event": {
           "$ref": "#/components/schemas/HistoryEvent"
         },
         "memoryId": {
           "type": "string"
+        },
+        "metadata": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "newContent": {
           "type": [
@@ -13829,7 +13872,25 @@
             "null"
           ]
         },
+        "passId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requestId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
           "type": [
             "string",
             "null"
@@ -13838,7 +13899,8 @@
       },
       "required": [
         "memoryId",
-        "event"
+        "event",
+        "changedBy"
       ],
       "title": "MemoryHistory",
       "type": "object"
@@ -13992,6 +14054,80 @@
         "content"
       ],
       "title": "MemoryInput",
+      "type": "object"
+    },
+    "MemoryInsert": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "$ref": "#/components/schemas/DomainWriteAuthor"
+        },
+        "contentHash": {
+          "type": "string"
+        },
+        "embeddingModel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/components/schemas/EvidenceRef"
+          },
+          "type": "array"
+        },
+        "evidenceMeta": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extractionModel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extractionStatus": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/components/schemas/MemoryInput"
+        },
+        "memoryKind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "normalizedContent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "input",
+        "author",
+        "evidence",
+        "contentHash"
+      ],
+      "title": "MemoryInsert",
       "type": "object"
     },
     "MemoryJobKind": {
@@ -14733,6 +14869,9 @@
     "ModifyMemoryPayload": {
       "additionalProperties": false,
       "properties": {
+        "changedBy": {
+          "type": "string"
+        },
         "embeddingConfig": {
           "anyOf": [
             {
@@ -14782,6 +14921,7 @@
         }
       },
       "required": [
+        "changedBy",
         "memory",
         "patch",
         "reason"
@@ -16702,8 +16842,8 @@
             "attributeId": {
               "type": "string"
             },
-            "input": {
-              "$ref": "#/components/schemas/MemoryInput"
+            "insert": {
+              "$ref": "#/components/schemas/MemoryInsert"
             },
             "kind": {
               "const": "materialize",
@@ -16719,7 +16859,7 @@
           "required": [
             "kind",
             "attributeId",
-            "input",
+            "insert",
             "premises"
           ],
           "type": "object"
@@ -16730,8 +16870,8 @@
             "attributeId": {
               "type": "string"
             },
-            "input": {
-              "$ref": "#/components/schemas/MemoryInput"
+            "insert": {
+              "$ref": "#/components/schemas/MemoryInsert"
             },
             "kind": {
               "const": "supersede",
@@ -16751,7 +16891,7 @@
             "kind",
             "attributeId",
             "previous",
-            "input",
+            "insert",
             "premises"
           ],
           "type": "object"
@@ -17839,6 +17979,9 @@
     "RecoverMemoryPayload": {
       "additionalProperties": false,
       "properties": {
+        "changedBy": {
+          "type": "string"
+        },
         "memory": {
           "$ref": "#/components/schemas/MemoryCondition"
         },
@@ -17852,6 +17995,7 @@
         }
       },
       "required": [
+        "changedBy",
         "memory",
         "reason",
         "retentionWindowMs"
@@ -18212,8 +18356,18 @@
     "RememberMemoryPayload": {
       "additionalProperties": false,
       "properties": {
+        "chunkTargetChars": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "input": {
           "$ref": "#/components/schemas/MemoryInput"
+        },
+        "maxContentChars": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         },
         "supersede": {
           "anyOf": [
@@ -18237,7 +18391,9 @@
         }
       },
       "required": [
-        "input"
+        "input",
+        "maxContentChars",
+        "chunkTargetChars"
       ],
       "title": "RememberMemoryPayload",
       "type": "object"
@@ -20548,6 +20704,9 @@
     "SupersedeMemoryPayload": {
       "additionalProperties": false,
       "properties": {
+        "changedBy": {
+          "type": "string"
+        },
         "memoryId": {
           "type": "string"
         },
@@ -20562,6 +20721,7 @@
         }
       },
       "required": [
+        "changedBy",
         "memoryId",
         "supersededBy"
       ],

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -401,6 +402,21 @@ for (const cap of [1, 2, 3]) {
 					).toThrow();
 					expect(domainCall(handle, "job.advanceDocument", advancing)).toEqual({ changed: 1 });
 					expect(db.prepare("SELECT status FROM documents WHERE id = 'doc'").get()).toEqual({ status: "extracting" });
+					const index = {
+						...advancing,
+						requestId: "indexing",
+						input: {
+							stage: {
+								kind: "indexing",
+								rawContent: "stored text",
+								contentHash: createHash("sha256").update("stored text").digest("hex"),
+								chunkCount: 1,
+								fetchedTitle: "Fetched title",
+							} as const,
+						},
+					};
+					expect(domainCall(handle, "job.advanceDocument", index)).toEqual({ changed: 1 });
+					expect(db.prepare("SELECT title FROM documents WHERE id = 'doc'").get()).toEqual({ title: "Fetched title" });
 				}
 				const settle = {
 					...head,

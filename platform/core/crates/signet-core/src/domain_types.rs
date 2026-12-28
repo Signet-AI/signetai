@@ -135,8 +135,9 @@ pub struct MemoryInput {
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub memory_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
-    pub tags: Option<RememberTags>,
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    #[serde(deserialize_with = "deserialize_present")]
+    pub tags: Option<Option<RememberTags>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub importance: Option<f64>,
@@ -188,6 +189,38 @@ pub struct MemoryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub runtime_path: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryInsert {
+    pub id: String,
+    pub input: Box<MemoryInput>,
+    pub author: DomainWriteAuthor,
+    pub evidence: Vec<EvidenceRef>,
+    pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub normalized_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub extraction_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub embedding_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub extraction_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub updated_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub memory_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub evidence_meta: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -626,6 +659,25 @@ pub struct MemoryHistory {
     pub old_content: Option<String>,
     pub new_content: Option<String>,
     pub reason: Option<String>,
+    pub changed_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub author: Option<DomainWriteAuthor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub pass_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub actor_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub metadata: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -829,6 +881,9 @@ pub enum DocumentStage {
         raw_content: String,
         content_hash: String,
         chunk_count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional))]
+        fetched_title: Option<String>,
     },
 }
 
@@ -861,14 +916,14 @@ pub enum ProposalMemoryEffect {
     #[serde(rename_all = "camelCase")]
     Materialize {
         attribute_id: String,
-        input: MemoryInput,
+        insert: MemoryInsert,
         premises: Vec<EvidenceRef>,
     },
     #[serde(rename_all = "camelCase")]
     Supersede {
         attribute_id: String,
         previous: MemoryVersion,
-        input: MemoryInput,
+        insert: MemoryInsert,
         premises: Vec<EvidenceRef>,
     },
     #[serde(rename_all = "camelCase")]

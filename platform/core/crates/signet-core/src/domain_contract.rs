@@ -8,6 +8,8 @@ use crate::{Error, Result};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RememberMemoryPayload {
     pub input: MemoryInput,
+    pub max_content_chars: u32,
+    pub chunk_target_chars: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional = nullable))]
     pub transcript: Option<RememberTranscript>,
@@ -20,6 +22,7 @@ pub struct RememberMemoryPayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModifyMemoryPayload {
+    pub changed_by: String,
     pub memory: MemoryCondition,
     pub patch: MemoryPatch,
     pub reason: String,
@@ -47,6 +50,7 @@ pub struct ModifyMemoryPayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ForgetMemoryPayload {
+    pub changed_by: String,
     pub memory: MemoryCondition,
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +65,7 @@ pub struct ForgetMemoryPayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecoverMemoryPayload {
+    pub changed_by: String,
     pub memory: MemoryCondition,
     pub reason: String,
     pub retention_window_ms: u64,
@@ -70,6 +75,7 @@ pub struct RecoverMemoryPayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SupersedeMemoryPayload {
+    pub changed_by: String,
     pub memory_id: String,
     pub superseded_by: String,
     pub reason: Option<String>,
@@ -362,7 +368,9 @@ pub struct SettleDocumentJobPayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeleteDocumentJobPayload {
+    pub changed_by: String,
     pub document_id: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

@@ -119,7 +119,13 @@ const boardArtifact = {
 };
 
 const cases = [
-	{ op: "memory.remember", payload: { ...mutation, input: { input: input, transcript: null, supersede: null } } },
+	{
+		op: "memory.remember",
+		payload: {
+			...mutation,
+			input: { input, maxContentChars: 4000, chunkTargetChars: 600, transcript: null, supersede: null },
+		},
+	},
 	{
 		op: "memory.modify",
 		payload: {
@@ -127,15 +133,22 @@ const cases = [
 			input: {
 				memory: memory,
 				reason: "new content",
+				changedBy: "history label",
 				patch: { content: "new", tags: null },
 			},
 		},
 	},
-	{ op: "memory.forget", payload: { ...mutation, input: { memory, reason: "remove" } } },
-	{ op: "memory.recover", payload: { ...mutation, input: { memory, reason: "restore", retentionWindowMs: 1000 } } },
+	{ op: "memory.forget", payload: { ...mutation, input: { memory, reason: "remove", changedBy: "history label" } } },
+	{
+		op: "memory.recover",
+		payload: { ...mutation, input: { memory, reason: "restore", changedBy: "history label", retentionWindowMs: 1000 } },
+	},
 	{
 		op: "memory.supersede",
-		payload: { ...mutation, input: { memoryId: memory.id, supersededBy: "replacement", reason: null } },
+		payload: {
+			...mutation,
+			input: { memoryId: memory.id, supersededBy: "replacement", reason: null, changedBy: "history label" },
+		},
 	},
 	{ op: "memory.recordAccess", payload: { ...mutation, input: { memoryIds: [] } } },
 	{ op: "memory.applyEmbedding", payload: { ...mutation, input: { items: [] } } },
@@ -246,7 +259,10 @@ const cases = [
 		op: "job.settleDocument",
 		payload: { ...mutation, actor: docActor, input: { outcome: { kind: "completed", chunkCount: 1, memoryCount: 1 } } },
 	},
-	{ op: "job.deleteDocument", payload: { ...mutation, input: { documentId: "value" } } },
+	{
+		op: "job.deleteDocument",
+		payload: { ...mutation, input: { documentId: "value", reason: "obsolete document", changedBy: "document-api" } },
+	},
 	{ op: "job.enqueueHints", payload: { ...mutation, input: { memory: memory, attemptCap: 1 } } },
 	{
 		op: "job.leaseHints",
@@ -424,9 +440,15 @@ test.each([
 			},
 		},
 	],
-	["memory.modify", { memory: { id: "memory" }, reason: "changed", patch: { content: "updated" } }],
-	["memory.forget", { memory: { id: "memory" }, reason: "removed", force: true }],
-	["memory.recover", { memory: { id: "memory" }, reason: "restored", retentionWindowMs: 1000 }],
+	[
+		"memory.modify",
+		{ memory: { id: "memory" }, reason: "changed", changedBy: "history label", patch: { content: "updated" } },
+	],
+	["memory.forget", { memory: { id: "memory" }, reason: "removed", changedBy: "history label", force: true }],
+	[
+		"memory.recover",
+		{ memory: { id: "memory" }, reason: "restored", changedBy: "history label", retentionWindowMs: 1000 },
+	],
 	[
 		"lineage.recordSessionCandidates",
 		{
@@ -553,7 +575,9 @@ test.each([
 	[
 		"memory.remember",
 		{
-			input: { content: "text", structured: { hints: ["example prompt"] }, time: { occurredAt: now }, tags: "tag-tag" },
+			input: { content: "text", structured: { hints: ["example prompt"] }, time: { occurredAt: now }, tags: null },
+			maxContentChars: 1800,
+			chunkTargetChars: 600,
 		},
 	],
 	[
@@ -697,11 +721,36 @@ const compoundCases = [
 		},
 		"memory.answerReflection",
 	],
-	[{ op: "memory.insert", input }, "insert_memory"],
+	[
+		{
+			op: "memory.insert",
+			input: {
+				id: memory.id,
+				author: localAuthor,
+				evidence: [{ kind: "attribute", id: "attr" }],
+				contentHash: "semantic-attribute:attr",
+				input,
+			},
+		},
+		"insert_memory",
+	],
 	[
 		{
 			op: "memory.historyAppend",
-			input: { memoryId: memory.id, event: "created", oldContent: null, newContent: "body", reason: null },
+			input: {
+				memoryId: memory.id,
+				event: "created",
+				oldContent: null,
+				newContent: "body",
+				reason: null,
+				changedBy: "source label",
+				author: localAuthor,
+				passId: "pass",
+				sessionId: "session",
+				requestId: "audit-request",
+				actorType: "dreaming",
+				metadata: '{"source": "fixture"}',
+			},
 		},
 		"append_history",
 	],

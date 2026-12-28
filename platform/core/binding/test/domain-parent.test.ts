@@ -61,11 +61,30 @@ test.each([
 		},
 		"apply_proposal_effect",
 	],
-	[{ op: "memory.insert", input: { content: "evidence" } }, "insert_memory"],
+	[
+		{
+			op: "memory.insert",
+			input: {
+				id: "attr",
+				contentHash: "semantic-attribute:attr",
+				author: { userId: null, credential: "system" },
+				evidence: [{ kind: "attribute", id: "attribute" }],
+				input: { content: "evidence" },
+			},
+		},
+		"insert_memory",
+	],
 	[
 		{
 			op: "memory.historyAppend",
-			input: { memoryId: "m", event: "created", oldContent: null, newContent: "evidence", reason: null },
+			input: {
+				memoryId: "m",
+				event: "created",
+				oldContent: null,
+				newContent: "evidence",
+				reason: null,
+				changedBy: "source label",
+			},
 		},
 		"append_history",
 	],

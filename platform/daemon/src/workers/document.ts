@@ -366,7 +366,7 @@ async function processDocument(
 	await advanceDocumentJob(deps, job, { kind: doc.source_type === "url" ? "fetching" : "extracting" });
 
 	let content: string;
-	let title = doc.title;
+	let fetchedTitle: string | undefined;
 
 	try {
 		if (doc.source_type === "url" && doc.source_url) {
@@ -374,7 +374,7 @@ async function processDocument(
 				maxBytes: pipelineCfg.documents.maxContentBytes,
 			});
 			content = result.content;
-			if (result.title && !title) title = result.title;
+			if (result.title && !doc.title) fetchedTitle = result.title;
 		} else {
 			content = doc.raw_content ?? "";
 		}
@@ -400,21 +400,13 @@ async function processDocument(
 			causeFamily: "invalid_input",
 		};
 	}
-	if (title && title !== doc.title) {
-		await writeTx(accessor, (db) => {
-			db.prepare("UPDATE documents SET title = ?, updated_at = ? WHERE id = ? AND status != 'deleted'").run(
-				title,
-				new Date().toISOString(),
-				docId,
-			);
-		});
-	}
 	const chunks = chunkText(content, pipelineCfg.documents.chunkSize, pipelineCfg.documents.chunkOverlap);
 	await advanceDocumentJob(deps, job, {
 		kind: "indexing",
 		rawContent: content,
 		contentHash: normalizeAndHashContent(content).contentHash,
 		chunkCount: chunks.length,
+		fetchedTitle,
 	});
 
 	let memoriesCreated = 0;
@@ -474,7 +466,7 @@ async function processDocument(
 		documentId: docId,
 		chunks: chunks.length,
 		memories: memoriesCreated,
-		title: title ?? "(untitled)",
+		title: (doc.title || fetchedTitle) ?? "(untitled)",
 	});
 	return {
 		accepted: operation.accepted,

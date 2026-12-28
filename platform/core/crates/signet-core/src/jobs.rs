@@ -328,6 +328,7 @@ fn authorize_advance_document(
         raw_content,
         content_hash,
         chunk_count,
+        ..
     } = &payload.stage
     {
         if raw_content.is_empty()
@@ -358,9 +359,9 @@ fn advance_document(
             let status=if matches!(payload.stage,DocumentStage::Fetching {}) {"fetching"}else{"extracting"};
             tx.query("UPDATE documents SET status=?,updated_at=? WHERE id=? RETURNING id",Params::Positional(&[status.into(),now.into(),id.into()]))?
         }
-        DocumentStage::Indexing { raw_content,content_hash,chunk_count }=>tx.query(
-            "UPDATE documents SET status='indexing',raw_content=?,content_hash=?,chunk_count=?,updated_at=? WHERE id=? RETURNING id",
-            Params::Positional(&[raw_content.as_str().into(),content_hash.as_str().into(),i64::from(*chunk_count).into(),now.into(),id.into()]),
+        DocumentStage::Indexing { raw_content,content_hash,chunk_count,fetched_title }=>tx.query(
+            "UPDATE documents SET status='indexing',raw_content=?,content_hash=?,chunk_count=?,title=COALESCE(NULLIF(title,'') , NULLIF(?,''),title),updated_at=? WHERE id=? RETURNING id",
+            Params::Positional(&[raw_content.as_str().into(),content_hash.as_str().into(),i64::from(*chunk_count).into(),fetched_title.as_deref().into(),now.into(),id.into()]),
         )?,
     };
     Ok(ChangedRows {

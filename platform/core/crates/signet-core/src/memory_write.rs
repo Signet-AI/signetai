@@ -362,7 +362,7 @@ fn retire_legacy_extraction(
 
 parent_kernels! {
     "memory.answerReflection", answer_reflection_in_tx, AnswerReflectionPayload, bool, "memory.answerReflection";
-    "memory.insert", insert_memory_in_tx, MemoryInput, MemoryRevision, "insert_memory";
+    "memory.insert", insert_memory_in_tx, MemoryInsert, MemoryRevision, "insert_memory";
     "memory.historyAppend", append_history_in_tx, MemoryHistory, ChangedRows, "append_history";
     "memory.applySemanticEffect", apply_proposal_effect_in_tx, ProposalMemoryEffect, MemoryRevision, "apply_proposal_effect";
 }

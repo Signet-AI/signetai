@@ -14,7 +14,7 @@ pub enum DomainParentOperation {
     #[serde(rename = "memory.answerReflection")]
     AnswerReflection(AnswerReflectionPayload),
     #[serde(rename = "memory.insert")]
-    InsertMemory(MemoryInput),
+    InsertMemory(MemoryInsert),
     #[serde(rename = "memory.historyAppend")]
     AppendMemoryHistory(MemoryHistory),
     #[serde(rename = "memory.commitCompaction")]
