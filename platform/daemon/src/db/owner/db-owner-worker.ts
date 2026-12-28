@@ -206,6 +206,7 @@ export function runDbOwnerWorker(): void {
 	let readDb: SqliteDatabase | undefined;
 	let coreConnection: Connection;
 	let coreHandle: CoreHandle;
+	let domainRegistrations: ReadonlyMap<string, { readonly mutating: boolean; readonly ownerKind?: string }>;
 	const scopedHeads = new ScopedHeadCache((key) => {
 		writeTemporary(() => {
 			coreConnection.prepare("DELETE FROM temp.signet_head_dependencies WHERE cache_key=?").run(key);
@@ -423,6 +424,11 @@ export function runDbOwnerWorker(): void {
 			retirementPath,
 		});
 		coreConnection = coreHandle.connection();
+		domainRegistrations = new Map(
+			coreHandle
+				.call<readonly { name: string; mutating: boolean; ownerKind?: string }[]>("operations", {})
+				.map((entry) => [entry.name, entry]),
+		);
 		db = coreConnection;
 		registerInlineIsolationCommand((command) => isolationCommand(coreHandle, command));
 	} catch (error) {
@@ -1643,9 +1649,7 @@ export function runDbOwnerWorker(): void {
 			if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
 			if (Date.now() >= context.deadlineAt)
 				throw new DbOwnerError("DB_OWNER_DEADLINE", "Domain operation deadline exceeded");
-			const registration = coreHandle
-				.call<readonly { name: string; mutating: boolean; ownerKind?: string }[]>("operations", {})
-				.find((item) => item.name === command.op);
+			const registration = domainRegistrations.get(command.op);
 			if (!registration || registration.ownerKind !== ownerKind) throw new DbOwnerError("UNSUPPORTED", command.op);
 			if (registration.mutating && (job.lane === "read" || job.lane === "verify"))
 				throw new Error("Mutating domain operation requires a writable owner lane");
