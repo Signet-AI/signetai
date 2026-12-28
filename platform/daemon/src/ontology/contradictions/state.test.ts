@@ -193,7 +193,7 @@ describe("persisted ontology contradictions", () => {
 
 	it("reconciles when imported-source lifecycle archives a competing claim", async () => {
 		await seedContradiction();
-		markImportedSourceUnsupported({ agentId: "owner", sourceId: "source-enabled" });
+		await markImportedSourceUnsupported({ agentId: "owner", sourceId: "source-enabled", principal: { kind: "local" } });
 		expect(storedStatuses("owner").map((row) => row.status)).toEqual(["resolved"]);
 	});
 

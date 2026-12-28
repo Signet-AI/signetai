@@ -891,6 +891,7 @@ pub enum MixedParent {
     Dreaming,
     BoardDeletion,
     SourceDeletion,
+    ImportedSourceInvalidation,
     TranscriptDeletion,
     TranscriptDetach,
 }
@@ -1054,7 +1055,9 @@ pub fn authorize_parent_in_tx(
     require_permission(
         &authority,
         match parent {
-            MixedParent::Proposal => IsolationPermission::Modify,
+            MixedParent::Proposal | MixedParent::ImportedSourceInvalidation => {
+                IsolationPermission::Modify
+            }
             MixedParent::Reflection | MixedParent::Compaction => IsolationPermission::Remember,
             MixedParent::Dreaming => IsolationPermission::Admin,
             MixedParent::BoardDeletion => IsolationPermission::Forget,

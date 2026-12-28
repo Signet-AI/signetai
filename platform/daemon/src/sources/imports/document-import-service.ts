@@ -245,6 +245,7 @@ export async function importDocument(input: DocumentImportInput): Promise<Docume
 			await markImportedSourceUnsupported({
 				sourceId: replacedSource.id,
 				agentId,
+				principal: input.principal,
 				reason: "imported source replaced",
 			});
 			const removed = removeSourceIfGeneration(replacedSource.id, replacedSource.generation, agentsDir);

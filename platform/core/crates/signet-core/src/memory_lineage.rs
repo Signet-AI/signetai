@@ -622,15 +622,13 @@ fn mark_lineage_stale(
 ) -> Result<ChangedRows> {
     let scope = permit.scope()?;
     let rows = tx.query(
-        "UPDATE memories AS m SET stale_at=?1 WHERE m.agent_id=?2 AND m.id IN (
-          SELECT d.derived_memory_id FROM derived_memory_sources d
+        "SELECT child.id,child.project,child.compartment_id FROM derived_memory_sources d
           JOIN memories child ON child.id=d.derived_memory_id AND child.agent_id=d.agent_id
-          WHERE d.agent_id=?2 AND d.source_kind=?3 AND d.source_id=?4
-            AND child.compartment_id IS ?5 AND d.compartment_id IS child.compartment_id
-            AND (NOT ?6 OR child.project IS ?7) AND (NOT ?8 OR child.pinned=0)
-            AND child.is_deleted=0 AND child.stale_at IS NULL LIMIT 257) RETURNING id",
+          WHERE d.agent_id=?1 AND d.source_kind=?2 AND d.source_id=?3
+            AND child.compartment_id IS ?4 AND d.compartment_id IS child.compartment_id
+            AND (NOT ?5 OR child.project IS ?6) AND (NOT ?7 OR child.pinned=0)
+            AND child.is_deleted=0 AND child.stale_at IS NULL LIMIT 257",
         Params::Positional(&[
-            permit.now().into(),
             scope.agent_id.as_str().into(),
             source_kind.into(),
             source_id.into(),
@@ -640,13 +638,46 @@ fn mark_lineage_stale(
             i64::from(preserve_pinned).into(),
         ]),
     )?;
+    mark_candidates_stale(tx, permit, rows)
+}
+
+fn mark_candidates_stale(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    rows: crate::Rows,
+) -> Result<ChangedRows> {
     if rows.len() > 256 {
         return Err(Error::LimitExceeded(
             "Too many dependent memories to invalidate".into(),
         ));
     }
+    let mut ids = Vec::with_capacity(rows.len());
+    for row in 0..rows.len() {
+        let id = rows
+            .value(row, "id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        let project = rows
+            .value(row, "project")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let compartment = rows.value(row, "compartment_id").and_then(Value::as_i64);
+        let child = permit.for_row(tx, project, compartment)?;
+        scoped_memory(tx, &child, id, false)?;
+        ids.push(id);
+    }
+    let ids = serde_json::to_string(&ids).map_err(|error| Error::Invalid(error.to_string()))?;
+    let updated = tx.query(
+        "UPDATE memories SET stale_at=?1 WHERE agent_id=?2 AND is_deleted=0 AND stale_at IS NULL
+       AND id IN (SELECT value FROM json_each(?3)) RETURNING id",
+        Params::Positional(&[
+            permit.now().into(),
+            permit.scope()?.agent_id.as_str().into(),
+            ids.into(),
+        ]),
+    )?;
     Ok(ChangedRows {
-        changed: rows.len() as u32,
+        changed: updated.len() as u32,
     })
 }
 
@@ -686,6 +717,48 @@ fn invalidate_proposal(
             .allowed_projects()
             .is_some();
     mark_lineage_stale(tx, permit, "ontology_claim", &input.memory_id, false, exact)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportedSourceInvalidation {
+    pub source_id: String,
+}
+
+fn invalidate_imported_source(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ImportedSourceInvalidation,
+) -> Result<ChangedRows> {
+    let scope = permit.scope()?;
+    if scope.project.is_some()
+        || scope.session_key.is_some()
+        || scope.compartment_id.is_some()
+        || permit
+            .principal()
+            .ok_or(Error::AuthorityChanged)?
+            .allowed_projects()
+            .is_some()
+        || input.source_id.trim().is_empty()
+        || input.source_id.len() > 4096
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    let args = [
+        scope.agent_id.as_str().into(),
+        input.source_id.as_str().into(),
+        permit.now().into(),
+    ];
+    if tx.query("SELECT 1 FROM imported_source_lifecycle WHERE agent_id=?1 AND source_id=?2 AND status='unsupported' AND removed_at=?3", Params::Positional(&args))?.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    let rows = tx.query("SELECT DISTINCT m.id,m.project,m.compartment_id FROM imported_source_lifecycle l
+        JOIN derived_memory_sources d ON d.agent_id=l.agent_id AND d.source_id=l.source_id
+        JOIN memories m ON m.id=d.derived_memory_id AND m.agent_id=d.agent_id AND m.compartment_id IS d.compartment_id
+        WHERE l.agent_id=?1 AND l.source_id=?2 AND l.status='unsupported' AND l.removed_at=?3
+          AND m.is_deleted=0 AND m.stale_at IS NULL LIMIT 257", Params::Positional(&args))?;
+    mark_candidates_stale(tx, permit, rows)
 }
 
 fn link_premises(tx: &mut Tx<'_>, permit: &Permit, input: &EvidenceLink) -> Result<ChangedRows> {
@@ -1661,6 +1734,7 @@ parent_kernels! {
     "memory.commitCompaction", commit_memory_compaction_in_tx, CommitMemoryCompactionPayload, bool, "memory.commitCompaction", commit_compaction;
     "lineage.link", link_premises_in_tx, EvidenceLink, ChangedRows, "link_premises", link_premises;
     "lineage.invalidateProposal", invalidate_proposal_in_tx, ProposalInvalidation, ChangedRows, "lineage.invalidateProposal", invalidate_proposal;
+    "lineage.invalidateImportedSource", invalidate_imported_source_in_tx, ImportedSourceInvalidation, ChangedRows, "lineage.invalidateImportedSource", invalidate_imported_source;
     "lineage.temporal", write_temporal_in_tx, TemporalMemory, ChangedRows, "write_temporal", write_temporal;
     "lineage.deleteSource", delete_source_lineage_in_tx, SourceDeletion, DomainProgress, "delete_source_lineage", delete_source_lineage;
     "lineage.detachTranscript", detach_transcript_in_tx, TranscriptDeletion, DomainProgress, "detach_transcript", detach_transcript;

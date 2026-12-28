@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { coreCall, type ChangedRows } from "@signet/core-binding";
 import { SOURCE_CHUNK_SOURCE_TYPE } from "@signet/core";
-import { getDbAccessor } from "../../db/owner/accessor";
+import { getDbAccessor, runWriteTxAsync } from "../../db/owner/accessor";
 import { countChanges, syncVecDeleteByEmbeddingIds } from "../../db/owner/helpers";
 import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictions/state";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
@@ -8,6 +9,7 @@ import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
 export interface MarkImportedSourceUnsupportedInput {
 	readonly sourceId: string;
 	readonly agentId: string;
+	readonly principal: unknown;
 	readonly reason?: string;
 }
 
@@ -20,15 +22,14 @@ export interface MarkImportedSourceUnsupportedResult {
 	readonly attributes: number;
 	readonly dependencies: number;
 }
-export function markImportedSourceUnsupported(
+export async function markImportedSourceUnsupported(
 	input: MarkImportedSourceUnsupportedInput,
-): MarkImportedSourceUnsupportedResult {
+): Promise<MarkImportedSourceUnsupportedResult> {
 	const sourceId = input.sourceId.trim();
 	const agentId = input.agentId.trim();
 	if (!sourceId || !agentId)
 		return { artifacts: 0, embeddings: 0, derivedMemories: 0, entities: 0, aspects: 0, attributes: 0, dependencies: 0 };
-	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
-	return getDbAccessor().withWriteTx((db: import("../../db/owner/accessor").WriteDb) => {
+	return runWriteTxAsync(getDbAccessor(), (db) => {
 		const now = new Date().toISOString();
 		const reason = input.reason?.trim() || "imported source removed";
 		db.prepare(
@@ -76,24 +77,16 @@ export function markImportedSourceUnsupported(
 			for (const id of embeddingIds) stmt.run(id);
 		}
 
-		const derivedMemoryRows = db
-			.prepare(
-				`SELECT DISTINCT dms.derived_memory_id AS id
-				 FROM derived_memory_sources dms
-				 JOIN memories derived ON derived.id = dms.derived_memory_id
-				 WHERE dms.agent_id = ? AND dms.source_id = ?
-				   AND derived.agent_id = ? AND derived.is_deleted = 0
-				   AND derived.stale_at IS NULL`,
-			)
-			.all(agentId, sourceId, agentId) as Array<{ id: string }>;
-		const derivedMemoryIds = derivedMemoryRows.map((row) => row.id);
-		if (derivedMemoryIds.length > 0) {
-			db.prepare(
-				`UPDATE memories SET stale_at = ?
-				 WHERE agent_id = ? AND stale_at IS NULL
-				   AND id IN (${derivedMemoryIds.map(() => "?").join(", ")})`,
-			).run(now, agentId, ...derivedMemoryIds);
-		}
+		const derivedMemories = coreCall<ChangedRows>(db, "domain.parent", {
+			header: {
+				requestId: randomUUID(),
+				now,
+				deadlineMs: 5_000,
+				actor: { kind: "principal", principal: input.principal },
+				target: { kind: "agent", scope: { agentId, project: null, sessionKey: null, compartmentId: null } },
+			},
+			operation: { op: "lineage.invalidateImportedSource", input: { sourceId } },
+		}).changed;
 
 		const entityIds = db
 			.prepare("SELECT id FROM entities WHERE agent_id = ? AND source_id = ?")
@@ -149,11 +142,11 @@ export function markImportedSourceUnsupported(
 		return {
 			artifacts,
 			embeddings: embeddingIds.length,
-			derivedMemories: derivedMemoryIds.length,
+			derivedMemories,
 			entities,
 			aspects,
 			attributes,
 			dependencies,
 		};
-	}, "sources/lifecycle/imported-lifecycle.ts:31");
+	});
 }

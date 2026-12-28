@@ -36,7 +36,11 @@ export interface SourceProviderAdapter {
 	readonly kind: SignetSourceKind;
 	readonly toNativeSource?: (source: SignetSourceEntry) => NativeMemorySource;
 	readonly sync?: (context: SourceProviderSyncContext) => Promise<SourceProviderSyncResult>;
-	readonly purge: (source: SignetSourceEntry, agentId: string | undefined) => number | Promise<number>;
+	readonly purge: (
+		source: SignetSourceEntry,
+		agentId: string | undefined,
+		principal?: unknown,
+	) => number | Promise<number>;
 }
 
 const additionalProviders = new Map<SignetSourceKind, SourceProviderAdapter>();
@@ -53,11 +57,15 @@ export const obsidianSourceProvider: SourceProviderAdapter = {
 
 export const importedSourceProvider: SourceProviderAdapter = {
 	kind: "import",
-	purge: (source, agentId) =>
-		markImportedSourceUnsupported({
+	purge: async (source, agentId, principal) => {
+		if (!agentId || !principal) throw new Error("Imported source deletion requires an authenticated agent scope");
+		const result = await markImportedSourceUnsupported({
 			sourceId: source.id,
-			agentId: agentId ?? "default",
-		}).artifacts,
+			agentId,
+			principal,
+		});
+		return result.artifacts;
+	},
 };
 
 export function registerSourceProvider(provider: SourceProviderAdapter): void {

@@ -44,6 +44,7 @@ export interface DomainParentResponses {
 	readonly "memory.commitCompaction": boolean;
 	readonly "lineage.link": Wire.ChangedRows;
 	readonly "lineage.invalidateProposal": Wire.ChangedRows;
+	readonly "lineage.invalidateImportedSource": Wire.ChangedRows;
 	readonly "lineage.temporal": Wire.ChangedRows;
 	readonly "lineage.deleteSource": Wire.DomainProgress;
 	readonly "lineage.detachTranscript": Wire.DomainProgress;

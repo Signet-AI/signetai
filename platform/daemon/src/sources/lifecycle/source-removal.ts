@@ -114,7 +114,7 @@ async function purgeRemovedSource(input: SourceRemovalInput, progress: { purged:
 			agentId,
 		);
 	} else if (provider && source.kind === "import") {
-		progress.purged += await provider.purge(source, agentId);
+		progress.purged += await provider.purge(source, agentId, principal);
 	}
 	const removed = removeSourceIfGeneration(source.id, source.generation, agentsDir);
 	if (!removed.ok) throw new Error(removed.error);

@@ -8043,6 +8043,23 @@
           "additionalProperties": false,
           "properties": {
             "input": {
+              "$ref": "#/components/schemas/ImportedSourceInvalidation"
+            },
+            "op": {
+              "const": "lineage.invalidateImportedSource",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
               "$ref": "#/components/schemas/TemporalMemory"
             },
             "op": {
@@ -11657,6 +11674,19 @@
         "createdAt"
       ],
       "title": "ImportRecordRow",
+      "type": "object"
+    },
+    "ImportedSourceInvalidation": {
+      "additionalProperties": false,
+      "properties": {
+        "sourceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceId"
+      ],
+      "title": "ImportedSourceInvalidation",
       "type": "object"
     },
     "IndexAdmissionRepairStepRequest": {

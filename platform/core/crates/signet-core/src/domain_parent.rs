@@ -26,6 +26,8 @@ pub enum DomainParentOperation {
     LinkPremises(EvidenceLink),
     #[serde(rename = "lineage.invalidateProposal")]
     InvalidateProposal(crate::memory_lineage::ProposalInvalidation),
+    #[serde(rename = "lineage.invalidateImportedSource")]
+    InvalidateImportedSource(crate::memory_lineage::ImportedSourceInvalidation),
     #[serde(rename = "lineage.temporal")]
     WriteTemporal(TemporalMemory),
     #[serde(rename = "lineage.deleteSource")]
@@ -228,6 +230,12 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
             let permit =
                 proposal_lineage_permit(tx, &header, &input.proposal_id, &input.memory_id, true)?;
             result(crate::memory_lineage::invalidate_proposal_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        InvalidateImportedSource(input) => {
+            let permit = principal(tx, &header, MixedParent::ImportedSourceInvalidation)?;
+            result(crate::memory_lineage::invalidate_imported_source_in_tx(
                 tx, &permit, &input,
             ))
         }
