@@ -36,6 +36,49 @@ test("uninitialized owner rejects reads without migrating evidence", async () =>
 		rmSync(directory, { recursive: true, force: true });
 	}
 });
+test("registered domain reads execute on the owned connection", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "owner-domain-"));
+	const path = join(directory, "signet.db");
+	const now = new Date().toISOString();
+	migrate(path, { networkFilesystem: false, now });
+	const owner = createDbOwnerClient({ dbPath: path });
+	try {
+		await owner.initialize(directory);
+		await owner.submit(
+			{
+				kind: "query",
+				statement: {
+					sql: "INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES (?,?,?,?,?)",
+					params: ["other", "purge", 1, "fenced", now],
+					result: "run",
+				},
+			},
+			{ lane: "write", operation: "domain-test.seed", deadlineMs: 5000 },
+		).result;
+		const read = (agentId: string) =>
+			owner.submit(
+				{
+					kind: "domain",
+					ownerKind: "operator_job",
+					command: {
+						op: "agent.purgeStatus",
+						payload: {
+							reader: { principal: { kind: "local" }, now, requestedReach: { kind: "all" }, projects: null },
+							target: { agentId, project: null, compartmentId: null, sessionKey: null },
+							input: { jobId: "purge" },
+						},
+					},
+				},
+				{ lane: "read", operation: "agent.purgeStatus", deadlineMs: 5000 },
+			).result;
+		await expect(read("other")).resolves.toMatchObject({ jobId: "purge", phase: "fenced" });
+		await expect(read("another")).resolves.toBeNull();
+	} finally {
+		await owner.close();
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
 test("replacement jobs wait for explicit initialization of the new generation", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "owner-reinit-"));
 	const path = join(directory, "signet.db");
