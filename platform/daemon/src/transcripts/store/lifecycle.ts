@@ -121,7 +121,11 @@ async function admitCapture(input: TranscriptCaptureInput, accessor: DbAccessor)
 		dbOwnerTranscriptOperation<TranscriptCaptureAdmission>(
 			owner,
 			{ kind: "session_transcript_capture", input: request },
-			{ operation: "transcripts.capture", deadlineMs: 2_000 },
+			{
+				operation: "transcripts.capture",
+				deadlineMs: 2_000,
+				workloadClass: request.kind === "turns" && request.input.projection?.commit ? "maintenance" : "foreground",
+			},
 		);
 	if (input.kind !== "snapshot" && input.kind !== "backfill") return admit(input);
 	const deferred = await admit(
@@ -423,13 +427,14 @@ async function commitLiveTurns(
 	const sessionKey = capture.input.sessionKey;
 	if (!sessionKey) throw new Error("Live capture projection requires a session");
 	const owner = await getDbOwnerForAccessor(accessor);
+	const workloadClass = projection.commit ? "maintenance" : "foreground";
 	let appended = false;
 	let dropped: LiveTurnDropReason | null = null;
 	try {
 		const plan = await dbOwnerPlanLiveTurn(
 			owner,
 			{ action: "plan-turn", grant: commit },
-			{ operation: "transcript-capture.plan-turn" },
+			{ operation: "transcript-capture.plan-turn", workloadClass },
 		);
 		if (plan.waiting && projection.commit)
 			throw new TranscriptCapturePendingError("An earlier live turn of this session is still queued");
@@ -477,7 +482,7 @@ async function commitLiveTurns(
 				superseded,
 				rebuild: outcome === "filled" ? (rebuild ?? null) : null,
 			},
-			{ operation: "transcript-capture.commit-turn" },
+			{ operation: "transcript-capture.commit-turn", workloadClass },
 		);
 	} catch (error) {
 		if (projection.commit || (error instanceof Error && "code" in error && error.code === "AUTHORITY_CHANGED"))

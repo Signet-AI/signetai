@@ -89,6 +89,57 @@ test("native speaker conflict removes the foreign turn but preserves its generat
 	}
 });
 
+test("a capture plan with no speaker conflict writes no receipt", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const admitted = domainCall(handle, "capture.recordLivePrompt", {
+			...header,
+			requestId: "prompt-before-plan",
+			input: {
+				input: {
+					author: { userId: null, credential: "local" },
+					basePath: "/scratch",
+					harness: "codex",
+					userMessage: "question",
+				},
+			},
+		});
+		const grant = domainCall(handle, "capture.lease", {
+			...header,
+			requestId: "lease-before-plan",
+			actor: { kind: "scheduler" },
+			input: { lease: { token: "plan-lease", expiresAt: "2026-12-27T00:01:00.000Z" } },
+		});
+		if (!grant || !admitted) throw new Error("Prompt and lease required");
+		const { lease, lifecycleToken, scope, source } = grant;
+		const plan = {
+			...header,
+			requestId: "plan",
+			actor: { kind: "continuation", continuation: { kind: "capture", lease, lifecycleToken, source } },
+			target: { kind: "agent", scope },
+			input: { jobId: admitted.id },
+		} as const;
+		expect(domainCall(handle, "capture.dropConflictingTurn", plan)).toBeNull();
+		const receipts = db.prepare("SELECT op FROM core_request_results WHERE request_id='plan'");
+		expect(receipts.all()).toEqual([]);
+		expect(db.prepare("SELECT transcript FROM transcript_capture_jobs WHERE id=?").get(admitted.id)).toEqual({
+			transcript: "User: question",
+		});
+		db.prepare(
+			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,project,speaker_user_id,created_at,updated_at) VALUES ('capture-agent','session','existing','codex','/repo','speaker',?,?)",
+		).run(now, now);
+		expect(domainCall(handle, "capture.dropConflictingTurn", plan)).toBe("speaker_conflict");
+		expect(domainCall(handle, "capture.dropConflictingTurn", plan)).toBe("speaker_conflict");
+		expect(receipts.all()).toEqual([{ op: "capture.dropConflictingTurn" }]);
+		expect(db.prepare("SELECT transcript FROM transcript_capture_jobs WHERE id=?").get(admitted.id)).toEqual({
+			transcript: "",
+		});
+	} finally {
+		handle.close();
+	}
+});
+
 test("native prompt admission persists evidence before returning and replays once", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {
@@ -197,6 +248,7 @@ test("native live commit records projection and index before removing its intent
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {
 		const db = handle.connection();
+		db.core("shards.fts_prepare_writer", {});
 		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at,lease_token,lease_generation,lease_expires_at,lifecycle_token)
 			VALUES ('commit','capture-agent','codex','/repo','session','session','User: question','live-turns:commit','processing',?,?,?,'token',1,'2026-12-27T00:05:00.000Z','life')`).run(
 			now,
@@ -230,6 +282,13 @@ test("native live commit records projection and index before removing its intent
 			{ source_identity: "live-index:session" },
 		]);
 		expect(db.prepare("SELECT content FROM session_transcripts").all()).toEqual([{ content: "User: question" }]);
+		expect(
+			db
+				.prepare(`SELECT k.agent_id FROM fts_shard_members f
+			JOIN fts_shard_keys k ON k.id=f.partition_id AND k.retired_generation IS NULL
+			JOIN session_transcripts t ON t.rowid=f.rowid WHERE f.base='session_transcripts_fts' AND t.session_key='session'`)
+				.get(),
+		).toEqual({ agent_id: "capture-agent" });
 	} finally {
 		handle.close();
 	}

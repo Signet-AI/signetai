@@ -397,6 +397,12 @@ pub fn record_domain_reply_in_tx(
     request_id: &str,
     reply: serde_json::Value,
 ) -> Result<WriteResult<serde_json::Value>> {
+    if op == DomainOperation::DropConflictingCapture
+        && permit.continuation().is_some()
+        && reply.is_null()
+    {
+        return Ok(WriteResult::Unrecorded(reply));
+    }
     if let Some(objects) = permit.memory_objects() {
         let receipt = serde_json::json!({"objects": objects, "reply": reply});
         return Ok(WriteResult::Separate { reply, receipt });

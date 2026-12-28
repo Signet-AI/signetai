@@ -1962,7 +1962,7 @@ export function runDbOwnerWorker(): void {
 					},
 				} as const satisfies DomainCommand;
 				const dropped = domainCall(coreHandle, command.op, command.payload, ownerAdmission(command, job));
-				context.committed = true;
+				context.committed = dropped !== null;
 				return planLiveTurnInDb(db, input.grant, dropped);
 			}
 			return withBusyRetry(() => transitionTranscriptCaptureInTx(db, input), context);

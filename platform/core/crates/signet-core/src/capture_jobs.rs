@@ -1614,6 +1614,7 @@ fn commit_live(
             content_hash=excluded.content_hash",
             Params::Positional(&[scope.agent_id.as_str().into(),session.into(),retained.as_str().into(),projection.harness.as_str().into(),
                 index_scope.project.as_deref().into(),scope.compartment_id.into(),author.user_id.as_deref().into(),at.into(),completed.into(),capture_hash(&retained).into()]))?;
+        crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
     }
     set_live_index(
         tx,

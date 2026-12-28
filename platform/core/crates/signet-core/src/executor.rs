@@ -398,6 +398,7 @@ pub fn run_authorized_write<R: Serialize + DeserializeOwned>(
 pub enum WriteResult<R> {
     Reply(R),
     Separate { reply: R, receipt: R },
+    Unrecorded(R),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -471,6 +472,7 @@ pub fn run_permitted_write<A, R: Serialize + DeserializeOwned>(
         let (reply, receipt) = match result {
             WriteResult::Reply(reply) => (reply, None),
             WriteResult::Separate { reply, receipt } => (reply, Some(receipt)),
+            WriteResult::Unrecorded(reply) => return Ok(reply),
         };
         if let Some(id) = request_id {
             let encoded = rmp_serde::to_vec_named(receipt.as_ref().unwrap_or(&reply))

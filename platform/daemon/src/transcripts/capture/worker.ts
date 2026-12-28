@@ -300,7 +300,7 @@ async function leaseJob(dbAccessor: DbAccessor): Promise<TranscriptCaptureJobRow
 				},
 			},
 		},
-		{ lane: "write", operation: "transcript-capture.lease", deadlineMs },
+		{ lane: "write", workloadClass: "maintenance", operation: "transcript-capture.lease", deadlineMs },
 	).result;
 	if (grant) return { ...grant.capture, grant };
 	const waiting = await owner.submit<{ present: number } | null>(
@@ -312,7 +312,7 @@ async function leaseJob(dbAccessor: DbAccessor): Promise<TranscriptCaptureJobRow
 				readonly: true,
 			},
 		},
-		{ lane: "read", operation: "transcript-capture.waiting", deadlineMs },
+		{ lane: "read", workloadClass: "maintenance", operation: "transcript-capture.waiting", deadlineMs },
 	).result;
 	if (waiting) deferredLiveIndexes.set(dbAccessor, at + LIVE_INDEX_IDLE_MS);
 	return null;

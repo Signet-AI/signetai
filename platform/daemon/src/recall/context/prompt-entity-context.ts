@@ -266,15 +266,6 @@ export async function matchPromptEntities(
 	const scopeInput = requireReadScope(readScope);
 	if (!existsSync(memoryDbPath)) return [];
 	const owner = cancellableOwner(await getDbOwner(memoryDbPath), signal);
-	const tables = await ownerReadAll(
-		owner,
-		`SELECT name FROM sqlite_master
-		 WHERE type = 'table'
-		   AND name IN ('entities', 'entity_aliases')`,
-		[],
-		{ operation: "user-prompt-submit.entity-tables", deadlineMs: 5_000, estimatedWorkUnits: 1 },
-	);
-	if (tables.length !== 2) return [];
 	const promptTerms = promptEntityTerms(userMessage);
 	const candidates: PromptEntityRow[] = [];
 	const visit = (row: PromptEntityRow): void => {
