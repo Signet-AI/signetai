@@ -2286,6 +2286,7 @@ describe("direct transcript regressions", () => {
 			lastAssistantMessage: "first reply of a new agent",
 		});
 
+		await waitForPendingPromptCaptures(getDbAccessor(), "fresh-prompt-agent", "fresh-agent-prompt-session");
 		expect(canonicalSessionRecords("claude-code", "fresh-agent-prompt-session")).toMatchObject([
 			{ role: "user", content: "first prompt of a new agent", source_format: "live", agent_id: "fresh-prompt-agent" },
 		]);
