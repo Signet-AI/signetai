@@ -444,8 +444,8 @@ export type DbOwnerDomainKinds = {
 
 export type DbOwnerDomainRequest = {
 	[K in keyof DbOwnerDomainKinds]: {
-		readonly kind: K;
-		readonly transport: "domain";
+		readonly kind: "domain";
+		readonly ownerKind: K;
 		readonly command: Extract<import("@signet/core-binding").DomainCommand, { readonly op: DbOwnerDomainKinds[K] }>;
 	};
 }[keyof DbOwnerDomainKinds];

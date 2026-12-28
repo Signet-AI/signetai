@@ -1614,15 +1614,15 @@ export function runDbOwnerWorker(): void {
 				code: "DB_OWNER_NOT_INITIALIZED",
 			});
 		}
-		if ("transport" in job.request && job.request.transport === "domain") {
-			const { command, kind } = job.request;
+		if (job.request.kind === "domain") {
+			const { command, ownerKind } = job.request;
 			if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
 			if (Date.now() >= context.deadlineAt)
 				throw new DbOwnerError("DB_OWNER_DEADLINE", "Domain operation deadline exceeded");
 			const registration = coreHandle
 				.call<readonly { name: string; mutating: boolean; ownerKind?: string }[]>("operations", {})
 				.find((item) => item.name === command.op);
-			if (registration?.ownerKind !== kind) throw new DbOwnerError("UNSUPPORTED", command.op);
+			if (!registration || registration.ownerKind !== ownerKind) throw new DbOwnerError("UNSUPPORTED", command.op);
 			if (registration.mutating && (job.lane === "read" || job.lane === "verify"))
 				throw new Error("Mutating domain operation requires a writable owner lane");
 			const result = domainCommand(coreHandle, command, ownerAdmission(command, job));

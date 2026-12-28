@@ -423,6 +423,7 @@ async function executeInlineOwnerRequest(
 		case "cli_telemetry":
 		case "storage_snapshot":
 		case "document_admission":
+		case "domain":
 			throw new Error(`Unsupported inline owner request: ${request.kind}`);
 		default:
 			return unreachableInlineRequest(request);
