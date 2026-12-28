@@ -32,24 +32,30 @@ pub(crate) enum DomainPolicy {
     Board,
 }
 
+enum ContinuationUse {
+    Live,
+    Settled,
+    Dropped(i64),
+}
+
 pub struct Permit {
     target: DomainTarget,
     principal: Option<Authority>,
     continuation: Option<DomainContinuation>,
     now: String,
     reader: Option<ReadScope>,
-    replay_only: bool,
+    continuation_use: ContinuationUse,
 }
 
 impl Permit {
     pub fn require_fresh(&self) -> Result<()> {
-        if self.replay_only {
+        if self.replay_only() {
             return Err(Error::AuthorityChanged);
         }
         Ok(())
     }
     pub fn replay_only(&self) -> bool {
-        self.replay_only
+        !matches!(self.continuation_use, ContinuationUse::Live)
     }
     pub fn scope(&self) -> Result<&DomainScope> {
         match &self.target {
@@ -111,7 +117,7 @@ fn permit(
         principal,
         continuation,
         reader: None,
-        replay_only: false,
+        continuation_use: ContinuationUse::Live,
     }
 }
 
@@ -177,8 +183,8 @@ fn continuation_in_tx(
     policy: DomainPolicy,
     continuation: &DomainContinuation,
     now: chrono::DateTime<chrono::FixedOffset>,
-    settled_by: Option<&str>,
-) -> Result<bool> {
+    settled_by: Option<(&str, DomainOperation)>,
+) -> Result<ContinuationUse> {
     let sql = match (policy, continuation) {
         (DomainPolicy::Document, DomainContinuation::Document { .. }) => {
             "SELECT j.lease_token, j.lease_generation, j.lease_expires_at, j.settled_request_id, j.status='leased' AND d.status<>'done' AS active, d.id AS target_id, d.agent_id, d.project, d.compartment_id, NULL AS session_key FROM memory_jobs j JOIN documents d ON d.id=j.document_id WHERE j.id=? AND j.job_type='document_ingest' AND d.status<>'deleted'"
@@ -203,6 +209,13 @@ fn continuation_in_tx(
         return Err(invalid("Invalid domain lease witness"));
     }
     let rows = tx.query(sql, Params::Positional(&[lease.job_id.as_str().into()]))?;
+    if rows.is_empty() && settled_by.is_some_and(|(_, op)| op == DomainOperation::DropCaptureJob) {
+        require_writable_agent_in_tx(tx, scope)?;
+        return Ok(ContinuationUse::Dropped(capture_session_generation(
+            tx, scope,
+        )?));
+    }
+
     let string = |name| rows.first(name).and_then(Value::as_str);
     if rows
         .first("lease_generation")
@@ -221,9 +234,9 @@ fn continuation_in_tx(
     }
     require_writable_agent_in_tx(tx, scope)?;
     if rows.first("active").and_then(Value::as_i64) == Some(0)
-        && settled_by.is_some_and(|id| string("settled_request_id") == Some(id))
+        && settled_by.is_some_and(|(id, _)| string("settled_request_id") == Some(id))
     {
-        return Ok(true);
+        return Ok(ContinuationUse::Settled);
     }
     let expires =
         string("lease_expires_at").and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok());
@@ -233,7 +246,7 @@ fn continuation_in_tx(
     {
         return Err(Error::AuthorityChanged);
     }
-    Ok(false)
+    Ok(ContinuationUse::Live)
 }
 
 fn mark_settlement_in_tx(
@@ -263,6 +276,33 @@ fn mark_settlement_in_tx(
         ]),
     )?;
     Ok(())
+}
+
+fn capture_session_generation(tx: &mut Tx<'_>, scope: &DomainScope) -> Result<i64> {
+    let session = scope
+        .session_key
+        .as_deref()
+        .ok_or(Error::AuthorityChanged)?;
+    let rows = tx.query(
+        "SELECT generation, blocked FROM session_transcript_deletions WHERE agent_id=? AND session_key=?",
+        Params::Positional(&[scope.agent_id.as_str().into(), session.into()]),
+    )?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    if rows.first("blocked").and_then(Value::as_i64) != Some(0) {
+        return Err(Error::AuthorityChanged);
+    }
+    rows.first("generation")
+        .and_then(Value::as_i64)
+        .ok_or(Error::AuthorityChanged)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DroppedSettlement {
+    session_generation: i64,
+    reply: u32,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -300,6 +340,26 @@ pub fn record_domain_reply_in_tx(
         && let Some(continuation) = permit.continuation()
     {
         mark_settlement_in_tx(tx, continuation, request_id)?;
+        if op == DomainOperation::DropCaptureJob
+            && tx
+                .query(
+                    "SELECT 1 FROM transcript_capture_jobs WHERE id=?",
+                    Params::Positional(&[continuation.witness().job_id.as_str().into()]),
+                )?
+                .is_empty()
+        {
+            let count = reply
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|value| *value == 1)
+                .ok_or_else(|| invalid("Invalid removed capture settlement"))?;
+            let receipt = serde_json::to_value(DroppedSettlement {
+                session_generation: capture_session_generation(tx, permit.scope()?)?,
+                reply: count,
+            })
+            .map_err(|_| invalid("Invalid removed capture settlement"))?;
+            return Ok(WriteResult::Separate { reply, receipt });
+        }
     }
     let Some(policy) = lease_policy(op).filter(|_| !reply.is_null()) else {
         return Ok(WriteResult::Reply(reply));
@@ -342,6 +402,14 @@ pub fn replay_domain_reply_in_tx(
     receipt: serde_json::Value,
     load_grant: impl FnOnce(&mut Tx<'_>, &Permit) -> Result<serde_json::Value>,
 ) -> Result<serde_json::Value> {
+    if let ContinuationUse::Dropped(session_generation) = permit.continuation_use {
+        let result: DroppedSettlement =
+            serde_json::from_value(receipt).map_err(|_| Error::AuthorityChanged)?;
+        if result.session_generation != session_generation || result.reply != 1 {
+            return Err(Error::AuthorityChanged);
+        }
+        return Ok(result.reply.into());
+    }
     let Some(policy) = lease_policy(op).filter(|_| !receipt.is_null()) else {
         return Ok(receipt);
     };
@@ -397,13 +465,13 @@ pub fn authorize_write_in_tx(
             | DomainPolicy::Capture
             | DomainPolicy::Board,
         ) => {
-            let replay_only = continuation_in_tx(
+            let continuation_use = continuation_in_tx(
                 tx,
                 scope.ok_or_else(|| invalid("Continuations require an exact agent target"))?,
                 policy,
                 continuation,
                 now,
-                consumes_lease(op).then_some(header.request_id.as_str()),
+                consumes_lease(op).then_some((header.request_id.as_str(), op)),
             )?;
             let mut admitted = permit(
                 &header.target,
@@ -411,7 +479,7 @@ pub fn authorize_write_in_tx(
                 None,
                 Some(continuation.clone()),
             );
-            admitted.replay_only = replay_only;
+            admitted.continuation_use = continuation_use;
             Ok(admitted)
         }
         (DomainActor::Principal { principal }, policy) => {

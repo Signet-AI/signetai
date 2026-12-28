@@ -812,6 +812,47 @@ test("the same request can replay its own committed document settlement after co
 	}
 });
 
+test("a capture settlement that removed its job replays only before the session generation changes", () => {
+	const handle = fixture();
+	try {
+		const db = handle.connection();
+		const op = "capture.drop";
+		const payload = {
+			...mutation,
+			actor: captureActor,
+			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
+			input: {},
+		} satisfies DomainRequests[typeof op];
+		const identity = {
+			requestId: payload.requestId,
+			actor: payload.actor,
+			target: payload.target,
+			operation: { op, input: payload.input },
+		};
+		db.prepare(
+			"INSERT INTO core_request_results(request_id,op,fingerprint,result,epoch,committed_at) VALUES (?,?,?,?,?,?)",
+		).run(
+			payload.requestId,
+			op,
+			receiptFingerprint(op, identity),
+			pack({ sessionGeneration: 0, reply: 1 }),
+			handle.epoch,
+			now,
+		);
+		db.exec("DELETE FROM transcript_capture_jobs WHERE id='capture'");
+		expect(domainCall(handle, op, { ...payload, now: expiresAt })).toBe(1);
+		expect(() => domainCall(handle, op, { ...payload, requestId: "not-settled" })).toThrow(
+			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+		);
+		db.prepare(
+			"INSERT INTO session_transcript_deletions(agent_id,session_key,generation,watermark) VALUES (?,?,?,?)",
+		).run("other", "session", 1, now);
+		expect(() => domainCall(handle, op, payload)).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+	} finally {
+		handle.close();
+	}
+});
+
 test("lease type, generation, live destination and deadline are checked before the durable receipt", () => {
 	const handle = fixture();
 	const call = (override: Partial<DomainRequests["job.advanceDocument"]>) =>
