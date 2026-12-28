@@ -42,6 +42,7 @@ import { watch } from "chokidar";
 import { Hono } from "hono";
 import { startBoardProjectionWake } from "./agents/board/board";
 import { resolveDaemonAgentId } from "./agents/identity/agent-id";
+import { resumeAgentPurges } from "./agents/identity/purge-recovery";
 import { yieldEvery } from "./runtime/concurrency/async-yield";
 import { createAuthMiddleware, createToken, requirePermission } from "./auth";
 import {
@@ -2951,6 +2952,15 @@ async function main() {
 				"Starting post-ready runtime without waiting for background integrity maintenance",
 			);
 		}
+		const stopAgentPurgeRecovery = () => shuttingDown || migrationIntegrityWritesBlocked;
+		void deferredRuntimeGate
+			.waitForIntegrity()
+			.then(async () => {
+				if (!stopAgentPurgeRecovery()) await resumeAgentPurges(stopAgentPurgeRecovery);
+			})
+			.catch((error: unknown) => {
+				logger.error("startup-recovery", "Could not load pending agent purges", undefined, { error: String(error) });
+			});
 		if (!migrationIntegrityWritesBlocked) {
 			deferredRuntimeScheduler.scheduleMaintenance(async (): Promise<void> => {
 				const integrityHealthy = await deferredRuntimeGate.waitForVerifiedIntegrity();
