@@ -9,6 +9,8 @@ export function memoryFixtures({ handle, now }: Context): Fixtures {
 		)
 		.run(memory, now, now);
 	return {
+		"agent.ensureLegacyRegistration": () =>
+			payload({ op: "agent.ensureLegacyRegistration", input: {} }, { kind: "scheduler" }),
 		"memory.remember": () =>
 			payload({
 				op: "memory.remember",
