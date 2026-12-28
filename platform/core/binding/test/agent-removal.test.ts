@@ -383,6 +383,17 @@ test("agent purge drains its graph, including legacy unscoped relations", () => 
 			session_claims: "(agent_id,session_key,claimed_at,expires_at) VALUES (?1,'fixture',?2,?2)",
 			skill_invocations: "(id,agent_id,skill_name,source,latency_ms) VALUES (?1||'-skill',?1,?2,'agent',1)",
 			summary_jobs: "(id,agent_id,harness,transcript,created_at) VALUES (?1||'-summary',?1,'codex','fixture',?2)",
+			memory_artifact_tombstones:
+				"(agent_id,session_token,removed_at,reason,removed_paths) VALUES (?1,'session',?2,'fixture','[]')",
+			transcript_recovery_files:
+				"(agent_id,source_path,harness,size_bytes,mtime_ms,content_sha256,session_id,last_scanned_at) VALUES (?1,'fixture','codex',0,0,'digest','session',?2)",
+			transcript_recovery_frontiers: "(agent_id,harness,root_path,updated_at) VALUES (?1,'codex','fixture',?2)",
+			vector_repair_checkpoints:
+				"(agent_id,operation,checkpoint_id,phase,created_at,updated_at) VALUES (?1,'resync',?1||'-checkpoint','complete',?2,?2)",
+			evidence_citations:
+				"(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES ('entity',?1||'-entity',?1,'transcript',?2)",
+			temporal_edges:
+				"(id,agent_id,subject_type,subject_id,facet,start_at,created_at,updated_at) VALUES (?1||'-edge',?1,'memory',?1||'-orphan','observed',?2,?2,?2)",
 		};
 		for (const agentId of [scope.agentId, peer]) {
 			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(agentId, now);
