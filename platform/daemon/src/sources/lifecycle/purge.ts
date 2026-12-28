@@ -33,14 +33,30 @@ async function invalidateTranscriptImportSource(input: PurgeSourceOwnedRowsInput
 export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Promise<number> {
 	return withTranscriptImportOperationLock("transcript-import", async () => {
 		if (!input.sourceId.trim()) return 0;
-		if (input.agentId !== undefined)
-			await migrateTranscriptImports(resolveWorkspacePath().path, input.agentId, () => true);
-		const registered = loadSourcesConfig(resolveWorkspacePath().path).sources.find(
-			(source) =>
-				source.id === input.sourceId &&
-				source.kind === "import" &&
-				(input.agentId === undefined || source.providerSettings?.agentId === input.agentId),
-		);
+		const root = resolveWorkspacePath().path;
+		const registration = () =>
+			loadSourcesConfig(root).sources.find(
+				(source) =>
+					source.id === input.sourceId &&
+					source.kind === "import" &&
+					(input.agentId === undefined || source.providerSettings?.agentId === input.agentId),
+			);
+		const pending = registration()
+			? undefined
+			: await dbOwnerQuery<{ pending: number }>(
+					{
+						sql: `SELECT EXISTS(SELECT 1 FROM source_import_files WHERE source_id = ?1 AND (?2 IS NULL OR agent_id = ?2))
+					OR EXISTS(SELECT 1 FROM import_admission_ledger WHERE source_id = ?1 AND (?2 IS NULL OR agent_id = ?2))
+					OR EXISTS(SELECT 1 FROM source_import_migrations WHERE agent_id = ?2 AND state != 'complete') AS pending`,
+						params: [input.sourceId, input.agentId ?? null],
+						result: "get",
+						readonly: true,
+					},
+					{ operation: "sources.import.purge.witness", lane: "read" },
+				);
+		if (pending?.pending === 0) return purgeSourceRows(input, 0, false);
+		if (input.agentId !== undefined) await migrateTranscriptImports(root, input.agentId, () => true);
+		const registered = registration();
 		const key = registered?.providerSettings?.importKey;
 		const registeredAgent = registered?.providerSettings?.agentId;
 		if (typeof key === "string" && typeof registeredAgent === "string") {
@@ -63,7 +79,7 @@ export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Pr
 			}
 		}
 		await invalidateTranscriptImportSource(input);
-		const originals = await purgeImportOriginals(input.sourceId, input.agentId, resolveWorkspacePath().path);
+		const originals = await purgeImportOriginals(input.sourceId, input.agentId, root);
 		let cursor = "";
 		for (;;) {
 			const files = await dbOwnerQuery<Array<{ id: string; job_id: string; agent_id: string; storage_state: string }>>(
@@ -77,27 +93,34 @@ export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Pr
 			);
 			if (!files.length) break;
 			for (const file of files) {
-				if (file.storage_state === "legacy")
-					await migrateTranscriptImports(resolveWorkspacePath().path, file.agent_id, () => true);
+				if (file.storage_state === "legacy") await migrateTranscriptImports(root, file.agent_id, () => true);
 				await purgeTranscriptBytes({ fileId: file.id, jobId: file.job_id, agentId: file.agent_id });
 				cursor = file.id;
 			}
 		}
-		let purged = originals.originals + originals.admissions;
-		for (;;) {
-			const result = await dbOwnerSourcePurge(input, { operation: "sources.purge", lane: "write" });
-			purged += typeof result === "number" ? result : result.purged;
-			if (typeof result !== "number" && result.complete === false) continue;
-			const remains = await dbOwnerQuery(
-				{
-					sql: `SELECT 1 FROM source_import_files WHERE source_id = ? ${input.agentId === undefined ? "" : "AND agent_id = ?"} LIMIT 1`,
-					params: [input.sourceId, ...(input.agentId === undefined ? [] : [input.agentId])],
-					result: "get",
-					readonly: true,
-				},
-				{ operation: "sources.import.purge.remaining", lane: "read" },
-			);
-			if (!remains) return purged;
-		}
+		return purgeSourceRows(input, originals.originals + originals.admissions, true);
 	});
+}
+
+async function purgeSourceRows(
+	input: PurgeSourceOwnedRowsInput,
+	purged: number,
+	verifyImports: boolean,
+): Promise<number> {
+	for (;;) {
+		const result = await dbOwnerSourcePurge(input, { operation: "sources.purge", lane: "write" });
+		purged += typeof result === "number" ? result : result.purged;
+		if (typeof result !== "number" && result.complete === false) continue;
+		if (!verifyImports) return purged;
+		const remains = await dbOwnerQuery(
+			{
+				sql: `SELECT 1 FROM source_import_files WHERE source_id = ? ${input.agentId === undefined ? "" : "AND agent_id = ?"} LIMIT 1`,
+				params: [input.sourceId, ...(input.agentId === undefined ? [] : [input.agentId])],
+				result: "get",
+				readonly: true,
+			},
+			{ operation: "sources.import.purge.remaining", lane: "read" },
+		);
+		if (!remains) return purged;
+	}
 }

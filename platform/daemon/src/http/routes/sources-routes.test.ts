@@ -26,6 +26,7 @@ import { localPrincipal } from "../../auth/principal";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { dbOwnerBatch, ownerStatement } from "../../db/owner/runtime";
+import { ownerRequestProfiling } from "../../db/observability/request-profile";
 import { hashNormalizedBody } from "../../sources/lifecycle/artifact-body";
 import type {
 	NativeMemoryBridgeHandle,
@@ -112,6 +113,7 @@ describe("Sources routes", () => {
 		} = {},
 	): Hono {
 		const app = admittedLocalApp();
+		app.use("*", ownerRequestProfiling(true));
 		registerSourcesRoutes(app, {
 			agentsDir: dir,
 			runs,
@@ -2302,6 +2304,11 @@ describe("Sources routes", () => {
 		expect(body.source.id).toBe(added.source.id);
 		expect(body.purged).toBe(9);
 		expect(loadSourcesConfig(dir).sources).toHaveLength(0);
+		const profile = res.headers.get("x-signet-owner-profile");
+		expect(profile).toContain("sources.purge");
+		expect(profile).not.toContain("sources.import.invalidate");
+		expect(profile).not.toContain("sources.import.admissions");
+		expect(profile).not.toContain("sources.import.purge.files");
 	});
 
 	it("rejects source reconfiguration while deletion is purging", async () => {
