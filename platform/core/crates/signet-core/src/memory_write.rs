@@ -345,7 +345,7 @@ fn retire_legacy_extraction(
     tx.execute(
         "UPDATE memories SET extraction_status='retired'
          WHERE id IN (SELECT memory_id FROM memory_jobs WHERE id IN (SELECT value FROM json_each(?)))",
-        Params::Positional(&[batch.clone()]),
+        Params::Positional(std::slice::from_ref(&batch)),
     )?;
     let result = tx.execute(
         "UPDATE memory_jobs SET status='dead',error='Dreaming cutover: legacy extraction worker not started',
