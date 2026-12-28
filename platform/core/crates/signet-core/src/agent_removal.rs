@@ -1,13 +1,16 @@
 use crate::domain_authority::Permit;
 use crate::domain_contract::{
     ArchiveAndRemoveAgentPayload, BeginAgentPurgePayload, DomainRegistration,
-    FailAgentPurgePayload, NextAgentPurgePayload, ReadAgentPurgePayload, SetAgentArchivedPayload,
-    domain_registration,
+    FailAgentPurgePayload, FinishAgentPurgePayload, NextAgentPurgePayload, ReadAgentPurgePayload,
+    SetAgentArchivedPayload, domain_registration,
 };
 use crate::domain_types::*;
 use crate::executor::Tx;
 use crate::isolation_authorization::organization_agent_in_tx;
 use crate::isolation_contract::IsolationErrorCode;
+use crate::memory_heads::{
+    HeadRetirement, admit_head_retirement, erase_head_page_in_tx, plan_head_retirement_in_tx,
+};
 use crate::{Error, Params, Result, Value};
 
 fn agent_only<'a>(permit: &'a Permit<'_>) -> Result<&'a str> {
@@ -450,13 +453,143 @@ fn next_purge(
         PurgePhase::AuthoredEvidence => purge_evidence_page(tx, permit, status, input.page.limit),
         PurgePhase::Sources => purge_document_page(tx, permit, status, input.page.limit),
         PurgePhase::References => purge_scoped_reference_page(tx, permit, status, input.page.limit),
-        PurgePhase::Artifacts => Err(Error::Conflict(
-            "Agent head artifact retirement is not available".into(),
-        )),
+        PurgePhase::Artifacts => purge_head_page(tx, permit, status, input.page.limit),
         _ => Err(Error::Conflict(
             "Agent purge cannot advance from this phase".into(),
         )),
     }
+}
+
+fn head_checkpoint(permit: &Permit, status: &PurgeStatus) -> Result<HeadRetirement> {
+    if !matches!(status.phase, PurgePhase::Artifacts) {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(HeadRetirement {
+        agent_id: agent_only(permit)?.into(),
+        job_id: status.job_id.clone(),
+        generation: status.generation,
+    })
+}
+
+fn purge_head_page(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    status: PurgeStatus,
+    limit: u32,
+) -> Result<PurgeProgress> {
+    let checkpoint = head_checkpoint(permit, &status)?;
+    let artifact = plan_head_retirement_in_tx(tx, &checkpoint)?;
+    let pending = tx.query(
+        "SELECT 1 FROM agent_purge_artifacts WHERE job_id=? AND generation=? AND artifact_key=? AND removed_at IS NULL",
+        Params::Positional(&[checkpoint.job_id.as_str().into(), i64::try_from(checkpoint.generation).map_err(|_| Error::AuthorityChanged)?.into(), artifact.artifact_key.into()]),
+    )?;
+    if !pending.is_empty() {
+        return Ok(PurgeProgress {
+            job_id: status.job_id,
+            generation: status.generation,
+            phase: PurgePhase::Artifacts,
+            cursor: status.cursor,
+            artifacts: vec![PurgeArtifact {
+                key: artifact.artifact_key.into(),
+                kind: PurgeArtifactKind::GeneratedHead,
+                path: artifact.path,
+            }],
+            error: None,
+        });
+    }
+    if erase_head_page_in_tx(tx, &checkpoint, limit)? != 0 {
+        return set_progress(
+            tx,
+            permit,
+            status,
+            "artifacts",
+            PurgePhase::Artifacts,
+            Some("generated-head".into()),
+            None,
+        );
+    }
+    complete_purge(tx, permit, status)
+}
+
+fn authorize_finish(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &FinishAgentPurgePayload,
+) -> Result<()> {
+    if !permit.agent_purge_worker() || input.removed_artifacts.len() != 1 {
+        return Err(Error::AuthorityChanged);
+    }
+    exact_progress(tx, permit, &input.job_id, input.generation)?;
+    Ok(())
+}
+
+fn acknowledge_artifact(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &FinishAgentPurgePayload,
+) -> Result<PurgeProgress> {
+    let status = exact_progress(tx, permit, &input.job_id, input.generation)?;
+    let checkpoint = head_checkpoint(permit, &status)?;
+    let plan = admit_head_retirement(tx, &checkpoint)?;
+    if input.removed_artifacts.first().map(String::as_str) != Some(plan.artifact_key) {
+        return Err(Error::AuthorityChanged);
+    }
+    if tx.execute(
+        "UPDATE agent_purge_artifacts SET removed_at=?1 WHERE job_id=?2 AND generation=?3 AND artifact_key=?4 AND kind='generated_head' AND path=?5 AND removed_at IS NULL",
+        Params::Positional(&[permit.now().into(), checkpoint.job_id.as_str().into(), i64::try_from(checkpoint.generation).map_err(|_| Error::AuthorityChanged)?.into(), plan.artifact_key.into(), plan.path.into()]),
+    )?.changes != 1 {
+        return Err(Error::AuthorityChanged);
+    }
+    let cursor = status.cursor.clone();
+    set_progress(
+        tx,
+        permit,
+        status,
+        "artifacts",
+        PurgePhase::Artifacts,
+        cursor,
+        None,
+    )
+}
+
+fn complete_purge(tx: &mut Tx<'_>, permit: &Permit, status: PurgeStatus) -> Result<PurgeProgress> {
+    let agent = agent_only(permit)?;
+    require_no_unplanned_artifacts(tx, agent)?;
+    let job = tx.query(
+        "UPDATE org_jobs SET status='complete',error=NULL,finished_at=?3 WHERE id=?1 AND status='running' AND kind='agent_purge' AND json_extract(params_json,'$.agentId')=?2 RETURNING json_extract(params_json,'$.removeRoster') AS remove_roster",
+        Params::Positional(&[status.job_id.as_str().into(), agent.into(), permit.now().into()]),
+    )?;
+    match job.first("remove_roster").and_then(Value::as_i64) {
+        Some(0) => {}
+        Some(1) => {
+            tx.execute("UPDATE users SET personal_agent_id=CASE WHEN personal_agent_id=?1 THEN NULL ELSE personal_agent_id END,default_read_agent_id=CASE WHEN default_read_agent_id=?1 THEN NULL ELSE default_read_agent_id END WHERE personal_agent_id=?1 OR default_read_agent_id=?1", Params::Positional(&[agent.into()]))?;
+            tx.execute(
+                "DELETE FROM classification_assignments WHERE agent_id=?",
+                Params::Positional(&[agent.into()]),
+            )?;
+            if tx
+                .execute(
+                    "DELETE FROM agents WHERE id=? AND archived_at IS NOT NULL",
+                    Params::Positional(&[agent.into()]),
+                )?
+                .changes
+                != 1
+            {
+                return Err(Error::AuthorityChanged);
+            }
+        }
+        _ => return Err(Error::AuthorityChanged),
+    }
+    audit_agent(tx, permit, "agent.purged", agent)?;
+    set_progress(
+        tx,
+        permit,
+        status,
+        "complete",
+        PurgePhase::Complete,
+        None,
+        None,
+    )
 }
 
 fn row_scope(agent: &str, page: &crate::Rows, index: usize) -> DomainScope {
@@ -964,12 +1097,14 @@ fn set_progress(
 }
 
 #[derive(serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentPurgeRecoveryRead {
     pub principal: crate::maintenance_contract::MaintenancePrincipal,
 }
 
 #[derive(serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentPurgeRetryRead {
     pub principal: crate::isolation_contract::IsolationPrincipal,
@@ -978,6 +1113,7 @@ pub struct AgentPurgeRetryRead {
 }
 
 #[derive(serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPurgeRecoveryRow {
     agent_id: String,
@@ -987,6 +1123,7 @@ pub struct AgentPurgeRecoveryRow {
 }
 
 #[derive(serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPurgeRetryPlan {
     job_id: String,
@@ -1225,7 +1362,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_next,
         next_purge
     ),
-    domain_registration!(FinishAgentPurge, PurgeProgress, "operator_job"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        FinishAgentPurge,
+        PurgeProgress,
+        "operator_job",
+        authorize_finish,
+        acknowledge_artifact
+    ),
     domain_registration!(
         Write,
         DomainWriteOperation,

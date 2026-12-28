@@ -1634,6 +1634,21 @@ export function runDbOwnerWorker(): void {
 				throw error;
 			}
 		}
+		if (job.request.kind === "agent_purge_head") {
+			if (job.lane !== "maintenance") throw new Error("Agent head retirement requires the maintenance owner lane");
+			const { retireMemoryHead } = await import("../../dreaming/head/owner");
+			const check = () => {
+				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+				if (Date.now() >= context.deadlineAt)
+					throw new DbOwnerError("DB_OWNER_DEADLINE", "Agent head retirement deadline exceeded");
+				requireOwnerForExternalWrite();
+			};
+			check();
+			const root = bindTranscriptWorkspace(job.request.workspace);
+			const result = await retireMemoryHead(coreConnection, root, job.request.checkpoint, check);
+			if (result.outcome === "removed") context.committed = true;
+			return result;
+		}
 		if (job.request.kind === "domain") {
 			const { command, ownerKind } = job.request;
 			if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();

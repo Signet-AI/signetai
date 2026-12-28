@@ -4,9 +4,7 @@ mod revisions;
 
 pub use inspection::{inspect_owner_projection, is_owner_projection};
 mod retirement;
-pub use retirement::{
-    HeadRetirement, admit_head_retirement, erase_head_page_in_tx, plan_head_retirement_in_tx,
-};
+pub use retirement::{admit_head_retirement, erase_head_page_in_tx, plan_head_retirement_in_tx};
 
 use crate::domain_authority::Permit;
 use crate::domain_contract::*;
@@ -15,6 +13,23 @@ use crate::domain_types::*;
 use crate::executor::Tx;
 use crate::isolation_contract::IsolationErrorCode;
 use crate::{Error, Params, Result, Value};
+
+#[derive(Debug, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HeadRetirement {
+    pub agent_id: String,
+    pub job_id: String,
+    pub generation: u64,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HeadArtifact {
+    pub artifact_key: &'static str,
+    pub path: String,
+}
 
 parent_kernels! {
     "head.finalizeDreaming", finalize_dreaming_heads_in_tx, DreamingHeadEffects, Option<HeadRevision>, "finalize_dreaming_heads", finalize_heads;
@@ -210,7 +225,7 @@ const REBUILD_PUBLICATION: &str = "FROM memory_head_revisions r
         OR NOT EXISTS(SELECT 1 FROM memory_head_publications p WHERE p.agent_id=r.agent_id
           AND p.compartment_id IS NULL AND p.revision=r.revision AND p.revision_id=r.id))";
 
-fn public_scope(permit: &Permit) -> Result<&DomainScope> {
+fn public_scope<'a>(permit: &'a Permit<'_>) -> Result<&'a DomainScope> {
     let scope = permit.scope()?;
     if scope.compartment_id.is_some() || scope.project.is_some() || scope.session_key.is_some() {
         return Err(Error::Isolation(IsolationErrorCode::Permission));

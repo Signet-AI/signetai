@@ -554,6 +554,11 @@ export type DbOwnerRequest =
 	| { readonly kind: "source_purge"; readonly input: DbOwnerSourcePurge }
 	| { readonly kind: "agent_remove"; readonly input: AgentRemovalInput }
 	| {
+			readonly kind: "agent_purge_head";
+			readonly workspace: string;
+			readonly checkpoint: { readonly agentId: string; readonly jobId: string; readonly generation: number };
+	  }
+	| {
 			readonly kind: "reflection_list";
 			readonly scope: import("../../recall/scope/read-scope").ReadScope;
 			readonly input: import("../../workers/reflection-owner").ReflectionListInput;

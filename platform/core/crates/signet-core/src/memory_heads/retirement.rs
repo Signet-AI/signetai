@@ -1,22 +1,6 @@
-use serde::{Deserialize, Serialize};
-
+use super::{HeadArtifact, HeadRetirement};
 use crate::executor::Tx;
 use crate::{Error, Params, Result, Value};
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HeadRetirement {
-    pub agent_id: String,
-    pub job_id: String,
-    pub generation: u64,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HeadArtifact {
-    pub artifact_key: &'static str,
-    pub path: String,
-}
 
 impl HeadRetirement {
     fn artifact(&self) -> Result<HeadArtifact> {

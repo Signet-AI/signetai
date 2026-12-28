@@ -421,6 +421,7 @@ async function executeInlineOwnerRequest(
 		case "cli_telemetry":
 		case "storage_snapshot":
 		case "board_thread_delete":
+		case "agent_purge_head":
 		case "domain":
 			throw new Error(`Unsupported inline owner request: ${request.kind}`);
 		default:
