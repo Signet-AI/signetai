@@ -137,6 +137,7 @@ async function fenceAgent(agentId: string): Promise<void> {
 describe("DELETE /api/agents/:name", () => {
 	beforeEach(async () => {
 		await write((db) => {
+			db.prepare("DELETE FROM org_jobs WHERE kind='agent_purge'").run();
 			for (const table of agentScopedTables(db)) {
 				if (table !== "fts_shard_keys") db.prepare(`DELETE FROM "${table}"`).run();
 			}
@@ -236,6 +237,54 @@ describe("DELETE /api/agents/:name", () => {
 		expect(
 			await write((db) => db.prepare("SELECT document_id FROM document_memories ORDER BY document_id").all()),
 		).toEqual([{ document_id: "keeper-doc" }]);
+	});
+
+	it("the transcript purge owner removes fenced evidence bytes without touching a peer sharing its session key", async () => {
+		const { writeCanonicalTranscriptFromSnapshot } = await import("../../transcripts/capture/capture");
+		const { canonicalTranscriptPath } = await import("../../transcripts/store/jsonl");
+		const { purgeSessionTranscript } = await import("../../transcripts/store/purge");
+		const sessionKey = "shared-session-for-agent-purge";
+		const path = canonicalTranscriptPath(workspace, "codex");
+		const expectedPeer = "User: keep this other agent's original transcript";
+		const target = "User: erase this fenced agent's original transcript";
+		for (const [agentId, transcript] of [
+			["keeper", expectedPeer],
+			["doomed", target],
+		] as const) {
+			await write((db) => {
+				db.prepare(
+					"INSERT INTO session_transcripts (session_key, agent_id, harness, content, created_at) VALUES (?, ?, 'codex', ?, ?)",
+				).run(sessionKey, agentId, transcript, NOW);
+			});
+			await writeCanonicalTranscriptFromSnapshot({
+				basePath: workspace,
+				agentId,
+				harness: "codex",
+				sessionKey,
+				sessionId: sessionKey,
+				transcript,
+				rawTranscript: transcript,
+				capturedAt: NOW,
+			});
+		}
+		const before = (await Bun.file(path).text()).trimEnd().split("\n");
+		const peer = before.filter((line) => line.includes('"agent_id":"keeper"'));
+		expect(peer).toHaveLength(1);
+		expect(before.some((line) => line.includes('"agent_id":"doomed"'))).toBe(true);
+		await fenceAgent("doomed");
+		expect(
+			await purgeSessionTranscript(
+				{ agentId: "doomed", sessionKey, changedBy: "agent-purge-fixture" },
+				Date.now() + 4000,
+			),
+		).toBe(true);
+		const rows = await write((db) =>
+			db
+				.prepare("SELECT agent_id, content FROM session_transcripts WHERE session_key=? ORDER BY agent_id")
+				.all(sessionKey),
+		);
+		expect(rows).toEqual([{ agent_id: "keeper", content: expectedPeer }]);
+		expect(await Bun.file(path).text()).toBe(`${peer.join("\n")}\n`);
 	});
 
 	it("keeps keyword partitions writable after purging the newest agent", async () => {
