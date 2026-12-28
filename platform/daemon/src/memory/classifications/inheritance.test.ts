@@ -159,7 +159,7 @@ test("A14 embedding hashes coexist for separate classified evidence parents", ()
 });
 
 test("A14 pending jobs label new evidence before assignments are materialized", () => {
-	const db = classificationFixture();
+	const db = currentClassificationFixture();
 	db.exec("INSERT INTO classifications(id,name) VALUES('cls_pending','Pending')");
 	db.prepare("INSERT INTO org_jobs(id,kind,status,params_json) VALUES('pending-job','classify','pending',?)").run(
 		JSON.stringify({ id: "cls_pending", target: { kind: "session", id: "pending-session", agentId: "default" } }),
@@ -181,7 +181,7 @@ test("A14 pending jobs label new evidence before assignments are materialized", 
 			sourceId: null,
 			sessionKey: "pending-session",
 			agentId: "default",
-			createdAt: "now",
+			createdAt: new Date().toISOString(),
 		}),
 	)();
 	expect(
@@ -198,7 +198,7 @@ test("A14 pending jobs label new evidence before assignments are materialized", 
 });
 
 test("canonical memory ingestion inherits a session assignment before publication", () => {
-	const db = classificationFixture();
+	const db = currentClassificationFixture();
 	db.exec(
 		"INSERT INTO classifications(id,name) VALUES('cls_session','Session'); INSERT INTO classification_assignments VALUES('session','s','default','cls_session','carol','now')",
 	);
@@ -219,7 +219,7 @@ test("canonical memory ingestion inherits a session assignment before publicatio
 			sourceId: null,
 			sessionKey: "s",
 			agentId: "default",
-			createdAt: "now",
+			createdAt: new Date().toISOString(),
 		}),
 	)();
 	expect(db.prepare("SELECT compartment_id,author_user_id FROM memories WHERE id='session-memory'").get()).toEqual({
@@ -355,7 +355,7 @@ test("canonical memory ingestion inherits an already classified agent", () => {
 			sourceType: "user",
 			sourceId: null,
 			agentId: "default",
-			createdAt: "now",
+			createdAt: new Date().toISOString(),
 		}),
 	)();
 	expect(db.prepare("SELECT compartment_id FROM memories WHERE id='ingested'").get()).toMatchObject({
@@ -657,7 +657,7 @@ function attemptSupersede(db: ReturnType<typeof supersedeFixture>, memoryId: str
 			supersededBy,
 			reason: "alice replacement",
 			changedBy: "alice",
-			changedAt: "now",
+			changedAt: new Date().toISOString(),
 			ctx: { readScope: "internal", author: { userId: "alice", credential: "session:alice" } },
 		}),
 	)();

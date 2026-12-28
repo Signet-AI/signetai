@@ -7911,6 +7911,40 @@
           "additionalProperties": false,
           "properties": {
             "input": {
+              "$ref": "#/components/schemas/ParentForgetMemory"
+            },
+            "op": {
+              "const": "memory.forget",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ParentSupersedeMemory"
+            },
+            "op": {
+              "const": "memory.supersede",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
               "$ref": "#/components/schemas/SetMemoryEmbeddingModelPayload"
             },
             "op": {
@@ -15955,6 +15989,81 @@
         "waitedMs"
       ],
       "title": "OwnerAdmission",
+      "type": "object"
+    },
+    "ParentForgetMemory": {
+      "additionalProperties": false,
+      "properties": {
+        "audit": {
+          "$ref": "#/components/schemas/ParentMutationAudit"
+        },
+        "mutation": {
+          "$ref": "#/components/schemas/ForgetMemoryPayload"
+        }
+      },
+      "required": [
+        "mutation",
+        "audit"
+      ],
+      "title": "ParentForgetMemory",
+      "type": "object"
+    },
+    "ParentMutationAudit": {
+      "additionalProperties": false,
+      "properties": {
+        "actorType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/DomainWriteAuthor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "passId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requestId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ParentMutationAudit",
+      "type": "object"
+    },
+    "ParentSupersedeMemory": {
+      "additionalProperties": false,
+      "properties": {
+        "audit": {
+          "$ref": "#/components/schemas/ParentMutationAudit"
+        },
+        "mutation": {
+          "$ref": "#/components/schemas/SupersedeMemoryPayload"
+        }
+      },
+      "required": [
+        "mutation",
+        "audit"
+      ],
+      "title": "ParentSupersedeMemory",
       "type": "object"
     },
     "PathRange": {

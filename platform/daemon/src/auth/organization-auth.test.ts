@@ -898,6 +898,11 @@ describe("organization credential boundary", () => {
 			await organizationQuery(statement("SELECT author_user_id FROM memories WHERE id = 'authored'", [], "get")),
 		).toEqual({ author_user_id: userId });
 		const { txForgetMemory } = await import("../memory/transactions");
+		const session = await organizationQuery<{ id: string }>(
+			statement("SELECT id FROM auth_sessions WHERE user_id=? ORDER BY id LIMIT 1", [userId], "get"),
+		);
+		if (!session) throw new Error("Missing claimed owner session");
+		const author = { userId, credential: `session:${session.id}` };
 		await runWriteTxAsync(getDbAccessor(), (db) =>
 			txForgetMemory(db, {
 				memoryId: "authored",
@@ -906,12 +911,31 @@ describe("organization credential boundary", () => {
 				changedAt: new Date().toISOString(),
 				force: false,
 				ctx: {
-					author: { userId, credential: "session:test" },
+					author,
 					readScope: {
 						organizationMode: true,
 						reach: { kind: "own", agentId: "default" },
 						compartments: [],
 						projects: null,
+						source: {
+							reader: {
+								principal: {
+									kind: "user",
+									userId,
+									credential: { kind: "session", id: session.id },
+									role: "admin",
+									permissions: ["forget"],
+									compliance: false,
+									sessionId: session.id,
+									sourceKeyId: null,
+									boundAgentId: null,
+									allowedProjects: null,
+								},
+								requestedReach: { kind: "own", agentId: "default" },
+								projects: null,
+								now: new Date().toISOString(),
+							},
+						},
 					},
 				},
 			}),
@@ -924,7 +948,7 @@ describe("organization credential boundary", () => {
 					"get",
 				),
 			),
-		).toEqual({ actor_user_id: userId, actor_credential: "session:test", agent_id: "default" });
+		).toEqual({ actor_user_id: userId, actor_credential: author.credential, agent_id: "default" });
 	});
 	test("a session resolves its user from server state and deactivation takes effect on the next request", async () => {
 		expect(await (await app.request("/private", { headers: { authorization: `Bearer ${token}` } })).json()).toEqual({

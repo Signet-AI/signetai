@@ -12,11 +12,12 @@ import {
 } from "@signet/core";
 import { requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
 import { normalizeAndHashContent } from "../text/content-normalization";
-import { getDbAccessor, type WriteDb } from "../../db/owner/accessor";
+import { getDbAccessor, prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
 import { syncVecDeleteBySourceId, syncVecInsert, vectorToBlob } from "../../db/owner/helpers";
 import { memoryWriteDedupeSql, evidenceCompartmentInTx } from "../../db/owner/helpers";
 import { citationKind, linkDerivedMemorySourcesInTx } from "../../memory/derived-memory-provenance";
 import { isActiveEmbeddingConfig, resolveActiveEmbeddingConfig } from "../../embeddings/index/state";
+import { settleStoredModel } from "../../embeddings/index/model-owner";
 import { logger } from "../../runtime/logging/logger";
 import type { EmbeddingConfig, ResolvedMemoryConfig } from "../../config/memory-config";
 import {
@@ -30,6 +31,7 @@ import {
 	type RecallTimings,
 } from "./memory-search";
 import { type IngestEnvelope, insertHistoryEvent, txIngestEnvelope } from "../../memory/transactions";
+import { scopeReader } from "../scope/read-scope";
 import type { WriteProject } from "../../memory/write-project";
 
 export type AggregateRecallBudget = "small" | "medium" | "large";
@@ -619,6 +621,13 @@ function linkAggregateEvidenceSources(
 	});
 }
 
+interface AggregateModelTarget {
+	readonly id: string;
+	readonly project: string | null;
+	readonly compartment_id: number | null;
+	readonly version: number;
+}
+
 function refreshStaleAggregateMemory(
 	db: WriteDb,
 	input: {
@@ -639,13 +648,17 @@ function refreshStaleAggregateMemory(
 			 ORDER BY source_kind, source_id`,
 		)
 		.all(input.existing.id, input.agentId);
-	db.prepare(
+	const memory = prepareTypedStatement<AggregateModelTarget>(
+		db,
 		`UPDATE memories
 		 SET content = ?, normalized_content = ?, content_hash = ?, stale_at = NULL,
-		     embedding_model = NULL, updated_at = ?, updated_by = 'signet',
+		     updated_at = ?, updated_by = 'signet',
 		     update_count = COALESCE(update_count, 0) + 1, version = version + 1
-		 WHERE id = ? AND agent_id = ? AND stale_at IS NOT NULL`,
-	).run(input.content, input.normalizedContent, input.contentHash, input.now, input.existing.id, input.agentId);
+		 WHERE id = ? AND agent_id = ? AND stale_at IS NOT NULL
+		 RETURNING id,project,compartment_id,version`,
+	).get(input.content, input.normalizedContent, input.contentHash, input.now, input.existing.id, input.agentId);
+	if (!memory) throw new Error("Aggregate memory target changed");
+	settleStoredModel(db, input.agentId, memory, null);
 	linkAggregateEvidenceSources(db, input.existing.id, input.evidenceSources, input.agentId, input.now);
 	insertHistoryEvent(db, {
 		memoryId: input.existing.id,
@@ -693,23 +706,19 @@ function resolveAggregateDuplicate(
 		readonly storageContent: string;
 		readonly answer: string;
 		readonly evidenceSources: readonly AggregateEvidenceSource[];
+		readonly parentCompartment: number | null;
 		readonly saveVisibility: "global" | "private";
 		readonly now: string;
 		readonly readScope: ReadScope;
 	},
 ): AggregateDuplicateResolution | null {
-	const parent = evidenceCompartmentInTx(
-		db,
-		input.agentId,
-		input.evidenceSources.map((source) => ({ kind: citationKind(source.sourceKind), id: source.sourceId })),
-	);
 	const boundary = memoryWriteDedupeSql(db, {
 		author: input.author,
 		writeScope: {
 			agentId: input.agentId,
 			sessionKey: input.sessionKey,
 			sourceId: input.key,
-			parentCompartment: parent,
+			parentCompartment: input.parentCompartment,
 		},
 	});
 	const existing = loadAggregateByKey(
@@ -777,6 +786,7 @@ function resolveAggregateDuplicate(
 }
 
 async function embedAggregateMemory(
+	agentId: string,
 	memoryId: string,
 	content: string,
 	contentHash: string,
@@ -793,6 +803,11 @@ async function embedAggregateMemory(
 	const written = await getDbAccessor().withWriteTxAsync(
 		(db) => {
 			if (!isActiveEmbeddingConfig(db, activeCfg)) return false;
+			const memory = prepareTypedStatement<AggregateModelTarget>(
+				db,
+				"SELECT id,project,compartment_id,version FROM memories WHERE id=? AND agent_id=? AND content_hash=? AND is_deleted=0 AND stale_at IS NULL",
+			).get(memoryId, agentId, contentHash);
+			if (!memory) return false;
 			const embId = randomUUID();
 			syncVecDeleteBySourceId(db, "memory", memoryId);
 			db.prepare("DELETE FROM embeddings WHERE source_type = 'memory' AND source_id = ?").run(memoryId);
@@ -802,7 +817,7 @@ async function embedAggregateMemory(
 			SELECT ?, ?, ?, ?, 'memory', id, ?, ?, agent_id, compartment_id FROM memories WHERE id=?
 		`).run(embId, contentHash, vectorToBlob(vec), vec.length, content, createdAt, memoryId);
 			syncVecInsert(db, embId, vec);
-			db.prepare("UPDATE memories SET embedding_model = ? WHERE id = ?").run(activeCfg.model, memoryId);
+			settleStoredModel(db, agentId, memory, activeCfg.model);
 			return true;
 		},
 		{ siteToken: "db:aggregate-recall.site.726" },
@@ -1061,6 +1076,11 @@ export async function aggregateRecall(
 			async () =>
 				await getDbAccessor().withWriteTxAsync(
 					(db) => {
+						const parentCompartment = evidenceCompartmentInTx(
+							db,
+							agentId,
+							evidenceSources.map((source) => ({ kind: citationKind(source.sourceKind), id: source.sourceId })),
+						);
 						const duplicate = resolveAggregateDuplicate(db, {
 							author,
 							sessionKey: params.sessionKey,
@@ -1073,6 +1093,7 @@ export async function aggregateRecall(
 							storageContent: normalized.storageContent,
 							answer,
 							evidenceSources,
+							parentCompartment,
 							saveVisibility,
 							now,
 							readScope: params.readScope,
@@ -1085,10 +1106,8 @@ export async function aggregateRecall(
 						const id = deps.idFactory?.() ?? randomUUID();
 						const envelope: IngestEnvelope = {
 							author,
-							evidence: evidenceSources.map((source) => ({
-								kind: citationKind(source.sourceKind),
-								id: source.sourceId,
-							})),
+							principal: scopeReader(params.readScope).principal,
+							parentCompartment,
 							sessionKey: params.sessionKey,
 							id,
 							content: normalized.storageContent,
@@ -1101,7 +1120,6 @@ export async function aggregateRecall(
 							type: "semantic",
 							tags: "aggregate,recall",
 							pinned: 0,
-							isDeleted: 0,
 							extractionStatus: "none",
 							embeddingModel: null,
 							extractionModel: null,
@@ -1129,7 +1147,15 @@ export async function aggregateRecall(
 			let embeddingError: unknown;
 			try {
 				embedded = await timings.timeAsync("aggregate_embedding", () =>
-					embedAggregateMemory(savedRow.id, savedRow.content, normalized.contentHash, now, cfg.embedding, deps.embedFn),
+					embedAggregateMemory(
+						agentId,
+						savedRow.id,
+						savedRow.content,
+						normalized.contentHash,
+						now,
+						cfg.embedding,
+						deps.embedFn,
+					),
 				);
 			} catch (err) {
 				embeddingError = err;

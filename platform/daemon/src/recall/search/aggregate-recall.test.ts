@@ -16,9 +16,9 @@ import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getOrCreateInferenceRouter, resetInferenceRouterForTests } from "../../inference/router/router";
 import { loadMemoryConfig } from "../../config/memory-config";
 import type { RecallParams, RecallResponse, RecallResult } from "./memory-search";
-import { txIngestEnvelope } from "../../memory/transactions";
 import { WriteProject } from "../../memory/write-project";
 import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
+import { localAllReadScope } from "../scope/read-scope";
 
 type ScopedAggregateRecallDeps = Parameters<typeof scopedAggregateRecall>[2];
 function aggregateRecall(
@@ -1541,7 +1541,7 @@ memory:
 	});
 
 	describe("read scope", () => {
-		const readScope = { reach: { kind: "own" as const, agentId: "agent-a" }, compartments: [], projects: null };
+		const readScope = { ...localAllReadScope({ kind: "own", agentId: "agent-a" }), compartments: [] };
 		const params: RecallParams = { query: "what happened", aggregate: true, agentId: "agent-a", readScope };
 		const key = aggregateKeyForTest({
 			agentId: "agent-a",

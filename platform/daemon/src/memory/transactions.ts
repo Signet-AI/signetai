@@ -1,9 +1,13 @@
-import { readVisibilitySchema } from "../recall/scope/read-scope";
+import { randomUUID } from "node:crypto";
+import { readVisibilitySchema, scopeReader } from "../recall/scope/read-scope";
 import {
 	assertDreamingMutationLabel,
-	detachNarrowingSupersede,
+	domainParentCall,
+	type DomainWriteHeader,
+	type MemoryMutationResult,
+	type ParentMutationAudit,
+	type IsolationPrincipal,
 	dreamingPassPartition,
-	supersedeAudienceCovers,
 	userVisibility,
 } from "@signet/core-binding";
 import { compartmentForWrite } from "@signet/core-binding";
@@ -11,9 +15,7 @@ import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "..
 import type { WriteDb } from "../db/owner/accessor";
 import { readScopeSql, type ReadScope } from "@signet/core";
 import {
-	evidenceCompartmentInTx,
 	memoryWriteDedupeSql,
-	recordEvidenceCitationsInTx,
 	syncVecDeleteBySourceExceptHash,
 	syncVecDeleteBySourceId,
 	syncVecInsert,
@@ -25,6 +27,7 @@ import type { EmbeddingConfig } from "../config/memory-config";
 import { requireWriteProject, type WriteProject } from "./write-project";
 
 export interface IngestEnvelope {
+	principal?: IsolationPrincipal;
 	author: WriteAuthor;
 	id: string;
 	content: string;
@@ -37,7 +40,6 @@ export interface IngestEnvelope {
 	type: string;
 	tags: string | null;
 	pinned: number;
-	isDeleted?: number;
 	extractionStatus?: string;
 	embeddingModel?: string | null;
 	extractionModel?: string | null;
@@ -113,6 +115,7 @@ export interface ModifyMemoryTxResult {
 }
 
 export interface ForgetMemoryTxInput {
+	readonly agentId?: string;
 	readonly preservePinnedDerived?: boolean;
 	memoryId: string;
 	reason: string;
@@ -123,49 +126,14 @@ export interface ForgetMemoryTxInput {
 	ctx: MutationContext;
 }
 
-export type ForgetMemoryTxStatus =
-	| "deleted"
-	| "not_found"
-	| "already_deleted"
-	| "version_conflict"
-	| "pinned_requires_force"
-	| "autonomous_force_denied";
-
-export interface ForgetMemoryTxResult {
-	status: ForgetMemoryTxStatus;
-	memoryId: string;
-	currentVersion?: number;
-	newVersion?: number;
-}
-
 export interface SupersedeMemoryTxInput {
+	readonly agentId?: string;
 	memoryId: string;
 	supersededBy: string;
 	reason: string | null;
 	changedBy: string;
 	changedAt: string;
 	ctx: MutationContext;
-}
-
-export type SupersedeMemoryTxStatus =
-	| "superseded"
-	| "not_found"
-	| "target_not_found"
-	| "deleted"
-	| "target_deleted"
-	| "self_supersede"
-	| "scope_mismatch"
-	| "already_superseded"
-	| "already_superseded_by_other"
-	| "supersede_narrows_audience";
-
-export interface SupersedeMemoryTxResult {
-	status: SupersedeMemoryTxStatus;
-	memoryId: string;
-	supersededBy?: string;
-	currentSupersededBy?: string | null;
-	newVersion?: number;
-	currentVersion?: number;
 }
 
 interface MutableMemoryRow {
@@ -258,66 +226,57 @@ function invalidateDerivedMemoriesForMemoryInTx(
 }
 export function txIngestEnvelope(db: WriteDb, mem: IngestEnvelope): string {
 	if (!mem.agentId) throw new Error("agent_required");
-	const parentCompartment = mem.evidence
-		? evidenceCompartmentInTx(db, mem.agentId, mem.evidence, mem.parentCompartment)
-		: mem.parentCompartment;
-	const compartment = compartmentForWrite(db, {
-		agentId: mem.agentId,
-		sessionKey: mem.sessionKey,
-		memoryId: mem.id,
-		sourceId: mem.sourceId,
-		parentCompartment,
-	});
-	db.prepare(
-		`INSERT INTO memories
-		 (id, content, normalized_content, content_hash, who, why, project,
-		  importance, type, tags, pinned, is_deleted, extraction_status,
-		  embedding_model, extraction_model, created_at, updated_at, updated_by,
-		  source_type, source_id, source_path, runtime_path, idempotency_key, scope, agent_id, visibility,
-		  memory_kind, evidence_meta, review_after, author_user_id,compartment_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-	).run(
-		mem.id,
-		mem.content,
-		mem.normalizedContent ?? mem.content,
-		mem.contentHash,
-		mem.who,
-		mem.why,
-		requireWriteProject(mem.project).value,
-		mem.importance,
-		mem.type,
-		mem.tags,
-		mem.pinned,
-		mem.isDeleted ?? 0,
-		mem.extractionStatus ?? "none",
-		mem.embeddingModel ?? null,
-		mem.extractionModel ?? null,
-		mem.createdAt,
-		mem.createdAt,
-		mem.updatedBy ?? mem.who,
-		mem.sourceType,
-		mem.sourceId,
-		mem.sourcePath ?? null,
-		mem.runtimePath ?? null,
-		mem.idempotencyKey ?? null,
-		mem.scope ?? null,
-		mem.agentId,
-		mem.visibility ?? "global",
-		mem.memoryKind ?? null,
-		mem.evidenceMeta ?? null,
-		mem.reviewAfter ?? null,
-		mem.author.userId,
-		compartment,
-	);
-	if (mem.evidence)
-		recordEvidenceCitationsInTx(db, {
-			agentId: mem.agentId,
-			derivedKind: "memory",
-			derivedId: mem.id,
-			evidence: mem.evidence,
-		});
-	auditAuthoredWriteInTx(db, mem.author, "memory.created", "memory", mem.id, mem.agentId);
-	return mem.id;
+	const project = requireWriteProject(mem.project).value;
+	return domainParentCall(
+		db,
+		"memory.insert",
+		{
+			requestId: randomUUID(),
+			now: mem.createdAt,
+			deadlineMs: 5_000,
+			actor: { kind: "principal", principal: mem.principal ?? { kind: "local" } },
+			target: {
+				kind: "agent",
+				scope: {
+					agentId: mem.agentId,
+					project,
+					compartmentId: mem.parentCompartment ?? null,
+					sessionKey: mem.sessionKey ?? null,
+				},
+			},
+		},
+		{
+			id: mem.id,
+			contentHash: mem.contentHash,
+			author: requireWriteAuthor(mem.author),
+			evidence: [...(mem.evidence ?? [])],
+			normalizedContent: mem.normalizedContent ?? undefined,
+			extractionStatus: mem.extractionStatus,
+			embeddingModel: mem.embeddingModel ?? undefined,
+			extractionModel: mem.extractionModel ?? undefined,
+			updatedBy: mem.updatedBy,
+			memoryKind: mem.memoryKind ?? undefined,
+			evidenceMeta: mem.evidenceMeta ?? undefined,
+			input: {
+				content: mem.content,
+				memoryType: mem.type,
+				who: mem.who,
+				why: mem.why,
+				importance: mem.importance,
+				tags: mem.tags ?? undefined,
+				pinned: mem.pinned === 1,
+				visibility: mem.visibility,
+				createdAt: mem.createdAt,
+				reviewAfter: mem.reviewAfter,
+				sourceType: mem.sourceType,
+				sourceId: mem.sourceId,
+				sourcePath: mem.sourcePath,
+				runtimePath: mem.runtimePath,
+				idempotencyKey: mem.idempotencyKey,
+				scope: mem.scope,
+			},
+		},
+	).id;
 }
 function mutationReadPredicate(db: WriteDb, readScope: ReadScope | "internal", author?: WriteAuthor) {
 	if (readScope === "internal") return { sql: "", args: [] };
@@ -587,255 +546,66 @@ export function txModifyMemory(db: WriteDb, input: ModifyMemoryTxInput): ModifyM
 		contentChanged,
 	};
 }
-export function txForgetMemory(db: WriteDb, input: ForgetMemoryTxInput): ForgetMemoryTxResult {
-	const access = mutationReadPredicate(db, input.ctx.readScope, input.ctx.author);
-	const existing = db
-		.prepare(
-			`SELECT id, content, pinned, version, is_deleted, agent_id
-			 FROM memories
-			 WHERE id = ?${access.sql}`,
-		)
-		.get(input.memoryId, ...access.args) as
-		| {
-				id: string;
-				content: string;
-				pinned: number;
-				version: number;
-				is_deleted: number;
-				agent_id: string | null;
-		  }
-		| undefined;
+function resolveParentMemory(db: WriteDb, ctx: MutationContext, id: string, agentId?: string) {
+	const access = mutationReadPredicate(db, ctx.readScope, ctx.author);
+	return db
+		.prepare(`SELECT agent_id FROM memories WHERE id=? AND (? IS NULL OR agent_id=?)${access.sql}`)
+		.get(id, agentId ?? null, agentId ?? null, ...access.args);
+}
 
-	if (!existing) {
-		return { status: "not_found", memoryId: input.memoryId };
-	}
-	if (existing.is_deleted === 1) {
-		return {
-			status: "already_deleted",
-			memoryId: input.memoryId,
-			currentVersion: existing.version,
-		};
-	}
-	if (input.ifVersion !== undefined && Number.isFinite(input.ifVersion) && existing.version !== input.ifVersion) {
-		return {
-			status: "version_conflict",
-			memoryId: input.memoryId,
-			currentVersion: existing.version,
-		};
-	}
-	if (existing.pinned === 1 && !input.force) {
-		return {
-			status: "pinned_requires_force",
-			memoryId: input.memoryId,
-			currentVersion: existing.version,
-		};
-	}
-	if (existing.pinned === 1 && input.force && input.ctx?.actorType === "pipeline") {
-		return {
-			status: "autonomous_force_denied",
-			memoryId: input.memoryId,
-			currentVersion: existing.version,
-		};
-	}
+function memoryParentHeader(ctx: MutationContext, now: string, agentId: string): DomainWriteHeader {
+	return {
+		requestId: ctx.requestId ?? randomUUID(),
+		now,
+		deadlineMs: 5_000,
+		actor: {
+			kind: "principal",
+			principal: ctx.readScope === "internal" ? { kind: "local" } : scopeReader(ctx.readScope).principal,
+		},
+		target: { kind: "memory", agentId, project: null },
+	};
+}
 
-	db.prepare(
-		`UPDATE memories
-		 SET is_deleted = 1,
-		     deleted_at = ?,
-		     updated_at = ?,
-		     updated_by = ?,
-		     version = version + 1
-		 WHERE id = ?`,
-	).run(input.changedAt, input.changedAt, input.changedBy, input.memoryId);
-	db.prepare(
-		`UPDATE memory_jobs
-		 SET status = 'dead', result = ?, error = ?, failed_at = ?, updated_at = ?
-		 WHERE memory_id = ?
-		   AND job_type = 'extract'
-		   AND status IN ('pending', 'leased')`,
-	).run(
-		JSON.stringify({ cancelled: "memory_forgotten" }),
-		"Source memory forgotten",
-		input.changedAt,
-		input.changedAt,
-		input.memoryId,
-	);
-	invalidateDerivedMemoriesForMemoryInTx(
-		db,
-		input.memoryId,
-		existing.agent_id ?? "default",
-		input.changedAt,
-		input.preservePinnedDerived,
-	);
+function memoryParentAudit(ctx: MutationContext): ParentMutationAudit {
+	return {
+		actorType: ctx.actorType ?? null,
+		author: ctx.author ?? null,
+		passId: ctx.passId ?? null,
+		sessionId: ctx.sessionId ?? null,
+		requestId: ctx.requestId ?? null,
+	};
+}
 
-	insertHistoryEvent(db, {
-		memoryId: input.memoryId,
-		event: "deleted",
-		oldContent: existing.content,
-		newContent: null,
-		changedBy: input.changedBy,
-		reason: input.reason,
-		metadata: JSON.stringify({
+export function txForgetMemory(db: WriteDb, input: ForgetMemoryTxInput): MemoryMutationResult {
+	const row = resolveParentMemory(db, input.ctx, input.memoryId, input.agentId);
+	if (typeof row?.agent_id !== "string" || !row.agent_id) return { status: "not_found", memoryId: input.memoryId };
+	return domainParentCall(db, "memory.forget", memoryParentHeader(input.ctx, input.changedAt, row.agent_id), {
+		mutation: {
+			memory: { id: input.memoryId, version: input.ifVersion },
+			changedBy: input.changedBy,
+			reason: input.reason,
 			force: input.force,
-			ifVersion: input.ifVersion ?? null,
-		}),
-		createdAt: input.changedAt,
-		author: input.ctx?.author,
-		agentId: existing.agent_id,
-		passId: input.ctx?.passId,
-		actorType: input.ctx?.actorType,
-		sessionId: input.ctx?.sessionId,
-		requestId: input.ctx?.requestId,
+			preservePinnedDerived: input.preservePinnedDerived,
+		},
+		audit: memoryParentAudit(input.ctx),
 	});
-
-	return {
-		status: "deleted",
-		memoryId: input.memoryId,
-		currentVersion: existing.version,
-		newVersion: existing.version + 1,
-	};
 }
 
-function normalizeMemoryScope(row: {
-	readonly agent_id: string | null;
-	readonly project: string | null;
-	readonly scope: string | null;
-	readonly visibility: string | null;
-}): { agentId: string; project: string | null; scope: string | null; visibility: string } {
-	return {
-		agentId: row.agent_id ?? "default",
-		project: row.project ?? null,
-		scope: row.scope ?? null,
-		visibility: row.visibility ?? "global",
-	};
-}
-
-export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): SupersedeMemoryTxResult {
-	const access = mutationReadPredicate(db, input.ctx.readScope, input.ctx.author);
-	if (!access.sql && input.memoryId === input.supersededBy) {
-		return { status: "self_supersede", memoryId: input.memoryId, supersededBy: input.supersededBy };
-	}
-	const existing = db
-		.prepare(
-			`SELECT id, content, version, is_deleted, superseded_by, agent_id, project, scope, visibility
-			 FROM memories
-			 WHERE id = ?${access.sql}`,
-		)
-		.get(input.memoryId, ...access.args) as
-		| {
-				id: string;
-				content: string;
-				version: number;
-				is_deleted: number;
-				superseded_by: string | null;
-				agent_id: string | null;
-				project: string | null;
-				scope: string | null;
-				visibility: string | null;
-		  }
-		| undefined;
-	if (!existing) return { status: "not_found", memoryId: input.memoryId };
-	const currentSupersededBy = detachNarrowingSupersede(db, existing.id, "supersede");
-	const selectTarget = () =>
-		db
-			.prepare(
-				`SELECT id, is_deleted, agent_id, project, scope, visibility
-			 FROM memories
-			 WHERE id = ?${access.sql}`,
-			)
-			.get(input.supersededBy, ...access.args) as
-			| {
-					id: string;
-					is_deleted: number;
-					agent_id: string | null;
-					project: string | null;
-					scope: string | null;
-					visibility: string | null;
-			  }
-			| undefined;
-	const scopedTarget = access.sql ? selectTarget() : undefined;
-	if (access.sql && !scopedTarget)
+export function txSupersedeMemory(db: WriteDb, input: SupersedeMemoryTxInput): MemoryMutationResult {
+	const row = resolveParentMemory(db, input.ctx, input.memoryId, input.agentId);
+	if (typeof row?.agent_id !== "string" || !row.agent_id) return { status: "not_found", memoryId: input.memoryId };
+	const target = resolveParentMemory(db, input.ctx, input.supersededBy);
+	if (input.ctx.readScope !== "internal" && typeof target?.agent_id !== "string")
 		return { status: "target_not_found", memoryId: input.memoryId, supersededBy: input.supersededBy };
-	if (input.memoryId === input.supersededBy) {
-		return { status: "self_supersede", memoryId: input.memoryId, supersededBy: input.supersededBy };
-	}
-	if (existing.is_deleted === 1) {
-		return { status: "deleted", memoryId: input.memoryId, currentVersion: existing.version };
-	}
-	if (currentSupersededBy === input.supersededBy) {
-		return {
-			status: "already_superseded",
-			memoryId: input.memoryId,
-			supersededBy: input.supersededBy,
-			currentVersion: existing.version,
-			currentSupersededBy,
-		};
-	}
-	if (currentSupersededBy !== null) {
-		return {
-			status: "already_superseded_by_other",
-			memoryId: input.memoryId,
-			supersededBy: currentSupersededBy,
-			currentVersion: existing.version,
-			currentSupersededBy,
-		};
-	}
-
-	const target = scopedTarget ?? selectTarget();
-	if (!target) return { status: "target_not_found", memoryId: input.memoryId, supersededBy: input.supersededBy };
-	if (target.is_deleted === 1)
-		return { status: "target_deleted", memoryId: input.memoryId, supersededBy: input.supersededBy };
-	const existingScope = normalizeMemoryScope(existing);
-	const targetScope = normalizeMemoryScope(target);
-	if (
-		existingScope.agentId !== targetScope.agentId ||
-		existingScope.project !== targetScope.project ||
-		existingScope.scope !== targetScope.scope ||
-		existingScope.visibility !== targetScope.visibility
-	) {
+	if (typeof target?.agent_id === "string" && target.agent_id !== row.agent_id)
 		return { status: "scope_mismatch", memoryId: input.memoryId, supersededBy: input.supersededBy };
-	}
-	if (!supersedeAudienceCovers(db, input.memoryId, input.supersededBy))
-		return { status: "supersede_narrows_audience", memoryId: input.memoryId, supersededBy: input.supersededBy };
-
-	db.prepare(
-		`UPDATE memories
-		 SET superseded_by = ?,
-		     superseded_at = ?,
-		     superseded_reason = ?,
-		     updated_at = ?,
-		     updated_by = ?,
-		     version = version + 1
-		 WHERE id = ?`,
-	).run(input.supersededBy, input.changedAt, input.reason, input.changedAt, input.changedBy, input.memoryId);
-	invalidateDerivedMemoriesForMemoryInTx(db, input.memoryId, existing.agent_id ?? "default", input.changedAt);
-
-	insertHistoryEvent(db, {
-		memoryId: input.memoryId,
-		event: "superseded",
-		oldContent: existing.content,
-		newContent: null,
-		changedBy: input.changedBy,
-		reason: input.reason ?? "superseded",
-		metadata: JSON.stringify({
+	return domainParentCall(db, "memory.supersede", memoryParentHeader(input.ctx, input.changedAt, row.agent_id), {
+		mutation: {
+			memoryId: input.memoryId,
 			supersededBy: input.supersededBy,
-			previousSupersededBy: currentSupersededBy,
-		}),
-		createdAt: input.changedAt,
-		author: input.ctx?.author,
-		agentId: existing.agent_id,
-		passId: input.ctx?.passId,
-		actorType: input.ctx?.actorType,
-		sessionId: input.ctx?.sessionId,
-		requestId: input.ctx?.requestId,
+			changedBy: input.changedBy,
+			reason: input.reason,
+		},
+		audit: memoryParentAudit(input.ctx),
 	});
-
-	return {
-		status: "superseded",
-		memoryId: input.memoryId,
-		supersededBy: input.supersededBy,
-		currentVersion: existing.version,
-		newVersion: existing.version + 1,
-		currentSupersededBy,
-	};
 }

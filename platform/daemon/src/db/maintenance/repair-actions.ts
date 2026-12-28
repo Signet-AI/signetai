@@ -42,7 +42,8 @@ import { activeVectorProjectionTable } from "@signet/core";
 import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";
 import type { DbAccessor, ReadDb, SyncDbCallSiteToken, WriteDb } from "../owner/accessor";
-import { toFtsSchemaQueryDb } from "../owner/accessor";
+import { prepareTypedStatement, toFtsSchemaQueryDb } from "../owner/accessor";
+import { settleStoredModel } from "../../embeddings/index/model-owner";
 import { getDbOwnerForAccessor } from "../owner/runtime";
 import {
 	getDbOwnerMaintenance,
@@ -1647,9 +1648,18 @@ export async function reembedModelMigration(
 							ownershipChanged: false,
 							crossAgentConflict: false,
 						};
-					const current = db
-						.prepare("SELECT content, content_hash, agent_id FROM memories WHERE id = ? AND is_deleted = 0")
-						.get(row.id) as { content: string; content_hash: string | null; agent_id: string | null } | null;
+					const current = prepareTypedStatement<{
+						id: string;
+						content: string;
+						content_hash: string | null;
+						agent_id: string | null;
+						version: number;
+						project: string | null;
+						compartment_id: number | null;
+					}>(
+						db,
+						"SELECT id,content,content_hash,agent_id,version,project,compartment_id FROM memories WHERE id=? AND is_deleted=0",
+					).get(row.id);
 					if (!current)
 						return {
 							wrote: false,
@@ -1713,7 +1723,7 @@ export async function reembedModelMigration(
 							crossAgentConflict: false,
 						};
 					syncVecInsert(db, embedding.id, vector);
-					db.prepare("UPDATE memories SET embedding_model = ? WHERE id = ?").run(embeddingCfg.model, row.id);
+					settleStoredModel(db, memoryAgentId, current, embeddingCfg.model);
 					return {
 						wrote: true,
 						profileChanged: false,

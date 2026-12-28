@@ -30,29 +30,30 @@ function insertMemory(
 	},
 ): void {
 	const now = new Date().toISOString();
-	txIngestEnvelope(asWriteDb(db), {
-		author: { userId: null, credential: "system" },
-		agentId: "default",
-		id: input.id,
-		content: input.content,
-		normalizedContent: input.content.toLowerCase(),
-		contentHash: input.contentHash,
-		who: "test",
-		why: "test",
-		project: WriteProject.fromSource("unit-test"),
-		importance: 0.6,
-		type: input.type ?? "fact",
-		tags: "alpha,beta",
-		pinned: input.pinned ?? 0,
-		isDeleted: 0,
-		extractionStatus: "none",
-		embeddingModel: null,
-		extractionModel: null,
-		updatedBy: "test",
-		sourceType: "unit-test",
-		sourceId: input.id,
-		createdAt: now,
-	});
+	db.transaction(() =>
+		txIngestEnvelope(asWriteDb(db), {
+			author: { userId: null, credential: "system" },
+			agentId: "default",
+			id: input.id,
+			content: input.content,
+			normalizedContent: input.content.toLowerCase(),
+			contentHash: input.contentHash,
+			who: "test",
+			why: "test",
+			project: WriteProject.fromSource("unit-test"),
+			importance: 0.6,
+			type: input.type ?? "fact",
+			tags: "alpha,beta",
+			pinned: input.pinned ?? 0,
+			extractionStatus: "none",
+			embeddingModel: null,
+			extractionModel: null,
+			updatedBy: "test",
+			sourceType: "unit-test",
+			sourceId: input.id,
+			createdAt: now,
+		}),
+	)();
 }
 
 describe("transactions: txModifyMemory + txForgetMemory", () => {
@@ -65,6 +66,32 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 
 	afterEach(() => {
 		db.close();
+	});
+
+	it("parent memory mutations cannot target another agent", () => {
+		insertMemory(db, { id: "foreign-primary", content: "Primary", contentHash: "foreign-primary" });
+		insertMemory(db, { id: "foreign-successor", content: "Successor", contentHash: "foreign-successor" });
+		const input = {
+			agentId: "another-agent",
+			memoryId: "foreign-primary",
+			changedBy: "operator",
+			changedAt: new Date().toISOString(),
+			reason: "other agent",
+			ctx: { readScope: "internal" as const },
+		};
+		db.transaction(() => {
+			expect(txForgetMemory(asWriteDb(db), { ...input, force: false }).status).toBe("not_found");
+			expect(txSupersedeMemory(asWriteDb(db), { ...input, supersededBy: "foreign-successor" }).status).toBe(
+				"not_found",
+			);
+		})();
+		expect(
+			db.prepare("SELECT version,is_deleted,superseded_by FROM memories WHERE id='foreign-primary'").get(),
+		).toEqual({
+			version: 1,
+			is_deleted: 0,
+			superseded_by: null,
+		});
 	});
 
 	it("mutation owners reject omitted audience authority without changing evidence", () => {
@@ -468,14 +495,16 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 			pinned: 1,
 		});
 
-		const blocked = txForgetMemory(asWriteDb(db), {
-			ctx: { readScope: "internal" },
-			memoryId: "mem-pinned",
-			reason: "cleanup",
-			changedBy: "operator",
-			changedAt: new Date().toISOString(),
-			force: false,
-		});
+		const blocked = db.transaction(() =>
+			txForgetMemory(asWriteDb(db), {
+				ctx: { readScope: "internal" },
+				memoryId: "mem-pinned",
+				reason: "cleanup",
+				changedBy: "operator",
+				changedAt: new Date().toISOString(),
+				force: false,
+			}),
+		)();
 		expect(blocked.status).toBe("pinned_requires_force");
 
 		const rowAfterBlocked = db.prepare("SELECT is_deleted FROM memories WHERE id = ?").get("mem-pinned") as {
@@ -483,14 +512,16 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 		};
 		expect(rowAfterBlocked.is_deleted).toBe(0);
 
-		const allowed = txForgetMemory(asWriteDb(db), {
-			ctx: { readScope: "internal" },
-			memoryId: "mem-pinned",
-			reason: "cleanup with force",
-			changedBy: "operator",
-			changedAt: new Date().toISOString(),
-			force: true,
-		});
+		const allowed = db.transaction(() =>
+			txForgetMemory(asWriteDb(db), {
+				ctx: { readScope: "internal" },
+				memoryId: "mem-pinned",
+				reason: "cleanup with force",
+				changedBy: "operator",
+				changedAt: new Date().toISOString(),
+				force: true,
+			}),
+		)();
 		expect(allowed.status).toBe("deleted");
 		expect(allowed.newVersion).toBe(2);
 
@@ -545,14 +576,16 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 		insertJob.run("job-keep-leased", "mem-keep-jobs", "leased", createdAt, createdAt);
 
 		const changedAt = "2026-07-09T10:05:00.000Z";
-		const result = txForgetMemory(asWriteDb(db), {
-			ctx: { readScope: "internal" },
-			memoryId: "mem-forget-jobs",
-			reason: "privacy request",
-			changedBy: "operator",
-			changedAt,
-			force: false,
-		});
+		const result = db.transaction(() =>
+			txForgetMemory(asWriteDb(db), {
+				ctx: { readScope: "internal" },
+				memoryId: "mem-forget-jobs",
+				reason: "privacy request",
+				changedBy: "operator",
+				changedAt,
+				force: false,
+			}),
+		)();
 
 		expect(result.status).toBe("deleted");
 		const cancelled = db
@@ -639,14 +672,16 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 		link.run("mem-other-aggregate", "mem-aggregate", now);
 		link.run("mem-other-aggregate", "mem-other-source", now);
 
-		const result = txForgetMemory(asWriteDb(db), {
-			ctx: { readScope: "internal" },
-			memoryId: "mem-aggregate",
-			reason: "cleanup",
-			changedBy: "operator",
-			changedAt: now,
-			force: false,
-		});
+		const result = db.transaction(() =>
+			txForgetMemory(asWriteDb(db), {
+				ctx: { readScope: "internal" },
+				memoryId: "mem-aggregate",
+				reason: "cleanup",
+				changedBy: "operator",
+				changedAt: now,
+				force: false,
+			}),
+		)();
 
 		expect(result.status).toBe("deleted");
 		const linkedRows = db
@@ -731,14 +766,16 @@ describe("transactions: autonomous force-delete policy gate", () => {
 			pinned: 1,
 		});
 
-		const result = txForgetMemory(asWriteDb(db), {
-			memoryId: "mem-policy",
-			reason: "pipeline cleanup",
-			changedBy: "pipeline-v2",
-			changedAt: new Date().toISOString(),
-			force: true,
-			ctx: { readScope: "internal", actorType: "pipeline" },
-		});
+		const result = db.transaction(() =>
+			txForgetMemory(asWriteDb(db), {
+				memoryId: "mem-policy",
+				reason: "pipeline cleanup",
+				changedBy: "pipeline-v2",
+				changedAt: new Date().toISOString(),
+				force: true,
+				ctx: { readScope: "internal", actorType: "pipeline" },
+			}),
+		)();
 
 		expect(result.status).toBe("autonomous_force_denied");
 
@@ -754,14 +791,16 @@ describe("transactions: autonomous force-delete policy gate", () => {
 			pinned: 1,
 		});
 
-		const result = txForgetMemory(asWriteDb(db), {
-			memoryId: "mem-operator",
-			reason: "operator override",
-			changedBy: "nicholai",
-			changedAt: new Date().toISOString(),
-			force: true,
-			ctx: { readScope: "internal", actorType: "operator" },
-		});
+		const result = db.transaction(() =>
+			txForgetMemory(asWriteDb(db), {
+				memoryId: "mem-operator",
+				reason: "operator override",
+				changedBy: "nicholai",
+				changedAt: new Date().toISOString(),
+				force: true,
+				ctx: { readScope: "internal", actorType: "operator" },
+			}),
+		)();
 
 		expect(result.status).toBe("deleted");
 
@@ -778,14 +817,16 @@ describe("transactions: autonomous force-delete policy gate", () => {
 			contentHash: "hash-audit",
 		});
 
-		txForgetMemory(asWriteDb(db), {
-			memoryId: "mem-audit",
-			reason: "audit test",
-			changedBy: "test-harness",
-			changedAt: new Date().toISOString(),
-			force: false,
-			ctx: { readScope: "internal", actorType: "harness", sessionId: "sess-123", requestId: "req-456" },
-		});
+		db.transaction(() =>
+			txForgetMemory(asWriteDb(db), {
+				memoryId: "mem-audit",
+				reason: "audit test",
+				changedBy: "test-harness",
+				changedAt: new Date().toISOString(),
+				force: false,
+				ctx: { readScope: "internal", actorType: "harness", sessionId: "sess-123", requestId: "req-456" },
+			}),
+		)();
 
 		const history = db
 			.prepare(

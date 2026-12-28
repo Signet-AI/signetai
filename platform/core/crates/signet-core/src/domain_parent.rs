@@ -1,6 +1,6 @@
 use crate::domain_authority::{
-    MixedParent, Permit, authorize_capture_repair_parent_in_tx, authorize_parent_in_tx,
-    authorize_write_in_tx,
+    MixedParent, Permit, authorize_capture_repair_parent_in_tx, authorize_dispatch_in_tx,
+    authorize_parent_in_tx, authorize_write_in_tx,
 };
 use crate::domain_contract::*;
 use crate::domain_types::*;
@@ -18,6 +18,10 @@ pub enum DomainParentOperation {
     AnswerReflection(AnswerReflectionPayload),
     #[serde(rename = "memory.insert")]
     InsertMemory(MemoryInsert),
+    #[serde(rename = "memory.forget")]
+    ForgetMemory(ParentForgetMemory),
+    #[serde(rename = "memory.supersede")]
+    SupersedeMemory(ParentSupersedeMemory),
     #[serde(rename = "memory.setEmbeddingModel")]
     SetEmbeddingModel(SetMemoryEmbeddingModelPayload),
     #[serde(rename = "memory.historyAppend")]
@@ -72,6 +76,33 @@ pub struct DomainParentCommand {
     pub operation: DomainParentOperation,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParentMutationAudit {
+    pub actor_type: Option<String>,
+    pub author: Option<DomainWriteAuthor>,
+    pub pass_id: Option<String>,
+    pub session_id: Option<String>,
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParentForgetMemory {
+    pub mutation: ForgetMemoryPayload,
+    pub audit: ParentMutationAudit,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParentSupersedeMemory {
+    pub mutation: SupersedeMemoryPayload,
+    pub audit: ParentMutationAudit,
+}
+
 macro_rules! parent_kernels {
     ($($op:literal, $function:ident, $input:ty, $output:ty, $error:literal $(, $run:path)?;)*) => {
         pub(crate) const PARENT_KERNELS: &[(&str, bool)] = &[$(($op, parent_kernels!(@wired $($run)?))),*];
@@ -101,7 +132,11 @@ pub fn enabled_kernels() -> impl Iterator<Item = &'static str> {
     .into_iter()
     .flatten()
     .filter_map(|(name, wired)| wired.then_some(*name))
-    .chain(std::iter::once("memory.setEmbeddingModel"))
+    .chain([
+        "memory.setEmbeddingModel",
+        "memory.forget",
+        "memory.supersede",
+    ])
 }
 
 fn principal(tx: &mut Tx<'_>, header: &DomainWriteHeader, parent: MixedParent) -> Result<Permit> {
@@ -135,8 +170,20 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
             ))
         }
         InsertMemory(input) => {
-            let permit = principal(tx, &header, MixedParent::Proposal)?;
+            let permit = principal(tx, &header, MixedParent::Compaction)?;
             result(crate::memory_write::insert_memory_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        ForgetMemory(input) => {
+            let operation = DomainWriteOperation::ForgetMemory(input.mutation.clone());
+            let permit = authorize_dispatch_in_tx(tx, &operation, &header)?;
+            result(crate::memory_write::forget_from_parent(tx, &permit, &input))
+        }
+        SupersedeMemory(input) => {
+            let operation = DomainWriteOperation::SupersedeMemory(input.mutation.clone());
+            let permit = authorize_dispatch_in_tx(tx, &operation, &header)?;
+            result(crate::memory_write::supersede_from_parent(
                 tx, &permit, &input,
             ))
         }

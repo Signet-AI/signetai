@@ -36,35 +36,37 @@ function insertEpisodicMemory(
 	},
 ): void {
 	const now = input.createdAt ?? new Date().toISOString();
-	txIngestEnvelope(asWriteDb(db), {
-		author: { userId: null, credential: "system" },
-		id: input.id,
-		content: input.content,
-		normalizedContent: input.content.toLowerCase(),
-		contentHash: input.contentHash,
-		who: "test",
-		why: "explicit",
-		project: WriteProject.fromSource(input.project ?? null),
-		importance: 0.6,
-		type: input.type ?? "fact",
-		tags: null,
-		pinned: 0,
-		isDeleted: input.isDeleted ?? 0,
-		extractionStatus: "none",
-		embeddingModel: null,
-		extractionModel: null,
-		updatedBy: "test",
-		memoryKind: input.memoryKind === undefined ? "episodic" : input.memoryKind,
-		sourceType: input.sourceType ?? "manual",
-		sourceId: input.sourceId ?? null,
-		sourcePath: null,
-		runtimePath: null,
-		idempotencyKey: null,
-		scope: input.scope ?? null,
-		agentId: input.agentId ?? "default",
-		visibility: input.visibility ?? "global",
-		createdAt: now,
-	});
+	db.transaction(() =>
+		txIngestEnvelope(asWriteDb(db), {
+			author: { userId: null, credential: "system" },
+			id: input.id,
+			content: input.content,
+			normalizedContent: input.content.toLowerCase(),
+			contentHash: input.contentHash,
+			who: "test",
+			why: "explicit",
+			project: WriteProject.fromSource(input.project ?? null),
+			importance: 0.6,
+			type: input.type ?? "fact",
+			tags: null,
+			pinned: 0,
+			extractionStatus: "none",
+			embeddingModel: null,
+			extractionModel: null,
+			updatedBy: "test",
+			memoryKind: input.memoryKind === undefined ? "episodic" : input.memoryKind,
+			sourceType: input.sourceType ?? "manual",
+			sourceId: input.sourceId ?? null,
+			sourcePath: null,
+			runtimePath: null,
+			idempotencyKey: null,
+			scope: input.scope ?? null,
+			agentId: input.agentId ?? "default",
+			visibility: input.visibility ?? "global",
+			createdAt: now,
+		}),
+	)();
+	if (input.isDeleted) db.prepare("UPDATE memories SET is_deleted=1 WHERE id=?").run(input.id);
 }
 
 describe("episodic-evidence cutover: episodic-sources selector", () => {
@@ -362,14 +364,16 @@ describe("episodic-evidence cutover: immutable content protection", () => {
 	it("retains soft-delete (tombstone) behavior for episodic memories", () => {
 		insertEpisodicMemory(db, { id: "epi-del", content: "soft-deletable evidence", contentHash: "h-del" });
 
-		const result = txForgetMemory(asWriteDb(db), {
-			ctx: { readScope: "internal" },
-			memoryId: "epi-del",
-			reason: "stale evidence",
-			changedBy: "curator",
-			changedAt: new Date().toISOString(),
-			force: false,
-		});
+		const result = db.transaction(() =>
+			txForgetMemory(asWriteDb(db), {
+				ctx: { readScope: "internal" },
+				memoryId: "epi-del",
+				reason: "stale evidence",
+				changedBy: "curator",
+				changedAt: new Date().toISOString(),
+				force: false,
+			}),
+		)();
 		expect(result.status).toBe("deleted");
 		const row = db.prepare("SELECT is_deleted, deleted_at FROM memories WHERE id = ?").get("epi-del") as {
 			is_deleted: number;
@@ -418,36 +422,37 @@ describe("episodic-evidence cutover: structured payload persistence", () => {
 			aspects: structured.aspects,
 		});
 
-		txIngestEnvelope(asWriteDb(db), {
-			author: { userId: null, credential: "system" },
-			id: "epi-struct",
-			content: "User prefers vim",
-			normalizedContent: "user prefers vim",
-			contentHash: "h-struct",
-			who: "test",
-			why: "explicit",
-			project: WriteProject.fromSource(null),
-			importance: 0.6,
-			type: "fact",
-			tags: null,
-			pinned: 0,
-			isDeleted: 0,
-			extractionStatus: "none",
-			embeddingModel: null,
-			extractionModel: null,
-			updatedBy: "test",
-			memoryKind: "episodic",
-			evidenceMeta,
-			sourceType: "manual",
-			sourceId: null,
-			sourcePath: null,
-			runtimePath: null,
-			idempotencyKey: null,
-			scope: null,
-			agentId: "default",
-			visibility: "global",
-			createdAt: new Date().toISOString(),
-		});
+		db.transaction(() =>
+			txIngestEnvelope(asWriteDb(db), {
+				author: { userId: null, credential: "system" },
+				id: "epi-struct",
+				content: "User prefers vim",
+				normalizedContent: "user prefers vim",
+				contentHash: "h-struct",
+				who: "test",
+				why: "explicit",
+				project: WriteProject.fromSource(null),
+				importance: 0.6,
+				type: "fact",
+				tags: null,
+				pinned: 0,
+				extractionStatus: "none",
+				embeddingModel: null,
+				extractionModel: null,
+				updatedBy: "test",
+				memoryKind: "episodic",
+				evidenceMeta,
+				sourceType: "manual",
+				sourceId: null,
+				sourcePath: null,
+				runtimePath: null,
+				idempotencyKey: null,
+				scope: null,
+				agentId: "default",
+				visibility: "global",
+				createdAt: new Date().toISOString(),
+			}),
+		)();
 		const row = db.prepare("SELECT evidence_meta FROM memories WHERE id = ?").get("epi-struct") as {
 			evidence_meta: string | null;
 		};
@@ -519,36 +524,37 @@ describe("episodic-evidence cutover: structured payload persistence", () => {
 			aspects: structured.aspects,
 		});
 
-		txIngestEnvelope(asWriteDb(db), {
-			author: { userId: null, credential: "system" },
-			id: "epi-no-graph",
-			content: "Project uses React",
-			normalizedContent: "project uses react",
-			contentHash: "h-no-graph",
-			who: "test",
-			why: "explicit",
-			project: WriteProject.fromSource(null),
-			importance: 0.6,
-			type: "fact",
-			tags: null,
-			pinned: 0,
-			isDeleted: 0,
-			extractionStatus: "none",
-			embeddingModel: null,
-			extractionModel: null,
-			updatedBy: "test",
-			memoryKind: "episodic",
-			evidenceMeta,
-			sourceType: "manual",
-			sourceId: null,
-			sourcePath: null,
-			runtimePath: null,
-			idempotencyKey: null,
-			scope: null,
-			agentId: "default",
-			visibility: "global",
-			createdAt: new Date().toISOString(),
-		});
+		db.transaction(() =>
+			txIngestEnvelope(asWriteDb(db), {
+				author: { userId: null, credential: "system" },
+				id: "epi-no-graph",
+				content: "Project uses React",
+				normalizedContent: "project uses react",
+				contentHash: "h-no-graph",
+				who: "test",
+				why: "explicit",
+				project: WriteProject.fromSource(null),
+				importance: 0.6,
+				type: "fact",
+				tags: null,
+				pinned: 0,
+				extractionStatus: "none",
+				embeddingModel: null,
+				extractionModel: null,
+				updatedBy: "test",
+				memoryKind: "episodic",
+				evidenceMeta,
+				sourceType: "manual",
+				sourceId: null,
+				sourcePath: null,
+				runtimePath: null,
+				idempotencyKey: null,
+				scope: null,
+				agentId: "default",
+				visibility: "global",
+				createdAt: new Date().toISOString(),
+			}),
+		)();
 		const mem = db.prepare("SELECT evidence_meta FROM memories WHERE id = ?").get("epi-no-graph") as {
 			evidence_meta: string | null;
 		};
@@ -593,24 +599,26 @@ describe("episodic-evidence cutover: live writer classification matches migratio
 	}
 
 	it("reflection-answer writer stamps memoryKind='episodic' (matches migration 094)", () => {
-		txIngestEnvelope(asWriteDb(db), {
-			author: { userId: null, credential: "system" },
-			id: "refl-1",
-			content: "Ship the scoping fix.",
-			contentHash: "reflection-a-refl-1",
-			who: "agent-b",
-			why: "daily-reflection-answer",
-			project: WriteProject.fromSource(null),
-			importance: 0.6,
-			type: "reflection",
-			tags: "reflection,answered",
-			pinned: 0,
-			memoryKind: "episodic",
-			sourceType: "reflection-answer",
-			sourceId: "refl-1",
-			agentId: "agent-b",
-			createdAt: "2026-05-12T00:00:00.000Z",
-		});
+		db.transaction(() =>
+			txIngestEnvelope(asWriteDb(db), {
+				author: { userId: null, credential: "system" },
+				id: "refl-1",
+				content: "Ship the scoping fix.",
+				contentHash: "reflection-a-refl-1",
+				who: "agent-b",
+				why: "daily-reflection-answer",
+				project: WriteProject.fromSource(null),
+				importance: 0.6,
+				type: "reflection",
+				tags: "reflection,answered",
+				pinned: 0,
+				memoryKind: "episodic",
+				sourceType: "reflection-answer",
+				sourceId: "refl-1",
+				agentId: "agent-b",
+				createdAt: "2026-05-12T00:00:00.000Z",
+			}),
+		)();
 
 		const row = db.prepare("SELECT memory_kind FROM memories WHERE id = ?").get("refl-1") as {
 			memory_kind: string | null;
@@ -626,31 +634,32 @@ describe("episodic-evidence cutover: live writer classification matches migratio
 	});
 
 	it("document-ingest writer stamps memoryKind='episodic' (matches migration 094)", () => {
-		txIngestEnvelope(asWriteDb(db), {
-			author: { userId: null, credential: "system" },
-			id: "doc-chunk-1",
-			content: "document source chunk",
-			normalizedContent: "document source chunk",
-			contentHash: "doc-chunk-1-hash",
-			who: "doc-1",
-			why: "document_ingest",
-			project: WriteProject.fromSource(null),
-			importance: 0.3,
-			type: "document_chunk",
-			tags: "document:title",
-			pinned: 0,
-			isDeleted: 0,
-			extractionStatus: "none",
-			embeddingModel: null,
-			extractionModel: null,
-			updatedBy: "document-worker",
-			memoryKind: "episodic",
-			sourceType: "document",
-			sourceId: "doc-1",
-			agentId: "default",
-			visibility: "private",
-			createdAt: "2026-05-12T00:00:00.000Z",
-		});
+		db.transaction(() =>
+			txIngestEnvelope(asWriteDb(db), {
+				author: { userId: null, credential: "system" },
+				id: "doc-chunk-1",
+				content: "document source chunk",
+				normalizedContent: "document source chunk",
+				contentHash: "doc-chunk-1-hash",
+				who: "doc-1",
+				why: "document_ingest",
+				project: WriteProject.fromSource(null),
+				importance: 0.3,
+				type: "document_chunk",
+				tags: "document:title",
+				pinned: 0,
+				extractionStatus: "none",
+				embeddingModel: null,
+				extractionModel: null,
+				updatedBy: "document-worker",
+				memoryKind: "episodic",
+				sourceType: "document",
+				sourceId: "doc-1",
+				agentId: "default",
+				visibility: "private",
+				createdAt: "2026-05-12T00:00:00.000Z",
+			}),
+		)();
 
 		const row = db.prepare("SELECT memory_kind FROM memories WHERE id = ?").get("doc-chunk-1") as {
 			memory_kind: string | null;
@@ -666,32 +675,33 @@ describe("episodic-evidence cutover: live writer classification matches migratio
 	});
 
 	it("daemon-derived writers omit memoryKind so fresh rows stay non-episodic (NULL)", () => {
-		txIngestEnvelope(asWriteDb(db), {
-			author: { userId: null, credential: "system" },
-			id: "agg-1",
-			content: "aggregate recall answer",
-			normalizedContent: "aggregate recall answer",
-			contentHash: "agg-1-hash",
-			who: "signet",
-			why: "aggregate recall",
-			project: WriteProject.fromSource(null),
-			importance: 0.75,
-			type: "semantic",
-			tags: "aggregate,recall",
-			pinned: 0,
-			isDeleted: 0,
-			extractionStatus: "none",
-			embeddingModel: null,
-			extractionModel: null,
-			updatedBy: "signet",
-			sourceType: "aggregate-recall",
-			sourceId: "aggregate-recall:1",
-			idempotencyKey: "aggregate-recall:1",
-			scope: null,
-			agentId: "default",
-			visibility: "global",
-			createdAt: "2026-05-12T00:00:00.000Z",
-		});
+		db.transaction(() =>
+			txIngestEnvelope(asWriteDb(db), {
+				author: { userId: null, credential: "system" },
+				id: "agg-1",
+				content: "aggregate recall answer",
+				normalizedContent: "aggregate recall answer",
+				contentHash: "agg-1-hash",
+				who: "signet",
+				why: "aggregate recall",
+				project: WriteProject.fromSource(null),
+				importance: 0.75,
+				type: "semantic",
+				tags: "aggregate,recall",
+				pinned: 0,
+				extractionStatus: "none",
+				embeddingModel: null,
+				extractionModel: null,
+				updatedBy: "signet",
+				sourceType: "aggregate-recall",
+				sourceId: "aggregate-recall:1",
+				idempotencyKey: "aggregate-recall:1",
+				scope: null,
+				agentId: "default",
+				visibility: "global",
+				createdAt: "2026-05-12T00:00:00.000Z",
+			}),
+		)();
 
 		const row = db.prepare("SELECT memory_kind FROM memories WHERE id = ?").get("agg-1") as {
 			memory_kind: string | null;

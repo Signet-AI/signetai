@@ -803,6 +803,7 @@ export function deleteSessionTranscriptInTx(
 				input.readScope && row.hard === 1
 					? { status: "deleted" }
 					: txForgetMemory(db, {
+							agentId: input.agentId,
 							memoryId: memory.id,
 							reason: "session transcript deleted",
 							force: false,

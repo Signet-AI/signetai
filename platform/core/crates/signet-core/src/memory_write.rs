@@ -1,7 +1,9 @@
 use crate::Result;
 use crate::domain_authority::Permit;
 use crate::domain_contract::*;
-use crate::domain_parent::parent_kernels;
+use crate::domain_parent::{
+    ParentForgetMemory, ParentMutationAudit, ParentSupersedeMemory, parent_kernels,
+};
 use crate::domain_types::*;
 use crate::executor::Tx;
 use crate::{Error, Params, Value};
@@ -1622,6 +1624,7 @@ fn remember_supersede(
             reason: supersede.reason.clone(),
         },
         Some((compartment, supersede.memory.version)),
+        None,
     )?;
     match result.status.as_str() {
         "superseded" => Ok(result.status),
@@ -1882,6 +1885,57 @@ fn forget(
     permit: &Permit,
     input: &ForgetMemoryPayload,
 ) -> Result<MemoryMutationResult> {
+    forget_with_audit(tx, permit, input, None)
+}
+
+pub(crate) fn forget_from_parent(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ParentForgetMemory,
+) -> Result<MemoryMutationResult> {
+    authorize_forget(tx, permit, &input.mutation)?;
+    forget_with_audit(tx, permit, &input.mutation, Some(&input.audit))
+}
+
+fn apply_parent_audit(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    entry: &mut MemoryHistory,
+    context: Option<&ParentMutationAudit>,
+) -> Result<()> {
+    let Some(context) = context else {
+        return Ok(());
+    };
+    if let Some(pass) = &context.pass_id {
+        crate::isolation_classifications::check_memory_pass_in_tx(
+            tx,
+            &entry.memory_id,
+            &permit.scope()?.agent_id,
+            pass,
+        )?;
+    }
+    if let Some(writer) = &context.author {
+        let actual = author(permit)?;
+        if !permit.principal().is_some_and(|p| p.local())
+            && (actual.user_id != writer.user_id || actual.credential != writer.credential)
+        {
+            return Err(Error::AuthorityChanged);
+        }
+    }
+    entry.author.clone_from(&context.author);
+    entry.pass_id.clone_from(&context.pass_id);
+    entry.actor_type.clone_from(&context.actor_type);
+    entry.session_id.clone_from(&context.session_id);
+    entry.request_id.clone_from(&context.request_id);
+    Ok(())
+}
+
+fn forget_with_audit(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ForgetMemoryPayload,
+    audit: Option<&ParentMutationAudit>,
+) -> Result<MemoryMutationResult> {
     let id = &input.memory.id;
     let row = fetch_mutation_row(tx, permit, id, true)?;
     let mut result = mutation_result(id, &row, "deleted");
@@ -1894,7 +1948,10 @@ fn forget(
         result.status = "version_conflict".into();
     } else if row_int(&row, "pinned") == Some(1) && !force {
         result.status = "pinned_requires_force".into();
-    } else if row_int(&row, "pinned") == Some(1) && permit.principal().is_none() {
+    } else if row_int(&row, "pinned") == Some(1)
+        && (permit.principal().is_none()
+            || audit.is_some_and(|audit| audit.actor_type.as_deref() == Some("pipeline")))
+    {
         result.status = "autonomous_force_denied".into();
     } else {
         let mut entry = history(
@@ -1905,6 +1962,7 @@ fn forget(
             serde_json::json!({"force":force,"ifVersion":input.memory.version}),
         );
         entry.old_content = row_text(&row, "content").map(str::to_owned);
+        apply_parent_audit(tx, permit, &mut entry, audit)?;
         settle_forget(
             tx,
             permit,
@@ -2248,7 +2306,16 @@ fn supersede(
     permit: &Permit,
     input: &SupersedeMemoryPayload,
 ) -> Result<MemoryMutationResult> {
-    supersede_transition(tx, permit, input, None)
+    supersede_transition(tx, permit, input, None, None)
+}
+
+pub(crate) fn supersede_from_parent(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ParentSupersedeMemory,
+) -> Result<MemoryMutationResult> {
+    authorize_supersede(tx, permit, &input.mutation)?;
+    supersede_transition(tx, permit, &input.mutation, None, Some(&input.audit))
 }
 
 fn supersede_transition(
@@ -2256,6 +2323,7 @@ fn supersede_transition(
     permit: &Permit,
     input: &SupersedeMemoryPayload,
     created: Option<(Option<i64>, Option<u64>)>,
+    audit: Option<&ParentMutationAudit>,
 ) -> Result<MemoryMutationResult> {
     let id = &input.memory_id;
     let target = &input.superseded_by;
@@ -2270,6 +2338,17 @@ fn supersede_transition(
         return Ok(result);
     }
     result.superseded_by = Some(target.clone());
+    let previous = row_text(&row, "superseded_by");
+    let current = match (created, previous) {
+        (None, Some(_)) => crate::isolation_classifications::detach_narrowing_supersede_in_tx(
+            tx,
+            id,
+            "supersede",
+            id,
+            permit.now(),
+        )?,
+        _ => previous.map(str::to_owned),
+    };
     if let Some(resolved) = permit.memory_objects() {
         match &resolved.successor {
             None => {
@@ -2293,28 +2372,15 @@ fn supersede_transition(
         result.status = "self_supersede".into();
     } else if row_int(&row, "is_deleted") == Some(1) {
         result.status = "deleted".into();
-    } else if let Some(previous) = row_text(&row, "superseded_by") {
-        let current = if created.is_some() {
-            Some(previous.into())
+    } else if let Some(current) = current {
+        result.status = if current == *target {
+            "already_superseded"
         } else {
-            crate::isolation_classifications::detach_narrowing_supersede_in_tx(
-                tx,
-                id,
-                "supersede",
-                id,
-                permit.now(),
-            )?
-        };
-        if current.is_some() {
-            result.status = if previous == target {
-                "already_superseded"
-            } else {
-                "already_superseded_by_other"
-            }
-            .into();
-            result.superseded_by = Some(previous.into());
-            return Ok(result);
+            "already_superseded_by_other"
         }
+        .into();
+        result.superseded_by = Some(current);
+        return Ok(result);
     }
     if result.status != "superseded" {
         return Ok(result);
@@ -2330,7 +2396,7 @@ fn supersede_transition(
     } else if !crate::isolation_classifications::supersede_audience_covers_in_tx(tx, id, target)? {
         result.status = "supersede_narrows_audience".into();
     } else {
-        settle_supersede(tx, permit, input, &row, compartment)?;
+        settle_supersede(tx, permit, input, &row, compartment, audit)?;
         mutated(&mut result);
     }
     Ok(result)
@@ -2342,6 +2408,7 @@ fn settle_supersede(
     input: &SupersedeMemoryPayload,
     row: &crate::Rows,
     compartment: Option<i64>,
+    audit: Option<&ParentMutationAudit>,
 ) -> Result<()> {
     let id = &input.memory_id;
     let target = &input.superseded_by;
@@ -2354,6 +2421,7 @@ fn settle_supersede(
         serde_json::json!({"supersededBy":target,"previousSupersededBy":null}),
     );
     entry.old_content = row_text(row, "content").map(str::to_owned);
+    apply_parent_audit(tx, permit, &mut entry, audit)?;
     store_history_at(tx, permit, &entry, "superseded", compartment)?;
     invalidate_memory_derivatives(tx, permit, id, false)
 }

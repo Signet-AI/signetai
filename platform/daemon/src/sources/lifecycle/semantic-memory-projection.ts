@@ -44,6 +44,7 @@ export function purgeAttributeMemoryProjectionsInTx(
 			throw new Error("Refusing to purge a semantic memory projection across agent scopes");
 		}
 		const result = txForgetMemory(db, {
+			agentId: row.attribute_agent_id,
 			memoryId: row.memory_id,
 			ctx: { readScope: "internal" },
 			reason: "Source disconnected",
