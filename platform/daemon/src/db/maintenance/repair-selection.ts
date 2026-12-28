@@ -84,18 +84,6 @@ const CURRENT_EMBEDDING = `e.id = (SELECT n.id FROM embeddings n
 const nearSeed = (table: string): string => `${table} s CROSS JOIN ${table} v
 	WHERE s.id = ? AND v.embedding MATCH s.embedding AND v.k = ?`;
 
-export function semanticUnchangedSql(columns: string, table: string): string {
-	return `SELECT ${columns} FROM memories m
-		 WHERE m.id = ? AND ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED} AND m.content IS ?
-		   AND EXISTS (
-			SELECT 1 FROM embeddings e
-			JOIN ${table} v ON v.id = e.id
-			JOIN ${table} s ON s.id = ?
-			WHERE e.id = ? AND e.source_id = m.id AND ${CURRENT_EMBEDDING}
-			  AND (v.id = s.id OR 1 - vec_distance_cosine(s.embedding, v.embedding) >= ?)
-		   )`;
-}
-
 export function semanticCandidatesSql(table: string): string {
 	return `SELECT m.id, m.content, m.created_at AS createdAt, e.id AS embeddingId, ${DEDUP_IDENTITY} AS identity
 			 FROM memories m

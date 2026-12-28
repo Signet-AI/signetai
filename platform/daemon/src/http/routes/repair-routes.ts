@@ -54,6 +54,7 @@ import {
 import { decodeBody } from "../server/request-body";
 import { json, respondInvalid, respondRepair } from "../server/outcome";
 import { resolveScopedAgent } from "../server/request-scope";
+import { isolationPrincipal } from "../../auth/principal";
 import { openBoundedSse } from "../server/sse-stream.js";
 import { which } from "../../runtime/service/which.js";
 import { purgeBackgroundSessions } from "../../transcripts/recovery/background-run-repair";
@@ -347,7 +348,12 @@ export function registerRepairRoutes(
 			return respondInvalid(c, "cursor", "needs semanticEnabled and one agent");
 		const decoded = readCursor(c, "deduplicate-semantic", agents[0] ?? "", body.cursor);
 		if (decoded instanceof Response) return decoded;
-		const ctx = resolveRepairContext(c);
+		const principal = c.get("principal");
+		if (!principal) return c.json({ error: "Deduplication requires explicit repair authority" }, 401);
+		const ctx: RepairContext = {
+			...resolveRepairContext(c),
+			dedupActor: { kind: "principal", principal: isolationPrincipal(principal) },
+		};
 		const cursors: Record<string, string> = {};
 		let searchStoppedEarly = false;
 		const run = async (agentId: string): Promise<RepairResult> => {

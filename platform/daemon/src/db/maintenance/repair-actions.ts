@@ -1,4 +1,10 @@
-import type { OperationOutcome } from "@signet/core-binding";
+import type {
+	DeduplicateMemoryPayload,
+	DomainActor,
+	DomainScope,
+	MemoryDedupResult,
+	OperationOutcome,
+} from "@signet/core-binding";
 import { QUEUE_BATCH } from "../../runtime/operator/queue-batch";
 import { linkMemoryToEntities, previewMemoryEntityLinks } from "../../recall/graph/inline-entity-linker.js";
 import {
@@ -13,7 +19,6 @@ import {
 	enqueueHintBatch,
 	semanticCandidatesSql,
 	semanticIdentityNeighborsSql,
-	semanticUnchangedSql,
 	semanticWindowSql,
 	unlinkedMemories,
 } from "./repair-selection";
@@ -35,6 +40,7 @@ import { normalizeAndHashContent } from "../../recall/text/content-normalization
 import type { IntegrityCheckStatus } from "../integrity/integrity";
 import type { DbAccessor, ReadDb, SyncDbCallSiteToken, WriteDb } from "../owner/accessor";
 import { toFtsSchemaQueryDb } from "../owner/accessor";
+import { getDbOwnerForAccessor } from "../owner/runtime";
 import {
 	getDbOwnerMaintenance,
 	isDbOwnerMaintenanceClosing,
@@ -101,6 +107,7 @@ export interface RepairContext {
 	readonly actor: string;
 	readonly actorType: "operator" | "agent" | "daemon";
 	readonly requestId?: string;
+	readonly dedupActor?: Extract<DomainActor, { kind: "principal" | "scheduler" }>;
 }
 
 export interface RepairResult {
@@ -1948,90 +1955,45 @@ function scoreDedupCandidate(c: DedupCandidate): number {
 	return s;
 }
 
-function mergeTags(existing: string | null, incoming: string | null): string | null {
-	const a = existing
-		? existing
-				.split(",")
-				.map((t) => t.trim())
-				.filter(Boolean)
-		: [];
-	const b = incoming
-		? incoming
-				.split(",")
-				.map((t) => t.trim())
-				.filter(Boolean)
-		: [];
-	const merged = [...new Set([...a, ...b])];
-	return merged.length > 0 ? merged.join(",") : null;
+interface ScopedDedupCandidate extends DedupCandidate {
+	readonly version: number;
+	readonly project: string | null;
+	readonly compartment_id: number | null;
 }
 
-function processCluster(
-	db: WriteDb,
-	candidates: readonly DedupCandidate[],
+async function settleDedupCluster(
+	accessor: DbAccessor,
 	ctx: RepairContext,
-	duplicates: (loser: DedupCandidate, keeper: DedupCandidate) => boolean = () => true,
-): { keeperId: string; removed: number } | null {
-	if (candidates.length < 2) return null;
-	let bestIdx = 0;
-	let bestScore = Number.NEGATIVE_INFINITY;
-	for (let i = 0; i < candidates.length; i++) {
-		const score = scoreDedupCandidate(candidates[i]);
-		if (score > bestScore) {
-			bestScore = score;
-			bestIdx = i;
-		}
-	}
-
-	const keeper = candidates[bestIdx];
-	const losers = candidates.filter((candidate, i) => i !== bestIdx && duplicates(candidate, keeper));
-	if (losers.length === 0) return null;
-	const now = new Date().toISOString();
-	let mergedTags = keeper.tags;
-	for (const loser of losers) {
-		mergedTags = mergeTags(mergedTags, loser.tags);
-	}
-
-	if (mergedTags !== keeper.tags) {
-		db.prepare("UPDATE memories SET tags = ?, updated_at = ? WHERE id = ?").run(mergedTags, now, keeper.id);
-	}
-	insertHistoryEvent(db, {
-		memoryId: keeper.id,
-		event: "merged",
-		oldContent: null,
-		newContent: null,
-		changedBy: ctx.actor,
-		reason: `dedup: merged ${losers.length} duplicate(s)`,
-		metadata: JSON.stringify({
-			mergedFrom: losers.map((l) => l.id),
-			mergedTags,
-			identity: keeper.identity,
-		}),
-		createdAt: now,
-		actorType: ctx.actorType,
-		requestId: ctx.requestId,
-	});
-	for (const loser of losers) {
-		db.prepare("UPDATE memories SET is_deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ?").run(
-			now,
-			now,
-			loser.id,
-		);
-
-		insertHistoryEvent(db, {
-			memoryId: loser.id,
-			event: "deleted",
-			oldContent: loser.content,
-			newContent: null,
-			changedBy: ctx.actor,
-			reason: "dedup: duplicate",
-			metadata: JSON.stringify({ duplicateOf: keeper.id, identity: keeper.identity }),
-			createdAt: now,
-			actorType: ctx.actorType,
-			requestId: ctx.requestId,
-		});
-	}
-
-	return { keeperId: keeper.id, removed: losers.length };
+	scope: DomainScope,
+	input: Omit<DeduplicateMemoryPayload, "audit" | "auditRequestId">,
+): Promise<number> {
+	const actor = ctx.dedupActor;
+	if (!actor) throw new Error("Deduplication requires explicit repair authority");
+	const deadlineMs = 5_000;
+	const owner = await getDbOwnerForAccessor(accessor);
+	const result = await owner.submit<MemoryDedupResult | null>(
+		{
+			kind: "domain",
+			ownerKind: "memory_write",
+			command: {
+				op: "memory.deduplicate",
+				payload: {
+					requestId: randomUUID(),
+					now: new Date().toISOString(),
+					deadlineMs,
+					actor,
+					target: { kind: "agent", scope },
+					input: {
+						...input,
+						audit: { actor: ctx.actor, actorType: ctx.actorType, reason: ctx.reason },
+						...(ctx.requestId === undefined ? {} : { auditRequestId: ctx.requestId }),
+					},
+				},
+			},
+		},
+		{ lane: "maintenance", operation: "memory.deduplicate", deadlineMs, estimatedWorkUnits: input.duplicates.length },
+	).result;
+	return result?.removed ?? 0;
 }
 
 export async function deduplicateMemories(
@@ -2139,26 +2101,48 @@ export async function deduplicateMemories(
 		return null;
 	};
 	for (const cluster of hashClusters) {
-		const removed = await withRepairWriteTx(
-			accessor,
-			(db) => {
-				const candidates = db
-					.prepare(
-						`SELECT ${DEDUP_COLUMNS} FROM memories m
-					 WHERE m.content_hash = ? AND ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED}`,
-					)
-					.all<DedupCandidate>(cluster.content_hash, options.agentId, cluster.identity);
-
-				const result = processCluster(db, candidates, ctx);
-				return result?.removed ?? 0;
-			},
-			"db:repair.deduplicate.exact.write",
-		).catch(stopAtFailedWrite);
+		const removed = await (async () => {
+			const candidates = await ownerQueryAll<ScopedDedupCandidate>(
+				await getDbOwnerForAccessor(accessor),
+				"repair.dedup.candidates",
+				`SELECT ${DEDUP_COLUMNS}, m.version, m.project, m.compartment_id FROM memories m
+						 WHERE m.content_hash = ? AND ${DEDUP_MEMBER} AND ${DEDUP_UNPROTECTED} AND m.agent_id = ?
+						 ORDER BY (m.importance * 3 + MIN(COALESCE(m.access_count, 0), 50) / 50.0
+						  + MIN(COALESCE(m.update_count, 0), 20) / 20.0
+						  + COALESCE(unixepoch(m.updated_at, 'subsec'), 0) / 1e12) DESC, m.id
+						 LIMIT 257`,
+				[cluster.content_hash, options.agentId, cluster.identity, options.agentId],
+			);
+			const [keeper, ...duplicates] = candidates;
+			if (!keeper || duplicates.length === 0) return 0;
+			return await settleDedupCluster(
+				accessor,
+				ctx,
+				{
+					agentId: options.agentId,
+					project: keeper.project,
+					compartmentId: keeper.compartment_id,
+					sessionKey: null,
+				},
+				{
+					keeper: { id: keeper.id, version: keeper.version },
+					duplicates: duplicates.map(({ id, version }) => ({ id, version })),
+					contentHash: cluster.content_hash,
+				},
+			);
+		})().catch(stopAtFailedWrite);
 
 		if (removed === null) break;
 		if (removed > 0) {
 			totalRemoved += removed;
 			totalClusters++;
+		}
+		if (cluster.cnt > 257) {
+			writeFailure = {
+				status: "partial",
+				reason: "an exact cluster exceeded the repair write batch; run the repair again",
+			};
+			break;
 		}
 	}
 	let semantic: SemanticSearch | undefined;
@@ -2175,36 +2159,46 @@ export async function deduplicateMemories(
 		semantic = await search(batchSize);
 
 		for (const cluster of semantic?.clusters ?? []) {
-			const removed = await withRepairWriteTx(
-				accessor,
-				(db) => {
-					const unchanged = db.prepare(semanticUnchangedSql(DEDUP_COLUMNS, activeVectorProjectionTable(db)));
-					const [seed, ...neighbors] = cluster.members;
-					const reread = (member: SemanticMember, reference: SemanticMember): DedupCandidate[] =>
-						unchanged.all<DedupCandidate>(
-							member.id,
-							options.agentId,
-							cluster.identity,
-							member.content,
-							reference.embeddingId,
-							member.embeddingId,
+			const removed = await (async () => {
+				const [seed] = cluster.members;
+				const candidates = await ownerQueryAll<ScopedDedupCandidate>(
+					await getDbOwnerForAccessor(accessor),
+					"repair.dedup.candidates",
+					`SELECT ${DEDUP_COLUMNS}, m.version, m.project, m.compartment_id FROM memories m
+						 WHERE m.id IN (SELECT value FROM json_each(?)) AND ${DEDUP_MEMBER}
+						 AND ${DEDUP_UNPROTECTED} AND m.agent_id=?`,
+					[JSON.stringify(cluster.members.map(({ id }) => id)), options.agentId, cluster.identity, options.agentId],
+				);
+				const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+				const unchanged = cluster.members.flatMap((member) => {
+					const candidate = byId.get(member.id);
+					return candidate?.content === member.content ? [candidate] : [];
+				});
+				if (!unchanged.some(({ id }) => id === seed.id)) return 0;
+				const [keeper, ...duplicates] = unchanged.sort(
+					(left, right) => scoreDedupCandidate(right) - scoreDedupCandidate(left),
+				);
+				if (!keeper || duplicates.length === 0) return 0;
+				return await settleDedupCluster(
+					accessor,
+					ctx,
+					{
+						agentId: options.agentId,
+						project: keeper.project,
+						compartmentId: keeper.compartment_id,
+						sessionKey: null,
+					},
+					{
+						keeper: { id: keeper.id, version: keeper.version },
+						duplicates: duplicates.map(({ id, version }) => ({ id, version })),
+						semantic: {
+							seedId: seed.id,
 							threshold,
-						);
-					const [current] = reread(seed, seed);
-					if (!current) return 0;
-					const candidates = [current, ...neighbors.flatMap((neighbor) => reread(neighbor, seed))];
-					const members = new Map(cluster.members.map((member) => [member.id, member]));
-					const matchesKeeper = (loser: DedupCandidate, keeper: DedupCandidate): boolean => {
-						const member = members.get(loser.id);
-						const reference = members.get(keeper.id);
-						return member !== undefined && reference !== undefined && reread(member, reference).length > 0;
-					};
-
-					const result = processCluster(db, candidates, ctx, matchesKeeper);
-					return result?.removed ?? 0;
-				},
-				"db:repair.deduplicate.semantic.write",
-			).catch(stopAtFailedWrite);
+							members: cluster.members.map(({ id, embeddingId, content }) => ({ memoryId: id, embeddingId, content })),
+						},
+					},
+				);
+			})().catch(stopAtFailedWrite);
 
 			if (removed === null) {
 				if (semantic) semantic = { ...semantic, stoppedEarly: true, cursor: options.cursor ?? SEMANTIC_START };
