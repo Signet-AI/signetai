@@ -69,16 +69,26 @@ const input = {
 	sourcePath: null,
 	runtimePath: null,
 };
-const capture = {
-	harness: "codex",
-	sessionId: "session",
+const prepared = {
+	input: {
+		agentId: "other",
+		harness: "codex",
+		sessionId: "session",
+		sessionKey: null,
+		project: null,
+		transcript: "evidence",
+		basePath: "/workspace",
+		workspaceRoots: [],
+		capturedAt: now,
+		endedAt: null,
+	},
+	source: null,
+	stored: null,
 	sourceIdentity: "source",
-	transcript: "evidence",
-	rawTranscript: null,
-	transcriptPath: null,
-	capturedAt: now,
-	endedAt: null,
-	attemptCap: 3,
+	sourceSha256: null,
+	id: "capture",
+	createdAt: now,
+	maxAttempts: 3,
 };
 const page = { limit: 1, cursor: null };
 
@@ -90,13 +100,17 @@ const cases = [
 			...mutation,
 			input: {
 				memory: memory,
-				patch: { content: "new", memoryType: null, tags: null, importance: null, pinned: null, reviewAfter: null },
+				reason: "new content",
+				patch: { content: "new", tags: null },
 			},
 		},
 	},
-	{ op: "memory.forget", payload: { ...mutation, input: { memory: memory, reason: null } } },
-	{ op: "memory.recover", payload: { ...mutation, input: { memory: memory } } },
-	{ op: "memory.supersede", payload: { ...mutation, input: { memory: memory, replacement: memory, reason: null } } },
+	{ op: "memory.forget", payload: { ...mutation, input: { memory, reason: "remove" } } },
+	{ op: "memory.recover", payload: { ...mutation, input: { memory, reason: "restore", retentionWindowMs: 1000 } } },
+	{
+		op: "memory.supersede",
+		payload: { ...mutation, input: { memoryId: memory.id, supersededBy: "replacement", reason: null } },
+	},
 	{ op: "memory.recordAccess", payload: { ...mutation, input: { memoryIds: [] } } },
 	{ op: "memory.applyEmbedding", payload: { ...mutation, input: { items: [] } } },
 	{ op: "memory.deduplicate", payload: { ...mutation, input: { keeper: memory, duplicates: [] } } },
@@ -105,9 +119,9 @@ const cases = [
 	{ op: "memory.retireLegacyExtraction", payload: { ...mutation, input: { page: page } } },
 	{ op: "memory.answerReflection", payload: { ...mutation, input: { reflectionId: "value", answer: input } } },
 	{ op: "lineage.invalidate", payload: { ...mutation, input: { evidence: { kind: "memory", id: "memory" } } } },
-	{ op: "lineage.recordSessionCandidates", payload: { ...mutation, input: { candidates: [] } } },
+	{ op: "lineage.recordSessionCandidates", payload: { ...mutation, input: { candidates: [], injectedIds: [] } } },
 	{ op: "lineage.trackFts", payload: { ...mutation, input: { memoryIds: [] } } },
-	{ op: "lineage.sessionFeedback", payload: { ...mutation, input: { memoryId: "value", feedback: "used" } } },
+	{ op: "lineage.sessionFeedback", payload: { ...mutation, input: { feedback: { memory: 0.5 } } } },
 	{ op: "memory.saveAggregate", payload: { ...mutation, input: { query: "value", input: input, premises: [] } } },
 	{
 		op: "memory.commitCompaction",
@@ -132,7 +146,7 @@ const cases = [
 	},
 	{
 		op: "head.commit",
-		payload: { ...mutation, input: { input: { passId: "pass", baseRevision: null, entries: [] } } },
+		payload: { ...mutation, input: { input: { passId: "pass", entries: [] } } },
 	},
 	{ op: "head.read", payload: { ...read, input: { revision: null, passId: null } } },
 	{ op: "head.inspect", payload: { ...read, input: { content: "evidence" } } },
@@ -216,21 +230,18 @@ const cases = [
 		op: "capture.lease",
 		payload: { ...mutation, actor: scheduler, target: workspace, input: { lease: { token: "token", expiresAt } } },
 	},
-	{ op: "capture.enqueue", payload: { ...mutation, input: { input: capture } } },
-	{ op: "capture.enqueueHook", payload: { ...mutation, input: { input: { capture, snapshot: null } } } },
+	{ op: "capture.enqueue", payload: { ...mutation, input: { prepared } } },
+	{ op: "capture.enqueueHook", payload: { ...mutation, input: { prepared } } },
 	{
 		op: "capture.recordLivePrompt",
 		payload: {
 			...mutation,
 			input: {
 				input: {
+					author: { userId: null, credential: "local" },
+					basePath: "/workspace",
 					harness: "codex",
-					sessionId: "session",
-					turnId: "turn",
-					sequence: 1,
-					role: "user",
-					content: "text",
-					activityAt: now,
+					userMessage: "text",
 				},
 			},
 		},
@@ -270,14 +281,12 @@ const cases = [
 			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
 			input: {
 				outcome: {
-					transcriptId: "transcript",
 					auditPath: null,
 					sourceFormat: null,
 					sourceSha256: "hash",
 					sourceSizeBytes: null,
 					sourceMtimeMs: null,
 					supersedesLiveIndex: false,
-					upload: null,
 				},
 			},
 		},
@@ -341,6 +350,93 @@ function fixture() {
             VALUES ('post',1,'thread','other','body','${now}','lease',1,'${expiresAt}');`);
 	return handle;
 }
+
+test.each([
+	[
+		"head.commit",
+		{
+			input: {
+				passId: "pass",
+				entries: [{ entryId: "e", text: "entry", support: [{ sourceRef: "memory:memory", quote: "evidence" }] }],
+			},
+		},
+	],
+	["memory.modify", { memory: { id: "memory" }, reason: "changed", patch: { content: "updated" } }],
+	["memory.forget", { memory: { id: "memory" }, reason: "removed", force: true }],
+	["memory.recover", { memory: { id: "memory" }, reason: "restored", retentionWindowMs: 1000 }],
+	[
+		"lineage.recordSessionCandidates",
+		{
+			injectedIds: ["memory"],
+			candidates: [
+				{
+					id: "memory",
+					effScore: 0.75,
+					source: "ka_traversal_pinned",
+					entitySlot: 1,
+					aspectSlot: 2,
+					isConstraint: 1,
+					structuralDensity: 0.4,
+					pathJson: null,
+				},
+			],
+		},
+	],
+	["lineage.sessionFeedback", { feedback: { memory: 0.7, ignored: -0.5 } }],
+	[
+		"capture.enqueue",
+		{
+			prepared: {
+				input: {
+					agentId: "other",
+					harness: "codex",
+					sessionId: "session",
+					sessionKey: null,
+					project: null,
+					transcript: "body",
+					basePath: "/workspace",
+					workspaceRoots: ["/project"],
+					capturedAt: now,
+					endedAt: null,
+					expectedSourceSha256: "hash",
+					uploadBytes: 4,
+				},
+				source: { path: "/project/log", sizeBytes: 4, mtimeMs: 2 },
+				stored: { content: "body" },
+				sourceIdentity: "source",
+				sourceSha256: "hash",
+				id: "job",
+				createdAt: now,
+				maxAttempts: 3,
+				canonicalBase: true,
+				preserveFinalizedHistory: false,
+				snapshotBaseId: "base",
+				comparison: { headUploadId: "base", headGeneration: 2, prefixSha256: null, prefixBytes: 0, result: "extends" },
+			},
+		},
+	],
+	[
+		"capture.recordLivePrompt",
+		{
+			input: {
+				author: { userId: null, credential: "local" },
+				basePath: "/workspace",
+				harness: "codex",
+				userMessage: "user",
+				lastAssistantMessage: "assistant",
+			},
+		},
+	],
+] as const)("binding accepts current producer fields for %s", (op, input) => {
+	const handle = fixture();
+	try {
+		expect(() => handle.call(op, { ...mutation, operation: { op, input } }, mutation.requestId)).toThrow(
+			expect.objectContaining({ code: "UNSUPPORTED" }),
+		);
+	} finally {
+		handle.close();
+	}
+});
 
 test("a lane-registered read is advertised and returns only its target's purge status", () => {
 	const handle = fixture();

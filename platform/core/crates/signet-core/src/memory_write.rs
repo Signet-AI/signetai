@@ -38,10 +38,10 @@ pub fn apply_proposal_effect_in_tx(
 
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(RememberMemory, MemorySaved, "memory_write"),
-    domain_registration!(ModifyMemory, MemoryRevision, "memory_write"),
-    domain_registration!(ForgetMemory, MemoryRevision, "memory_write"),
-    domain_registration!(RecoverMemory, MemoryRevision, "memory_write"),
-    domain_registration!(SupersedeMemory, MemoryRevision, "memory_write"),
+    domain_registration!(ModifyMemory, MemoryMutationResult, "memory_write"),
+    domain_registration!(ForgetMemory, MemoryMutationResult, "memory_write"),
+    domain_registration!(RecoverMemory, MemoryMutationResult, "memory_write"),
+    domain_registration!(SupersedeMemory, MemoryMutationResult, "memory_write"),
     domain_registration!(RecordMemoryAccess, ChangedRows, "memory_write"),
     domain_registration!(ApplyMemoryEmbedding, ChangedRows, "memory_write"),
     domain_registration!(DeduplicateMemory, ChangedRows, "memory_write"),

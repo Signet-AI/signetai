@@ -16,31 +16,52 @@ pub struct RememberMemoryPayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModifyMemoryPayload {
-    pub memory: MemoryVersion,
+    pub memory: MemoryCondition,
     pub patch: MemoryPatch,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub extraction_status_on_content_change: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub extraction_model_on_content_change: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub embedding_model_on_content_change: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub embedding_vector: Option<Vec<f32>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ForgetMemoryPayload {
-    pub memory: MemoryVersion,
-    pub reason: Option<String>,
+    pub memory: MemoryCondition,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub force: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub preserve_pinned_derived: Option<bool>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecoverMemoryPayload {
-    pub memory: MemoryVersion,
+    pub memory: MemoryCondition,
+    pub reason: String,
+    pub retention_window_ms: u64,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SupersedeMemoryPayload {
-    pub memory: MemoryVersion,
-    pub replacement: MemoryVersion,
+    pub memory_id: String,
+    pub superseded_by: String,
     pub reason: Option<String>,
 }
 
@@ -109,6 +130,7 @@ pub struct InvalidateMemoryLineagePayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordSessionCandidatesPayload {
     pub candidates: Vec<SessionCandidate>,
+    pub injected_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -122,8 +144,7 @@ pub struct TrackSessionFtsPayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordSessionFeedbackPayload {
-    pub memory_id: String,
-    pub feedback: SessionFeedback,
+    pub feedback: std::collections::BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -410,14 +431,14 @@ pub struct LeaseCaptureJobPayload {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EnqueueCaptureJobPayload {
-    pub input: CaptureInput,
+    pub prepared: CaptureEnqueue,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EnqueueHookCapturePayload {
-    pub input: HookCaptureInput,
+    pub prepared: CaptureEnqueue,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

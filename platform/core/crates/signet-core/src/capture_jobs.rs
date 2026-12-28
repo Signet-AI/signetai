@@ -20,17 +20,17 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     ),
     domain_registration!(
         EnqueueCaptureJob,
-        JobAdmission,
+        Option<String>,
         "transcript_capture_enqueue"
     ),
     domain_registration!(
         EnqueueHookCapture,
-        JobAdmission,
+        Option<String>,
         "transcript_capture_enqueue"
     ),
     domain_registration!(
         RecordLivePrompt,
-        JobAdmission,
+        Option<LiveCaptureAdmission>,
         "transcript_capture_transition"
     ),
     domain_registration!(

@@ -1100,11 +1100,58 @@
     },
     "CandidateSource": {
       "enum": [
-        "recall",
-        "fts",
-        "graph"
+        "effective",
+        "fts_only",
+        "ka_traversal",
+        "ka_traversal_pinned",
+        "exploration"
       ],
       "title": "CandidateSource",
+      "type": "string"
+    },
+    "CaptureComparison": {
+      "additionalProperties": false,
+      "properties": {
+        "headGeneration": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "headUploadId": {
+          "type": "string"
+        },
+        "prefixBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "prefixSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "$ref": "#/components/schemas/CaptureComparisonResult"
+        }
+      },
+      "required": [
+        "headUploadId",
+        "headGeneration",
+        "prefixBytes",
+        "result"
+      ],
+      "title": "CaptureComparison",
+      "type": "object"
+    },
+    "CaptureComparisonResult": {
+      "enum": [
+        "extends",
+        "rewrite",
+        "unavailable",
+        "record_too_large"
+      ],
+      "title": "CaptureComparisonResult",
       "type": "string"
     },
     "CaptureCompletion": {
@@ -1123,9 +1170,9 @@
           ]
         },
         "sourceMtimeMs": {
-          "format": "int64",
+          "format": "double",
           "type": [
-            "integer",
+            "number",
             "null"
           ]
         },
@@ -1141,15 +1188,86 @@
           ]
         },
         "supersedesLiveIndex": {
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sourceSha256"
+      ],
+      "title": "CaptureCompletion",
+      "type": "object"
+    },
+    "CaptureEnqueue": {
+      "additionalProperties": false,
+      "properties": {
+        "canonicalBase": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
-        "transcriptId": {
-          "type": "string"
-        },
-        "upload": {
+        "comparison": {
           "anyOf": [
             {
-              "$ref": "#/components/schemas/HookSnapshot"
+              "$ref": "#/components/schemas/CaptureComparison"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/components/schemas/CaptureInput"
+        },
+        "maxAttempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "preserveFinalizedHistory": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "snapshotBaseId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/CaptureSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceIdentity": {
+          "type": "string"
+        },
+        "sourceSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stored": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/CaptureStored"
             },
             {
               "type": "null"
@@ -1158,17 +1276,124 @@
         }
       },
       "required": [
-        "transcriptId",
-        "sourceSha256",
-        "supersedesLiveIndex"
+        "input",
+        "sourceIdentity",
+        "id",
+        "createdAt",
+        "maxAttempts"
       ],
-      "title": "CaptureCompletion",
+      "title": "CaptureEnqueue",
       "type": "object"
     },
     "CaptureInput": {
       "additionalProperties": false,
       "properties": {
-        "attemptCap": {
+        "agentId": {
+          "type": "string"
+        },
+        "basePath": {
+          "type": "string"
+        },
+        "capturedAt": {
+          "type": "string"
+        },
+        "endedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expectedSourceSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "type": "string"
+        },
+        "maxAttempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rawTranscript": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sessionKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transcript": {
+          "type": "string"
+        },
+        "transcriptPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "upload": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/HookCaptureUpload"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uploadBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "workspaceRoots": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agentId",
+        "harness",
+        "sessionId",
+        "transcript",
+        "basePath",
+        "workspaceRoots",
+        "capturedAt"
+      ],
+      "title": "CaptureInput",
+      "type": "object"
+    },
+    "CaptureJobRow": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "attempts": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -1185,17 +1410,64 @@
         "harness": {
           "type": "string"
         },
-        "rawTranscript": {
+        "id": {
+          "type": "string"
+        },
+        "lifecycleToken": {
+          "type": "string"
+        },
+        "maxAttempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "previouslyCompleted": {
+          "type": "boolean"
+        },
+        "project": {
           "type": [
             "string",
             "null"
           ]
         },
+        "rawTranscript": {
+          "type": "string"
+        },
         "sessionId": {
           "type": "string"
         },
+        "sessionKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sourceIdentity": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceMtimeMs": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "sourceSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceSizeBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "transcript": {
           "type": "string"
@@ -1208,31 +1480,26 @@
         }
       },
       "required": [
+        "id",
+        "agentId",
         "harness",
         "sessionId",
-        "sourceIdentity",
         "transcript",
+        "rawTranscript",
         "capturedAt",
-        "attemptCap"
+        "attempts",
+        "maxAttempts",
+        "previouslyCompleted",
+        "lifecycleToken"
       ],
-      "title": "CaptureInput",
+      "title": "CaptureJobRow",
       "type": "object"
     },
     "CaptureLease": {
       "additionalProperties": false,
       "properties": {
-        "attemptCap": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "attempts": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "capture": {
-          "$ref": "#/components/schemas/CaptureInput"
+          "$ref": "#/components/schemas/CaptureJobRow"
         },
         "lease": {
           "$ref": "#/components/schemas/LeaseWitness"
@@ -1248,12 +1515,54 @@
         "lease",
         "scope",
         "capture",
-        "lifecycleToken",
-        "attempts",
-        "attemptCap"
+        "lifecycleToken"
       ],
       "title": "CaptureLease",
       "type": "object"
+    },
+    "CaptureSource": {
+      "additionalProperties": false,
+      "properties": {
+        "mtimeMs": {
+          "format": "double",
+          "type": "number"
+        },
+        "path": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sizeBytes",
+        "mtimeMs"
+      ],
+      "title": "CaptureSource",
+      "type": "object"
+    },
+    "CaptureStored": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "title": "CaptureStored",
+      "type": "object"
+    },
+    "CaptureUploadKind": {
+      "enum": [
+        "hook"
+      ],
+      "title": "CaptureUploadKind",
+      "type": "string"
     },
     "ChangedRows": {
       "additionalProperties": false,
@@ -7153,6 +7462,25 @@
       "title": "DomainVisibility",
       "type": "string"
     },
+    "DomainWriteAuthor": {
+      "additionalProperties": false,
+      "properties": {
+        "credential": {
+          "type": "string"
+        },
+        "userId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "credential"
+      ],
+      "title": "DomainWriteAuthor",
+      "type": "object"
+    },
     "DomainWriteHeader": {
       "additionalProperties": false,
       "properties": {
@@ -8710,12 +9038,12 @@
     "EnqueueCaptureJobPayload": {
       "additionalProperties": false,
       "properties": {
-        "input": {
-          "$ref": "#/components/schemas/CaptureInput"
+        "prepared": {
+          "$ref": "#/components/schemas/CaptureEnqueue"
         }
       },
       "required": [
-        "input"
+        "prepared"
       ],
       "title": "EnqueueCaptureJobPayload",
       "type": "object"
@@ -8742,12 +9070,12 @@
     "EnqueueHookCapturePayload": {
       "additionalProperties": false,
       "properties": {
-        "input": {
-          "$ref": "#/components/schemas/HookCaptureInput"
+        "prepared": {
+          "$ref": "#/components/schemas/CaptureEnqueue"
         }
       },
       "required": [
-        "input"
+        "prepared"
       ],
       "title": "EnqueueHookCapturePayload",
       "type": "object"
@@ -9000,18 +9328,28 @@
     "ForgetMemoryPayload": {
       "additionalProperties": false,
       "properties": {
-        "memory": {
-          "$ref": "#/components/schemas/MemoryVersion"
-        },
-        "reason": {
+        "force": {
           "type": [
-            "string",
+            "boolean",
             "null"
           ]
+        },
+        "memory": {
+          "$ref": "#/components/schemas/MemoryCondition"
+        },
+        "preservePinnedDerived": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
         }
       },
       "required": [
-        "memory"
+        "memory",
+        "reason"
       ],
       "title": "ForgetMemoryPayload",
       "type": "object"
@@ -9215,17 +9553,9 @@
     "HeadCommit": {
       "additionalProperties": false,
       "properties": {
-        "baseRevision": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "entries": {
           "items": {
-            "$ref": "#/components/schemas/HeadEntryChange"
+            "$ref": "#/components/schemas/HeadEntry"
           },
           "type": "array"
         },
@@ -9240,68 +9570,89 @@
       "title": "HeadCommit",
       "type": "object"
     },
+    "HeadCommitResult": {
+      "additionalProperties": false,
+      "properties": {
+        "changed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "changedIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "revisionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "HeadCommitResult",
+      "type": "object"
+    },
     "HeadEntry": {
       "additionalProperties": false,
       "properties": {
-        "content": {
-          "type": "string"
-        },
-        "id": {
+        "entryId": {
           "type": "string"
         },
         "support": {
           "items": {
-            "$ref": "#/components/schemas/EvidenceRef"
+            "$ref": "#/components/schemas/HeadSupport"
           },
           "type": "array"
+        },
+        "text": {
+          "type": "string"
         }
       },
       "required": [
-        "id",
-        "content",
+        "entryId",
+        "text",
         "support"
       ],
       "title": "HeadEntry",
       "type": "object"
-    },
-    "HeadEntryChange": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "entry": {
-              "$ref": "#/components/schemas/HeadEntry"
-            },
-            "kind": {
-              "const": "put",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "entry"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "type": "string"
-            },
-            "kind": {
-              "const": "remove",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "id"
-          ],
-          "type": "object"
-        }
-      ],
-      "title": "HeadEntryChange"
     },
     "HeadInspection": {
       "additionalProperties": false,
@@ -9408,6 +9759,23 @@
       "title": "HeadRevision",
       "type": "object"
     },
+    "HeadSupport": {
+      "additionalProperties": false,
+      "properties": {
+        "quote": {
+          "type": "string"
+        },
+        "source_ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_ref",
+        "quote"
+      ],
+      "title": "HeadSupport",
+      "type": "object"
+    },
     "HintLease": {
       "additionalProperties": false,
       "properties": {
@@ -9457,54 +9825,45 @@
       "title": "HistoryEvent",
       "type": "string"
     },
-    "HookCaptureInput": {
+    "HookCaptureUpload": {
       "additionalProperties": false,
       "properties": {
-        "capture": {
-          "$ref": "#/components/schemas/CaptureInput"
-        },
-        "snapshot": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/HookSnapshot"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "capture"
-      ],
-      "title": "HookCaptureInput",
-      "type": "object"
-    },
-    "HookSnapshot": {
-      "additionalProperties": false,
-      "properties": {
-        "generation": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "receiptId": {
+        "agentId": {
           "type": "string"
         },
-        "sourceSha256": {
+        "credentialId": {
           "type": "string"
         },
-        "uploadId": {
+        "credentialKind": {
+          "type": "string"
+        },
+        "fileId": {
+          "type": "string"
+        },
+        "harness": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/components/schemas/CaptureUploadKind"
+        },
+        "principalId": {
+          "type": "string"
+        },
+        "sessionKey": {
           "type": "string"
         }
       },
       "required": [
-        "uploadId",
-        "receiptId",
-        "generation",
-        "sourceSha256"
+        "kind",
+        "agentId",
+        "fileId",
+        "principalId",
+        "credentialKind",
+        "credentialId",
+        "harness",
+        "sessionKey"
       ],
-      "title": "HookSnapshot",
+      "title": "HookCaptureUpload",
       "type": "object"
     },
     "IdRow": {
@@ -11591,52 +11950,61 @@
       "title": "LegacyImportSource",
       "type": "object"
     },
+    "LiveCaptureAdmission": {
+      "additionalProperties": false,
+      "properties": {
+        "captured": {
+          "$ref": "#/components/schemas/LiveCaptureAdmissionState"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "captured"
+      ],
+      "title": "LiveCaptureAdmission",
+      "type": "object"
+    },
+    "LiveCaptureAdmissionState": {
+      "enum": [
+        "pending",
+        "dropped"
+      ],
+      "title": "LiveCaptureAdmissionState",
+      "type": "string"
+    },
     "LiveCaptureInput": {
       "additionalProperties": false,
       "properties": {
-        "activityAt": {
-          "type": "string"
+        "author": {
+          "$ref": "#/components/schemas/DomainWriteAuthor"
         },
-        "content": {
+        "basePath": {
           "type": "string"
         },
         "harness": {
           "type": "string"
         },
-        "role": {
-          "$ref": "#/components/schemas/LiveCaptureRole"
+        "lastAssistantMessage": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
-        "sequence": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "sessionId": {
-          "type": "string"
-        },
-        "turnId": {
+        "userMessage": {
           "type": "string"
         }
       },
       "required": [
-        "role",
+        "author",
+        "basePath",
         "harness",
-        "sessionId",
-        "turnId",
-        "sequence",
-        "content",
-        "activityAt"
+        "userMessage"
       ],
       "title": "LiveCaptureInput",
       "type": "object"
-    },
-    "LiveCaptureRole": {
-      "enum": [
-        "user",
-        "assistant"
-      ],
-      "title": "LiveCaptureRole",
-      "type": "string"
     },
     "LiveTurnCommit": {
       "additionalProperties": false,
@@ -12084,6 +12452,27 @@
       "title": "MemoriesFtsState",
       "type": "object"
     },
+    "MemoryCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "MemoryCondition",
+      "type": "object"
+    },
     "MemoryEntityAspect": {
       "additionalProperties": false,
       "properties": {
@@ -12505,6 +12894,51 @@
       "title": "MemoryListStats",
       "type": "object"
     },
+    "MemoryMutationResult": {
+      "additionalProperties": false,
+      "properties": {
+        "contentChanged": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "currentVersion": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "duplicateMemoryId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "memoryId": {
+          "type": "string"
+        },
+        "newVersion": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "memoryId"
+      ],
+      "title": "MemoryMutationResult",
+      "type": "object"
+    },
     "MemoryMutationScope": {
       "additionalProperties": false,
       "properties": {
@@ -12533,6 +12967,12 @@
             "null"
           ]
         },
+        "contentHash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "importance": {
           "format": "double",
           "type": [
@@ -12540,34 +12980,28 @@
             "null"
           ]
         },
-        "memoryType": {
+        "normalizedContent": {
           "type": [
             "string",
             "null"
           ]
         },
         "pinned": {
+          "format": "int64",
           "type": [
-            "boolean",
+            "integer",
             "null"
           ]
         },
-        "reviewAfter": {
-          "anyOf": [
-            {
-              "$ref": "#/components/schemas/ReviewDate"
-            },
-            {
-              "type": "null"
-            }
+        "tags": {
+          "type": [
+            "string",
+            "null"
           ]
         },
-        "tags": {
-          "items": {
-            "type": "string"
-          },
+        "type": {
           "type": [
-            "array",
+            "string",
             "null"
           ]
         }
@@ -13003,16 +13437,48 @@
     "ModifyMemoryPayload": {
       "additionalProperties": false,
       "properties": {
+        "embeddingModelOnContentChange": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "embeddingVector": {
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "extractionModelOnContentChange": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extractionStatusOnContentChange": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "memory": {
-          "$ref": "#/components/schemas/MemoryVersion"
+          "$ref": "#/components/schemas/MemoryCondition"
         },
         "patch": {
           "$ref": "#/components/schemas/MemoryPatch"
+        },
+        "reason": {
+          "type": "string"
         }
       },
       "required": [
         "memory",
-        "patch"
+        "patch",
+        "reason"
       ],
       "title": "ModifyMemoryPayload",
       "type": "object"
@@ -15912,10 +16378,17 @@
             "$ref": "#/components/schemas/SessionCandidate"
           },
           "type": "array"
+        },
+        "injectedIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
-        "candidates"
+        "candidates",
+        "injectedIds"
       ],
       "title": "RecordSessionCandidatesPayload",
       "type": "object"
@@ -15924,14 +16397,14 @@
       "additionalProperties": false,
       "properties": {
         "feedback": {
-          "$ref": "#/components/schemas/SessionFeedback"
-        },
-        "memoryId": {
-          "type": "string"
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "object"
         }
       },
       "required": [
-        "memoryId",
         "feedback"
       ],
       "title": "RecordSessionFeedbackPayload",
@@ -15980,11 +16453,21 @@
       "additionalProperties": false,
       "properties": {
         "memory": {
-          "$ref": "#/components/schemas/MemoryVersion"
+          "$ref": "#/components/schemas/MemoryCondition"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "retentionWindowMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
-        "memory"
+        "memory",
+        "reason",
+        "retentionWindowMs"
       ],
       "title": "RecoverMemoryPayload",
       "type": "object"
@@ -17370,26 +17853,61 @@
     "SessionCandidate": {
       "additionalProperties": false,
       "properties": {
-        "memoryId": {
-          "type": "string"
+        "aspectSlot": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
-        "position": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "score": {
+        "effScore": {
           "format": "double",
           "type": "number"
         },
+        "entitySlot": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "finalScore": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "isConstraint": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pathJson": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "source": {
           "$ref": "#/components/schemas/CandidateSource"
+        },
+        "structuralDensity": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "required": [
-        "memoryId",
-        "score",
-        "position",
+        "id",
+        "effScore",
         "source"
       ],
       "title": "SessionCandidate",
@@ -17441,15 +17959,6 @@
         "agent_binding_conflict"
       ],
       "title": "SessionDenial",
-      "type": "string"
-    },
-    "SessionFeedback": {
-      "enum": [
-        "used",
-        "ignored",
-        "rejected"
-      ],
-      "title": "SessionFeedback",
       "type": "string"
     },
     "SessionLimits": {
@@ -18388,8 +18897,8 @@
     "SupersedeMemoryPayload": {
       "additionalProperties": false,
       "properties": {
-        "memory": {
-          "$ref": "#/components/schemas/MemoryVersion"
+        "memoryId": {
+          "type": "string"
         },
         "reason": {
           "type": [
@@ -18397,13 +18906,13 @@
             "null"
           ]
         },
-        "replacement": {
-          "$ref": "#/components/schemas/MemoryVersion"
+        "supersededBy": {
+          "type": "string"
         }
       },
       "required": [
-        "memory",
-        "replacement"
+        "memoryId",
+        "supersededBy"
       ],
       "title": "SupersedeMemoryPayload",
       "type": "object"
