@@ -203,8 +203,7 @@ class Conversation {
 	}
 
 	line(text: string): void {
-		if (!this.first) this.stage.write("\n");
-		this.stage.write(text);
+		this.stage.write(this.first ? text : `\n${text}`);
 		this.first = false;
 	}
 
@@ -231,7 +230,7 @@ export async function readTranscriptSource(
 	path: string,
 	agentsDir: readonly string[],
 	harness: string,
-	chunkBytes?: number,
+	options: { readonly chunkBytes?: number; readonly signal?: AbortSignal } = {},
 ): Promise<TranscriptSourceRead> {
 	return withClientTranscriptChunks(
 		path,
@@ -334,6 +333,6 @@ export async function readTranscriptSource(
 					: { status: "skipped", reason: "oversized", size: stamp.sizeBytes },
 			};
 		},
-		chunkBytes,
+		options,
 	);
 }

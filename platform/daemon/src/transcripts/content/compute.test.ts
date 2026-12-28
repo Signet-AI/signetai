@@ -1,6 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { type FileHandle, open } from "node:fs/promises";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONTENT_COMPUTE_INLINE_CHARS, runContentCompute, type ContentComputeRequest } from "./compute";
@@ -128,7 +128,7 @@ function legacyFileResult(path: string, harness: string): unknown {
 			const stamp = "timestamp" in record ? record.timestamp : "captured_at" in record ? record.captured_at : undefined;
 			const timestamp = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : NaN;
 			for (const turn of transcriptTextToTurns(normalizeSessionTranscript(harness, JSON.stringify(record)))) {
-				if (turn.content.length > 0) evidence.push(`${JSON.stringify([turn.role, timestamp, turn.content])}\n`);
+				evidence.push(`${JSON.stringify([turn.role, timestamp, turn.content])}\n`);
 			}
 		}
 	}
@@ -204,18 +204,18 @@ test("streamed files match whole-string capture across formats and chunk boundar
 			const lf = index % 3 === 0 ? "\r\n" : "\n";
 			const raw = rows.join(lf) + (index % 2 === 0 ? lf : "");
 			writeFileSync(file, raw);
-			expect(await readTranscriptSource(file, [agentsDir], harness, [1, 2, 3, 7, 19][index % 5])).toEqual(
-				legacyFileResult(file, harness),
-			);
+			expect(
+				await readTranscriptSource(file, [agentsDir], harness, { chunkBytes: [1, 2, 3, 7, 19][index % 5] }),
+			).toEqual(legacyFileResult(file, harness));
 		}
 	}
 	writeFileSync(
 		file,
 		Buffer.concat([Buffer.from("{}\r\nUser: "), Buffer.from([0xf0, 0x80, 0xff]), Buffer.from("\r\nnext")]),
 	);
-	expect(await readTranscriptSource(file, [agentsDir], "pi", 1)).toEqual(legacyFileResult(file, "pi"));
+	expect(await readTranscriptSource(file, [agentsDir], "pi", { chunkBytes: 1 })).toEqual(legacyFileResult(file, "pi"));
 	writeFileSync(file, Buffer.concat([Buffer.from('{"tool":"'), Buffer.from([0xff]), Buffer.from('"}\n')]));
-	expect(await readTranscriptSource(file, [agentsDir], "pi", 2)).toEqual(legacyFileResult(file, "pi"));
+	expect(await readTranscriptSource(file, [agentsDir], "pi", { chunkBytes: 2 })).toEqual(legacyFileResult(file, "pi"));
 }, 60_000);
 
 function comparable(value: unknown): unknown {
@@ -335,6 +335,30 @@ test("content compute keeps the caller's event loop free and cancels a running o
 		expect(again.snapshot).toBe(result.snapshot);
 	} finally {
 		clearInterval(timer);
+	}
+});
+
+test.skipIf(process.platform !== "linux")("a cancelled file read closes its transcript file", async () => {
+	const path = join(dir, "cancelled.jsonl");
+	const line = `${JSON.stringify({ type: "user", message: { role: "user", content: "word ".repeat(2_000) } })}\n`;
+	writeFileSync(path, line.repeat(20_000));
+	const held = (): number =>
+		readdirSync("/proc/self/fd").filter((fd) => attempt(() => readlinkSync(`/proc/self/fd/${fd}`)) === path).length;
+	const until = async (count: number): Promise<void> => {
+		const deadline = performance.now() + 5_000;
+		while (held() !== count && performance.now() < deadline) await Bun.sleep(2);
+		expect(held()).toBe(count);
+	};
+	for (let round = 0; round < 3; round++) {
+		const controller = new AbortController();
+		const running = computeContent(
+			{ op: "source", path, agentsDir: [agentsDir], harness: "claude-code" },
+			controller.signal,
+		);
+		await until(1);
+		controller.abort(new Error("stop requested"));
+		await expect(running).rejects.toThrow("stop requested");
+		await until(0);
 	}
 });
 

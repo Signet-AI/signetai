@@ -93,10 +93,11 @@ interface TranscriptCaptureJobRow {
 	readonly lifecycleToken: string;
 }
 
-interface ResolvedTranscript {
-	readonly raw?: string;
-	readonly sourceEvidence?: string | null;
-	readonly skills?: TranscriptSkillScan;
+type ResolvedText =
+	| { readonly raw: string }
+	| { readonly sourceEvidence: string | null; readonly skills: TranscriptSkillScan };
+
+type ResolvedTranscript = ResolvedText & {
 	readonly snapshot: string;
 	readonly empty: boolean;
 	readonly sourceFormat: TranscriptSourceFormat;
@@ -105,7 +106,7 @@ interface ResolvedTranscript {
 	readonly sourceMtimeMs: number | null;
 	readonly sessionCompleted: boolean;
 	readonly fromStoredContent: boolean;
-}
+};
 
 interface TranscriptCaptureResult {
 	readonly auditPath: string | null;
@@ -600,7 +601,7 @@ async function writeCaptureAudit(
 			sourceFormat: resolved.sourceFormat,
 			sessionId: job.sessionId,
 			sessionKey: job.sessionKey,
-			preview: job.transcriptPath ? undefined : resolved.raw,
+			preview: !job.transcriptPath && "raw" in resolved ? resolved.raw : undefined,
 			capturedAt: job.capturedAt,
 		},
 	});
@@ -614,9 +615,9 @@ async function scanCaptureSkills(
 ): Promise<void> {
 	if (job.transcriptPath)
 		await recordSkillsFromContent({
-			...(resolved.skills
-				? { scan: resolved.skills }
-				: { raw: resolved.raw ?? "", size: resolved.sourceSizeBytes ?? Buffer.byteLength(resolved.raw ?? "") }),
+			...("raw" in resolved
+				? { raw: resolved.raw, size: resolved.sourceSizeBytes ?? Buffer.byteLength(resolved.raw) }
+				: { scan: resolved.skills }),
 			source: job.transcriptPath,
 			harness: job.harness,
 			agentId: job.agentId,
@@ -695,8 +696,7 @@ async function processTranscriptCaptureJob(
 		sessionKey: job.sessionKey,
 		sessionId: job.sessionId,
 		project: job.project,
-		rawTranscript: resolved.raw,
-		sourceEvidence: resolved.sourceEvidence,
+		...("raw" in resolved ? { rawTranscript: resolved.raw } : { sourceEvidence: resolved.sourceEvidence }),
 		transcript: resolved.snapshot,
 		prepared: { snapshot: resolved.snapshot, sourceFormat: resolved.sourceFormat },
 		signal,

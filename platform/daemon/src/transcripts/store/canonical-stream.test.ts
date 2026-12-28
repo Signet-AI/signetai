@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { stripInternalMemoryContext } from "@signet/core";
-import { CanonicalTranscriptFingerprinter, SnapshotCanonicalComparison } from "./canonical-stream";
+import {
+	CanonicalTranscriptFingerprinter,
+	FenceStripper,
+	SnapshotCanonicalComparison,
+	type TextStage,
+} from "./canonical-stream";
 import { canonicalTranscriptExtends } from "./jsonl";
 import { normalizeSessionTranscript } from "./normalization";
 
@@ -164,6 +169,25 @@ describe("streaming snapshot canonical comparison", () => {
 		}
 		expect(outcomes.true).toBeGreaterThan(4000);
 		expect(outcomes.false).toBeGreaterThan(4000);
+	});
+
+	it("passes ordinary markup on in one piece", () => {
+		const writes: string[] = [];
+		const sink: TextStage = {
+			write: (text) => void writes.push(text),
+			end: () => {},
+			clone: () => sink,
+			emitted: () => false,
+			extendsPrefix: () => false,
+		};
+		const line = `${"<div><string>a < b</string></ main><<span><Map<string, number>>".repeat(200)}\n`;
+		const stripper = FenceStripper.create(sink);
+		stripper.write(line);
+		stripper.write("a <memory-context>hidden <b></memory-context> b\n");
+		stripper.end();
+		expect(writes[0]).toBe(line);
+		expect(writes.join("")).toBe(`${line}a  b\n`);
+		expect(writes.length).toBeLessThan(5);
 	});
 
 	it("matches across long fence candidates that exceed the speculation buffer", () => {

@@ -75,13 +75,15 @@ export type ContentComputeResult<Request extends ContentComputeRequest> = Conten
 
 export async function runContentCompute<Request extends ContentComputeRequest>(
 	request: Request,
+	signal?: AbortSignal,
 ): Promise<ContentComputeResult<Request>>;
 export async function runContentCompute(
 	request: ContentComputeRequest,
+	signal?: AbortSignal,
 ): Promise<ContentComputeResults[ContentComputeRequest["op"]]> {
 	if (request.op === "json") return new TextEncoder().encode(JSON.stringify(request.value));
 	const { runContentOperation } = await import("./ops");
-	return runContentOperation(request);
+	return runContentOperation(request, signal);
 }
 
 function isPlainContainer(value: object): boolean {
