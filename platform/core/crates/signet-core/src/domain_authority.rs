@@ -11,7 +11,7 @@ use crate::isolation_authorization::{
 use crate::isolation_contract::{
     IsolationErrorCode, IsolationPermission, IsolationPrincipal, RequestedReach,
 };
-use crate::isolation_scope::{ReadScope, require_reach, resolve_scope_in_tx};
+use crate::isolation_scope::{Compartments, ReadScope, require_reach, resolve_scope_in_tx};
 use crate::{Error, Params, Result, Value};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -572,20 +572,26 @@ pub fn authorize_write_in_tx(
     }
 }
 
+fn require_compartment_in_tx(tx: &mut Tx<'_>, compartment: i64) -> Result<()> {
+    if tx
+        .query(
+            "SELECT 1 FROM compartments WHERE id=?",
+            Params::Positional(&[Value::Integer(compartment)]),
+        )?
+        .is_empty()
+    {
+        return Err(Error::Isolation(IsolationErrorCode::CompartmentMismatch));
+    }
+    Ok(())
+}
+
 fn require_audience_in_tx(
     tx: &mut Tx<'_>,
     authority: &Authority,
     scope: &DomainScope,
 ) -> Result<()> {
-    if let Some(compartment) = scope.compartment_id
-        && tx
-            .query(
-                "SELECT 1 FROM compartments WHERE id=?",
-                Params::Positional(&[Value::Integer(compartment)]),
-            )?
-            .is_empty()
-    {
-        return Err(Error::Isolation(IsolationErrorCode::CompartmentMismatch));
+    if let Some(compartment) = scope.compartment_id {
+        require_compartment_in_tx(tx, compartment)?;
     }
     classifications_for_write_in_tx(
         tx,
@@ -694,6 +700,17 @@ pub fn authorize_read_in_tx(
         _ => {}
     }
     let scope = resolve_scope_in_tx(tx, &authority, &header.reader)?;
+    if let Some(compartment) = header.target.compartment_id {
+        if matches!(scope.compartments(), Compartments::Only(ids) if !ids.contains(&compartment)) {
+            return Err(Error::Isolation(IsolationErrorCode::CompartmentMismatch));
+        }
+        require_compartment_in_tx(tx, compartment)?;
+    }
+    if header.target.session_key.is_some()
+        && header.target.session_key.as_deref() != scope.session_key()
+    {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
+    }
     let mut admitted = permit(
         &DomainTarget::Agent {
             scope: header.target.clone(),

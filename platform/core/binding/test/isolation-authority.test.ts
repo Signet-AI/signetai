@@ -188,6 +188,40 @@ test("domain reads admit only a target within the current binding and requested 
 	}
 });
 
+test.each([
+	[999999, "session-a", "session-a", "compartment_mismatch"],
+	[101, "session-a", "session-a", "compartment_mismatch"],
+	[100, "session-b", "session-a", "permission"],
+	[100, "session-a", null, "permission"],
+] as const)(
+	"domain reads reject target compartment %s and session %s outside reader session %s",
+	(compartmentId, sessionKey, readerSession, denied) => {
+		const { handle, exec } = workspace(false);
+		exec("INSERT INTO compartments(id,key) VALUES (100,'allowed'),(101,'excluded')");
+		const invoke = (targetCompartment: number, targetSession: string, session: string | null, compartments: number[]) =>
+			domainCall(handle, "head.read", {
+				reader: {
+					principal: { kind: "local" },
+					requestedReach: { kind: "own", agentId: "agent-a" },
+					now,
+					projects: null,
+					sessionKey: session,
+					restrictions: { compartments },
+				},
+				target: { agentId: "agent-a", project: null, compartmentId: targetCompartment, sessionKey: targetSession },
+				input: {},
+			});
+		expect(() => invoke(compartmentId, sessionKey, readerSession, [100, 999999])).toThrow(
+			expect.objectContaining({ code: denied }),
+		);
+		if (unwiredDomain(handle, "head.read")) {
+			expect(() => invoke(100, "session-a", "session-a", [100])).toThrow(
+				expect.objectContaining({ code: "UNSUPPORTED" }),
+			);
+		}
+	},
+);
+
 function code(run: () => unknown): string {
 	try {
 		run();
