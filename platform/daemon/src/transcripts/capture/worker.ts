@@ -321,13 +321,17 @@ async function leaseJob(dbAccessor: DbAccessor): Promise<TranscriptCaptureJobRow
 		{ lane: "write", operation: "transcript-capture.lease", deadlineMs },
 	).result;
 	if (grant) return { ...grant.capture, grant };
-	const waiting = await dbAccessor.withReadDbAsync((db) =>
-		db
-			.prepare(
-				"SELECT 1 FROM transcript_capture_jobs WHERE (status='pending' OR status='failed') AND attempts<max_attempts AND (next_attempt_at IS NOT NULL OR (source_identity>='live-index:' AND source_identity<'live-index;')) LIMIT 1",
-			)
-			.get(),
-	);
+	const waiting = await owner.submit<{ present: number } | null>(
+		{
+			kind: "query",
+			statement: {
+				sql: "SELECT 1 AS present FROM transcript_capture_jobs WHERE (status='pending' OR status='failed') AND attempts<max_attempts AND (next_attempt_at IS NOT NULL OR (source_identity>='live-index:' AND source_identity<'live-index;')) LIMIT 1",
+				result: "get",
+				readonly: true,
+			},
+		},
+		{ lane: "read", operation: "transcript-capture.waiting", deadlineMs },
+	).result;
 	if (waiting) deferredLiveIndexes.set(dbAccessor, at + LIVE_INDEX_IDLE_MS);
 	return null;
 }
