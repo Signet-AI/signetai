@@ -6,7 +6,6 @@ import { currentClassificationFixture } from "./classifications/test-support/cla
 import { linkDerivedMemorySourcesInTx } from "./derived-memory-provenance";
 import { domainParentCall } from "@signet/core-binding";
 import { txCreateDailyReflections } from "../workers/reflection-owner";
-import { txInsertMemoryTemporalEdges } from "../recall/temporal/edges";
 
 function fixture() {
 	const db = currentClassificationFixture();
@@ -74,15 +73,23 @@ test("linking derived evidence persists citations and unions the parent label at
 
 test("temporal edges inherit their classified memory before insertion", () => {
 	const { db, a } = fixture();
-	db.transaction(() =>
-		txInsertMemoryTemporalEdges({
-			db,
-			agentId: "default",
-			memoryId: "m",
-			now: "now",
-			inputs: [{ facet: "observed", startAt: "2026-11-25", endAt: null, provenance: "test" }],
-		}),
-	)();
+	const record = (compartmentId: number | null) =>
+		db.transaction(() =>
+			domainParentCall(
+				db,
+				"lineage.temporal",
+				{
+					requestId: "classified-temporal",
+					now: "2026-11-25T00:00:00.000Z",
+					deadlineMs: 5_000,
+					actor: { kind: "principal", principal: { kind: "local" } },
+					target: { kind: "agent", scope: { agentId: "default", project: null, sessionKey: null, compartmentId } },
+				},
+				{ memoryId: "m", time: { observedAt: "2026-11-25T00:00:00.000Z" } },
+			),
+		)();
+	expect(() => record(null)).toThrow("not_found");
+	expect(record(a)).toEqual({ changed: 1 });
 	expect(db.prepare("SELECT compartment_id FROM temporal_edges WHERE subject_id='m'").get()).toEqual({
 		compartment_id: a,
 	});
