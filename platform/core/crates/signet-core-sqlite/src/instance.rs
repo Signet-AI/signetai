@@ -252,7 +252,9 @@ impl Instance {
                                 let permit = domain_authority::authorize_write_in_tx(
                                     tx, operation, &header,
                                 )?;
-                                request.operation.authorize(tx, &permit)?;
+                                if !permit.replay_only() {
+                                    request.operation.authorize(tx, &permit)?;
+                                }
                                 Ok(permit)
                             },
                             |tx, permit, receipt| {
@@ -269,9 +271,14 @@ impl Instance {
                                 )
                             },
                             |tx, permit| {
+                                permit.require_fresh()?;
                                 let reply = request.operation.execute(tx, &permit)?;
                                 domain_authority::record_domain_reply_in_tx(
-                                    tx, operation, &permit, reply,
+                                    tx,
+                                    operation,
+                                    &permit,
+                                    &header.request_id,
+                                    reply,
                                 )
                             },
                         )

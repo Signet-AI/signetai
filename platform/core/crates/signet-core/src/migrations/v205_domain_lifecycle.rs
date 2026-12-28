@@ -9,6 +9,7 @@ const COLUMNS: &[(&str, &str, &str)] = &[
         "INTEGER NOT NULL DEFAULT 0",
     ),
     ("memory_jobs", "lease_expires_at", "TEXT"),
+    ("memory_jobs", "settled_request_id", "TEXT"),
     ("transcript_capture_jobs", "lease_token", "TEXT"),
     (
         "transcript_capture_jobs",
@@ -16,6 +17,7 @@ const COLUMNS: &[(&str, &str, &str)] = &[
         "INTEGER NOT NULL DEFAULT 0",
     ),
     ("transcript_capture_jobs", "lease_expires_at", "TEXT"),
+    ("transcript_capture_jobs", "settled_request_id", "TEXT"),
     ("transcript_capture_jobs", "next_attempt_at", "TEXT"),
     ("transcript_capture_jobs", "failure_phase", "TEXT"),
     ("transcript_capture_jobs", "compartment_id", "INTEGER"),
@@ -26,6 +28,7 @@ const COLUMNS: &[(&str, &str, &str)] = &[
         "INTEGER NOT NULL DEFAULT 0",
     ),
     ("board_posts", "lease_expires_at", "TEXT"),
+    ("board_posts", "settled_request_id", "TEXT"),
     (
         "board_posts",
         "projection_attempts",
@@ -58,6 +61,11 @@ pub(super) const ARTIFACTS: Artifacts = Artifacts {
             optional: false,
         },
         ColumnArtifact {
+            table: "memory_jobs",
+            column: "settled_request_id",
+            optional: false,
+        },
+        ColumnArtifact {
             table: "transcript_capture_jobs",
             column: "lease_token",
             optional: false,
@@ -70,6 +78,11 @@ pub(super) const ARTIFACTS: Artifacts = Artifacts {
         ColumnArtifact {
             table: "transcript_capture_jobs",
             column: "lease_expires_at",
+            optional: false,
+        },
+        ColumnArtifact {
+            table: "transcript_capture_jobs",
+            column: "settled_request_id",
             optional: false,
         },
         ColumnArtifact {
@@ -100,6 +113,11 @@ pub(super) const ARTIFACTS: Artifacts = Artifacts {
         ColumnArtifact {
             table: "board_posts",
             column: "lease_expires_at",
+            optional: false,
+        },
+        ColumnArtifact {
+            table: "board_posts",
+            column: "settled_request_id",
             optional: false,
         },
         ColumnArtifact {

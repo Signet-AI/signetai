@@ -417,6 +417,40 @@ test.each(["expired", "reallocated", "purging"])("capture lease replay never ret
 	}
 });
 
+test("the same request can replay its own committed document settlement after consuming the lease", () => {
+	const handle = fixture();
+	try {
+		const db = handle.connection();
+		const op = "job.settleDocument";
+		const payload = {
+			...mutation,
+			actor: docActor,
+			input: { outcome: { kind: "completed", chunkCount: 1, memoryCount: 1 } },
+		} satisfies DomainRequests[typeof op];
+		const identity = {
+			requestId: payload.requestId,
+			actor: docActor,
+			target: payload.target,
+			operation: { op, input: payload.input },
+		};
+		const result = { jobId: "job", status: "completed", nextAttemptAt: null, reason: null } as const;
+		db.prepare(
+			"INSERT INTO core_request_results(request_id,op,fingerprint,result,epoch,committed_at) VALUES (?, ?, ?, ?, ?, ?)",
+		).run(payload.requestId, op, receiptFingerprint(op, identity), pack(result), handle.epoch, now);
+		db.exec(
+			"UPDATE memory_jobs SET status='completed',lease_token=NULL,lease_expires_at=NULL,settled_request_id='freeze' WHERE id='job'; UPDATE documents SET status='done' WHERE id='doc'",
+		);
+		expect(domainCall(handle, op, { ...payload, now: expiresAt })).toEqual(result);
+		expect(() => domainCall(handle, op, { ...payload, requestId: "not-the-settlement" })).toThrow(
+			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+		);
+		db.exec("UPDATE memory_jobs SET lease_generation=2 WHERE id='job'");
+		expect(() => domainCall(handle, op, payload)).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+	} finally {
+		handle.close();
+	}
+});
+
 test("lease type, generation, live destination and deadline are checked before the durable receipt", () => {
 	const handle = fixture();
 	const call = (override: Partial<DomainRequests["job.advanceDocument"]>) =>

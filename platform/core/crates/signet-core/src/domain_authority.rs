@@ -38,9 +38,19 @@ pub struct Permit {
     continuation: Option<DomainContinuation>,
     now: String,
     reader: Option<ReadScope>,
+    replay_only: bool,
 }
 
 impl Permit {
+    pub fn require_fresh(&self) -> Result<()> {
+        if self.replay_only {
+            return Err(Error::AuthorityChanged);
+        }
+        Ok(())
+    }
+    pub fn replay_only(&self) -> bool {
+        self.replay_only
+    }
     pub fn scope(&self) -> Result<&DomainScope> {
         match &self.target {
             DomainTarget::Agent { scope } => Ok(scope),
@@ -101,6 +111,7 @@ fn permit(
         principal,
         continuation,
         reader: None,
+        replay_only: false,
     }
 }
 
@@ -132,32 +143,58 @@ pub fn require_writable_agent_in_tx(tx: &mut Tx<'_>, scope: &DomainScope) -> Res
     Ok(())
 }
 
+fn consumes_lease(op: DomainOperation) -> bool {
+    matches!(
+        op,
+        DomainOperation::SettleDocumentJob
+            | DomainOperation::SettleHintJob
+            | DomainOperation::ReleaseHintJob
+            | DomainOperation::FailHintJob
+            | DomainOperation::SettleBoardProjection
+            | DomainOperation::CommitLiveCaptureTurn
+            | DomainOperation::FinishCaptureJob
+            | DomainOperation::FailCaptureJob
+            | DomainOperation::ReleaseCaptureJob
+            | DomainOperation::DropCaptureJob
+            | DomainOperation::DeferCaptureJob
+    )
+}
+
+impl DomainContinuation {
+    fn witness(&self) -> &LeaseWitness {
+        match self {
+            Self::Document { lease }
+            | Self::Hints { lease }
+            | Self::Capture { lease, .. }
+            | Self::Board { lease } => lease,
+        }
+    }
+}
+
 fn continuation_in_tx(
     tx: &mut Tx<'_>,
     scope: &DomainScope,
     policy: DomainPolicy,
     continuation: &DomainContinuation,
     now: chrono::DateTime<chrono::FixedOffset>,
-) -> Result<()> {
-    let (lease, sql): (&LeaseWitness, &str) = match (policy, continuation) {
-        (DomainPolicy::Document, DomainContinuation::Document { lease }) => (
-            lease,
-            "SELECT j.lease_token, j.lease_generation, j.lease_expires_at, d.id AS target_id, d.agent_id, d.project, d.compartment_id, NULL AS session_key FROM memory_jobs j JOIN documents d ON d.id=j.document_id WHERE j.id=? AND j.job_type='document_ingest' AND j.status='leased' AND d.status NOT IN ('deleted', 'done')",
-        ),
-        (DomainPolicy::Hints, DomainContinuation::Hints { lease }) => (
-            lease,
-            "SELECT j.lease_token, j.lease_generation, j.lease_expires_at, m.id AS target_id, m.agent_id, m.project, m.compartment_id, NULL AS session_key FROM memory_jobs j JOIN memories m ON m.id=j.memory_id WHERE j.id=? AND j.job_type='prospective_index' AND j.status='leased' AND m.is_deleted=0 AND m.superseded_by IS NULL",
-        ),
-        (DomainPolicy::Capture, DomainContinuation::Capture { lease, .. }) => (
-            lease,
-            "SELECT lease_token, lease_generation, lease_expires_at, lifecycle_token, source_identity AS target_id, agent_id, project, compartment_id, session_key FROM transcript_capture_jobs WHERE id=? AND status='processing'",
-        ),
-        (DomainPolicy::Board, DomainContinuation::Board { lease }) => (
-            lease,
-            "SELECT p.lease_token, p.lease_generation, p.lease_expires_at, p.thread_id AS target_id, p.author_agent_id AS agent_id, NULL AS project, NULL AS compartment_id, p.author_session_key AS session_key FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.id=? AND p.projected_at IS NULL",
-        ),
+    settled_by: Option<&str>,
+) -> Result<bool> {
+    let sql = match (policy, continuation) {
+        (DomainPolicy::Document, DomainContinuation::Document { .. }) => {
+            "SELECT j.lease_token, j.lease_generation, j.lease_expires_at, j.settled_request_id, j.status='leased' AND d.status<>'done' AS active, d.id AS target_id, d.agent_id, d.project, d.compartment_id, NULL AS session_key FROM memory_jobs j JOIN documents d ON d.id=j.document_id WHERE j.id=? AND j.job_type='document_ingest' AND d.status<>'deleted'"
+        }
+        (DomainPolicy::Hints, DomainContinuation::Hints { .. }) => {
+            "SELECT j.lease_token, j.lease_generation, j.lease_expires_at, j.settled_request_id, j.status='leased' AS active, m.id AS target_id, m.agent_id, m.project, m.compartment_id, NULL AS session_key FROM memory_jobs j JOIN memories m ON m.id=j.memory_id WHERE j.id=? AND j.job_type='prospective_index' AND m.is_deleted=0 AND m.superseded_by IS NULL"
+        }
+        (DomainPolicy::Capture, DomainContinuation::Capture { .. }) => {
+            "SELECT lease_token, lease_generation, lease_expires_at, settled_request_id, status='processing' AS active, lifecycle_token, source_identity AS target_id, agent_id, project, compartment_id, session_key FROM transcript_capture_jobs WHERE id=?"
+        }
+        (DomainPolicy::Board, DomainContinuation::Board { .. }) => {
+            "SELECT p.lease_token, p.lease_generation, p.lease_expires_at, p.settled_request_id, p.projected_at IS NULL AND p.lease_token IS NOT NULL AS active, p.thread_id AS target_id, p.author_agent_id AS agent_id, NULL AS project, NULL AS compartment_id, p.author_session_key AS session_key FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.id=?"
+        }
         _ => return Err(Error::Isolation(IsolationErrorCode::InvalidJob)),
     };
+    let lease = continuation.witness();
     if !identifier(&lease.job_id)
         || !identifier(&lease.lease_token)
         || !identifier(&lease.target_id)
@@ -167,26 +204,65 @@ fn continuation_in_tx(
     }
     let rows = tx.query(sql, Params::Positional(&[lease.job_id.as_str().into()]))?;
     let string = |name| rows.first(name).and_then(Value::as_str);
-    let expires =
-        string("lease_expires_at").and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok());
-    if string("lease_token") != Some(lease.lease_token.as_str())
-        || rows
-            .first("lease_generation")
-            .and_then(Value::as_i64)
-            .and_then(|value| u64::try_from(value).ok())
-            != Some(lease.generation)
+    if rows
+        .first("lease_generation")
+        .and_then(Value::as_i64)
+        .and_then(|value| u64::try_from(value).ok())
+        != Some(lease.generation)
         || string("target_id") != Some(lease.target_id.as_str())
         || string("agent_id") != Some(scope.agent_id.as_str())
         || string("project") != scope.project.as_deref()
         || rows.first("compartment_id").and_then(Value::as_i64) != scope.compartment_id
         || string("session_key") != scope.session_key.as_deref()
-        || expires.is_none_or(|expires| now >= expires)
         || matches!(continuation, DomainContinuation::Capture { lifecycle_token, .. }
             if !identifier(lifecycle_token) || string("lifecycle_token") != Some(lifecycle_token.as_str()))
     {
         return Err(Error::AuthorityChanged);
     }
-    require_writable_agent_in_tx(tx, scope)
+    require_writable_agent_in_tx(tx, scope)?;
+    if rows.first("active").and_then(Value::as_i64) == Some(0)
+        && settled_by.is_some_and(|id| string("settled_request_id") == Some(id))
+    {
+        return Ok(true);
+    }
+    let expires =
+        string("lease_expires_at").and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok());
+    if rows.first("active").and_then(Value::as_i64) != Some(1)
+        || string("lease_token") != Some(lease.lease_token.as_str())
+        || expires.is_none_or(|expires| now >= expires)
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(false)
+}
+
+fn mark_settlement_in_tx(
+    tx: &mut Tx<'_>,
+    continuation: &DomainContinuation,
+    request_id: &str,
+) -> Result<()> {
+    let sql = match continuation {
+        DomainContinuation::Document { .. } | DomainContinuation::Hints { .. } => {
+            "UPDATE memory_jobs SET settled_request_id=? WHERE id=? AND lease_generation=? AND status<>'leased'"
+        }
+        DomainContinuation::Capture { .. } => {
+            "UPDATE transcript_capture_jobs SET settled_request_id=? WHERE id=? AND lease_generation=? AND status<>'processing'"
+        }
+        DomainContinuation::Board { .. } => {
+            "UPDATE board_posts SET settled_request_id=? WHERE id=? AND lease_generation=? AND (projected_at IS NOT NULL OR lease_token IS NULL)"
+        }
+    };
+    let witness = continuation.witness();
+    let generation = i64::try_from(witness.generation).map_err(|_| Error::AuthorityChanged)?;
+    tx.execute(
+        sql,
+        Params::Positional(&[
+            request_id.into(),
+            witness.job_id.as_str().into(),
+            generation.into(),
+        ]),
+    )?;
+    Ok(())
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -217,8 +293,14 @@ pub fn record_domain_reply_in_tx(
     tx: &mut Tx<'_>,
     op: DomainOperation,
     permit: &Permit,
+    request_id: &str,
     reply: serde_json::Value,
 ) -> Result<WriteResult<serde_json::Value>> {
+    if consumes_lease(op)
+        && let Some(continuation) = permit.continuation()
+    {
+        mark_settlement_in_tx(tx, continuation, request_id)?;
+    }
     let Some(policy) = lease_policy(op).filter(|_| !reply.is_null()) else {
         return Ok(WriteResult::Reply(reply));
     };
@@ -243,6 +325,7 @@ pub fn record_domain_reply_in_tx(
         policy,
         &continuation,
         checked_time(permit.now())?,
+        None,
     )?;
     let receipt = serde_json::to_value(LeaseReceipt {
         scope: grant.scope,
@@ -272,6 +355,7 @@ pub fn replay_domain_reply_in_tx(
         policy,
         &continuation,
         checked_time(permit.now())?,
+        None,
     )?;
     let grant_permit = self::permit(
         &DomainTarget::Agent { scope },
@@ -313,19 +397,22 @@ pub fn authorize_write_in_tx(
             | DomainPolicy::Capture
             | DomainPolicy::Board,
         ) => {
-            continuation_in_tx(
+            let replay_only = continuation_in_tx(
                 tx,
                 scope.ok_or_else(|| invalid("Continuations require an exact agent target"))?,
                 policy,
                 continuation,
                 now,
+                consumes_lease(op).then_some(header.request_id.as_str()),
             )?;
-            Ok(permit(
+            let mut admitted = permit(
                 &header.target,
                 &header.now,
                 None,
                 Some(continuation.clone()),
-            ))
+            );
+            admitted.replay_only = replay_only;
+            Ok(admitted)
         }
         (DomainActor::Principal { principal }, policy) => {
             let authority = principal_in_tx(tx, principal, &header.now)?;
