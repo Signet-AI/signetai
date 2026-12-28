@@ -151,7 +151,7 @@ test("refuses a future schema before metadata creation, repair or journal config
 	const fixture = { now, networkFilesystem: true, deferMigrations: true };
 	const future = {
 		code: "DB_SCHEMA_TOO_NEW",
-		message: "Database schema version 207 is newer than this build supports (206). Update Signet.",
+		message: `Database schema version ${LATEST_SCHEMA_VERSION + 1} is newer than this build supports (${LATEST_SCHEMA_VERSION}). Update Signet.`,
 	};
 	const refuses = (call: () => unknown) => {
 		expect(() => {
@@ -166,14 +166,16 @@ test("refuses a future schema before metadata creation, repair or journal config
 	try {
 		const setup = openConnection(path, fixture);
 		try {
-			setup.migrate({ now, targetVersion: 206 });
+			setup.migrate({ now, targetVersion: LATEST_SCHEMA_VERSION });
 		} finally {
 			setup.close();
 		}
 		copyFileSync(path, backup);
 		const writer = openConnection(path, fixture);
 		try {
-			writer.exec("DROP TABLE schema_migrations_audit; INSERT INTO schema_migrations VALUES (207,'now','future')");
+			writer.exec(
+				`DROP TABLE schema_migrations_audit; INSERT INTO schema_migrations VALUES (${LATEST_SCHEMA_VERSION + 1},'now','future')`,
+			);
 			const before = readFileSync(path);
 			for (const call of [() => writer.hasPendingMigrations(), () => writer.migrate({ now, targetVersion: 205 })]) {
 				refuses(call);
@@ -272,7 +274,7 @@ test("an upgrade leaves stored sessions, their index and its journal as they are
 			repairs: all("SELECT * FROM fts_shard_repairs WHERE base<>'session_transcript_turns_fts' ORDER BY base"),
 		});
 		const before = stored();
-		expect(db.migrate({ now }).applied).toEqual([205, 206]);
+		expect(db.migrate({ targetVersion: 206, now }).applied).toEqual([205, 206]);
 		expect(stored()).toEqual(before);
 		expect(
 			all("SELECT phase,active_generation FROM fts_shard_repairs WHERE base='session_transcript_turns_fts'"),
@@ -381,7 +383,7 @@ test("v205 keeps artifact text searchable and drops documents of transcripts wit
 				.map(({ session_id }) => session_id);
 		expect(found()).toEqual(["empty", "full", "page"]);
 		for (const expected of [[205, 206], []]) {
-			expect(db.migrate({ now }).applied).toEqual(expected);
+			expect(db.migrate({ targetVersion: 206, now }).applied).toEqual(expected);
 			expect(found()).toEqual(["full", "page"]);
 		}
 		const heads = () => db.prepare("SELECT revision,is_current FROM memory_md_heads").all();

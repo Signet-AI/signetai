@@ -71,4 +71,11 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         artifacts: Some(super::v206_domain_lifecycle::ARTIFACTS),
         foreign_keys_off: false,
     },
+    Migration {
+        version: 207,
+        name: "Transcript capture waiting index",
+        up: super::v207_capture_waiting_index::up,
+        artifacts: Some(super::v207_capture_waiting_index::ARTIFACTS),
+        foreign_keys_off: false,
+    },
 ];
