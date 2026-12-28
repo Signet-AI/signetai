@@ -380,6 +380,17 @@ pub struct AgentArchive {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PurgeStatus {
+    pub job_id: String,
+    pub generation: u64,
+    pub phase: PurgePhase,
+    pub cursor: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PurgeProgress {
     pub job_id: String,
     pub generation: u64,

@@ -19,7 +19,7 @@ fn purge_status(
     tx: &mut Tx<'_>,
     permit: &Permit,
     input: &ReadAgentPurgePayload,
-) -> Result<Option<PurgeProgress>> {
+) -> Result<Option<PurgeStatus>> {
     let scope = permit.scope()?;
     let progress = tx.query(
         "SELECT generation, phase, cursor, error FROM agent_purge_progress WHERE agent_id=? AND job_id=?",
@@ -46,40 +46,11 @@ fn purge_status(
         Some("failed") => PurgePhase::Failed,
         _ => return Err(Error::Invalid("Invalid purge phase".into())),
     };
-    let files = tx.query(
-        "SELECT artifact_key,kind,path FROM agent_purge_artifacts WHERE job_id=? AND generation=? AND removed_at IS NULL ORDER BY artifact_key",
-        Params::Positional(&[input.job_id.as_str().into(), i64::try_from(generation).map_err(|_| Error::Invalid("Invalid purge generation".into()))?.into()]),
-    )?;
-    let artifacts = (0..files.len())
-        .map(|index| {
-            let field = |name| {
-                files
-                    .value(index, name)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Error::Invalid("Invalid purge artifact".into()))
-            };
-            let kind = match field("kind")? {
-                "generated_head" => PurgeArtifactKind::GeneratedHead,
-                "capture_audit" => PurgeArtifactKind::CaptureAudit,
-                "capture_staging" => PurgeArtifactKind::CaptureStaging,
-                "transcript" => PurgeArtifactKind::Transcript,
-                "source" => PurgeArtifactKind::Source,
-                "runtime_cache" => PurgeArtifactKind::RuntimeCache,
-                _ => return Err(Error::Invalid("Invalid purge artifact kind".into())),
-            };
-            Ok(PurgeArtifact {
-                key: field("artifact_key")?.into(),
-                kind,
-                path: field("path")?.into(),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Some(PurgeProgress {
+    Ok(Some(PurgeStatus {
         job_id: input.job_id.clone(),
         generation,
         phase,
         cursor: text("cursor").map(str::to_owned),
-        artifacts,
         error: text("error").map(str::to_owned),
     }))
 }
@@ -96,7 +67,7 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         Read,
         DomainReadOperation,
         ReadAgentPurge,
-        Option<PurgeProgress>,
+        Option<PurgeStatus>,
         "operator_job",
         authorize_purge_status,
         purge_status

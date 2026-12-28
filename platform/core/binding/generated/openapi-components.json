@@ -17125,6 +17125,41 @@
       "title": "PurgeProgress",
       "type": "object"
     },
+    "PurgeStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/components/schemas/PurgePhase"
+        }
+      },
+      "required": [
+        "jobId",
+        "generation",
+        "phase"
+      ],
+      "title": "PurgeStatus",
+      "type": "object"
+    },
     "QueueRepairAction": {
       "enum": [
         "requeue",

@@ -655,7 +655,18 @@ test("a lane-registered read is advertised and returns only its target's purge s
 			ownerKind: "operator_job",
 		});
 		expect(unwiredDomain(handle, op)).toBe(false);
-		expect(domainCall(handle, op, request)).toMatchObject({ jobId: "purge", phase: "fenced", generation: 1 });
+		handle
+			.connection()
+			.exec(
+				"INSERT INTO agent_purge_artifacts(job_id,generation,artifact_key,kind,path) VALUES ('purge',1,'pending','source','/fixture/pending')",
+			);
+		expect(domainCall(handle, op, request)).toEqual({
+			jobId: "purge",
+			phase: "fenced",
+			generation: 1,
+			cursor: null,
+			error: null,
+		});
 		expect(domainCall(handle, op, { ...request, target: { ...scope, agentId: "different" } })).toBeNull();
 	} finally {
 		handle.close();
