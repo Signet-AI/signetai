@@ -180,7 +180,10 @@ fn publication_plan(
         .transpose()
         .map_err(|_| Error::Invalid("Invalid head revision".into()))?;
     let rows = tx.query(
-        &format!("SELECT h.revision, h.content_hash, h.content {CURRENT_PUBLICATION} AND p.status='pending'"),
+        &format!(
+            "SELECT h.revision, h.content_hash, h.content {CURRENT_PUBLICATION}
+            AND (p.status='pending' OR (?2 IS NOT NULL AND p.status='completed'))"
+        ),
         Params::Positional(&[scope.agent_id.as_str().into(), revision.into()]),
     )?;
     if rows.is_empty() {

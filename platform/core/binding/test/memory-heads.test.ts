@@ -74,9 +74,9 @@ test("publication accepts only a current public revision and a matching receipt"
 			VALUES ('default',1,'fixture','- current','current-hash',?,1)`).run(now);
 		db.prepare(`INSERT INTO memory_head_publications(agent_id,revision,revision_id,status,created_at)
 			VALUES ('default',1,'fixture','pending',?)`).run(now);
-		const read = (agentId: string, revision: number | null = null) =>
+		const read = (agentId: string, revision: number | null = null, reach = agentId) =>
 			domainCall(handle, "head.publicationPlan", {
-				reader: { principal: { kind: "local" }, requestedReach: { kind: "own", agentId }, now, projects: null },
+				reader: { principal: { kind: "local" }, requestedReach: { kind: "own", agentId: reach }, now, projects: null },
 				target: scope(agentId),
 				input: { revision },
 			});
@@ -86,7 +86,9 @@ test("publication accepts only a current public revision and a matching receipt"
 				input: { revision: 1, contentHash },
 			});
 		expect(read("default", 2)).toBeNull();
-		expect(read("default")).toEqual({ agentId: "default", revision: 1, content: "- current", hash: "current-hash" });
+		expect(() => read("default", 1, "other")).toThrow(expect.objectContaining({ code: "agent_not_permitted" }));
+		const current = { agentId: "default", revision: 1, content: "- current", hash: "current-hash" };
+		expect(read("default")).toEqual(current);
 		expect(() => ack("wrong", "wrong-hash")).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
 		expect(ack("acked", "current-hash")).toEqual({ changed: 1 });
 		expect(ack("acked", "current-hash")).toEqual({ changed: 1 });
@@ -95,7 +97,9 @@ test("publication accepts only a current public revision and a matching receipt"
 			completed_at: now,
 		});
 		expect(read("default")).toBeNull();
+		expect(read("default", 1)).toEqual(current);
 		db.exec("UPDATE memory_md_heads SET revision=2,is_current=0 WHERE agent_id='default'");
+		expect(read("default", 1)).toBeNull();
 		expect(() => ack("acked", "current-hash")).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
 	} finally {
 		handle.close();
