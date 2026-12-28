@@ -132,3 +132,18 @@ it("checks the owner lease before unlink and never follows a replaced parent", a
 	await expect(retireMemoryHead(db, workspace, checkpoint, () => {})).rejects.toThrow();
 	expect(readFileSync(peerFile, "utf8")).toBe(peer);
 });
+
+it("refuses retirement inside a transaction and accepts a missing agent directory after commit", async () => {
+	db.exec("BEGIN IMMEDIATE");
+	try {
+		await expect(retireMemoryHead(db, workspace, checkpoint, () => {})).rejects.toThrow("committed artifact plan");
+		expect(readFileSync(canonical, "utf8")).toBe(owned);
+	} finally {
+		db.exec("ROLLBACK");
+	}
+	rmSync(join(workspace, "agents", "victim"), { recursive: true });
+	expect(await retireMemoryHead(db, workspace, checkpoint, () => {})).toEqual({
+		artifactKey,
+		outcome: "already-absent",
+	});
+});
