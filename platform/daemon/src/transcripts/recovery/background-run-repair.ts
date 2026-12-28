@@ -42,11 +42,12 @@ export async function purgeBackgroundSessions(
 			preview: sessions.map(({ sessionKey }) => sessionKey),
 			totalMatching: total,
 		};
+	if (!ctx.principal) throw new Error("Background transcript purge requires an authenticated principal");
 	limiter.record(ACTION);
 	const deadline = Date.now() + PURGE_DEADLINE_MS;
 	let affected = 0;
 	for (const session of sessions) {
-		if (await purgeSessionTranscript({ agentId: options.agentId, ...session, changedBy: ctx.actor }, deadline))
+		if (await purgeSessionTranscript({ ...session, principal: ctx.principal, changedBy: ctx.actor }, deadline))
 			affected += 1;
 	}
 	const { total: remaining } = await backgroundRunSessions(options.agentId, directories, 1);

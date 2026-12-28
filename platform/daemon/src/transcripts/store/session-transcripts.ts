@@ -466,6 +466,41 @@ function purgeSessionTranscriptRowsInTx(db: WriteDb, input: TranscriptDeleteInpu
 		.run(input.agentId, ...sessionKeyForms(input.sessionKey)).changes;
 }
 
+function detachTranscriptLineage(
+	db: WriteDb,
+	input: TranscriptDeleteInput,
+	project: string | null,
+	generation: number,
+	limit: number,
+	deadlineAt: number,
+	admitHard?: boolean,
+) {
+	const principal = input.principal;
+	if (!principal) throw new Error("Transcript deletion requires an authenticated principal");
+	return domainParentCall(
+		db,
+		"lineage.detachTranscript",
+		{
+			requestId: crypto.randomUUID(),
+			now: new Date().toISOString(),
+			deadlineMs: Math.max(1, deadlineAt - Date.now()),
+			actor: { kind: "principal", principal },
+			target: {
+				kind: "agent",
+				scope: { agentId: input.agentId, project, sessionKey: input.sessionKey, compartmentId: null },
+			},
+		},
+		{
+			sessionKey: input.sessionKey,
+			generation,
+			changedBy: input.changedBy,
+			purge: input.purge,
+			admitHard,
+			page: { limit, cursor: null },
+		},
+	);
+}
+
 export function deleteSessionTranscriptInTx(
 	db: WriteDb,
 	input: TranscriptDeleteInput,
@@ -495,6 +530,7 @@ export function deleteSessionTranscriptInTx(
 	if (!found || (input.project !== undefined && found.project !== input.project)) return { status: "not_found" };
 	const generation = previous?.generation ?? 1;
 	if (input.generation !== undefined && input.generation !== generation) return { status: "conflict", generation };
+	if (input.principal) detachTranscriptLineage(db, input, found.project, generation, 1, deadlineAt, input.hard);
 	const scope = [input.agentId, input.sessionKey, generation];
 	if (previous?.receipt_generation !== generation) {
 		const counts = { transcripts: Number(Boolean(stored)) };
@@ -586,21 +622,7 @@ export function deleteSessionTranscriptInTx(
 				"UPDATE session_transcript_deletions SET phase = 'memories' WHERE agent_id = ? AND session_key = ? AND receipt_generation = ?",
 			).run(...scope);
 		}
-		const lineage = domainParentCall(
-			db,
-			"lineage.detachTranscript",
-			{
-				requestId: crypto.randomUUID(),
-				now: new Date().toISOString(),
-				deadlineMs: Math.max(1, deadlineAt - Date.now()),
-				actor: { kind: "principal", principal: input.principal },
-				target: {
-					kind: "agent",
-					scope: { agentId: input.agentId, project: row.project, sessionKey: input.sessionKey, compartmentId: null },
-				},
-			},
-			{ sessionKey: input.sessionKey, generation, changedBy: input.changedBy, page: { limit: budget, cursor: null } },
-		);
+		const lineage = detachTranscriptLineage(db, input, row.project, generation, budget, deadlineAt);
 		const updated = transcriptDeletion(db, input.agentId, input.sessionKey);
 		if (!updated) throw new Error("Deletion state disappeared");
 		if (!lineage.complete) return deletionResult(updated);
