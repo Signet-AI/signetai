@@ -995,8 +995,10 @@ export async function readHookUploadTranscript(
 	const chunks = async (snapshot: Snapshot, generation: number, length: number): Promise<void> => {
 		const scope = { ...hookUploadScope(snapshot), generation, signal };
 		for (let offset = 0; offset < length; ) {
-			const bytes = await hookUploadStaging.read(scope, offset, Math.min(65536, length - offset));
-			append(Buffer.from(bytes));
+			const expected = Math.min(65536, length - offset);
+			const bytes = await hookUploadStaging.read(scope, offset, expected);
+			if (bytes.length !== expected) throw new Error("Transcript upload snapshot chunk is truncated");
+			append(bytes);
 			offset += bytes.length;
 		}
 	};

@@ -2121,13 +2121,13 @@ describe("transcript capture worker", () => {
 		).toEqual({ attempts: 1 });
 	});
 
-	it.each(["line", "conversation"])(
+	it.each(["first line", "line", "conversation"])(
 		"refuses an oversized %s once and reports it in capture status",
 		async (kind) => {
 			const path = join(sources, `${kind}-limit.jsonl`);
 			const half = "x".repeat(32 * 1024 * 1024);
-			writeFileSync(path, SESSION_META_LINE);
-			if (kind === "line") {
+			writeFileSync(path, kind === "first line" ? "" : SESSION_META_LINE);
+			if (kind !== "conversation") {
 				appendFileSync(path, '{"padding":"');
 				appendFileSync(path, half);
 				appendFileSync(path, half);
