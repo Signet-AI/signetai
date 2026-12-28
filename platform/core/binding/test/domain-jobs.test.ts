@@ -181,6 +181,33 @@ test("operator repair requeues, cancels and archives only matching scoped jobs",
 		const filter = { ids: ["replace", "foreign"], errorPattern: "fixture" };
 		const audit = { actor: "operator", actorType: "operator", reason: "repair fixture" } as const;
 		const page = { limit: 10, cursor: null };
+		expect(() =>
+			domainCall(handle, "job.requeue", {
+				...admin,
+				requestId: "mismatched-repair-reader",
+				input: {
+					audit,
+					page,
+					filter: {
+						...filter,
+						readScope: {
+							principal: {
+								kind: "legacy",
+								credential: { kind: "token", id: "other-operator" },
+								role: "admin",
+								permissions: ["admin", "recall"],
+								boundAgentId: null,
+								allowedProjects: null,
+							},
+							now,
+							requestedReach: { kind: "own", agentId: scope.agentId },
+							projects: null,
+						},
+					},
+				},
+			}),
+		).toThrow("AUTHORITY_CHANGED: operation authority changed");
+		expect(db.prepare("SELECT status FROM memory_jobs WHERE id='replace'").get()).toEqual({ status: "dead" });
 		expect(
 			domainCall(handle, "job.requeue", {
 				...admin,

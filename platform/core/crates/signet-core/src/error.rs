@@ -27,7 +27,7 @@ pub enum Error {
     WorkspaceLock(String),
     #[error("classified destination")]
     ClassifiedDestination,
-    #[error("AUTHORITY_CHANGED: permissions changed while the export was open")]
+    #[error("AUTHORITY_CHANGED: operation authority changed")]
     AuthorityChanged,
     #[error("{}", .0.code())]
     Isolation(crate::isolation_contract::IsolationErrorCode),
