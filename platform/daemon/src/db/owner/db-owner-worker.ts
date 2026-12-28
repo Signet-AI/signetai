@@ -1897,7 +1897,8 @@ export function runDbOwnerWorker(): void {
 				context.committed = result.publication === "completed";
 				return result;
 			}
-			const command = nativeHeadCommitCommand(db, request.input, job.id, now);
+			if (request.action !== "commit") throw new Error("Unsupported memory head action");
+			const command = nativeHeadCommitCommand(db, request.input, `${authorityInstance}:${job.id}`, now);
 			const committed = domainCall(coreHandle, command.op, command.payload, ownerAdmission(command, job));
 			context.committed = true;
 			if (committed.code === "INVALID_HEAD") return { ...committed, ...memoryHeadInputError(request.input) };
