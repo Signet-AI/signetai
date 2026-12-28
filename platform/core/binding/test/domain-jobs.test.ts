@@ -140,6 +140,117 @@ test("board projection deletion atomically removes recipient progress and fences
 	}
 });
 
+test("board recovery after reopen projects only the remaining recipient", () => {
+	const root = mkdtempSync(join(tmpdir(), "board-partial-restart-"));
+	const path = join(root, "memory.db");
+	const boardTarget = { kind: "agent", scope: { ...scope, project: null } } as const;
+	const scheduler = { kind: "scheduler" } as const;
+	const firstRecipient = "first-recipient";
+	const later = "2026-12-27T00:02:00.000Z";
+	try {
+		const before = open(path, { networkFilesystem: false, now });
+		try {
+			const db = before.connection();
+			for (const id of [scope.agentId, firstRecipient]) {
+				db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'shared',?,?)").run(
+					id,
+					id,
+					now,
+					now,
+				);
+			}
+			db.prepare(
+				"INSERT INTO board_threads(id,topic_slug,title,author_agent_id,created_at,updated_at,last_post_at) VALUES ('t','topics','title',?,?,?,?)",
+			).run(firstRecipient, now, now, now);
+			db.prepare(
+				"INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at) VALUES ('post',1,'t',?,'post body',?)",
+			).run(scope.agentId, now);
+			const grant = domainCall(before, "job.leaseBoardProjection", {
+				...head,
+				requestId: "lease-before",
+				target: boardTarget,
+				actor: scheduler,
+				input: { lease: { token: "before", expiresAt } },
+			});
+			if (!grant) throw new Error("expected first projection lease");
+			expect(grant.recipients).toEqual([firstRecipient, scope.agentId]);
+			const apply = {
+				...head,
+				requestId: "apply-before",
+				target: boardTarget,
+				actor: { kind: "continuation", continuation: { kind: "board", lease: grant.lease } } as const,
+				input: { recipientAgentId: firstRecipient, artifact: grant.artifact },
+			};
+			expect(domainCall(before, "job.applyBoardRecipient", apply).changed).toBe(1);
+		} finally {
+			before.close();
+		}
+		const after = open(path, { networkFilesystem: false, now: later });
+		try {
+			const recover = {
+				...head,
+				now: later,
+				requestId: "recover-after",
+				target: boardTarget,
+				actor: scheduler,
+				input: { page: { limit: 10, cursor: null } },
+			};
+			expect(
+				domainCall(after, "job.recoverBoardProjections", {
+					...recover,
+					requestId: "wrong-project",
+					target,
+				}).changed,
+			).toBe(0);
+			expect(domainCall(after, "job.recoverBoardProjections", recover).changed).toBe(1);
+			const grant = domainCall(after, "job.leaseBoardProjection", {
+				...head,
+				now: later,
+				requestId: "lease-after",
+				target: boardTarget,
+				actor: scheduler,
+				input: { lease: { token: "after", expiresAt: "2026-12-27T00:03:00.000Z" } },
+			});
+			if (!grant) throw new Error("expected recovered projection lease");
+			expect(grant.lease.generation).toBe(2);
+			expect(grant.recipients).toEqual([scope.agentId]);
+			const continuation = {
+				...head,
+				now: later,
+				target: boardTarget,
+				actor: { kind: "continuation", continuation: { kind: "board", lease: grant.lease } } as const,
+			};
+			expect(
+				domainCall(after, "job.applyBoardRecipient", {
+					...continuation,
+					requestId: "apply-after",
+					input: { recipientAgentId: scope.agentId, artifact: grant.artifact },
+				}).changed,
+			).toBe(1);
+			expect(
+				domainCall(after, "job.settleBoardProjection", {
+					...continuation,
+					requestId: "settle-after",
+					input: { outcome: { kind: "completed" } },
+				}).status,
+			).toBe("completed");
+			expect(
+				after
+					.connection()
+					.prepare("SELECT agent_id, count(*) AS count FROM memory_artifacts GROUP BY agent_id ORDER BY agent_id")
+					.all(),
+			).toEqual([
+				{ agent_id: firstRecipient, count: 1 },
+				{ agent_id: scope.agentId, count: 1 },
+			]);
+		} finally {
+			after.close();
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("expired prospective hint leases cannot settle after reallocation", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
