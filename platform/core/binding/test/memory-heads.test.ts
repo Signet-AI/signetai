@@ -127,6 +127,47 @@ test("head support matches rendered transcript evidence, not excluded records or
 	}
 });
 
+test("Dreaming head finalization rejects invalid evidence atomically and records its native result", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO memories(id,agent_id,memory_kind,type,visibility,content,created_at,updated_at)
+			VALUES ('memo','default','episodic','fact','private','Meeting is Tuesday.',?,?)`).run(now, now);
+		db.exec(`INSERT INTO dreaming_passes(id,agent_id,mode,status,scope_key,runbook_json)
+			VALUES('pass','default','incremental-content','running','default','{"existing":true}')`);
+		const finalize = (quote: string) =>
+			domainParentCall(db, "head.finalizeDreaming", header("finalize"), {
+				head: {
+					passId: "pass",
+					entries: [{ entryId: "meeting", text: "Tuesday", support: [{ source_ref: "memory:memo", quote }] }],
+				},
+				threads: [],
+			});
+		const state = () => db.prepare("SELECT status,runbook_json FROM dreaming_passes WHERE id='pass'").get();
+		const before = state();
+		expect(() =>
+			db
+				.transaction(() => {
+					db.exec("UPDATE dreaming_passes SET runbook_json='{}' WHERE id='pass'");
+					finalize("Wednesday");
+				})
+				.immediate(),
+		).toThrow("INVALID_PROVENANCE");
+		expect(state()).toEqual(before);
+		expect(db.transaction(() => finalize("Tuesday")).immediate()).toMatchObject({
+			revision: 1,
+			status: "current",
+			content: "- Tuesday",
+		});
+		expect(state()).toMatchObject({ status: "running", runbook_json: expect.stringContaining('"code":"COMMITTED"') });
+		expect(
+			db.prepare("SELECT json_extract(runbook_json,'$.existing') AS kept FROM dreaming_passes WHERE id='pass'").get(),
+		).toEqual({ kept: 1 });
+	} finally {
+		handle.close();
+	}
+});
+
 test("thread publication derives scope from its live summary and rolls back with the parent", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

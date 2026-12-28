@@ -10,9 +10,59 @@ use crate::isolation_contract::IsolationErrorCode;
 use crate::{Error, Params, Result, Value};
 
 parent_kernels! {
-    "head.finalizeDreaming", finalize_dreaming_heads_in_tx, DreamingHeadEffects, Option<HeadRevision>, "finalize_dreaming_heads";
+    "head.finalizeDreaming", finalize_dreaming_heads_in_tx, DreamingHeadEffects, Option<HeadRevision>, "finalize_dreaming_heads", finalize_heads;
     "head.upsertThread", upsert_thread_in_tx, ThreadHead, ChangedRows, "upsert_thread", upsert_thread;
     "head.unlinkThread", unlink_thread_in_tx, ThreadNode, ChangedRows, "unlink_thread", unlink_thread;
+}
+
+fn finalize_heads(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &DreamingHeadEffects,
+) -> Result<Option<HeadRevision>> {
+    if !permit
+        .principal()
+        .is_some_and(|authority| authority.local())
+    {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
+    }
+    if input.threads.len() > 200 {
+        return Err(Error::LimitExceeded("Dreaming thread heads".into()));
+    }
+    let Some(head) = &input.head else {
+        for thread in &input.threads {
+            upsert_thread_in_tx(tx, permit, thread)?;
+        }
+        return Ok(None);
+    };
+    let scope = permit.scope()?;
+    revisions::authorize_head(tx, permit, head)?;
+    if tx.query("SELECT 1 FROM dreaming_passes WHERE id=? AND agent_id=? AND compartment_id IS ? AND status='running'",
+        Params::Positional(&[head.pass_id.as_str().into(),scope.agent_id.as_str().into(),scope.compartment_id.into()]))?.is_empty() {
+        return Err(Error::Isolation(IsolationErrorCode::AgentNotPermitted));
+    }
+    for thread in &input.threads {
+        upsert_thread_in_tx(tx, permit, thread)?;
+    }
+    let committed = revisions::commit_head(tx, permit, head)?;
+    if !committed.ok {
+        return Err(Error::Invalid(format!(
+            "Content pass finalization requires a successful memory-head commit ({}): {}",
+            committed.code.as_deref().unwrap_or("unknown"),
+            committed.error.as_deref().unwrap_or("commit was rejected")
+        )));
+    }
+    let manifest =
+        serde_json::to_string(&committed).map_err(|error| Error::Invalid(error.to_string()))?;
+    tx.execute("UPDATE dreaming_passes SET runbook_json=json_set(
+        CASE WHEN json_valid(runbook_json) THEN CASE WHEN json_type(runbook_json)='object' THEN runbook_json ELSE '{}' END ELSE '{}' END,
+        '$.memoryHead',json(?)) WHERE id=? AND agent_id=?",
+        Params::Positional(&[manifest.into(),head.pass_id.as_str().into(),scope.agent_id.as_str().into()]))?;
+    let partition = revisions::Partition {
+        agent_id: scope.agent_id.clone(),
+        compartment_id: scope.compartment_id,
+    };
+    revisions::snapshot(tx, &partition, committed.revision).map(Some)
 }
 
 fn thread_scope<'a>(permit: &'a Permit, node: &ThreadNode) -> Result<&'a DomainScope> {

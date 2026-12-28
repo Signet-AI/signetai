@@ -296,9 +296,13 @@ pub(super) fn authorize_commit(
     permit: &Permit,
     input: &CommitMemoryHeadPayload,
 ) -> Result<()> {
+    authorize_head(tx, permit, &input.input)
+}
+
+pub(super) fn authorize_head(tx: &mut Tx<'_>, permit: &Permit, input: &HeadCommit) -> Result<()> {
     let scope = permit.scope()?;
     check_agent(scope)?;
-    let partition = pass_partition(tx, scope, &input.input.pass_id)?;
+    let partition = pass_partition(tx, scope, &input.pass_id)?;
     if partition.compartment_id != scope.compartment_id {
         return Err(Error::Isolation(IsolationErrorCode::CompartmentMismatch));
     }
@@ -313,7 +317,11 @@ pub(super) fn commit(
     commit_head(tx, permit, &payload.input)
 }
 
-fn commit_head(tx: &mut Tx<'_>, permit: &Permit, input: &HeadCommit) -> Result<HeadCommitResult> {
+pub(super) fn commit_head(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &HeadCommit,
+) -> Result<HeadCommitResult> {
     let target = permit.scope()?;
     let partition = Partition {
         agent_id: target.agent_id.clone(),
@@ -524,7 +532,7 @@ pub(super) fn authorize_read(
     Ok(())
 }
 
-fn active_entries(
+pub(super) fn active_entries(
     tx: &mut Tx<'_>,
     partition: &Partition,
     revision: i64,
@@ -609,8 +617,28 @@ pub(super) fn read(
     {
         return Err(Error::Isolation(IsolationErrorCode::CompartmentMismatch));
     }
-    let head = current_head(tx, &partition)?;
-    if let Some(revision) = input.revision
+    let mut head = snapshot(tx, &partition, input.revision)?;
+    if input.pass_id.is_some() {
+        let scope = partition.scope(tx)?;
+        head.readable_entries = readable_entries(tx, &partition, &scope)?
+            .into_iter()
+            .filter(|entry| reader_allows(reader, entry.compartment_id))
+            .collect();
+        let entries =
+            committed_entries(tx, &partition, &scope, head.revision_id.as_deref())?.entries;
+        head.committed_tokens = Some(tokens(&render(&entries))?);
+        head.committed_entries = Some(entries);
+    }
+    Ok(head)
+}
+
+pub(super) fn snapshot(
+    tx: &mut Tx<'_>,
+    partition: &Partition,
+    revision: Option<u64>,
+) -> Result<HeadRevision> {
+    let head = current_head(tx, partition)?;
+    if let Some(revision) = revision
         && Some(revision) != u64::try_from(head.revision).ok()
     {
         return Err(Error::Isolation(IsolationErrorCode::NotFound));
@@ -618,24 +646,12 @@ pub(super) fn read(
     let publication=if head.current && partition.compartment_id.is_none() && !tx.query("SELECT 1 FROM memory_head_publications WHERE agent_id=? AND revision=? AND compartment_id IS NULL AND status='pending' LIMIT 1",
         Params::Positional(&[partition.agent_id.as_str().into(),head.revision.into()]))?.is_empty() { Some(PublicationState::Pending) } else { None };
     let entries = if head.current {
-        active_entries(tx, &partition, head.revision)?
+        active_entries(tx, partition, head.revision)?
     } else {
         vec![]
     };
-    let (readable, committed, committed_tokens) = if input.pass_id.is_some() {
-        let scope = partition.scope(tx)?;
-        let readable = readable_entries(tx, &partition, &scope)?
-            .into_iter()
-            .filter(|entry| reader_allows(reader, entry.compartment_id))
-            .collect();
-        let entries = committed_entries(tx, &partition, &scope, head.id.as_deref())?.entries;
-        let count = tokens(&render(&entries))?;
-        (readable, Some(entries), Some(count))
-    } else {
-        (vec![], None, None)
-    };
     Ok(HeadRevision {
-        agent_id: partition.agent_id,
+        agent_id: partition.agent_id.clone(),
         compartment_id: partition.compartment_id,
         revision: unsigned(head.revision)?,
         content: head.current.then_some(head.content),
@@ -647,11 +663,11 @@ pub(super) fn read(
         },
         revision_id: head.id,
         entries,
-        readable_entries: readable,
+        readable_entries: vec![],
         max_tokens: MAX_TOKENS,
         tokens: head.tokens,
         publication,
-        committed_entries: committed,
-        committed_tokens,
+        committed_entries: None,
+        committed_tokens: None,
     })
 }
