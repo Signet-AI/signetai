@@ -1,4 +1,4 @@
-import { dreamingPassPartition } from "@signet/core-binding";
+import { domainParentCall, dreamingPassPartition } from "@signet/core-binding";
 import { compartmentForWrite } from "@signet/core-binding";
 import { z } from "zod";
 import { attempt as attemptRunbookJson } from "@signet/core";
@@ -323,8 +323,13 @@ import {
 import { type GraphHygieneCaps, getDreamingHygieneCandidatesInDb } from "../../ontology/graph/hygiene";
 import { logger } from "../../runtime/logging/logger";
 import { detectLocalTimeZone } from "../../config/memory-config";
-import { type MemoryHeadCommitInput, type MemoryHeadCommitter, readCuratedMemoryHead } from "../head/head";
-import { commitCuratedMemoryHeadInDb, memoryHeadInputError, withContentPassWrites } from "../head/owner";
+import {
+	type MemoryHeadCommitInput,
+	type MemoryHeadCommitter,
+	nativeHeadInput,
+	readCuratedMemoryHead,
+} from "../head/head";
+import { memoryHeadInputError, withContentPassWrites } from "../head/owner";
 import type { GraphWriteCaps } from "../../ontology/proposals/proposals";
 import { isPipelineTimeout, recordPipelineError } from "../../runtime/logging/pipeline-error";
 import { normalizePipelineCause, recordPipelineOperation } from "../../runtime/logging/pipeline-operation";
@@ -2478,7 +2483,6 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 	const partition = dreamingPassPartition(db, input.passId, input.agentId);
 	for (const scope of input.scopes) dreamingPassPartition(db, input.passId, scope);
 	const peerHeldEvidence = evidenceLeasedByOtherPassesInScopes(db, input.passId, input.scopes);
-	let memoryHeadResult: Record<string, unknown> | null = null;
 	withContentPassWrites(db, input.passId, () =>
 		writeDreamingTranscriptManifestInTx(db, {
 			passId: input.passId,
@@ -2498,30 +2502,25 @@ export function finalizeDreamingPassInDb(db: WriteDb, input: DbOwnerDreamingPass
 		if (commitInput.agentId !== input.agentId || commitInput.passId !== input.passId) {
 			throw new Error("Content pass memory-head commit does not match its finalizing pass");
 		}
-		memoryHeadResult = commitCuratedMemoryHeadInDb(db, commitInput);
-		if (memoryHeadResult.ok !== true) {
-			const code = typeof memoryHeadResult.code === "string" ? memoryHeadResult.code : "unknown";
-			const error = typeof memoryHeadResult.error === "string" ? memoryHeadResult.error : "commit was rejected";
-			throw new Error(`Content pass finalization requires a successful memory-head commit (${code}): ${error}`);
-		}
+		domainParentCall(
+			db,
+			"head.finalizeDreaming",
+			{
+				requestId: input.passId,
+				now: new Date().toISOString(),
+				deadlineMs: 60_000,
+				actor: { kind: "principal", principal: { kind: "local" } },
+				target: {
+					kind: "agent",
+					scope: { ...partition, project: null, sessionKey: null },
+				},
+			},
+			{ head: nativeHeadInput(commitInput), threads: [] },
+		);
 	} else if (input.memoryHeadCommitInput !== null) {
 		throw new Error("Only an incremental-content pass may commit the memory head");
 	}
 	recordRejectedDreamingEvidenceInTx(db, input.passId, input.rejectedEvidence as RejectedDreamingEvidence[]);
-	if (memoryHeadResult !== null) {
-		const row = db.prepare("SELECT runbook_json AS runbookJson FROM dreaming_passes WHERE id = ?").get(input.passId) as
-			| { runbookJson: string | null }
-			| undefined;
-		let manifest: Record<string, unknown> = {};
-		try {
-			const parsed = JSON.parse(row?.runbookJson ?? "{}");
-			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) manifest = parsed as Record<string, unknown>;
-		} catch {
-			manifest = {};
-		}
-		manifest.memoryHead = memoryHeadResult;
-		db.prepare("UPDATE dreaming_passes SET runbook_json = ? WHERE id = ?").run(JSON.stringify(manifest), input.passId);
-	}
 	if (input.mode !== "incremental-hygiene") {
 		const runbook = db
 			.prepare("SELECT runbook_json AS runbookJson FROM dreaming_passes WHERE id = ?")
