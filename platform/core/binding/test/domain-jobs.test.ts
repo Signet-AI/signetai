@@ -1,0 +1,427 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { domainCall, domainParentCall, maintenanceCall, open, type DomainScope } from "@signet/core-binding";
+
+const now = "2026-12-27T00:00:00.000Z";
+const expiresAt = "2026-12-27T00:01:00.000Z";
+const scope: DomainScope = { agentId: "worker-agent", project: "project-a", compartmentId: null, sessionKey: null };
+const principal = { kind: "local" } as const;
+const target = { kind: "agent", scope } as const;
+const head = { now, deadlineMs: 1_000 };
+
+test("document startup recovery honors existing caps after reopen", () => {
+	const root = mkdtempSync(join(tmpdir(), "document-lease-restart-"));
+	const path = join(root, "memory.db");
+	try {
+		const before = open(path, { networkFilesystem: false, now });
+		try {
+			const db = before.connection();
+			db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+				scope.agentId,
+				scope.agentId,
+				now,
+				now,
+			);
+			for (const cap of [1, 2]) {
+				const id = `interrupted-${cap}`;
+				db.prepare(
+					"INSERT INTO documents(id,source_type,raw_content,status,agent_id,project,created_at,updated_at) VALUES (?,'text','test','queued',?,?,?,?)",
+				).run(id, scope.agentId, scope.project, now, now);
+				db.prepare(
+					"INSERT INTO memory_jobs(id,document_id,job_type,status,max_attempts,created_at,updated_at) VALUES (?,?,'document_ingest','pending',?,?,?)",
+				).run(id, id, cap, now, now);
+				const grant = domainCall(before, "job.leaseDocument", {
+					...head,
+					requestId: `lease-${id}`,
+					actor: { kind: "scheduler" },
+					target,
+					input: { lease: { token: id, expiresAt } },
+				});
+				expect(grant).toMatchObject({ attempts: 1, attemptCap: cap });
+			}
+		} finally {
+			before.close();
+		}
+		const later = "2026-12-27T00:02:00.000Z";
+		const after = open(path, { networkFilesystem: false, now: later });
+		try {
+			const step = maintenanceCall(after, "recovery.startupStep", {
+				requestId: "recover-after-reopen",
+				now: later,
+				phase: "documents",
+				limit: 10,
+				principal: { kind: "workspaceMaintenance", operatorId: "startup-recovery", local: true },
+				recoveryEpoch: after.epoch,
+			});
+			expect(step.affected).toBe(2);
+			expect(
+				after.connection().prepare("SELECT status, attempts, max_attempts FROM memory_jobs ORDER BY id").all(),
+			).toEqual([
+				{ status: "dead", attempts: 1, max_attempts: 1 },
+				{ status: "pending", attempts: 1, max_attempts: 2 },
+			]);
+			const grant = domainCall(after, "job.leaseDocument", {
+				...head,
+				now: later,
+				requestId: "resumed",
+				actor: { kind: "scheduler" },
+				target,
+				input: { lease: { token: "new", expiresAt: "2026-12-27T00:03:00.000Z" } },
+			});
+			expect(grant).toMatchObject({ attempts: 2, attemptCap: 2, lease: { targetId: "interrupted-2", generation: 2 } });
+		} finally {
+			after.close();
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("board projection deletion atomically removes recipient progress and fences stale work", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'shared',?,?)").run(
+			scope.agentId,
+			scope.agentId,
+			now,
+			now,
+		);
+		db.prepare(
+			"INSERT INTO board_threads(id,topic_slug,title,author_agent_id,created_at,updated_at,last_post_at) VALUES ('t','topics','title',?,?,?,?)",
+		).run(scope.agentId, now, now, now);
+		db.prepare(
+			"INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at) VALUES ('post',1,'t',?,'post body',?)",
+		).run(scope.agentId, now);
+		const boardScope = { ...scope, project: null };
+		const granted = domainCall(handle, "job.leaseBoardProjection", {
+			...head,
+			requestId: "board-lease",
+			target: { kind: "agent", scope: boardScope },
+			actor: { kind: "scheduler" },
+			input: { lease: { token: "board", expiresAt } },
+		});
+		if (!granted) throw new Error("expected board projection lease");
+		const apply = {
+			...head,
+			requestId: "apply",
+			target: { kind: "agent", scope: boardScope } as const,
+			actor: { kind: "continuation", continuation: { kind: "board", lease: granted.lease } } as const,
+			input: { recipientAgentId: scope.agentId, artifact: granted.artifact },
+		};
+		expect(() =>
+			domainCall(handle, "job.applyBoardRecipient", {
+				...apply,
+				input: { ...apply.input, recipientAgentId: "outsider" },
+			}),
+		).toThrow();
+		expect(domainCall(handle, "job.applyBoardRecipient", apply).changed).toBe(1);
+		expect(db.prepare("SELECT count(*) n FROM board_projection_recipients").get()).toEqual({ n: 1 });
+		const deletion = {
+			...head,
+			requestId: "delete",
+			target: apply.target,
+			actor: { kind: "principal", principal } as const,
+		};
+		db.transaction(() => {
+			expect(
+				domainParentCall(db, "job.cancelBoardProjection", deletion, { threadId: "t", postIds: ["post"] }).changed,
+			).toBe(1);
+			db.prepare("DELETE FROM board_posts WHERE id = 'post'").run();
+			db.prepare("DELETE FROM board_threads WHERE id = 't'").run();
+		})();
+		expect(() => domainCall(handle, "job.applyBoardRecipient", { ...apply, requestId: "late-apply" })).toThrow();
+		expect(db.prepare("SELECT count(*) n FROM board_projection_recipients").get()).toEqual({ n: 0 });
+		expect(db.prepare("SELECT count(*) n FROM memory_artifacts").get()).toEqual({ n: 0 });
+	} finally {
+		handle.close();
+	}
+});
+
+test("board recovery after reopen projects only the remaining recipient", () => {
+	const root = mkdtempSync(join(tmpdir(), "board-partial-restart-"));
+	const path = join(root, "memory.db");
+	const boardTarget = { kind: "agent", scope: { ...scope, project: null } } as const;
+	const scheduler = { kind: "scheduler" } as const;
+	const firstRecipient = "first-recipient";
+	const later = "2026-12-27T00:02:00.000Z";
+	try {
+		const before = open(path, { networkFilesystem: false, now });
+		try {
+			const db = before.connection();
+			for (const id of [scope.agentId, firstRecipient]) {
+				db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'shared',?,?)").run(
+					id,
+					id,
+					now,
+					now,
+				);
+			}
+			db.prepare(
+				"INSERT INTO board_threads(id,topic_slug,title,author_agent_id,created_at,updated_at,last_post_at) VALUES ('t','topics','title',?,?,?,?)",
+			).run(firstRecipient, now, now, now);
+			db.prepare(
+				"INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at) VALUES ('post',1,'t',?,'post body',?)",
+			).run(scope.agentId, now);
+			const grant = domainCall(before, "job.leaseBoardProjection", {
+				...head,
+				requestId: "lease-before",
+				target: boardTarget,
+				actor: scheduler,
+				input: { lease: { token: "before", expiresAt } },
+			});
+			if (!grant) throw new Error("expected first projection lease");
+			expect(grant.recipients).toEqual([firstRecipient, scope.agentId]);
+			const apply = {
+				...head,
+				requestId: "apply-before",
+				target: boardTarget,
+				actor: { kind: "continuation", continuation: { kind: "board", lease: grant.lease } } as const,
+				input: { recipientAgentId: firstRecipient, artifact: grant.artifact },
+			};
+			expect(domainCall(before, "job.applyBoardRecipient", apply).changed).toBe(1);
+		} finally {
+			before.close();
+		}
+		const after = open(path, { networkFilesystem: false, now: later });
+		try {
+			const recover = {
+				...head,
+				now: later,
+				requestId: "recover-after",
+				target: boardTarget,
+				actor: scheduler,
+				input: { page: { limit: 10, cursor: null } },
+			};
+			expect(
+				domainCall(after, "job.recoverBoardProjections", {
+					...recover,
+					requestId: "wrong-project",
+					target,
+				}).changed,
+			).toBe(0);
+			expect(domainCall(after, "job.recoverBoardProjections", recover).changed).toBe(1);
+			const grant = domainCall(after, "job.leaseBoardProjection", {
+				...head,
+				now: later,
+				requestId: "lease-after",
+				target: boardTarget,
+				actor: scheduler,
+				input: { lease: { token: "after", expiresAt: "2026-12-27T00:03:00.000Z" } },
+			});
+			if (!grant) throw new Error("expected recovered projection lease");
+			expect(grant.lease.generation).toBe(2);
+			expect(grant.recipients).toEqual([scope.agentId]);
+			const continuation = {
+				...head,
+				now: later,
+				target: boardTarget,
+				actor: { kind: "continuation", continuation: { kind: "board", lease: grant.lease } } as const,
+			};
+			expect(
+				domainCall(after, "job.applyBoardRecipient", {
+					...continuation,
+					requestId: "apply-after",
+					input: { recipientAgentId: scope.agentId, artifact: grant.artifact },
+				}).changed,
+			).toBe(1);
+			expect(
+				domainCall(after, "job.settleBoardProjection", {
+					...continuation,
+					requestId: "settle-after",
+					input: { outcome: { kind: "completed" } },
+				}).status,
+			).toBe("completed");
+			expect(
+				after
+					.connection()
+					.prepare("SELECT agent_id, count(*) AS count FROM memory_artifacts GROUP BY agent_id ORDER BY agent_id")
+					.all(),
+			).toEqual([
+				{ agent_id: firstRecipient, count: 1 },
+				{ agent_id: scope.agentId, count: 1 },
+			]);
+		} finally {
+			after.close();
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("expired prospective hint leases cannot settle after reallocation", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+			scope.agentId,
+			scope.agentId,
+			now,
+			now,
+		);
+		db.prepare(
+			"INSERT INTO memories(id,type,content,agent_id,project,created_at,updated_at,visibility) VALUES ('memory','fact','fact to index',?,?,?,?,'private')",
+		).run(scope.agentId, scope.project, now, now);
+		const enqueue = {
+			...head,
+			requestId: "enqueue",
+			actor: { kind: "principal", principal } as const,
+			target,
+			input: { memory: { id: "memory", version: 1 }, attemptCap: 3 },
+		};
+		const job = domainCall(handle, "job.enqueueHints", enqueue);
+		expect(domainCall(handle, "job.enqueueHints", enqueue)).toEqual(job);
+		const scheduler = { kind: "scheduler" } as const;
+		const lease = domainCall(handle, "job.leaseHints", {
+			...head,
+			requestId: "lease-1",
+			target,
+			actor: scheduler,
+			input: { lease: { token: "one", expiresAt } },
+		});
+		if (!lease) throw new Error("expected first lease");
+		const later = "2026-12-27T00:02:00.000Z";
+		expect(
+			domainCall(handle, "job.recoverHints", {
+				...head,
+				now: later,
+				requestId: "recover",
+				target,
+				actor: scheduler,
+				input: { page: { limit: 1, cursor: null } },
+			}).changed,
+		).toBe(1);
+		const replacement = domainCall(handle, "job.leaseHints", {
+			...head,
+			now: later,
+			requestId: "lease-2",
+			target,
+			actor: scheduler,
+			input: { lease: { token: "two", expiresAt: "2026-12-27T00:03:00.000Z" } },
+		});
+		if (!replacement) throw new Error("expected replacement lease");
+		const settlement = {
+			...head,
+			now: later,
+			requestId: "settle",
+			target,
+			actor: { kind: "continuation", continuation: { kind: "hints", lease: replacement.lease } } as const,
+			input: { hints: ["What fact should I remember?"] },
+		};
+		expect(() =>
+			domainCall(handle, "job.settleHints", {
+				...settlement,
+				actor: { kind: "continuation", continuation: { kind: "hints", lease: lease.lease } },
+			}),
+		).toThrow();
+		expect(db.prepare("SELECT hint FROM memory_hints").all()).toEqual([]);
+		const result = domainCall(handle, "job.settleHints", settlement);
+		expect(result.status).toBe("completed");
+		expect(domainCall(handle, "job.settleHints", settlement)).toEqual(result);
+		expect(db.prepare("SELECT hint, agent_id FROM memory_hints").all()).toEqual([
+			{ hint: "What fact should I remember?", agent_id: scope.agentId },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+for (const cap of [1, 2, 3]) {
+	test(`document admission and settlement honor the persisted attempt cap ${cap}`, () => {
+		const handle = open(":memory:", { now, networkFilesystem: false });
+		try {
+			const db = handle.connection();
+			db.prepare("INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES (?,?,'isolated',?,?)").run(
+				scope.agentId,
+				scope.agentId,
+				now,
+				now,
+			);
+			const admission = {
+				...head,
+				requestId: "admit",
+				target,
+				actor: { kind: "principal", principal } as const,
+				input: {
+					input: {
+						id: "doc",
+						source: { sourceType: "text", url: null, content: "stored text" } as const,
+						title: null,
+						connectorId: null,
+						contentType: "text/plain",
+						metadataJson: null,
+						author: { userId: null, credential: "local" },
+						writeScope: { agentId: scope.agentId, sessionKey: null, sourceId: "doc" },
+						scope: {
+							principal,
+							now,
+							requestedReach: { kind: "own", agentId: scope.agentId } as const,
+							projects: ["project-a"],
+						},
+						attemptCap: cap,
+					},
+				},
+			};
+			const admitted = domainCall(handle, "job.admitDocument", admission);
+			expect(admitted).toMatchObject({ id: "doc", status: "queued", deduplicated: false });
+			expect(domainCall(handle, "job.admitDocument", admission)).toEqual(admitted);
+			expect(db.prepare("SELECT max_attempts FROM memory_jobs").get()).toEqual({ max_attempts: cap });
+
+			for (let i = 1; i <= cap; i++) {
+				const request = {
+					...head,
+					requestId: `lease-${i}`,
+					target,
+					actor: { kind: "scheduler" } as const,
+					input: { lease: { token: `token-${i}`, expiresAt }, maxAttempts: 1 },
+				};
+				const granted = domainCall(handle, "job.leaseDocument", request);
+				expect(granted).toMatchObject({ attempts: i, attemptCap: cap, scope });
+				if (!granted) throw new Error("expected eligible document to be leased");
+				expect(domainCall(handle, "job.leaseDocument", request)).toEqual(granted);
+				const continuation = {
+					kind: "continuation",
+					continuation: { kind: "document", lease: granted.lease },
+				} as const;
+				if (i === 1) {
+					const advancing = {
+						...head,
+						requestId: "advance",
+						target,
+						actor: continuation,
+						input: { stage: { kind: "extracting" } as const },
+					};
+					expect(() =>
+						domainCall(handle, "job.advanceDocument", {
+							...advancing,
+							target: { ...target, scope: { ...scope, agentId: "outsider" } },
+						}),
+					).toThrow();
+					expect(domainCall(handle, "job.advanceDocument", advancing)).toEqual({ changed: 1 });
+					expect(db.prepare("SELECT status FROM documents WHERE id = 'doc'").get()).toEqual({ status: "extracting" });
+				}
+				const settle = {
+					...head,
+					requestId: `fail-${i}`,
+					target,
+					actor: { kind: "continuation", continuation: { kind: "document", lease: granted.lease } } as const,
+					input: { outcome: { kind: "failed", reason: "Empty content", permanent: false } as const },
+				};
+				expect(() =>
+					domainCall(handle, "job.settleDocument", {
+						...settle,
+						target: { ...target, scope: { ...scope, project: "wrong" } },
+					}),
+				).toThrow();
+				const result = domainCall(handle, "job.settleDocument", settle);
+				expect(result.status).toBe(i === cap ? "dead" : "pending");
+				expect(domainCall(handle, "job.settleDocument", settle)).toEqual(result);
+			}
+			expect(db.prepare("SELECT attempts, status FROM memory_jobs").get()).toEqual({ attempts: cap, status: "dead" });
+		} finally {
+			handle.close();
+		}
+	});
+}
