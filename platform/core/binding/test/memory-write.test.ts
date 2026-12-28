@@ -51,8 +51,17 @@ test("remember registers the exact local agent only if its memory write commits"
 			});
 		expect(() => remember("failed-remember-agent", "no-such-memory")).toThrow("not_found");
 		expect(agent("failed-remember-agent")).toBeNull();
-		expect(remember("new-remember-agent").memories).toHaveLength(1);
+		db.core("shards.fts_prepare_writer", {});
+		const saved = remember("new-remember-agent");
+		expect(saved.memories).toHaveLength(1);
 		expect(agent("new-remember-agent")).toEqual({ id: "new-remember-agent", read_policy: "isolated" });
+		expect(
+			db
+				.prepare(`SELECT k.agent_id FROM fts_shard_members f
+				JOIN fts_shard_keys k ON k.id=f.partition_id AND k.retired_generation IS NULL
+				JOIN memories m ON m.rowid=f.rowid WHERE f.base='memories_fts' AND m.id=?`)
+				.get(saved.memories[0]?.id ?? ""),
+		).toEqual({ agent_id: "new-remember-agent" });
 	} finally {
 		handle.close();
 	}

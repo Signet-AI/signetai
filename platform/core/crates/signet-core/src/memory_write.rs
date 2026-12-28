@@ -1434,6 +1434,7 @@ fn remember(
             .then_some(true);
         } else {
             remember_metadata(tx, permit, input, &memory.id, comp, false)?;
+            crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
         }
         saved.memories.push(memory);
         saved.deduplicated = true;
@@ -1527,6 +1528,7 @@ fn remember(
     if let (Some(source), Some(transcript)) = (source, request.transcript.as_ref()) {
         attach_remember_transcript(tx, permit, source, transcript, &author)?;
     }
+    crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
     Ok(saved)
 }
 
