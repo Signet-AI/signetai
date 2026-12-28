@@ -12,6 +12,8 @@ import {
 	type ReaderInput,
 } from "@signet/core-binding";
 
+import { unwiredDomain } from "./domain-registry-fixture";
+
 const now = "2026-12-19T12:00:00.000Z";
 const later = "2027-06-01T00:00:00.000Z";
 const past = "2026-01-01T00:00:00.000Z";
@@ -177,11 +179,13 @@ test("domain reads admit only a target within the current binding and requested 
 			input: { revision: null, passId: null },
 		});
 	const denied = (call: () => unknown, code: string) => expect(call).toThrow(expect.objectContaining({ code }));
-	denied(() => invoke(bound, ownAgent, "agent-a"), "UNSUPPORTED");
 	denied(() => invoke(bound, ownAgent, "org-agent"), "agent_binding_conflict");
 	denied(() => invoke({ kind: "local" }, ownAgent, "agent-b"), "agent_not_permitted");
-	denied(() => invoke({ kind: "local" }, all, "agent-b"), "UNSUPPORTED");
-	denied(() => invoke(admin, all, "org-other"), "UNSUPPORTED");
+	if (unwiredDomain(handle, "head.read")) {
+		denied(() => invoke(bound, ownAgent, "agent-a"), "UNSUPPORTED");
+		denied(() => invoke({ kind: "local" }, all, "agent-b"), "UNSUPPORTED");
+		denied(() => invoke(admin, all, "org-other"), "UNSUPPORTED");
+	}
 });
 
 function code(run: () => unknown): string {

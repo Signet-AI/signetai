@@ -1,39 +1,15 @@
+use crate::Result;
 use crate::domain_authority::Permit;
 use crate::domain_contract::*;
+use crate::domain_parent::parent_kernels;
 use crate::domain_types::*;
 use crate::executor::Tx;
-use crate::{Error, Result};
 
-pub fn answer_reflection_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &AnswerReflectionPayload,
-) -> Result<bool> {
-    Err(Error::Unsupported("memory.answerReflection".into()))
-}
-
-pub fn insert_memory_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &MemoryInput,
-) -> Result<MemoryRevision> {
-    Err(Error::Unsupported("insert_memory".into()))
-}
-
-pub fn append_history_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &MemoryHistory,
-) -> Result<ChangedRows> {
-    Err(Error::Unsupported("append_history".into()))
-}
-
-pub fn apply_proposal_effect_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &ProposalMemoryEffect,
-) -> Result<MemoryRevision> {
-    Err(Error::Unsupported("apply_proposal_effect".into()))
+parent_kernels! {
+    "memory.answerReflection", answer_reflection_in_tx, AnswerReflectionPayload, bool, "memory.answerReflection";
+    "memory.insert", insert_memory_in_tx, MemoryInput, MemoryRevision, "insert_memory";
+    "memory.historyAppend", append_history_in_tx, MemoryHistory, ChangedRows, "append_history";
+    "memory.applySemanticEffect", apply_proposal_effect_in_tx, ProposalMemoryEffect, MemoryRevision, "apply_proposal_effect";
 }
 
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[

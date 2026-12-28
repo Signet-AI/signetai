@@ -1,15 +1,12 @@
+use crate::Result;
 use crate::domain_authority::Permit;
 use crate::domain_contract::*;
+use crate::domain_parent::parent_kernels;
 use crate::domain_types::*;
 use crate::executor::Tx;
-use crate::{Error, Result};
 
-pub fn purge_capture_session_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &TranscriptDeletion,
-) -> Result<DomainProgress> {
-    Err(Error::Unsupported("purge_capture_session".into()))
+parent_kernels! {
+    "capture.purgeSession", purge_capture_session_in_tx, TranscriptDeletion, DomainProgress, "purge_capture_session";
 }
 
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[

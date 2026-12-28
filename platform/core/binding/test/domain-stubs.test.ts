@@ -17,6 +17,7 @@ import {
 	type DomainRequests,
 } from "@signet/core-binding";
 import { pack } from "msgpackr/pack";
+import { unwiredDomain, unwiredParent } from "./domain-registry-fixture";
 
 const now = "2026-12-27T00:00:00.000Z";
 const expiresAt = "2026-12-27T00:01:00.000Z";
@@ -486,6 +487,7 @@ test.each([
 ] as const)("binding accepts current producer fields for %s", (op, input) => {
 	const handle = fixture();
 	try {
+		if (!unwiredDomain(handle, op)) return;
 		expect(() => handle.call(op, { ...mutation, operation: { op, input } }, mutation.requestId)).toThrow(
 			expect.objectContaining({ code: "UNSUPPORTED" }),
 		);
@@ -532,6 +534,7 @@ test.each([
 ] as const)("binding accepts additional owner inputs for %s", (op, input) => {
 	const handle = fixture();
 	try {
+		if (!unwiredDomain(handle, op)) return;
 		expect(() => handle.call(op, { ...mutation, operation: { op, input } }, mutation.requestId)).toThrow(
 			expect.objectContaining({ code: "UNSUPPORTED" }),
 		);
@@ -577,6 +580,7 @@ test.each([
 ] as const)("binding preserves optional remember and repair selectors for %s", (op, input) => {
 	const handle = fixture();
 	try {
+		if (!unwiredDomain(handle, op)) return;
 		expect(() => handle.call(op, { ...mutation, operation: { op, input } }, mutation.requestId)).toThrow(
 			expect.objectContaining({ code: "UNSUPPORTED" }),
 		);
@@ -619,6 +623,7 @@ test.each([
 ] as const)("binding preserves explicit audit and evidence for %s", (op, input) => {
 	const handle = fixture();
 	try {
+		if (!unwiredDomain(handle, op)) return;
 		expect(() => handle.call(op, { ...mutation, operation: { op, input } }, mutation.requestId)).toThrow(
 			expect.objectContaining({ code: "UNSUPPORTED" }),
 		);
@@ -649,6 +654,7 @@ test("a lane-registered read is advertised and returns only its target's purge s
 			mutating: false,
 			ownerKind: "operator_job",
 		});
+		expect(unwiredDomain(handle, op)).toBe(false);
 		expect(domainCall(handle, op, request)).toMatchObject({ jobId: "purge", phase: "fenced", generation: 1 });
 		expect(domainCall(handle, op, { ...request, target: { ...scope, agentId: "different" } })).toBeNull();
 	} finally {
@@ -760,6 +766,7 @@ test.each(compoundCases)(
 					message: expect.stringContaining("active parent transaction"),
 				}),
 			);
+			if (!unwiredParent(db, operation.op)) return;
 			const parent = () => {
 				db.exec("BEGIN IMMEDIATE");
 				try {
@@ -788,10 +795,9 @@ test("every frozen domain operation reaches its typed stub through the native bi
 	try {
 		const complete: Exclude<DomainOperation, (typeof cases)[number]["op"]> extends never ? true : false = true;
 		expect(complete).toBe(true);
-		const advertised = handle.call<readonly { readonly name: string }[]>("operations", {});
 		for (const { op, payload } of cases) {
 			expect(coreOperationMutates(op)).toBe("requestId" in payload);
-			if (advertised.some((entry) => entry.name === op)) continue;
+			if (!unwiredDomain(handle, op)) continue;
 			expect(() => domainCall(handle, op, payload)).toThrow(
 				expect.objectContaining({ code: "UNSUPPORTED", message: expect.stringContaining(op) }),
 			);
@@ -825,6 +831,7 @@ test.each(["live", "expired", "reallocated", "purging", "wrong scope", "old body
 		try {
 			const db = handle.connection();
 			const op = "capture.lease";
+			if (state === "live" && !unwiredDomain(handle, op)) return;
 			const requestId = "leased-capture";
 			const input = { lease: { token: "lease", expiresAt } };
 			const target =

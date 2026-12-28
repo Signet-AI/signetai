@@ -57,6 +57,37 @@ pub struct DomainParentCommand {
     pub operation: DomainParentOperation,
 }
 
+macro_rules! parent_kernels {
+    ($($op:literal, $function:ident, $input:ty, $output:ty, $error:literal $(, $run:path)?;)*) => {
+        pub(crate) const PARENT_KERNELS: &[(&str, bool)] = &[$(($op, parent_kernels!(@wired $($run)?))),*];
+        $(pub fn $function(tx: &mut Tx<'_>, permit: &Permit, input: &$input) -> Result<$output> {
+            parent_kernels!(@call $error, tx, permit, input $(, $run)?)
+        })*
+    };
+    (@wired $run:path) => { true };
+    (@wired) => { false };
+    (@call $op:literal, $tx:ident, $permit:ident, $input:ident, $run:path) => { $run($tx, $permit, $input) };
+    (@call $op:literal, $tx:ident, $permit:ident, $input:ident) => {{
+        let _ = ($tx, $permit, $input);
+        Err($crate::Error::Unsupported($op.into()))
+    }};
+}
+
+pub(crate) use parent_kernels;
+
+pub fn enabled_kernels() -> impl Iterator<Item = &'static str> {
+    [
+        crate::memory_write::PARENT_KERNELS,
+        crate::memory_lineage::PARENT_KERNELS,
+        crate::memory_heads::PARENT_KERNELS,
+        crate::jobs::PARENT_KERNELS,
+        crate::capture_jobs::PARENT_KERNELS,
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|(name, wired)| wired.then_some(*name))
+}
+
 fn principal(tx: &mut Tx<'_>, header: &DomainWriteHeader, parent: MixedParent) -> Result<Permit> {
     let DomainActor::Principal { principal } = &header.actor else {
         return Err(Error::Isolation(IsolationErrorCode::Permission));

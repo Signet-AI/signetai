@@ -16,6 +16,8 @@ import {
 import { applyDocumentChunkInTx } from "../../../daemon/src/workers/document";
 import { txAnswerReflection } from "../../../daemon/src/workers/reflection-owner";
 
+import { unwiredParent } from "./domain-registry-fixture";
+
 const now = "2026-12-27T00:00:00.000Z";
 const author = { userId: null, credential: "system" };
 const header: DomainWriteHeader = {
@@ -37,6 +39,7 @@ function proveRollback<Op extends DomainParentOperation["op"]>(
 	kernel: string,
 	admission = header,
 ): void {
+	if (!unwiredParent(db, op)) return;
 	const before = read();
 	expect(() =>
 		db

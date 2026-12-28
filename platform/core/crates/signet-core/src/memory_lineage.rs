@@ -1,71 +1,19 @@
+use crate::Result;
 use crate::domain_authority::Permit;
 use crate::domain_contract::*;
+use crate::domain_parent::parent_kernels;
 use crate::domain_types::*;
 use crate::executor::Tx;
-use crate::{Error, Result};
 
-pub fn commit_memory_compaction_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &CommitMemoryCompactionPayload,
-) -> Result<bool> {
-    Err(Error::Unsupported("memory.commitCompaction".into()))
-}
-
-pub fn link_premises_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &EvidenceLink,
-) -> Result<ChangedRows> {
-    Err(Error::Unsupported("link_premises".into()))
-}
-
-pub fn write_temporal_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &TemporalMemory,
-) -> Result<ChangedRows> {
-    Err(Error::Unsupported("write_temporal".into()))
-}
-
-pub fn delete_source_lineage_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &SourceDeletion,
-) -> Result<DomainProgress> {
-    Err(Error::Unsupported("delete_source_lineage".into()))
-}
-
-pub fn detach_transcript_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &TranscriptDeletion,
-) -> Result<DomainProgress> {
-    Err(Error::Unsupported("detach_transcript".into()))
-}
-
-pub fn purge_memory_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &MemoryVersion,
-) -> Result<ChangedRows> {
-    Err(Error::Unsupported("purge_memory".into()))
-}
-
-pub fn purge_cold_memory_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &MemoryVersion,
-) -> Result<ChangedRows> {
-    Err(Error::Unsupported("purge_cold_memory".into()))
-}
-
-pub fn purge_summary_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &SummaryDeletion,
-) -> Result<ChangedRows> {
-    Err(Error::Unsupported("purge_summary".into()))
+parent_kernels! {
+    "memory.commitCompaction", commit_memory_compaction_in_tx, CommitMemoryCompactionPayload, bool, "memory.commitCompaction";
+    "lineage.link", link_premises_in_tx, EvidenceLink, ChangedRows, "link_premises";
+    "lineage.temporal", write_temporal_in_tx, TemporalMemory, ChangedRows, "write_temporal";
+    "lineage.deleteSource", delete_source_lineage_in_tx, SourceDeletion, DomainProgress, "delete_source_lineage";
+    "lineage.detachTranscript", detach_transcript_in_tx, TranscriptDeletion, DomainProgress, "detach_transcript";
+    "memory.purge", purge_memory_in_tx, MemoryVersion, ChangedRows, "purge_memory";
+    "memory.purgeCold", purge_cold_memory_in_tx, MemoryVersion, ChangedRows, "purge_cold_memory";
+    "lineage.purgeSummary", purge_summary_in_tx, SummaryDeletion, ChangedRows, "purge_summary";
 }
 
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[

@@ -1,31 +1,14 @@
+use crate::Result;
 use crate::domain_authority::Permit;
 use crate::domain_contract::*;
+use crate::domain_parent::parent_kernels;
 use crate::domain_types::*;
 use crate::executor::Tx;
-use crate::{Error, Result};
 
-pub fn apply_document_chunk_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &ApplyDocumentChunkPayload,
-) -> Result<MemoryRevision> {
-    Err(Error::Unsupported("job.applyDocumentChunk".into()))
-}
-
-pub fn purge_document_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &DocumentDeletion,
-) -> Result<DomainProgress> {
-    Err(Error::Unsupported("purge_document".into()))
-}
-
-pub fn cancel_board_projection_in_tx(
-    _tx: &mut Tx<'_>,
-    _permit: &Permit,
-    _input: &BoardProjectionDeletion,
-) -> Result<ChangedRows> {
-    Err(Error::Unsupported("cancel_board_projection".into()))
+parent_kernels! {
+    "job.applyDocumentChunk", apply_document_chunk_in_tx, ApplyDocumentChunkPayload, MemoryRevision, "job.applyDocumentChunk";
+    "job.purgeDocument", purge_document_in_tx, DocumentDeletion, DomainProgress, "purge_document";
+    "job.cancelBoardProjection", cancel_board_projection_in_tx, BoardProjectionDeletion, ChangedRows, "cancel_board_projection";
 }
 
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[

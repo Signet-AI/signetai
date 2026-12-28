@@ -589,6 +589,9 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
                 },
             )?)
         }
+        "domain.parentKernels" => {
+            value(signet_core::domain_parent::enabled_kernels().collect::<Vec<_>>())
+        }
         "domain.parent" => {
             let conn = db(conn)?;
             let payload: serde_json::Value =
