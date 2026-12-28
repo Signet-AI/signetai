@@ -4,7 +4,7 @@ import { normalizeSkillName, SKILL_INVOCATION_BATCH_SIZE, type SkillInvocationRe
 import { TranscriptCapturePressureError } from "./queue";
 import type { WriteDb } from "../../db/owner/accessor";
 import { prepareTypedStatement } from "../../db/owner/accessor";
-import { attempt } from "@signet/core";
+import { attempt, compartmentForWrite } from "@signet/core";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import {
 	markSessionTranscriptCompletedInTx,
@@ -644,14 +644,15 @@ function recordLiveTurnInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRe
 		sessionHasDeferredLiveTurn(db, intent.agentId, intent.sessionKey) ||
 		liveTurnQueueFull(db, intent.agentId, intent.sessionKey);
 	const status = deferred ? "deferred" : input.inline && !dropped ? "processing" : "pending";
+	const inline = status === "processing";
 	const times = distinctLiveTimes(db, intent.agentId, intent.sessionKey, intent.capturedAt, at);
 	const recorded = prepareTypedStatement<{ id: string }>(
 		db,
 		`INSERT INTO transcript_capture_jobs (
 			id, agent_id, harness, session_key, session_id, project, transcript, raw_transcript,
 			transcript_path, source_identity, source_sha256, source_format, captured_at, ended_at, summary_status,
-			status, attempts, max_attempts, error, created_at, updated_at, lifecycle_token
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, NULL, 'not_requested', ?, 0, ?, ?, ?, ?, ?) RETURNING id`,
+			status, attempts, max_attempts, error, created_at, updated_at, lifecycle_token, lease_token, lease_generation, lease_expires_at, compartment_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, NULL, 'not_requested', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 	).get(
 		intent.id,
 		intent.agentId,
@@ -670,6 +671,10 @@ function recordLiveTurnInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRe
 		times.createdAt,
 		at,
 		intent.lifecycleToken,
+		inline ? intent.lifecycleToken : null,
+		inline ? 1 : 0,
+		inline ? new Date(Date.parse(at) + 30 * 60_000).toISOString() : null,
+		compartmentForWrite(db, { agentId: intent.agentId, sessionKey: intent.sessionKey }),
 	);
 	if (!recorded) throw new Error("Live turn was not recorded");
 	if (dropped) return "dropped";
@@ -742,44 +747,6 @@ function promoteAgentDeferredLiveTurnsInDb(db: WriteDb, agentId: string, at: str
 export function promoteDeferredLiveTurnsInTx(db: WriteDb, agentId: string | null, at: string): number {
 	const agents = agentId === null ? deferredLiveTurnAgentsInDb(db) : [agentId];
 	return agents.reduce((total, agent) => total + promoteAgentDeferredLiveTurnsInDb(db, agent, at), 0);
-}
-export function liveIndexJobId(agentId: string, sessionKey: string): string {
-	return `tcj_${createHash("sha256")
-		.update(`${agentId}\0${LIVE_INDEX_IDENTITY_PREFIX}${sessionKey}`)
-		.digest("hex")
-		.slice(0, 32)}`;
-}
-function markLiveSessionIndexInTx(db: WriteDb, target: LiveIndexTarget, at: string, answered: boolean): void {
-	db.prepare(
-		`INSERT INTO transcript_capture_jobs (
-			id, agent_id, harness, session_key, session_id, project, transcript, raw_transcript,
-			transcript_path, source_identity, source_format, captured_at, ended_at, summary_status,
-			status, attempts, max_attempts, created_at, updated_at, lifecycle_token
-		) VALUES (?, ?, ?, ?, ?, ?, '', NULL, NULL, ?, 'live', ?, ?, 'not_requested', 'pending', 0, 5, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET
-			harness = excluded.harness,
-			project = COALESCE(excluded.project, transcript_capture_jobs.project),
-			captured_at = excluded.captured_at,
-			ended_at = excluded.ended_at,
-			status = CASE WHEN status = 'quarantined' THEN 'quarantined' ELSE 'pending' END,
-			attempts = CASE WHEN status = 'quarantined' THEN attempts ELSE 0 END,
-			error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE NULL END,
-			created_at = CASE WHEN status IN ('pending', 'failed', 'quarantined') THEN created_at ELSE excluded.created_at END,
-			updated_at = excluded.updated_at`,
-	).run(
-		liveIndexJobId(target.agentId, target.sessionKey),
-		target.agentId,
-		target.harness,
-		target.sessionKey,
-		target.sessionKey,
-		target.project,
-		`${LIVE_INDEX_IDENTITY_PREFIX}${target.sessionKey}`,
-		at,
-		answered ? at : null,
-		at,
-		at,
-		randomUUID(),
-	);
 }
 export const LIVE_TURNS_RANGE_SQL = "source_identity >= 'live-turns:' AND source_identity < 'live-turns;'";
 export const PROGRESSING_LIVE_TURN_SQL =
@@ -968,6 +935,7 @@ function dropConflictingLiveTurnInDb(
 	return "speaker_conflict";
 }
 export interface CaptureGeneration {
+	readonly grant?: Pick<import("@signet/core-binding").CaptureLease, "lease" | "scope" | "source" | "lifecycleToken">;
 	readonly lifecycleToken: string;
 	readonly id: string;
 	readonly agentId: string;
@@ -975,6 +943,30 @@ export interface CaptureGeneration {
 	readonly sourceSizeBytes: number | null;
 	readonly sourceMtimeMs: number | null;
 }
+export function inlineCaptureGrant(db: WriteDb, job: CaptureGeneration): CaptureGeneration["grant"] {
+	const row = prepareTypedStatement<{
+		session_key: string;
+		project: string | null;
+		compartment_id: number | null;
+		source_identity: string;
+	}>(
+		db,
+		"SELECT session_key,project,compartment_id,source_identity FROM transcript_capture_jobs WHERE id=? AND agent_id=? AND lease_token=? AND lifecycle_token=? AND lease_generation=1 AND attempts=0 AND status='processing' AND session_key IS NOT NULL AND source_identity>='live-turns:' AND source_identity<'live-turns;'",
+	).get(job.id, job.agentId, job.lifecycleToken, job.lifecycleToken);
+	if (!row) return undefined;
+	return {
+		lease: { jobId: job.id, leaseToken: job.lifecycleToken, generation: 1, targetId: row.source_identity },
+		scope: {
+			agentId: job.agentId,
+			sessionKey: row.session_key,
+			project: row.project,
+			compartmentId: row.compartment_id,
+		},
+		source: { sourceSha256: job.sourceSha256, sourceSizeBytes: job.sourceSizeBytes, sourceMtimeMs: job.sourceMtimeMs },
+		lifecycleToken: job.lifecycleToken,
+	};
+}
+
 export type CaptureTransitionInput =
 	| {
 			readonly action: "skill-scan-generation";
@@ -1336,72 +1328,5 @@ export function transitionTranscriptCaptureInTx(
 			: 0;
 	}
 	if (input.action === "plan-turn") return planLiveTurnInDb(db, input);
-	const job = input.job;
-	const params = [job.id, job.agentId, job.sourceSha256, job.sourceSizeBytes, job.sourceMtimeMs, job.lifecycleToken];
-	const match =
-		"WHERE id = ? AND agent_id = ? AND status = 'processing' AND source_sha256 IS ? AND source_size_bytes IS ? AND source_mtime_ms IS ? AND lifecycle_token = ? AND lifecycle_token <> ''";
-	if (
-		input.action !== "commit-turn" &&
-		!prepareTypedStatement<{ id: string }>(db, `SELECT id FROM transcript_capture_jobs ${match}`).get(...params)
-	)
-		return 0;
-	if (input.action === "abandon-turn")
-		return prepareTypedStatement<{ id: string }>(
-			db,
-			`DELETE FROM transcript_capture_jobs ${match} AND attempts = 0 RETURNING id`,
-		).get(...params)
-			? 1
-			: 0;
-	if (input.action === "defer-turn")
-		return prepareTypedStatement<{ id: string }>(
-			db,
-			`UPDATE transcript_capture_jobs SET status = 'pending', updated_at = ? ${match} AND attempts = 0 RETURNING id`,
-		).get(input.at, ...params)
-			? 1
-			: 0;
-	if (input.action === "commit-turn") {
-		const leased = prepareTypedStatement<{ dropped: string | null; raw_transcript: string | null }>(
-			db,
-			"SELECT CASE WHEN json_valid(raw_transcript) THEN json_extract(raw_transcript, '$.dropped') END AS dropped, raw_transcript FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
-		).get(job.id, job.agentId);
-		const dropped = liveTurnDropReason(leased?.dropped);
-		if (dropped) {
-			if (
-				!prepareTypedStatement<{ id: string }>(
-					db,
-					`UPDATE transcript_capture_jobs SET status = 'dropped', error = ?, updated_at = ? ${match} RETURNING id`,
-				).get(LIVE_TURN_DROPS[dropped].error, input.at, ...params)
-			)
-				throw new Error("Transcript capture lease was lost before its turn committed");
-			return 0;
-		}
-		const author = liveTurnAuthorOf(leased?.raw_transcript ?? null) ?? input.projection.author;
-		const row = prepareTypedStatement<{ content: string; completed_at: string | null }>(
-			db,
-			"SELECT content, completed_at FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-		).get(input.projection.agentId, input.projection.sessionKey);
-		const stored = row?.content ?? "";
-		const rebuild = input.rebuild !== null && input.rebuild.from === stored ? input.rebuild : null;
-		const own = rebuild || input.present || input.superseded ? [] : [input.projection.transcript];
-		if (
-			(rebuild || own.length > 0) &&
-			writeSessionTranscriptRow(db, {
-				...input.projection,
-				author,
-				transcript: own.join("\n"),
-				append: true,
-				...(rebuild ? { replace: { from: rebuild.from, to: rebuild.to } } : {}),
-				...(rebuild && row?.completed_at ? { completedAt: row.completed_at } : {}),
-			}) !== "written"
-		)
-			throw new Error("Transcript append did not write a row");
-		const committed = prepareTypedStatement<{ id: string }>(
-			db,
-			`DELETE FROM transcript_capture_jobs ${match} RETURNING id`,
-		).get(...params);
-		if (!committed) throw new Error("Transcript capture lease was lost before its turn committed");
-		markLiveSessionIndexInTx(db, input.index, input.at, input.index.answered);
-		return 0;
-	}
-	return 0;
+	throw new Error("Capture settlement requires the native owner");
 }

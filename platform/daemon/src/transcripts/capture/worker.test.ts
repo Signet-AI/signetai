@@ -2536,6 +2536,18 @@ describe("transcript capture worker", () => {
 		const say = (author: string, agentId: string, sessionKey: string, userMessage: string) =>
 			enqueueLivePromptCapture({
 				author: { userId: author, credential: `session:${author}` },
+				principal: {
+					kind: "user",
+					userId: author,
+					credential: { kind: "session", id: author },
+					role: "admin",
+					permissions: ["admin", "remember"],
+					compliance: false,
+					sessionId: author,
+					sourceKeyId: null,
+					boundAgentId: null,
+					allowedProjects: null,
+				},
 				basePath: dir,
 				agentId,
 				harness: "codex",
@@ -2554,10 +2566,25 @@ describe("transcript capture worker", () => {
 			});
 		getDbAccessor().withWriteTx((db) => {
 			const now = new Date().toISOString();
+			for (const user of ["alice", "bob"]) {
+				db.prepare(
+					"INSERT INTO users(id,username,display_name,role,compliance,status) VALUES(?,?,?,'admin',0,'active')",
+				).run(user, user, user);
+				db.prepare(
+					"INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES(?,?,'browser',?,'2099-01-01T00:00:00.000Z')",
+				).run(user, user, user);
+				db.prepare("INSERT INTO agents(id,name,created_at,updated_at,owner_user_id) VALUES(?,?,?,?,?)").run(
+					`agent-${user}`,
+					user,
+					now,
+					now,
+					user,
+				);
+			}
+			db.prepare("UPDATE organization SET claimed_at=?,organization_agent_id='agent-alice' WHERE id=1").run(now);
 			db.prepare(
-				"INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES ('agent-alice', 'alice', ?, ?)",
-			).run(now, now);
-			db.prepare("UPDATE agents SET owner_user_id = 'alice' WHERE id = 'agent-alice'").run();
+				"UPDATE agents SET kind=CASE WHEN id='agent-alice' THEN 'organization' ELSE 'personal' END WHERE id IN ('agent-alice','agent-bob')",
+			).run();
 		});
 		const waiting = await say("alice", "agent-alice", "alice-live", "Alice waits.");
 		const quarantined = await say("alice", "agent-alice", "alice-live", "Alice is held.");

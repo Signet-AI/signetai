@@ -13,6 +13,124 @@ const header = {
 	},
 } satisfies DomainWriteHeader;
 
+test("native prompt admission persists evidence before returning and replays once", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const request = {
+			...header,
+			requestId: "prompt",
+			input: {
+				input: {
+					author: { userId: null, credential: "local" },
+					basePath: "/scratch",
+					harness: "codex",
+					userMessage: "question",
+					lastAssistantMessage: "answer",
+				},
+			},
+		};
+		const result = domainCall(handle, "capture.recordLivePrompt", request);
+		expect(result?.captured).toBe("pending");
+		expect(domainCall(handle, "capture.recordLivePrompt", request)).toEqual(result);
+		expect(db.prepare("SELECT project,session_key,status,transcript FROM transcript_capture_jobs").all()).toEqual([
+			{ project: "/repo", session_key: "session", status: "pending", transcript: "Assistant: answer\nUser: question" },
+		]);
+		db.prepare(
+			"INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,phase,blocked) VALUES ('capture-agent','session',?,'files',1)",
+		).run(now);
+		expect(domainCall(handle, "capture.recordLivePrompt", { ...request, requestId: "blocked" })).toBeNull();
+	} finally {
+		handle.close();
+	}
+});
+
+test("native promotion admits deferred live work ahead of newer turns", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at)
+			VALUES ('deferred','capture-agent','codex','/repo','session','session','evidence','live-turns:deferred','deferred',?,?,?)`).run(
+			now,
+			now,
+			now,
+		);
+		domainCall(handle, "capture.promote", {
+			...header,
+			requestId: "promote",
+			actor: { kind: "scheduler" },
+			target: { kind: "workspace" },
+			input: { page: { limit: 32, cursor: null } },
+		});
+		expect(db.prepare("SELECT status FROM transcript_capture_jobs WHERE id='deferred'").get()).toEqual({
+			status: "pending",
+		});
+	} finally {
+		handle.close();
+	}
+});
+
+test("native index scheduling coalesces with an answered deadline", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const input = { activityAt: now, harness: "codex", answered: false };
+		domainCall(handle, "capture.scheduleLiveIndex", { ...header, requestId: "index-1", input });
+		domainCall(handle, "capture.scheduleLiveIndex", {
+			...header,
+			requestId: "index-2",
+			input: { ...input, answered: true },
+		});
+		expect(db.prepare("SELECT project,session_key,status,ended_at FROM transcript_capture_jobs").all()).toEqual([
+			{ project: "/repo", session_key: "session", status: "pending", ended_at: now },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("native live commit records projection and index before removing its intent", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at,lease_token,lease_generation,lease_expires_at,lifecycle_token)
+			VALUES ('commit','capture-agent','codex','/repo','session','session','User: question','live-turns:commit','processing',?,?,?,'token',1,'2026-12-27T00:05:00.000Z','life')`).run(
+			now,
+			now,
+			now,
+		);
+		const target = { agentId: "capture-agent", sessionKey: "session", project: "/repo", harness: "codex" };
+		const result = domainCall(handle, "capture.commitLiveTurn", {
+			...header,
+			requestId: "commit",
+			actor: {
+				kind: "continuation",
+				continuation: {
+					kind: "capture",
+					lease: { jobId: "commit", leaseToken: "token", generation: 1, targetId: "live-turns:commit" },
+					lifecycleToken: "life",
+					source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
+				},
+			},
+			input: {
+				outcome: {
+					index: { ...target, answered: false },
+					projection: { ...target, transcript: "User: question", author: { userId: null, credential: "local" } },
+					present: false,
+					rebuild: null,
+				},
+			},
+		});
+		expect(result).toBe(0);
+		expect(db.prepare("SELECT source_identity FROM transcript_capture_jobs").all()).toEqual([
+			{ source_identity: "live-index:session" },
+		]);
+		expect(db.prepare("SELECT content FROM session_transcripts").all()).toEqual([{ content: "User: question" }]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("capture leases preserve session order and durable obstruction backoff", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {

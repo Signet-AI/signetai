@@ -585,6 +585,466 @@ fn settle_upload(tx: &mut Tx<'_>, agent: &str, job: &str, dead: bool) -> Result<
     u32::try_from(uploads.len()).map_err(|_| Error::AuthorityChanged)
 }
 
+fn live_session(scope: &DomainScope) -> Result<&str> {
+    scope
+        .session_key
+        .as_deref()
+        .ok_or_else(|| Error::Invalid("Live capture requires a session".into()))
+}
+
+fn live_session_open(tx: &mut Tx<'_>, scope: &DomainScope, at: &str) -> Result<bool> {
+    let session = live_session(scope)?;
+    let normalized = session
+        .trim()
+        .strip_prefix("session:")
+        .unwrap_or(session.trim());
+    let row = tx.query(
+        "SELECT blocked=0 AND ended=0 AND phase='complete' AND julianday(?3)>julianday(watermark)
+          AND julianday(?3)>=julianday(opened_at) AS allowed FROM session_transcript_deletions
+          WHERE agent_id=?1 AND session_key IN (?2,?4) ORDER BY session_key=?2 DESC LIMIT 1",
+        Params::Positional(&[
+            scope.agent_id.as_str().into(),
+            session.into(),
+            at.into(),
+            normalized.into(),
+        ]),
+    )?;
+    Ok(row.is_empty() || row.first("allowed").and_then(Value::as_i64) == Some(1))
+}
+
+fn capture_hash(bytes: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn promote_agent(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    scope: Option<&DomainScope>,
+    at: &str,
+    limit: u32,
+) -> Result<u32> {
+    let rows = tx.query(
+        "WITH active AS (
+           SELECT session_key,COUNT(*) AS n FROM transcript_capture_jobs WHERE agent_id=?1
+             AND source_identity>='live-turns:' AND source_identity<'live-turns;'
+             AND (status='processing' OR (status IN ('pending','failed') AND attempts<max_attempts)) GROUP BY session_key
+         ), candidates AS (
+           SELECT j.id,j.created_at,ROW_NUMBER() OVER (PARTITION BY j.session_key ORDER BY j.created_at,j.id) AS pos,
+             COALESCE(a.n,0) AS load FROM transcript_capture_jobs j LEFT JOIN active a ON a.session_key IS j.session_key
+           WHERE j.agent_id=?1 AND j.status='deferred' AND j.source_identity>='live-turns:' AND j.source_identity<'live-turns;'
+             AND (?4=0 OR (j.project IS ?5 AND j.compartment_id IS ?6 AND j.session_key IS ?7))
+             AND NOT EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=j.agent_id)
+             AND NOT EXISTS(SELECT 1 FROM agents aa WHERE aa.id=j.agent_id AND aa.archived_at IS NOT NULL)
+             AND NOT EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0)
+         ) UPDATE transcript_capture_jobs SET status='pending',updated_at=?2 WHERE id IN (
+           SELECT id FROM candidates WHERE pos+load<=32 ORDER BY created_at,id
+           LIMIT MAX(0,MIN(?3,128-COALESCE((SELECT SUM(n) FROM active),0)))
+         ) RETURNING id",
+        Params::Positional(&[agent.into(),at.into(),i64::from(limit).into(),i64::from(scope.is_some()).into(),
+            scope.and_then(|s|s.project.as_deref()).into(),scope.and_then(|s|s.compartment_id).into(),scope.and_then(|s|s.session_key.as_deref()).into()]),
+    )?;
+    u32::try_from(rows.len()).map_err(|_| Error::AuthorityChanged)
+}
+
+fn authorize_promote(
+    _: &mut Tx<'_>,
+    _: &Permit,
+    input: &PromoteDeferredCapturesPayload,
+) -> Result<()> {
+    validate_page(&input.page)
+}
+
+fn promote(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &PromoteDeferredCapturesPayload,
+) -> Result<DomainProgress> {
+    let page = &input.page;
+    let scope = match permit.target() {
+        DomainTarget::Agent { scope } => Some(scope),
+        DomainTarget::Workspace => None,
+    };
+    if let Some(scope) = scope {
+        let changed = promote_agent(
+            tx,
+            &scope.agent_id,
+            Some(scope),
+            permit.now(),
+            page.limit.min(32),
+        )?;
+        return Ok(DomainProgress {
+            changed,
+            cursor: None,
+            complete: true,
+        });
+    }
+    let rows = tx.query(
+        "WITH RECURSIVE ids(id) AS (
+           SELECT (SELECT MIN(agent_id) FROM transcript_capture_jobs WHERE agent_id>?1)
+           UNION ALL SELECT (SELECT MIN(agent_id) FROM transcript_capture_jobs WHERE agent_id>ids.id) FROM ids
+           WHERE ids.id IS NOT NULL LIMIT 4096
+         ) SELECT id FROM ids WHERE id IS NOT NULL AND EXISTS(SELECT 1 FROM transcript_capture_jobs j WHERE j.agent_id=ids.id
+           AND j.status='deferred' AND j.source_identity>='live-turns:' AND j.source_identity<'live-turns;')
+           AND (SELECT COUNT(*) FROM transcript_capture_jobs j WHERE j.agent_id=ids.id AND j.source_identity>='live-turns:'
+             AND j.source_identity<'live-turns;' AND (j.status='processing' OR (j.status IN ('pending','failed') AND j.attempts<j.max_attempts)))<128
+           ORDER BY (SELECT MIN(created_at) FROM transcript_capture_jobs j WHERE j.agent_id=ids.id AND j.status='deferred'
+             AND j.source_identity>='live-turns:' AND j.source_identity<'live-turns;'),id LIMIT ?2",
+        Params::Positional(&[page.cursor.as_deref().unwrap_or("").into(),i64::from(page.limit.min(32)).into()]),
+    )?;
+    let mut processed = 0;
+    for i in 0..rows.len() {
+        let agent = rows
+            .value(i, "id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        processed += promote_agent(tx, agent, None, permit.now(), 32)?;
+    }
+    Ok(DomainProgress {
+        changed: processed,
+        cursor: None,
+        complete: true,
+    })
+}
+
+fn authorize_prompt(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &RecordLivePromptPayload,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    let session = live_session(scope)?;
+    let input = &payload.input;
+    let author = permit.principal().ok_or(Error::AuthorityChanged)?;
+    if author.user_id() != input.author.user_id.as_deref() {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
+    }
+    let labels = crate::isolation_admission::classifications_for_write_in_tx(
+        tx,
+        &crate::compartments::CompartmentWriteScope {
+            agent_id: &scope.agent_id,
+            session_key: Some(session),
+            parent_compartment: scope.compartment_id,
+            principal_user_id: author.audience_user(),
+            ..Default::default()
+        },
+    )?;
+    let actual = if labels.is_empty() {
+        None
+    } else {
+        let row = tx.query(
+            "SELECT id FROM compartments WHERE key=?",
+            Params::Positional(&[labels.join(",").into()]),
+        )?;
+        Some(
+            row.first("id")
+                .and_then(Value::as_i64)
+                .ok_or(Error::AuthorityChanged)?,
+        )
+    };
+    if actual != scope.compartment_id {
+        return Err(Error::AuthorityChanged);
+    }
+    if input.harness.trim().is_empty()
+        || input.harness.len() > 256
+        || input.author.credential.is_empty()
+        || input.user_message.len() + input.last_assistant_message.as_ref().map_or(0, String::len)
+            > 64 * 1024 * 1024
+    {
+        return Err(Error::Invalid("Invalid live prompt capture".into()));
+    }
+    Ok(())
+}
+
+fn record_prompt(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &RecordLivePromptPayload,
+) -> Result<Option<LiveCaptureAdmission>> {
+    let scope = permit.scope()?;
+    let session = live_session(scope)?;
+    let at = permit.now();
+    if !live_session_open(tx, scope, at)? {
+        return Ok(None);
+    }
+    promote_agent(tx, &scope.agent_id, Some(scope), at, 32)?;
+    let input = &payload.input;
+    let mut turns = Vec::with_capacity(2);
+    let mut transcript = String::new();
+    if let Some(assistant) = &input.last_assistant_message
+        && !assistant.is_empty()
+    {
+        turns.push(serde_json::json!({"role":"assistant","content":assistant}));
+        transcript.push_str("Assistant: ");
+        transcript.push_str(assistant);
+        transcript.push('\n');
+    }
+    turns.push(serde_json::json!({"role":"user","content":&input.user_message}));
+    transcript.push_str("User: ");
+    transcript.push_str(&input.user_message);
+    let mut raw =
+        serde_json::json!({"schema":"signet.live-turns.v1","author":&input.author,"turns":turns})
+            .to_string();
+    let admission = tx.query(
+        "SELECT lower(hex(randomblob(16))) AS token,
+            (SELECT COALESCE(SUM(length(CAST(transcript AS BLOB))+length(CAST(COALESCE(raw_transcript,'') AS BLOB))),0)
+             FROM transcript_capture_jobs WHERE agent_id=?1 AND (status IN ('pending','deferred','processing') OR (status='failed' AND attempts<max_attempts))) AS bytes,
+            (SELECT COUNT(*) FROM transcript_capture_jobs WHERE agent_id=?1 AND source_identity>='live-turns:' AND source_identity<'live-turns;'
+             AND (status='processing' OR (status IN ('pending','failed') AND attempts<max_attempts)))>=128 OR
+            (SELECT COUNT(*) FROM transcript_capture_jobs WHERE agent_id=?1 AND session_key=?2 AND source_identity>='live-turns:' AND source_identity<'live-turns;'
+             AND (status='processing' OR (status IN ('pending','failed') AND attempts<max_attempts)))>=32 OR
+            EXISTS(SELECT 1 FROM transcript_capture_jobs WHERE agent_id=?1 AND session_key=?2 AND source_identity>='live-turns:' AND source_identity<'live-turns;' AND status='deferred') AS deferred",
+        Params::Positional(&[scope.agent_id.as_str().into(),session.into()]),
+    )?;
+    let token = admission
+        .first("token")
+        .and_then(Value::as_str)
+        .ok_or(Error::AuthorityChanged)?;
+    let bytes = admission
+        .first("bytes")
+        .and_then(Value::as_i64)
+        .ok_or(Error::AuthorityChanged)?;
+    let dropped = usize::try_from(bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(transcript.len() + raw.len())
+        > 64 * 1024 * 1024;
+    let error = if dropped {
+        transcript.clear();
+        for turn in &mut turns {
+            turn["content"] = serde_json::Value::String(String::new());
+        }
+        raw = serde_json::json!({"schema":"signet.live-turns.v1","author":&input.author,"turns":turns,"dropped":"backlog_full"}).to_string();
+        Some("transcript capture backlog full: the turn was not captured")
+    } else {
+        None
+    };
+    let id = format!("tcj_{token}");
+    let status = if admission.first("deferred").and_then(Value::as_i64) == Some(1) {
+        "deferred"
+    } else {
+        "pending"
+    };
+    tx.execute(
+        "WITH latest AS (SELECT MAX(captured_at) AS captured,MAX(created_at) AS created FROM transcript_capture_jobs
+         WHERE agent_id=?2 AND session_key=?3 AND source_identity>='live-turns:' AND source_identity<'live-turns;')
+         INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,project,compartment_id,transcript,raw_transcript,
+           source_identity,source_sha256,captured_at,created_at,updated_at,status,max_attempts,error,lifecycle_token)
+         SELECT ?1,?2,?3,?3,?4,?5,?6,?7,?8,?9,?10,
+           CASE WHEN captured>=?11 THEN strftime('%Y-%m-%dT%H:%M:%fZ',captured,'+0.001 seconds') ELSE ?11 END,
+           CASE WHEN created>=?11 THEN strftime('%Y-%m-%dT%H:%M:%fZ',created,'+0.001 seconds') ELSE ?11 END,
+           ?11,?12,5,?13,lower(hex(randomblob(16))) FROM latest",
+        Params::Positional(&[id.as_str().into(),scope.agent_id.as_str().into(),session.into(),input.harness.as_str().into(),
+            scope.project.as_deref().into(),scope.compartment_id.into(),transcript.as_str().into(),raw.into(),
+            format!("live-turns:{token}").into(),capture_hash(&transcript).into(),at.into(),status.into(),error.into()]),
+    )?;
+    Ok(Some(LiveCaptureAdmission {
+        id,
+        captured: if dropped {
+            LiveCaptureAdmissionState::Dropped
+        } else {
+            LiveCaptureAdmissionState::Pending
+        },
+    }))
+}
+
+fn authorize_index(
+    _: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ScheduleLiveCaptureIndexPayload,
+) -> Result<()> {
+    live_session(permit.scope()?)?;
+    parse_time(&input.activity_at)?;
+    if input.harness.trim().is_empty() || input.harness.len() > 256 {
+        return Err(Error::Invalid("Invalid live index harness".into()));
+    }
+    Ok(())
+}
+
+fn set_live_index(
+    tx: &mut Tx<'_>,
+    scope: &DomainScope,
+    harness: &str,
+    at: &str,
+    answered: bool,
+) -> Result<()> {
+    let session = live_session(scope)?;
+    let identity = format!("live-index:{session}");
+    let hash = capture_hash(format!("{}\0{identity}", scope.agent_id));
+    let id = format!("tcj_{}", &hash[..32]);
+    let rows = tx.query(
+        "INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,project,compartment_id,transcript,
+            source_identity,source_format,captured_at,ended_at,created_at,updated_at,status,attempts,max_attempts,lifecycle_token)
+         VALUES(?1,?2,?3,?3,?4,?5,?6,'',?7,'live',?8,?9,?8,?8,'pending',0,5,lower(hex(randomblob(16))))
+         ON CONFLICT(id) DO UPDATE SET harness=excluded.harness,captured_at=excluded.captured_at,ended_at=excluded.ended_at,
+           status=CASE WHEN status='quarantined' THEN status ELSE 'pending' END,
+           attempts=CASE WHEN status='quarantined' THEN attempts ELSE 0 END,
+           error=CASE WHEN instr(error,'crashed_daemon (')=1 THEN error END,
+           created_at=CASE WHEN status IN ('pending','failed','quarantined') THEN created_at ELSE excluded.created_at END,
+           updated_at=excluded.updated_at,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL
+         WHERE agent_id=excluded.agent_id AND session_key=excluded.session_key AND project IS excluded.project AND compartment_id IS excluded.compartment_id
+         RETURNING id",
+        Params::Positional(&[id.into(),scope.agent_id.as_str().into(),session.into(),harness.into(),scope.project.as_deref().into(),
+            scope.compartment_id.into(),identity.into(),at.into(),answered.then_some(at).into()]),
+    )?;
+    if rows.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn schedule_index(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ScheduleLiveCaptureIndexPayload,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    if !live_session_open(tx, scope, &input.activity_at)? {
+        return Err(Error::AuthorityChanged);
+    }
+    set_live_index(
+        tx,
+        scope,
+        &input.harness,
+        &input.activity_at,
+        input.answered,
+    )
+}
+
+fn authorize_live_commit(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &CommitLiveCaptureTurnPayload,
+) -> Result<()> {
+    if permit.replay_only() {
+        return Ok(());
+    }
+    let scope = permit.scope()?;
+    let session = live_session(scope)?;
+    let index = &input.outcome.index;
+    let projection = &input.outcome.projection;
+    if index.agent_id != scope.agent_id
+        || projection.agent_id != scope.agent_id
+        || index.session_key != session
+        || projection.session_key != session
+        || index.project != scope.project
+        || projection.project != scope.project
+        || index.harness != projection.harness
+        || !capture_witness(permit)?
+            .target_id
+            .starts_with("live-turns:")
+        || !live_session_open(tx, scope, permit.now())?
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn commit_live(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &CommitLiveCaptureTurnPayload,
+) -> Result<u32> {
+    let scope = permit.scope()?;
+    let session = live_session(scope)?;
+    let id = &capture_witness(permit)?.job_id;
+    let at = permit.now();
+    let outcome = &input.outcome;
+    let projection = &outcome.projection;
+    let job = tx.query(
+        "SELECT raw_transcript,transcript FROM transcript_capture_jobs WHERE id=?",
+        Params::Positional(&[id.as_str().into()]),
+    )?;
+    let raw: Option<serde_json::Value> = job
+        .first("raw_transcript")
+        .and_then(Value::as_str)
+        .and_then(|s| serde_json::from_str(s).ok());
+    let drop_reason = raw
+        .as_ref()
+        .and_then(|v| v.get("dropped"))
+        .and_then(serde_json::Value::as_str);
+    let drop_error = match drop_reason {
+        Some("backlog_full") => Some("transcript capture backlog full: the turn was not captured"),
+        Some("speaker_conflict") => Some(
+            "transcript capture speaker conflict: the session belongs to another speaker, so the turn was not captured",
+        ),
+        _ => None,
+    };
+    if let Some(error) = drop_error {
+        tx.execute("UPDATE transcript_capture_jobs SET status='dropped',error=?2,updated_at=?3,lease_token=NULL,lease_expires_at=NULL WHERE id=?1",
+            Params::Positional(&[id.as_str().into(),error.into(),at.into()]))?;
+        return Ok(0);
+    }
+    let stored = tx.query("SELECT content,completed_at,speaker_user_id,project,compartment_id FROM session_transcripts WHERE agent_id=? AND session_key=?",
+        Params::Positional(&[scope.agent_id.as_str().into(),session.into()]))?;
+    let existing = stored
+        .first("content")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let rebuild = outcome.rebuild.as_ref().filter(|r| r.from == existing);
+    if rebuild.is_some() || !(outcome.present || outcome.superseded == Some(true)) {
+        let author = raw
+            .as_ref()
+            .and_then(|v| v.get("author"))
+            .cloned()
+            .and_then(|v| serde_json::from_value::<DomainWriteAuthor>(v).ok());
+        let author = author
+            .as_ref()
+            .or(projection.author.as_ref())
+            .ok_or(Error::AuthorityChanged)?;
+        if stored
+            .first("speaker_user_id")
+            .and_then(Value::as_str)
+            .is_some_and(|s| Some(s) != author.user_id.as_deref())
+            || (!stored.is_empty()
+                && (stored.first("project").and_then(Value::as_str) != scope.project.as_deref()
+                    || stored.first("compartment_id").and_then(Value::as_i64)
+                        != scope.compartment_id))
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        let own = job
+            .first("transcript")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        if own != projection.transcript {
+            return Err(Error::AuthorityChanged);
+        }
+        let completed = rebuild.and_then(|_| stored.first("completed_at").and_then(Value::as_str));
+        let retained = if let Some(rebuild) = rebuild {
+            rebuild.to.trim_end().to_owned()
+        } else {
+            [existing.trim_end(), own.trim()]
+                .into_iter()
+                .filter(|s| !s.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        if retained.trim().is_empty() && rebuild.is_none() {
+            return Err(Error::AuthorityChanged);
+        }
+        tx.execute("INSERT INTO session_transcripts(agent_id,session_key,content,harness,project,compartment_id,speaker_user_id,created_at,updated_at,completed_at,content_hash)
+          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10)
+          ON CONFLICT(agent_id,session_key) DO UPDATE SET content=excluded.content,harness=excluded.harness,
+            speaker_user_id=COALESCE(session_transcripts.speaker_user_id,excluded.speaker_user_id),
+            updated_at=CASE WHEN session_transcripts.content_hash IS excluded.content_hash OR session_transcripts.content=excluded.content THEN session_transcripts.updated_at ELSE excluded.updated_at END,
+            completed_at=CASE WHEN session_transcripts.content_hash IS excluded.content_hash OR session_transcripts.content=excluded.content THEN session_transcripts.completed_at ELSE excluded.completed_at END,
+            content_hash=excluded.content_hash",
+            Params::Positional(&[scope.agent_id.as_str().into(),session.into(),retained.as_str().into(),projection.harness.as_str().into(),
+                scope.project.as_deref().into(),scope.compartment_id.into(),author.user_id.as_deref().into(),at.into(),completed.into(),capture_hash(&retained).into()]))?;
+    }
+    set_live_index(
+        tx,
+        scope,
+        &outcome.index.harness,
+        at,
+        outcome.index.answered,
+    )?;
+    tx.execute(
+        "DELETE FROM transcript_capture_jobs WHERE id=?",
+        Params::Positional(&[id.as_str().into()]),
+    )?;
+    Ok(0)
+}
+
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
     domain_registration!(
         Write,
@@ -607,19 +1067,31 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         "transcript_capture_enqueue"
     ),
     domain_registration!(
+        Write,
+        DomainWriteOperation,
         RecordLivePrompt,
         Option<LiveCaptureAdmission>,
-        "transcript_capture_transition"
+        "transcript_capture_transition",
+        authorize_prompt,
+        record_prompt
     ),
     domain_registration!(
+        Write,
+        DomainWriteOperation,
         PromoteDeferredCaptures,
         DomainProgress,
-        "transcript_capture_transition"
+        "transcript_capture_transition",
+        authorize_promote,
+        promote
     ),
     domain_registration!(
+        Write,
+        DomainWriteOperation,
         ScheduleLiveCaptureIndex,
         (),
-        "transcript_capture_transition"
+        "transcript_capture_transition",
+        authorize_index,
+        schedule_index
     ),
     domain_registration!(
         DropConflictingCapture,
@@ -654,7 +1126,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_retry_dead,
         retry_dead
     ),
-    domain_registration!(CommitLiveCaptureTurn, u32, "transcript_capture_transition"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        CommitLiveCaptureTurn,
+        u32,
+        "transcript_capture_transition",
+        authorize_live_commit,
+        commit_live
+    ),
     domain_registration!(
         Write,
         DomainWriteOperation,
