@@ -202,6 +202,7 @@ test("every registered command is explicitly remote-capable or refuses before it
 		"agent list",
 		"agent add",
 		"agent remove",
+		"agent restore",
 		"agent purge",
 		"agent info",
 		"agent show",

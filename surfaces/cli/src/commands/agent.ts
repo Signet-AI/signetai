@@ -50,10 +50,12 @@ async function organizationAgent(
 				await transport.request("PATCH", "/api/auth/preferences", { body: { defaultReadAgentId: agent.id } }),
 			),
 		);
-	else if (action === "remove")
+	else if (action === "remove" || action === "restore")
 		console.log(
 			JSON.stringify(
-				await transport.request("PATCH", `/api/agents/${encodeURIComponent(agent.id)}`, { body: { archived: true } }),
+				await transport.patch(`/api/agents/${encodeURIComponent(agent.id)}`, {
+					archived: action === "remove",
+				}),
 			),
 		);
 	else if (action === "transfer" || action === "set")
@@ -269,6 +271,17 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 
 			spinner.succeed(`Agent ${chalk.cyan(name)} removed`);
 			console.log(chalk.dim("  Memories archived. Files retained in agents/ directory."));
+		});
+
+	agentCmd
+		.command("restore <name>")
+		.description("Restore an archived organization agent")
+		.action(async (name: string) => {
+			if (!(await organizationAgent("restore", name)))
+				throw new SignetError(
+					"Legacy remove-and-archive cannot be restored through this command",
+					"organization_required",
+				);
 		});
 
 	agentCmd
