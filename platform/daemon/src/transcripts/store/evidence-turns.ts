@@ -1,12 +1,12 @@
 import { attempt, stripInternalMemoryContext } from "@signet/core";
-import { transcriptTextToTurns, turnContentDigest } from "./jsonl";
+import { transcriptTextToTurns, turnContentDigest, type TranscriptTurn } from "./jsonl";
 import { codexTranscriptLine, normalizeJsonConversationRecord } from "./normalization";
 
 export interface EvidenceTurn {
 	readonly role: string;
 	readonly content: string;
 	readonly timestamp?: number;
-	readonly digestWithToolOutput?: string;
+	readonly otherDigest?: string | null;
 }
 
 export function isTranscriptRecord(value: unknown): value is Record<string, unknown> {
@@ -15,28 +15,27 @@ export function isTranscriptRecord(value: unknown): value is Record<string, unkn
 
 export function recordEvidenceTurns(
 	record: Record<string, unknown>,
-	codex: string | null,
-	generic: string,
+	harness: string,
+	toolOutput = false,
 ): readonly EvidenceTurn[] {
 	const stamp = "timestamp" in record ? record.timestamp : record.captured_at;
 	const timestamp = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
-	const withToolOutput = codex ? generic : normalizeJsonConversationRecord(record, true);
-	const normalized = (codex && stripInternalMemoryContext(codex)) || stripInternalMemoryContext(generic);
-	const turns = transcriptTextToTurns(stripInternalMemoryContext(normalized));
 	const stamped = Number.isFinite(timestamp) ? { timestamp } : {};
-	const [recorded] =
-		withToolOutput === generic
-			? []
-			: transcriptTextToTurns(stripInternalMemoryContext(stripInternalMemoryContext(withToolOutput)));
-	if (!recorded) return turns.map((turn) => ({ ...turn, ...stamped }));
-	return [
-		{
-			role: recorded.role,
-			content: turns[0]?.content ?? "",
-			...stamped,
-			digestWithToolOutput: turnContentDigest(recorded.content),
-		},
-	];
+	const codex = harness.trim().toLowerCase() === "codex" ? codexTranscriptLine(record) : null;
+	const turnsOf = (line: string): readonly TranscriptTurn[] =>
+		transcriptTextToTurns(
+			stripInternalMemoryContext((codex && stripInternalMemoryContext(codex)) || stripInternalMemoryContext(line)),
+		);
+	const line = normalizeJsonConversationRecord(record, toolOutput);
+	const otherLine = normalizeJsonConversationRecord(record, !toolOutput);
+	const turns = turnsOf(line);
+	if (codex || line === otherLine) return turns.map((turn) => ({ ...turn, ...stamped }));
+	const [other] = turnsOf(otherLine);
+	const [turn] = turns;
+	const role = turn?.role ?? other?.role;
+	if (!role) return [];
+	const otherDigest = other?.content ? turnContentDigest(other.content) : null;
+	return [{ role, content: turn?.content ?? "", ...stamped, otherDigest }];
 }
 
 export function evidenceTurns(
@@ -46,24 +45,18 @@ export function evidenceTurns(
 	toolOutput = false,
 ): readonly EvidenceTurn[] {
 	const records: EvidenceTurn[] = [];
-	const codex = harness.trim().toLowerCase() === "codex";
 	if (raw) {
 		for (const line of raw.split(/\r?\n/)) {
 			const value = attempt((): unknown => JSON.parse(line));
 			const candidates: readonly unknown[] = Array.isArray(value) ? value : [value];
 			for (const record of candidates) {
 				if (!isTranscriptRecord(record)) continue;
-				for (const turn of recordEvidenceTurns(
-					record,
-					codex ? codexTranscriptLine(record) : null,
-					normalizeJsonConversationRecord(record, toolOutput),
-				))
-					records.push(turn);
+				for (const turn of recordEvidenceTurns(record, harness, toolOutput)) records.push(turn);
 			}
 		}
 	}
 	const turns: readonly EvidenceTurn[] = records.length > 0 ? records : transcriptTextToTurns(transcript);
-	return turns.filter((turn) => turn.content.length > 0 || turn.digestWithToolOutput !== undefined);
+	return turns.filter((turn) => turn.content.length > 0 || turn.otherDigest !== undefined);
 }
 
 export function decodeEvidenceTurns(encoded: string): readonly EvidenceTurn[] {
@@ -79,14 +72,14 @@ export function decodeEvidenceTurns(encoded: string): readonly EvidenceTurn[] {
 				typeof role === "string" &&
 				(timestamp === null || typeof timestamp === "number") &&
 				typeof content === "string" &&
-				(digest === undefined || typeof digest === "string")
+				(digest === undefined || digest === null || typeof digest === "string")
 			) {
-				if (content || digest)
+				if (content || digest !== undefined)
 					turns.push({
 						role,
 						content,
 						...(timestamp === null ? {} : { timestamp }),
-						...(digest ? { digestWithToolOutput: digest } : {}),
+						...(digest === undefined ? {} : { otherDigest: digest }),
 					});
 				continue;
 			}

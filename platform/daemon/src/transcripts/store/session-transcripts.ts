@@ -95,11 +95,11 @@ function deletedTurnsWithToolOutput(turns: readonly EvidenceTurn[], receipts: re
 	for (; index < turns.length && position < receipts.length; index++) {
 		const turn = turns[index];
 		if (!turn) break;
-		const digests = [turn.digestWithToolOutput, turn.content ? turnContentDigest(turn.content) : undefined];
+		const digests = [turn.otherDigest, turn.content ? turnContentDigest(turn.content) : undefined];
 		const next = digests
 			.flatMap((digest) => (digest ? [chainTranscriptRecord(hash, turn.role, digest)] : []))
 			.find((candidate) => candidate === receipts[position]);
-		if (next === undefined && turn.content) return 0;
+		if (next === undefined && turn.content && turn.otherDigest !== null) return 0;
 		if (next === undefined) continue;
 		hash = next;
 		position++;
@@ -119,7 +119,7 @@ export function filterTranscriptMessagesInDb<T extends EvidenceTurn>(
 		db,
 		"SELECT generation,origin,record_count FROM session_transcript_deleted_prefixes WHERE agent_id = ? AND session_key = ? ORDER BY generation,origin",
 	).all(input.agentId, normalizeSessionKey(key));
-	const withToolOutput = turns.some((turn) => turn.digestWithToolOutput !== undefined);
+	const withToolOutput = turns.some((turn) => turn.otherDigest !== undefined);
 	let offset = 0;
 	for (const generation of new Set(prefixes.map((prefix) => prefix.generation))) {
 		let longest = 0;

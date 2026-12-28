@@ -22,6 +22,7 @@ import {
 	upsertSessionTranscriptAsync,
 	deleteSessionTranscriptOwned,
 	deleteSessionTranscriptInTx,
+	filterTranscriptRecordsInDb,
 } from "./session-transcripts";
 import { bypassSession, isSessionBypassed } from "../../sessions/tracker";
 import { writeCanonicalTranscriptFromSnapshot } from "../capture/capture";
@@ -773,6 +774,42 @@ test("receipt count remains authoritative when positional rows extend past its b
 		new Date().toISOString(),
 	);
 	expect((await getStoredSessionTranscriptInfoAsync(key, "review"))?.content).toBe("User: fresh");
+});
+
+test("a source read with its tool output is matched to receipts written without it", async () => {
+	const key = "receipt-form";
+	await upsertSessionTranscriptAsync(
+		key,
+		"User: first\nUser: second",
+		"claude-code",
+		null,
+		"review",
+		"2020-01-01T00:00:00.000Z",
+	);
+	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+	const output = { type: "tool_result", tool_use_id: "toolu_1", content: "output" };
+	const rawTranscript = [
+		[output, { type: "text", text: "first" }],
+		[output],
+		[output, { type: "text", text: "second" }],
+		"fresh",
+	]
+		.map((content) => JSON.stringify({ message: { role: "user", content } }))
+		.join("\n");
+	for (const toolOutput of [false, true]) {
+		const transcript = normalizeSessionTranscript("claude-code", rawTranscript, undefined, toolOutput);
+		const kept = getDbAccessor().withReadDb((db) =>
+			filterTranscriptRecordsInDb(db, {
+				agentId: "review",
+				sessionKey: key,
+				harness: "claude-code",
+				transcript,
+				rawTranscript,
+				toolOutput,
+			}),
+		);
+		expect(kept).toBe("User: fresh");
+	}
 });
 
 test("partial deletion reimports the same source fingerprint and retains its new suffix", async () => {
