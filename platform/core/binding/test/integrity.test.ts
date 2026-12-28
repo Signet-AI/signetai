@@ -1377,7 +1377,7 @@ describe("Rust integrity operation owner", () => {
 		const payload = { checkpointKey, scope, scanChunkRows: 3000 };
 		const paused = mutation<IntegrityStepResponse>(handle, "integrity.step", "parent.pause", {
 			...payload,
-			limits: { ...budget, maxWorkUnits: 550 },
+			limits: { ...budget, maxWorkUnits: 400 },
 		});
 		expect(paused).toMatchObject({ phase: "timed_out", unverifiedIndexes: [] });
 		const frontier = JSON.parse(paused.checkpoint.objectCursor.split("\u001f")[1] ?? "");
