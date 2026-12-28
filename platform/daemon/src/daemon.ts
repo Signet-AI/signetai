@@ -2953,14 +2953,15 @@ async function main() {
 			);
 		}
 		const stopAgentPurgeRecovery = () => shuttingDown || migrationIntegrityWritesBlocked;
-		void deferredRuntimeGate
-			.waitForIntegrity()
-			.then(async () => {
-				if (!stopAgentPurgeRecovery()) await resumeAgentPurges(stopAgentPurgeRecovery);
-			})
-			.catch((error: unknown) => {
-				logger.error("startup-recovery", "Could not load pending agent purges", undefined, { error: String(error) });
+		void (async () => {
+			await deferredRuntimeGate.waitForIntegrity();
+			if (stopAgentPurgeRecovery()) return;
+			const resumed = await attemptAsync(async () => {
+				await resumeAgentPurges(stopAgentPurgeRecovery);
+				return true;
 			});
+			if (!resumed) logger.error("startup-recovery", "Could not load pending agent purges; checkpoints remain durable");
+		})();
 		if (!migrationIntegrityWritesBlocked) {
 			deferredRuntimeScheduler.scheduleMaintenance(async (): Promise<void> => {
 				const integrityHealthy = await deferredRuntimeGate.waitForVerifiedIntegrity();

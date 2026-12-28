@@ -75,12 +75,16 @@ async function retryAgentPurge(p: Principal, agentId: string, plan: NativePurgeR
 			}
 			throw error;
 		});
-	void resumeAgentPurge({ ...resumed, agentId }, () => false).catch((error: unknown) => {
-		logger.error("daemon", "Agent purge retry could not be dispatched", undefined, {
-			jobId: plan.jobId,
-			error: String(error),
+	void (async () => {
+		const dispatched = await attemptAsync(async () => {
+			await resumeAgentPurge({ ...resumed, agentId }, () => false);
+			return true;
 		});
-	});
+		if (!dispatched)
+			logger.error("daemon", "Agent purge retry could not be dispatched; checkpoint remains durable", undefined, {
+				jobId: plan.jobId,
+			});
+	})();
 	return { jobId: resumed.jobId };
 }
 async function run(actor: OperatorActor, jobId: string, agentId: string) {
