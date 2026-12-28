@@ -1244,7 +1244,15 @@ impl Tx<'_> {
     }
 
     pub(crate) fn fts_synchronize_writes(&mut self) -> Result<usize> {
-        if !exists(self, "fts_shard_repairs")? || !exists(self, "fts_shard_pending")? {
+        if query(
+            &mut *self.conn,
+            "SELECT 1 FROM temp.sqlite_schema WHERE type='table' AND name='fts_admission_turn_dirty'",
+            &[],
+        )?
+        .is_empty()
+            || !exists(self, "fts_shard_repairs")?
+            || !exists(self, "fts_shard_pending")?
+        {
             return Ok(0);
         }
         synchronize(self, None, &mut RepairTurn::rows(PAGE), None)

@@ -14,7 +14,6 @@ import {
 	deleteSessionTranscriptInTx,
 } from "../../../daemon/src/transcripts/store/session-transcripts";
 import { applyDocumentChunkInTx } from "../../../daemon/src/workers/document";
-import { txAnswerReflection } from "../../../daemon/src/workers/reflection-owner";
 
 import { unwiredParent } from "./domain-registry-fixture";
 
@@ -115,40 +114,6 @@ test.each([
 		}
 	},
 );
-
-test("the reflection answer calls its native kernel on the same owner transaction", () => {
-	const db = currentClassificationFixture();
-	try {
-		db.exec("INSERT INTO daily_reflections(id,agent_id,date) VALUES('reflection','default','2026-12-27')");
-		const input = {
-			id: "reflection",
-			sourceAgentId: "default",
-			agentId: "default",
-			memoryId: "reflection-answer",
-			answer: "Scoped answer",
-			now,
-			author,
-		};
-		proveRollback(
-			db,
-			() => db.prepare("SELECT answer FROM daily_reflections WHERE id='reflection'").get(),
-			() => {
-				expect(txAnswerReflection(db, input)).toBe(true);
-			},
-			"memory.answerReflection",
-			{
-				reflectionId: input.id,
-				sourceAgentId: input.sourceAgentId,
-				memoryId: input.memoryId,
-				answer: input.answer,
-				author,
-			},
-			"memory.answerReflection",
-		);
-	} finally {
-		db.close();
-	}
-});
 
 test("the compaction transaction admits its native binding without a nested commit", () => {
 	const db = currentClassificationFixture();

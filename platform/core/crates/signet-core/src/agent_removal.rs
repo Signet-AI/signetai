@@ -55,7 +55,57 @@ fn purge_status(
     }))
 }
 
+pub(crate) fn register_legacy_agent_in_tx(
+    tx: &mut Tx<'_>,
+    scope: &DomainScope,
+    now: &str,
+) -> Result<ChangedRows> {
+    if crate::isolation_authorization::organization_agent_in_tx(tx)?.is_some() {
+        return Ok(ChangedRows { changed: 0 });
+    }
+    crate::domain_authority::require_writable_agent_in_tx(tx, scope)?;
+    let written = tx.execute(
+        "INSERT INTO agents(id,name,read_policy,created_at,updated_at)
+         VALUES (?1,?1,'isolated',?2,?2) ON CONFLICT(id) DO NOTHING",
+        Params::Positional(&[scope.agent_id.as_str().into(), now.into()]),
+    )?;
+    Ok(ChangedRows {
+        changed: written.changes as u32,
+    })
+}
+
+fn authorize_legacy_registration(
+    _: &mut Tx<'_>,
+    permit: &Permit,
+    _: &EnsureLegacyAgentRegistrationPayload,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    if scope.project.is_some() || scope.compartment_id.is_some() || scope.session_key.is_some() {
+        return Err(Error::Invalid(
+            "Agent registration requires an agent-only target".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn register_legacy_agent(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    _: &EnsureLegacyAgentRegistrationPayload,
+) -> Result<ChangedRows> {
+    register_legacy_agent_in_tx(tx, permit.scope()?, permit.now())
+}
+
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        EnsureLegacyAgentRegistration,
+        ChangedRows,
+        "agent_registration",
+        authorize_legacy_registration,
+        register_legacy_agent
+    ),
     domain_registration!(SetAgentArchived, AgentArchive, "agent_remove"),
     domain_registration!(ArchiveAndRemoveAgent, AgentRemovalResult, "agent_remove"),
     domain_registration!(BeginAgentPurge, PurgeProgress, "operator_job"),

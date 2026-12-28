@@ -1,4 +1,4 @@
-import type { ReadDb } from "../../db/owner/accessor";
+import { type ReadDb, prepareTypedStatement } from "../../db/owner/accessor";
 
 export interface UnembeddedRow {
 	readonly id: string;
@@ -13,6 +13,10 @@ export interface StaleEmbeddingRow {
 	readonly content: string;
 	readonly contentHash: string;
 	readonly currentModel: string | null;
+	readonly agentId: string;
+	readonly project: string | null;
+	readonly compartmentId: number | null;
+	readonly version: number;
 }
 
 export interface MigrationEmbeddingRow extends UnembeddedRow {
@@ -187,34 +191,27 @@ export function listStaleEmbeddingRows(
 	db: ReadDb,
 	model: string,
 	limit: number,
-	now = new Date().toISOString(),
+	now: string,
+	agentId: string,
 ): ReadonlyArray<StaleEmbeddingRow> {
-	return db
-		.prepare(
-			`SELECT m.id, m.content, m.content_hash AS contentHash,
-			        m.embedding_model AS currentModel
-			 FROM memories m
-			 LEFT JOIN embedding_repair_backoff b
-			   ON b.memory_id = m.id AND b.content_hash = m.content_hash AND b.model = ?
-			 WHERE m.is_deleted = 0
-			   AND m.content_hash IS NOT NULL
-			   AND trim(m.content_hash) <> ''
-			   AND (b.retry_at IS NULL OR b.retry_at <= ?)
-			   AND (
-			     NOT EXISTS (
-			       SELECT 1 FROM embeddings e
-			       WHERE e.source_type = 'memory' AND e.source_id = m.id
-			     )
-			     OR EXISTS (
-			       SELECT 1 FROM embeddings e
-			       WHERE e.source_type = 'memory'
-			         AND e.source_id = m.id
-			         AND e.content_hash <> m.content_hash
-			     )
-			     OR (m.embedding_model IS NOT NULL AND m.embedding_model <> ?)
-			   )
-			 ORDER BY m.updated_at DESC
-			 LIMIT ?`,
-		)
-		.all(model, now, model, limit) as StaleEmbeddingRow[];
+	return prepareTypedStatement<StaleEmbeddingRow>(
+		db,
+		`SELECT m.id, m.content, m.content_hash AS contentHash, m.embedding_model AS currentModel,
+		        m.agent_id AS agentId, m.project, m.compartment_id AS compartmentId, m.version
+		 FROM memories m
+		 LEFT JOIN embedding_repair_backoff b
+		   ON b.memory_id = m.id AND b.content_hash = m.content_hash AND b.model = ?
+		 WHERE m.agent_id = ? AND m.is_deleted = 0
+		   AND m.content_hash IS NOT NULL AND trim(m.content_hash) <> ''
+		   AND (b.retry_at IS NULL OR b.retry_at <= ?)
+		   AND (m.embedding_model IS NOT NULL AND m.embedding_model <> ? OR NOT EXISTS (
+		     SELECT 1 FROM embeddings e
+		     WHERE e.source_type = 'memory' AND e.source_id = m.id AND e.agent_id = m.agent_id
+		       AND e.compartment_id IS m.compartment_id
+		       AND e.content_hash IN (m.content_hash, m.content_hash || ':' || m.scope,
+		         CASE WHEN m.source_type='document' AND m.type='document_chunk' THEN 'memory:'||m.agent_id||':'||m.id||':'||m.content_hash END)
+		   ))
+		 ORDER BY m.updated_at DESC, m.id
+		 LIMIT ?`,
+	).all(model, agentId, now, model, limit);
 }

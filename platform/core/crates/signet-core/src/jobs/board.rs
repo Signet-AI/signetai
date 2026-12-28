@@ -206,10 +206,7 @@ pub(super) fn lease(
     permit: &Permit,
     payload: &LeaseBoardProjectionPayload,
 ) -> Result<Option<BoardLease>> {
-    let scope = match permit.target() {
-        DomainTarget::Workspace => None,
-        DomainTarget::Agent { scope } => Some(scope),
-    };
+    let scope = permit.scope_or_workspace()?;
     let row=tx.query(
         "UPDATE board_posts SET lease_token=?1,lease_expires_at=?2,lease_generation=lease_generation+1,settled_request_id=NULL,projection_attempts=projection_attempts+1
          WHERE id=(SELECT p.id FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.projected_at IS NULL AND p.lease_token IS NULL
@@ -410,10 +407,7 @@ pub(super) fn recover(
     permit: &Permit,
     payload: &RecoverBoardProjectionsPayload,
 ) -> Result<DomainProgress> {
-    let scope = match permit.target() {
-        DomainTarget::Workspace => None,
-        DomainTarget::Agent { scope } => Some(scope),
-    };
+    let scope = permit.scope_or_workspace()?;
     let rows=tx.query(
         "UPDATE board_posts SET lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,projection_error='Projection lease expired' WHERE id IN (
          SELECT id FROM board_posts WHERE projected_at IS NULL AND lease_token IS NOT NULL AND julianday(lease_expires_at)<=julianday(?1)

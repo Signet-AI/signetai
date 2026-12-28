@@ -6819,6 +6819,18 @@
         "audit": {
           "$ref": "#/components/schemas/JobRepairAudit"
         },
+        "auditRequestId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contentHash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "duplicates": {
           "items": {
             "$ref": "#/components/schemas/MemoryCondition"
@@ -6827,6 +6839,16 @@
         },
         "keeper": {
           "$ref": "#/components/schemas/MemoryCondition"
+        },
+        "semantic": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/SemanticDedupWitness"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -7718,6 +7740,7 @@
     },
     "DomainOperation": {
       "enum": [
+        "agent.ensureLegacyRegistration",
         "memory.remember",
         "memory.modify",
         "memory.forget",
@@ -8357,6 +8380,31 @@
             "scope"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agentId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "memory",
+              "type": "string"
+            },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ],
       "title": "DomainTarget"
@@ -8423,6 +8471,23 @@
     },
     "DomainWriteOperation": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/EnsureLegacyAgentRegistrationPayload"
+            },
+            "op": {
+              "const": "agent.ensureLegacyRegistration",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -10037,6 +10102,11 @@
         "prepared"
       ],
       "title": "EnqueueHookCapturePayload",
+      "type": "object"
+    },
+    "EnsureLegacyAgentRegistrationPayload": {
+      "additionalProperties": false,
+      "title": "EnsureLegacyAgentRegistrationPayload",
       "type": "object"
     },
     "EvidenceLink": {
@@ -14283,6 +14353,12 @@
         "duplicateMemoryId": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "embedded": {
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -19578,6 +19654,52 @@
         "completeness"
       ],
       "title": "SearchVectorResponse",
+      "type": "object"
+    },
+    "SemanticDedupMember": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "embeddingId": {
+          "type": "string"
+        },
+        "memoryId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "memoryId",
+        "embeddingId",
+        "content"
+      ],
+      "title": "SemanticDedupMember",
+      "type": "object"
+    },
+    "SemanticDedupWitness": {
+      "additionalProperties": false,
+      "properties": {
+        "members": {
+          "items": {
+            "$ref": "#/components/schemas/SemanticDedupMember"
+          },
+          "type": "array"
+        },
+        "seedId": {
+          "type": "string"
+        },
+        "threshold": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "seedId",
+        "threshold",
+        "members"
+      ],
+      "title": "SemanticDedupWitness",
       "type": "object"
     },
     "SessionBinding": {

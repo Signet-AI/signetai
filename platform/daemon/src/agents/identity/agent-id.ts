@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import type { AgentRosterReadPolicy } from "@signet/core";
+import type { ChangedRows } from "@signet/core-binding";
 import { registerDbAccessorCloseParticipant } from "../../db/owner/accessor-lifecycle";
 import { getDbAccessorPath } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { getDbOwner } from "../../db/owner/runtime";
-import { ownerReadOne, ownerRun } from "../../db/owner/sql";
+import { ownerReadOne } from "../../db/owner/sql";
 
 export interface AgentScope {
 	readonly readPolicy: AgentRosterReadPolicy;
@@ -134,24 +136,31 @@ export async function isAgentRegistered(agentId: string): Promise<boolean> {
 }
 
 export async function ensureAgentRegistered(agentId: string): Promise<void> {
-	const id = normalizedAgentId(agentId);
-	const now = new Date().toISOString();
+	const id = agentId.trim();
+	if (!id) return;
+	const operation = "agent.ensureLegacyRegistration";
+	const deadlineMs = 5000;
 	try {
 		const owner = await getDbOwner(getDbAccessorPath());
-		const registered = await ownerRun(
-			owner,
-			`INSERT INTO agents (id, name, read_policy, policy_group, created_at, updated_at)
-			 VALUES (?, ?, 'isolated', NULL, ?, ?)
-			 ON CONFLICT(id) DO NOTHING`,
-			[id, id, now, now],
+		const registered = await owner.submit<ChangedRows>(
 			{
-				operation: "agent-scope.register",
-				lane: "write",
-				deadlineMs: 5_000,
-				estimatedWorkUnits: 1,
+				kind: "domain",
+				ownerKind: "agent_registration",
+				command: {
+					op: operation,
+					payload: {
+						requestId: randomUUID(),
+						now: new Date().toISOString(),
+						deadlineMs,
+						actor: { kind: "scheduler" },
+						target: { kind: "agent", scope: { agentId: id, project: null, compartmentId: null, sessionKey: null } },
+						input: {},
+					},
+				},
 			},
-		);
-		if (registered.changes > 0) invalidateAgentScopeCache(id);
+			{ operation, lane: "write", deadlineMs, estimatedWorkUnits: 1 },
+		).result;
+		if (registered.changed > 0) invalidateAgentScopeCache(id);
 	} catch (err) {
 		console.warn(
 			`[agent-id] Failed to register agent "${id}" (non-fatal):`,

@@ -5,12 +5,12 @@ import { attempt, resolveWorkspacePath } from "@signet/core";
 import type { Hono } from "hono";
 import { requirePermission } from "../../auth";
 import { getDbAccessor } from "../../db/owner/accessor";
-import { dbOwnerReflectionAnswer } from "../../db/owner/runtime";
+import { isolationPrincipal } from "../../auth/principal";
 import { getInferenceProvider } from "../../inference/router/llm";
 import { logger } from "../../runtime/logging/logger";
 import { loadMemoryConfig } from "../../config/memory-config";
 import { generateDailyBriefInsights, todayDateInTimeZone } from "../../workers/reflection";
-import { readReflection, readReflections, type ReflectionRow } from "../../workers/reflection-owner";
+import { answerReflection, readReflection, readReflections, type ReflectionRow } from "../../workers/reflection-owner";
 import { jsonBody } from "../server/request-body";
 import { resolveKnowledgeReadScope } from "./read-scope";
 import { authConfig } from "./state";
@@ -195,9 +195,12 @@ export function registerReflectionRoutes(app: Hono, deps: ReflectionRouteDeps = 
 			const now = new Date().toISOString();
 			const memoryId = randomUUID();
 
-			const claimed = await dbOwnerReflectionAnswer(
+			const principal = c.get("principal");
+			if (!principal) return c.json({ error: "A write requires an explicit author" }, 401);
+			const claimed = await answerReflection(
 				{ id, sourceAgentId: existing.agent_id, agentId, memoryId, answer, now, author: c.get("author") },
-				resolveDbAccessor(),
+				isolationPrincipal(principal),
+				existing.compartment_id,
 			);
 
 			if (!claimed) {

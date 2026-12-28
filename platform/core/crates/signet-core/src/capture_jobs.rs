@@ -101,10 +101,10 @@ fn validate_page(page: &DomainPage) -> Result<()> {
     Ok(())
 }
 
-fn page_params(permit: &Permit, page: &DomainPage) -> Vec<Value> {
-    let scope = match permit.target() {
-        DomainTarget::Workspace => [Value::Null, Value::Null, Value::Null, Value::Null],
-        DomainTarget::Agent { scope } => [
+fn page_params(permit: &Permit, page: &DomainPage) -> Result<Vec<Value>> {
+    let scope = match permit.scope_or_workspace()? {
+        None => [Value::Null, Value::Null, Value::Null, Value::Null],
+        Some(scope) => [
             scope.agent_id.as_str().into(),
             scope.project.as_deref().map_or(Value::Null, Value::from),
             scope.compartment_id.map_or(Value::Null, Value::from),
@@ -119,7 +119,7 @@ fn page_params(permit: &Permit, page: &DomainPage) -> Vec<Value> {
         page.cursor.as_deref().map_or(Value::Null, Value::from),
         i64::from(page.limit + 1).into(),
     ]);
-    params
+    Ok(params)
 }
 
 fn authorize_scrub(_: &mut Tx<'_>, _: &Permit, input: &ScrubCaptureJobsPayload) -> Result<()> {
@@ -136,7 +136,7 @@ fn scrub(
     permit: &Permit,
     input: &ScrubCaptureJobsPayload,
 ) -> Result<DomainProgress> {
-    let mut params = page_params(permit, &input.page);
+    let mut params = page_params(permit, &input.page)?;
     params.push(input.cutoff.as_deref().map_or(Value::Null, Value::from));
     let ids = tx.query(
         "SELECT id FROM transcript_capture_jobs
@@ -180,7 +180,7 @@ fn recover(
     permit: &Permit,
     input: &RecoverCaptureJobsPayload,
 ) -> Result<DomainProgress> {
-    let params = page_params(permit, &input.page);
+    let params = page_params(permit, &input.page)?;
     let rows = tx.query(
         "SELECT id, agent_id, status, attempts, max_attempts, error FROM transcript_capture_jobs j
          WHERE (status='processing' OR (status='dead' AND failure_phase='pre_processing'))

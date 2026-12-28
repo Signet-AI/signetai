@@ -143,10 +143,39 @@ fn authorize_apply_embedding(
     Ok(())
 }
 
+struct EmbeddingWriter<'a> {
+    compartment: Option<i64>,
+    user: Option<&'a str>,
+    audience: Option<Option<&'a str>>,
+    local: bool,
+    document: Option<&'a str>,
+}
+
 fn apply_embedding(
     tx: &mut Tx<'_>,
     permit: &Permit,
     input: &ApplyMemoryEmbeddingPayload,
+) -> Result<MemoryEmbeddingResult> {
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+    apply_embedding_with_writer(
+        tx,
+        permit,
+        input,
+        EmbeddingWriter {
+            compartment: permit.scope()?.compartment_id,
+            user: authority.user_id(),
+            audience: authority.audience_user(),
+            local: authority.local(),
+            document: None,
+        },
+    )
+}
+
+fn apply_embedding_with_writer(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ApplyMemoryEmbeddingPayload,
+    writer: EmbeddingWriter<'_>,
 ) -> Result<MemoryEmbeddingResult> {
     use crate::compartments::EmbeddingProjection;
     use crate::maintenance_contract::{MaintenanceProjection, MaintenanceVectorStore};
@@ -156,6 +185,31 @@ fn apply_embedding(
         selected: input.items.len() as u64,
         cross_agent_hash_conflicts: 0,
     };
+    if let Some(session_key) = scope.session_key.as_deref() {
+        let labels = crate::isolation_admission::classifications_for_write_in_tx(
+            tx,
+            &crate::isolation_admission::CompartmentWriteScope {
+                agent_id: &scope.agent_id,
+                session_key: Some(session_key),
+                parent_compartment: writer.compartment,
+                principal_user_id: writer.audience,
+                ..Default::default()
+            },
+        )?;
+        if !labels.is_empty()
+            && tx
+                .query(
+                    "SELECT 1 FROM compartments WHERE id IS ?1 AND key=?2",
+                    Params::Positional(&[
+                        nullable_compartment(writer.compartment),
+                        labels.join(",").into(),
+                    ]),
+                )?
+                .is_empty()
+        {
+            return Ok(result);
+        }
+    }
     let state = tx.query(
         "SELECT active_profile_json,staging_profile_json,state FROM embedding_index_state WHERE id=1",
         Params::None,
@@ -163,23 +217,23 @@ fn apply_embedding(
     if state.is_empty() {
         return Ok(result);
     }
-    let text = |key| state.first(key).and_then(Value::as_str);
+    let state_value = |key| state.first(key).and_then(Value::as_str);
     let index = crate::isolation_index_profile::parse_active_index(Some(
         &crate::isolation_index_profile::StoredIndexState {
-            active_profile_json: text("active_profile_json"),
-            staging_profile_json: text("staging_profile_json"),
-            state: text("state"),
+            active_profile_json: state_value("active_profile_json"),
+            staging_profile_json: state_value("staging_profile_json"),
+            state: state_value("state"),
         },
     ))?;
     if !matches!(index.store, MaintenanceVectorStore::Embeddings) {
         return Ok(result);
     }
-    let parse = |column| -> Option<serde_json::Value> { serde_json::from_str(text(column)?).ok() };
+    let parse =
+        |column| -> Option<serde_json::Value> { serde_json::from_str(state_value(column)?).ok() };
     let active = parse("active_profile_json");
-    let staged = (text("state") == Some("building"))
+    let staged = (state_value("state") == Some("building"))
         .then(|| parse("staging_profile_json"))
         .flatten();
-    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
     for item in &input.items {
         let (store_kind, profile) = if item.store_id == "embeddings" {
             (MaintenanceVectorStore::Embeddings, active.as_ref())
@@ -217,16 +271,19 @@ fn apply_embedding(
             .iter()
             .flat_map(|value| value.to_le_bytes())
             .collect();
+        let key = "CASE WHEN m.source_type='document' AND m.type='document_chunk' THEN 'memory:'||m.agent_id||':'||m.id||':'||m.content_hash
+                        WHEN m.scope IS NULL OR m.scope='' THEN m.content_hash ELSE m.content_hash||':'||m.scope END";
         let row = tx.query(
             &format!("INSERT INTO {store}(id,source_type,source_id,content_hash,vector,dimensions,chunk_text,created_at,agent_id,compartment_id)
               SELECT COALESCE((SELECT e.id FROM {store} e WHERE e.source_type='memory' AND e.source_id=m.id
-                     AND e.content_hash=CASE WHEN m.scope IS NULL OR m.scope='' THEN m.content_hash ELSE m.content_hash||':'||m.scope END
+                     AND e.content_hash={key}
                      AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id ORDER BY e.id LIMIT 1),lower(hex(randomblob(16)))),
-                   'memory',m.id,CASE WHEN m.scope IS NULL OR m.scope='' THEN m.content_hash ELSE m.content_hash||':'||m.scope END,
-                   ?9,?10,m.content,?11,m.agent_id,m.compartment_id
+                   'memory',m.id,{key},
+                   ?8,?9,m.content,?10,m.agent_id,m.compartment_id
               FROM memories m WHERE m.id=?1 AND m.version=?2 AND m.content_hash=?3 AND m.agent_id=?4 AND m.project IS ?5
-                AND m.compartment_id IS ?6 AND m.is_deleted=0 AND (m.visibility='global' OR ?7 OR m.author_user_id=?12)
-                AND (?8 IS NULL OR m.source_id IN (?8,'session:'||?8))
+                AND m.compartment_id IS ?6 AND m.is_deleted=0
+                AND ((?12 IS NULL AND (m.visibility='global' OR ?7 OR m.author_user_id=?11))
+                  OR (?12 IS NOT NULL AND m.source_type='document' AND m.type='document_chunk' AND m.source_id=?12 AND m.author_user_id IS ?11))
               ON CONFLICT(id) DO UPDATE SET vector=excluded.vector,dimensions=excluded.dimensions,
                 chunk_text=excluded.chunk_text,created_at=excluded.created_at RETURNING id"),
             Params::Positional(&[
@@ -234,11 +291,10 @@ fn apply_embedding(
                 Value::Integer(i64::try_from(item.memory.version).map_err(|_| Error::Invalid("Invalid memory version".into()))?),
                 item.content_hash.as_str().into(), scope.agent_id.as_str().into(),
                 scope.project.as_deref().map_or(Value::Null, Value::from),
-                scope.compartment_id.map_or(Value::Null, Value::from),
-                Value::Integer(i64::from(authority.local())),
-                scope.session_key.as_deref().map_or(Value::Null, Value::from),
+                nullable_compartment(writer.compartment),
+                Value::Integer(i64::from(writer.local)),
                 Value::Blob(blob.clone()), Value::Integer(item.vector.len() as i64), permit.now().into(),
-                authority.user_id().map_or(Value::Null, Value::from),
+                text(writer.user),text(writer.document),
             ]),
         )?;
         let Some(id) = row.first("id").and_then(Value::as_str) else {
@@ -251,7 +307,7 @@ fn apply_embedding(
             vector: Some(&blob),
             skip_stale_dimensions: false,
             now: permit.now(),
-            principal_user_id: authority.audience_user(),
+            principal_user_id: writer.audience,
         })?;
         if matches!(store_kind, MaintenanceVectorStore::Embeddings) {
             tx.execute(
@@ -286,9 +342,9 @@ fn retire_legacy_extraction(
     permit: &Permit,
     input: &RetireLegacyExtractionPayload,
 ) -> Result<DomainProgress> {
-    let (agent, project, compartment, session) = match permit.target() {
-        DomainTarget::Workspace => (Value::Null, Value::Null, Value::Null, Value::Null),
-        DomainTarget::Agent { scope } => (
+    let (agent, project, compartment, session) = match permit.scope_or_workspace()? {
+        None => (Value::Null, Value::Null, Value::Null, Value::Null),
+        Some(scope) => (
             scope.agent_id.as_str().into(),
             scope.project.as_deref().map_or(Value::Null, Value::from),
             scope.compartment_id.map_or(Value::Null, Value::from),
@@ -360,19 +416,2485 @@ fn retire_legacy_extraction(
     })
 }
 
+fn text(value: Option<&str>) -> Value {
+    value.map_or(Value::Null, Value::from)
+}
+
+fn nullable_compartment(value: Option<i64>) -> Value {
+    value.map_or(Value::Null, Value::Integer)
+}
+
+fn sha256(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+fn memory_ids(tx: &mut Tx<'_>, count: usize) -> Result<Vec<String>> {
+    tx.query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+         SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-8'||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6))) FROM n",
+        Params::Positional(&[Value::Integer(count as i64)]),
+    )?.rows.into_iter().map(|row| {
+        row.into_iter().next().and_then(|value| match value { Value::Text(id) => Some(id), _ => None })
+            .ok_or_else(|| Error::Invalid("Cannot allocate memory id".into()))
+    }).collect()
+}
+
+fn visibility(input: &MemoryInput) -> &'static str {
+    match input.visibility {
+        None | Some(DomainVisibility::Global) => "global",
+        Some(DomainVisibility::Archived) => "archived",
+        Some(DomainVisibility::Project) => "project",
+        Some(DomainVisibility::Private) => "private",
+    }
+}
+
+fn tags(input: Option<&RememberTags>) -> Option<String> {
+    match input {
+        None => None,
+        Some(RememberTags::Text(value)) => Some(value.clone()),
+        Some(RememberTags::Values(values)) => Some(values.join(",")),
+    }
+}
+
+fn author(permit: &Permit) -> Result<DomainWriteAuthor> {
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+    Ok(DomainWriteAuthor {
+        user_id: authority.user_id().map(str::to_owned),
+        credential: authority.credential().to_owned(),
+    })
+}
+
+fn write_compartment(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    source: Option<&str>,
+    parent: Option<i64>,
+) -> Result<Option<i64>> {
+    let audience = permit
+        .principal()
+        .ok_or(Error::AuthorityChanged)?
+        .audience_user();
+    allocate_write_compartment(tx, permit, source, parent, audience)
+}
+
+fn allocate_write_compartment(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    source: Option<&str>,
+    parent: Option<i64>,
+    audience: Option<Option<&str>>,
+) -> Result<Option<i64>> {
+    let scope = permit.scope()?;
+    tx.portable_compartment(
+        &crate::compartments::CompartmentWriteScope {
+            agent_id: &scope.agent_id,
+            source_id: source,
+            session_key: scope.session_key.as_deref(),
+            parent_compartment: parent,
+            principal_user_id: audience,
+            ..Default::default()
+        },
+        permit.now(),
+    )
+}
+
+fn evidence_compartment(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    evidence: &[EvidenceRef],
+    mut compartment: Option<i64>,
+) -> Result<Option<i64>> {
+    use crate::compartments::CompartmentWriteScope;
+    let scope = permit.scope()?;
+    let audience = permit
+        .principal()
+        .ok_or(Error::AuthorityChanged)?
+        .audience_user();
+    for item in evidence {
+        let (table, key, source, session, live) = match item.kind {
+            DomainEvidenceKind::Memory => (
+                "memories",
+                "id",
+                "source_id",
+                "NULL",
+                " AND is_deleted=0 AND (visibility='global' OR ?4 OR author_user_id=?5)",
+            ),
+            DomainEvidenceKind::Transcript => (
+                "session_transcripts",
+                "session_key",
+                "source_id",
+                "session_key",
+                " AND NOT EXISTS (SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=session_transcripts.agent_id AND d.session_key=session_transcripts.session_key AND (d.blocked<>0 OR d.phase<>'complete'))",
+            ),
+            DomainEvidenceKind::Summary => {
+                ("session_summaries", "id", "source_ref", "session_key", "")
+            }
+            DomainEvidenceKind::Artifact => (
+                "memory_artifacts",
+                "source_path",
+                "source_id",
+                "session_key",
+                "",
+            ),
+            DomainEvidenceKind::Attribute => ("entity_attributes", "id", "source_id", "NULL", ""),
+            _ => return Err(Error::Invalid("Unsupported memory evidence kind".into())),
+        };
+        let project = match item.kind {
+            DomainEvidenceKind::Memory
+            | DomainEvidenceKind::Transcript
+            | DomainEvidenceKind::Summary
+            | DomainEvidenceKind::Artifact => " AND project IS ?3",
+            _ => " AND ?3 IS NULL",
+        };
+        let mut params = vec![
+            item.id.as_str().into(),
+            scope.agent_id.as_str().into(),
+            text(scope.project.as_deref()),
+        ];
+        if matches!(item.kind, DomainEvidenceKind::Memory) {
+            let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+            params.extend([
+                Value::Integer(i64::from(authority.local())),
+                text(authority.user_id()),
+            ]);
+        }
+        let found = tx.query(&format!("SELECT compartment_id,{source} AS source_id,{session} AS session_key FROM {table} WHERE {key}=?1 AND agent_id=?2{project}{live}"), Params::Positional(&params))?;
+        if found.len() != 1 {
+            return Err(Error::Invalid(
+                "Memory evidence missing from target scope".into(),
+            ));
+        }
+        let session = found.first("session_key").and_then(Value::as_str);
+        let source = found.first("source_id").and_then(Value::as_str);
+        if let Some(required) = &scope.session_key
+            && session != Some(required.as_str())
+            && !source.is_some_and(|source| {
+                source == required || source.strip_prefix("session:") == Some(required)
+            })
+        {
+            return Err(Error::Invalid(
+                "Memory evidence missing from target session".into(),
+            ));
+        }
+        let mut labels = crate::isolation_admission::classifications_for_write_in_tx(
+            tx,
+            &CompartmentWriteScope {
+                agent_id: &scope.agent_id,
+                source_id: source,
+                session_key: session,
+                memory_id: matches!(item.kind, DomainEvidenceKind::Memory)
+                    .then_some(item.id.as_str()),
+                parent_compartment: found.first("compartment_id").and_then(Value::as_i64),
+                principal_user_id: audience,
+            },
+        )?;
+        if let Some(current) = compartment {
+            let members = tx.query(
+                "SELECT classification_id FROM compartment_members WHERE compartment_id=?",
+                Params::Positional(&[current.into()]),
+            )?;
+            labels.extend(
+                members
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.first().and_then(Value::as_str).map(str::to_owned)),
+            );
+        }
+        compartment = tx.compartment_for(&labels, permit.now())?;
+    }
+    Ok(compartment)
+}
+
+fn timestamp(value: &str) -> Result<String> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|parsed| {
+            parsed
+                .to_utc()
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        })
+        .map_err(|_| Error::Invalid("Invalid memory timestamp".into()))
+}
+
+fn audit_memory(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    author: &DomainWriteAuthor,
+    action: &str,
+    id: &str,
+) -> Result<()> {
+    tx.execute("INSERT INTO audit_events(id,at,actor_user_id,actor_credential,action,target_kind,target_id,agent_id,outcome)
+        VALUES('aud_'||lower(hex(randomblob(16))),?,?,?,?,'memory',?,?,'ok')", Params::Positional(&[
+        permit.now().into(), text(author.user_id.as_deref()), author.credential.as_str().into(), action.into(), id.into(), permit.scope()?.agent_id.as_str().into(),
+    ]))?;
+    Ok(())
+}
+
+fn remember_metadata(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &MemoryInput,
+    id: &str,
+    compartment: Option<i64>,
+    hints: bool,
+) -> Result<u32> {
+    let agent = permit.scope()?.agent_id.as_str();
+    if let Some(time) = &input.time {
+        static TEMPORAL_ID_SANITIZER: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| {
+                regex::Regex::new("[^a-zA-Z0-9:._-]+").expect("valid temporal ID regex")
+            });
+        let end = time.valid_until.as_deref().map(timestamp).transpose()?;
+        for (facet, start, provenance) in [
+            (
+                "source",
+                &time.source_created_at,
+                "remember.sourceCreatedAt",
+            ),
+            ("observed", &time.observed_at, "remember.observedAt"),
+            ("occurred", &time.occurred_at, "remember.occurredAt"),
+            ("valid", &time.valid_from, "remember.validRange"),
+        ] {
+            let Some(start) = start.as_deref().map(timestamp).transpose()? else {
+                continue;
+            };
+            let stop = if facet == "valid" {
+                end.as_deref()
+            } else {
+                Some(start.as_str())
+            };
+            if facet == "valid" && stop.is_some_and(|stop| stop <= start.as_str()) {
+                return Err(Error::Invalid("validUntil must be after validFrom".into()));
+            }
+            let key = format!("temporal:{agent}:memory:{id}:{facet}:{start}");
+            let key = TEMPORAL_ID_SANITIZER.replace_all(&key, "-");
+            tx.execute("INSERT INTO temporal_edges(id,agent_id,subject_type,subject_id,facet,start_at,end_at,confidence,provenance_json,created_at,updated_at,compartment_id)
+                VALUES(?,?,'memory',?,?,?,?,1,json_object('source',?),?,?,?) ON CONFLICT(id) DO UPDATE SET
+                end_at=excluded.end_at,confidence=1,provenance_json=excluded.provenance_json,metadata_json=NULL,updated_at=excluded.updated_at,compartment_id=excluded.compartment_id",
+                Params::Positional(&[key.as_ref().into(),agent.into(),id.into(),facet.into(),start.as_str().into(),text(stop),provenance.into(),permit.now().into(),permit.now().into(),nullable_compartment(compartment)]))?;
+        }
+    }
+    if !hints {
+        return Ok(0);
+    }
+    let hint_inputs = input.hints.iter().flatten().chain(
+        input
+            .structured
+            .iter()
+            .flat_map(|structure| structure.hints.iter().flatten()),
+    );
+    let hints: Vec<_> = hint_inputs
+        .map(|hint| hint.trim())
+        .filter(|hint| (5..=300).contains(&hint.encode_utf16().count()))
+        .collect();
+    if hints.is_empty() {
+        return Ok(0);
+    }
+    let rows = tx.execute(
+        "INSERT OR IGNORE INTO memory_hints(id,memory_id,agent_id,hint,created_at,compartment_id)
+        SELECT lower(hex(randomblob(16))),?1,?2,value,?3,?4 FROM json_each(?5)",
+        Params::Positional(&[
+            id.into(),
+            agent.into(),
+            permit.now().into(),
+            nullable_compartment(compartment),
+            json_param(&hints)?,
+        ]),
+    )?;
+    Ok(rows.changes as u32)
+}
+
+fn insert_row(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    item: &MemoryInsert,
+    compartment: Option<i64>,
+) -> Result<MemoryRevision> {
+    let input = &item.input;
+    let created_at = input.created_at.as_deref().map(timestamp).transpose()?;
+    let review_after = input.review_after.as_deref().map(timestamp).transpose()?;
+    let created_at = created_at.as_deref().unwrap_or(permit.now());
+    let who = input.who.as_deref().unwrap_or("daemon");
+    let kind = input.memory_type.as_deref().unwrap_or("fact");
+    let importance = input.importance.unwrap_or(0.8);
+    let pinned = input.pinned.unwrap_or(false);
+    let tags = tags(input.tags.as_ref().and_then(Option::as_ref));
+    let evidence = item.evidence_meta.clone().or(input
+        .structured
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| Error::Invalid(e.to_string()))?);
+    tx.execute("INSERT INTO memories (id,content,normalized_content,content_hash,who,why,project,importance,type,tags,pinned,is_deleted,
+        extraction_status,embedding_model,extraction_model,created_at,updated_at,updated_by,source_type,source_id,source_path,runtime_path,
+        idempotency_key,scope,agent_id,visibility,memory_kind,evidence_meta,review_after,author_user_id,compartment_id)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", Params::Positional(&[
+        item.id.as_str().into(), input.content.as_str().into(), item.normalized_content.as_deref().unwrap_or(&input.content).into(),
+        item.content_hash.as_str().into(), who.into(), text(input.why.as_deref()), text(permit.scope()?.project.as_deref()),
+        Value::Real(importance),kind.into(),text(tags.as_deref()),Value::Integer(i64::from(pinned)),
+        item.extraction_status.as_deref().unwrap_or("none").into(),text(item.embedding_model.as_deref()),text(item.extraction_model.as_deref()),
+        created_at.into(),created_at.into(),item.updated_by.as_deref().unwrap_or(who).into(),input.source_type.as_deref().unwrap_or("manual").into(),
+        text(input.source_id.as_deref()),text(input.source_path.as_deref()),text(input.runtime_path.as_deref()),text(input.idempotency_key.as_deref()),
+        text(input.scope.as_deref()),permit.scope()?.agent_id.as_str().into(),visibility(input).into(),text(item.memory_kind.as_deref()),
+        text(evidence.as_deref()),text(review_after.as_deref()),text(item.author.user_id.as_deref()),nullable_compartment(compartment),
+    ]))?;
+    if !item.evidence.is_empty() {
+        tx.execute("INSERT OR IGNORE INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id)
+            SELECT 'memory',?1,?2,json_extract(value,'$.kind'),json_extract(value,'$.id') FROM json_each(?3)",
+            Params::Positional(&[item.id.as_str().into(),permit.scope()?.agent_id.as_str().into(),json_param(&item.evidence)?]))?;
+    }
+    audit_memory(tx, permit, &item.author, "memory.created", &item.id)?;
+    Ok(MemoryRevision {
+        id: item.id.clone(),
+        version: 1,
+        embedded: false,
+        content: Some(input.content.clone()),
+        r#type: Some(kind.into()),
+        tags,
+        pinned: Some(pinned),
+        importance: Some(importance),
+    })
+}
+
+fn insert_memory(tx: &mut Tx<'_>, permit: &Permit, item: &MemoryInsert) -> Result<MemoryRevision> {
+    let actual = author(permit)?;
+    if !permit
+        .principal()
+        .is_some_and(|principal| principal.local())
+        && (item.author.user_id != actual.user_id || item.author.credential != actual.credential)
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    if !valid_id(&item.id)
+        || !valid_id(&item.content_hash)
+        || !valid_id(&item.author.credential)
+        || item.input.content.trim().is_empty()
+        || item.input.content.len() > 2_000_000
+        || item.evidence.len() > MAX_MEMORY_BATCH
+        || item
+            .input
+            .hints
+            .as_ref()
+            .is_some_and(|hints| hints.len() > 256)
+    {
+        return Err(Error::Invalid("Invalid memory insert".into()));
+    }
+    let parent = evidence_compartment(tx, permit, &item.evidence, permit.scope()?.compartment_id)?;
+    let compartment = write_compartment(tx, permit, item.input.source_id.as_deref(), parent)?;
+    let revision = insert_row(tx, permit, item, compartment)?;
+    remember_metadata(tx, permit, &item.input, &item.id, compartment, true)?;
+    Ok(revision)
+}
+
+pub fn write_document_memory_in_tx(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    document_id: &str,
+    memory_id: &str,
+    chunk: &DomainDocumentChunk,
+) -> Result<MemoryRevision> {
+    permit.require_fresh()?;
+    let Some(continuation @ DomainContinuation::Document { lease }) = permit.continuation() else {
+        return Err(Error::AuthorityChanged);
+    };
+    if lease.target_id != document_id {
+        return Err(Error::AuthorityChanged);
+    }
+    let live = crate::domain_authority::authorize_write_in_tx(
+        tx,
+        DomainOperation::ApplyDocumentChunk,
+        &DomainWriteHeader {
+            request_id: lease.job_id.clone(),
+            now: permit.now().into(),
+            deadline_ms: 1,
+            actor: DomainActor::Continuation {
+                continuation: continuation.clone(),
+            },
+            target: permit.target().clone(),
+        },
+    )?;
+    live.require_fresh()?;
+    let scope = live.scope()?;
+    let row=tx.query("SELECT title,author_user_id FROM documents WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND status='indexing'",Params::Positional(&[
+        document_id.into(),scope.agent_id.as_str().into(),text(scope.project.as_deref()),nullable_compartment(scope.compartment_id),
+    ]))?;
+    if row.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    if !valid_id(memory_id) || chunk.content.trim().is_empty() || chunk.content.len() > 2_000_000 {
+        return Err(Error::Invalid("Invalid document memory".into()));
+    }
+    let normalized = crate::normalization::normalize_and_hash_content(chunk.content.clone());
+    if normalized.content_hash != chunk.content_hash {
+        return Err(Error::Invalid(
+            "Document memory hash does not match the content".into(),
+        ));
+    }
+    let user = row_text(&row, "author_user_id");
+    let tags = row_text(&row, "title")
+        .filter(|title| !title.is_empty())
+        .map(|title| RememberTags::Text(format!("document:{title}")));
+    let compartment =
+        allocate_write_compartment(tx, &live, Some(document_id), scope.compartment_id, None)?;
+    let item = MemoryInsert {
+        id: memory_id.into(),
+        author: DomainWriteAuthor {
+            user_id: user.map(str::to_owned),
+            credential: format!("document:{document_id}"),
+        },
+        content_hash: normalized.content_hash,
+        normalized_content: Some(normalized.normalized_content),
+        evidence: Vec::new(),
+        input: Box::new(MemoryInput {
+            content: normalized.storage_content,
+            memory_type: Some("document_chunk".into()),
+            tags: Some(tags),
+            importance: Some(0.3),
+            pinned: Some(false),
+            visibility: Some(DomainVisibility::Private),
+            created_at: None,
+            review_after: None,
+            source_id: Some(document_id.into()),
+            source_type: Some("document".into()),
+            idempotency_key: None,
+            who: Some(document_id.into()),
+            why: Some("document_ingest".into()),
+            time: None,
+            hints: None,
+            structured: None,
+            metadata: None,
+            scope: None,
+            source_path: None,
+            runtime_path: None,
+        }),
+        extraction_status: None,
+        embedding_model: None,
+        extraction_model: None,
+        updated_by: Some("document-worker".into()),
+        memory_kind: Some("episodic".into()),
+        evidence_meta: None,
+    };
+    let mut revision = insert_row(tx, &live, &item, compartment)?;
+    if let Some(embedding) = &chunk.embedding
+        && embedding.store_id == "embeddings"
+    {
+        let input = ApplyMemoryEmbeddingPayload {
+            items: vec![EmbeddingUpdate {
+                memory: MemoryVersion {
+                    id: revision.id.clone(),
+                    version: revision.version,
+                },
+                content_hash: item.content_hash,
+                store_id: embedding.store_id.clone(),
+                profile_id: embedding.profile_id.clone(),
+                model: embedding.model.clone(),
+                vector: embedding.vector.clone(),
+                dimensions: None,
+            }],
+        };
+        if authorize_apply_embedding(tx, &live, &input).is_ok() {
+            revision.embedded = apply_embedding_with_writer(
+                tx,
+                &live,
+                &input,
+                EmbeddingWriter {
+                    compartment,
+                    user,
+                    audience: None,
+                    local: false,
+                    document: Some(document_id),
+                },
+            )?
+            .written
+                == 1;
+        }
+    }
+    Ok(revision)
+}
+
+fn chars(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
+fn prefix(value: &str) -> (&str, bool, Option<String>) {
+    let value = value.trim();
+    let critical = value
+        .get(..9)
+        .is_some_and(|head| head.eq_ignore_ascii_case("critical:"));
+    let value = if critical { value[9..].trim() } else { value };
+    if let Some((tags, body)) = value.strip_prefix('[').and_then(|s| s.split_once(']'))
+        && let Some(body) = body.strip_prefix(':')
+        && !tags.is_empty()
+        && !body.is_empty()
+    {
+        return (
+            body.trim(),
+            critical,
+            Some(
+                tags.split(',')
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(",")
+                    .to_lowercase(),
+            ),
+        );
+    }
+    (value, critical, None)
+}
+
+fn at_units(value: &str, limit: usize) -> usize {
+    let mut units = 0;
+    for (offset, ch) in value.char_indices() {
+        if units + ch.len_utf16() > limit {
+            return offset;
+        }
+        units += ch.len_utf16();
+    }
+    value.len()
+}
+
+fn chunks(value: &str, target: usize) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    let mut previous = '\n';
+    let mut whitespace = false;
+    for (offset, ch) in value.char_indices() {
+        let tail = &value[offset..];
+        if (previous == '\n' && (tail.starts_with("- ") || tail.starts_with("* ")))
+            || tail.starts_with("\n## ")
+        {
+            if offset > start {
+                sentences.push(&value[start..offset]);
+            }
+            start = offset;
+            whitespace = false;
+        } else if ch.is_whitespace() && (whitespace || matches!(previous, '.' | '!' | '?')) {
+            if offset > start {
+                sentences.push(&value[start..offset]);
+            }
+            start = offset + ch.len_utf8();
+            whitespace = true;
+        } else {
+            whitespace = false;
+        }
+        previous = ch;
+    }
+    if start < value.len() {
+        sentences.push(&value[start..]);
+    }
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for mut sentence in sentences {
+        let len = chars(sentence);
+        if len > target * 2 {
+            if !current.is_empty() {
+                chunks.push(std::mem::take(&mut current));
+            }
+            while !sentence.is_empty() {
+                let (head, rest) = sentence.split_at(at_units(sentence, target));
+                chunks.push(head.to_owned());
+                sentence = rest;
+            }
+        } else {
+            if !current.is_empty() && chars(&current) + 1 + len > target {
+                chunks.push(std::mem::take(&mut current));
+            }
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(sentence);
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    let chunks: Vec<_> = chunks
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    chunks
+        .iter()
+        .enumerate()
+        .map(|(index, part)| match chunks.get(index + 1) {
+            Some(next) => format!("{part} {}", &next[..at_units(next, target / 4)])
+                .trim_end()
+                .to_owned(),
+            None => (*part).to_owned(),
+        })
+        .collect()
+}
+
+fn infer_kind(body: &str) -> &'static str {
+    let body = body.to_lowercase();
+    for (hints, kind) in [
+        (["prefer", "likes", "want"], "preference"),
+        (["decided", "agreed", "will use"], "decision"),
+        (["learned", "discovered", "til "], "learning"),
+        (["bug", "issue", "broken"], "issue"),
+        (["never", "always", "must"], "rule"),
+    ] {
+        if hints.iter().any(|hint| body.contains(hint)) {
+            return kind;
+        }
+    }
+    "fact"
+}
+
+fn authorize_remember(
+    _tx: &mut Tx<'_>,
+    permit: &Permit,
+    request: &RememberMemoryPayload,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    let body = &request.input;
+    if !(50..=100_000).contains(&request.max_content_chars)
+        || !(50..=50_000).contains(&request.chunk_target_chars)
+        || body.content.len() > 2_000_000
+        || body.hints.as_ref().is_some_and(|hints| hints.len() > 256)
+        || body
+            .importance
+            .is_some_and(|importance| !importance.is_finite())
+        || body.source_id.as_deref().is_some_and(|id| !valid_id(id))
+        || body
+            .idempotency_key
+            .as_deref()
+            .is_some_and(|id| !valid_id(id))
+        || request.transcript.as_ref().is_some_and(|transcript| {
+            transcript.content.len() > 2_000_000 || !valid_id(&transcript.harness)
+        })
+    {
+        return Err(Error::Invalid("Invalid remember input".into()));
+    }
+    if let Some(transcript) = &request.transcript {
+        if body.source_id.is_none()
+            || scope
+                .session_key
+                .as_ref()
+                .is_some_and(|session| Some(session) != body.source_id.as_ref())
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        if let Some(captured) = &transcript.captured_at {
+            timestamp(captured)?;
+        }
+    }
+    Ok(())
+}
+
+struct ReplayLookup<'a> {
+    compartment: Option<i64>,
+    visibility: &'a str,
+    memory_scope: Option<&'a str>,
+    source_type: &'a str,
+}
+
+fn stored_revisions(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    partition: &ReplayLookup<'_>,
+    kind: &str,
+    values: &[Value],
+) -> Result<crate::Rows> {
+    let scope = permit.scope()?;
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let index = crate::isolation_index_profile::active_index_in_tx(tx)?;
+    let store = index.store_table();
+    let mut params = vec![
+        scope.agent_id.as_str().into(),
+        text(scope.project.as_deref()),
+        nullable_compartment(partition.compartment),
+        partition.visibility.into(),
+        text(partition.memory_scope),
+        text(authority.user_id()),
+        Value::Integer(i64::from(authority.local())),
+        text(scope.session_key.as_deref()),
+        partition.source_type.into(),
+    ];
+    params.extend_from_slice(values);
+    let predicate = match kind {
+        "key" => "m.idempotency_key=?10 AND (?6 IS NULL OR m.author_user_id=?6)",
+        "chunks" => {
+            "m.source_type='chunk' AND substr(m.idempotency_key,1,length(?10)+7)=?10||':chunk:' AND (?6 IS NULL OR m.author_user_id=?6)"
+        }
+        "source" => "m.source_id=?10 AND m.source_type=?9",
+        "hash" => "m.content_hash IN (SELECT value FROM json_each(?10))",
+        _ => return Err(Error::Invalid("Invalid remember lookup".into())),
+    };
+    let labels = if authority.audience_user().is_some() {
+        let labels = crate::read_scope::in_flight_classification_labels_sql(
+            "m",
+            &crate::read_scope::ClassificationColumns::default(),
+            None,
+        )?;
+        format!(
+            " AND NOT EXISTS(SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience ca WHERE ca.classification_id=label.value AND ((ca.principal_kind='user' AND ca.principal_id=?6) OR (ca.principal_kind='group' AND ca.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?6)))))"
+        )
+    } else {
+        String::new()
+    };
+    let limit = if kind == "chunks" {
+        MAX_MEMORY_BATCH + 1
+    } else {
+        1
+    };
+    let session_match = if kind == "key" {
+        "(?8 IS NULL OR m.source_id IS NULL OR m.source_id IN (?8,'session:'||?8))"
+    } else {
+        "(?8 IS NULL OR m.source_id IN (?8,'session:'||?8))"
+    };
+    tx.query(&format!("SELECT m.id,m.content,m.type,m.tags,m.pinned,m.importance,m.version,m.source_id,m.idempotency_key,m.content_hash,
+        EXISTS(SELECT 1 FROM {store} e WHERE e.source_type='memory' AND e.source_id=m.id AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id
+          AND e.content_hash IN (m.content_hash,m.content_hash||':'||m.scope) AND typeof(e.vector)='blob' AND e.dimensions>0 AND length(e.vector)=4*e.dimensions) AS embedded
+        FROM memories m WHERE m.agent_id=?1 AND m.project IS ?2 AND m.compartment_id IS ?3 AND COALESCE(m.visibility,'global')=?4 AND m.scope IS ?5
+          AND (COALESCE(m.visibility,'global')='global' OR ?7 OR m.author_user_id=?6) AND m.is_deleted=0 AND {session_match}
+          AND {predicate}{labels} ORDER BY m.id LIMIT {limit}"),Params::Positional(&params))
+}
+
+fn opaque_author_replay(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    partition: &ReplayLookup<'_>,
+    key: &str,
+) -> Result<Option<MemoryRevision>> {
+    let scope = permit.scope()?;
+    let Some(user) = permit.principal().and_then(|principal| principal.user_id()) else {
+        return Ok(None);
+    };
+    if scope.session_key.is_some() {
+        return Ok(None);
+    }
+    let prior=tx.query("SELECT id FROM memories WHERE agent_id=?1 AND project IS ?2 AND COALESCE(visibility,'global')=?3 AND scope IS ?4
+        AND idempotency_key=?5 AND author_user_id=?6 AND is_deleted=0 ORDER BY id LIMIT 1",Params::Positional(&[
+        scope.agent_id.as_str().into(),text(scope.project.as_deref()),partition.visibility.into(),text(partition.memory_scope),key.into(),user.into(),
+    ]))?;
+    Ok(row_text(&prior, "id").map(|id| MemoryRevision {
+        id: id.into(),
+        version: 0,
+        embedded: false,
+        content: None,
+        r#type: None,
+        tags: None,
+        pinned: None,
+        importance: None,
+    }))
+}
+
+fn revision(rows: &crate::Rows, index: usize) -> Result<MemoryRevision> {
+    let col = |key| rows.value(index, key);
+    let get = |key| col(key).and_then(Value::as_str).map(str::to_owned);
+    Ok(MemoryRevision {
+        id: get("id").ok_or_else(|| Error::Invalid("Memory row has no id".into()))?,
+        version: col("version")
+            .and_then(Value::as_i64)
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| Error::Invalid("Memory row has no version".into()))?,
+        embedded: col("embedded").and_then(Value::as_i64) == Some(1),
+        content: get("content"),
+        r#type: get("type"),
+        tags: get("tags"),
+        pinned: col("pinned").and_then(Value::as_i64).map(|n| n != 0),
+        importance: match col("importance") {
+            Some(Value::Real(n)) => Some(*n),
+            Some(Value::Integer(n)) => Some(*n as f64),
+            _ => None,
+        },
+    })
+}
+
+fn attach_remember_transcript(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    key: &str,
+    transcript: &RememberTranscript,
+    author: &DomainWriteAuthor,
+) -> Result<()> {
+    let content = transcript.content.trim();
+    if content.is_empty() {
+        return Ok(());
+    }
+    let scope = permit.scope()?;
+    let canonical_key = key.strip_prefix("session:").unwrap_or(key);
+    let captured = transcript
+        .captured_at
+        .as_deref()
+        .map(timestamp)
+        .transpose()?;
+    let deletion = tx.query("SELECT d.generation, d.project, d.blocked, d.phase, d.watermark, d.opened_at,
+        EXISTS(SELECT 1 FROM session_transcript_deleted_prefixes p WHERE p.agent_id=d.agent_id AND p.session_key IN (?2,'session:'||?2)) AS has_deleted_prefix
+        FROM session_transcript_deletions d WHERE d.agent_id=?1 AND d.session_key IN (?2,'session:'||?2)",
+        Params::Positional(&[scope.agent_id.as_str().into(), canonical_key.into()]))?;
+    let generation = transcript.generation.unwrap_or(0);
+    let admitted = if deletion.is_empty() {
+        generation == 0
+    } else {
+        deletion.rows.len() == 1
+            && transcript.generation.is_some()
+            && row_int(&deletion, "generation").and_then(|n| u64::try_from(n).ok())
+                == Some(generation)
+            && row_text(&deletion, "project") == scope.project.as_deref()
+            && row_int(&deletion, "blocked") == Some(0)
+            && row_text(&deletion, "phase") == Some("complete")
+            && row_int(&deletion, "has_deleted_prefix") == Some(0)
+            && captured.as_deref().is_some_and(|time| {
+                row_text(&deletion, "watermark").is_some_and(|watermark| time > watermark)
+                    && row_text(&deletion, "opened_at").is_some_and(|opened| time >= opened)
+            })
+    };
+    if !admitted {
+        return Ok(());
+    }
+    let compartment = write_compartment(tx, permit, Some(key), scope.compartment_id)?;
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let allow_move = authority.allowed_projects().is_none()
+        && (authority.local()
+            || authority.has(crate::isolation_contract::IsolationPermission::Admin));
+    let captured = captured.as_deref().unwrap_or(permit.now());
+    let result = tx.query("INSERT INTO session_transcripts(session_key,content,harness,project,agent_id,created_at,updated_at,content_hash,speaker_user_id,compartment_id)
+        VALUES(?1,?2,?3,?4,?5,?6,?6,?7,?8,?9)
+        ON CONFLICT(agent_id,session_key) DO UPDATE SET content=excluded.content,harness=excluded.harness,content_hash=excluded.content_hash,
+        updated_at=CASE WHEN session_transcripts.content IS excluded.content THEN session_transcripts.updated_at ELSE excluded.updated_at END,
+        completed_at=CASE WHEN session_transcripts.content IS excluded.content THEN session_transcripts.completed_at ELSE NULL END,
+        speaker_user_id=COALESCE(session_transcripts.speaker_user_id,excluded.speaker_user_id),compartment_id=excluded.compartment_id,
+        project=COALESCE(excluded.project,session_transcripts.project)
+        WHERE (?10 OR session_transcripts.project IS excluded.project) AND (session_transcripts.speaker_user_id IS NULL OR session_transcripts.speaker_user_id=excluded.speaker_user_id)
+        RETURNING session_key",Params::Positional(&[key.into(),content.into(),transcript.harness.as_str().into(),text(scope.project.as_deref()),
+        scope.agent_id.as_str().into(),captured.into(),sha256(content).into(),text(author.user_id.as_deref()),nullable_compartment(compartment),Value::Integer(i64::from(allow_move))]))?;
+    if result.is_empty() {
+        return Err(Error::Conflict(
+            "this session's transcript belongs to another project".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn remember(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    request: &RememberMemoryPayload,
+) -> Result<MemorySaved> {
+    use crate::normalization::normalize_and_hash_content;
+    let input = &request.input;
+    let scope = permit.scope()?;
+    let author = author(permit)?;
+    let (body, critical, prefix_tags) = prefix(&input.content);
+    if body.is_empty() {
+        return Err(Error::Invalid("content is required".into()));
+    }
+    let tags = match &input.tags {
+        Some(value) => tags(value.as_ref()),
+        None => prefix_tags,
+    };
+    let importance = input.importance.unwrap_or(if critical { 1.0 } else { 0.8 });
+    let pinned = input.pinned.unwrap_or(critical);
+    let source_type = input.source_type.as_deref().unwrap_or("manual");
+    let source = input.source_id.as_deref();
+    let key = input.idempotency_key.as_deref();
+    let chunked = input.structured.is_none() && chars(body) > request.max_content_chars as usize;
+    if chunked && request.supersede.is_some() {
+        return Err(Error::Invalid(
+            "supersedes cannot be combined with oversized content (auto-chunking)".into(),
+        ));
+    }
+    let planned: Vec<_> = (if chunked {
+        chunks(body, request.chunk_target_chars as usize)
+    } else {
+        vec![body.to_owned()]
+    })
+    .into_iter()
+    .map(normalize_and_hash_content)
+    .filter(|item| !item.storage_content.is_empty())
+    .collect();
+    if planned.is_empty() || planned.len() > MAX_MEMORY_BATCH {
+        return Err(Error::Invalid("Invalid remember chunk count".into()));
+    }
+    crate::agent_removal::register_legacy_agent_in_tx(tx, scope, permit.now())?;
+    let hashes: Vec<_> = planned
+        .iter()
+        .map(|part| part.content_hash.as_str())
+        .collect();
+    let comp = write_compartment(tx, permit, source, scope.compartment_id)?;
+    let lookup = ReplayLookup {
+        compartment: comp,
+        visibility: visibility(input),
+        memory_scope: input.scope.as_deref(),
+        source_type,
+    };
+    let mut saved = MemorySaved {
+        memories: Vec::new(),
+        deduplicated: false,
+        group_id: None,
+        hints_written: Some(0),
+        structured: Some(input.structured.is_some()),
+        replay_mismatch: None,
+        superseded: None,
+    };
+    if let Some(key) = key {
+        let rows = stored_revisions(tx, permit, &lookup, "chunks", &[key.into()])?;
+        if !rows.is_empty() {
+            if !chunked {
+                return Err(Error::Conflict(
+                    "idempotencyKey already used for chunked content".into(),
+                ));
+            }
+            let group = rows
+                .first("source_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::Conflict("Missing chunk group".into()))?;
+            let conflict = || {
+                Error::Conflict("idempotencyKey already used for different chunked content".into())
+            };
+            if rows.len() != planned.len() {
+                return Err(conflict());
+            }
+            let mut by_index = std::collections::BTreeMap::new();
+            let key_prefix = format!("{key}:chunk:");
+            for index in 0..rows.len() {
+                let pos = rows
+                    .value(index, "idempotency_key")
+                    .and_then(Value::as_str)
+                    .and_then(|key| key.strip_prefix(&key_prefix))
+                    .and_then(|i| i.parse::<usize>().ok())
+                    .and_then(|i| i.checked_sub(1))
+                    .ok_or_else(conflict)?;
+                if hashes.get(pos).copied()
+                    != rows.value(index, "content_hash").and_then(Value::as_str)
+                    || rows.value(index, "source_id").and_then(Value::as_str) != Some(group)
+                    || by_index.insert(pos, revision(&rows, index)?).is_some()
+                {
+                    return Err(conflict());
+                }
+            }
+            saved.memories = by_index.into_values().collect();
+            saved.group_id = Some(group.to_owned());
+            saved.deduplicated = true;
+            return Ok(saved);
+        }
+    }
+    if chunked
+        && let Some(key) = key
+        && !stored_revisions(tx, permit, &lookup, "key", &[key.into()])?.is_empty()
+    {
+        return Err(Error::Conflict(
+            "idempotencyKey already used for non-chunk content".into(),
+        ));
+    }
+    let mut replay = None;
+    if !chunked {
+        if let Some(source) = source {
+            let rows = stored_revisions(tx, permit, &lookup, "source", &[source.into()])?;
+            if !rows.is_empty() {
+                replay = Some((revision(&rows, 0)?, false));
+            }
+        }
+        if replay.is_none()
+            && let Some(key) = key
+        {
+            let rows = stored_revisions(tx, permit, &lookup, "key", &[key.into()])?;
+            if !rows.is_empty() {
+                replay = Some((revision(&rows, 0)?, true));
+            } else if let Some(prior) = opaque_author_replay(tx, permit, &lookup, key)? {
+                saved.memories.push(prior);
+                saved.deduplicated = true;
+                return Ok(saved);
+            }
+        }
+    }
+    if replay.is_none() {
+        let rows = stored_revisions(tx, permit, &lookup, "hash", &[json_param(&hashes)?])?;
+        if chunked
+            && (!rows.is_empty()
+                || hashes
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != hashes.len())
+        {
+            return Err(Error::Conflict(
+                "chunk content already exists for this agent and scope".into(),
+            ));
+        }
+        if !rows.is_empty() {
+            replay = Some((revision(&rows, 0)?, false));
+        }
+    }
+    if let Some((memory, idempotent)) = replay {
+        if idempotent {
+            let part = &planned[0];
+            let typ = input
+                .memory_type
+                .as_deref()
+                .unwrap_or_else(|| infer_kind(&part.storage_content));
+            saved.replay_mismatch = (memory.r#type.as_deref() != Some(typ)
+                || memory.tags != tags
+                || memory.pinned != Some(pinned)
+                || memory.importance != Some(importance)
+                || memory.content.as_ref() != Some(&part.storage_content))
+            .then_some(true);
+        } else {
+            remember_metadata(tx, permit, input, &memory.id, comp, false)?;
+            crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
+        }
+        saved.memories.push(memory);
+        saved.deduplicated = true;
+        return Ok(saved);
+    }
+    if chunked {
+        saved.group_id = Some(match (source, key) {
+            (Some(source), _) => source.to_owned(),
+            (_, Some(key)) => format!(
+                "chunk-group:{}",
+                &sha256(&format!(
+                    "{}\0{}\0{}\0{}",
+                    scope.agent_id,
+                    visibility(input),
+                    input.scope.as_deref().unwrap_or("__NULL__"),
+                    key
+                ))[..32]
+            ),
+            _ => memory_ids(tx, 1)?
+                .pop()
+                .ok_or_else(|| Error::Invalid("Cannot allocate group id".into()))?,
+        });
+    }
+    let ids = memory_ids(tx, planned.len())?;
+    let mut row = input.clone();
+    row.importance = Some(importance);
+    row.pinned = Some(pinned);
+    row.why = Some(
+        input
+            .why
+            .as_deref()
+            .unwrap_or(if pinned {
+                "explicit-critical"
+            } else {
+                "explicit"
+            })
+            .to_owned(),
+    );
+    row.tags = Some(tags.map(RememberTags::Text));
+    row.source_type = Some(if chunked { "chunk" } else { source_type }.to_owned());
+    if chunked {
+        row.source_id.clone_from(&saved.group_id);
+    }
+    let mut item = MemoryInsert {
+        id: String::new(),
+        input: Box::new(row),
+        author: author.clone(),
+        evidence: Vec::new(),
+        content_hash: String::new(),
+        normalized_content: None,
+        extraction_status: None,
+        embedding_model: None,
+        extraction_model: None,
+        updated_by: None,
+        memory_kind: Some("episodic".into()),
+        evidence_meta: None,
+    };
+    for (pos, (id, part)) in ids.into_iter().zip(planned).enumerate() {
+        item.id = id;
+        item.input.memory_type = Some(
+            input
+                .memory_type
+                .as_deref()
+                .unwrap_or_else(|| infer_kind(&part.storage_content))
+                .to_owned(),
+        );
+        item.input.content = part.storage_content;
+        if chunked {
+            item.input.idempotency_key = key.map(|key| format!("{key}:chunk:{}", pos + 1));
+        }
+        item.content_hash = part.content_hash;
+        item.normalized_content = Some(if part.normalized_content.is_empty() {
+            part.hash_basis
+        } else {
+            part.normalized_content
+        });
+        saved.memories.push(insert_row(tx, permit, &item, comp)?);
+        *saved.hints_written.get_or_insert(0) +=
+            remember_metadata(tx, permit, &item.input, &item.id, comp, true)?;
+    }
+    if let Some(supersede) = &request.supersede {
+        saved.superseded = Some(remember_supersede(
+            tx,
+            permit,
+            supersede,
+            &saved.memories[0].id,
+            comp,
+            input,
+        )?);
+    }
+    if let (Some(source), Some(transcript)) = (source, request.transcript.as_ref()) {
+        attach_remember_transcript(tx, permit, source, transcript, &author)?;
+    }
+    crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
+    Ok(saved)
+}
+
+fn remember_supersede(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    supersede: &RememberSupersede,
+    target: &str,
+    compartment: Option<i64>,
+    input: &MemoryInput,
+) -> Result<String> {
+    let writer = author(permit)?;
+    let changed_by = writer
+        .user_id
+        .as_deref()
+        .or(input.who.as_deref())
+        .unwrap_or("daemon");
+    let result = supersede_transition(
+        tx,
+        permit,
+        &SupersedeMemoryPayload {
+            changed_by: changed_by.into(),
+            memory_id: supersede.memory.id.clone(),
+            superseded_by: target.into(),
+            reason: supersede.reason.clone(),
+        },
+        Some((compartment, supersede.memory.version)),
+    )?;
+    match result.status.as_str() {
+        "superseded" => Ok(result.status),
+        "supersede_narrows_audience" | "version_conflict" => Err(Error::Conflict(format!(
+            "supersedes target rejected: {}",
+            result.status
+        ))),
+        "already_superseded" | "already_superseded_by_other" => Err(Error::Invalid(
+            "supersedes target rejected: already superseded by another memory".into(),
+        )),
+        _ => Err(Error::Invalid(
+            "supersedes target rejected: not_found".into(),
+        )),
+    }
+}
+
+fn invalidate_memory_derivatives(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    id: &str,
+    preserve_pinned: bool,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE memories SET stale_at=?1 WHERE agent_id=?2 AND is_deleted=0 AND stale_at IS NULL
+        AND (?3=0 OR pinned=0) AND id IN (SELECT derived_memory_id FROM derived_memory_sources
+            WHERE agent_id=?2 AND source_kind='memory' AND source_id=?4)",
+        Params::Positional(&[
+            permit.now().into(),
+            permit.scope()?.agent_id.as_str().into(),
+            Value::Integer(i64::from(preserve_pinned)),
+            id.into(),
+        ]),
+    )?;
+    Ok(())
+}
+
+fn fetch_mutation_row(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    id: &str,
+    exact: bool,
+) -> Result<crate::Rows> {
+    let scope = permit.scope()?;
+    mutation_rows(
+        tx,
+        permit.principal(),
+        id,
+        &MutationFilter {
+            agent_id: Some(&scope.agent_id),
+            project: Some(scope.project.as_deref()),
+            compartment_id: exact.then_some(scope.compartment_id),
+            session_key: scope.session_key.as_deref(),
+        },
+        "m.*",
+    )
+}
+
+#[derive(Default)]
+struct MutationFilter<'a> {
+    agent_id: Option<&'a str>,
+    project: Option<Option<&'a str>>,
+    compartment_id: Option<Option<i64>>,
+    session_key: Option<&'a str>,
+}
+
+pub(crate) fn resolve_mutation_scope_in_tx(
+    tx: &mut Tx<'_>,
+    authority: &crate::isolation_authorization::Authority,
+    id: &str,
+    agent_id: Option<&str>,
+    project: Option<&str>,
+) -> Result<Option<DomainScope>> {
+    let row = mutation_rows(
+        tx,
+        Some(authority),
+        id,
+        &MutationFilter {
+            agent_id,
+            project: project.map(Some),
+            ..MutationFilter::default()
+        },
+        "m.agent_id,m.project,m.compartment_id",
+    )?;
+    Ok(row_text(&row, "agent_id").map(|agent_id| DomainScope {
+        agent_id: agent_id.into(),
+        project: row_text(&row, "project").map(str::to_owned),
+        compartment_id: row_int(&row, "compartment_id"),
+        session_key: None,
+    }))
+}
+
+fn mutation_rows(
+    tx: &mut Tx<'_>,
+    actor: Option<&crate::isolation_authorization::Authority>,
+    id: &str,
+    filter: &MutationFilter<'_>,
+    columns: &str,
+) -> Result<crate::Rows> {
+    let audience = actor.and_then(|actor| actor.audience_user());
+    let local = actor.is_none_or(|actor| actor.local());
+    let labels = if audience.is_some() {
+        crate::read_scope::in_flight_classification_labels_sql(
+            "m",
+            &crate::read_scope::ClassificationColumns::default(),
+            None,
+        )?
+    } else {
+        "'[]'".into()
+    };
+    tx.query(&format!("SELECT {columns} FROM memories m WHERE m.id=?1 AND length(trim(m.agent_id))>0 AND (?2 IS NULL OR m.agent_id=?2)
+        AND (NOT ?9 OR m.project IS ?3) AND (NOT ?8 OR m.compartment_id IS ?4)
+        AND (?5 IS NULL OR m.source_id IN (?5,'session:'||?5))
+        AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?6 OR m.author_user_id=?7)
+        AND NOT EXISTS (SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS (SELECT 1 FROM classification_audience a
+          WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?7)
+          OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?7)))))"), Params::Positional(&[
+        id.into(),text(filter.agent_id),text(filter.project.flatten()),nullable_compartment(filter.compartment_id.flatten()),
+        text(filter.session_key),i64::from(local).into(),text(audience.flatten()),i64::from(filter.compartment_id.is_some()).into(),
+        i64::from(filter.project.is_some()).into(),
+    ]))
+}
+
+fn row_text<'a>(rows: &'a crate::Rows, column: &str) -> Option<&'a str> {
+    rows.first(column).and_then(Value::as_str)
+}
+
+fn row_int(rows: &crate::Rows, column: &str) -> Option<i64> {
+    rows.first(column).and_then(Value::as_i64)
+}
+
+fn mutation_result(id: &str, rows: &crate::Rows, status: &str) -> MemoryMutationResult {
+    MemoryMutationResult {
+        status: status.into(),
+        memory_id: id.into(),
+        current_version: row_int(rows, "version").and_then(|v| u64::try_from(v).ok()),
+        new_version: None,
+        duplicate_memory_id: None,
+        content_changed: None,
+        embedded: None,
+        superseded_by: None,
+    }
+}
+
+fn mutated(result: &mut MemoryMutationResult) {
+    result.new_version = result.current_version.map(|v| v + 1);
+}
+
+fn condition_matches(condition: &MemoryCondition, row: &crate::Rows) -> bool {
+    condition
+        .version
+        .is_none_or(|v| i64::try_from(v).ok() == row_int(row, "version"))
+}
+
+fn history_name(event: &HistoryEvent) -> &'static str {
+    match event {
+        HistoryEvent::Created => "created",
+        HistoryEvent::Updated => "updated",
+        HistoryEvent::Deleted => "deleted",
+        HistoryEvent::Recovered => "recovered",
+        HistoryEvent::Superseded => "superseded",
+        HistoryEvent::Archived => "archived",
+    }
+}
+
+fn store_history(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    entry: &MemoryHistory,
+    event: &str,
+) -> Result<ChangedRows> {
+    store_history_at(tx, permit, entry, event, permit.scope()?.compartment_id)
+}
+
+fn store_history_at(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    entry: &MemoryHistory,
+    event: &str,
+    compartment: Option<i64>,
+) -> Result<ChangedRows> {
+    let scope = permit.scope()?;
+    let wrote = tx.query("INSERT INTO memory_history(id,memory_id,event,old_content,new_content,changed_by,reason,metadata,created_at,
+        actor_type,session_id,request_id,agent_id,compartment_id,dreaming_pass_id)
+        SELECT lower(hex(randomblob(16))),id,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,agent_id,compartment_id,?12 FROM memories
+        WHERE id=?1 AND agent_id=?13 AND project IS ?14 AND compartment_id IS ?15
+          AND (?16 IS NULL OR source_id IN (?16,'session:'||?16)) RETURNING id", Params::Positional(&[
+        entry.memory_id.as_str().into(),event.into(),text(entry.old_content.as_deref()),text(entry.new_content.as_deref()),entry.changed_by.as_str().into(),
+        entry.reason.as_deref().unwrap_or(event).into(),text(entry.metadata.as_deref()),permit.now().into(),text(entry.actor_type.as_deref()),
+        text(entry.session_id.as_deref()),text(entry.request_id.as_deref()),text(entry.pass_id.as_deref()),scope.agent_id.as_str().into(),
+        text(scope.project.as_deref()),nullable_compartment(compartment),text(scope.session_key.as_deref()),
+    ]))?;
+    if wrote.is_empty() {
+        return Err(Error::Invalid("history_memory_scope_missing".into()));
+    }
+    let fallback = author(permit).unwrap_or(DomainWriteAuthor {
+        user_id: None,
+        credential: "system".into(),
+    });
+    audit_memory(
+        tx,
+        permit,
+        entry.author.as_ref().unwrap_or(&fallback),
+        &format!("memory.{event}"),
+        &entry.memory_id,
+    )?;
+    Ok(ChangedRows { changed: 1 })
+}
+
+fn append_history(tx: &mut Tx<'_>, permit: &Permit, entry: &MemoryHistory) -> Result<ChangedRows> {
+    if fetch_mutation_row(tx, permit, &entry.memory_id, true)?.is_empty() {
+        return Err(Error::Invalid("history_memory_scope_missing".into()));
+    }
+    store_history(tx, permit, entry, history_name(&entry.event))
+}
+
+fn history(
+    id: &str,
+    event: HistoryEvent,
+    changed_by: &str,
+    reason: Option<&str>,
+    metadata: serde_json::Value,
+) -> MemoryHistory {
+    MemoryHistory {
+        memory_id: id.into(),
+        event,
+        old_content: None,
+        new_content: None,
+        reason: reason.map(str::to_owned),
+        changed_by: changed_by.into(),
+        author: None,
+        pass_id: None,
+        session_id: None,
+        request_id: None,
+        actor_type: None,
+        metadata: Some(metadata.to_string()),
+    }
+}
+
+fn authorize_condition(
+    permit: &Permit,
+    id: &str,
+    changed_by: &str,
+    reason: Option<&str>,
+) -> Result<()> {
+    permit.scope()?;
+    if !valid_id(id) || !valid_id(changed_by) || reason.is_some_and(|r| !valid_id(r)) {
+        return Err(Error::Invalid("Invalid memory mutation".into()));
+    }
+    Ok(())
+}
+
+fn authorize_forget(_: &mut Tx<'_>, permit: &Permit, input: &ForgetMemoryPayload) -> Result<()> {
+    authorize_condition(
+        permit,
+        &input.memory.id,
+        &input.changed_by,
+        Some(&input.reason),
+    )
+}
+
+fn forget(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ForgetMemoryPayload,
+) -> Result<MemoryMutationResult> {
+    let id = &input.memory.id;
+    let row = fetch_mutation_row(tx, permit, id, true)?;
+    let mut result = mutation_result(id, &row, "deleted");
+    let force = input.force == Some(true);
+    if row.is_empty() {
+        result.status = "not_found".into();
+    } else if row_int(&row, "is_deleted") == Some(1) {
+        result.status = "already_deleted".into();
+    } else if !condition_matches(&input.memory, &row) {
+        result.status = "version_conflict".into();
+    } else if row_int(&row, "pinned") == Some(1) && !force {
+        result.status = "pinned_requires_force".into();
+    } else if row_int(&row, "pinned") == Some(1) && permit.principal().is_none() {
+        result.status = "autonomous_force_denied".into();
+    } else {
+        let mut entry = history(
+            id,
+            HistoryEvent::Deleted,
+            &input.changed_by,
+            Some(&input.reason),
+            serde_json::json!({"force":force,"ifVersion":input.memory.version}),
+        );
+        entry.old_content = row_text(&row, "content").map(str::to_owned);
+        settle_forget(
+            tx,
+            permit,
+            &entry,
+            input.preserve_pinned_derived == Some(true),
+        )?;
+        mutated(&mut result);
+    }
+    Ok(result)
+}
+
+fn settle_forget(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    entry: &MemoryHistory,
+    preserve_pinned_derived: bool,
+) -> Result<()> {
+    let id = entry.memory_id.as_str();
+    tx.execute("UPDATE memories SET is_deleted=1,deleted_at=?2,updated_at=?2,updated_by=?3,version=version+1 WHERE id=?1", Params::Positional(&[id.into(),permit.now().into(),entry.changed_by.as_str().into()]))?;
+    tx.execute("UPDATE memory_jobs SET status='dead',result=json_object('cancelled','memory_forgotten'),error='Source memory forgotten',failed_at=?2,updated_at=?2
+        WHERE memory_id=?1 AND job_type='extract' AND status IN ('pending','leased')", Params::Positional(&[id.into(),permit.now().into()]))?;
+    invalidate_memory_derivatives(tx, permit, id, preserve_pinned_derived)?;
+    store_history(tx, permit, entry, "deleted")?;
+    Ok(())
+}
+
+fn authorize_recover(_: &mut Tx<'_>, permit: &Permit, input: &RecoverMemoryPayload) -> Result<()> {
+    authorize_condition(
+        permit,
+        &input.memory.id,
+        &input.changed_by,
+        Some(&input.reason),
+    )
+}
+
+fn recover(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &RecoverMemoryPayload,
+) -> Result<MemoryMutationResult> {
+    let id = &input.memory.id;
+    let row = fetch_mutation_row(tx, permit, id, true)?;
+    let mut result = mutation_result(id, &row, "recovered");
+    let recent = row_text(&row, "deleted_at")
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+        .zip(chrono::DateTime::parse_from_rfc3339(permit.now()).ok())
+        .is_some_and(|(then, now)| {
+            now.signed_duration_since(then).num_milliseconds()
+                <= i64::try_from(input.retention_window_ms).unwrap_or(i64::MAX)
+        });
+    if row.is_empty() {
+        result.status = "not_found".into();
+    } else if row_int(&row, "is_deleted") != Some(1) {
+        result.status = "not_deleted".into();
+    } else if !condition_matches(&input.memory, &row) {
+        result.status = "version_conflict".into();
+    } else if !recent {
+        result.status = "retention_expired".into();
+    } else {
+        tx.execute("UPDATE memories SET is_deleted=0,deleted_at=NULL,updated_at=?2,updated_by=?3,version=version+1 WHERE id=?1", Params::Positional(&[id.as_str().into(),permit.now().into(),input.changed_by.as_str().into()]))?;
+        let mut entry = history(
+            id,
+            HistoryEvent::Recovered,
+            &input.changed_by,
+            Some(&input.reason),
+            serde_json::json!({"ifVersion":input.memory.version,"retentionWindowMs":input.retention_window_ms}),
+        );
+        entry.new_content = row_text(&row, "content").map(str::to_owned);
+        store_history(tx, permit, &entry, "recovered")?;
+        mutated(&mut result);
+    }
+    Ok(result)
+}
+
+fn authorize_modify(_: &mut Tx<'_>, permit: &Permit, input: &ModifyMemoryPayload) -> Result<()> {
+    authorize_condition(
+        permit,
+        &input.memory.id,
+        &input.changed_by,
+        Some(&input.reason),
+    )?;
+    if input.patch.pinned.is_some_and(|v| !matches!(v, 0 | 1))
+        || input
+            .patch
+            .importance
+            .is_some_and(|v| !(0.0..=1.0).contains(&v))
+        || input
+            .patch
+            .content
+            .as_ref()
+            .is_some_and(|v| v.trim().is_empty() || chars(v) > MAX_MEMORY_BATCH * 8192)
+        || input
+            .embedding_vector
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_some_and(|v| v.len() > 8192 || v.iter().any(|n| !n.is_finite()))
+    {
+        return Err(Error::Invalid("Invalid memory patch".into()));
+    }
+    Ok(())
+}
+
+fn delete_old_embeddings(tx: &mut Tx<'_>, permit: &Permit, id: &str) -> Result<()> {
+    let scope = permit.scope()?;
+    let params = [
+        id.into(),
+        scope.agent_id.as_str().into(),
+        nullable_compartment(scope.compartment_id),
+    ];
+    let ids = tx.query("SELECT id FROM embeddings WHERE source_type='memory' AND source_id=?1 AND agent_id=?2 AND compartment_id IS ?3
+        UNION SELECT id FROM embeddings_staging WHERE source_type='memory' AND source_id=?1 AND agent_id=?2 AND compartment_id IS ?3",Params::Positional(&params))?;
+    let ids = ids
+        .rows
+        .iter()
+        .filter_map(|r| r.first().and_then(Value::as_str).map(str::to_owned))
+        .collect::<Vec<_>>();
+    crate::isolation_shards::delete_vectors_in_tx(tx, &ids)?;
+    for table in ["embeddings", "embeddings_staging"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE source_type='memory' AND source_id=?1 AND agent_id=?2 AND compartment_id IS ?3"),Params::Positional(&params))?;
+    }
+    Ok(())
+}
+
+fn modify(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ModifyMemoryPayload,
+) -> Result<MemoryMutationResult> {
+    let id = &input.memory.id;
+    let row = fetch_mutation_row(tx, permit, id, true)?;
+    let mut result = mutation_result(id, &row, "updated");
+    let patch = &input.patch;
+    let old_content = row_text(&row, "content");
+    let content = patch.content.as_deref().filter(|c| Some(*c) != old_content);
+    let kind = patch
+        .r#type
+        .as_deref()
+        .filter(|s| Some(*s) != row_text(&row, "type"));
+    if row.is_empty() {
+        result.status = "not_found".into();
+    } else if row_int(&row, "is_deleted") == Some(1) {
+        result.status = "deleted".into();
+    } else if !condition_matches(&input.memory, &row) {
+        result.status = "version_conflict".into();
+    }
+    if result.status != "updated" {
+        return Ok(result);
+    }
+    if content.is_some() || kind.is_some() {
+        if row_text(&row, "memory_kind") == Some("episodic")
+            || row_text(&row, "type") == Some("session_summary")
+        {
+            result.status = "episodic_content_immutable".into();
+            return Ok(result);
+        }
+        if row_text(&row, "memory_kind") == Some("derived")
+            && !tx
+                .query(
+                    "SELECT 1 FROM entity_attributes WHERE id=?1 AND memory_id=?1 AND agent_id=?2",
+                    Params::Positional(&[
+                        id.as_str().into(),
+                        permit.scope()?.agent_id.as_str().into(),
+                    ]),
+                )?
+                .is_empty()
+        {
+            result.status = "semantic_projection_content_immutable".into();
+            return Ok(result);
+        }
+    }
+    let mut fields = Vec::new();
+    let mut values = Vec::new();
+    let mut changed = Vec::new();
+    let mut set = |field: &'static str, value: Value| {
+        fields.push(format!("{field}=?"));
+        values.push(value);
+    };
+    let mut new_hash = None;
+    if let Some(c) = content {
+        let normalized = crate::normalization::normalize_and_hash_content(c.to_owned());
+        let (normalized, hash) = (
+            patch
+                .normalized_content
+                .as_deref()
+                .unwrap_or(&normalized.normalized_content),
+            patch
+                .content_hash
+                .as_deref()
+                .unwrap_or(&normalized.content_hash),
+        );
+        let scope = permit.scope()?;
+        let match_ids = tx.query("SELECT id FROM memories WHERE id<>?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4
+           AND content_hash=?5 AND scope IS ?6 AND COALESCE(visibility,'global')=?7 AND is_deleted=0 LIMIT 1",Params::Positional(&[
+            id.as_str().into(),scope.agent_id.as_str().into(),text(scope.project.as_deref()),nullable_compartment(scope.compartment_id),hash.into(),text(row_text(&row,"scope")),row_text(&row,"visibility").unwrap_or("global").into(),
+        ]))?;
+        if let Some(duplicate) = row_text(&match_ids, "id") {
+            result.status = "duplicate_content_hash".into();
+            if !fetch_mutation_row(tx, permit, duplicate, true)?.is_empty() {
+                result.duplicate_memory_id = Some(duplicate.into());
+            }
+            return Ok(result);
+        }
+        set("content", c.into());
+        set("normalized_content", normalized.into());
+        set("content_hash", hash.into());
+        set(
+            "extraction_status",
+            input
+                .extraction_status_on_content_change
+                .as_deref()
+                .unwrap_or("none")
+                .into(),
+        );
+        set(
+            "extraction_model",
+            text(
+                input
+                    .extraction_model_on_content_change
+                    .as_ref()
+                    .and_then(Option::as_deref),
+            ),
+        );
+        if row_text(&row, "content_hash") != Some(hash) {
+            set("embedding_model", Value::Null);
+        }
+        new_hash = Some(hash.to_owned());
+        changed.push("content");
+    }
+    if let Some(k) = kind {
+        set("type", k.into());
+        changed.push("type");
+    }
+    if let Some(v) = patch
+        .tags
+        .as_ref()
+        .filter(|v| v.as_deref() != row_text(&row, "tags"))
+    {
+        set("tags", text(v.as_deref()));
+        changed.push("tags");
+    }
+    if let Some(v) = patch
+        .importance
+        .filter(|v| row.first("importance") != Some(&Value::Real(*v)))
+    {
+        set("importance", Value::Real(v));
+        changed.push("importance");
+    }
+    if let Some(v) = patch.pinned.filter(|v| row_int(&row, "pinned") != Some(*v)) {
+        set("pinned", v.into());
+        changed.push("pinned");
+    }
+    if changed.is_empty() {
+        result.status = "no_changes".into();
+        return Ok(result);
+    }
+    set("updated_at", permit.now().into());
+    set("updated_by", input.changed_by.as_str().into());
+    values.push(id.as_str().into());
+    tx.execute(&format!("UPDATE memories SET {},version=version+1,update_count=COALESCE(update_count,0)+1 WHERE id=?",fields.join(",")),Params::Positional(&values))?;
+    mutated(&mut result);
+    result.content_changed = Some(content.is_some());
+    if let Some(hash) = new_hash {
+        invalidate_memory_derivatives(tx, permit, id, false)?;
+        if row_text(&row, "content_hash") != Some(hash.as_str()) {
+            delete_old_embeddings(tx, permit, id)?;
+        }
+        if content.is_some() && input.embedding_vector.as_ref().is_some_and(Option::is_some) {
+            result.embedded = Some(false);
+        }
+        if let (Some(version), Some(cfg), Some(vector)) = (
+            result.new_version,
+            input.embedding_config.as_ref(),
+            input.embedding_vector.as_ref().and_then(Option::as_ref),
+        ) && let Some(profile) = &cfg.profile
+        {
+            let settlement = apply_embedding(
+                tx,
+                permit,
+                &ApplyMemoryEmbeddingPayload {
+                    items: vec![EmbeddingUpdate {
+                        memory: MemoryVersion {
+                            id: id.clone(),
+                            version,
+                        },
+                        content_hash: hash,
+                        store_id: if cfg.index_generation.is_some() {
+                            "embeddings_staging"
+                        } else {
+                            "embeddings"
+                        }
+                        .into(),
+                        profile_id: profile.clone(),
+                        model: cfg.model.clone(),
+                        dimensions: Some(cfg.dimensions),
+                        vector: vector.clone(),
+                    }],
+                },
+            )?;
+            if content.is_some() && cfg.index_generation.is_none() {
+                result.embedded = Some(settlement.written == 1);
+            }
+        }
+    }
+    let mut entry = history(
+        id,
+        HistoryEvent::Updated,
+        &input.changed_by,
+        Some(&input.reason),
+        serde_json::json!({"changedFields":changed,"ifVersion":input.memory.version,"contentChanged":content.is_some()}),
+    );
+    entry.old_content = old_content.map(str::to_owned);
+    entry.new_content = content.or(old_content).map(str::to_owned);
+    store_history(tx, permit, &entry, "updated")?;
+    Ok(result)
+}
+
+fn authorize_supersede(
+    _: &mut Tx<'_>,
+    permit: &Permit,
+    input: &SupersedeMemoryPayload,
+) -> Result<()> {
+    authorize_condition(
+        permit,
+        &input.memory_id,
+        &input.changed_by,
+        input.reason.as_deref(),
+    )?;
+    validate_ids(std::iter::once(input.superseded_by.as_str()))
+}
+
+fn same_scope(a: &crate::Rows, b: &crate::Rows) -> bool {
+    ["agent_id", "project", "scope"]
+        .iter()
+        .all(|c| a.first(c) == b.first(c))
+        && row_text(a, "visibility").unwrap_or("global")
+            == row_text(b, "visibility").unwrap_or("global")
+}
+
+fn supersede(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &SupersedeMemoryPayload,
+) -> Result<MemoryMutationResult> {
+    supersede_transition(tx, permit, input, None)
+}
+
+fn supersede_transition(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &SupersedeMemoryPayload,
+    created: Option<(Option<i64>, Option<u64>)>,
+) -> Result<MemoryMutationResult> {
+    let id = &input.memory_id;
+    let target = &input.superseded_by;
+    let row = fetch_mutation_row(tx, permit, id, created.is_none())?;
+    let mut result = mutation_result(id, &row, "superseded");
+    let compartment = match created {
+        Some((compartment, _)) => compartment,
+        None => permit.scope()?.compartment_id,
+    };
+    if row.is_empty() || created.is_some() && row_int(&row, "compartment_id") != compartment {
+        result.status = "not_found".into();
+        return Ok(result);
+    }
+    result.superseded_by = Some(target.clone());
+    if let Some(resolved) = permit.memory_objects() {
+        match &resolved.successor {
+            None => {
+                result.status = "target_not_found".into();
+                return Ok(result);
+            }
+            Some(next)
+                if next.agent_id != resolved.primary.agent_id
+                    || next.project != resolved.primary.project =>
+            {
+                result.status = "scope_mismatch".into();
+                return Ok(result);
+            }
+            Some(_) => {}
+        }
+    }
+    let successor = fetch_mutation_row(tx, permit, target, false)?;
+    if successor.is_empty() {
+        result.status = "target_not_found".into();
+    } else if id == target {
+        result.status = "self_supersede".into();
+    } else if row_int(&row, "is_deleted") == Some(1) {
+        result.status = "deleted".into();
+    } else if let Some(previous) = row_text(&row, "superseded_by") {
+        let current = if created.is_some() {
+            Some(previous.into())
+        } else {
+            crate::isolation_classifications::detach_narrowing_supersede_in_tx(
+                tx,
+                id,
+                "supersede",
+                id,
+                permit.now(),
+            )?
+        };
+        if current.is_some() {
+            result.status = if previous == target {
+                "already_superseded"
+            } else {
+                "already_superseded_by_other"
+            }
+            .into();
+            result.superseded_by = Some(previous.into());
+            return Ok(result);
+        }
+    }
+    if result.status != "superseded" {
+        return Ok(result);
+    }
+    if row_int(&successor, "is_deleted") == Some(1) {
+        result.status = "target_deleted".into();
+    } else if !same_scope(&row, &successor) {
+        result.status = "scope_mismatch".into();
+    } else if let Some((_, Some(version))) = created
+        && row_int(&row, "version").and_then(|value| u64::try_from(value).ok()) != Some(version)
+    {
+        result.status = "version_conflict".into();
+    } else if !crate::isolation_classifications::supersede_audience_covers_in_tx(tx, id, target)? {
+        result.status = "supersede_narrows_audience".into();
+    } else {
+        settle_supersede(tx, permit, input, &row, compartment)?;
+        mutated(&mut result);
+    }
+    Ok(result)
+}
+
+fn settle_supersede(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &SupersedeMemoryPayload,
+    row: &crate::Rows,
+    compartment: Option<i64>,
+) -> Result<()> {
+    let id = &input.memory_id;
+    let target = &input.superseded_by;
+    tx.execute("UPDATE memories SET superseded_by=?2,superseded_at=?3,superseded_reason=?4,updated_at=?3,updated_by=?5,version=version+1 WHERE id=?1",Params::Positional(&[id.as_str().into(),target.as_str().into(),permit.now().into(),text(input.reason.as_deref()),input.changed_by.as_str().into()]))?;
+    let mut entry = history(
+        id,
+        HistoryEvent::Superseded,
+        &input.changed_by,
+        input.reason.as_deref(),
+        serde_json::json!({"supersededBy":target,"previousSupersededBy":null}),
+    );
+    entry.old_content = row_text(row, "content").map(str::to_owned);
+    store_history_at(tx, permit, &entry, "superseded", compartment)?;
+    invalidate_memory_derivatives(tx, permit, id, false)
+}
+
+fn authorize_dedup(
+    _: &mut Tx<'_>,
+    permit: &Permit,
+    input: &DeduplicateMemoryPayload,
+) -> Result<()> {
+    if permit.principal().is_none()
+        && (input.content_hash.is_none()
+            || !matches!(input.audit.actor_type, JobRepairActor::Daemon))
+    {
+        return Err(Error::Isolation(
+            crate::isolation_contract::IsolationErrorCode::Permission,
+        ));
+    }
+    authorize_condition(
+        permit,
+        &input.keeper.id,
+        &input.audit.actor,
+        Some(&input.audit.reason),
+    )?;
+    if input
+        .content_hash
+        .as_deref()
+        .is_some_and(|hash| !valid_id(hash))
+        || input
+            .audit_request_id
+            .as_deref()
+            .is_some_and(|id| !valid_id(id))
+    {
+        return Err(Error::Invalid(
+            "Invalid deduplication witness or audit ID".into(),
+        ));
+    }
+    if let Some(semantic) = &input.semantic {
+        let unique: std::collections::BTreeSet<_> = semantic
+            .members
+            .iter()
+            .map(|item| &item.memory_id)
+            .collect();
+        if input.content_hash.is_some()
+            || !(0.0..=1.0).contains(&semantic.threshold)
+            || semantic.members.len() > MAX_MEMORY_BATCH
+            || unique.len() != semantic.members.len()
+            || !unique.contains(&semantic.seed_id)
+            || !unique.contains(&input.keeper.id)
+            || input
+                .duplicates
+                .iter()
+                .any(|item| !unique.contains(&item.id))
+            || semantic
+                .members
+                .iter()
+                .any(|item| !valid_id(&item.memory_id) || !valid_id(&item.embedding_id))
+            || semantic
+                .members
+                .iter()
+                .map(|item| item.content.len())
+                .sum::<usize>()
+                > 2_000_000
+        {
+            return Err(Error::Invalid(
+                "Invalid semantic deduplication witness".into(),
+            ));
+        }
+    }
+    validate_ids(input.duplicates.iter().map(|row| row.id.as_str()))
+}
+
+fn eligible_duplicate(row: &crate::Rows) -> bool {
+    !row.is_empty()
+        && row_int(row, "is_deleted") == Some(0)
+        && row_int(row, "pinned") == Some(0)
+        && row_int(row, "manual_override") == Some(0)
+        && row_text(row, "memory_kind") != Some("episodic")
+        && row_text(row, "type") != Some("session_summary")
+        && row_text(row, "superseded_by").is_none()
+}
+
+fn semantic_dedup_vector(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    index: &crate::isolation_index_profile::ActiveIndex,
+    member: &SemanticDedupMember,
+    row: &crate::Rows,
+) -> Result<Option<Value>> {
+    if row_text(row, "content") != Some(member.content.as_str()) {
+        return Ok(None);
+    }
+    let projection = index.projection_table();
+    let store = index.store_table();
+    let scope = permit.scope()?;
+    let vector = tx.query(
+        &format!("SELECT v.embedding FROM {projection} v JOIN {store} e ON e.id=v.id AND e.vector=v.embedding
+         WHERE e.id=?1 AND e.source_id=?2 AND e.source_type='memory' AND e.agent_id=?3 AND e.compartment_id IS ?4
+         AND e.id=(SELECT id FROM {store} n WHERE n.source_type='memory' AND n.source_id=?2
+                   AND n.agent_id=?3 AND n.compartment_id IS ?4 ORDER BY n.created_at DESC,n.id DESC LIMIT 1)"),
+        Params::Positional(&[member.embedding_id.as_str().into(), member.memory_id.as_str().into(),
+            scope.agent_id.as_str().into(), nullable_compartment(scope.compartment_id)]),
+    )?;
+    Ok(vector
+        .first("embedding")
+        .cloned()
+        .filter(|v| matches!(v, Value::Blob(_))))
+}
+
+fn similar_at_settlement(
+    tx: &mut Tx<'_>,
+    member: &Value,
+    seed: &Value,
+    keeper: &Value,
+    threshold: f64,
+) -> Result<bool> {
+    Ok(!tx
+        .query(
+            "SELECT 1 WHERE 1-vec_distance_cosine(?1,?2)>=?4 AND 1-vec_distance_cosine(?1,?3)>=?4",
+            Params::Positional(&[
+                member.clone(),
+                seed.clone(),
+                keeper.clone(),
+                Value::Real(threshold),
+            ]),
+        )?
+        .is_empty())
+}
+
+fn deduplicate(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &DeduplicateMemoryPayload,
+) -> Result<Option<MemoryDedupResult>> {
+    let id = &input.keeper.id;
+    let keeper = fetch_mutation_row(tx, permit, id, true)?;
+    let matches_hash = |row: &crate::Rows| {
+        input
+            .content_hash
+            .as_deref()
+            .is_none_or(|hash| row_text(row, "content_hash") == Some(hash))
+    };
+    if !eligible_duplicate(&keeper)
+        || !condition_matches(&input.keeper, &keeper)
+        || !matches_hash(&keeper)
+    {
+        return Ok(None);
+    }
+    let semantic = if let Some(witness) = &input.semantic {
+        let index = crate::isolation_index_profile::active_index_in_tx(tx)?;
+        let find = |id: &str| witness.members.iter().find(|item| item.memory_id == id);
+        let (Some(seed_member), Some(keeper_member)) = (find(&witness.seed_id), find(id)) else {
+            return Ok(None);
+        };
+        let seed = fetch_mutation_row(tx, permit, &witness.seed_id, true)?;
+        if !eligible_duplicate(&seed)
+            || !same_scope(&keeper, &seed)
+            || row_text(&keeper, "author_user_id") != row_text(&seed, "author_user_id")
+        {
+            return Ok(None);
+        }
+        let (Some(seed_vector), Some(keeper_vector)) = (
+            semantic_dedup_vector(tx, permit, &index, seed_member, &seed)?,
+            semantic_dedup_vector(tx, permit, &index, keeper_member, &keeper)?,
+        ) else {
+            return Ok(None);
+        };
+        if !similar_at_settlement(
+            tx,
+            &keeper_vector,
+            &seed_vector,
+            &keeper_vector,
+            witness.threshold,
+        )? {
+            return Ok(None);
+        }
+        Some((witness, index, seed_vector, keeper_vector))
+    } else {
+        None
+    };
+    let mut merged = Vec::<String>::new();
+    let mut merge = |raw: Option<&str>| {
+        for tag in raw
+            .into_iter()
+            .flat_map(|raw| raw.split(','))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !merged.iter().any(|s| s == tag) {
+                merged.push(tag.into());
+            }
+        }
+    };
+    merge(row_text(&keeper, "tags"));
+    let scope = permit.scope()?;
+    let identity = serde_json::json!({
+        "agentId": scope.agent_id,
+        "project": scope.project.as_deref().unwrap_or_default(),
+        "scope": row_text(&keeper, "scope"),
+        "visibility": row_text(&keeper, "visibility").unwrap_or("global"),
+        "compartmentId": scope.compartment_id,
+    })
+    .to_string();
+    let actor_type = match input.audit.actor_type {
+        JobRepairActor::Operator => "operator",
+        JobRepairActor::Agent => "agent",
+        JobRepairActor::Daemon => "daemon",
+    };
+    let mut removed = Vec::new();
+    for condition in &input.duplicates {
+        if condition.id == *id {
+            continue;
+        }
+        let row = fetch_mutation_row(tx, permit, &condition.id, true)?;
+        if !eligible_duplicate(&row)
+            || !condition_matches(condition, &row)
+            || !matches_hash(&row)
+            || !same_scope(&keeper, &row)
+            || row_text(&row, "author_user_id") != row_text(&keeper, "author_user_id")
+        {
+            continue;
+        }
+        if let Some((witness, index, seed, keeper)) = &semantic {
+            let Some(member) = witness
+                .members
+                .iter()
+                .find(|item| item.memory_id == condition.id)
+            else {
+                continue;
+            };
+            let Some(vector) = semantic_dedup_vector(tx, permit, index, member, &row)? else {
+                continue;
+            };
+            if !similar_at_settlement(tx, &vector, seed, keeper, witness.threshold)? {
+                continue;
+            }
+        }
+        if !crate::isolation_classifications::supersede_audience_covers_in_tx(
+            tx,
+            &condition.id,
+            id,
+        )? {
+            continue;
+        }
+        merge(row_text(&row, "tags"));
+        let mut entry = history(
+            &condition.id,
+            HistoryEvent::Deleted,
+            &input.audit.actor,
+            Some("dedup: duplicate"),
+            serde_json::json!({"duplicateOf":id,"identity":identity}),
+        );
+        entry.old_content = row_text(&row, "content").map(str::to_owned);
+        entry.actor_type = Some(actor_type.into());
+        entry.request_id.clone_from(&input.audit_request_id);
+        settle_forget(tx, permit, &entry, false)?;
+        removed.push(condition.id.clone());
+    }
+    if removed.is_empty() {
+        return Ok(None);
+    }
+    let merged = (!merged.is_empty()).then(|| merged.join(","));
+    tx.execute(
+        "UPDATE memories SET tags=?2,updated_at=?3,version=version+1 WHERE id=?1",
+        Params::Positional(&[
+            id.as_str().into(),
+            text(merged.as_deref()),
+            permit.now().into(),
+        ]),
+    )?;
+    let reason = format!("dedup: merged {} duplicate(s)", removed.len());
+    let mut entry = history(
+        id,
+        HistoryEvent::Updated,
+        &input.audit.actor,
+        Some(&reason),
+        serde_json::json!({"mergedFrom":removed,"mergedTags":merged,"identity":identity}),
+    );
+    entry.actor_type = Some(actor_type.into());
+    entry.request_id.clone_from(&input.audit_request_id);
+    store_history(tx, permit, &entry, "merged")?;
+    Ok(Some(MemoryDedupResult {
+        keeper_id: id.clone(),
+        removed: removed.len() as u64,
+    }))
+}
+
+fn authorize_stale(
+    _: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ForgetStaleMemoryBatchPayload,
+) -> Result<()> {
+    permit.scope()?;
+    validate_ids(input.memory_ids.iter().map(String::as_str))?;
+    if input
+        .limit
+        .is_some_and(|n| n == 0 || n as usize > MAX_MEMORY_BATCH)
+        || input
+            .max_confidence
+            .is_some_and(|x| !(0.0..=1.0).contains(&x))
+        || input
+            .max_access_days
+            .is_some_and(|x| !x.is_finite() || x < 0.0)
+    {
+        return Err(Error::Invalid("Invalid stale memory filter".into()));
+    }
+    Ok(())
+}
+
+fn forget_stale(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ForgetStaleMemoryBatchPayload,
+) -> Result<u32> {
+    let scope = permit.scope()?;
+    let ids = tx.query(
+        "SELECT id FROM memories WHERE id IN (SELECT value FROM json_each(?1)) AND agent_id=?2
+        AND project IS ?3 AND compartment_id IS ?4 AND is_deleted=0 AND pinned=0 AND importance<=0.8
+        AND (confidence < ?5 OR julianday(?6)-julianday(COALESCE(last_accessed,created_at)) > ?7)
+        ORDER BY confidence,last_accessed,id LIMIT ?8",
+        Params::Positional(&[
+            json_param(&input.memory_ids)?,
+            scope.agent_id.as_str().into(),
+            text(scope.project.as_deref()),
+            nullable_compartment(scope.compartment_id),
+            Value::Real(input.max_confidence.unwrap_or(0.1)),
+            permit.now().into(),
+            Value::Real(input.max_access_days.unwrap_or(90.0)),
+            i64::from(input.limit.unwrap_or(200)).into(),
+        ]),
+    )?;
+    let mut changed = 0;
+    for values in &ids.rows {
+        let Some(id) = values.first().and_then(Value::as_str) else {
+            continue;
+        };
+        if forget(
+            tx,
+            permit,
+            &ForgetMemoryPayload {
+                memory: MemoryCondition {
+                    id: id.into(),
+                    version: None,
+                },
+                changed_by: input.audit.actor.clone(),
+                reason: input.audit.reason.clone(),
+                force: None,
+                preserve_pinned_derived: None,
+            },
+        )?
+        .status
+            == "deleted"
+        {
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+fn authorize_reflection(
+    _: &mut Tx<'_>,
+    permit: &Permit,
+    input: &AnswerReflectionPayload,
+) -> Result<()> {
+    let scope = permit.scope()?;
+    if scope.agent_id != input.source_agent_id
+        || scope.project.is_some()
+        || scope.session_key.is_some()
+    {
+        return Err(Error::Invalid("reflection_agent_conflict".into()));
+    }
+    if !valid_id(&input.reflection_id)
+        || !valid_id(&input.memory_id)
+        || input.answer.trim().is_empty()
+        || chars(&input.answer) > 16_384
+    {
+        return Err(Error::Invalid("Invalid reflection answer".into()));
+    }
+    let principal = permit.principal().ok_or(Error::AuthorityChanged)?;
+    if !principal.local()
+        && (principal.user_id() != input.author.user_id.as_deref()
+            || principal.credential() != input.author.credential)
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(())
+}
+
+fn answer_reflection(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &AnswerReflectionPayload,
+) -> Result<bool> {
+    authorize_reflection(tx, permit, input)?;
+    let scope = permit.scope()?;
+    let args = [
+        input.reflection_id.as_str().into(),
+        scope.agent_id.as_str().into(),
+        nullable_compartment(scope.compartment_id),
+    ];
+    let row=tx.query("SELECT memory_ids,summary_ids FROM daily_reflections WHERE id=?1 AND agent_id=?2 AND compartment_id IS ?3 AND answer IS NULL",Params::Positional(&args))?;
+    if row.is_empty() {
+        return Ok(false);
+    }
+    let refs=tx.query("SELECT evidence_kind,evidence_id FROM evidence_citations WHERE derived_kind='reflection' AND derived_id=?1 AND agent_id=?2",Params::Positional(&args[..2]))?;
+    let mut evidence = Vec::new();
+    for values in refs.rows {
+        let (Some(kind), Some(id)) = (
+            values.first().and_then(Value::as_str),
+            values.get(1).and_then(Value::as_str),
+        ) else {
+            return Err(Error::Invalid("Invalid reflection citation".into()));
+        };
+        evidence.push(EvidenceRef {
+            kind: serde_json::from_value(serde_json::Value::String(kind.into()))
+                .map_err(|e| Error::Invalid(e.to_string()))?,
+            id: id.into(),
+        });
+    }
+    for (column, kind) in [
+        ("memory_ids", DomainEvidenceKind::Memory),
+        ("summary_ids", DomainEvidenceKind::Summary),
+    ] {
+        let ids: Vec<String> = serde_json::from_str(row_text(&row, column).unwrap_or("[]"))
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        evidence.extend(ids.into_iter().map(|id| EvidenceRef {
+            kind: kind.clone(),
+            id,
+        }));
+    }
+    let item:MemoryInsert=serde_json::from_value(serde_json::json!({"id":input.memory_id,"contentHash":format!("reflection-a-{}",input.reflection_id),"author":input.author,"evidence":evidence,
+        "input":{"content":input.answer,"who":scope.agent_id,"why":"daily-reflection-answer","importance":0.6,"memoryType":"reflection","tags":"reflection,answered","sourceType":"reflection-answer","sourceId":input.reflection_id},"memoryKind":"episodic"}))
+        .map_err(|e|Error::Invalid(e.to_string()))?;
+    insert_memory(tx, permit, &item)?;
+    tx.execute("UPDATE daily_reflections SET answer=?4,answer_memory_id=?5,answered_at=?6 WHERE id=?1 AND agent_id=?2 AND compartment_id IS ?3 AND answer IS NULL",Params::Positional(&[
+        args[0].clone(),args[1].clone(),args[2].clone(),input.answer.as_str().into(),input.memory_id.as_str().into(),permit.now().into(),
+    ]))?;
+    Ok(true)
+}
+
+fn semantic_revision(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    memory: &MemoryVersion,
+    attribute_id: &str,
+) -> Result<crate::Rows> {
+    let row = fetch_mutation_row(tx, permit, &memory.id, true)?;
+    if row_text(&row, "memory_kind") != Some("derived")
+        || memory.id != attribute_id
+        || row_int(&row, "version") != i64::try_from(memory.version).ok()
+    {
+        return Err(Error::Conflict(
+            "semantic memory or revision no longer matches".into(),
+        ));
+    }
+    Ok(row)
+}
+
+fn apply_proposal_effect(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &ProposalMemoryEffect,
+) -> Result<MemoryRevision> {
+    let changed_by = "dreaming";
+    match input {
+        ProposalMemoryEffect::Materialize {
+            attribute_id,
+            insert,
+            premises,
+        }
+        | ProposalMemoryEffect::Supersede {
+            attribute_id,
+            insert,
+            premises,
+            ..
+        } => {
+            if attribute_id != &insert.id || insert.memory_kind.as_deref() != Some("derived") {
+                return Err(Error::Invalid("Invalid semantic memory projection".into()));
+            }
+            if let ProposalMemoryEffect::Supersede { previous, .. } = input {
+                semantic_revision(tx, permit, previous, &previous.id)?;
+            }
+            let mut item = insert.clone();
+            item.evidence.extend_from_slice(premises);
+            let saved = insert_memory(tx, permit, &item)?;
+            if let ProposalMemoryEffect::Supersede { previous, .. } = input {
+                let result = supersede(
+                    tx,
+                    permit,
+                    &SupersedeMemoryPayload {
+                        memory_id: previous.id.clone(),
+                        superseded_by: saved.id.clone(),
+                        changed_by: changed_by.into(),
+                        reason: item.input.why.clone(),
+                    },
+                )?;
+                if result.status != "superseded" {
+                    return Err(Error::Conflict(result.status));
+                }
+            }
+            Ok(saved)
+        }
+        ProposalMemoryEffect::Archive {
+            attribute_id,
+            memory,
+        }
+        | ProposalMemoryEffect::Restore {
+            attribute_id,
+            memory,
+        } => {
+            let row = semantic_revision(tx, permit, memory, attribute_id)?;
+            let id = &memory.id;
+            if matches!(input, ProposalMemoryEffect::Archive { .. }) {
+                let outcome = forget(
+                    tx,
+                    permit,
+                    &ForgetMemoryPayload {
+                        memory: MemoryCondition {
+                            id: id.clone(),
+                            version: Some(memory.version),
+                        },
+                        changed_by: changed_by.into(),
+                        reason: "Semantic claim archived".into(),
+                        force: None,
+                        preserve_pinned_derived: None,
+                    },
+                )?;
+                if !matches!(outcome.status.as_str(), "deleted" | "already_deleted") {
+                    return Err(Error::Conflict(outcome.status));
+                }
+            } else if row_int(&row, "is_deleted") == Some(1)
+                || row_text(&row, "superseded_by").is_some()
+            {
+                tx.execute("UPDATE memories SET is_deleted=0,deleted_at=NULL,superseded_by=NULL,superseded_at=NULL,superseded_reason=NULL,updated_at=?2,updated_by=?3,version=version+1 WHERE id=?1",Params::Positional(&[id.as_str().into(),permit.now().into(),changed_by.into()]))?;
+                let mut entry = history(
+                    id,
+                    HistoryEvent::Recovered,
+                    changed_by,
+                    Some("Semantic claim restored"),
+                    serde_json::json!({"previousSupersededBy":row_text(&row,"superseded_by")}),
+                );
+                entry.new_content = row_text(&row, "content").map(str::to_owned);
+                store_history(tx, permit, &entry, "recovered")?;
+            }
+            let updated = fetch_mutation_row(tx, permit, id, true)?;
+            revision(&updated, 0)
+        }
+    }
+}
+
 parent_kernels! {
-    "memory.answerReflection", answer_reflection_in_tx, AnswerReflectionPayload, bool, "memory.answerReflection";
-    "memory.insert", insert_memory_in_tx, MemoryInsert, MemoryRevision, "insert_memory";
-    "memory.historyAppend", append_history_in_tx, MemoryHistory, ChangedRows, "append_history";
-    "memory.applySemanticEffect", apply_proposal_effect_in_tx, ProposalMemoryEffect, MemoryRevision, "apply_proposal_effect";
+    "memory.insert", insert_memory_in_tx, MemoryInsert, MemoryRevision, "insert_memory", insert_memory;
+    "memory.answerReflection", answer_reflection_in_tx, AnswerReflectionPayload, bool, "memory.answerReflection", answer_reflection;
+    "memory.historyAppend", append_history_in_tx, MemoryHistory, ChangedRows, "append_history", append_history;
+    "memory.applySemanticEffect", apply_proposal_effect_in_tx, ProposalMemoryEffect, MemoryRevision, "apply_proposal_effect", apply_proposal_effect;
 }
 
 pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
-    domain_registration!(RememberMemory, MemorySaved, "memory_write"),
-    domain_registration!(ModifyMemory, MemoryMutationResult, "memory_write"),
-    domain_registration!(ForgetMemory, MemoryMutationResult, "memory_write"),
-    domain_registration!(RecoverMemory, MemoryMutationResult, "memory_write"),
-    domain_registration!(SupersedeMemory, MemoryMutationResult, "memory_write"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        RememberMemory,
+        MemorySaved,
+        "memory_write",
+        authorize_remember,
+        remember
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        ModifyMemory,
+        MemoryMutationResult,
+        "memory_write",
+        authorize_modify,
+        modify
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        ForgetMemory,
+        MemoryMutationResult,
+        "memory_write",
+        authorize_forget,
+        forget
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        RecoverMemory,
+        MemoryMutationResult,
+        "memory_write",
+        authorize_recover,
+        recover
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        SupersedeMemory,
+        MemoryMutationResult,
+        "memory_write",
+        authorize_supersede,
+        supersede
+    ),
     domain_registration!(
         Write,
         DomainWriteOperation,
@@ -391,8 +2913,24 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_apply_embedding,
         apply_embedding
     ),
-    domain_registration!(DeduplicateMemory, Option<MemoryDedupResult>, "memory_write"),
-    domain_registration!(ForgetStaleMemoryBatch, u32, "memory_write"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        DeduplicateMemory,
+        Option<MemoryDedupResult>,
+        "memory_write",
+        authorize_dedup,
+        deduplicate
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        ForgetStaleMemoryBatch,
+        u32,
+        "memory_write",
+        authorize_stale,
+        forget_stale
+    ),
     domain_registration!(
         Write,
         DomainWriteOperation,
@@ -411,5 +2949,13 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_retire_legacy_extraction,
         retire_legacy_extraction
     ),
-    domain_registration!(AnswerReflection, bool, "reflection_answer"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        AnswerReflection,
+        bool,
+        "reflection_answer",
+        authorize_reflection,
+        answer_reflection
+    ),
 ];

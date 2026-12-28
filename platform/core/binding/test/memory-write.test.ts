@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DomainWriteHeader, domainCall, open } from "@signet/core-binding";
+import { type DomainWriteHeader, domainCall, domainParentCall, open } from "@signet/core-binding";
 
 const now = "2026-12-27T00:00:00.000Z";
 const header = (requestId: string, agentId = "writer", project: string | null = "alpha"): DomainWriteHeader => ({
@@ -30,6 +30,529 @@ function seed(db: ReturnType<ReturnType<typeof open>["connection"]>) {
 }
 
 const ids = ["in-scope", "other-agent", "other-project", "deleted"];
+
+const mutation = { changedBy: "operator label", reason: "test correction" };
+const audit = { actor: "operator label", actorType: "operator", reason: "maintenance" } as const;
+
+test("remember registers the exact local agent only if its memory write commits", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const agent = (id: string) => db.prepare("SELECT id, read_policy FROM agents WHERE id=?").get(id);
+		const remember = (id: string, supersedes: string | null = null) =>
+			domainCall(handle, "memory.remember", {
+				...header(id, id, null),
+				input: {
+					maxContentChars: 100,
+					chunkTargetChars: 50,
+					input: { content: "A new local memory." },
+					supersede: supersedes ? { memory: { id: supersedes }, reason: null } : null,
+				},
+			});
+		expect(() => remember("failed-remember-agent", "no-such-memory")).toThrow("not_found");
+		expect(agent("failed-remember-agent")).toBeNull();
+		db.core("shards.fts_prepare_writer", {});
+		const saved = remember("new-remember-agent");
+		expect(saved.memories).toHaveLength(1);
+		expect(agent("new-remember-agent")).toEqual({ id: "new-remember-agent", read_policy: "isolated" });
+		expect(
+			db
+				.prepare(`SELECT k.agent_id FROM fts_shard_members f
+				JOIN fts_shard_keys k ON k.id=f.partition_id AND k.retired_generation IS NULL
+				JOIN memories m ON m.rowid=f.rowid WHERE f.base='memories_fts' AND m.id=?`)
+				.get(saved.memories[0]?.id ?? ""),
+		).toEqual({ agent_id: "new-remember-agent" });
+	} finally {
+		handle.close();
+	}
+});
+
+test("legacy agent registration is limited to scheduler-owned agent-only requests", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const run = (requestId: string, actor: DomainWriteHeader["actor"], project: string | null) =>
+			handle.call(
+				"agent.ensureLegacyRegistration",
+				{
+					...header(requestId, "registry-target", project),
+					actor,
+					operation: { op: "agent.ensureLegacyRegistration", input: {} },
+				},
+				requestId,
+			);
+		expect(() => run("registry-unauthorized", header("x").actor, null)).toThrow("permission");
+		expect(() => run("registry-ambiguous", { kind: "scheduler" }, "alpha")).toThrow("agent-only");
+		expect(run("registry-create", { kind: "scheduler" }, null)).toEqual({ changed: 1 });
+		db.exec("UPDATE agents SET read_policy='shared' WHERE id='registry-target'");
+		expect(run("registry-existing", { kind: "scheduler" }, null)).toEqual({ changed: 0 });
+		expect(db.prepare("SELECT read_policy FROM agents WHERE id='registry-target'").get()).toEqual({
+			read_policy: "shared",
+		});
+	} finally {
+		handle.close();
+	}
+});
+
+test("object-targeted memory writes resolve the row and fence receipt replay to its resolved scope", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		const modify = (requestId: string, agentId: string | null, project: string | null) =>
+			handle.call(
+				"memory.modify",
+				{
+					...header(requestId),
+					target: { kind: "memory", agentId, project },
+					operation: {
+						op: "memory.modify",
+						input: { ...mutation, memory: { id: "in-scope", version: 2 }, patch: { tags: "changed" } },
+					},
+				},
+				requestId,
+			);
+		expect(() => modify("wrong-agent", "another", "alpha")).toThrow("not_found");
+		expect(() => modify("wrong-project", "writer", "beta")).toThrow("not_found");
+		const saved = modify("resolved-scope", null, null);
+		expect(saved).toMatchObject({ status: "updated", newVersion: 3 });
+		expect(modify("resolved-scope", null, null)).toEqual(saved);
+		db.exec("UPDATE memories SET project='beta' WHERE id='in-scope'");
+		expect(() => modify("resolved-scope", null, null)).toThrow("AUTHORITY_CHANGED");
+		expect(db.prepare("SELECT version, tags FROM memories WHERE id='in-scope'").get()).toEqual({
+			version: 3,
+			tags: "changed",
+		});
+	} finally {
+		handle.close();
+	}
+});
+
+const cases = [
+	[
+		"modify",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.modify", {
+				...header("modify"),
+				input: { ...mutation, memory: { id: "in-scope", version: 2 }, patch: { tags: "changed" } },
+			}),
+		{ status: "updated", newVersion: 3 },
+	],
+	[
+		"forget",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.forget", {
+				...header("forget"),
+				input: { ...mutation, memory: { id: "in-scope", version: 2 } },
+			}),
+		{ status: "deleted", newVersion: 3 },
+	],
+	[
+		"recover",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.recover", {
+				...header("recover"),
+				input: { ...mutation, memory: { id: "deleted", version: 2 }, retentionWindowMs: 86_400_000 },
+			}),
+		{ status: "recovered", newVersion: 3 },
+	],
+	[
+		"supersede",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.supersede", {
+				...header("supersede"),
+				input: { ...mutation, memoryId: "in-scope", supersededBy: "successor" },
+			}),
+		{ status: "superseded", newVersion: 3 },
+	],
+	[
+		"deduplicate",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.deduplicate", {
+				...header("deduplicate"),
+				input: { keeper: { id: "successor", version: 2 }, duplicates: [{ id: "in-scope", version: 2 }], audit },
+			}),
+		{ keeperId: "successor", removed: 1 },
+	],
+	[
+		"forget stale",
+		(h: ReturnType<typeof open>) =>
+			domainCall(h, "memory.forgetStaleBatch", {
+				...header("stale"),
+				input: { memoryIds: ["in-scope", "other-project"], audit, maxConfidence: 0.5, maxAccessDays: 10, limit: 2 },
+			}),
+		1,
+	],
+] as const;
+
+for (const [name, perform, expected] of cases) {
+	test(`native ${name} settles exact-scope state and replays its receipt`, () => {
+		const handle = open(":memory:", { networkFilesystem: false, now });
+		try {
+			const db = handle.connection();
+			seed(db);
+			db.prepare("UPDATE memories SET deleted_at=? WHERE id='deleted'").run(now);
+			db.exec(`INSERT INTO memories(id,content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted)
+			SELECT 'successor',content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted FROM memories WHERE id='in-scope';
+			UPDATE memories SET confidence=0.1, last_accessed='2025-01-01T00:00:00.000Z' WHERE id IN ('in-scope','other-project');`);
+			const result = perform(handle);
+			if (typeof expected === "number") expect(result).toBe(expected);
+			else expect(result).toMatchObject(expected);
+			expect(perform(handle)).toEqual(result);
+			expect(db.prepare("SELECT version,is_deleted FROM memories WHERE id='other-project'").get()).toEqual({
+				version: 2,
+				is_deleted: 0,
+			});
+		} finally {
+			handle.close();
+		}
+	});
+}
+
+test("deduplication preserves a manual override on either cluster member", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		db.exec(`INSERT INTO memories(id,content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted)
+			SELECT 'copy',content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted FROM memories WHERE id='in-scope'`);
+		const deduplicate = (requestId: string, keeper: string, duplicate: string) =>
+			domainCall(handle, "memory.deduplicate", {
+				...header(requestId),
+				input: { keeper: { id: keeper, version: 2 }, duplicates: [{ id: duplicate, version: 2 }], audit },
+			});
+		db.exec("UPDATE memories SET manual_override=1 WHERE id='copy'");
+		expect(deduplicate("protected-loser", "in-scope", "copy")).toBeNull();
+		expect(deduplicate("protected-keeper", "copy", "in-scope")).toBeNull();
+		expect(db.prepare("SELECT COUNT(*) n FROM memory_history WHERE memory_id IN ('copy','in-scope')").get()).toEqual({
+			n: 0,
+		});
+		db.exec("UPDATE memories SET manual_override=0 WHERE id='copy'");
+		expect(deduplicate("unprotected", "in-scope", "copy")).toEqual({ keeperId: "in-scope", removed: 1 });
+		expect(
+			db
+				.prepare(
+					"SELECT actor_type,json_extract(metadata,'$.duplicateOf') AS keeper FROM memory_history WHERE memory_id='copy' AND event='deleted'",
+				)
+				.get(),
+		).toEqual({ actor_type: "operator", keeper: "in-scope" });
+	} finally {
+		handle.close();
+	}
+});
+
+test("exact deduplication rechecks the selected hash even at the same revision", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		db.exec(`INSERT INTO memories(id,content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted,content_hash)
+			SELECT 'repair-copy',content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted,'witnessed-hash' FROM memories WHERE id='in-scope';
+			UPDATE memories SET content_hash='changed-hash' WHERE id='in-scope'`);
+		const payload = {
+			...header("same-version-stale-hash"),
+			operation: {
+				op: "memory.deduplicate",
+				input: {
+					keeper: { id: "repair-copy", version: 2 },
+					duplicates: [{ id: "in-scope", version: 2 }],
+					contentHash: "witnessed-hash",
+					audit,
+				},
+			},
+		};
+		expect(handle.call("memory.deduplicate", payload, payload.requestId)).toBeNull();
+		expect(db.prepare("SELECT is_deleted,version FROM memories WHERE id='in-scope'").get()).toEqual({
+			is_deleted: 0,
+			version: 2,
+		});
+		db.exec(`DROP INDEX idx_memories_content_hash_unique;
+			UPDATE memories SET content_hash='witnessed-hash' WHERE id IN ('in-scope','other-project')`);
+		const requestId = "same-version-current-hash";
+		const current = {
+			...payload,
+			requestId,
+			actor: { kind: "scheduler" },
+			operation: {
+				...payload.operation,
+				input: {
+					...payload.operation.input,
+					audit: { ...audit, actorType: "daemon" },
+					duplicates: [...payload.operation.input.duplicates, { id: "other-project", version: 2 }],
+				},
+			},
+		};
+		expect(handle.call("memory.deduplicate", current, requestId)).toEqual({ keeperId: "repair-copy", removed: 1 });
+		expect(db.prepare("SELECT is_deleted,version FROM memories WHERE id='other-project'").get()).toEqual({
+			is_deleted: 0,
+			version: 2,
+		});
+		db.prepare("UPDATE organization SET claimed_at=? WHERE id=1").run(now);
+		expect(() => handle.call("memory.deduplicate", current, requestId)).toThrow("permission");
+	} finally {
+		handle.close();
+	}
+});
+
+test("semantic dedup checks the current vectors rather than trusting compared IDs", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		db.exec(`DROP TABLE IF EXISTS vec_embeddings;
+			CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);
+			INSERT INTO memories(id,content,agent_id,project,visibility,type,created_at,updated_at,version,is_deleted)
+			SELECT 'semantic-copy', 'comparison text',agent_id,project,visibility,type,created_at,updated_at,version,is_deleted FROM memories WHERE id='in-scope'`);
+		const insert =
+			db.prepare(`INSERT INTO embeddings(id,source_id,content_hash,agent_id,source_type,dimensions,vector,created_at,chunk_text)
+			VALUES(?,?,?,'writer','memory',3,?,?,'')`);
+		for (const [id, memory, vector] of [
+			["keeper-vector", "in-scope", new Float32Array([1, 0, 0])],
+			["copy-vector", "semantic-copy", new Float32Array([0, 1, 0])],
+		] as const) {
+			insert.run(id, memory, id, vector, now);
+			db.prepare("INSERT INTO vec_embeddings VALUES(?,?)").run(id, vector);
+		}
+		const run = (requestId: string) =>
+			handle.call(
+				"memory.deduplicate",
+				{
+					...header(requestId),
+					operation: {
+						op: "memory.deduplicate",
+						input: {
+							keeper: { id: "in-scope", version: 2 },
+							duplicates: [{ id: "semantic-copy", version: 2 }],
+							audit,
+							semantic: {
+								seedId: "in-scope",
+								threshold: 0.9,
+								members: [
+									{ memoryId: "in-scope", embeddingId: "keeper-vector", content: "in-scope" },
+									{ memoryId: "semantic-copy", embeddingId: "copy-vector", content: "comparison text" },
+								],
+							},
+						},
+					},
+				},
+				requestId,
+			);
+		expect(run("vectors-diverged")).toBeNull();
+		expect(db.prepare("SELECT is_deleted FROM memories WHERE id='semantic-copy'").get()).toEqual({ is_deleted: 0 });
+		const matching = new Float32Array([1, 0, 0]);
+		db.prepare("UPDATE embeddings SET vector=? WHERE id='copy-vector'").run(matching);
+		db.prepare("UPDATE vec_embeddings SET embedding=? WHERE id='copy-vector'").run(matching);
+		expect(run("vectors-current")).toEqual({ keeperId: "in-scope", removed: 1 });
+	} finally {
+		handle.close();
+	}
+});
+
+test("reflection answer and its episodic memory are one native parent effect", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		db.prepare(`INSERT INTO daily_reflections(id,agent_id,date,question,memory_ids,summary_ids,created_at)
+		 VALUES ('reflection','writer','2026-12-27','Why?','[]','[]',?)`).run(now);
+		db.exec("BEGIN IMMEDIATE");
+		const input = {
+			reflectionId: "reflection",
+			sourceAgentId: "writer",
+			memoryId: "answer-memory",
+			author: { userId: null, credential: "system" },
+			answer: "An answer",
+		};
+		const answer = () => domainParentCall(db, "memory.answerReflection", header("reflection", "writer", null), input);
+		expect(answer()).toBe(true);
+		expect(answer()).toBe(false);
+		expect(db.prepare("SELECT content,memory_kind FROM memories WHERE id='answer-memory'").get()).toEqual({
+			content: "An answer",
+			memory_kind: "episodic",
+		});
+		db.exec("ROLLBACK");
+		expect(db.prepare("SELECT answer FROM daily_reflections WHERE id='reflection'").get()).toEqual({ answer: null });
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
+
+test("semantic archive and restore apply only to the witnessed projection", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		seed(db);
+		db.exec("UPDATE memories SET memory_kind='derived' WHERE id='in-scope'; BEGIN IMMEDIATE;");
+		const apply = (kind: "archive" | "restore", version: number) =>
+			domainParentCall(db, "memory.applySemanticEffect", header("semantic"), {
+				kind,
+				attributeId: "in-scope",
+				memory: { id: "in-scope", version },
+			});
+		expect(apply("archive", 2)).toMatchObject({ id: "in-scope", version: 3 });
+		expect(db.prepare("SELECT is_deleted FROM memories WHERE id='in-scope'").get()).toEqual({ is_deleted: 1 });
+		expect(apply("restore", 3)).toMatchObject({ id: "in-scope", version: 4 });
+		db.exec("ROLLBACK");
+		expect(db.prepare("SELECT version FROM memories WHERE id='in-scope'").get()).toEqual({ version: 2 });
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
+
+test("native remember does not reuse a sibling project's memory", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const input = {
+			input: { content: "Shared text", idempotencyKey: "writer-key" },
+			maxContentChars: 800,
+			chunkTargetChars: 600,
+		};
+		const alpha = domainCall(handle, "memory.remember", { ...header("alpha"), input });
+		const beta = domainCall(handle, "memory.remember", { ...header("beta", "writer", "beta"), input });
+		expect(alpha.deduplicated).toBe(false);
+		expect(beta.deduplicated).toBe(false);
+		expect(beta.memories[0]?.id).not.toBe(alpha.memories[0]?.id);
+		const replay = domainCall(handle, "memory.remember", { ...header("retry-alpha"), input });
+		expect(replay.deduplicated).toBe(true);
+		expect(replay.memories).toEqual(alpha.memories);
+	} finally {
+		handle.close();
+	}
+});
+
+test("remember attaches only the witnessed reopened transcript generation", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(`INSERT INTO session_transcript_deletions
+			(agent_id,session_key,project,generation,receipt_generation,watermark,opened_at,blocked,ended,phase,counts,hard)
+			VALUES ('writer','example','alpha',2,1,'2026-12-25T00:00:00.000Z','2026-12-26T00:00:00.000Z',0,0,'complete','{}',0)`);
+		function remember(id: string, generation?: number, capturedAt?: string, project = "alpha") {
+			return domainCall(handle, "memory.remember", {
+				...header(id, "writer", project),
+				input: {
+					input: { content: `memory ${id}`, sourceId: "example", scope: id },
+					maxContentChars: 800,
+					chunkTargetChars: 600,
+					transcript: { content: `transcript ${id}`, harness: "claude-code", generation, capturedAt },
+				},
+			});
+		}
+		const transcripts = db.prepare("SELECT session_key,content FROM session_transcripts");
+		remember("old-generation", 1, now);
+		remember("missing-generation", undefined, now);
+		remember("missing-clock", 2);
+		remember("before-reopen", 2, "2026-12-25T12:00:00.000Z");
+		remember("other-project", 2, now, "beta");
+		expect(transcripts.all()).toEqual([]);
+		remember("current", 2, now);
+		expect(transcripts.all()).toEqual([{ session_key: "example", content: "transcript current" }]);
+		db.exec("UPDATE session_transcript_deletions SET generation=3,blocked=1,phase='prefix'");
+		remember("blocked", 3, now);
+		expect(transcripts.all()).toEqual([{ session_key: "example", content: "transcript current" }]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("recover keeps old tombstones and restores only a recent, authorized tombstone", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		db.prepare("UPDATE memories SET deleted_at=? WHERE id='deleted'").run("2026-11-20T00:00:00.000Z");
+		const restore = {
+			changedBy: "operator",
+			reason: "mistake rollback",
+			retentionWindowMs: 30 * 86_400_000,
+			memory: { id: "deleted", version: 2 },
+		};
+		expect(() => Reflect.apply(domainCall, undefined, [handle, "memory.recover", { now, input: restore }])).toThrow();
+		expect(
+			domainCall(handle, "memory.recover", { ...header("sibling-project", "writer", "beta"), input: restore }),
+		).toMatchObject({
+			status: "not_found",
+			memoryId: "deleted",
+		});
+		db.exec("INSERT INTO compartments(id,key) VALUES(1,'hr'); UPDATE memories SET compartment_id=1 WHERE id='deleted'");
+		expect(domainCall(handle, "memory.recover", { ...header("hidden-compartment"), input: restore })).toMatchObject({
+			status: "not_found",
+			memoryId: "deleted",
+		});
+		db.exec("UPDATE memories SET compartment_id=NULL WHERE id='deleted'");
+		expect(domainCall(handle, "memory.recover", { ...header("outside-retention"), input: restore })).toMatchObject({
+			status: "retention_expired",
+		});
+		expect(db.prepare("SELECT is_deleted,version FROM memories WHERE id='deleted'").get()).toEqual({
+			is_deleted: 1,
+			version: 2,
+		});
+		db.prepare("UPDATE memories SET deleted_at=? WHERE id='deleted'").run("2026-12-26T00:00:00.000Z");
+		expect(domainCall(handle, "memory.recover", { ...header("inside-retention"), input: restore })).toMatchObject({
+			status: "recovered",
+			newVersion: 3,
+		});
+		expect(db.prepare("SELECT is_deleted,deleted_at,version FROM memories WHERE id='deleted'").get()).toEqual({
+			is_deleted: 0,
+			deleted_at: null,
+			version: 3,
+		});
+		expect(db.prepare("SELECT event,reason FROM memory_history WHERE memory_id='deleted'").all()).toEqual([
+			{ event: "recovered", reason: "mistake rollback" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("native insert preserves the producer ID, author, and scoped evidence in its parent transaction", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		seed(db);
+		function insert(evidenceId: string) {
+			return domainParentCall(db, "memory.insert", header("parent-insert"), {
+				id: "producer-id",
+				contentHash: "producer-hash",
+				normalizedContent: "producer normalized",
+				author: { userId: null, credential: "system" },
+				evidence: [{ kind: "memory", id: evidenceId }],
+				input: { content: "evidence-derived record", scope: "producer-scope", createdAt: now },
+			});
+		}
+		db.exec("BEGIN IMMEDIATE");
+		expect(insert("in-scope")).toMatchObject({ id: "producer-id", version: 1, embedded: false });
+		expect(
+			db
+				.prepare("SELECT content_hash,normalized_content,scope,agent_id,project FROM memories WHERE id='producer-id'")
+				.get(),
+		).toEqual({
+			content_hash: "producer-hash",
+			normalized_content: "producer normalized",
+			scope: "producer-scope",
+			agent_id: "writer",
+			project: "alpha",
+		});
+		expect(db.prepare("SELECT actor_credential FROM audit_events WHERE target_id='producer-id'").get()).toEqual({
+			actor_credential: "system",
+		});
+		expect(db.prepare("SELECT evidence_id FROM evidence_citations WHERE derived_id='producer-id'").get()).toEqual({
+			evidence_id: "in-scope",
+		});
+		db.exec("ROLLBACK");
+		expect(db.prepare("SELECT id FROM memories WHERE id='producer-id'").all()).toEqual([]);
+		expect(db.prepare("SELECT evidence_id FROM evidence_citations WHERE derived_id='producer-id'").all()).toEqual([]);
+		for (const bad of ["other-agent", "other-project", "deleted"]) {
+			db.exec("BEGIN IMMEDIATE");
+			expect(() => insert(bad)).toThrow(/evidence missing from target scope/);
+			db.exec("ROLLBACK");
+		}
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
 
 test("records scoped access once across owner restart and refuses changed request contents", () => {
 	const dir = mkdtempSync(join(tmpdir(), "memory-access-"));
@@ -137,6 +660,19 @@ test("applies only a current embedding witness to the exact live memory version 
 		] as const) {
 			expect(write(name, item)).toEqual({ written: 0, selected: 1, crossAgentHashConflicts: 0 });
 		}
+		db.exec(`INSERT INTO classifications(id,name) VALUES ('new-session-label','New session label');
+			INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_at)
+			VALUES ('session','classified-capture','writer','new-session-label','2026-12-27T00:00:00.000Z')`);
+		expect(
+			domainCall(handle, "memory.applyEmbedding", {
+				...header("session-strengthened-during-provider"),
+				target: {
+					kind: "agent",
+					scope: { agentId: "writer", project: "alpha", compartmentId: null, sessionKey: "classified-capture" },
+				},
+				input: { items: [base] },
+			}),
+		).toEqual({ written: 0, selected: 1, crossAgentHashConflicts: 0 });
 		expect(db.prepare("SELECT id FROM embeddings").all()).toEqual([]);
 		const saved = write("current");
 		expect(saved).toEqual({ written: 1, selected: 1, crossAgentHashConflicts: 0 });
@@ -147,6 +683,24 @@ test("applies only a current embedding witness to the exact live memory version 
 		expect(db.prepare("SELECT count(*) AS count FROM vec_embeddings").get()).toEqual({ count: 1 });
 		expect(db.prepare("SELECT embedding_model FROM memories WHERE id='in-scope'").get()).toEqual({
 			embedding_model: "fixture",
+		});
+		const previous = db.prepare("SELECT id FROM embeddings WHERE source_id='in-scope'").get();
+		if (!previous) throw new Error("Missing seeded embedding");
+		const changed = domainCall(handle, "memory.modify", {
+			...header("same-hash-edit"),
+			input: {
+				...mutation,
+				memory: base.memory,
+				patch: { content: "changed representation", contentHash: "body-hash" },
+				embeddingConfig: { model: "fixture", dimensions, profile: profileId },
+				embeddingVector: [0, 0, 1],
+			},
+		});
+		expect(changed).toMatchObject({ status: "updated", newVersion: 3 });
+		expect(db.prepare("SELECT id FROM embeddings WHERE source_id='in-scope'").get()).toEqual(previous);
+		expect(db.prepare("SELECT id FROM vec_embeddings").all()).toEqual([previous]);
+		expect(db.prepare("SELECT hex(vector) AS vector FROM embeddings WHERE source_id='in-scope'").get()).toEqual({
+			vector: "00000000000000000000803F",
 		});
 	} finally {
 		handle.close();
