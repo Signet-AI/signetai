@@ -5,7 +5,8 @@ mod revisions;
 pub use inspection::{inspect_owner_projection, is_owner_projection};
 mod retirement;
 pub use retirement::{
-    HeadRetirement, admit_head_retirement, erase_head_page_in_tx, plan_head_retirement_in_tx,
+    HeadRetirement, admit_head_retirement, admit_head_retirement_owner, erase_head_page_in_tx,
+    plan_head_retirement_in_tx,
 };
 
 use crate::domain_authority::Permit;

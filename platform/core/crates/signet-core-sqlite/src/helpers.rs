@@ -622,7 +622,7 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             value(signet_core::executor::on_connection(
                 db(conn)?,
                 false,
-                |tx| signet_core::memory_heads::admit_head_retirement(tx, &payload),
+                |tx| signet_core::memory_heads::admit_head_retirement_owner(tx, payload),
             )?)
         }
         op if op.starts_with("classifications.") => {
