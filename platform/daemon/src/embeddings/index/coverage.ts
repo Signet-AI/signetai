@@ -208,7 +208,8 @@ export function listStaleEmbeddingRows(
 		     SELECT 1 FROM embeddings e
 		     WHERE e.source_type = 'memory' AND e.source_id = m.id AND e.agent_id = m.agent_id
 		       AND e.compartment_id IS m.compartment_id
-		       AND e.content_hash IN (m.content_hash, m.content_hash || ':' || m.scope)
+		       AND e.content_hash IN (m.content_hash, m.content_hash || ':' || m.scope,
+		         CASE WHEN m.source_type='document' AND m.type='document_chunk' THEN 'memory:'||m.agent_id||':'||m.id||':'||m.content_hash END)
 		   ))
 		 ORDER BY m.updated_at DESC, m.id
 		 LIMIT ?`,

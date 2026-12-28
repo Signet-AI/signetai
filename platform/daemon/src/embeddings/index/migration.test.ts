@@ -235,9 +235,24 @@ describe("staging embedding coverage", () => {
 		beginEmbeddingIndexBuild(db, { ...config, model: "qwen3-embedding:0.6b", dimensions: 4 });
 		const accessor = testAccessor(raw, db, true);
 
+		const stagingCfg = { ...config, model: "qwen3-embedding:0.6b", dimensions: 4 };
+		const pending = await stageEmbeddingBatch({
+			accessor,
+			configured: stagingCfg,
+			fetchEmbedding: async () => {
+				raw.exec(
+					"UPDATE embedding_index_state SET staging_profile_json=json_set(staging_profile_json,'$.fingerprint','replaced') WHERE id=1",
+				);
+				return [1, 0, 0, 1];
+			},
+			batchSize: 10,
+		});
+		expect(pending.staged).toBe(0);
+		expect(raw.prepare("SELECT id FROM embeddings_staging").all()).toEqual([]);
+		beginEmbeddingIndexBuild(db, stagingCfg);
 		const first = await stageEmbeddingBatch({
 			accessor,
-			configured: { ...config, model: "qwen3-embedding:0.6b", dimensions: 4 },
+			configured: stagingCfg,
 			fetchEmbedding: async (text) => [text.length, 0, 0, 1],
 			batchSize: 10,
 		});

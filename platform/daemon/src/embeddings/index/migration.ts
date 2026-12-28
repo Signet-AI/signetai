@@ -770,6 +770,12 @@ async function stageEmbeddingBatchThroughOwner(input: {
 	const profile = state.staging;
 	const vectorTable = vectorTableForSlot(profile.projectionSlot);
 	const configured = input.readConfigured ? input.readConfigured() : input.configured;
+	const provider = configForProfile(profile, configured);
+	const witness = {
+		storeId: "embeddings_staging",
+		profileId: profile.fingerprint,
+		slot: profile.projectionSlot ?? "staging",
+	} as const;
 	await pruneStagingRowsThroughOwner(input.owner);
 	const hasFailures = await ownerTableExists(input.owner, "embedding_index_failures");
 	const failureFilter = hasFailures
@@ -792,87 +798,100 @@ async function stageEmbeddingBatchThroughOwner(input: {
 		const batch = pending.splice(0);
 		const results = await ownerBatch(
 			input.owner,
-			batch.flatMap(({ row, vector }) => {
-				const id = row.staging_id;
-				return [
-					{
-						sql: `UPDATE embeddings_staging SET vector = ?, dimensions = ?, source_type = ?, source_id = ?, chunk_text = ?, created_at = datetime('now'), agent_id = ?,compartment_id=? WHERE content_hash = ? AND source_type=? AND source_id=? AND agent_id IS ? AND compartment_id IS ? AND EXISTS (SELECT 1 FROM embeddings WHERE id = ? AND content_hash=? AND compartment_id IS ? AND agent_id IS ? AND source_type=? AND source_id=?)`,
-						params: [
-							vectorToBlob(vector),
-							vector.length,
-							row.source_type,
-							row.source_id,
-							row.chunk_text,
-							row.agent_id,
-							{
-								type: "compartment",
-								scope: { agentId: row.agent_id, sourceId: row.source_id },
-								...(row.source_type === "memory" ? { parentMemoryId: row.source_id } : {}),
-							},
-							row.content_hash,
-							row.source_type,
-							row.source_id,
-							row.agent_id,
-							row.compartment_id,
-							row.id,
-							row.content_hash,
-							row.compartment_id,
-							row.agent_id,
-							row.source_type,
-							row.source_id,
-						],
-					},
-					{
-						sql: `INSERT INTO embeddings_staging (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id,compartment_id)
+			[
+				{
+					sql: `UPDATE embedding_index_state SET state=state WHERE id=1 AND state='building'
+				 AND json_extract(staging_profile_json,'$.fingerprint')=?
+				 AND COALESCE(json_extract(staging_profile_json,'$.projectionSlot'),'staging')=?
+				 AND COALESCE(json_extract(staging_profile_json,'$.projectionRebuild'),0)=0`,
+					params: [witness.profileId, witness.slot],
+					requireChanges: true,
+				},
+				...batch.flatMap(({ row, vector }) => {
+					const id = row.staging_id;
+					return [
+						{
+							sql: `UPDATE embeddings_staging SET vector = ?, dimensions = ?, source_type = ?, source_id = ?, chunk_text = ?, created_at = datetime('now'), agent_id = ?,compartment_id=? WHERE content_hash = ? AND source_type=? AND source_id=? AND agent_id IS ? AND compartment_id IS ? AND EXISTS (SELECT 1 FROM embeddings WHERE id = ? AND content_hash=? AND compartment_id IS ? AND agent_id IS ? AND source_type=? AND source_id=?)`,
+							params: [
+								vectorToBlob(vector),
+								vector.length,
+								row.source_type,
+								row.source_id,
+								row.chunk_text,
+								row.agent_id,
+								{
+									type: "compartment",
+									scope: { agentId: row.agent_id, sourceId: row.source_id },
+									...(row.source_type === "memory" ? { parentMemoryId: row.source_id } : {}),
+								},
+								row.content_hash,
+								row.source_type,
+								row.source_id,
+								row.agent_id,
+								row.compartment_id,
+								row.id,
+								row.content_hash,
+								row.compartment_id,
+								row.agent_id,
+								row.source_type,
+								row.source_id,
+							],
+						},
+						{
+							sql: `INSERT INTO embeddings_staging (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id,compartment_id)
 					SELECT ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?,?
 					WHERE EXISTS (SELECT 1 FROM embeddings WHERE id = ? AND content_hash=? AND compartment_id IS ? AND agent_id IS ? AND source_type=? AND source_id=?)
 					AND NOT EXISTS (SELECT 1 FROM embeddings_staging WHERE content_hash = ? AND source_type=? AND source_id=? AND agent_id IS ? AND compartment_id IS ?)`,
-						params: [
-							id,
-							row.content_hash,
-							vectorToBlob(vector),
-							vector.length,
-							row.source_type,
-							row.source_id,
-							row.chunk_text,
-							row.agent_id,
-							{
-								type: "compartment",
-								scope: { agentId: row.agent_id, sourceId: row.source_id },
-								...(row.source_type === "memory" ? { parentMemoryId: row.source_id } : {}),
-							},
-							row.id,
-							row.content_hash,
-							row.compartment_id,
-							row.agent_id,
-							row.source_type,
-							row.source_id,
-							row.content_hash,
-							row.source_type,
-							row.source_id,
-							row.agent_id,
-							row.compartment_id,
-						],
-					},
-				];
-			}),
+							params: [
+								id,
+								row.content_hash,
+								vectorToBlob(vector),
+								vector.length,
+								row.source_type,
+								row.source_id,
+								row.chunk_text,
+								row.agent_id,
+								{
+									type: "compartment",
+									scope: { agentId: row.agent_id, sourceId: row.source_id },
+									...(row.source_type === "memory" ? { parentMemoryId: row.source_id } : {}),
+								},
+								row.id,
+								row.content_hash,
+								row.compartment_id,
+								row.agent_id,
+								row.source_type,
+								row.source_id,
+								row.content_hash,
+								row.source_type,
+								row.source_id,
+								row.agent_id,
+								row.compartment_id,
+							],
+						},
+					];
+				}),
+			],
 			{
 				...ownerMaintenanceOptions("embedding-index.stage.write", batch.length * 3),
 				embeddingProjection: {
-					store: "embeddings_staging",
+					store: witness.storeId,
 					projection: vectorTable,
 					ids: batch.map(({ row }) => row.staging_id),
 				},
 			},
-		);
-		for (let index = 0; index < results.length; index += 2)
+		).catch((error: unknown) => {
+			if (error instanceof DbOwnerError && error.code === "DB_OWNER_NO_CHANGES") return [];
+			throw error;
+		});
+		for (let index = 1; index < results.length; index += 2)
 			if ((results[index]?.changes ?? 0) > 0 || (results[index + 1]?.changes ?? 0) > 0) staged++;
 	};
 	for (const row of rows) {
 		if (pending.length >= 8 || (pending.length > 0 && Date.now() - pendingSince >= 50)) await flush();
 		try {
 			let failureCause: PipelineCauseFamily | undefined;
-			const vector = await input.fetchEmbedding(row.chunk_text, configForProfile(profile, configured), "document", {
+			const vector = await input.fetchEmbedding(row.chunk_text, provider, "document", {
 				usage: { source: "artifact-index", agentId: row.agent_id ?? undefined },
 				onFailure: (cause) => {
 					failureCause = cause;
@@ -973,6 +992,12 @@ export async function stageEmbeddingBatch(input: {
 	const profile = state.staging;
 	const vectorTable = vectorTableForSlot(profile.projectionSlot);
 	const configured = input.readConfigured ? input.readConfigured() : input.configured;
+	const provider = configForProfile(profile, configured);
+	const witness = {
+		storeId: "embeddings_staging",
+		profileId: profile.fingerprint,
+		slot: profile.projectionSlot ?? "staging",
+	} as const;
 	await pruneStagingRows(input.accessor);
 	const rows = await input.accessor.withReadDbAsync(
 		async (db) => {
@@ -1008,7 +1033,7 @@ export async function stageEmbeddingBatch(input: {
 	let staged = 0;
 	for (const row of rows) {
 		let failureCause: PipelineCauseFamily | undefined;
-		const vector = await input.fetchEmbedding(row.chunk_text, configForProfile(profile, configured), "document", {
+		const vector = await input.fetchEmbedding(row.chunk_text, provider, "document", {
 			usage: { source: "artifact-index", agentId: row.agent_id ?? undefined },
 			onFailure: (cause) => {
 				failureCause = cause;
@@ -1026,6 +1051,15 @@ export async function stageEmbeddingBatch(input: {
 			);
 		}
 		const applied = await withQueuedWrite(input.accessor, (db) => {
+			const current = readEmbeddingIndexState(db);
+			if (
+				current?.state !== "building" ||
+				!current.staging ||
+				current.staging.fingerprint !== witness.profileId ||
+				(current.staging.projectionSlot ?? "staging") !== witness.slot ||
+				current.staging.projectionRebuild
+			)
+				return false;
 			if (
 				!db
 					.prepare(
@@ -1072,7 +1106,7 @@ export async function stageEmbeddingBatch(input: {
 				row.agent_id,
 				c,
 			);
-			syncEmbeddingCompartment(db, "embeddings_staging", id, vectorTable);
+			syncEmbeddingCompartment(db, witness.storeId, id, vectorTable);
 			return true;
 		});
 		if (applied) staged++;

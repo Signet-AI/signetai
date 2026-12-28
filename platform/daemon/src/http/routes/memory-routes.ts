@@ -596,7 +596,7 @@ async function memoryMutation(
 	now: string,
 	make: (header: DomainWriteHeader, witness: MutationWitness) => MemoryCrudCommand,
 	otherId?: string,
-): Promise<MemoryMutationResult> {
+): Promise<MemoryMutationResult & { embedded?: boolean }> {
 	const principal = c.get("principal");
 	if (!principal) return { memoryId, status: "not_found" };
 	const witnesses = await mutationWitnesses(scope, otherId === undefined ? [memoryId] : [memoryId, otherId]);
@@ -628,10 +628,37 @@ async function memoryMutation(
 		witness,
 	);
 	try {
-		return await (await getDbOwner()).submit<MemoryMutationResult>(
+		const result = await (await getDbOwner()).submit<MemoryMutationResult>(
 			{ kind: "domain", ownerKind: "memory_write", command },
 			{ lane: "write", operation: command.op, deadlineMs },
 		).result;
+		if (
+			command.op !== "memory.modify" ||
+			!command.payload.input.embeddingVector ||
+			!result.contentChanged ||
+			result.newVersion === undefined
+		)
+			return result;
+		const saved = await dbOwnerQuery<{ present: number } | null>(
+			{
+				sql: `SELECT 1 AS present FROM memories m JOIN embeddings e ON e.source_type='memory' AND e.source_id=m.id
+			 AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id
+			 WHERE m.id=? AND m.agent_id=? AND m.project IS ? AND m.compartment_id IS ? AND m.version=? AND m.is_deleted=0
+			 AND m.embedding_model=? AND e.content_hash IN (m.content_hash, m.content_hash||':'||m.scope)
+			 AND typeof(e.vector)='blob' AND e.dimensions>0 AND length(e.vector)=4*e.dimensions`,
+				params: [
+					memoryId,
+					witness.agent_id,
+					witness.project,
+					witness.compartment_id,
+					result.newVersion,
+					command.payload.input.embeddingConfig?.model ?? null,
+				],
+				result: "get",
+			},
+			{ operation: "memory.modify.embedding-settlement", lane: "read", deadlineMs },
+		);
+		return { ...result, embedded: saved?.present === 1 };
 	} catch (error) {
 		rethrowCoreIsolationError(error);
 		throw error;
@@ -1619,7 +1646,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			recordFirstUseTelemetry("remember");
 			const first = result.memories[0];
 			if (!first) throw new Error("Remember returned no memory");
-			if (result.deduplicated && first.content === null) return c.json({ id: first.id, deduped: true });
+			if (result.deduplicated && typeof first.content !== "string") return c.json({ id: first.id, deduped: true });
 			let embedded = first.embedded;
 			if (!result.deduplicated && config.embedding.provider !== "none") {
 				try {
@@ -2256,6 +2283,11 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		const denied = await denyMemoryMutation(c, mutationScope, [memoryId]);
 		if (denied) return denied;
 
+		const embeddingConfig = {
+			model: cfg.embedding.model,
+			dimensions: cfg.embedding.dimensions,
+			profile: embeddingProfileFingerprint(cfg.embedding),
+		};
 		let embeddingVector: number[] | null = null;
 		if (parsedPatch.value.contentForEmbedding !== null) {
 			embeddingVector = await fetchEmbedding(parsedPatch.value.contentForEmbedding, cfg.embedding, "document", {
@@ -2277,11 +2309,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					extractionStatusOnContentChange: "none",
 					extractionModelOnContentChange: null,
 					embeddingVector,
-					embeddingConfig: {
-						model: cfg.embedding.model,
-						dimensions: cfg.embedding.dimensions,
-						profile: embeddingProfileFingerprint(cfg.embedding),
-					},
+					embeddingConfig,
 				},
 			},
 		}));
@@ -2294,7 +2322,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 					currentVersion: txResult.currentVersion,
 					newVersion: txResult.newVersion,
 					contentChanged: txResult.contentChanged ?? false,
-					embedded: txResult.contentChanged === true && embeddingVector !== null ? true : undefined,
+					embedded: txResult.embedded,
 				});
 			case "no_changes":
 				return c.json({
@@ -2927,6 +2955,11 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				continue;
 			}
 
+			const embeddingConfig = {
+				model: cfg.embedding.model,
+				dimensions: cfg.embedding.dimensions,
+				profile: embeddingProfileFingerprint(cfg.embedding),
+			};
 			let embeddingVector: number[] | null = null;
 			if (parsedPatch.value.contentForEmbedding !== null) {
 				embeddingVector = await fetchEmbedding(parsedPatch.value.contentForEmbedding, cfg.embedding, "document", {
@@ -2946,11 +2979,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 						extractionStatusOnContentChange: "none",
 						extractionModelOnContentChange: null,
 						embeddingVector,
-						embeddingConfig: {
-							model: cfg.embedding.model,
-							dimensions: cfg.embedding.dimensions,
-							profile: embeddingProfileFingerprint(cfg.embedding),
-						},
+						embeddingConfig,
 					},
 				},
 			}));
@@ -2962,7 +2991,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				newVersion: txResult.newVersion,
 				duplicateMemoryId: txResult.duplicateMemoryId,
 				contentChanged: txResult.contentChanged,
-				embedded: txResult.contentChanged === true && embeddingVector !== null ? true : undefined,
+				embedded: txResult.embedded,
 			});
 		}
 
