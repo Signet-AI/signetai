@@ -24,6 +24,7 @@ import {
 	type MaintenanceCommand,
 	type DomainCommand,
 	type OwnerAdmission,
+	domainCall,
 	domainCommand,
 	maintenanceCall,
 } from "@signet/core-binding";
@@ -1892,12 +1893,13 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "transcript_capture_transition") {
 			const input = job.request.input;
-			const { transitionTranscriptCaptureInTx } = await import("../../transcripts/capture/owner");
+			const { planLiveTurnInDb, transitionTranscriptCaptureInTx } = await import("../../transcripts/capture/owner");
 			if (input.action === "commit-turn" || input.action === "abandon-turn" || input.action === "defer-turn") {
 				if (job.lane !== "write") throw new Error("Capture commit requires a writable owner lane");
 				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
 				const remaining = context.deadlineAt - Date.now();
 				if (remaining <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Capture commit deadline exceeded");
+				const { lease, source, scope, lifecycleToken } = input.job;
 				const header = {
 					requestId: `capture:${input.action}:${lease.leaseToken}`,
 					now: input.action === "abandon-turn" ? new Date().toISOString() : input.at,
@@ -1934,6 +1936,27 @@ export function runDbOwnerWorker(): void {
 						throw new DbOwnerError("AUTHORITY_CHANGED", "Transcript capture lease was lost before its turn committed");
 					throw error;
 				}
+			}
+			if (input.action === "plan-turn") {
+				if (job.lane !== "write") throw new Error("Capture plan requires a writable owner lane");
+				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
+				const deadlineMs = context.deadlineAt - Date.now();
+				if (deadlineMs <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Capture plan deadline exceeded");
+				const { lease, source, scope, lifecycleToken } = input.grant;
+				const command = {
+					op: "capture.dropConflictingTurn",
+					payload: {
+						requestId: `capture:plan:${lease.leaseToken}`,
+						now: new Date().toISOString(),
+						deadlineMs,
+						actor: { kind: "continuation", continuation: { kind: "capture", lease, source, lifecycleToken } },
+						target: { kind: "agent", scope },
+						input: { jobId: lease.jobId },
+					},
+				} as const satisfies DomainCommand;
+				const dropped = domainCall(coreHandle, command.op, command.payload, ownerAdmission(command, job));
+				context.committed = true;
+				return planLiveTurnInDb(db, input.grant, dropped);
 			}
 			return withBusyRetry(() => transitionTranscriptCaptureInTx(db, input), context);
 		}

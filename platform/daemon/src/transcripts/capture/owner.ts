@@ -390,37 +390,10 @@ export const LIVE_TURN_DROP_REASONS = [
 	"speaker_conflict",
 ] as const satisfies readonly LiveTurnDropReason[];
 export const LIVE_TURN_DROPPED_MARKER = "[signet: turn not captured (backlog full)]";
-const LIVE_TURN_DROPS: Record<LiveTurnDropReason, { readonly marker: string; readonly error: string }> = {
-	backlog_full: {
-		marker: LIVE_TURN_DROPPED_MARKER,
-		error: "transcript capture backlog full: the turn was not captured",
-	},
-	speaker_conflict: {
-		marker: "[signet: turn not captured (speaker conflict)]",
-		error: "transcript capture speaker conflict: the session belongs to another speaker, so the turn was not captured",
-	},
+const LIVE_TURN_DROPS: Record<LiveTurnDropReason, string> = {
+	backlog_full: LIVE_TURN_DROPPED_MARKER,
+	speaker_conflict: "[signet: turn not captured (speaker conflict)]",
 };
-function liveTurnDropReason(value: unknown): LiveTurnDropReason | null {
-	return value === "backlog_full" || value === "speaker_conflict" ? value : null;
-}
-function liveTurnAuthorOf(raw: string | null): { readonly userId: string | null; readonly credential: string } | null {
-	const parsed: unknown = raw ? attempt(() => JSON.parse(raw)) : null;
-	const author = typeof parsed === "object" && parsed !== null && "author" in parsed ? parsed.author : null;
-	if (typeof author !== "object" || author === null || !("userId" in author) || !("credential" in author)) return null;
-	const { userId, credential } = author;
-	if ((userId !== null && typeof userId !== "string") || typeof credential !== "string") return null;
-	return { userId, credential };
-}
-function droppedLiveTurnPayload(raw: string, reason: LiveTurnDropReason): string {
-	const parsed: unknown = attempt(() => JSON.parse(raw));
-	const author = typeof parsed === "object" && parsed !== null && "author" in parsed ? parsed.author : null;
-	return JSON.stringify({
-		schema: "signet.live-turns.v1",
-		author,
-		dropped: reason,
-		turns: liveTurnsOf(raw).map((turn) => ({ role: turn.role, content: "" })),
-	});
-}
 export const LIVE_TURNS_RANGE_SQL = "source_identity >= 'live-turns:' AND source_identity < 'live-turns;'";
 export const PROGRESSING_LIVE_TURN_SQL =
 	"(status = 'processing' OR (status IN ('pending', 'failed') AND attempts < max_attempts))";
@@ -443,9 +416,7 @@ interface LiveTurn {
 }
 export interface LiveTurnPlanInput {
 	readonly action: "plan-turn";
-	readonly agentId: string;
-	readonly jobId: string;
-	readonly turns: readonly LiveTurn[];
+	readonly grant: PreparedLiveCaptureGrant;
 }
 export interface LiveTurnGap {
 	readonly id: string;
@@ -515,19 +486,22 @@ function liveTurnsOf(raw: string | null): readonly LiveTurn[] {
 	);
 	return turns.length > 0 ? turns : [{ role: "user", content: "" }];
 }
-function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
+export function planLiveTurnInDb(
+	db: WriteDb,
+	{ scope, lease }: PreparedLiveCaptureGrant,
+	dropped: LiveTurnDropReason | null,
+): LiveTurnPlan {
+	const { agentId, project, sessionKey, compartmentId } = scope;
+	const { jobId } = lease;
 	const self = prepareTypedStatement<{
-		session_key: string | null;
 		created_at: string;
 		captured_at: string;
 		raw_transcript: string | null;
-		dropped: string | null;
 	}>(
 		db,
-		"SELECT session_key, created_at, captured_at, raw_transcript, CASE WHEN json_valid(raw_transcript) THEN json_extract(raw_transcript, '$.dropped') END AS dropped FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
-	).get(input.jobId, input.agentId);
+		"SELECT created_at, captured_at, raw_transcript FROM transcript_capture_jobs WHERE id = ? AND agent_id = ? AND session_key IS ? AND project IS ? AND compartment_id IS ? AND lease_token = ? AND lease_generation = ?",
+	).get(jobId, agentId, sessionKey, project, compartmentId, lease.leaseToken, lease.generation);
 	if (!self) throw new Error("Transcript capture lease was lost before its turn committed");
-	const dropped = liveTurnDropReason(self.dropped) ?? dropConflictingLiveTurnInDb(db, input, self);
 	const earlier = prepareTypedStatement<{
 		id: string;
 		status: string;
@@ -538,10 +512,10 @@ function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
 	}>(
 		db,
 		`SELECT id, status, attempts, max_attempts, captured_at, raw_transcript FROM transcript_capture_jobs
-		 WHERE agent_id = ? AND session_key IS ? AND ${LIVE_TURNS_RANGE_SQL} AND id <> ? AND status <> 'dropped'
+		 WHERE agent_id = ? AND session_key IS ? AND project IS ? AND compartment_id IS ? AND ${LIVE_TURNS_RANGE_SQL} AND id <> ? AND status <> 'dropped'
 		   AND (created_at < ? OR (created_at = ? AND id < ?))
 		 ORDER BY created_at ASC, id ASC LIMIT 64`,
-	).all(input.agentId, self.session_key, input.jobId, self.created_at, self.created_at, input.jobId);
+	).all(agentId, sessionKey, project, compartmentId, jobId, self.created_at, self.created_at, jobId);
 	const progressing = (row: (typeof earlier)[number]) =>
 		row.status === "processing" ||
 		row.status === "deferred" ||
@@ -562,39 +536,17 @@ function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
 				dropped
 					? [
 							{
-								id: input.jobId,
+								id: jobId,
 								capturedAt: self.captured_at,
-								marker: LIVE_TURN_DROPS[dropped].marker,
+								marker: LIVE_TURN_DROPS[dropped],
 								turns: liveTurnsOf(self.raw_transcript),
 							},
 						]
 					: [],
 			),
-		marker: liveTurnGapMarker(input.jobId),
+		marker: liveTurnGapMarker(jobId),
 		dropped,
 	};
-}
-function sessionSpeakerInDb(db: WriteDb, agentId: string, sessionKey: string | null): string | null {
-	if (sessionKey === null) return null;
-	return (
-		prepareTypedStatement<{ speaker_user_id: string | null }>(
-			db,
-			"SELECT speaker_user_id FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-		).get(agentId, sessionKey)?.speaker_user_id ?? null
-	);
-}
-function dropConflictingLiveTurnInDb(
-	db: WriteDb,
-	input: LiveTurnPlanInput,
-	self: { readonly session_key: string | null; readonly raw_transcript: string | null },
-): LiveTurnDropReason | null {
-	const author = liveTurnAuthorOf(self.raw_transcript);
-	const speaker = sessionSpeakerInDb(db, input.agentId, self.session_key);
-	if (!author || speaker === null || speaker === author.userId || self.raw_transcript === null) return null;
-	db.prepare(
-		"UPDATE transcript_capture_jobs SET transcript = '', raw_transcript = ? WHERE id = ? AND agent_id = ?",
-	).run(droppedLiveTurnPayload(self.raw_transcript, "speaker_conflict"), input.jobId, input.agentId);
-	return "speaker_conflict";
 }
 export type CaptureTransitionInput =
 	| {
@@ -853,13 +805,10 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 	return total;
 }
 
-export function transitionTranscriptCaptureInTx(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan;
 export function transitionTranscriptCaptureInTx(
 	db: WriteDb,
 	input: Exclude<CaptureTransitionInput, LiveTurnPlanInput>,
-): number;
-export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTransitionInput): number | LiveTurnPlan;
-export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTransitionInput): number | LiveTurnPlan {
+): number {
 	if (input.action === "skill-scan-generation") {
 		if (
 			input.startedAt !== undefined &&
@@ -888,6 +837,5 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTrans
 			? 1
 			: 0;
 	}
-	if (input.action === "plan-turn") return planLiveTurnInDb(db, input);
 	throw new Error("Capture settlement requires the native owner");
 }

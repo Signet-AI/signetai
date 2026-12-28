@@ -1633,6 +1633,9 @@ fn authorize_conflict(
     permit: &Permit,
     input: &DropConflictingCapturePayload,
 ) -> Result<()> {
+    if permit.continuation().is_some() && capture_witness(permit)?.job_id != input.job_id {
+        return Err(Error::AuthorityChanged);
+    }
     let scope = permit.scope()?;
     let session = live_session(scope)?;
     let row = tx.query(

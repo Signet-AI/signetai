@@ -562,7 +562,12 @@ fn authorize_write(
             None
         }
     };
-    let policy = op.policy();
+    let policy = match (&header.actor, op) {
+        (DomainActor::Continuation { .. }, DomainOperation::DropConflictingCapture) => {
+            DomainPolicy::Capture
+        }
+        _ => op.policy(),
+    };
     match (&header.actor, policy) {
         (DomainActor::Scheduler {}, DomainPolicy::Admin)
             if op == DomainOperation::DeduplicateMemory

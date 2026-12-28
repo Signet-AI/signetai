@@ -428,7 +428,7 @@ async function commitLiveTurns(
 	try {
 		const plan = await dbOwnerPlanLiveTurn(
 			owner,
-			{ action: "plan-turn", agentId: commit.scope.agentId, jobId: commit.lease.jobId, turns: capture.input.turns },
+			{ action: "plan-turn", grant: commit },
 			{ operation: "transcript-capture.plan-turn" },
 		);
 		if (plan.waiting && projection.commit)
