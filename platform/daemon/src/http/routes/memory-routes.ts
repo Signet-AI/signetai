@@ -66,7 +66,7 @@ import { recordMemorySearchTelemetry } from "../../telemetry/search/memory-searc
 import { publicRecallResponse } from "../../recall/search/public-response";
 import { resolveMemorySearchTelemetryProject } from "../../telemetry/search/memory-search-project";
 import { recordPathFeedback } from "../../recall/graph/path-feedback";
-import { admitDocument, decodeDocumentSource } from "../../sources/imports/document-admission";
+import { admitDocument, decodeDocumentSource, deleteDocument } from "../../sources/imports/document-admission";
 import {
 	normalizePipelineCause,
 	type PipelineCauseFamily,
@@ -4135,11 +4135,11 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			return c.json({ error: "reason query parameter is required" }, 400);
 		}
 
-		const doc = await dbOwnerQuery<({ id: string } & DocumentScopeRow) | undefined>(
-			{ sql: "SELECT id, agent_id, project FROM documents WHERE id = ?", params: [id], result: "get" },
+		const doc = await dbOwnerQuery<({ id: string; compartment_id: number | null } & DocumentScopeRow) | undefined>(
+			{ sql: "SELECT id, agent_id, project, compartment_id FROM documents WHERE id = ?", params: [id], result: "get" },
 			{ operation: "documents.get_for_delete", lane: "read", deadlineMs: 3_000 },
 		);
-		if (!doc) return c.json({ error: "Document not found" }, 404);
+		if (!doc?.agent_id) return c.json({ error: "Document not found" }, 404);
 
 		const accessor = getDbAccessor();
 		try {
@@ -4156,76 +4156,28 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				agentId: delScopedAgent.agentId,
 				project: delScopeProject,
 			});
-			const enforceScope = shouldEnforceAuthScope(c);
-			const delProjectSql = delScopeProject ? " AND m.project = ?" : "";
-			const delScopeArgs = delScopeProject ? [delScopedAgent.agentId, delScopeProject] : [delScopedAgent.agentId];
-			const linkedMemorySql = `SELECT dm.memory_id FROM document_memories dm
-				 WHERE dm.document_id = ?
-				 ${enforceScope ? `AND EXISTS (SELECT 1 FROM memories m WHERE m.id = dm.memory_id AND m.is_deleted = 0 AND m.agent_id = ? AND m.visibility != 'archived'${delProjectSql})` : ""}`;
-			if (enforceScope && !documentOwnedByScope) {
+			if (shouldEnforceAuthScope(c) && !documentOwnedByScope) {
 				return c.json({ error: "document not found" }, 404);
 			}
-
-			const memoriesRemoved = await runWriteTxAsync(accessor, (db) => {
-				db.prepare(
-					`UPDATE documents
-					 SET status = 'deleted', error = ?, updated_at = ?
-					 WHERE id = ?`,
-				).run(reason, now, id);
-				db.prepare(
-					`UPDATE memory_jobs
-					 SET status = 'completed', error = ?, completed_at = ?, updated_at = ?
-					 WHERE job_type = 'document_ingest'
-					   AND memory_id IS NULL
-					   AND document_id = ?
-					   AND status IN ('pending', 'leased')`,
-				).run(`Document deleted: ${reason}`, now, now, id);
-
-				let removed = 0;
-				const linkedMemories = prepareTypedStatement<{ memory_id: string }>(db, linkedMemorySql).all(
-					id,
-					...(enforceScope ? delScopeArgs : []),
-				);
-				for (const link of linkedMemories) {
-					const mem = db.prepare("SELECT is_deleted FROM memories WHERE id = ?").get(link.memory_id) as
-						| { is_deleted: number }
-						| undefined;
-					if (!mem || mem.is_deleted === 1) continue;
-					const activeReferences = db
-						.prepare(
-							`SELECT COUNT(*) AS count
-							 FROM document_memories dm
-							 JOIN documents d ON d.id = dm.document_id
-							 WHERE dm.memory_id = ?
-							   AND dm.document_id != ?
-							   AND d.status != 'deleted'`,
-						)
-						.get(link.memory_id, id) as { count: number };
-					if (activeReferences.count > 0) continue;
-
-					db.prepare(
-						`UPDATE memories
-						 SET is_deleted = 1, deleted_at = ?, updated_at = ?,
-						     updated_by = ?, version = version + 1
-						 WHERE id = ?`,
-					).run(now, now, actor.changedBy, link.memory_id);
-
-					const histId = crypto.randomUUID();
-					db.prepare(
-						`INSERT INTO memory_history
-						 (id, memory_id, event, old_content, new_content,
-						  changed_by, reason, metadata, created_at)
-						 VALUES (?, ?, 'deleted', NULL, NULL, ?, ?, NULL, ?)`,
-					).run(histId, link.memory_id, actor.changedBy, `Document deleted: ${reason}`, now);
-
-					removed++;
-				}
-				return removed;
+			const resolved = await resolveRouteReadScope(c, { project: doc.project ?? undefined });
+			if (resolved instanceof Response) return resolved;
+			const removed = await deleteDocument(accessor, {
+				requestId: crypto.randomUUID(),
+				now,
+				deadlineMs: 10_000,
+				actor: { kind: "principal", principal: scopeReader(resolved.scope).principal },
+				target: {
+					kind: "agent",
+					scope: { agentId: doc.agent_id, project: doc.project, compartmentId: doc.compartment_id, sessionKey: null },
+				},
+				input: { documentId: id, reason, changedBy: actor.changedBy },
 			});
-
-			return c.json({ deleted: true, memoriesRemoved });
+			return c.json({ deleted: true, memoriesRemoved: removed.changed });
 		} catch (e) {
-			logger.error("documents", "Failed to delete document", e as Error);
+			if (e instanceof Error && "code" in e && e.code === "AUTHORITY_CHANGED")
+				return c.json({ error: "document not found" }, 404);
+			rethrowCoreIsolationError(e);
+			logger.error("documents", "Failed to delete document", e instanceof Error ? e : new Error(String(e)));
 			return c.json({ error: "Failed to delete document" }, 500);
 		}
 	});
