@@ -1,10 +1,16 @@
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
 
 import type { Connection as Database } from "@signet/core-binding";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono } from "hono";
 import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
-import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { localPrincipal } from "../../auth/principal";
+import { closeDbAccessor, getDbAccessor, type DbAccessor, type ReadDb, type WriteDb } from "../../db/owner/accessor";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { createRateLimiter } from "../../db/maintenance/repair-actions";
 import { registerPipelineRoutes } from "./pipeline-routes";
 import { registerQueueDiagnosticsRoutes } from "./queue-diagnostics";
@@ -35,7 +41,7 @@ function makeAccessor(db: Database): DbAccessor {
 	};
 }
 
-function seedDb(db: Database): void {
+function seedDb(db: Pick<WriteDb, "prepare">): void {
 	const nowIso = new Date().toISOString();
 	const oldIso = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
 	const memRow = db
@@ -160,16 +166,28 @@ describe("/api/diagnostics/queue", () => {
 });
 
 describe("POST /api/diagnostics/queue/repair", () => {
-	let env: DbEnv;
-	beforeEach(() => {
-		env = setup();
+	let root: string;
+	let accessor: DbAccessor;
+	let app: Hono;
+	beforeEach(async () => {
+		root = mkdtempSync(join(tmpdir(), "queue-repair-"));
+		await initTestDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
+		accessor = getDbAccessor();
+		await accessor.withWriteTxAsync(seedDb);
+		app = new Hono();
+		app.use("*", async (c, next) => {
+			c.set("principal", localPrincipal());
+			await next();
+		});
+		registerQueueDiagnosticsRoutes(app, { accessor, limiter: createRateLimiter() });
 	});
-	afterEach(() => {
-		env.db.close();
+	afterEach(async () => {
+		await closeDbAccessor();
+		rmSync(root, { recursive: true, force: true });
 	});
 
 	it("rejects retired summary repair tables with an actionable status", async () => {
-		const res = await env.app.request("/api/diagnostics/queue/repair", {
+		const res = await app.request("/api/diagnostics/queue/repair", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ action: "requeue", tables: ["summary"] }),
@@ -181,28 +199,32 @@ describe("POST /api/diagnostics/queue/repair", () => {
 	});
 
 	it("requeues a quarantined transcript capture only when capture is selected", async () => {
-		env.db
-			.prepare(
-				`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript,
+		await accessor.withWriteTxAsync((db) =>
+			db
+				.prepare(
+					`INSERT INTO transcript_capture_jobs (id, agent_id, harness, session_key, session_id, transcript,
 					captured_at, status, attempts, max_attempts, created_at, updated_at, error)
 				 VALUES ('tcj_poison', 'default', 'codex', 's', 's', 'User: x', ?, 'quarantined', 2, 5, ?, ?, ?)`,
-			)
-			.run(
-				"2026-06-20T10:00:00.000Z",
-				"2026-06-20T10:00:00.000Z",
-				"2026-06-20T10:00:00.000Z",
-				"crashed_daemon (2/2): the daemon exited while this capture was processing; quarantined until an operator retries it",
-			);
+				)
+				.run(
+					"2026-06-20T10:00:00.000Z",
+					"2026-06-20T10:00:00.000Z",
+					"2026-06-20T10:00:00.000Z",
+					"crashed_daemon (2/2): the daemon exited while this capture was processing; quarantined until an operator retries it",
+				),
+		);
 		const status = () =>
-			env.db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = 'tcj_poison'").get();
-		const memoryOnly = await env.app.request("/api/diagnostics/queue/repair", {
+			accessor.withReadDbAsync((db) =>
+				db.prepare("SELECT status, attempts, error FROM transcript_capture_jobs WHERE id = 'tcj_poison'").get(),
+			);
+		const memoryOnly = await app.request("/api/diagnostics/queue/repair", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ action: "requeue", tables: ["memory"], dryRun: false }),
 		});
 		expect(memoryOnly.status).toBe(200);
-		expect(status()).toMatchObject({ status: "quarantined", attempts: 2 });
-		const capture = await env.app.request("/api/diagnostics/queue/repair", {
+		expect(await status()).toMatchObject({ status: "quarantined", attempts: 2 });
+		const capture = await app.request("/api/diagnostics/queue/repair", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ action: "requeue", tables: ["capture"], dryRun: false }),
@@ -211,45 +233,24 @@ describe("POST /api/diagnostics/queue/repair", () => {
 		expect(capture.status, body.message).toBe(200);
 		expect(body).toMatchObject({ success: true, affected: 1 });
 		expect(body.message).toContain("1 quarantined transcript capture(s)");
-		expect(status()).toEqual({ status: "pending", attempts: 0, error: null });
+		expect(await status()).toEqual({ status: "pending", attempts: 0, error: null });
 	});
 
 	it("rejects invalid action with 400", async () => {
-		const res = await env.app.request("/api/diagnostics/queue/repair", {
+		const res = await app.request("/api/diagnostics/queue/repair", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ action: "explode" }),
 		});
 		expect(res.status).toBe(400);
 	});
-});
 
-describe("repair action integration via the new dispatch path", () => {
 	it("returns a structured result when a repair action throws (no unstructured 500)", async () => {
-		const db = createMigrationDb(":memory:");
+		const owner = await getDbOwnerForAccessor(accessor);
+		const submit = spyOn(owner, "submit").mockImplementation(() => {
+			throw new Error("simulated degraded runtime: DB owner is closed");
+		});
 		try {
-			runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
-			const throwingAccessor: DbAccessor = {
-				withReadDb: () => {
-					throw new Error("simulated degraded runtime: DbAccessor is closed");
-				},
-				withWriteTx: () => {
-					throw new Error("simulated degraded runtime: DbAccessor is closed");
-				},
-				withReadDbAsync: async () => {
-					throw new Error("simulated degraded runtime: DbAccessor is closed");
-				},
-				withWriteTxAsync: async () => {
-					throw new Error("simulated degraded runtime: DbAccessor is closed");
-				},
-				close(): void {},
-			};
-			const app = new Hono();
-			registerQueueDiagnosticsRoutes(app, {
-				accessor: throwingAccessor,
-				limiter: createRateLimiter(),
-			});
-
 			const res = await app.request("/api/diagnostics/queue/repair", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
@@ -262,7 +263,7 @@ describe("repair action integration via the new dispatch path", () => {
 			expect(body.action).toBe("cancel");
 			expect(body.message).toMatch(/simulated degraded runtime/);
 		} finally {
-			db.close();
+			submit.mockRestore();
 		}
 	});
 });

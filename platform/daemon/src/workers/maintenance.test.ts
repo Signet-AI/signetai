@@ -12,7 +12,7 @@ import {
 } from "../db/maintenance/maintenance";
 
 import type { Connection as Database } from "@signet/core-binding";
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
 import type { DbAccessor, ReadDb, WriteDb } from "../db/owner/accessor";
 import { createProviderTracker } from "../telemetry/diagnostics/diagnostics";
@@ -115,6 +115,28 @@ const TEST_EMBEDDING_CFG: EmbeddingConfig = {
 };
 
 describe("maintenance-worker", () => {
+	let repairDirectory: string | undefined;
+	async function repairAccessor(dead: number, completed: number): Promise<DbAccessor> {
+		repairDirectory = mkdtempSync(join(tmpdir(), "signet-maintenance-repair-"));
+		await initTestDbAccessor(join(repairDirectory, "memory.db"));
+		const accessor = getDbAccessor();
+		await accessor.withWriteTxAsync((db) => {
+			const insert = db.prepare(`INSERT INTO memory_jobs (id, memory_id, job_type, status, attempts, max_attempts,
+				failed_at, completed_at, created_at, updated_at) VALUES (?, ?, 'repair', ?, ?, 3, ?, ?, ?, ?)`);
+			for (let i = 0; i < dead; i++) insert.run(`dead-${i}`, `mem-dead-${i}`, "dead", 3, now, null, now, now);
+			for (let i = 0; i < completed; i++)
+				insert.run(`complete-${i}`, `mem-complete-${i}`, "completed", 1, null, now, now, now);
+		});
+		return accessor;
+	}
+
+	afterEach(async () => {
+		if (repairDirectory === undefined) return;
+		await closeDbAccessor();
+		rmSync(repairDirectory, { recursive: true, force: true });
+		repairDirectory = undefined;
+	});
+
 	it("returns healthy report on empty database", async () => {
 		const db = freshDb();
 		const accessor = asAccessor(db);
@@ -291,21 +313,8 @@ describe("maintenance-worker", () => {
 	});
 
 	it("recommends requeueDeadJobs when dead rate is high", async () => {
-		const db = freshDb();
-		const accessor = asAccessor(db);
+		const accessor = await repairAccessor(5, 10);
 		const tracker = createProviderTracker();
-		for (let i = 0; i < 10; i++) {
-			db.prepare(
-				`INSERT INTO memory_jobs (id, memory_id, job_type, status, attempts, max_attempts, completed_at, created_at, updated_at)
-				 VALUES (?, ?, 'repair', 'completed', 1, 3, ?, ?, ?)`,
-			).run(`comp-${i}`, `mem-${i}`, now, now, now);
-		}
-		for (let i = 0; i < 5; i++) {
-			db.prepare(
-				`INSERT INTO memory_jobs (id, memory_id, job_type, status, attempts, max_attempts, failed_at, created_at, updated_at)
-				 VALUES (?, ?, 'repair', 'dead', 3, 3, ?, ?, ?)`,
-			).run(`dead-${i}`, `mem-dead-${i}`, now, now, now);
-		}
 
 		const handle = startMaintenanceWorker(accessor, BASE_CFG, tracker, null);
 		handle.stop();
@@ -313,33 +322,21 @@ describe("maintenance-worker", () => {
 		const result = await handle.tick();
 		const actions = result.recommendations.map((r) => r.action);
 		expect(actions).toContain("requeueDeadJobs");
-		db.close();
 	});
 
 	it("executes repairs in execute mode", async () => {
-		const db = freshDb();
-		const accessor = asAccessor(db);
+		const accessor = await repairAccessor(2, 1);
 		const tracker = createProviderTracker();
-		for (let i = 0; i < 2; i++) {
-			db.prepare(
-				`INSERT INTO memory_jobs (id, memory_id, job_type, status, attempts, max_attempts, failed_at, created_at, updated_at)
-				 VALUES (?, ?, 'repair', 'dead', 3, 3, ?, ?, ?)`,
-			).run(`dead-exec-${i}`, `mem-exec-${i}`, now, now, now);
-		}
-		db.prepare(
-			`INSERT INTO memory_jobs (id, memory_id, job_type, status, attempts, max_attempts, completed_at, created_at, updated_at)
-			 VALUES (?, ?, 'repair', 'completed', 1, 3, ?, ?, ?)`,
-		).run("comp-exec-1", "mem-comp-1", now, now, now);
 
 		const handle = startMaintenanceWorker(accessor, BASE_CFG, tracker, null);
 		handle.stop();
 
 		const result = await handle.tick();
 		expect(result.executed.length).toBeGreaterThan(0);
-		const deadCount = (db.prepare("SELECT COUNT(*) as n FROM memory_jobs WHERE status = 'dead'").get() as { n: number })
-			.n;
-		expect(deadCount).toBe(0);
-		db.close();
+		const deadCount = await accessor.withReadDbAsync((db) =>
+			db.prepare("SELECT COUNT(*) as n FROM memory_jobs WHERE status = 'dead'").get(),
+		);
+		expect(deadCount).toEqual({ n: 0 });
 	});
 
 	it("only logs recommendations in observe mode", async () => {
@@ -391,19 +388,8 @@ describe("maintenance-worker", () => {
 	});
 
 	it("coalesces ticks while a maintenance cycle is still pending", async () => {
-		const db = freshDb();
-		const accessor = asAccessor(db);
+		const accessor = await repairAccessor(2, 1);
 		const tracker = createProviderTracker();
-		for (let i = 0; i < 2; i++) {
-			db.prepare(
-				`INSERT INTO memory_jobs (id, memory_id, job_type, status, attempts, max_attempts, failed_at, created_at, updated_at)
-				 VALUES (?, ?, 'repair', 'dead', 3, 3, ?, ?, ?)`,
-			).run(`dead-single-flight-${i}`, `mem-single-flight-${i}`, now, now, now);
-		}
-		db.prepare(
-			`INSERT INTO memory_jobs (id, memory_id, job_type, status, attempts, max_attempts, completed_at, created_at, updated_at)
-			 VALUES (?, ?, 'repair', 'completed', 1, 3, ?, ?, ?)`,
-		).run("comp-single-flight", "mem-comp-single-flight", now, now, now);
 
 		const handle = startMaintenanceWorker(accessor, BASE_CFG, tracker, null);
 		handle.stop();
@@ -412,7 +398,6 @@ describe("maintenance-worker", () => {
 		const second = handle.tick();
 		expect(second).toBe(first);
 		await first;
-		db.close();
 	});
 
 	it("recommends releaseStaleLeases for stuck leased jobs", async () => {
@@ -476,22 +461,14 @@ describe("maintenance-worker", () => {
 	});
 
 	it("does not abort the cycle when the inference provider is not initialised", async () => {
-		const db = freshDb();
-		const accessor = asAccessor(db);
+		const accessor = await repairAccessor(2, 0);
 		const tracker = createProviderTracker();
-		for (let i = 0; i < 2; i++) {
-			db.prepare(
-				`INSERT INTO memory_jobs (id, memory_id, job_type, status, attempts, max_attempts, failed_at, created_at, updated_at)
-				 VALUES (?, ?, 'repair', 'dead', 3, 3, ?, ?, ?)`,
-			).run(`dead-noprovider-${i}`, `mem-noprovider-${i}`, now, now, now);
-		}
 
 		const handle = startMaintenanceWorker(accessor, BASE_CFG, tracker, null);
 		handle.stop();
 		const result = await handle.tick();
 		expect(result.recommendations.length).toBeGreaterThan(0);
 		expect(result.executed.length).toBeGreaterThan(0);
-		db.close();
 	});
 
 	it("Dreaming-enabled maintenance cycle does not directly supersede semantic rows", async () => {
