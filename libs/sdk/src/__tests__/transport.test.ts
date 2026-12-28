@@ -1,6 +1,7 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { SignetTransport } from "../transport.js";
+import { SignetClient } from "../index.js";
 import { SignetApiError, SignetNetworkError, SignetTimeoutError } from "../errors.js";
 import type { Server } from "bun";
 
@@ -23,6 +24,28 @@ afterEach(() => {
 });
 
 describe("SignetTransport", () => {
+	test("agent lifecycle clients preserve the separate legacy and organization routes", async () => {
+		const seen: Array<{ method: string; path: string; body: string }> = [];
+		const server = mockServer(async (request) => {
+			const { method, url } = request;
+			seen.push({ method, path: new URL(url).pathname, body: await request.text() });
+			return Response.json({ ok: true });
+		});
+		const client = new SignetClient({ daemonUrl: `http://127.0.0.1:${server.port}` });
+		await client.removeLegacyAgent("legacy agent");
+		await client.setOrganizationAgentArchived("org-agent", true);
+		await client.setOrganizationAgentArchived("org-agent", false);
+		await client.startOrganizationAgentPurge("org-agent", true);
+		await client.getOrganizationPurgeJob("job-1");
+		expect(seen).toEqual([
+			{ method: "DELETE", path: "/api/agents/legacy%20agent", body: "" },
+			{ method: "PATCH", path: "/api/agents/org-agent", body: '{"archived":true}' },
+			{ method: "PATCH", path: "/api/agents/org-agent", body: '{"archived":false}' },
+			{ method: "POST", path: "/api/org/agents/org-agent/purge", body: "{}" },
+			{ method: "GET", path: "/api/org/jobs/job-1", body: "" },
+		]);
+	});
+
 	test.each([399, 400, 401])("a clamped retry waking at %i ms is final and never dispatches late", async (wake) => {
 		let now = 0;
 		let attempts = 0;
