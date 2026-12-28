@@ -22,6 +22,7 @@ import { closeRegisteredDbOwnerMaintenance, createDbOwnerMaintenance, registerDb
 import { createRateLimiter, deduplicateMemories } from "./repair-actions";
 import { startMaintenanceWorker } from "../../workers/maintenance";
 import type { DbAccessor, ReadDb, WriteDb } from "../owner/accessor";
+import { closeDbAccessor, initDbAccessorLite } from "../owner/accessor";
 
 interface Identity {
 	readonly agent: string;
@@ -31,6 +32,13 @@ interface Identity {
 }
 
 const OWN: Identity = { agent: "agent-a", project: "project-a", scope: null, visibility: "private" };
+const LOCAL_REPAIR = {
+	actor: "test",
+	actorType: "operator",
+	reason: "test",
+	requestId: "test",
+	dedupActor: { kind: "principal", principal: { kind: "local" } },
+} as const;
 const FOREIGN: ReadonlyArray<readonly [string, Identity]> = [
 	["agent", { ...OWN, agent: "agent-b" }],
 	["project", { ...OWN, project: "project-b" }],
@@ -65,7 +73,6 @@ const methods = {
 		}
 	},
 	withWriteTxAsync<T>(fn: (writeDb: WriteDb) => T): Promise<T> {
-		beforeWrite?.();
 		return Promise.resolve(this.withWriteTx(fn));
 	},
 	withWriteDbAsync<T>(fn: (writeDb: WriteDb) => T): Promise<T> {
@@ -186,9 +193,22 @@ beforeEach(async () => {
 	setup.close();
 	beforeWrite = undefined;
 	reads = 0;
-	owner = createDbOwnerClient({ dbPath });
+	const client = createDbOwnerClient({ dbPath });
+	owner = {
+		...client,
+		submit<Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions) {
+			if (request.kind === "domain" && request.command.op === "memory.deduplicate") beforeWrite?.();
+			return client.submit<Result>(request, options);
+		},
+	};
 	await owner.initialize(root);
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath, owner }));
+	initDbAccessorLite(
+		dbPath,
+		"builtin:sqlite-vec",
+		() => owner.health(),
+		() => {},
+	);
 	db = openConnection(dbPath, {
 		networkFilesystem: false,
 		lock: "external",
@@ -199,6 +219,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	db.close();
+	await closeDbAccessor();
 	await closeRegisteredDbOwnerMaintenance();
 	await owner.close();
 	rmSync(root, { recursive: true, force: true });
@@ -399,13 +420,12 @@ describe("deduplication scope", () => {
 		await interceptOwner(() => undefined, 1_100);
 
 		for (const dryRun of [true, false]) {
-			const result = await deduplicateMemories(
-				accessor,
-				DEFAULT_PIPELINE_V2,
-				{ actor: "test", actorType: "operator", reason: "test", requestId: "test" },
-				createRateLimiter(),
-				{ agentId: OWN.agent, semanticEnabled: true, semanticBudgetMs: 1_000, dryRun },
-			);
+			const result = await deduplicateMemories(accessor, DEFAULT_PIPELINE_V2, LOCAL_REPAIR, createRateLimiter(), {
+				agentId: OWN.agent,
+				semanticEnabled: true,
+				semanticBudgetMs: 1_000,
+				dryRun,
+			});
 			expect(result).toMatchObject({
 				outcome: { status: "partial" },
 				details: { semanticExamined: 1, semanticStoppedEarly: true, cursor: { id: "own-4" } },
@@ -421,13 +441,11 @@ describe("deduplication scope", () => {
 			return undefined;
 		});
 
-		await deduplicateMemories(
-			accessor,
-			DEFAULT_PIPELINE_V2,
-			{ actor: "test", actorType: "operator", reason: "test", requestId: "test" },
-			createRateLimiter(),
-			{ agentId: OWN.agent, semanticEnabled: true, semanticBudgetMs: 3_000 },
-		);
+		await deduplicateMemories(accessor, DEFAULT_PIPELINE_V2, LOCAL_REPAIR, createRateLimiter(), {
+			agentId: OWN.agent,
+			semanticEnabled: true,
+			semanticBudgetMs: 3_000,
+		});
 
 		expect(deadlines.length).toBeGreaterThan(3);
 		expect(Math.max(...deadlines)).toBeLessThanOrEqual(3_000);
@@ -757,13 +775,11 @@ describe("deduplication scope", () => {
 				stage,
 			);
 
-			const result = await deduplicateMemories(
-				accessor,
-				DEFAULT_PIPELINE_V2,
-				{ actor: "test", actorType: "operator", reason: "test", requestId: "test" },
-				createRateLimiter(),
-				{ agentId: OWN.agent, semanticEnabled: true, semanticBudgetMs: 1_000 },
-			);
+			const result = await deduplicateMemories(accessor, DEFAULT_PIPELINE_V2, LOCAL_REPAIR, createRateLimiter(), {
+				agentId: OWN.agent,
+				semanticEnabled: true,
+				semanticBudgetMs: 1_000,
+			});
 
 			expect(submitted.at(-1)).toEndWith(stage);
 			expect(result).toMatchObject({
@@ -838,13 +854,9 @@ describe("deduplication scope", () => {
 		const limiter = createRateLimiter();
 		const recorded = spyOn(limiter, "record");
 
-		const result = await deduplicateMemories(
-			accessor,
-			DEFAULT_PIPELINE_V2,
-			{ actor: "test", actorType: "operator", reason: "test", requestId: "test" },
-			limiter,
-			{ agentId: OWN.agent },
-		);
+		const result = await deduplicateMemories(accessor, DEFAULT_PIPELINE_V2, LOCAL_REPAIR, limiter, {
+			agentId: OWN.agent,
+		});
 
 		expect(result).toMatchObject({ outcome: { status: "unavailable" }, affected: 1, clusters: 1 });
 		expect(recorded).toHaveBeenCalledTimes(1);

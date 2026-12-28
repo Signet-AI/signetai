@@ -1,3 +1,4 @@
+import { closeRegisteredDbOwnerMaintenance, createDbOwnerMaintenance, registerDbOwnerMaintenance } from "./maintenance";
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
 import { openConnection } from "@signet/core-binding";
 import { createDbOwnerClient } from "../owner/client";
@@ -13,7 +14,7 @@ import { readMemoriesFtsSql } from "../../../../core/src/fts-schema";
 import { runMigrations } from "../../../../core/binding/test/migrations/fixture.ts";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";
 import type { DbAccessor, ReadDb, ReadAdmissionOptions, WriteDb } from "../owner/accessor";
-import { toFtsSchemaQueryDb } from "../owner/accessor";
+import { closeDbAccessor, initDbAccessorLite, toFtsSchemaQueryDb } from "../owner/accessor";
 import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import { embeddingProfileFingerprint } from "../../embeddings/index/profile";
 import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
@@ -158,6 +159,7 @@ const TEST_EMBEDDING_CFG: EmbeddingConfig = {
 };
 
 const CTX_OPERATOR = {
+	dedupActor: { kind: "principal", principal: { kind: "local" } } as const,
 	principal: { kind: "local" } as const,
 	reason: "test run",
 	actor: "test-operator",
@@ -892,18 +894,49 @@ describe("pruneGenericEntities", () => {
 	});
 });
 
+async function repairOwnerFixture() {
+	const directory = mkdtempSync(join(tmpdir(), "repair-owner-"));
+	const path = join(directory, "memory.db");
+	openConnection(path, { networkFilesystem: false, now: new Date().toISOString() }).close();
+	const owner = createDbOwnerClient({ dbPath: path });
+	await owner.initialize(directory);
+	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: path, owner }));
+	initDbAccessorLite(
+		path,
+		"builtin:sqlite-vec",
+		() => owner.health(),
+		() => {},
+	);
+	const db = openConnection(path, {
+		networkFilesystem: false,
+		lock: "external",
+		joinEpoch: owner.health().coreEpoch,
+		now: new Date().toISOString(),
+	});
+	return {
+		db,
+		async close() {
+			db.close();
+			await closeDbAccessor();
+			await closeRegisteredDbOwnerMaintenance();
+			await owner.close();
+			rmSync(directory, { recursive: true, force: true });
+		},
+	};
+}
+
 describe("requeueDeadJobs", () => {
 	let db: Database;
 	let accessor: DbAccessor;
 
-	beforeEach(() => {
-		db = createMigrationDb(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+	let fixture: Awaited<ReturnType<typeof repairOwnerFixture>>;
+	beforeEach(async () => {
+		fixture = await repairOwnerFixture();
+		db = fixture.db;
 		accessor = asAccessor(db);
 	});
-
-	afterEach(() => {
-		db.close();
+	afterEach(async () => {
+		await fixture.close();
 	});
 
 	it("resets dead jobs to pending", async () => {
@@ -955,14 +988,14 @@ describe("repair --max-batch aggregate cap (#1053)", () => {
 	let db: Database;
 	let accessor: DbAccessor;
 
-	beforeEach(() => {
-		db = createMigrationDb(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+	let fixture: Awaited<ReturnType<typeof repairOwnerFixture>>;
+	beforeEach(async () => {
+		fixture = await repairOwnerFixture();
+		db = fixture.db;
 		accessor = asAccessor(db);
 	});
-
-	afterEach(() => {
-		db.close();
+	afterEach(async () => {
+		await fixture.close();
 	});
 
 	function seedBothQueues(count: number): void {
@@ -3167,15 +3200,15 @@ describe("deduplicateMemories", () => {
 	let db: Database;
 	let accessor: DbAccessor;
 
-	beforeEach(() => {
-		db = createMigrationDb(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
-		db.exec("DROP INDEX IF EXISTS idx_memories_content_hash_unique");
+	let fixture: Awaited<ReturnType<typeof repairOwnerFixture>>;
+	beforeEach(async () => {
+		fixture = await repairOwnerFixture();
+		db = fixture.db;
 		accessor = asAccessor(db);
+		db.exec("DROP INDEX IF EXISTS idx_memories_content_hash_unique");
 	});
-
-	afterEach(() => {
-		db.close();
+	afterEach(async () => {
+		await fixture.close();
 	});
 
 	it("keeps reviewer tags within agent project visibility and compartment partitions", async () => {
