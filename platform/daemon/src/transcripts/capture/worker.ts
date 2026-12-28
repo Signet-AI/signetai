@@ -5,14 +5,16 @@ import { join } from "node:path";
 import { resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor } from "../../db/owner/accessor";
 import type { ReadScope } from "../../recall/scope/read-scope";
-import { runWriteTxAsync } from "../../db/owner/accessor";
-import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
+import { DbOwnerCancelledError, DbOwnerDeadlineError, DbOwnerError } from "../../db/owner/client";
 import {
 	dbOwnerEnqueueTranscriptCapture,
 	dbOwnerCaptureTransition,
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
 import type {
+	CaptureJobRow,
+	CaptureLease,
+	DomainRequests,
 	DomainProgress,
 	DomainScope,
 	IsolationPrincipal,
@@ -25,11 +27,8 @@ export { TranscriptCaptureBacklogFullError } from "./owner";
 import {
 	CAPTURE_LOCK_BACKOFF_MS,
 	type CaptureAuthor,
-	CRASH_MARKER_SQL,
 	LIVE_INDEX_IDENTITY_PREFIX,
-	LIVE_INDEX_RANGE_SQL,
 	LIVE_TURN_DROP_REASONS,
-	LIVE_TURNS_RANGE_SQL,
 } from "./owner";
 import { logger } from "../../runtime/logging/logger";
 import { TranscriptCapturePressureError } from "./queue";
@@ -79,27 +78,7 @@ export interface TranscriptCaptureJobInput {
 	readonly uploadBytes?: number;
 }
 
-interface TranscriptCaptureJobRow {
-	readonly id: string;
-	readonly agentId: string;
-	readonly harness: string;
-	readonly sessionKey: string | null;
-	readonly sessionId: string;
-	readonly project: string | null;
-	readonly transcript: string;
-	readonly rawTranscript: string;
-	readonly transcriptPath: string | null;
-	readonly sourceIdentity: string | null;
-	readonly sourceSha256: string | null;
-	readonly sourceSizeBytes: number | null;
-	readonly sourceMtimeMs: number | null;
-	readonly capturedAt: string;
-	readonly endedAt: string | null;
-	readonly attempts: number;
-	readonly maxAttempts: number;
-	readonly previouslyCompleted: boolean;
-	readonly lifecycleToken: string;
-}
+type TranscriptCaptureJobRow = Readonly<CaptureJobRow> & { readonly grant: CaptureLease };
 
 interface ResolvedTranscript {
 	readonly raw: string;
@@ -165,8 +144,6 @@ const MAX_JOBS_PER_DRAIN_TICK = 5;
 const SESSION_BARRIER_MS = 2_000;
 const SESSION_BARRIER_FINAL_CHECK_MS = 250;
 export const LIVE_INDEX_IDLE_MS = 2_000;
-export const LIVE_INDEX_UNANSWERED_MS = 30_000;
-export const LIVE_INDEX_MAX_WAIT_MS = 60_000;
 
 function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolve) => setImmediate(resolve));
@@ -174,14 +151,6 @@ function yieldToEventLoop(): Promise<void> {
 
 function nowIso(): string {
 	return new Date().toISOString();
-}
-
-function scalarString(value: unknown): string | null {
-	return typeof value === "string" && value.trim().length > 0 ? value : null;
-}
-
-function scalarNumber(value: unknown): number {
-	return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
 function normalizeMaxAttempts(value: number | undefined): number {
@@ -310,94 +279,44 @@ function nextLiveIndexMs(dbAccessor: DbAccessor): number | null {
 }
 
 async function leaseJob(dbAccessor: DbAccessor): Promise<TranscriptCaptureJobRow | null> {
-	let leased: TranscriptCaptureJobRow | null = null;
 	deferredLiveIndexes.delete(dbAccessor);
+	const owner = await getDbOwnerForAccessor(dbAccessor);
 	await dbOwnerCaptureTransition(
-		await getDbOwnerForAccessor(dbAccessor),
+		owner,
 		{ action: "promote", at: nowIso() },
 		{ operation: "transcript-capture.promote" },
 	);
-	await runWriteTxAsync(dbAccessor, (db) => {
-		const now = Date.now();
-		const row = db
+	const token = crypto.randomUUID();
+	const at = Date.now();
+	const deadlineMs = 5_000;
+	const grant = await owner.submit<CaptureLease | null>(
+		{
+			kind: "domain",
+			ownerKind: "transcript_capture_transition",
+			command: {
+				op: "capture.lease",
+				payload: {
+					requestId: token,
+					now: new Date(at).toISOString(),
+					deadlineMs,
+					actor: { kind: "scheduler" },
+					target: { kind: "workspace" },
+					input: { lease: { token, expiresAt: new Date(at + 30 * 60_000).toISOString() } },
+				},
+			},
+		},
+		{ lane: "write", operation: "transcript-capture.lease", deadlineMs },
+	).result;
+	if (grant) return { ...grant.capture, grant };
+	const waiting = await dbAccessor.withReadDbAsync((db) =>
+		db
 			.prepare(
-				`SELECT *, CASE WHEN ${LIVE_INDEX_RANGE_SQL} THEN MAX(0, MIN(
-					(julianday(updated_at) - 2440587.5) * 86400000.0 + CASE WHEN ended_at IS NULL THEN ? ELSE ? END,
-					(julianday(created_at) - 2440587.5) * 86400000.0 + ?) - ?) ELSE 0 END AS defer_ms
-				 FROM transcript_capture_jobs
-				 WHERE (status = 'pending' OR (status = 'failed' AND (${CRASH_MARKER_SQL}
-				   OR (julianday('now') - julianday(updated_at)) * 86400000.0 >= MIN(60000, 1000 << MIN(attempts, 6)))))
-				   AND attempts < max_attempts
-				   AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-				   AND NOT (${LIVE_TURNS_RANGE_SQL} AND EXISTS (
-				     SELECT 1 FROM transcript_capture_jobs earlier
-				     WHERE earlier.agent_id = transcript_capture_jobs.agent_id
-				       AND earlier.session_key IS transcript_capture_jobs.session_key
-				       AND earlier.source_identity >= 'live-turns:' AND earlier.source_identity < 'live-turns;'
-				       AND earlier.id <> transcript_capture_jobs.id
-				       AND (earlier.created_at < transcript_capture_jobs.created_at
-				         OR (earlier.created_at = transcript_capture_jobs.created_at AND earlier.id < transcript_capture_jobs.id))
-				       AND (earlier.status IN ('processing', 'deferred')
-				         OR (earlier.status IN ('pending', 'failed') AND earlier.attempts < earlier.max_attempts))))
-				 ORDER BY defer_ms ASC,
-				   CASE WHEN ${LIVE_TURNS_RANGE_SQL} AND NOT EXISTS (
-				     SELECT 1 FROM transcript_capture_jobs bulk
-				     WHERE bulk.agent_id = transcript_capture_jobs.agent_id
-				       AND bulk.session_key IS transcript_capture_jobs.session_key
-				       AND NOT (bulk.source_identity >= 'live-turns:' AND bulk.source_identity < 'live-turns;')
-				       AND NOT (bulk.source_identity >= 'live-index:' AND bulk.source_identity < 'live-index;')
-				       AND bulk.created_at <= transcript_capture_jobs.created_at
-				       AND (bulk.status = 'processing'
-				         OR (bulk.status IN ('pending', 'failed') AND bulk.attempts < bulk.max_attempts)))
-				   THEN 0 ELSE 1 END,
-				   created_at ASC
-				 LIMIT 1`,
+				"SELECT 1 FROM transcript_capture_jobs WHERE (status='pending' OR status='failed') AND attempts<max_attempts AND (next_attempt_at IS NOT NULL OR (source_identity>='live-index:' AND source_identity<'live-index;')) LIMIT 1",
 			)
-			.get(LIVE_INDEX_UNANSWERED_MS, LIVE_INDEX_IDLE_MS, LIVE_INDEX_MAX_WAIT_MS, now, new Date(now).toISOString()) as
-			| Record<string, unknown>
-			| undefined;
-		if (!row) return;
-		const deferMs = scalarNumber(row.defer_ms);
-		if (deferMs > 0) {
-			deferredLiveIndexes.set(dbAccessor, now + Math.ceil(deferMs));
-			return;
-		}
-		const id = scalarString(row.id);
-		if (!id) return;
-		const claim = db
-			.prepare(
-				`UPDATE transcript_capture_jobs
-			 SET status = 'processing', attempts = attempts + 1, updated_at = ?,
-			     next_attempt_at = NULL, failure_phase = NULL,
-			     lifecycle_token = CASE WHEN lifecycle_token = '' THEN lower(hex(randomblob(16))) ELSE lifecycle_token END,
-			     error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE NULL END
-			 WHERE id = ? AND status IN ('pending', 'failed') RETURNING lifecycle_token`,
-			)
-			.get(nowIso(), id);
-		if (!claim) return;
-		leased = {
-			id,
-			agentId: scalarString(row.agent_id) ?? "default",
-			harness: scalarString(row.harness) ?? "unknown",
-			sessionKey: scalarString(row.session_key),
-			sessionId: scalarString(row.session_id) ?? id,
-			project: scalarString(row.project),
-			transcript: scalarString(row.transcript) ?? "",
-			rawTranscript: scalarString(row.raw_transcript) ?? "",
-			transcriptPath: scalarString(row.transcript_path),
-			sourceIdentity: scalarString(row.source_identity),
-			sourceSha256: scalarString(row.source_sha256),
-			sourceSizeBytes: typeof row.source_size_bytes === "number" ? row.source_size_bytes : null,
-			sourceMtimeMs: typeof row.source_mtime_ms === "number" ? row.source_mtime_ms : null,
-			capturedAt: scalarString(row.captured_at) ?? nowIso(),
-			endedAt: scalarString(row.ended_at),
-			attempts: scalarNumber(row.attempts) + 1,
-			maxAttempts: scalarNumber(row.max_attempts),
-			previouslyCompleted: scalarString(row.completed_at) !== null,
-			lifecycleToken: scalarString(claim.lifecycle_token) ?? "",
-		};
-	});
-	return leased;
+			.get(),
+	);
+	if (waiting) deferredLiveIndexes.set(dbAccessor, at + LIVE_INDEX_IDLE_MS);
+	return null;
 }
 
 async function currentJobMatches(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow): Promise<boolean> {
@@ -405,14 +324,22 @@ async function currentJobMatches(dbAccessor: DbAccessor, job: TranscriptCaptureJ
 		async (db) => {
 			const row = db
 				.prepare(
-					"SELECT status, source_sha256, source_size_bytes, source_mtime_ms FROM transcript_capture_jobs WHERE id = ? AND lifecycle_token = ?",
+					`SELECT 1 FROM transcript_capture_jobs WHERE id=? AND agent_id=? AND lifecycle_token=?
+				 AND lease_token=? AND lease_generation=? AND status='processing' AND julianday(lease_expires_at)>julianday(?)
+				 AND source_sha256 IS ? AND source_size_bytes IS ? AND source_mtime_ms IS ?`,
 				)
-				.get(job.id, job.lifecycleToken) as
-				| { status?: unknown; source_sha256?: unknown; source_size_bytes?: unknown; source_mtime_ms?: unknown }
-				| undefined;
-			if (row?.status !== "processing") return false;
-			if (!job.transcriptPath) return row.source_sha256 === job.sourceSha256;
-			return row.source_size_bytes === job.sourceSizeBytes && row.source_mtime_ms === job.sourceMtimeMs;
+				.get(
+					job.id,
+					job.agentId,
+					job.lifecycleToken,
+					job.grant.lease.leaseToken,
+					job.grant.lease.generation,
+					nowIso(),
+					job.sourceSha256,
+					job.sourceSizeBytes,
+					job.sourceMtimeMs,
+				);
+			return Boolean(row);
 		},
 		{ siteToken: "db:transcript.capture.current" },
 	);
@@ -727,38 +654,71 @@ function captureGeneration(job: TranscriptCaptureJobRow) {
 		sourceMtimeMs: job.sourceMtimeMs,
 	};
 }
+type CaptureSettlement =
+	| { readonly op: "capture.finish"; readonly input: DomainRequests["capture.finish"]["input"] }
+	| { readonly op: "capture.fail"; readonly input: DomainRequests["capture.fail"]["input"] }
+	| { readonly op: "capture.release"; readonly input: DomainRequests["capture.release"]["input"] };
+
+async function settleCapture(
+	dbAccessor: DbAccessor,
+	job: TranscriptCaptureJobRow,
+	settlement: CaptureSettlement,
+	at: string,
+): Promise<number> {
+	const { lease, source, scope, lifecycleToken } = job.grant;
+	const header = {
+		requestId: `capture-settle:${lease.leaseToken}:${settlement.op}`,
+		now: at,
+		deadlineMs: 5_000,
+		actor: { kind: "continuation", continuation: { kind: "capture", lease, source, lifecycleToken } },
+		target: { kind: "agent", scope },
+	} as const;
+	const owner = await getDbOwnerForAccessor(dbAccessor);
+	const op = settlement.op;
+	const command =
+		op === "capture.finish"
+			? { op, payload: { ...header, input: settlement.input } }
+			: op === "capture.fail"
+				? { op, payload: { ...header, input: settlement.input } }
+				: { op, payload: { ...header, input: settlement.input } };
+	return await owner.submit<number>(
+		{ kind: "domain", ownerKind: "transcript_capture_transition", command },
+		{
+			lane: "write",
+			operation: op === "capture.finish" ? "transcript-capture.complete" : `transcript-capture.${op.slice(8)}`,
+			deadlineMs: header.deadlineMs,
+		},
+	).result;
+}
+
 async function markDone(
 	dbAccessor: DbAccessor,
 	job: TranscriptCaptureJobRow,
 	result: TranscriptCaptureResult,
 ): Promise<void> {
-	const { supersedesLiveIndex, ...settled } = result;
-	await dbOwnerCaptureTransition(
-		await getDbOwnerForAccessor(dbAccessor),
-		{ action: "complete", job: captureGeneration(job), result: settled, at: nowIso(), supersedesLiveIndex },
-		{ operation: "transcript-capture.complete" },
-	);
+	const outcomes = unsettledCaptures.get(dbAccessor) ?? new Map();
+	unsettledCaptures.set(dbAccessor, outcomes);
+	outcomes.set(job.id, { job, settlement: { op: "capture.finish", input: { outcome: result } } });
+	await settleCaptures(dbAccessor);
 }
-const unsettledFailures = new WeakMap<
+const unsettledCaptures = new WeakMap<
 	DbAccessor,
-	Map<string, { job: TranscriptCaptureJobRow; error: string; permanent: boolean }>
+	Map<string, { readonly job: TranscriptCaptureJobRow; readonly settlement: CaptureSettlement }>
 >();
-async function settleFailures(dbAccessor: DbAccessor): Promise<void> {
-	const failures = unsettledFailures.get(dbAccessor);
-	if (!failures) return;
-	for (const [id, failure] of failures) {
-		await dbOwnerCaptureTransition(
-			await getDbOwnerForAccessor(dbAccessor),
-			{
-				action: "fail",
-				job: captureGeneration(failure.job),
-				terminal: failure.permanent || failure.job.attempts >= failure.job.maxAttempts,
-				error: failure.error,
-				at: nowIso(),
-			},
-			{ operation: "transcript-capture.fail" },
-		);
-		failures.delete(id);
+async function settleCaptures(dbAccessor: DbAccessor): Promise<void> {
+	const outcomes = unsettledCaptures.get(dbAccessor);
+	if (!outcomes) return;
+	for (const [id, outcome] of outcomes) {
+		try {
+			await settleCapture(dbAccessor, outcome.job, outcome.settlement, nowIso());
+		} catch (error) {
+			if (!(error instanceof DbOwnerError) || error.code !== "AUTHORITY_CHANGED") throw error;
+			logger.warn("transcripts", "Capture settlement could not be confirmed", {
+				jobId: id,
+				operation: outcome.settlement.op,
+			});
+		}
+		outcomes.delete(id);
 	}
 }
 function interruptedBy(signal: AbortSignal | undefined, error: unknown): boolean {
@@ -771,22 +731,37 @@ async function releaseLease(
 	job: TranscriptCaptureJobRow,
 	obstruction?: { readonly reason: string; readonly beforeProcessing: boolean },
 ): Promise<void> {
-	const changed = await dbOwnerCaptureTransition(
-		await getDbOwnerForAccessor(dbAccessor),
-		{ action: "release", job: captureGeneration(job), at: nowIso(), obstruction },
-		{ operation: "transcript-capture.release" },
+	const at = Date.now();
+	const changed = await settleCapture(
+		dbAccessor,
+		job,
+		{
+			op: "capture.release",
+			input: obstruction
+				? {
+						retryAt: new Date(at + CAPTURE_LOCK_BACKOFF_MS).toISOString(),
+						...(obstruction.beforeProcessing ? { reason: obstruction.reason } : {}),
+					}
+				: {},
+		},
+		new Date(at).toISOString(),
 	);
 	if (changed && obstruction) activeCaptureWorkers.get(dbAccessor)?.wakeIn(CAPTURE_LOCK_BACKOFF_MS);
 }
 async function markFailed(dbAccessor: DbAccessor, job: TranscriptCaptureJobRow, error: unknown): Promise<void> {
-	const failures = unsettledFailures.get(dbAccessor) ?? new Map();
-	unsettledFailures.set(dbAccessor, failures);
-	failures.set(job.id, {
+	const outcomes = unsettledCaptures.get(dbAccessor) ?? new Map();
+	unsettledCaptures.set(dbAccessor, outcomes);
+	outcomes.set(job.id, {
 		job,
-		error: error instanceof Error ? error.message : String(error),
-		permanent: isPermanentTranscriptRefusal(error),
+		settlement: {
+			op: "capture.fail",
+			input: {
+				error: error instanceof Error ? error.message : String(error),
+				terminal: isPermanentTranscriptRefusal(error),
+			},
+		},
 	});
-	await settleFailures(dbAccessor);
+	await settleCaptures(dbAccessor);
 }
 
 export async function cleanupTranscriptCaptureStorage(
@@ -801,7 +776,7 @@ async function runTranscriptCaptureOnceInternal(
 	workspaceRoots: WorkspaceRoots,
 	signal?: AbortSignal,
 ): Promise<boolean> {
-	await settleFailures(dbAccessor);
+	await settleCaptures(dbAccessor);
 	const job = await leaseJob(dbAccessor);
 	if (!job) return false;
 	const identity = job.sourceIdentity ?? `legacy:${job.id}`;
@@ -819,9 +794,9 @@ async function runTranscriptCaptureOnceInternal(
 			async () => {
 				locked = true;
 				if (!(await currentJobMatches(dbAccessor, job))) return true;
+				let result: TranscriptCaptureResult | null;
 				try {
-					const result = await processTranscriptCaptureJob(dbAccessor, basePath, workspaceRoots, job, signal);
-					if (result) await markDone(dbAccessor, job, result);
+					result = await processTranscriptCaptureJob(dbAccessor, basePath, workspaceRoots, job, signal);
 				} catch (error) {
 					if (interruptedBy(signal, error)) {
 						await releaseLease(dbAccessor, job);
@@ -837,6 +812,7 @@ async function runTranscriptCaptureOnceInternal(
 					});
 					return true;
 				}
+				if (result) await markDone(dbAccessor, job, result);
 				return true;
 			},
 			{ signal },
@@ -847,7 +823,6 @@ async function runTranscriptCaptureOnceInternal(
 			return false;
 		}
 		if (!locked) return await contended(error, true);
-		await markFailed(dbAccessor, job, error);
 		throw error;
 	}
 }
@@ -1083,7 +1058,7 @@ export async function startTranscriptCaptureWorker(
 			running = false;
 			if (rerun) nextDelayMs = 0;
 			rerun = false;
-			const settleDelayMs = unsettledFailures.get(dbAccessor)?.size ? FAILURE_SETTLE_RETRY_MS : nextDelayMs;
+			const settleDelayMs = unsettledCaptures.get(dbAccessor)?.size ? FAILURE_SETTLE_RETRY_MS : nextDelayMs;
 			schedule(Math.min(settleDelayMs, nextLiveIndexMs(dbAccessor) ?? settleDelayMs));
 			wakeCaptureWaiters(dbAccessor);
 		}

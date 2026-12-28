@@ -1222,7 +1222,7 @@ memory:
 			contentScan.mockRestore();
 			await accessor.withWriteTxAsync((db) => {
 				db.prepare(
-					"UPDATE transcript_capture_jobs SET updated_at = '2020-01-01' WHERE agent_id = 'default' AND session_key = ?",
+					"UPDATE transcript_capture_jobs SET next_attempt_at = '2020-01-01' WHERE agent_id = 'default' AND session_key = ?",
 				).run(sessionKey);
 			});
 			expect(await runTranscriptCaptureOnce(accessor, dir)).toBe(true);

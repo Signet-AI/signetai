@@ -13,6 +13,171 @@ const header = {
 	},
 } satisfies DomainWriteHeader;
 
+test("capture leases preserve session order and durable obstruction backoff", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const insert = db.prepare(`INSERT INTO transcript_capture_jobs(
+			id, agent_id, harness, project, session_id, session_key, transcript, source_identity, status,
+			captured_at, created_at, updated_at
+		) VALUES (?, 'capture-agent', 'codex', '/repo', ?, ?, 'evidence', ?, 'pending', ?, ?, ?)`);
+		for (const [id, session, source] of [
+			["a", "session", "live-turns:a"],
+			["b", "session", "live-turns:b"],
+			["c", "other", "snapshot:c"],
+		])
+			insert.run(id, session, session, source, now, now, now);
+		const claim = (token: string, at = now, target: DomainWriteHeader["target"] = { kind: "workspace" }) =>
+			domainCall(handle, "capture.lease", {
+				...header,
+				requestId: `claim-${token}`,
+				now: at,
+				actor: { kind: "scheduler" },
+				target,
+				input: { lease: { token, expiresAt: "2026-12-27T00:05:00.000Z" } },
+			});
+		const first = claim("first", now, header.target);
+		if (!first) throw new Error("expected a capture lease");
+		expect(first.capture).toMatchObject({ id: "a", attempts: 1 });
+		expect(claim("first", now, header.target)).toEqual(first);
+		const actor = {
+			kind: "continuation",
+			continuation: {
+				kind: "capture",
+				lease: first.lease,
+				source: first.source,
+				lifecycleToken: first.lifecycleToken,
+			},
+		} as const;
+		const release = {
+			...header,
+			requestId: "lock",
+			actor,
+			input: { reason: "lock obstructed", retryAt: "2026-12-27T00:00:05.000Z" },
+		};
+		expect(() =>
+			domainCall(handle, "capture.release", {
+				...release,
+				target: { kind: "agent", scope: { ...first.scope, project: "/wrong" } },
+			}),
+		).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		expect(domainCall(handle, "capture.release", release)).toBe(1);
+		expect(domainCall(handle, "capture.release", release)).toBe(1);
+		expect(
+			db.prepare("SELECT status, attempts, next_attempt_at FROM transcript_capture_jobs WHERE id='a'").get(),
+		).toEqual({ status: "pending", attempts: 0, next_attempt_at: "2026-12-27T00:00:05.000Z" });
+		expect(claim("still-early", now, header.target)).toBeNull();
+		expect(claim("other")?.capture.id).toBe("c");
+		const due = "2026-12-27T00:00:05.000Z";
+		expect(domainCall(handle, "capture.release", { ...release, now: due })).toBe(1);
+		const next = claim("next", due, header.target);
+		expect(next?.capture.id).toBe("a");
+		expect(next?.lease.generation).toBe(first.lease.generation + 1);
+	} finally {
+		handle.close();
+	}
+});
+
+test.each(["capture.finish", "capture.fail", "capture.drop", "capture.defer"] as const)(
+	"settles only the current capture generation with %s",
+	(op) => {
+		const handle = open(":memory:", { now, networkFilesystem: false });
+		try {
+			const db = handle.connection();
+			db.prepare(`INSERT INTO transcript_capture_jobs(
+				id, agent_id, harness, project, session_id, session_key, transcript, source_identity, status,
+				attempts, max_attempts, captured_at, created_at, updated_at, lifecycle_token, lease_token, lease_generation, lease_expires_at
+			) VALUES ('settle','capture-agent','codex','/repo','session','session','evidence','source','processing',1,3,?,?,?,'life','token',1,?)`).run(
+				now,
+				now,
+				now,
+				"2026-12-27T00:05:00.000Z",
+			);
+			const request = {
+				...header,
+				actor: {
+					kind: "continuation",
+					continuation: {
+						kind: "capture",
+						lease: { jobId: "settle", leaseToken: "token", generation: 1, targetId: "source" },
+						lifecycleToken: "life",
+						source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
+					},
+				},
+			} as const;
+			if (op === "capture.finish") {
+				db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,source_identity,status,captured_at,created_at,updated_at)
+					VALUES ('other-index','capture-agent','codex','/other','session','session','','live-index:session','pending',?,?,?)`).run(
+					"2026-12-26T00:00:00.000Z",
+					"2026-12-26T00:00:00.000Z",
+					"2026-12-26T00:00:00.000Z",
+				);
+			}
+			const run = (base: DomainWriteHeader) => {
+				switch (op) {
+					case "capture.finish":
+						return domainCall(handle, op, {
+							...base,
+							input: {
+								outcome: {
+									auditPath: "/audit",
+									sourceFormat: "jsonl",
+									sourceSha256: "hash",
+									sourceSizeBytes: 4,
+									sourceMtimeMs: 1,
+									supersedesLiveIndex: true,
+								},
+							},
+						});
+					case "capture.fail":
+						return domainCall(handle, op, { ...base, input: { error: "bad source", terminal: false } });
+					case "capture.drop":
+						return domainCall(handle, op, { ...base, input: {} });
+					case "capture.defer":
+						return domainCall(handle, op, { ...base, input: { retryAt: "2026-12-27T00:00:05.000Z" } });
+				}
+			};
+			expect(() => run({ ...request, now: "2026-12-27T00:05:00.000Z" })).toThrow(
+				expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+			);
+			expect(run(request)).toBe(1);
+			expect(run(request)).toBe(1);
+			const stored = db
+				.prepare("SELECT status, transcript, next_attempt_at, attempts FROM transcript_capture_jobs WHERE id='settle'")
+				.get();
+			switch (op) {
+				case "capture.finish":
+					expect(stored).toEqual({ status: "completed", transcript: "", next_attempt_at: null, attempts: 1 });
+					expect(db.prepare("SELECT status FROM transcript_capture_jobs WHERE id='other-index'").get()).toEqual({
+						status: "pending",
+					});
+					break;
+				case "capture.fail":
+					expect(stored).toEqual({
+						status: "failed",
+						transcript: "evidence",
+						next_attempt_at: "2026-12-27T00:00:02.000Z",
+						attempts: 1,
+					});
+					break;
+				case "capture.drop":
+					expect(stored).toBeNull();
+					break;
+				case "capture.defer":
+					expect(stored).toEqual({
+						status: "pending",
+						transcript: "evidence",
+						next_attempt_at: "2026-12-27T00:00:05.000Z",
+						attempts: 0,
+					});
+					break;
+			}
+		} finally {
+			handle.close();
+		}
+	},
+);
+
 test("capture recovery pages do not reopen unproved dead jobs or touch other scopes", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {

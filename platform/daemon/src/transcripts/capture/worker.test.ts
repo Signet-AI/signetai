@@ -24,7 +24,7 @@ import { dirname, join } from "node:path";
 import { attempt, resolveWorkspaceLayout } from "@signet/core";
 import { CLIENT_TRANSCRIPT_MAX_BYTES, ClientTranscriptRefusedError } from "./client-file";
 import { logger } from "../../runtime/logging/logger";
-import { type DbAccessor, closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
+import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/client";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { indexCanonicalTranscriptJsonl, writeTranscriptArtifact } from "../../sources/lifecycle/memory-lineage";
@@ -1440,7 +1440,7 @@ describe("transcript capture worker", () => {
 		getDbAccessor().withWriteTx((db) =>
 			db
 				.prepare(
-					"UPDATE transcript_capture_jobs SET updated_at = '2000-01-01T00:00:00.000Z' WHERE session_key = 'repeat' AND status = 'failed'",
+					"UPDATE transcript_capture_jobs SET next_attempt_at = '2000-01-01T00:00:00.000Z' WHERE session_key = 'repeat' AND status = 'failed'",
 				)
 				.run(),
 		);
@@ -2232,18 +2232,25 @@ describe("transcript capture worker", () => {
 		const released = new Promise<void>((resolve) => {
 			release = resolve;
 		});
-		const accessor: DbAccessor = {
-			...base,
-			async withWriteTxAsync(fn, options) {
-				const result = await base.withWriteTxAsync(fn, options);
-				if (!hold) return result;
+		const owner = await getDbOwnerForAccessor(base);
+		const original = owner.submit.bind(owner);
+		const submit = spyOn(owner, "submit").mockImplementation(
+			<Result>(request: Parameters<typeof original>[0], options: Parameters<typeof original>[1]) => {
+				const handle = original<Result>(request, options);
+				if (!hold || request.kind !== "domain" || request.command.op !== "capture.lease") return handle;
 				hold = false;
-				reach();
-				await released;
-				return result;
+				return {
+					...handle,
+					result: handle.result.then(async (result) => {
+						expect(result).toBeNull();
+						reach();
+						await released;
+						return result;
+					}),
+				};
 			},
-		};
-		const worker = await startTranscriptCaptureWorker(accessor, dir, () => [dir]);
+		);
+		const worker = await startTranscriptCaptureWorker(base, dir, () => [dir]);
 		try {
 			while (worker.running) await new Promise((resolve) => setTimeout(resolve, 10));
 			hold = true;
@@ -2272,6 +2279,7 @@ describe("transcript capture worker", () => {
 		} finally {
 			release();
 			await worker.stop();
+			submit.mockRestore();
 		}
 	}, 30_000);
 
@@ -3900,7 +3908,7 @@ describe("transcript capture worker", () => {
 			);
 			await getDbAccessor().withWriteTxAsync((db) => {
 				db.exec("DROP TRIGGER fail_skill");
-				db.prepare("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01' WHERE agent_id = ?").run(
+				db.prepare("UPDATE transcript_capture_jobs SET next_attempt_at = '2020-01-01' WHERE agent_id = ?").run(
 					upload.agentId,
 				);
 			});

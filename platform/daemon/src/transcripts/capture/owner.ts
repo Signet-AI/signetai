@@ -984,12 +984,6 @@ export type CaptureTransitionInput =
 	  }
 	| { readonly action: "record-skills"; readonly records: readonly SkillInvocationRecord[] }
 	| { readonly action: "report-skill"; readonly record: SkillInvocationRecord }
-	| {
-			readonly action: "release";
-			readonly job: CaptureGeneration;
-			readonly at: string;
-			readonly obstruction?: { readonly reason: string; readonly beforeProcessing: boolean };
-	  }
 	| { readonly action: "settle"; readonly idleBefore?: string }
 	| ({ readonly action: "quarantined" } & CaptureCountInput)
 	| ({ readonly action: "stuck-sessions" } & CaptureCountInput)
@@ -1015,26 +1009,6 @@ export type CaptureTransitionInput =
 			readonly present: boolean;
 			readonly superseded?: boolean;
 			readonly rebuild: { readonly from: string; readonly to: string } | null;
-	  }
-	| {
-			readonly action: "complete";
-			readonly job: CaptureGeneration;
-			readonly at: string;
-			readonly supersedesLiveIndex?: boolean;
-			readonly result: {
-				readonly auditPath: string | null;
-				readonly sourceFormat: string | null;
-				readonly sourceSha256: string;
-				readonly sourceSizeBytes: number | null;
-				readonly sourceMtimeMs: number | null;
-			};
-	  }
-	| {
-			readonly action: "fail";
-			readonly job: CaptureGeneration;
-			readonly at: string;
-			readonly error: string;
-			readonly terminal: boolean;
 	  };
 function settleCaptureUpload(db: WriteDb, agentId: string, jobId: string): number {
 	const rows = prepareTypedStatement<{ id: string }>(
@@ -1429,56 +1403,5 @@ export function transitionTranscriptCaptureInTx(
 		markLiveSessionIndexInTx(db, input.index, input.at, input.index.answered);
 		return 0;
 	}
-	if (input.action === "release") {
-		const obstruction = input.obstruction;
-		const retryAt = obstruction ? new Date(Date.parse(input.at) + CAPTURE_LOCK_BACKOFF_MS).toISOString() : null;
-		return prepareTypedStatement<{ id: string }>(
-			db,
-			`UPDATE transcript_capture_jobs SET status = 'pending', attempts = MAX(attempts - 1, 0), updated_at = ?, next_attempt_at = ?, failure_phase = ?, error = CASE WHEN ${CRASH_MARKER_SQL} THEN error ELSE ? END ${match} RETURNING id`,
-		).get(
-			input.at,
-			retryAt,
-			obstruction ? (obstruction.beforeProcessing ? "pre_processing" : "lock_contention") : null,
-			obstruction?.beforeProcessing ? obstruction.reason : null,
-			...params,
-		)
-			? 1
-			: 0;
-	}
-	if (input.action === "complete") {
-		const result = input.result;
-		const lease = input.supersedesLiveIndex
-			? prepareTypedStatement<{ session_key: string | null; updated_at: string }>(
-					db,
-					`SELECT session_key, updated_at FROM transcript_capture_jobs ${match}`,
-				).get(...params)
-			: undefined;
-		db.prepare(
-			`UPDATE transcript_capture_jobs SET status = 'completed', completed_at = ?, updated_at = ?, error = NULL, transcript = '', raw_transcript = NULL, audit_path = ?, source_format = ?, source_sha256 = ?, source_size_bytes = ?, source_mtime_ms = ? ${match}`,
-		).run(
-			input.at,
-			input.at,
-			result.auditPath,
-			result.sourceFormat,
-			result.sourceSha256,
-			result.sourceSizeBytes,
-			result.sourceMtimeMs,
-			...params,
-		);
-		db.prepare(
-			`DELETE FROM transcript_capture_jobs WHERE id = ? AND agent_id = ? AND ((source_identity >= 'live-turns:' AND source_identity < 'live-turns;') OR (${LIVE_INDEX_RANGE_SQL})) AND status = 'completed'`,
-		).run(job.id, job.agentId);
-		if (lease?.session_key)
-			db.prepare(
-				"DELETE FROM transcript_capture_jobs WHERE id = ? AND agent_id = ? AND status <> 'processing' AND updated_at < ?",
-			).run(liveIndexJobId(job.agentId, lease.session_key), job.agentId, lease.updated_at);
-	} else {
-		db.prepare(`UPDATE transcript_capture_jobs SET status = ?, error = ?, updated_at = ? ${match}`).run(
-			input.terminal ? "dead" : "failed",
-			input.error.slice(0, 2000),
-			input.at,
-			...params,
-		);
-	}
-	return settleCaptureUpload(db, job.agentId, job.id);
+	return 0;
 }
