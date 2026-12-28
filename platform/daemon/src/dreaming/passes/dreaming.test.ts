@@ -1,17 +1,16 @@
 import type { SQLQueryBindings } from "bun:sqlite";
-import { openConnection, type Connection as Database } from "@signet/core-binding";
+import { domainCall, open, type CoreHandle, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DreamingConfig } from "@signet/core";
 import { runMigrations } from "@signet/core-binding";
-import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
+import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
 import type { DbOwnerMaintenance } from "../../db/maintenance/maintenance";
-import { runDbOwnerDomainOperation } from "../../db/owner/runtime";
 import type { DreamingAgentExecutor } from "./dreaming";
 import { DEFAULT_DREAMING_POLICIES } from "./policies";
-import { executeMemoryHead } from "../head/owner";
+import { headReader, headTarget } from "../head/owner";
 import { type TelemetryCollector, type TelemetryEvent, setActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { countTokens, resetTokenizerStats, tokenizerStats } from "../../recall/text/tokenizer";
 import {
@@ -223,43 +222,6 @@ function seedEpisodicMemory(db: Database, id: string, content: string, agentId =
 	);
 }
 
-class TestMemoryHeadReader {
-	constructor(
-		private readonly accessor: DbAccessor,
-		private readonly root: string,
-	) {}
-
-	async read(agentId: string, passId?: string): Promise<Record<string, unknown>> {
-		const request = { action: "read", agentId, passId } as const;
-		return await runDbOwnerDomainOperation(this.accessor, {
-			runWithOwner: async (owner) => {
-				const handle = owner.submit<Record<string, unknown>>(
-					{ kind: "memory_head", request },
-					{
-						operation: `memory-head.${request.action}`,
-						lane: "write",
-						deadlineMs: 5_000,
-						estimatedWorkUnits: 1_000,
-					},
-				);
-				return await handle.result;
-			},
-			runInline: ({ write }) => write((db) => executeMemoryHead(db as WriteDb, this.root, request)),
-		});
-	}
-}
-
-const memoryHeadReaderCache = new WeakMap<DbAccessor, TestMemoryHeadReader>();
-
-function getTestMemoryHeadReader(accessor: DbAccessor, root: string): TestMemoryHeadReader {
-	let reader = memoryHeadReaderCache.get(accessor);
-	if (reader === undefined) {
-		reader = new TestMemoryHeadReader(accessor, root);
-		memoryHeadReaderCache.set(accessor, reader);
-	}
-	return reader;
-}
-
 type DreamingAgentInput = Parameters<DreamingAgentExecutor["run"]>[0];
 
 async function invokeDreamingTool(
@@ -383,19 +345,21 @@ function seedSummary(db: Database, id: string, content: string, tokens: number, 
 
 describe("Dreaming", () => {
 	let db: Database;
+	let handle: CoreHandle;
 	let accessor: DbAccessor;
 	let memoryHeadRoot: string;
 
 	beforeEach(() => {
 		memoryHeadRoot = mkdtempSync(join(tmpdir(), "signet-dreaming-head-"));
-		db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		handle = open(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		db = handle.connection();
 		runMigrations(db);
 		accessor = wrapDb(db);
 	});
 
 	afterEach(() => {
 		setActiveTelemetry(undefined);
-		db.close();
+		handle.close();
 		rmSync(memoryHeadRoot, { recursive: true, force: true });
 	});
 
@@ -446,8 +410,12 @@ describe("Dreaming", () => {
 			writeCaps,
 			{
 				...liveOptions,
-				memoryHeadReader: (scopeId, passId) =>
-					getTestMemoryHeadReader(activeAccessor, memoryHeadRoot).read(scopeId, passId),
+				memoryHeadReader: async (scopeId, passId) =>
+					domainCall(handle, "head.read", {
+						reader: headReader(scopeId, new Date().toISOString()),
+						target: headTarget(scopeId),
+						input: { passId: passId ?? null },
+					}),
 			},
 			maintenance,
 		);
