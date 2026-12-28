@@ -247,6 +247,62 @@ test("source lineage pages erase only the admitted agent and roll back with the 
 	}
 });
 
+test("temporal lineage normalizes timestamps and rolls back a rejected range", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,project,created_at,updated_at) VALUES('timed','memory','writer','alpha',?,?)",
+		).run(now, now);
+		const write = (agent: string, validUntil: string) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.temporal", header(agent), {
+						memoryId: "timed",
+						time: { observedAt: "2026-12-26T19:00:00-05:00", validFrom: now, validUntil },
+					}),
+				)
+				.immediate();
+		expect(() => write("neighbor", "2026-12-28T00:00:00Z")).toThrow("not_found");
+		expect(() => write("writer", "2026-12-26T00:00:00Z")).toThrow("validUntil");
+		expect(db.prepare("SELECT facet FROM temporal_edges").all()).toEqual([]);
+		expect(write("writer", "2026-12-28T00:00:00Z")).toEqual({ changed: 2 });
+		expect(db.prepare("SELECT facet,start_at,end_at FROM temporal_edges ORDER BY facet").all()).toEqual([
+			{ facet: "observed", start_at: now, end_at: now },
+			{ facet: "valid", start_at: now, end_at: "2026-12-28T00:00:00.000Z" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("cold-only memory purge removes linked projections without touching other agents", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		for (const agent of ["writer", "neighbor"]) {
+			const id = `${agent}-cold`;
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,?,?,?,?,?,'fixture','{}',1)",
+			).run(id, id, "cold", agent, "alpha", now, now);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+		}
+		const remove = (agent: string) =>
+			db
+				.transaction(() => domainParentCall(db, "memory.purgeCold", header(agent), { id: "writer-cold", version: 1 }))
+				.immediate();
+		expect(remove("neighbor")).toEqual({ changed: 0 });
+		expect(remove("writer")).toEqual({ changed: 1 });
+		for (const table of ["memories_cold", "memory_history"]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+		}
+	} finally {
+		handle.close();
+	}
+});
+
 test("hard purge removes only the exact memory and its hot and cold projections", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
