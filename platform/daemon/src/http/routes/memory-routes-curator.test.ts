@@ -8,6 +8,9 @@ import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { createMcpServer } from "../mcp/tools";
 import { createIdentityMiddleware } from "../../auth/identity-middleware";
 import { parseAuthConfig } from "../../auth/config";
+import type { MemoryRoutesDeps } from "./memory-routes";
+import { loadMemoryConfig } from "../../config/memory-config";
+import { embeddingProfileFingerprint } from "../../embeddings/index/profile";
 
 const previousSignetPath = process.env.SIGNET_PATH;
 const agentsDir = mkdtempSync(join(tmpdir(), "signet-memory-routes-"));
@@ -57,11 +60,11 @@ afterAll(async () => {
 	rmSync(agentsDir, { recursive: true, force: true });
 });
 
-function makeApp(): Hono {
+function makeApp(fetchEmbedding: MemoryRoutesDeps["fetchEmbedding"] = async () => null): Hono {
 	if (!registerMemoryRoutes) throw new Error("memory routes were not loaded");
 	const app = new Hono();
 	app.use("*", createIdentityMiddleware(parseAuthConfig({ mode: "local" }, agentsDir), null));
-	registerMemoryRoutes(app, { fetchEmbedding: async () => undefined });
+	registerMemoryRoutes(app, { fetchEmbedding });
 	return app;
 }
 
@@ -516,6 +519,58 @@ it("reports a current parent vector after ignoring a sibling-agent vector (#2439
 	const withParent = await postRemember(app, body);
 	expect(await withParent.json()).toMatchObject({ id, embedded: true, deduped: true });
 });
+
+for (const phase of ["active", "projection rebuild", "profile rotation"] as const) {
+	it(`remember settles a configured embedding only against its captured store and profile: ${phase}`, async () => {
+		const yaml = join(agentsDir, "agent.yaml");
+		writeFileSync(yaml, "embedding:\n  provider: ollama\n  model: fixture\n  dimensions: 3\n");
+		try {
+			const cfg = loadMemoryConfig(agentsDir).embedding;
+			expect(cfg).toMatchObject({ provider: "ollama", model: "fixture", dimensions: 3 });
+			const profile = { ...cfg, fingerprint: embeddingProfileFingerprint(cfg), projectionSlot: "active" };
+			const replacement = { ...cfg, model: "replaced" };
+			await getDbAccessor().withWriteTxAsync((db) => {
+				db.exec(`DROP TABLE IF EXISTS vec_embeddings;
+					CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)`);
+				db.prepare(`INSERT OR REPLACE INTO embedding_index_state(id,active_profile_json,staging_profile_json,state,created_at,updated_at)
+					VALUES(1,?,?,?,datetime('now'),datetime('now'))`).run(
+					JSON.stringify(profile),
+					phase === "projection rebuild" ? JSON.stringify({ ...profile, projectionRebuild: true }) : null,
+					phase === "projection rebuild" ? "building" : "ready",
+				);
+			});
+			let calls = 0;
+			const app = makeApp(async (_text, requested) => {
+				calls++;
+				expect(requested).toMatchObject({ model: "fixture", dimensions: 3 });
+				if (phase === "profile rotation") {
+					await getDbAccessor().withWriteTxAsync((db) =>
+						db
+							.prepare("UPDATE embedding_index_state SET active_profile_json=? WHERE id=1")
+							.run(JSON.stringify({ ...replacement, fingerprint: embeddingProfileFingerprint(replacement) })),
+					);
+				}
+				return [1, 0, 0];
+			});
+			const response = await postRemember(app, { content: `A durable memory during ${phase}` });
+			expect(response.status).toBe(200);
+			expect(await response.json()).toMatchObject({ embedded: phase === "active" });
+			if (phase !== "projection rebuild") expect(calls).toBe(1);
+			const rows = await getDbAccessor().withReadDbAsync((db) => ({
+				memories: db.prepare("SELECT id FROM memories").all(),
+				active: db.prepare("SELECT id FROM embeddings").all(),
+				projection: db.prepare("SELECT id FROM vec_embeddings").all(),
+				staging: db.prepare("SELECT id FROM embeddings_staging").all(),
+			}));
+			expect(rows.memories).toHaveLength(1);
+			expect(rows.active).toHaveLength(phase === "active" ? 1 : 0);
+			expect(rows.projection).toEqual(rows.active);
+			expect(rows.staging).toEqual([]);
+		} finally {
+			writeFileSync(yaml, "embedding:\n  provider: none\n");
+		}
+	});
+}
 
 const rememberLongContent = Array.from(
 	{ length: 53 },
