@@ -1202,20 +1202,13 @@ export async function drainBoardProjections(limit: number = BOARD_LIMITS.project
 			} catch (error) {
 				const reason = (error instanceof Error ? error.message : String(error)).slice(0, 1_000) || "Projection failed";
 				logger.warn("board", "Board post projection failed", { postId: item.lease.jobId, error: reason });
-				try {
-					await submit<JobSettlement>({
-						op: "job.settleBoardProjection",
-						payload: {
-							...continuation(),
-							input: { outcome: { kind: "failed", reason, retryAt: new Date().toISOString() } },
-						},
-					});
-				} catch (settlementError) {
-					logger.warn("board", "Board projection failure was not settled", {
-						postId: item.lease.jobId,
-						error: String(settlementError),
-					});
-				}
+				await submit<JobSettlement>({
+					op: "job.settleBoardProjection",
+					payload: {
+						...continuation(),
+						input: { outcome: { kind: "failed", reason, retryAt: new Date().toISOString() } },
+					},
+				});
 			}
 		}
 		return projected;
