@@ -29,7 +29,7 @@ import { isNoiseSession } from "../../sessions/noise";
 import { awaitPressureClear, isSystemPressureHigh } from "../../telemetry/pressure/system-pressure";
 import { getStoredSessionTranscriptInfoAsync } from "../store/session-transcripts";
 import { computeContent } from "../content/client";
-import type { TranscriptSourceRead } from "../content/compute";
+import type { TranscriptSkillScan, TranscriptSourceRead } from "../content/compute";
 import { ClientTranscriptRefusedError, isPermanentTranscriptRefusal, statClientTranscriptFile } from "./client-file";
 import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
 import { pruneTranscriptAudit } from "../store/audit";
@@ -94,7 +94,9 @@ interface TranscriptCaptureJobRow {
 }
 
 interface ResolvedTranscript {
-	readonly raw: string;
+	readonly raw?: string;
+	readonly sourceEvidence?: string | null;
+	readonly skills?: TranscriptSkillScan;
 	readonly snapshot: string;
 	readonly empty: boolean;
 	readonly sourceFormat: TranscriptSourceFormat;
@@ -466,7 +468,7 @@ async function sessionTranscript(
 export type WorkspaceRoots = () => readonly string[];
 
 async function readCapturedSource(
-	job: TranscriptCaptureJobRow,
+	harness: string,
 	path: string,
 	workspaceRoots: WorkspaceRoots,
 	signal?: AbortSignal,
@@ -476,8 +478,7 @@ async function readCapturedSource(
 			op: "source",
 			path,
 			agentsDir: workspaceRoots(),
-			harness: job.harness,
-			expectedBytes: job.sourceSizeBytes,
+			harness,
 		},
 		signal,
 	);
@@ -512,7 +513,7 @@ async function resolveJobTranscript(
 						sha256: upload.sha256,
 					},
 				}
-			: await readCapturedSource(job, job.transcriptPath, workspaceRoots, signal);
+			: await readCapturedSource(job.harness, job.transcriptPath, workspaceRoots, signal);
 		if (
 			(job.sourceSha256 !== null && source.fingerprint.sha256 !== job.sourceSha256) ||
 			(job.sourceSizeBytes !== null && source.fingerprint.sizeBytes !== job.sourceSizeBytes) ||
@@ -521,7 +522,7 @@ async function resolveJobTranscript(
 			throw new Error(`transcript source metadata changed before processing: ${source.fingerprint.path}`);
 		}
 		return {
-			raw: source.raw,
+			...("raw" in source ? { raw: source.raw } : { sourceEvidence: source.evidence, skills: source.skills }),
 			snapshot: source.snapshot,
 			empty: source.empty,
 			sourceFormat: source.sourceFormat,
@@ -613,8 +614,9 @@ async function scanCaptureSkills(
 ): Promise<void> {
 	if (job.transcriptPath)
 		await recordSkillsFromContent({
-			raw: resolved.raw,
-			size: resolved.sourceSizeBytes ?? Buffer.byteLength(resolved.raw),
+			...(resolved.skills
+				? { scan: resolved.skills }
+				: { raw: resolved.raw ?? "", size: resolved.sourceSizeBytes ?? Buffer.byteLength(resolved.raw ?? "") }),
 			source: job.transcriptPath,
 			harness: job.harness,
 			agentId: job.agentId,
@@ -694,6 +696,7 @@ async function processTranscriptCaptureJob(
 		sessionId: job.sessionId,
 		project: job.project,
 		rawTranscript: resolved.raw,
+		sourceEvidence: resolved.sourceEvidence,
 		transcript: resolved.snapshot,
 		prepared: { snapshot: resolved.snapshot, sourceFormat: resolved.sourceFormat },
 		signal,

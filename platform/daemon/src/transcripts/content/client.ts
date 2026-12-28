@@ -198,7 +198,9 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 					}
 					finish(job);
 					if (reply.kind === "error")
-						reject(reply.refusal ? new ClientTranscriptRefusedError(reply.refusal) : new Error(reply.error));
+						reject(
+							reply.refusal ? new ClientTranscriptRefusedError(reply.refusal, reply.error) : new Error(reply.error),
+						);
 					else {
 						try {
 							attachLargeStrings(reply.holder, reply.token, strings);

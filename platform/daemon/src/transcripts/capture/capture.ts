@@ -22,7 +22,8 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 	readonly sessionKey: string | null;
 	readonly sessionId?: string | null;
 	readonly project?: string | null;
-	readonly rawTranscript: string;
+	readonly rawTranscript?: string;
+	readonly sourceEvidence?: string | null;
 	readonly transcript: string;
 	readonly prepared?: { readonly snapshot: string; readonly sourceFormat: TranscriptSourceFormat };
 	readonly signal?: AbortSignal;
@@ -36,7 +37,10 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 	if (!params.transcriptPath) await ensureCanonicalTranscriptHistory(params.basePath, params.agentId);
 	const { snapshot, sourceFormat } =
 		params.prepared ??
-		(await computeContent({ op: "snapshot", raw: params.rawTranscript, transcript: params.transcript }, params.signal));
+		(await computeContent(
+			{ op: "snapshot", raw: params.rawTranscript ?? "", transcript: params.transcript },
+			params.signal,
+		));
 	const captured = await captureTranscriptOwned(
 		{
 			kind: "snapshot",
@@ -55,6 +59,7 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 				projection: params.projection,
 				transcript: snapshot,
 				rawTranscript: params.rawTranscript,
+				sourceEvidence: params.sourceEvidence,
 			},
 		},
 		{ signal: params.signal },

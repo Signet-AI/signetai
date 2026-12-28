@@ -1,3 +1,4 @@
+import { oversizedTranscript } from "../capture/client-file";
 import { withSessionArtifactLease, SessionArtifactLeaseTimeoutError } from "./artifact-lease";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -48,6 +49,7 @@ export type TranscriptCaptureInput = (
 			readonly textDeferred?: true;
 			readonly input: Omit<Parameters<typeof writeCanonicalTranscriptSnapshot>[0], "onLegacySessionReplaced"> & {
 				readonly rawTranscript?: string;
+				readonly sourceEvidence?: string | null;
 				readonly projection?: {
 					readonly completedAt?: string;
 					readonly endedAt: string | null;
@@ -120,19 +122,31 @@ async function admitCapture(input: TranscriptCaptureInput, accessor: DbAccessor)
 	if (input.kind !== "snapshot" && input.kind !== "backfill") return admit(input);
 	const deferred = await admit(
 		input.kind === "snapshot"
-			? { ...input, textDeferred: true, input: { ...input.input, transcript: "", rawTranscript: undefined } }
+			? {
+					...input,
+					textDeferred: true,
+					input: { ...input.input, transcript: "", rawTranscript: undefined, sourceEvidence: undefined },
+				}
 			: { ...input, textDeferred: true, input: { ...input.input, transcript: "" } },
 	);
 	if (deferred === null) return null;
 	if (!("status" in deferred)) throw new Error("Invalid deferred transcript admission");
-	if (deferred.status === "text_required") return admit(input);
+	if (deferred.status === "text_required") {
+		if (input.kind === "snapshot" && input.input.sourceEvidence === null) throw oversizedTranscript("conversation");
+		return admit(input);
+	}
 	const capture = deferred.capture;
 	if (capture.kind === "snapshot" && input.kind === "snapshot")
 		return {
 			status: "admitted",
 			capture: {
 				kind: "snapshot",
-				input: { ...capture.input, transcript: input.input.transcript, rawTranscript: input.input.rawTranscript },
+				input: {
+					...capture.input,
+					transcript: input.input.transcript,
+					rawTranscript: input.input.rawTranscript,
+					sourceEvidence: input.input.sourceEvidence,
+				},
 			},
 		};
 	if (capture.kind === "backfill" && input.kind === "backfill")
@@ -155,6 +169,7 @@ function coveredCapture(active: CanonicalCapture, incoming: CanonicalCapture): b
 		active.input.preserveExistingSession === incoming.input.preserveExistingSession &&
 		active.input.replaceSourceSnapshot === incoming.input.replaceSourceSnapshot &&
 		active.input.rawTranscript === incoming.input.rawTranscript &&
+		active.input.sourceEvidence === incoming.input.sourceEvidence &&
 		active.input.transcript === incoming.input.transcript &&
 		JSON.stringify(active.input.projection) === JSON.stringify(incoming.input.projection)
 	);
@@ -323,7 +338,8 @@ async function performCanonicalCapture(
 					throw new Error("Transcript capture workspace changed under its lock");
 				if (capture.kind === "turns") return await commitLiveTurns(capture, accessor);
 				if (capture.kind === "snapshot") {
-					const { text } = await computeContent({ op: "write-snapshot", input: capture.input }, signal);
+					const { rawTranscript: _raw, sourceEvidence: _evidence, ...snapshot } = capture.input;
+					const { text } = await computeContent({ op: "write-snapshot", input: snapshot }, signal);
 					if (text === null) return null;
 					await projectCanonicalCapture(capture, text, accessor, signal);
 					return text;

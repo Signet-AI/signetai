@@ -588,7 +588,7 @@ export type {
 	SkillsConfig,
 	SkillsResult,
 } from "./skills";
-export { parseTranscriptSkills } from "./skill-transcript";
+export { parseTranscriptSkills, TranscriptSkillParser } from "./skill-transcript";
 export type { ParsedSkillInvocation } from "./skill-transcript";
 export {
 	chunkContent,
