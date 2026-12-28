@@ -94,6 +94,39 @@ impl Permit {
     pub fn continuation(&self) -> Option<&DomainContinuation> {
         self.continuation.as_ref()
     }
+    pub(crate) fn for_row(
+        &self,
+        tx: &mut Tx<'_>,
+        project: Option<String>,
+        compartment_id: Option<i64>,
+    ) -> Result<Self> {
+        let current = self.scope()?;
+        let authority = self.principal().ok_or(Error::AuthorityChanged)?;
+        if current
+            .project
+            .as_ref()
+            .is_some_and(|p| Some(p) != project.as_ref())
+            || current
+                .compartment_id
+                .is_some_and(|c| Some(c) != compartment_id)
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        require_project(authority, project.as_deref())?;
+        let scope = DomainScope {
+            agent_id: current.agent_id.clone(),
+            project,
+            compartment_id,
+            session_key: None,
+        };
+        require_audience_in_tx(tx, authority, &scope)?;
+        Ok(permit(
+            &DomainTarget::Agent { scope },
+            self.now(),
+            Some(authority.clone()),
+            None,
+        ))
+    }
     pub fn reader(&self) -> Option<&ReadScope> {
         self.reader.as_ref()
     }

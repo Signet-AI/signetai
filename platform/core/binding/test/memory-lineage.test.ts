@@ -139,6 +139,54 @@ test("premise linking rejects foreign rows and rolls back a mixed batch", () => 
 	}
 });
 
+test("source lineage pages erase only the admitted agent and roll back with the parent", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const add =
+			db.prepare(`INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved)
+			VALUES(?,?,'archived',?,'alpha','shared-source',?,?,'fixture','{}',1)`);
+		for (const [id, agent] of [
+			["a", "writer"],
+			["b", "writer"],
+			["c", "neighbor"],
+		] as const) {
+			add.run(id, id, agent, now, now);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+		}
+		const purge = (generation = "source-generation") =>
+			domainParentCall(
+				db,
+				"lineage.deleteSource",
+				{
+					...header("writer"),
+					target: { kind: "agent", scope: { agentId: "writer", project: null, sessionKey: null, compartmentId: null } },
+				},
+				{ sourceId: "shared-source", generation, page: { limit: 1, cursor: null } },
+			);
+		expect(() => db.transaction(() => purge("")).immediate()).toThrow("generation");
+		expect(() =>
+			db
+				.transaction(() => {
+					purge();
+					throw new Error("parent rollback");
+				})
+				.immediate(),
+		).toThrow("parent rollback");
+		expect(db.prepare("SELECT count(*) AS n FROM memories_cold").get()).toEqual({ n: 3 });
+		expect(db.transaction(() => purge()).immediate()).toEqual({ changed: 1, complete: false, cursor: null });
+		expect(db.transaction(() => purge()).immediate()).toEqual({ changed: 1, complete: false, cursor: null });
+		expect(db.transaction(() => purge()).immediate()).toEqual({ changed: 0, complete: true, cursor: null });
+		for (const table of ["memories_cold", "memory_history"]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+		}
+	} finally {
+		handle.close();
+	}
+});
+
 test("hard purge removes only the exact memory and its hot and cold projections", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

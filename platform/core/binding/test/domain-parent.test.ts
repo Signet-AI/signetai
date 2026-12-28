@@ -249,7 +249,10 @@ test.each([
 );
 
 test.each([
-	[{ op: "lineage.deleteSource", input: { sourceId: "src", generation: 1, page } }, "delete_source_lineage"],
+	[
+		{ op: "lineage.deleteSource", input: { sourceId: "src", generation: "source-generation", page } },
+		"delete_source_lineage",
+	],
 	[{ op: "memory.purge", input: { id: "m", version: 1 } }, "purge_memory"],
 	[{ op: "memory.purgeCold", input: { id: "m", version: 1 } }, "purge_cold_memory"],
 	[{ op: "job.purgeDocument", input: { documentId: "doc", generation: 1, page } }, "purge_document"],

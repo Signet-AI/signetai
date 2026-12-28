@@ -15,7 +15,7 @@ pub enum AuthorityKind {
     SystemJob,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Authority {
     kind: AuthorityKind,
     user_id: Option<String>,
