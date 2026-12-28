@@ -21644,6 +21644,12 @@
     "TranscriptDeletion": {
       "additionalProperties": false,
       "properties": {
+        "admitHard": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "changedBy": {
           "type": [
             "string",
@@ -21657,6 +21663,16 @@
         },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
+        },
+        "purge": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TranscriptPurgeAuthority"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "sessionKey": {
           "type": "string"
@@ -21801,6 +21817,51 @@
       ],
       "title": "TranscriptFtsCandidate",
       "type": "object"
+    },
+    "TranscriptPurgeAuthority": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "generation": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "agentPurge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "jobId",
+            "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "jobId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "userOffboard",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "jobId"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "TranscriptPurgeAuthority"
     },
     "TranscriptRebuild": {
       "additionalProperties": false,

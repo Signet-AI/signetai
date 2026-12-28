@@ -92,6 +92,49 @@ const header = (agentId: string, project = "alpha", sessionKey: string | null = 
 	target: { kind: "agent", scope: { agentId, project, compartmentId: null, sessionKey } },
 });
 
+test("only the matching fenced agent purge can admit transcript erasure", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		for (const agent of ["writer", "neighbor"]) {
+			db.prepare("INSERT INTO agents(id,created_at,updated_at,archived_at) VALUES(?,?,?,?)").run(agent, now, now, now);
+			db.prepare(
+				"INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at) VALUES('shared',?,'alpha','test','transcript',?,?)",
+			).run(agent, now, now);
+		}
+		db.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('job_writer','agent_purge','running',?,?)",
+		).run(JSON.stringify({ agentId: "writer" }), now);
+		db.prepare(
+			"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,cursor,updated_at) VALUES('writer','job_writer',9,'transcripts','session:shared',?)",
+		).run(now);
+		const admit = (agentId: string, generation?: number, sessionKey = "shared", project = "alpha") =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.detachTranscript", header(agentId, project, sessionKey), {
+						sessionKey,
+						generation: 1,
+						admitHard: true,
+						purge: generation === undefined ? undefined : { kind: "agentPurge", jobId: "job_writer", generation },
+						page: { limit: 1, cursor: null },
+					}),
+				)
+				.immediate();
+		expect(() => admit("writer")).toThrow();
+		expect(() => admit("writer", 8)).toThrow();
+		expect(() => admit("neighbor", 9)).toThrow();
+		expect(() => admit("writer", 9, "another")).toThrow();
+		expect(() => admit("writer", 9, "shared", "other")).toThrow();
+		expect(admit("writer", 9)).toEqual({ changed: 0, complete: true, cursor: null });
+		expect(db.prepare("SELECT agent_id FROM session_transcripts ORDER BY agent_id").all()).toEqual([
+			{ agent_id: "neighbor" },
+			{ agent_id: "writer" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("classified compaction keeps content out of the unpartitioned thread projection", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

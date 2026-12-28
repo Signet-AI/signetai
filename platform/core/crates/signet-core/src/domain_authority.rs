@@ -52,6 +52,7 @@ pub struct Permit<'a> {
     reader: Option<ReadScope>,
     request_id: Option<String>,
     continuation_use: ContinuationUse,
+    transcript_purge: bool,
 }
 
 #[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -67,6 +68,9 @@ struct MemoryObjectReceipt {
 }
 
 impl Permit<'_> {
+    pub(crate) fn transcript_purge(&self) -> bool {
+        self.transcript_purge
+    }
     pub fn require_fresh(&self) -> Result<()> {
         if self.replay_only() {
             return Err(Error::AuthorityChanged);
@@ -228,6 +232,7 @@ fn scoped_permit<'a>(
         reader: None,
         request_id: None,
         continuation_use: ContinuationUse::Live,
+        transcript_purge: false,
     }
 }
 
@@ -888,6 +893,122 @@ pub enum MixedParent {
     SourceDeletion,
     TranscriptDeletion,
     TranscriptDetach,
+}
+
+fn transcript_purge_permit(
+    scope: &DomainScope,
+    now: &str,
+    authority: Authority,
+) -> Permit<'static> {
+    let mut permit = permit(
+        &DomainTarget::Agent {
+            scope: scope.clone(),
+        },
+        now,
+        Some(authority),
+        None,
+    );
+    permit.transcript_purge = true;
+    permit
+}
+
+pub(crate) fn authorize_transcript_erasure_in_tx(
+    tx: &mut Tx<'_>,
+    principal: &IsolationPrincipal,
+    scope: &DomainScope,
+    job_id: &str,
+    generation: u64,
+    now: &str,
+) -> Result<Permit<'static>> {
+    checked_time(now)?;
+    scope_shape(scope)?;
+    let session = scope
+        .session_key
+        .as_deref()
+        .ok_or(Error::AuthorityChanged)?;
+    let authority = principal_in_tx(tx, principal, now)?;
+    require_permission(&authority, IsolationPermission::Admin)?;
+    if authority.bound_agent_id().is_some()
+        || authority.allowed_projects().is_some()
+        || !identifier(job_id)
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    let generation = i64::try_from(generation).map_err(|_| Error::AuthorityChanged)?;
+    if tx.query("SELECT 1 FROM agent_purge_progress p JOIN org_jobs j ON j.id=p.job_id JOIN agents a ON a.id=p.agent_id
+        WHERE p.agent_id=?1 AND p.job_id=?2 AND p.generation=?3 AND p.phase='transcripts'
+          AND a.archived_at IS NOT NULL AND a.kind<>'organization'
+          AND p.cursor IN (?4,'session:'||?4) AND j.kind='agent_purge' AND j.status='running'
+          AND j.created_by IS ?5 AND json_extract(j.params_json,'$.agentId')=p.agent_id
+          AND (EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id=?1 AND t.session_key IN (?4,'session:'||?4) AND t.project IS ?6)
+            OR EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=?1 AND d.session_key=?4 AND d.project IS ?6))",
+        Params::Positional(&[scope.agent_id.as_str().into(),job_id.into(),generation.into(),session.into(),authority.user_id().into(),scope.project.as_deref().into()]))?.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(transcript_purge_permit(scope, now, authority))
+}
+
+pub(crate) fn authorize_user_transcript_offboard_in_tx(
+    tx: &mut Tx<'_>,
+    principal: &IsolationPrincipal,
+    scope: &DomainScope,
+    job_id: &str,
+    generation: u64,
+    admitting: bool,
+    now: &str,
+) -> Result<Permit<'static>> {
+    checked_time(now)?;
+    scope_shape(scope)?;
+    let session = scope
+        .session_key
+        .as_deref()
+        .ok_or(Error::AuthorityChanged)?;
+    let authority = principal_in_tx(tx, principal, now)?;
+    if authority
+        .bound_agent_id()
+        .is_some_and(|agent| agent != scope.agent_id)
+        || !identifier(job_id)
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    require_agent_in_tx(tx, &authority, &scope.agent_id)?;
+    require_project(&authority, scope.project.as_deref())?;
+    require_writable_agent_in_tx(tx, scope)?;
+    require_audience_in_tx(tx, &authority, scope)?;
+    let generation = i64::try_from(generation).map_err(|_| Error::AuthorityChanged)?;
+    let args = [
+        scope.agent_id.as_str().into(),
+        session.into(),
+        generation.into(),
+        job_id.into(),
+        authority.user_id().into(),
+        scope.project.as_deref().into(),
+        i64::from(admitting).into(),
+    ];
+    let allowed = tx.query("SELECT j.kind FROM org_jobs j JOIN users u ON u.id=json_extract(j.params_json,'$.userId')
+        WHERE j.id=?4 AND j.status='running' AND j.created_by=?5 AND u.status='deactivated'
+          AND ((j.kind='offboard' AND json_extract(j.params_json,'$.mode')='purge') OR j.kind='classification_author_purge')
+          AND (EXISTS(SELECT 1 FROM session_transcript_deleted_sources s JOIN session_transcript_deletions d
+              ON d.agent_id=s.agent_id AND d.session_key=s.session_key AND d.generation=s.generation
+              WHERE s.agent_id=?1 AND s.session_key=?2 AND s.generation=?3 AND s.kind='offboardAuthority' AND s.id=?4 AND d.project IS ?6)
+            OR (?7 AND ?3=COALESCE((SELECT generation FROM session_transcript_deletions WHERE agent_id=?1 AND session_key=?2),1)
+              AND EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id=?1 AND t.session_key IN (?2,'session:'||?2) AND t.project IS ?6)
+              AND NOT EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id=?1 AND t.session_key IN (?2,'session:'||?2)
+                AND (t.speaker_user_id IS NOT u.id OR (j.kind='classification_author_purge' AND NOT EXISTS(SELECT 1 FROM compartment_members m
+                  WHERE m.compartment_id=t.compartment_id AND m.classification_id=json_extract(j.params_json,'$.classificationId')))))))",
+        Params::Positional(&args))?;
+    match allowed.first("kind").and_then(Value::as_str) {
+        Some("offboard") => require_permission(&authority, IsolationPermission::Admin)?,
+        Some("classification_author_purge") if authority.compliance() => {
+            require_permission(&authority, IsolationPermission::Classify)?
+        }
+        _ => return Err(Error::AuthorityChanged),
+    }
+    if admitting {
+        tx.execute("INSERT OR IGNORE INTO session_transcript_deleted_sources(agent_id,session_key,generation,kind,id,outcome)
+            VALUES(?1,?2,?3,'offboardAuthority',?4,'admitted')",Params::Positional(&args[..4]))?;
+    }
+    Ok(transcript_purge_permit(scope, now, authority))
 }
 
 pub fn authorize_parent_in_tx(

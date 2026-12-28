@@ -938,6 +938,24 @@ fn detach_transcript(
     {
         return Err(Error::AuthorityChanged);
     }
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    use crate::isolation_contract::IsolationPermission::{Admin, Forget};
+    if let Some(hard) = input.admit_hard {
+        if input.purge.is_some() && !hard {
+            return Err(Error::AuthorityChanged);
+        }
+        if !permit.transcript_purge() {
+            crate::isolation_authorization::require_permission(
+                actor,
+                if hard { Admin } else { Forget },
+            )?;
+        }
+        return Ok(DomainProgress {
+            changed: 0,
+            cursor: None,
+            complete: true,
+        });
+    }
     let changed_by = input
         .changed_by
         .as_deref()
@@ -957,9 +975,15 @@ fn detach_transcript(
         .and_then(Value::as_str)
         .ok_or(Error::AuthorityChanged)?;
     let hard = receipt.first("hard").and_then(Value::as_i64) == Some(1);
-    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
-    use crate::isolation_contract::IsolationPermission::{Admin, Forget};
-    crate::isolation_authorization::require_permission(actor, if hard { Admin } else { Forget })?;
+    if input.purge.is_some() && !hard {
+        return Err(Error::AuthorityChanged);
+    }
+    if !permit.transcript_purge() {
+        crate::isolation_authorization::require_permission(
+            actor,
+            if hard { Admin } else { Forget },
+        )?;
+    }
     let mut counts: std::collections::BTreeMap<String, u64> = serde_json::from_str(
         receipt
             .first("counts")
