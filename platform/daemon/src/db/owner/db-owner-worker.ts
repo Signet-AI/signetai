@@ -1892,18 +1892,12 @@ export function runDbOwnerWorker(): void {
 		}
 		if (job.request.kind === "transcript_capture_transition") {
 			const input = job.request.input;
-			const { inlineCaptureGrant, transitionTranscriptCaptureInTx } = await import("../../transcripts/capture/owner");
+			const { transitionTranscriptCaptureInTx } = await import("../../transcripts/capture/owner");
 			if (input.action === "commit-turn" || input.action === "abandon-turn" || input.action === "defer-turn") {
 				if (job.lane !== "write") throw new Error("Capture commit requires a writable owner lane");
 				if (cancellationRequested(job.id)) throw new DbOwnerCancellationRequested();
 				const remaining = context.deadlineAt - Date.now();
 				if (remaining <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Capture commit deadline exceeded");
-				const grant = input.job.grant ?? inlineCaptureGrant(db, input.job);
-				if (!grant) {
-					if (input.action !== "commit-turn") return 0;
-					throw new DbOwnerError("AUTHORITY_CHANGED", "Transcript capture lease was lost before its turn committed");
-				}
-				const { lease, source, scope, lifecycleToken } = grant;
 				const header = {
 					requestId: `capture:${input.action}:${lease.leaseToken}`,
 					now: input.action === "abandon-turn" ? new Date().toISOString() : input.at,

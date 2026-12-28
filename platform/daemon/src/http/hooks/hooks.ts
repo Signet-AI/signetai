@@ -392,6 +392,7 @@ export function formatPromptClockContext(date: Date, requestedTimeZone?: string)
 }
 
 export interface SessionEndRequest {
+	principal?: Principal;
 	author: import("../../auth/audit-owner").WriteAuthor;
 	transcriptUpload?: { uploadId: string };
 	harness: string;
@@ -418,6 +419,7 @@ export interface SessionEndResponse {
 }
 
 export interface StopRequest {
+	principal?: Principal;
 	author: import("../../auth/audit-owner").WriteAuthor;
 	harness: string;
 	sessionKey: string;
@@ -2072,6 +2074,7 @@ function isClearSessionStart(req: SessionStartRequest): boolean {
 	return req.source?.trim().toLowerCase() === "clear";
 }
 async function appendLiveAssistantTurn(params: {
+	readonly principal?: Principal;
 	readonly author: import("../../auth/audit-owner").WriteAuthor;
 	readonly harness: string;
 	readonly sessionKey: string;
@@ -2091,6 +2094,7 @@ async function appendLiveAssistantTurn(params: {
 	const appended = await transcriptCapture.appendCanonicalLiveAssistantTurn({
 		basePath: getAgentsDir(),
 		...params,
+		principal: params.principal ? isolationPrincipal(params.principal) : undefined,
 		queue,
 	});
 	return appended === false ? true : appended;
@@ -2100,6 +2104,7 @@ export async function handleStop(req: StopRequest): Promise<StopResponse> {
 	requireWriteAuthor(req.author);
 	const recorded = await appendLiveAssistantTurn({
 		author: req.author,
+		principal: req.principal,
 		harness: req.harness,
 		sessionKey: req.sessionKey,
 		agentId: req.agentId,
@@ -2119,6 +2124,7 @@ async function appendSessionEndAssistantTurn(
 	try {
 		await appendLiveAssistantTurn({
 			author: req.author,
+			principal: req.principal,
 			harness: req.harness,
 			sessionKey,
 			agentId,

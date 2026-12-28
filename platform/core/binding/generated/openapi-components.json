@@ -7797,6 +7797,7 @@
         "capture.enqueue",
         "capture.enqueueHook",
         "capture.recordLivePrompt",
+        "capture.recordPreparedLiveTurn",
         "capture.promote",
         "capture.scheduleLiveIndex",
         "capture.dropConflictingTurn",
@@ -9431,6 +9432,23 @@
             },
             "op": {
               "const": "capture.recordLivePrompt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecordPreparedLiveCapturePayload"
+            },
+            "op": {
+              "const": "capture.recordPreparedLiveTurn",
               "type": "string"
             }
           },
@@ -13354,6 +13372,22 @@
       "title": "LiveCaptureInput",
       "type": "object"
     },
+    "LiveCaptureMode": {
+      "enum": [
+        "inline",
+        "queued"
+      ],
+      "title": "LiveCaptureMode",
+      "type": "string"
+    },
+    "LiveCaptureRole": {
+      "enum": [
+        "user",
+        "assistant"
+      ],
+      "title": "LiveCaptureRole",
+      "type": "string"
+    },
     "LiveTurnCommit": {
       "additionalProperties": false,
       "properties": {
@@ -16617,6 +16651,144 @@
       "title": "PortableRelation",
       "type": "object"
     },
+    "PreparedLiveCaptureAdmission": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "captured": {
+              "const": "pending",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "captured",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "captured": {
+              "const": "dropped",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/components/schemas/CaptureDropReason"
+            }
+          },
+          "required": [
+            "captured",
+            "id",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "captured": {
+              "const": "reserved",
+              "type": "string"
+            },
+            "grant": {
+              "$ref": "#/components/schemas/PreparedLiveCaptureGrant"
+            }
+          },
+          "required": [
+            "captured",
+            "grant"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "PreparedLiveCaptureAdmission"
+    },
+    "PreparedLiveCaptureGrant": {
+      "additionalProperties": false,
+      "properties": {
+        "capturedAt": {
+          "type": "string"
+        },
+        "lease": {
+          "$ref": "#/components/schemas/LeaseWitness"
+        },
+        "lifecycleToken": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/DomainScope"
+        },
+        "source": {
+          "$ref": "#/components/schemas/CaptureSourceVersion"
+        }
+      },
+      "required": [
+        "lease",
+        "scope",
+        "source",
+        "capturedAt",
+        "lifecycleToken"
+      ],
+      "title": "PreparedLiveCaptureGrant",
+      "type": "object"
+    },
+    "PreparedLiveCaptureInput": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "$ref": "#/components/schemas/DomainWriteAuthor"
+        },
+        "capturedAt": {
+          "type": "string"
+        },
+        "harness": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/components/schemas/LiveCaptureMode"
+        },
+        "turns": {
+          "items": {
+            "$ref": "#/components/schemas/PreparedLiveCaptureTurn"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "author",
+        "harness",
+        "capturedAt",
+        "mode",
+        "turns"
+      ],
+      "title": "PreparedLiveCaptureInput",
+      "type": "object"
+    },
+    "PreparedLiveCaptureTurn": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/components/schemas/LiveCaptureRole"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "title": "PreparedLiveCaptureTurn",
+      "type": "object"
+    },
     "ProjectedValue": {
       "properties": {
         "complete": {
@@ -18039,6 +18211,19 @@
         "memoryIds"
       ],
       "title": "RecordMemoryAccessPayload",
+      "type": "object"
+    },
+    "RecordPreparedLiveCapturePayload": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/components/schemas/PreparedLiveCaptureInput"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "RecordPreparedLiveCapturePayload",
       "type": "object"
     },
     "RecordSessionCandidatesPayload": {

@@ -806,8 +806,7 @@ export async function dbOwnerCaptureTransition(
 	owner: DbOwnerClient,
 	input: Exclude<
 		import("../../transcripts/capture/owner").CaptureTransitionInput,
-		| import("../../transcripts/capture/owner").LiveTurnPlanInput
-		| import("../../transcripts/capture/owner").LiveTurnRecordInput
+		import("../../transcripts/capture/owner").LiveTurnPlanInput
 	>,
 	options: DbOwnerSqlOptions,
 ): Promise<number> {
@@ -841,17 +840,6 @@ export async function dbOwnerCaptureTransition(
 		owner,
 		{ kind: "transcript_capture_transition", input },
 		{ ...options, lane: "write", estimatedWorkUnits: 4096 },
-	);
-}
-export async function dbOwnerRecordLiveTurn(
-	owner: DbOwnerClient,
-	input: import("../../transcripts/capture/owner").LiveTurnRecordInput,
-	options: DbOwnerSqlOptions,
-): Promise<import("../../transcripts/capture/owner").LiveTurnRecordOutcome> {
-	return submitWithAdmission(
-		owner,
-		{ kind: "transcript_capture_transition", input },
-		{ ...options, lane: "write", workloadClass: "foreground", estimatedWorkUnits: 1 },
 	);
 }
 export async function dbOwnerPlanLiveTurn(

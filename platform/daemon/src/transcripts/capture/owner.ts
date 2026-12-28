@@ -4,13 +4,10 @@ import { normalizeSkillName, SKILL_INVOCATION_BATCH_SIZE, type SkillInvocationRe
 import { TranscriptCapturePressureError } from "./queue";
 import type { WriteDb } from "../../db/owner/accessor";
 import { prepareTypedStatement } from "../../db/owner/accessor";
-import { attempt, compartmentForWrite } from "@signet/core";
+import { attempt } from "@signet/core";
+import type { PreparedLiveCaptureGrant } from "@signet/core-binding";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
-import {
-	admitSessionTranscriptInDb,
-	writeSessionTranscriptRow,
-	type SessionTranscriptWriteInput,
-} from "../store/session-transcripts";
+import { admitSessionTranscriptInDb, type SessionTranscriptWriteInput } from "../store/session-transcripts";
 import type { TranscriptCaptureJobInput } from "./worker";
 import { stagedScopeFilter } from "../import/staged-upload-owner";
 import { TranscriptRecordTooLargeError } from "../store/canonical-stream";
@@ -34,23 +31,9 @@ export interface CaptureEnqueueInput {
 		readonly result: "extends" | "rewrite" | "unavailable" | "record_too_large";
 	} | null;
 }
-const MAX_INLINE_CAPTURE_TOTAL_BYTES = 64 * 1024 * 1024;
 export const CAPTURE_LOCK_BACKOFF_MS = 5_000;
 export const LIVE_INDEX_IDENTITY_PREFIX = "live-index:";
 export const LIVE_INDEX_RANGE_SQL = "source_identity >= 'live-index:' AND source_identity < 'live-index;'";
-function inlineBytes(transcript: string, raw: string | null): number {
-	return Buffer.byteLength(transcript) + Buffer.byteLength(raw ?? "");
-}
-const PROGRESSABLE_CAPTURE_SQL =
-	"(status IN ('pending', 'deferred', 'processing') OR (status = 'failed' AND attempts < max_attempts))";
-function existingInlineBytes(db: WriteDb, agentId: string, excludeId: string | null): number {
-	return (
-		prepareTypedStatement<{ bytes: number }>(
-			db,
-			`SELECT COALESCE(SUM(length(CAST(transcript AS BLOB)) + length(CAST(COALESCE(raw_transcript, '') AS BLOB))), 0) AS bytes FROM transcript_capture_jobs WHERE agent_id = ? AND ${PROGRESSABLE_CAPTURE_SQL} AND (? IS NULL OR id <> ?)`,
-		).get(agentId, excludeId, excludeId)?.bytes ?? 0
-	);
-}
 export class TranscriptCaptureBacklogFullError extends Error {
 	readonly code = "TRANSCRIPT_CAPTURE_BACKLOG_FULL" as const;
 	readonly retryable = true as const;
@@ -58,21 +41,6 @@ export class TranscriptCaptureBacklogFullError extends Error {
 		super(`inline transcript capture budget exceeded (${limitBytes} bytes)`);
 		this.name = "TranscriptCaptureBacklogFullError";
 	}
-}
-function distinctLiveTimes(
-	db: WriteDb,
-	agentId: string,
-	sessionKey: string,
-	capturedAt: string,
-	createdAt: string,
-): { readonly capturedAt: string; readonly createdAt: string } {
-	const latest = prepareTypedStatement<{ captured_at: string | null; created_at: string | null }>(
-		db,
-		`SELECT MAX(captured_at) AS captured_at, MAX(created_at) AS created_at FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IS ? AND ${LIVE_TURNS_RANGE_SQL}`,
-	).get(agentId, sessionKey);
-	const after = (value: string, previous: string | null | undefined) =>
-		!previous || previous < value ? value : new Date(Date.parse(previous) + 1).toISOString();
-	return { capturedAt: after(capturedAt, latest?.captured_at), createdAt: after(createdAt, latest?.created_at) };
 }
 export class TranscriptSessionClosedError extends Error {
 	readonly code = "session_closed";
@@ -416,16 +384,6 @@ export interface LiveIndexTarget {
 	readonly harness: string;
 	readonly project: string | null;
 }
-export interface LiveTurnIntent extends LiveIndexTarget {
-	readonly lifecycleToken: string;
-	readonly id: string;
-	readonly sourceIdentity: string;
-	readonly sourceSha256: string;
-	readonly transcript: string;
-	readonly rawTranscript: string;
-	readonly capturedAt: string;
-}
-const LIVE_TURN_MAX_ATTEMPTS = 5;
 export type LiveTurnDropReason = "backlog_full" | "speaker_conflict";
 export const LIVE_TURN_DROP_REASONS = [
 	"backlog_full",
@@ -445,14 +403,6 @@ const LIVE_TURN_DROPS: Record<LiveTurnDropReason, { readonly marker: string; rea
 function liveTurnDropReason(value: unknown): LiveTurnDropReason | null {
 	return value === "backlog_full" || value === "speaker_conflict" ? value : null;
 }
-export type LiveTurnRecordOutcome = "inline" | "pending" | "deferred" | "dropped" | "rejected";
-export interface LiveTurnRecordInput {
-	readonly action: "record-turn";
-	readonly at: string;
-	readonly intent: LiveTurnIntent;
-	readonly inline: boolean;
-	readonly admit: boolean;
-}
 function liveTurnAuthorOf(raw: string | null): { readonly userId: string | null; readonly credential: string } | null {
 	const parsed: unknown = raw ? attempt(() => JSON.parse(raw)) : null;
 	const author = typeof parsed === "object" && parsed !== null && "author" in parsed ? parsed.author : null;
@@ -471,86 +421,11 @@ function droppedLiveTurnPayload(raw: string, reason: LiveTurnDropReason): string
 		turns: liveTurnsOf(raw).map((turn) => ({ role: turn.role, content: "" })),
 	});
 }
-function sessionHasDeferredLiveTurn(db: WriteDb, agentId: string, sessionKey: string): boolean {
-	return Boolean(
-		prepareTypedStatement<{ found: number }>(
-			db,
-			`SELECT 1 AS found FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IS ? AND status = 'deferred' AND ${LIVE_TURNS_RANGE_SQL} LIMIT 1`,
-		).get(agentId, sessionKey),
-	);
-}
-function recordLiveTurnInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRecordOutcome {
-	const { intent, at } = input;
-	if (
-		input.admit &&
-		!admitSessionTranscriptInDb(db, {
-			agentId: intent.agentId,
-			sessionKey: intent.sessionKey,
-			capturedAt: intent.capturedAt,
-			live: true,
-		})
-	)
-		return "rejected";
-	const dropped =
-		existingInlineBytes(db, intent.agentId, null) + inlineBytes(intent.transcript, intent.rawTranscript) >
-		MAX_INLINE_CAPTURE_TOTAL_BYTES;
-	const deferred =
-		sessionHasDeferredLiveTurn(db, intent.agentId, intent.sessionKey) ||
-		liveTurnQueueFull(db, intent.agentId, intent.sessionKey);
-	const status = deferred ? "deferred" : input.inline && !dropped ? "processing" : "pending";
-	const inline = status === "processing";
-	const times = distinctLiveTimes(db, intent.agentId, intent.sessionKey, intent.capturedAt, at);
-	const recorded = prepareTypedStatement<{ id: string }>(
-		db,
-		`INSERT INTO transcript_capture_jobs (
-			id, agent_id, harness, session_key, session_id, project, transcript, raw_transcript,
-			transcript_path, source_identity, source_sha256, source_format, captured_at, ended_at, summary_status,
-			status, attempts, max_attempts, error, created_at, updated_at, lifecycle_token, lease_token, lease_generation, lease_expires_at, compartment_id
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, NULL, 'not_requested', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-	).get(
-		intent.id,
-		intent.agentId,
-		intent.harness,
-		intent.sessionKey,
-		intent.sessionKey,
-		intent.project,
-		dropped ? "" : intent.transcript,
-		dropped ? droppedLiveTurnPayload(intent.rawTranscript, "backlog_full") : intent.rawTranscript,
-		intent.sourceIdentity,
-		dropped ? createHash("sha256").update("").digest("hex") : intent.sourceSha256,
-		times.capturedAt,
-		status,
-		LIVE_TURN_MAX_ATTEMPTS,
-		dropped ? LIVE_TURN_DROPS.backlog_full.error : null,
-		times.createdAt,
-		at,
-		intent.lifecycleToken,
-		inline ? intent.lifecycleToken : null,
-		inline ? 1 : 0,
-		inline ? new Date(Date.parse(at) + 30 * 60_000).toISOString() : null,
-		compartmentForWrite(db, { agentId: intent.agentId, sessionKey: intent.sessionKey }),
-	);
-	if (!recorded) throw new Error("Live turn was not recorded");
-	if (dropped) return "dropped";
-	if (deferred) return "deferred";
-	return status === "processing" ? "inline" : "pending";
-}
 export const LIVE_TURNS_RANGE_SQL = "source_identity >= 'live-turns:' AND source_identity < 'live-turns;'";
 export const PROGRESSING_LIVE_TURN_SQL =
 	"(status = 'processing' OR (status IN ('pending', 'failed') AND attempts < max_attempts))";
 export const UNFINISHED_LIVE_TURN_SQL = `(${PROGRESSING_LIVE_TURN_SQL} OR status = 'deferred')`;
 export const LIVE_TURN_SESSION_LIMIT = 32;
-export const LIVE_TURN_AGENT_LIMIT = 128;
-function liveTurnQueueFull(db: WriteDb, agentId: string, sessionKey: string | null): boolean {
-	const queued = prepareTypedStatement<{ session_key: string | null }>(
-		db,
-		`SELECT session_key FROM transcript_capture_jobs WHERE agent_id = ? AND ${LIVE_TURNS_RANGE_SQL} AND ${PROGRESSING_LIVE_TURN_SQL} LIMIT ${LIVE_TURN_AGENT_LIMIT + 1}`,
-	).all(agentId);
-	return (
-		queued.length >= LIVE_TURN_AGENT_LIMIT ||
-		queued.filter((row) => row.session_key === sessionKey).length >= LIVE_TURN_SESSION_LIMIT
-	);
-}
 function countStuckLiveTurnSessionsInDb(db: WriteDb, input: CaptureCountInput): number {
 	const { agentId } = input;
 	const readable = captureScopeSql(input.readScope, input.author);
@@ -721,39 +596,6 @@ function dropConflictingLiveTurnInDb(
 	).run(droppedLiveTurnPayload(self.raw_transcript, "speaker_conflict"), input.jobId, input.agentId);
 	return "speaker_conflict";
 }
-export interface CaptureGeneration {
-	readonly grant?: Pick<import("@signet/core-binding").CaptureLease, "lease" | "scope" | "source" | "lifecycleToken">;
-	readonly lifecycleToken: string;
-	readonly id: string;
-	readonly agentId: string;
-	readonly sourceSha256: string | null;
-	readonly sourceSizeBytes: number | null;
-	readonly sourceMtimeMs: number | null;
-}
-export function inlineCaptureGrant(db: WriteDb, job: CaptureGeneration): CaptureGeneration["grant"] {
-	const row = prepareTypedStatement<{
-		session_key: string;
-		project: string | null;
-		compartment_id: number | null;
-		source_identity: string;
-	}>(
-		db,
-		"SELECT session_key,project,compartment_id,source_identity FROM transcript_capture_jobs WHERE id=? AND agent_id=? AND lease_token=? AND lifecycle_token=? AND lease_generation=1 AND attempts=0 AND status='processing' AND session_key IS NOT NULL AND source_identity>='live-turns:' AND source_identity<'live-turns;'",
-	).get(job.id, job.agentId, job.lifecycleToken, job.lifecycleToken);
-	if (!row) return undefined;
-	return {
-		lease: { jobId: job.id, leaseToken: job.lifecycleToken, generation: 1, targetId: row.source_identity },
-		scope: {
-			agentId: job.agentId,
-			sessionKey: row.session_key,
-			project: row.project,
-			compartmentId: row.compartment_id,
-		},
-		source: { sourceSha256: job.sourceSha256, sourceSizeBytes: job.sourceSizeBytes, sourceMtimeMs: job.sourceMtimeMs },
-		lifecycleToken: job.lifecycleToken,
-	};
-}
-
 export type CaptureTransitionInput =
 	| {
 			readonly action: "skill-scan-generation";
@@ -768,8 +610,8 @@ export type CaptureTransitionInput =
 	| ({ readonly action: "stuck-sessions" } & CaptureCountInput)
 	| ({ readonly action: "dropped" } & CaptureCountInput)
 	| ({ readonly action: "waiting"; readonly olderThan: string } & CaptureCountInput)
-	| { readonly action: "abandon-turn"; readonly job: CaptureGeneration }
-	| { readonly action: "defer-turn"; readonly job: CaptureGeneration; readonly at: string }
+	| { readonly action: "abandon-turn"; readonly job: PreparedLiveCaptureGrant }
+	| { readonly action: "defer-turn"; readonly job: PreparedLiveCaptureGrant; readonly at: string }
 	| {
 			readonly action: "session-pending";
 			readonly agentId: string;
@@ -777,10 +619,9 @@ export type CaptureTransitionInput =
 			readonly clear?: { readonly harness: string; readonly project: string };
 	  }
 	| LiveTurnPlanInput
-	| LiveTurnRecordInput
 	| {
 			readonly action: "commit-turn";
-			readonly job: CaptureGeneration;
+			readonly job: PreparedLiveCaptureGrant;
 			readonly at: string;
 			readonly index: LiveIndexTarget & { readonly answered: boolean };
 			readonly projection: SessionTranscriptWriteInput;
@@ -1013,19 +854,12 @@ function recordSkillsInTx(db: WriteDb, records: readonly SkillInvocationRecord[]
 }
 
 export function transitionTranscriptCaptureInTx(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan;
-export function transitionTranscriptCaptureInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRecordOutcome;
 export function transitionTranscriptCaptureInTx(
 	db: WriteDb,
-	input: Exclude<CaptureTransitionInput, LiveTurnPlanInput | LiveTurnRecordInput>,
+	input: Exclude<CaptureTransitionInput, LiveTurnPlanInput>,
 ): number;
-export function transitionTranscriptCaptureInTx(
-	db: WriteDb,
-	input: CaptureTransitionInput,
-): number | LiveTurnPlan | LiveTurnRecordOutcome;
-export function transitionTranscriptCaptureInTx(
-	db: WriteDb,
-	input: CaptureTransitionInput,
-): number | LiveTurnPlan | LiveTurnRecordOutcome {
+export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTransitionInput): number | LiveTurnPlan;
+export function transitionTranscriptCaptureInTx(db: WriteDb, input: CaptureTransitionInput): number | LiveTurnPlan {
 	if (input.action === "skill-scan-generation") {
 		if (
 			input.startedAt !== undefined &&
@@ -1045,7 +879,6 @@ export function transitionTranscriptCaptureInTx(
 	if (input.action === "stuck-sessions") return countStuckLiveTurnSessionsInDb(db, input);
 	if (input.action === "waiting") return countWaitingCapturesInDb(db, input);
 	if (input.action === "dropped") return countDroppedCapturesInDb(db, input);
-	if (input.action === "record-turn") return recordLiveTurnInTx(db, input);
 	if (input.action === "session-pending") {
 		const target = input.clear ? clearTargetInDb(db, input.agentId, input.sessionKey, input.clear) : null;
 		return prepareTypedStatement<{ id: string }>(

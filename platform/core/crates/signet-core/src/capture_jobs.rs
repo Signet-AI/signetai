@@ -1093,12 +1093,53 @@ fn authorize_prompt(
     permit: &Permit,
     payload: &RecordLivePromptPayload,
 ) -> Result<()> {
+    let input = &payload.input;
+    authorize_live_capture(
+        tx,
+        permit,
+        &input.author,
+        &input.harness,
+        input
+            .user_message
+            .len()
+            .saturating_add(input.last_assistant_message.as_ref().map_or(0, String::len)),
+    )
+}
+
+fn authorize_prepared_live_capture(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &RecordPreparedLiveCapturePayload,
+) -> Result<()> {
+    let input = &payload.input;
+    parse_time(&input.captured_at)?;
+    if input.turns.is_empty() || input.turns.len() > 64 {
+        return Err(Error::Invalid("Invalid prepared live turn count".into()));
+    }
+    authorize_live_capture(
+        tx,
+        permit,
+        &input.author,
+        &input.harness,
+        input
+            .turns
+            .iter()
+            .fold(0usize, |sum, turn| sum.saturating_add(turn.content.len())),
+    )
+}
+
+fn authorize_live_capture(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    evidence_author: &DomainWriteAuthor,
+    harness: &str,
+    bytes: usize,
+) -> Result<()> {
     let scope = permit.scope()?;
     let session = live_session(scope)?;
-    let input = &payload.input;
     let author = permit.principal().ok_or(Error::AuthorityChanged)?;
-    if author.user_id() != input.author.user_id.as_deref()
-        || (input.author.credential == "local" && !author.local())
+    if author.user_id() != evidence_author.user_id.as_deref()
+        || (evidence_author.credential == "local" && !author.local())
     {
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
@@ -1128,11 +1169,10 @@ fn authorize_prompt(
     if actual != scope.compartment_id {
         return Err(Error::AuthorityChanged);
     }
-    if input.harness.trim().is_empty()
-        || input.harness.len() > 256
-        || input.author.credential.is_empty()
-        || input.user_message.len() + input.last_assistant_message.as_ref().map_or(0, String::len)
-            > 64 * 1024 * 1024
+    if harness.trim().is_empty()
+        || harness.len() > 256
+        || evidence_author.credential.is_empty()
+        || bytes > 64 * 1024 * 1024
     {
         return Err(Error::Invalid("Invalid live prompt capture".into()));
     }
@@ -1145,7 +1185,6 @@ fn record_prompt(
     payload: &RecordLivePromptPayload,
 ) -> Result<Option<LiveCaptureAdmission>> {
     let scope = permit.scope()?;
-    let session = live_session(scope)?;
     let at = permit.now();
     if !live_session_open(tx, scope, at)? {
         return Ok(None);
@@ -1165,8 +1204,98 @@ fn record_prompt(
     turns.push(serde_json::json!({"role":"user","content":&input.user_message}));
     transcript.push_str("User: ");
     transcript.push_str(&input.user_message);
+    let outcome = store_live_capture(
+        tx,
+        permit,
+        LiveCaptureRecord {
+            author: &input.author,
+            harness: &input.harness,
+            captured_at: at,
+            inline: false,
+            turns,
+            transcript,
+        },
+    )?;
+    Ok(Some(match outcome {
+        PreparedLiveCaptureAdmission::Pending { id } => LiveCaptureAdmission {
+            id,
+            captured: LiveCaptureAdmissionState::Pending,
+        },
+        PreparedLiveCaptureAdmission::Dropped { id, .. } => LiveCaptureAdmission {
+            id,
+            captured: LiveCaptureAdmissionState::Dropped,
+        },
+        PreparedLiveCaptureAdmission::Reserved { .. } => return Err(Error::AuthorityChanged),
+    }))
+}
+
+fn record_prepared_live_capture(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    payload: &RecordPreparedLiveCapturePayload,
+) -> Result<Option<PreparedLiveCaptureAdmission>> {
+    let input = &payload.input;
+    if !live_session_open(tx, permit.scope()?, &input.captured_at)? {
+        return Ok(None);
+    }
+    let mut transcript = String::new();
+    for turn in &input.turns {
+        if !transcript.is_empty() {
+            transcript.push('\n');
+        }
+        transcript.push_str(match turn.role {
+            LiveCaptureRole::User => "User: ",
+            LiveCaptureRole::Assistant => "Assistant: ",
+        });
+        transcript.push_str(&turn.content);
+    }
+    let turns = input
+        .turns
+        .iter()
+        .map(|turn| serde_json::json!(turn))
+        .collect();
+    store_live_capture(
+        tx,
+        permit,
+        LiveCaptureRecord {
+            author: &input.author,
+            harness: &input.harness,
+            captured_at: &input.captured_at,
+            inline: matches!(input.mode, LiveCaptureMode::Inline),
+            turns,
+            transcript,
+        },
+    )
+    .map(Some)
+}
+
+struct LiveCaptureRecord<'a> {
+    author: &'a DomainWriteAuthor,
+    harness: &'a str,
+    captured_at: &'a str,
+    inline: bool,
+    turns: Vec<serde_json::Value>,
+    transcript: String,
+}
+
+fn store_live_capture(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    record: LiveCaptureRecord<'_>,
+) -> Result<PreparedLiveCaptureAdmission> {
+    let LiveCaptureRecord {
+        author,
+        harness,
+        captured_at,
+        inline,
+        mut turns,
+        mut transcript,
+    } = record;
+    let scope = permit.scope()?;
+    let session = live_session(scope)?;
+    let at = permit.now();
     let mut raw =
-        serde_json::json!({"schema":"signet.live-turns.v1","author":&input.author,"turns":turns})
+        serde_json::json!({"schema":"signet.live-turns.v1","author":author,"turns":turns})
             .to_string();
     let admission = tx.query(
         "SELECT lower(hex(randomblob(16))) AS token,
@@ -1196,7 +1325,7 @@ fn record_prompt(
         for turn in &mut turns {
             turn["content"] = serde_json::Value::String(String::new());
         }
-        raw = serde_json::json!({"schema":"signet.live-turns.v1","author":&input.author,"turns":turns,"dropped":"backlog_full"}).to_string();
+        raw = serde_json::json!({"schema":"signet.live-turns.v1","author":author,"turns":turns,"dropped":"backlog_full"}).to_string();
         Some("transcript capture backlog full: the turn was not captured")
     } else {
         None
@@ -1204,30 +1333,59 @@ fn record_prompt(
     let id = format!("tcj_{token}");
     let status = if admission.first("deferred").and_then(Value::as_i64) == Some(1) {
         "deferred"
+    } else if inline && !dropped {
+        "processing"
     } else {
         "pending"
+    };
+    let expires = if status == "processing" {
+        Some(
+            (parse_time(at)? + chrono::TimeDelta::minutes(30))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        )
+    } else {
+        None
     };
     tx.execute(
         "WITH latest AS (SELECT MAX(captured_at) AS captured,MAX(created_at) AS created FROM transcript_capture_jobs
          WHERE agent_id=?2 AND session_key=?3 AND source_identity>='live-turns:' AND source_identity<'live-turns;')
          INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,project,compartment_id,transcript,raw_transcript,
-           source_identity,source_sha256,captured_at,created_at,updated_at,status,max_attempts,error,lifecycle_token)
+           source_identity,source_sha256,captured_at,created_at,updated_at,status,max_attempts,error,lifecycle_token,
+           lease_token,lease_generation,lease_expires_at)
          SELECT ?1,?2,?3,?3,?4,?5,?6,?7,?8,?9,?10,
            CASE WHEN captured>=?11 THEN strftime('%Y-%m-%dT%H:%M:%fZ',captured,'+0.001 seconds') ELSE ?11 END,
-           CASE WHEN created>=?11 THEN strftime('%Y-%m-%dT%H:%M:%fZ',created,'+0.001 seconds') ELSE ?11 END,
-           ?11,?12,5,?13,lower(hex(randomblob(16))) FROM latest",
-        Params::Positional(&[id.as_str().into(),scope.agent_id.as_str().into(),session.into(),input.harness.as_str().into(),
+           CASE WHEN created>=?12 THEN strftime('%Y-%m-%dT%H:%M:%fZ',created,'+0.001 seconds') ELSE ?12 END,
+           ?12,?13,5,?14,lower(hex(randomblob(16))),CASE WHEN ?15 IS NULL THEN NULL ELSE lower(hex(randomblob(16))) END,
+           CASE WHEN ?15 IS NULL THEN 0 ELSE 1 END,?15 FROM latest",
+        Params::Positional(&[id.as_str().into(),scope.agent_id.as_str().into(),session.into(),harness.into(),
             scope.project.as_deref().into(),scope.compartment_id.into(),transcript.as_str().into(),raw.into(),
-            format!("live-turns:{token}").into(),capture_hash(&transcript).into(),at.into(),status.into(),error.into()]),
+            format!("live-turns:{token}").into(),capture_hash(&transcript).into(),captured_at.into(),at.into(),status.into(),error.into(),expires.as_deref().into()]),
     )?;
-    Ok(Some(LiveCaptureAdmission {
-        id,
-        captured: if dropped {
-            LiveCaptureAdmissionState::Dropped
-        } else {
-            LiveCaptureAdmissionState::Pending
-        },
-    }))
+    if dropped {
+        Ok(PreparedLiveCaptureAdmission::Dropped {
+            id,
+            reason: CaptureDropReason::BacklogFull,
+        })
+    } else if expires.is_some() {
+        let CaptureLease {
+            lease,
+            scope,
+            source,
+            capture,
+            lifecycle_token,
+        } = load_lease(tx, &id)?;
+        Ok(PreparedLiveCaptureAdmission::Reserved {
+            grant: Box::new(PreparedLiveCaptureGrant {
+                lease,
+                scope,
+                source,
+                captured_at: capture.captured_at,
+                lifecycle_token,
+            }),
+        })
+    } else {
+        Ok(PreparedLiveCaptureAdmission::Pending { id })
+    }
 }
 
 fn authorize_index(
@@ -1759,6 +1917,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         "transcript_capture_transition",
         authorize_prompt,
         record_prompt
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        RecordPreparedLiveCapture,
+        Option<PreparedLiveCaptureAdmission>,
+        "transcript_capture_transition",
+        authorize_prepared_live_capture,
+        record_prepared_live_capture
     ),
     domain_registration!(
         Write,

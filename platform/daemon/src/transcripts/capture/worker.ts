@@ -563,7 +563,11 @@ async function processTranscriptCaptureJob(
 				sourceFormat: "live",
 				turns: capture.turns,
 				exact: capture.turns.some((turn) => turn.role === "user"),
-				projection: { author: capture.author, transcript: job.transcript, commit: captureGeneration(job) },
+				projection: {
+					author: capture.author,
+					transcript: job.transcript,
+					commit: { ...job.grant, capturedAt: job.capturedAt },
+				},
 			},
 		});
 		wakeCaptureWaiters(dbAccessor);
@@ -643,18 +647,6 @@ async function processTranscriptCaptureJob(
 	return { ...captureResult(auditPath, resolved), supersedesLiveIndex: true };
 }
 
-function captureGeneration(job: TranscriptCaptureJobRow) {
-	const { lease, scope, source, lifecycleToken } = job.grant;
-	return {
-		grant: { lease, scope, source, lifecycleToken },
-		id: job.id,
-		lifecycleToken: job.lifecycleToken,
-		agentId: job.agentId,
-		sourceSha256: job.sourceSha256,
-		sourceSizeBytes: job.sourceSizeBytes,
-		sourceMtimeMs: job.sourceMtimeMs,
-	};
-}
 type CaptureSettlement =
 	| { readonly op: "capture.finish"; readonly input: DomainRequests["capture.finish"]["input"] }
 	| { readonly op: "capture.fail"; readonly input: DomainRequests["capture.fail"]["input"] }

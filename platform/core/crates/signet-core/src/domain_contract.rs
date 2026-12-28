@@ -557,6 +557,13 @@ pub struct EnqueueHookCapturePayload {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecordPreparedLiveCapturePayload {
+    pub input: PreparedLiveCaptureInput,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordLivePromptPayload {
     pub input: LiveCaptureInput,
 }
@@ -813,6 +820,8 @@ pub enum DomainWriteOperation {
     EnqueueHookCapture(EnqueueHookCapturePayload),
     #[serde(rename = "capture.recordLivePrompt")]
     RecordLivePrompt(RecordLivePromptPayload),
+    #[serde(rename = "capture.recordPreparedLiveTurn")]
+    RecordPreparedLiveCapture(RecordPreparedLiveCapturePayload),
     #[serde(rename = "capture.promote")]
     PromoteDeferredCaptures(PromoteDeferredCapturesPayload),
     #[serde(rename = "capture.scheduleLiveIndex")]
@@ -1005,6 +1014,8 @@ pub enum DomainOperation {
     EnqueueHookCapture,
     #[serde(rename = "capture.recordLivePrompt")]
     RecordLivePrompt,
+    #[serde(rename = "capture.recordPreparedLiveTurn")]
+    RecordPreparedLiveCapture,
     #[serde(rename = "capture.promote")]
     PromoteDeferredCaptures,
     #[serde(rename = "capture.scheduleLiveIndex")]
@@ -1114,6 +1125,7 @@ route_domain! {
     EnqueueCaptureJob => "capture.enqueue", Remember;
     EnqueueHookCapture => "capture.enqueueHook", Remember;
     RecordLivePrompt => "capture.recordLivePrompt", Remember;
+    RecordPreparedLiveCapture => "capture.recordPreparedLiveTurn", Remember;
     PromoteDeferredCaptures => "capture.promote", Scheduler;
     ScheduleLiveCaptureIndex => "capture.scheduleLiveIndex", Remember;
     DropConflictingCapture => "capture.dropConflictingTurn", Remember;
@@ -1368,6 +1380,7 @@ impl DomainWriteOperation {
             Self::EnqueueCaptureJob(_) => DomainOperation::EnqueueCaptureJob,
             Self::EnqueueHookCapture(_) => DomainOperation::EnqueueHookCapture,
             Self::RecordLivePrompt(_) => DomainOperation::RecordLivePrompt,
+            Self::RecordPreparedLiveCapture(_) => DomainOperation::RecordPreparedLiveCapture,
             Self::PromoteDeferredCaptures(_) => DomainOperation::PromoteDeferredCaptures,
             Self::ScheduleLiveCaptureIndex(_) => DomainOperation::ScheduleLiveCaptureIndex,
             Self::DropConflictingCapture(_) => DomainOperation::DropConflictingCapture,

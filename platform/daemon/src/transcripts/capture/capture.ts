@@ -170,6 +170,7 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 	readonly project?: string | null;
 	readonly message: string;
 	readonly author?: WriteAuthor;
+	readonly principal?: IsolationPrincipal;
 	readonly queue?: boolean;
 }): Promise<boolean | "pending" | { readonly dropped: LiveTurnDropReason }> {
 	const capturedAt = new Date().toISOString();
@@ -187,6 +188,7 @@ export async function appendCanonicalLiveAssistantTurn(params: {
 			projection: params.author
 				? {
 						author: params.author,
+						principal: params.principal,
 						transcript: formatLiveAssistantTranscript(params.message),
 						...(params.queue ? { queue: true } : {}),
 					}

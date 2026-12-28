@@ -1019,6 +1019,7 @@ function registerStop(app: Hono): void {
 				}
 
 				const stopped = await handleStop({
+					principal: c.get("principal"),
 					author: c.get("author"),
 					harness,
 					sessionKey,
@@ -1108,7 +1109,11 @@ function registerSessionEnd(app: Hono): void {
 			}
 
 			try {
-				const result = await handleSessionEnd({ ...body, author: c.get("author") }, workspaceRoots(), upload);
+				const result = await handleSessionEnd(
+					{ ...body, principal: c.get("principal"), author: c.get("author") },
+					workspaceRoots(),
+					upload,
+				);
 				if (upload?.boundary === "turn") return c.json(result);
 				const boundary = normalizeSessionBoundaryReason(body.reason);
 				if (transcriptPath && !upload && (!result.queued || boundary === null || boundary === "clear"))

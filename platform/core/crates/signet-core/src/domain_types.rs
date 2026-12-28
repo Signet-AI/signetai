@@ -613,6 +613,68 @@ pub struct CaptureInput {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreparedLiveCaptureInput {
+    pub author: DomainWriteAuthor,
+    pub harness: String,
+    pub captured_at: String,
+    pub mode: LiveCaptureMode,
+    pub turns: Vec<PreparedLiveCaptureTurn>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreparedLiveCaptureTurn {
+    pub role: LiveCaptureRole,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LiveCaptureRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LiveCaptureMode {
+    Inline,
+    Queued,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(tag = "captured", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PreparedLiveCaptureAdmission {
+    Pending {
+        id: String,
+    },
+    Dropped {
+        id: String,
+        reason: CaptureDropReason,
+    },
+    Reserved {
+        grant: Box<PreparedLiveCaptureGrant>,
+    },
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreparedLiveCaptureGrant {
+    pub lease: LeaseWitness,
+    pub scope: DomainScope,
+    pub source: CaptureSourceVersion,
+    pub captured_at: String,
+    pub lifecycle_token: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LiveCaptureInput {
     pub author: DomainWriteAuthor,
     pub base_path: String,

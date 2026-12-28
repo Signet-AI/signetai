@@ -62,6 +62,23 @@ export function captureFixtures({ handle, now }: Context): Fixtures {
 		comparison: null,
 	});
 	return {
+		"capture.recordPreparedLiveTurn": () =>
+			payload(
+				{
+					op: "capture.recordPreparedLiveTurn",
+					input: {
+						input: {
+							author: { userId: null, credential: "local" },
+							harness: "codex",
+							capturedAt: now,
+							mode: "inline",
+							turns: [{ role: "assistant", content: "prepared" }],
+						},
+					},
+				},
+				undefined,
+				destination("ordering-prepared"),
+			),
 		"capture.dropConflictingTurn": () => {
 			const jobId = "ordering-speaker";
 			db.prepare(

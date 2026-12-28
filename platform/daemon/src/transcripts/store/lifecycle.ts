@@ -1,5 +1,12 @@
 import { withSessionArtifactLease, SessionArtifactLeaseTimeoutError } from "./artifact-lease";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import type {
+	IsolationPrincipal,
+	PreparedLiveCaptureAdmission,
+	PreparedLiveCaptureGrant,
+	PreparedLiveCaptureTurn,
+} from "@signet/core-binding";
+import { currentLogSubject } from "../../runtime/logging/subject";
 import { resolve } from "node:path";
 import { attemptAsync, resolveWorkspacePath } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
@@ -16,11 +23,10 @@ import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-li
 import {
 	dbOwnerCaptureTransition,
 	dbOwnerPlanLiveTurn,
-	dbOwnerRecordLiveTurn,
 	dbOwnerTranscriptOperation,
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
-import type { CaptureGeneration, LiveTurnDropReason } from "../capture/owner";
+import type { LiveTurnDropReason } from "../capture/owner";
 import { computeContent } from "../content/client";
 import { bypassSession, unbypassSession } from "../../sessions/tracker";
 import type { writeTranscriptAudit } from "./audit";
@@ -63,8 +69,9 @@ export type TranscriptCaptureInput = (
 			readonly input: Parameters<typeof appendCanonicalTranscriptTurns>[0] & {
 				readonly projection?: {
 					readonly author: WriteAuthor;
+					readonly principal?: IsolationPrincipal;
 					readonly transcript: string;
-					readonly commit?: CaptureGeneration;
+					readonly commit?: PreparedLiveCaptureGrant;
 					readonly queue?: boolean;
 				};
 			};
@@ -350,41 +357,60 @@ async function performCanonicalCapture(
 async function openLiveTurn(
 	capture: Extract<CanonicalCapture, { readonly kind: "turns" }>,
 	accessor: DbAccessor,
-): Promise<CaptureGeneration | null> {
+): Promise<PreparedLiveCaptureGrant | null> {
 	const projection = capture.input.projection;
 	if (!projection || projection.commit) return projection?.commit ?? null;
 	if (!capture.input.sessionKey) throw new Error("Live capture projection requires a session");
 	const author = requireWriteAuthor(projection.author);
-	const captureId = randomUUID();
-	const intent = {
-		id: `tcj_${captureId.replaceAll("-", "")}`,
-		lifecycleToken: randomUUID(),
-		agentId: capture.input.agentId,
-		harness: capture.input.harness,
-		sessionKey: capture.input.sessionKey,
-		project: capture.input.project ?? null,
-		sourceIdentity: `live-turns:${captureId}`,
-		sourceSha256: createHash("sha256").update(projection.transcript).digest("hex"),
-		transcript: projection.transcript,
-		rawTranscript: JSON.stringify({ schema: "signet.live-turns.v1", author, turns: capture.input.turns }),
-		capturedAt: capture.input.capturedAt ?? new Date().toISOString(),
-	};
-	const recorded = await dbOwnerRecordLiveTurn(
-		await getDbOwnerForAccessor(accessor),
-		{ action: "record-turn", at: new Date().toISOString(), intent, inline: projection.queue !== true, admit: false },
-		{ operation: "transcript-capture.record-turn" },
-	);
-	if (recorded === "rejected") throw new Error("Live turn intent was not recorded");
-	if (recorded === "dropped") throw new TranscriptCaptureQueuedError(intent.id, "dropped", "backlog_full");
-	if (recorded !== "inline") throw new TranscriptCaptureQueuedError(intent.id, "pending");
-	return {
-		id: intent.id,
-		lifecycleToken: intent.lifecycleToken,
-		agentId: intent.agentId,
-		sourceSha256: intent.sourceSha256,
-		sourceSizeBytes: null,
-		sourceMtimeMs: null,
-	};
+	const principal =
+		projection.principal ??
+		(author.credential === "local" && author.userId === null ? ({ kind: "local" } as const) : null);
+	if (!principal) throw new Error("Live turn capture requires an authorized principal");
+	const { agentId, sessionKey, harness } = capture.input;
+	const subject = currentLogSubject();
+	const compartmentId =
+		subject?.agentId === agentId && subject.sessionKey === sessionKey ? subject.compartmentId : null;
+	if (compartmentId === "unresolved") throw new Error("Live turn capture destination is unresolved");
+	const turns = capture.input.turns.map((turn): PreparedLiveCaptureTurn => {
+		if (turn.role !== "user" && turn.role !== "assistant") throw new Error("Invalid live capture role");
+		return { role: turn.role, content: turn.content };
+	});
+	const now = new Date().toISOString();
+	const deadlineMs = 2_000;
+	const owner = await getDbOwnerForAccessor(accessor);
+	const recorded = await owner.submit<PreparedLiveCaptureAdmission | null>(
+		{
+			kind: "domain",
+			ownerKind: "transcript_capture_transition",
+			command: {
+				op: "capture.recordPreparedLiveTurn",
+				payload: {
+					requestId: randomUUID(),
+					now,
+					deadlineMs,
+					actor: { kind: "principal", principal },
+					target: {
+						kind: "agent",
+						scope: { agentId, sessionKey, project: capture.input.project ?? null, compartmentId },
+					},
+					input: {
+						input: {
+							author,
+							harness,
+							capturedAt: capture.input.capturedAt ?? now,
+							mode: projection.queue ? "queued" : "inline",
+							turns,
+						},
+					},
+				},
+			},
+		},
+		{ lane: "write", operation: "transcript-capture.record-turn", deadlineMs },
+	).result;
+	if (!recorded) throw new Error("Live turn intent was not recorded");
+	if (recorded.captured === "dropped") throw new TranscriptCaptureQueuedError(recorded.id, "dropped", recorded.reason);
+	if (recorded.captured === "pending") throw new TranscriptCaptureQueuedError(recorded.id, "pending");
+	return recorded.grant;
 }
 
 async function commitLiveTurns(
@@ -402,7 +428,7 @@ async function commitLiveTurns(
 	try {
 		const plan = await dbOwnerPlanLiveTurn(
 			owner,
-			{ action: "plan-turn", agentId: commit.agentId, jobId: commit.id, turns: capture.input.turns },
+			{ action: "plan-turn", agentId: commit.scope.agentId, jobId: commit.lease.jobId, turns: capture.input.turns },
 			{ operation: "transcript-capture.plan-turn" },
 		);
 		if (plan.waiting && projection.commit)
@@ -411,6 +437,7 @@ async function commitLiveTurns(
 		const { outcome, rebuild } = await appendCanonicalLiveTurns(
 			{
 				...capture.input,
+				capturedAt: commit.capturedAt,
 				...(dropped ? { turns: [] } : {}),
 				replay: projection.commit !== undefined,
 				gaps: plan.gaps,
@@ -472,12 +499,12 @@ async function commitLiveTurns(
 		if (deferred === 0) throw error;
 		if (deferred === undefined)
 			logger.warn("transcripts", "Live turn stays processing until the next boot recovers it", {
-				jobId: commit.id,
+				jobId: commit.lease.jobId,
 				error: error instanceof Error ? error.message : String(error),
 			});
-		throw new TranscriptCaptureDeferredError(commit.id, error);
+		throw new TranscriptCaptureDeferredError(commit.lease.jobId, error);
 	}
-	if (dropped && !projection.commit) throw new TranscriptCaptureQueuedError(commit.id, "dropped", dropped);
+	if (dropped && !projection.commit) throw new TranscriptCaptureQueuedError(commit.lease.jobId, "dropped", dropped);
 	return true;
 }
 
