@@ -880,23 +880,7 @@ fn purge_scoped_reference_page(
             None,
         );
     }
-    let fts_limit = i64::from(limit);
-    let fts = tx.query(
-        "SELECT id FROM fts_shard_keys WHERE agent_id=?1 ORDER BY id LIMIT ?2",
-        Params::Positional(&[agent.into(), (fts_limit + 1).into()]),
-    )?;
-    if !fts.is_empty() {
-        let keys = i64::try_from(fts.len()).map_err(|_| Error::AuthorityChanged)?;
-        let members = tx.query(
-            "SELECT 1 FROM fts_shard_keys k JOIN fts_shard_members m ON m.partition_id=k.id WHERE k.agent_id=?1 LIMIT ?2",
-            Params::Positional(&[agent.into(), (fts_limit + 1).into()]),
-        )?;
-        if keys + i64::try_from(members.len()).map_err(|_| Error::AuthorityChanged)? > fts_limit {
-            return Err(Error::LimitExceeded(
-                "Agent FTS retirement requires a bounded partition sweep".into(),
-            ));
-        }
-        crate::isolation_shards::purge_fts_agent_in_tx(tx, agent)?;
+    if tx.fts_purge_agent_page(agent, limit)? {
         return set_progress(
             tx,
             permit,

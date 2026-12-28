@@ -1,7 +1,7 @@
 use crate::compartments::{self as c, query, run};
 use crate::executor::{RepairTurn, Tx};
 use crate::shard_ops::Step;
-use crate::{Error, Result, Rows, Value};
+use crate::{Error, Params, Result, Rows, Value};
 
 const PAGE: i64 = 100;
 
@@ -987,45 +987,61 @@ pub(super) fn repair(tx: &mut Tx<'_>, base: &str) -> Result<Step> {
     repair_step(tx, base, &mut RepairTurn::rows(PAGE), None)
 }
 
-fn purge_agent(tx: &mut Tx<'_>, agent: &str) -> Result<usize> {
+fn purge_agent_page(tx: &mut Tx<'_>, agent: &str, limit: i64) -> Result<Option<bool>> {
     if !exists(tx, "fts_shard_keys")? {
-        return Ok(0);
+        return Ok(None);
     }
-    let keys = query(
+    let key = query(
         &mut *tx.conn,
-        "SELECT id,base FROM fts_shard_keys WHERE agent_id=? ORDER BY id",
+        "SELECT id,base FROM fts_shard_keys WHERE agent_id=? ORDER BY id LIMIT 1",
         &[agent.into()],
     )?;
-    for i in 0..keys.len() {
-        let id = keys
-            .value(i, "id")
+    if key.is_empty() {
+        return Ok(None);
+    }
+    let id = number(&key, "id")?;
+    let base = base_name(
+        key.first("base")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("invalid_fts_admission_key"))?,
+    )?;
+    let members = query(
+        &mut *tx.conn,
+        "SELECT generation,rowid FROM fts_shard_members WHERE partition_id=? AND base=? LIMIT ?",
+        &[id.into(), base.into(), limit.into()],
+    )?;
+    for index in 0..members.len() {
+        let generation = members
+            .value(index, "generation")
             .and_then(Value::as_i64)
             .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-        let base = keys
-            .value(i, "base")
-            .and_then(Value::as_str)
-            .map(base_name)
-            .transpose()?
+        let rowid = members
+            .value(index, "rowid")
+            .and_then(Value::as_i64)
             .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-        let members = query(
-            &mut *tx.conn,
-            "SELECT generation,rowid FROM fts_shard_members WHERE partition_id=?",
-            &[id.into()],
-        )?;
-        for j in 0..members.len() {
-            let generation = members
-                .value(j, "generation")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-            let rowid = members
-                .value(j, "rowid")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-            remove(tx, base, generation, rowid)?;
-        }
-        drop_partition(tx, base, id)?;
+        remove(tx, base, generation, rowid)?;
     }
-    Ok(keys.len())
+    if !members.is_empty() {
+        return Ok(Some(false));
+    }
+    if !query(
+        &mut *tx.conn,
+        "SELECT 1 FROM fts_shard_members WHERE partition_id=? LIMIT 1",
+        &[id.into()],
+    )?
+    .is_empty()
+    {
+        return Err(invalid("invalid_fts_admission_key"));
+    }
+    let repairs = tx.execute(
+        "DELETE FROM fts_shard_repair_partitions WHERE base=?1 AND partition_id=?2 AND generation IN (SELECT generation FROM fts_shard_repair_partitions WHERE base=?1 AND partition_id=?2 LIMIT ?3)",
+        Params::Positional(&[base.into(), id.into(), limit.into()]),
+    )?.changes;
+    if repairs != 0 {
+        return Ok(Some(false));
+    }
+    drop_partition(tx, base, id)?;
+    Ok(Some(true))
 }
 
 fn prepare_fence(tx: &mut Tx<'_>, job: &str, turn: &mut RepairTurn) -> Result<bool> {
@@ -1259,7 +1275,15 @@ impl Tx<'_> {
     }
 
     pub(crate) fn fts_purge_agent(&mut self, agent: &str) -> Result<usize> {
-        purge_agent(self, agent)
+        let mut partitions = 0;
+        while let Some(dropped) = purge_agent_page(self, agent, PAGE)? {
+            partitions += usize::from(dropped);
+        }
+        Ok(partitions)
+    }
+
+    pub(crate) fn fts_purge_agent_page(&mut self, agent: &str, limit: u32) -> Result<bool> {
+        Ok(purge_agent_page(self, agent, i64::from(limit))?.is_some())
     }
 
     pub(crate) fn fts_prepare_fence(&mut self, job: &str, turn: &mut RepairTurn) -> Result<bool> {
