@@ -246,7 +246,11 @@ fn hidden_agent(tx: &mut Tx<'_>, authority: &Authority, agent_id: &str) -> Resul
     Ok(!rows(tx, &format!("{sql} LIMIT 1"), &args)?.is_empty())
 }
 
-fn require_reach(tx: &mut Tx<'_>, authority: &Authority, reach: &RequestedReach) -> Result<()> {
+pub(crate) fn require_reach(
+    tx: &mut Tx<'_>,
+    authority: &Authority,
+    reach: &RequestedReach,
+) -> Result<()> {
     let Some(agent_id) = reach_agent(reach) else {
         return match authority.kind() {
             AuthorityKind::SystemJob => Err(denied(IsolationErrorCode::Permission)),

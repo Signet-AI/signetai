@@ -8,8 +8,10 @@ use crate::isolation_admission::{CompartmentWriteScope, classifications_for_writ
 use crate::isolation_authorization::{
     Authority, require_agent_in_tx, require_permission, require_principal_in_tx, require_project,
 };
-use crate::isolation_contract::{IsolationErrorCode, IsolationPermission, IsolationPrincipal};
-use crate::isolation_scope::{ReadScope, resolve_scope_in_tx};
+use crate::isolation_contract::{
+    IsolationErrorCode, IsolationPermission, IsolationPrincipal, RequestedReach,
+};
+use crate::isolation_scope::{ReadScope, require_reach, resolve_scope_in_tx};
 use crate::{Error, Params, Result, Value};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -372,6 +374,31 @@ pub fn authorize_read_in_tx(
         && (authority.bound_agent_id().is_some() || authority.allowed_projects().is_some())
     {
         return Err(Error::Isolation(IsolationErrorCode::Permission));
+    }
+    if authority
+        .bound_agent_id()
+        .is_some_and(|id| id != header.target.agent_id)
+    {
+        return Err(Error::Isolation(IsolationErrorCode::AgentBindingConflict));
+    }
+    match &header.reader.requested_reach {
+        RequestedReach::Own { agent_id }
+        | RequestedReach::Shared { agent_id }
+        | RequestedReach::Group { agent_id, .. }
+            if *agent_id != header.target.agent_id =>
+        {
+            return Err(Error::Isolation(IsolationErrorCode::AgentNotPermitted));
+        }
+        RequestedReach::All if op != DomainOperation::ReadAgentPurge => {
+            require_reach(
+                tx,
+                &authority,
+                &RequestedReach::Own {
+                    agent_id: header.target.agent_id.clone(),
+                },
+            )?;
+        }
+        _ => {}
     }
     let scope = resolve_scope_in_tx(tx, &authority, &header.reader)?;
     let mut admitted = permit(

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	coreCall,
+	domainCall,
 	isolationCall,
 	open,
 	type CoreHandle,
@@ -158,6 +159,30 @@ const token: LegacyPrincipal = legacy("forged", {
 	permissions: ["remember", "recall", "admin"],
 });
 const host: IsolationPrincipal = { kind: "hostOperator", uid: 1000, username: "op" };
+
+test("domain reads admit only a target within the current binding and requested reach", () => {
+	const { handle } = workspace(true);
+	const bound = keyUser("u1", "k-ub", { boundAgentId: "agent-a", allowedProjects: ["p1"] });
+	const admin = user("boss", "s-boss", {
+		role: "admin",
+		compliance: true,
+		permissions: ["recall", "admin"],
+	});
+	const all: ReaderInput["requestedReach"] = { kind: "all" };
+	const ownAgent: ReaderInput["requestedReach"] = { kind: "own", agentId: "agent-a" };
+	const invoke = (principal: IsolationPrincipal, requestedReach: ReaderInput["requestedReach"], agentId: string) =>
+		domainCall(handle, "head.read", {
+			reader: { principal, requestedReach, now, projects: ["p1"] },
+			target: { agentId, project: "p1", compartmentId: null, sessionKey: null },
+			input: { revision: null, passId: null },
+		});
+	const denied = (call: () => unknown, code: string) => expect(call).toThrow(expect.objectContaining({ code }));
+	denied(() => invoke(bound, ownAgent, "agent-a"), "UNSUPPORTED");
+	denied(() => invoke(bound, ownAgent, "org-agent"), "agent_binding_conflict");
+	denied(() => invoke({ kind: "local" }, ownAgent, "agent-b"), "agent_not_permitted");
+	denied(() => invoke({ kind: "local" }, all, "agent-b"), "UNSUPPORTED");
+	denied(() => invoke(admin, all, "org-other"), "UNSUPPORTED");
+});
 
 function code(run: () => unknown): string {
 	try {
