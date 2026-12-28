@@ -931,17 +931,14 @@ test("the same request can replay its own committed document settlement after co
 	}
 });
 
-test("a capture settlement that removed its job replays only before the session generation changes", () => {
+test.each(
+	cases.filter(({ op }) => op === "capture.drop" || op === "capture.finish" || op === "capture.commitLiveTurn"),
+)("$op replays a removed job only before the session generation changes", ({ op, payload }) => {
+	if (!("requestId" in payload)) throw new Error(`Expected a capture settlement for ${op}`);
 	const handle = fixture();
 	try {
 		const db = handle.connection();
-		const op = "capture.drop";
-		const payload = {
-			...mutation,
-			actor: captureActor,
-			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
-			input: {},
-		} satisfies DomainRequests[typeof op];
+		const reply = op === "capture.commitLiveTurn" ? 0 : 1;
 		const identity = {
 			requestId: payload.requestId,
 			actor: payload.actor,
@@ -954,12 +951,12 @@ test("a capture settlement that removed its job replays only before the session 
 			payload.requestId,
 			op,
 			receiptFingerprint(op, identity),
-			pack({ sessionGeneration: 0, reply: 1 }),
+			pack({ sessionGeneration: 0, reply }),
 			handle.epoch,
 			now,
 		);
 		db.exec("DELETE FROM transcript_capture_jobs WHERE id='capture'");
-		expect(domainCall(handle, op, { ...payload, now: expiresAt })).toBe(1);
+		expect(domainCall(handle, op, { ...payload, now: expiresAt })).toBe(reply);
 		expect(() => domainCall(handle, op, { ...payload, requestId: "not-settled" })).toThrow(
 			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
 		);

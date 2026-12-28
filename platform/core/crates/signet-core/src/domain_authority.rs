@@ -35,7 +35,7 @@ pub(crate) enum DomainPolicy {
 enum ContinuationUse {
     Live,
     Settled,
-    Dropped(i64),
+    Removed(i64),
 }
 
 pub struct Permit {
@@ -166,6 +166,15 @@ fn consumes_lease(op: DomainOperation) -> bool {
     )
 }
 
+fn may_remove_capture_job(op: DomainOperation) -> bool {
+    matches!(
+        op,
+        DomainOperation::CommitLiveCaptureTurn
+            | DomainOperation::FinishCaptureJob
+            | DomainOperation::DropCaptureJob
+    )
+}
+
 impl DomainContinuation {
     fn witness(&self) -> &LeaseWitness {
         match self {
@@ -209,9 +218,9 @@ fn continuation_in_tx(
         return Err(invalid("Invalid domain lease witness"));
     }
     let rows = tx.query(sql, Params::Positional(&[lease.job_id.as_str().into()]))?;
-    if rows.is_empty() && settled_by.is_some_and(|(_, op)| op == DomainOperation::DropCaptureJob) {
+    if rows.is_empty() && settled_by.is_some_and(|(_, op)| may_remove_capture_job(op)) {
         require_writable_agent_in_tx(tx, scope)?;
-        return Ok(ContinuationUse::Dropped(capture_session_generation(
+        return Ok(ContinuationUse::Removed(capture_session_generation(
             tx, scope,
         )?));
     }
@@ -317,7 +326,7 @@ fn capture_session_generation(tx: &mut Tx<'_>, scope: &DomainScope) -> Result<i6
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DroppedSettlement {
+struct RemovedSettlement {
     session_generation: i64,
     reply: u32,
 }
@@ -365,7 +374,7 @@ pub fn record_domain_reply_in_tx(
         && let Some(continuation) = permit.continuation()
     {
         mark_settlement_in_tx(tx, continuation, request_id)?;
-        if op == DomainOperation::DropCaptureJob
+        if may_remove_capture_job(op)
             && tx
                 .query(
                     "SELECT 1 FROM transcript_capture_jobs WHERE id=?",
@@ -376,9 +385,8 @@ pub fn record_domain_reply_in_tx(
             let count = reply
                 .as_u64()
                 .and_then(|value| u32::try_from(value).ok())
-                .filter(|value| *value == 1)
                 .ok_or_else(|| invalid("Invalid removed capture settlement"))?;
-            let receipt = serde_json::to_value(DroppedSettlement {
+            let receipt = serde_json::to_value(RemovedSettlement {
                 session_generation: capture_session_generation(tx, permit.scope()?)?,
                 reply: count,
             })
@@ -431,10 +439,10 @@ pub fn replay_domain_reply_in_tx(
     receipt: serde_json::Value,
     load_grant: impl FnOnce(&mut Tx<'_>, &Permit) -> Result<serde_json::Value>,
 ) -> Result<serde_json::Value> {
-    if let ContinuationUse::Dropped(session_generation) = permit.continuation_use {
-        let result: DroppedSettlement =
+    if let ContinuationUse::Removed(session_generation) = permit.continuation_use {
+        let result: RemovedSettlement =
             serde_json::from_value(receipt).map_err(|_| Error::AuthorityChanged)?;
-        if result.session_generation != session_generation || result.reply != 1 {
+        if result.session_generation != session_generation {
             return Err(Error::AuthorityChanged);
         }
         return Ok(result.reply.into());
