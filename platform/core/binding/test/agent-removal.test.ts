@@ -268,9 +268,25 @@ test("purge begin commits a fenced job before acknowledgement and reopen", () =>
 			};
 			const continuation = {
 				...header,
+				actor: { kind: "scheduler" as const },
 				requestId: "continue-after-reopen",
 				input: { jobId, generation: 1, page: { limit: 1, cursor: "old-session" } },
 			};
+			expect(() =>
+				domainCall(restarted, "agent.purgeNext", {
+					...continuation,
+					requestId: "foreign-scheduler-purge",
+					target: { kind: "agent", scope: { ...scope, agentId: "another-agent" } },
+				}),
+			).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+			expect(() =>
+				domainCall(restarted, "agent.purgeBegin", {
+					...header,
+					actor: continuation.actor,
+					requestId: "scheduler-cannot-admit",
+					input: { jobId, removeRoster: true },
+				}),
+			).toThrow(expect.objectContaining({ code: "permission" }));
 			expect(() =>
 				domainCall(restarted, "agent.purgeNext", {
 					...continuation,

@@ -47,8 +47,22 @@ fn authorize_archive(
 }
 
 fn audit_agent(tx: &mut Tx<'_>, permit: &Permit, action: &str, id: &str) -> Result<()> {
-    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
-    if !actor.organization_mode() {
+    let (user_id, credential, organization) = if let Some(actor) = permit.principal() {
+        (
+            actor.user_id(),
+            Some(actor.credential()),
+            actor.organization_mode(),
+        )
+    } else if permit.agent_purge_worker() {
+        (
+            None,
+            Some("daemon:agent-purge"),
+            organization_agent_in_tx(tx)?.is_some(),
+        )
+    } else {
+        return Err(Error::AuthorityChanged);
+    };
+    if !organization {
         return Ok(());
     }
     tx.execute(
@@ -56,8 +70,8 @@ fn audit_agent(tx: &mut Tx<'_>, permit: &Permit, action: &str, id: &str) -> Resu
          VALUES ('aud_'||lower(hex(randomblob(16))),?,?,?,?, 'agent',?,'ok','null')",
         Params::Positional(&[
             permit.now().into(),
-            actor.user_id().into(),
-            actor.credential().into(),
+            user_id.into(),
+            credential.into(),
             action.into(),
             id.into(),
         ]),
@@ -344,11 +358,17 @@ fn exact_progress(
 ) -> Result<PurgeStatus> {
     let agent = agent_only(permit)?;
     validate_job_id(job)?;
-    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let actor = permit.principal();
+    if actor.is_none() && !permit.agent_purge_worker() {
+        return Err(Error::AuthorityChanged);
+    }
     let exists = tx.query(
-        "SELECT 1 FROM org_jobs WHERE id=?1 AND kind='agent_purge' AND created_by IS ?2
-         AND json_extract(params_json,'$.agentId')=?3",
-        Params::Positional(&[job.into(), actor.user_id().into(), agent.into()]),
+        "SELECT 1 FROM org_jobs j JOIN agent_purge_progress p ON p.job_id=j.id
+         WHERE j.id=?1 AND j.kind='agent_purge' AND (j.created_by IS ?2 OR ?4)
+           AND p.agent_id=?3 AND json_extract(j.params_json,'$.agentId')=p.agent_id
+           AND ((p.phase NOT IN ('failed','complete') AND j.status='running')
+             OR (p.phase='failed' AND j.status='incomplete') OR (p.phase='complete' AND j.status='complete'))",
+        Params::Positional(&[job.into(), actor.and_then(|actor| actor.user_id()).into(), agent.into(), i64::from(permit.agent_purge_worker()).into()]),
     )?;
     if exists.is_empty() {
         return Err(Error::AuthorityChanged);
