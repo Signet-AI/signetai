@@ -1,5 +1,5 @@
 import { attemptAsync } from "@signet/core";
-import type { PurgePhase, PurgeProgress } from "@signet/core-binding";
+import type { MaintenanceResponses, PurgeProgress } from "@signet/core-binding";
 import { operatorActor, operatorRequest } from "../../runtime/operator/jobs";
 import { invalidateAgentScopeCache } from "./agent-id";
 import { IdentityError } from "../../auth/organization-store";
@@ -8,6 +8,7 @@ import type { OperatorActor } from "../../runtime/operator/job-contract";
 import { purgeSessionTranscript } from "../../transcripts/store/purge";
 import { logger } from "../../runtime/logging/logger";
 import { reconcileAgentSources } from "../../auth/agent-access";
+import { coreOperation } from "../../db/maintenance/core-operation";
 import { getDbOwner } from "../../db/owner/runtime";
 import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
 import { agentLifecycleHeader } from "./removal";
@@ -35,22 +36,18 @@ export async function startAgentPurge(p: Principal, agentId: string, headerAgent
 	return { jobId };
 }
 
-type NativePurgeRetry = {
-	readonly jobId: string;
-	readonly phase: PurgePhase;
-	readonly removeRoster: boolean;
-};
+type NativePurgeRetry = NonNullable<MaintenanceResponses["recovery.agentPurgeRetryPlan"]>;
 
 async function nativePurgeRetryPlan(p: Principal, agentId: string): Promise<NativePurgeRetry | null> {
-	const op = "recovery.agentPurgeRetryPlan";
 	try {
-		return await (await getDbOwner()).submit<NativePurgeRetry | null>(
+		return await coreOperation(
+			await getDbOwner(),
 			{
-				kind: "startup_recovery",
-				command: { op, payload: { agentId, now: new Date().toISOString(), principal: isolationPrincipal(p) } },
+				op: "recovery.agentPurgeRetryPlan",
+				payload: { agentId, now: new Date().toISOString(), principal: isolationPrincipal(p) },
 			},
-			{ operation: op, lane: "read", deadlineMs: 5_000 },
-		).result;
+			{ lane: "read", deadlineMs: 5_000 },
+		);
 	} catch (error) {
 		if (isDbOwnerUnavailable(error)) throw new IdentityError(503, "busy");
 		if (error instanceof Error && "code" in error && error.code === "permission")

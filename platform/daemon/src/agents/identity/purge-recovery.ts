@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { attemptAsync } from "@signet/core";
 import type { DomainWriteHeader, PurgeProgress, PurgeStatus } from "@signet/core-binding";
+import { coreOperation } from "../../db/maintenance/core-operation";
 import { getDbOwner } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
 import { purgeSessionTranscript } from "../../transcripts/store/purge";
@@ -9,17 +10,14 @@ import { agentScope } from "./removal";
 type NativePurgeCheckpoint = Pick<PurgeStatus, "jobId" | "generation" | "cursor"> & { readonly agentId: string };
 
 export async function resumeAgentPurges(shouldStop: () => boolean): Promise<void> {
-	const op = "recovery.agentPurgeCheckpoints";
-	const checkpoints = await (await getDbOwner()).submit<readonly NativePurgeCheckpoint[]>(
+	const checkpoints = await coreOperation(
+		await getDbOwner(),
 		{
-			kind: "startup_recovery",
-			command: {
-				op,
-				payload: { principal: { kind: "workspaceMaintenance", operatorId: "daemon:agent-purge", local: true } },
-			},
+			op: "recovery.agentPurgeCheckpoints",
+			payload: { principal: { kind: "workspaceMaintenance", operatorId: "daemon:agent-purge", local: true } },
 		},
-		{ operation: op, lane: "read", deadlineMs: 5_000 },
-	).result;
+		{ lane: "read", deadlineMs: 5_000 },
+	);
 	await Promise.all(checkpoints.map((checkpoint) => resumeAgentPurge(checkpoint, shouldStop)));
 }
 

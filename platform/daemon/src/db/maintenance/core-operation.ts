@@ -26,6 +26,8 @@ export function maintenanceOwnerRequest(command: MaintenanceCommand): DbOwnerMai
 		case "integrity.telemetryRepair":
 			return { kind: "integrity", command };
 		case "recovery.startupStep":
+		case "recovery.agentPurgeCheckpoints":
+		case "recovery.agentPurgeRetryPlan":
 			return { kind: "startup_recovery", command };
 		case "telemetry.cliEnqueue":
 		case "telemetry.cliClaim":
