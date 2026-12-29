@@ -268,10 +268,11 @@ test("only the matching fenced agent purge can admit transcript erasure", () => 
 	try {
 		const db = handle.connection();
 		for (const agent of ["writer", "neighbor"]) {
-			db.prepare("INSERT INTO agents(id,created_at,updated_at,archived_at) VALUES(?,?,?,?)").run(agent, now, now, now);
+			db.prepare("INSERT INTO agents(id,created_at,updated_at) VALUES(?,?,?)").run(agent, now, now);
 			db.prepare(
 				"INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at) VALUES('shared',?,'alpha','test','transcript',?,?)",
 			).run(agent, now, now);
+			db.prepare("UPDATE agents SET archived_at=? WHERE id=?").run(now, agent);
 		}
 		db.prepare(
 			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('job_writer','agent_purge','running',?,?)",
