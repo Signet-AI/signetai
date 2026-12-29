@@ -1928,7 +1928,8 @@ export function runDbOwnerWorker(): void {
 			const { isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
 			if (!isTranscriptReadDb(db)) throw new Error("Transcript cleanup requires an owner transaction");
 			const { after } = job.request;
-			return withBusyRetry(() => cleanTurnRowsBatch(db, after), context);
+			const turns = db;
+			return withBusyRetry(() => cleanTurnRowsBatch(turns, after), context);
 		}
 		if (job.request.kind === "session_transcript_write")
 			return await executeSessionTranscriptWrite(job.request, context);
