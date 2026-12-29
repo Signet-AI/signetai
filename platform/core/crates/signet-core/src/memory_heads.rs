@@ -172,15 +172,26 @@ fn thread_changes(count: u64) -> Result<u32> {
 
 fn unlink_thread(tx: &mut Tx<'_>, permit: &Permit, input: &ThreadNode) -> Result<ChangedRows> {
     let scope = thread_scope(permit, input)?;
+    unlink_summary_thread(
+        tx,
+        &scope.agent_id,
+        &input.id,
+        scope.project.as_deref(),
+        scope.session_key.as_deref(),
+    )
+}
+
+pub(crate) fn unlink_summary_thread(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    summary: &str,
+    project: Option<&str>,
+    session: Option<&str>,
+) -> Result<ChangedRows> {
     let changed = tx.execute(
         "DELETE FROM memory_thread_heads WHERE agent_id=?1 AND node_id=?2
            AND (?3 IS NULL OR project=?3) AND (?4 IS NULL OR session_key=?4)",
-        Params::Positional(&[
-            scope.agent_id.as_str().into(),
-            input.id.as_str().into(),
-            scope.project.as_deref().into(),
-            scope.session_key.as_deref().into(),
-        ]),
+        Params::Positional(&[agent.into(), summary.into(), project.into(), session.into()]),
     )?;
     Ok(ChangedRows {
         changed: thread_changes(changed.changes)?,

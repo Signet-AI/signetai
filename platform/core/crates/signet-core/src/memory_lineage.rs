@@ -533,12 +533,11 @@ fn purge_summary(tx: &mut Tx<'_>, permit: &Permit, input: &SummaryDeletion) -> R
     ] {
         tx.execute(sql, Params::Positional(&[id.into()]))?;
     }
-    for sql in [
-        "DELETE FROM memory_thread_heads WHERE agent_id=?2 AND node_id=?1",
+    crate::memory_heads::unlink_summary_thread(tx, agent, id, None, None)?;
+    tx.execute(
         "DELETE FROM session_summaries WHERE id=?1 AND agent_id=?2",
-    ] {
-        tx.execute(sql, Params::Positional(&[id.into(), agent.into()]))?;
-    }
+        Params::Positional(&[id.into(), agent.into()]),
+    )?;
     Ok(ChangedRows { changed: 1 })
 }
 
@@ -1009,33 +1008,21 @@ fn compaction_head(
         (Some(p), None) => format!("project:{p}{separator}harness:{harness}"),
         (None, None) => format!("harness:{harness}"),
     };
-    let mut sample = input
-        .summary
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut units = 0;
-    let mut end = 0;
-    for (offset, ch) in sample.char_indices() {
-        units += ch.len_utf16();
-        if units <= 237 {
-            end = offset + ch.len_utf8();
-        }
-        if units > 240 {
-            break;
-        }
-    }
-    if units > 240 {
-        sample = format!("{}...", sample[..end].trim_end());
-    }
-    tx.execute("INSERT INTO memory_thread_heads (agent_id,thread_key,label,project,session_key,source_type,source_ref,harness,node_id,latest_at,sample,updated_at)
-        VALUES (?,?,?,?,?,'compaction',?,?,?,?,?,?) ON CONFLICT(agent_id,thread_key) DO UPDATE SET label=excluded.label,project=excluded.project,session_key=excluded.session_key,
-        source_type=excluded.source_type,source_ref=excluded.source_ref,harness=excluded.harness,node_id=excluded.node_id,latest_at=excluded.latest_at,sample=excluded.sample,updated_at=excluded.updated_at
-        WHERE excluded.latest_at>=memory_thread_heads.latest_at", Params::Positional(&[
-        scope.agent_id.as_str().into(),thread("|").into(),thread("#").into(),scope.project.as_deref().map_or(Value::Null,Value::from),
-        scope.session_key.as_deref().map_or(Value::Null,Value::from),scope.session_key.as_deref().map_or(Value::Null,Value::from),
-        input.harness.as_str().into(),node.into(),permit.now().into(),sample.into(),permit.now().into(),
-    ]))?;
+    crate::memory_heads::upsert_thread_in_tx(
+        tx,
+        permit,
+        &ThreadHead {
+            thread_key: thread("|"),
+            node: ThreadNode {
+                kind: ThreadNodeKind::Summary,
+                id: node.to_owned(),
+            },
+            label: thread("#"),
+            summary: String::new(),
+            latest_at: permit.now().to_owned(),
+            author_user_id: input.author.user_id.clone(),
+        },
+    )?;
     Ok(())
 }
 
