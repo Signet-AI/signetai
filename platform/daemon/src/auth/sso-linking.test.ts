@@ -34,6 +34,7 @@ async function fakeProvider() {
 	const jwk = await exportJWK(publicKey);
 	const codes = new Map<string, Person & { nonce: string }>();
 	let issued = 0;
+	let interrupt = async () => {};
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -41,6 +42,7 @@ async function fakeProvider() {
 			const { pathname: path, origin: issuer } = new URL(request.url);
 			if (path === "/jwks") return Response.json({ keys: [{ ...jwk, kid: "test-key", alg: "RS256", use: "sig" }] });
 			if (path === "/token") {
+				await interrupt();
 				const person = codes.get(new URLSearchParams(await request.text()).get("code") ?? "");
 				if (!person) return Response.json({ error: "invalid_grant" }, { status: 400 });
 				const { sub, ...claims } = person;
@@ -70,6 +72,11 @@ async function fakeProvider() {
 			const code = `code-${++issued}`;
 			codes.set(code, { ...person, nonce: query.get("nonce") ?? "" });
 			return `/api/auth/sso/callback?state=${query.get("state")}&code=${code}`;
+		},
+		whileAnswering(run: () => Promise<unknown>) {
+			interrupt = async () => {
+				await run();
+			};
 		},
 		stop: () => server.stop(true),
 	};
@@ -191,6 +198,7 @@ describe("single sign-on stays a way in for an administrator", () => {
 			const body = await refused.json();
 			expect(body.reason).toBe("sso_administrator_required");
 			expect(body.error).toContain("Settings > Profile");
+			expect(body.error).toContain("invite one who joins with a password");
 			expect(await policy()).toEqual(OPEN);
 			expect((await new Browser().signIn("admin")).status).toBe(200);
 
@@ -298,5 +306,321 @@ describe("single sign-on stays a way in for an administrator", () => {
 		});
 		expect(claimed.status).toBe(200);
 		expect((await new Browser().signIn("again")).status).toBe(200);
+	});
+});
+
+describe("people link their own single sign-on identity", () => {
+	const person = { sub: "alice-subject", email: "alice@idp.test" };
+	const EXPIRED = "/#settings/profile/link_expired";
+	let alice: Browser;
+	beforeEach(async () => {
+		alice = await invited("alice");
+	});
+	const start = (browser: Browser, password = PASSWORD) =>
+		browser.send("/api/auth/identity/link", "POST", { password });
+	const begin = async (browser: Browser): Promise<string> => {
+		const response = await start(browser);
+		expect(response.status).toBe(200);
+		return (await response.json()).url;
+	};
+	const finish = async (browser: Browser, authorizeUrl: string, answer: Person = person) =>
+		(await browser.send(provider.answer(authorizeUrl, answer))).headers.get("location");
+	const link = async (browser: Browser, answer: Person = person) => finish(browser, await begin(browser), answer);
+	const identities = () =>
+		organizationQuery(
+			statement(
+				"SELECT id,oidc_issuer AS issuer,oidc_subject AS subject FROM users WHERE oidc_subject IS NOT NULL ORDER BY id",
+				[],
+				"all",
+			),
+		);
+	const audited = (action: string) =>
+		organizationQuery(
+			statement("SELECT actor_user_id AS actor,target_id AS target FROM audit_events WHERE action=?", [action], "all"),
+		);
+	const ssoStatus = async (browser: Browser) => (await (await browser.send("/api/auth/profile")).json()).singleSignOn;
+
+	test("a locked-out administrator links from a live session and signs in again with SSO", async () => {
+		await organizationWrite([statement("UPDATE organization SET require_sso=1")]);
+		expect((await new Browser().signIn("admin")).status).toBe(403);
+		expect(await link(admin, { sub: "admin-subject", email: "admin@idp.test" })).toBe("/#settings/profile/linked");
+		const again = new Browser();
+		expect((await again.ssoSignIn({ sub: "admin-subject", email: "admin@idp.test" })).headers.get("location")).toBe(
+			"/",
+		);
+		expect((await again.whoami()).user).toMatchObject({ id: admin.id, role: "admin" });
+	});
+
+	test("linking keeps the account, its password and an audit record, and SSO reaches the same account", async () => {
+		expect(await ssoStatus(alice)).toEqual({ status: "unlinked", canUnlink: false });
+		expect(await link(alice)).toBe("/#settings/profile/linked");
+		expect(await identities()).toEqual([{ id: alice.id, issuer: provider.issuer, subject: person.sub }]);
+		expect(await ssoStatus(alice)).toEqual({ status: "linked", canUnlink: true });
+		expect(await audited("user.sso_linked")).toEqual([{ actor: alice.id, target: alice.id }]);
+		const sso = new Browser();
+		await sso.ssoSignIn(person);
+		expect((await sso.whoami()).user.id).toBe(alice.id);
+		expect((await new Browser().signIn("alice")).status).toBe(200);
+	});
+
+	test("a wrong password starts nothing, and guesses share the sign-in limit", async () => {
+		const wrong = await start(alice, "not the password");
+		expect(wrong.status).toBe(403);
+		expect(await wrong.json()).toMatchObject({ reason: "wrong_password" });
+		const statuses: number[] = [];
+		for (let guess = 0; guess < 5; guess++) statuses.push((await start(alice, "not the password")).status);
+		expect(statuses).toEqual([403, 403, 403, 403, 429]);
+		expect((await start(alice)).status).toBe(429);
+	});
+
+	test("an identity of someone else is refused without naming them, and a linked person is not switched", async () => {
+		expect(await link(alice)).toBe("/#settings/profile/linked");
+		const bob = await invited("bob");
+		expect(await link(bob)).toBe("/#settings/profile/identity_in_use");
+		expect(await ssoStatus(bob)).toEqual({ status: "unlinked", canUnlink: false });
+		const switched = await start(alice);
+		expect(switched.status).toBe(409);
+		expect(await switched.json()).toMatchObject({ reason: "already_linked" });
+		expect(await identities()).toEqual([{ id: alice.id, issuer: provider.issuer, subject: person.sub }]);
+	});
+
+	test("two people claiming one identity at once, or one person two, leave one link", async () => {
+		const bob = await invited("bob");
+		const race = await Promise.all([finish(alice, await begin(alice)), finish(bob, await begin(bob))]);
+		expect(race.sort()).toEqual(["/#settings/profile/identity_in_use", "/#settings/profile/linked"]);
+		expect(await identities()).toHaveLength(1);
+	});
+
+	test("an answer that arrives after another link of the same person does not switch the identity", async () => {
+		const url = await begin(alice);
+		await storeLink(alice.id, "first");
+		expect(await finish(alice, url)).toBe("/#settings/profile/already_linked");
+		expect(await identities()).toEqual([{ id: alice.id, issuer: provider.issuer, subject: "first" }]);
+	});
+
+	test("an answer works once", async () => {
+		const callback = provider.answer(await begin(alice), person);
+		const state = alice.cookies.get(names.state) ?? "";
+		expect((await alice.send(callback)).headers.get("location")).toBe("/#settings/profile/linked");
+		expect((await alice.send("/api/auth/identity/unlink", "POST", { password: PASSWORD })).status).toBe(200);
+		alice.cookies.set(names.state, state);
+		expect((await alice.send(callback)).status).toBe(401);
+		expect(await identities()).toEqual([]);
+	});
+
+	test("an answer counts only in the session that asked, and burns the attempt elsewhere", async () => {
+		const bob = await invited("bob");
+		const second = new Browser();
+		await second.signIn("alice");
+		for (const other of [bob, second, new Browser()]) {
+			const callback = provider.answer(await begin(alice), person);
+			other.cookies.set(names.state, alice.cookies.get(names.state) ?? "");
+			const signedIn = other.signedIn;
+			expect((await other.send(callback)).headers.get("location")).toBe(EXPIRED);
+			expect(other.signedIn).toBe(signedIn);
+			expect((await alice.send(callback)).status).toBe(401);
+		}
+		const withoutCookie = provider.answer(await begin(alice), person);
+		alice.cookies.delete(names.state);
+		expect((await alice.send(withoutCookie)).headers.get("location")).toBe("/#settings/profile/invalid_credential");
+		expect(await identities()).toEqual([]);
+	});
+
+	test("an answer is refused once the session that asked is revoked, even while the provider is answering", async () => {
+		const early = provider.answer(await begin(alice), person);
+		const session = alice.cookies.get(names.session)?.split("_").slice(2, 4).join("_") ?? "";
+		const revoke = () =>
+			organizationWrite([statement("UPDATE auth_sessions SET revoked_at='2026-01-01' WHERE id=?", [session])]);
+		provider.whileAnswering(revoke);
+		expect((await alice.send(early)).headers.get("location")).toBe("/#settings/profile/org_policy");
+		expect(await identities()).toEqual([]);
+	});
+
+	test("an answer is refused when the provider changes while it is answering", async () => {
+		const url = await begin(alice);
+		provider.whileAnswering(async () => {
+			expect((await settings({ oidc: oidc("https://next.example") })).status).toBe(200);
+		});
+		expect(await finish(alice, url)).toBe(EXPIRED);
+		expect(await identities()).toEqual([]);
+		expect(await audited("user.sso_linked")).toEqual([]);
+	});
+
+	test("administrators without a password survive a provider change the documented ways", async () => {
+		await storeLink(admin.id, "old-subject", "https://old.example");
+		await organizationWrite([
+			statement("UPDATE users SET password_hash=NULL,email='admin@idp.test' WHERE id=?", [admin.id]),
+		]);
+		expect(await ssoStatus(admin)).toEqual({ status: "other_provider", canUnlink: false });
+		const joining = { sub: "new-subject", email: "admin@idp.test" };
+		expect((await admin.send(`/api/org/users/${admin.id}`, "PATCH", { email: null })).status).toBe(200);
+		const invite = await (await admin.send("/api/org/invites", "POST", { role: "admin", groupIds: [] })).json();
+		const joined = new Browser();
+		const { ssoStartPath } = await (
+			await joined.send("/api/auth/invites/accept", "POST", {
+				token: new URL(invite.inviteUrl).pathname.split("/").pop(),
+				username: "again",
+				displayName: "Again",
+			})
+		).json();
+		const authorize = (await joined.send(ssoStartPath)).headers.get("location") ?? "";
+		expect((await joined.send(provider.answer(authorize, joining))).headers.get("location")).toBe("/");
+		const { user } = await joined.whoami();
+		expect(user.role).toBe("admin");
+
+		const withPassword = await invited("second", "admin");
+		expect(await link(withPassword, { sub: "second-subject", email: "second@idp.test" })).toBe(
+			"/#settings/profile/linked",
+		);
+		await admin.send(`/api/org/users/${user.id}/deactivate`, "POST", { mode: "keep", dryRun: false });
+		expect((await settings({ requireSso: true })).status).toBe(200);
+	});
+
+	test("an attempt expires after ten minutes", async () => {
+		const url = await begin(alice);
+		const now = Date.now();
+		const clock = spyOn(Date, "now").mockReturnValue(now + 600_001);
+		try {
+			expect(await finish(alice, url)).toBe(EXPIRED);
+		} finally {
+			clock.mockRestore();
+		}
+		expect(await identities()).toEqual([]);
+	});
+
+	test("a sign-in answer never links, and a link answer never signs in", async () => {
+		const signInUrl = await alice.ssoStart();
+		expect((await alice.send(provider.answer(signInUrl, person))).status).toBe(403);
+		expect(await identities()).toEqual([]);
+
+		const linkUrl = await begin(alice);
+		const crossed = new URL(provider.answer(signInUrl, person), "http://localhost");
+		crossed.searchParams.set("state", new URL(linkUrl).searchParams.get("state") ?? "");
+		expect((await alice.send(`${crossed.pathname}${crossed.search}`)).headers.get("location")).toBe(
+			"/#settings/profile/invalid_credential",
+		);
+		expect(await identities()).toEqual([]);
+
+		await storeLink(alice.id, person.sub);
+		const bob = await invited("bob");
+		const callback = provider.answer(await begin(bob), person);
+		const stranger = new Browser();
+		stranger.cookies.set(names.state, bob.cookies.get(names.state) ?? "");
+		await stranger.send(callback);
+		expect(stranger.signedIn).toBe(false);
+		expect((await bob.whoami()).user.id).toBe(bob.id);
+	});
+
+	test("an identity that could not sign in is not linked", async () => {
+		await settings({ oidc: { ...oidc(), allowedDomains: ["acme.test"] } });
+		expect(await link(alice)).toBe("/#settings/profile/email_domain_not_allowed");
+		expect(await link(alice, { ...person, email: "alice@acme.test", email_verified: false })).toBe(
+			"/#settings/profile/email_unverified",
+		);
+		expect(await identities()).toEqual([]);
+	});
+
+	test("only an unrestricted session of the person can link or unlink", async () => {
+		const foreign = new Browser();
+		foreign.cookies.set(names.session, `sig_ses_ses_${"a".repeat(32)}_${"b".repeat(43)}`);
+		const { secret } = await (
+			await admin.send("/api/auth/api-keys", "POST", {
+				name: "admin key",
+				permissions: ["recall", "admin"],
+				expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+			})
+		).json();
+		const bearer = (path: string, token: string) =>
+			app.request(path, {
+				method: "POST",
+				headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+				body: JSON.stringify(path.includes("identity") ? { password: PASSWORD } : {}),
+			});
+		const derived = new Browser();
+		for (const cookie of (await bearer("/api/auth/session", secret)).headers.getSetCookie()) {
+			const [name = "", value = ""] = (cookie.split(";")[0] ?? "").split("=");
+			derived.cookies.set(name, value);
+		}
+		const bound = await invited("bound");
+		await organizationWrite([
+			statement(
+				"UPDATE auth_sessions SET permission_ceiling_json=json_object('permissions',json_array('recall'),'agentId',(SELECT personal_agent_id FROM users WHERE id=?),'projects',NULL) WHERE user_id=?",
+				[bound.id, bound.id],
+			),
+		]);
+		for (const path of ["/api/auth/identity/link", "/api/auth/identity/unlink"]) {
+			expect((await foreign.send(path, "POST", { password: PASSWORD })).status).toBe(401);
+			expect((await new Browser().send(path, "POST", { password: PASSWORD })).status).toBe(401);
+			expect((await bearer(path, secret)).status).toBe(403);
+			for (const browser of [derived, bound]) {
+				const refused = await browser.send(path, "POST", { password: PASSWORD });
+				expect(refused.status).toBe(403);
+				expect(await refused.json()).toMatchObject({ reason: "permission" });
+			}
+			expect((await alice.send(path, "POST", { password: PASSWORD, userId: admin.id })).status).toBe(400);
+		}
+	});
+
+	test("unlinking needs the password and another way in, and drops provider-managed teams", async () => {
+		expect(await link(alice)).toBe("/#settings/profile/linked");
+		await organizationWrite([
+			statement("INSERT INTO groups(id,name,managed_by) VALUES('grp_idp','Provider team','idp')"),
+			statement("INSERT INTO group_members(group_id,user_id,role,managed_by) VALUES('grp_idp',?,'member','idp')", [
+				alice.id,
+			]),
+			statement("UPDATE organization SET require_sso=1"),
+		]);
+		const unlink = (password = PASSWORD) => alice.send("/api/auth/identity/unlink", "POST", { password });
+		expect(await (await unlink("not the password")).json()).toMatchObject({ reason: "wrong_password" });
+		expect(await ssoStatus(alice)).toEqual({ status: "linked", canUnlink: false });
+		const refused = await unlink();
+		expect(refused.status).toBe(409);
+		expect(await refused.json()).toMatchObject({ reason: "sso_required" });
+		await organizationWrite([statement("UPDATE organization SET require_sso=0")]);
+		expect((await unlink()).status).toBe(200);
+		expect(await identities()).toEqual([]);
+		expect(await audited("user.sso_unlinked")).toEqual([{ actor: alice.id, target: alice.id }]);
+		expect((await alice.whoami()).user.groups.map((group: { id: string }) => group.id)).toEqual(["everyone"]);
+		expect(await (await unlink()).json()).toMatchObject({ reason: "not_linked" });
+	});
+
+	test("after the provider changed, a person unlinks the old identity and links the new one", async () => {
+		await storeLink(alice.id, "old-subject", "https://old.example");
+		expect(await ssoStatus(alice)).toEqual({ status: "other_provider", canUnlink: true });
+		expect((await start(alice)).status).toBe(409);
+		expect((await alice.send("/api/auth/identity/unlink", "POST", { password: PASSWORD })).status).toBe(200);
+		expect(await link(alice)).toBe("/#settings/profile/linked");
+	});
+
+	test("requiring SSO and unlinking the only linked administrator at once cannot both pass", async () => {
+		await link(admin, { sub: "admin-subject", email: "admin@idp.test" });
+		const results = await Promise.all([
+			settings({ requireSso: true }),
+			admin.send("/api/auth/identity/unlink", "POST", { password: PASSWORD }),
+		]);
+		expect(results.map((response) => response.status).sort()).toEqual([200, 409]);
+	});
+
+	test("a refused sign-in names the step that opens the account", async () => {
+		const message = async (answer: Person) => (await (await new Browser().ssoSignIn(answer)).json()).error;
+		const email = { sub: "new-subject", email: "Alice@idp.test" };
+		await admin.send(`/api/org/users/${alice.id}`, "PATCH", { email: "alice@idp.test" });
+		const step = "sign in with your password and link single sign-on in Settings > Profile";
+		for (const allowedDomains of [[], ["idp.test"]]) {
+			await settings({ oidc: { ...oidc(), allowedDomains } });
+			expect(await message(email)).toContain(`already exists, but this sign-in is not linked to it; ${step}`);
+		}
+		await settings({ oidc: oidc() });
+		const stranger = await message({ sub: "stranger", email: "stranger@idp.test" });
+		expect(stranger).toContain(step);
+		expect(stranger).toContain("ask an administrator for an invitation");
+		await organizationWrite([statement("UPDATE organization SET require_sso=1")]);
+		expect(await message(email)).toContain(
+			"ask an administrator to turn password sign-in on and Require single sign-on off",
+		);
+		await organizationWrite([statement("UPDATE users SET password_hash=NULL WHERE id=?", [alice.id])]);
+		expect(await message(email)).toContain("PATCH /api/org/users/:id");
+		await organizationWrite([statement("UPDATE users SET status='deactivated' WHERE id=?", [alice.id])]);
+		expect(await message(email)).toContain("ask an administrator to reactivate it");
 	});
 });
