@@ -477,6 +477,54 @@ describe("staging promotion", () => {
 		}
 	});
 
+	it("settles stage rows and their vectors through the running DB owner", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-stage-owner-"));
+		const active = { provider: "ollama", model: "old-model", dimensions: 3, base_url: "http://127.0.0.1:9" } as const;
+		const staged = { ...active, model: "new-model" };
+		try {
+			await initTestDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
+			const accessor = getDbAccessor();
+			await accessor.withWriteTxAsync((db) => {
+				const now = new Date().toISOString();
+				ensureEmbeddingIndexState(db, active);
+				beginEmbeddingIndexBuild(db, staged);
+				db.exec(
+					"DROP TABLE IF EXISTS vec_embeddings_staging; CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+				);
+				db.prepare(
+					"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at) VALUES('active-stage','active-hash',zeroblob(12),3,'source_chunk','artifact:one','source evidence','default',?)",
+				).run(now);
+			});
+			const owner = await getDbOwnerForAccessor(accessor);
+			const step = () =>
+				stageEmbeddingBatch({
+					accessor,
+					owner,
+					configured: staged,
+					batchSize: 8,
+					fetchEmbedding: async () => [0, 1, 0],
+				});
+			expect(await step()).toMatchObject({ staged: 1, coverage: { ready: true } });
+			expect(
+				await accessor.withReadDbAsync((db) =>
+					db
+						.prepare(
+							"SELECT s.source_id,s.agent_id,hex(s.vector) AS vector FROM embeddings_staging s JOIN vec_embeddings_staging v ON v.id=s.id",
+						)
+						.all(),
+				),
+			).toEqual([{ source_id: "artifact:one", agent_id: "default", vector: "000000000000803F00000000" }]);
+			await accessor.withWriteTxAsync((db) => db.prepare("DELETE FROM embeddings WHERE id='active-stage'").run());
+			expect(await step()).toMatchObject({ staged: 0, coverage: { active: 0, staged: 0, ready: true } });
+			expect(
+				await accessor.withReadDbAsync((db) => db.prepare("SELECT count(*) AS n FROM vec_embeddings_staging").get()),
+			).toEqual({ n: 0 });
+		} finally {
+			await closeDbAccessor();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("swaps full index slots while retaining the previous active slot", async () => {
 		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
 		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
