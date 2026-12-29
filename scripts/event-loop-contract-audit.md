@@ -4,18 +4,18 @@ This report is generated from the deterministic migration ledger in `scripts/eve
 
 ## Current inventory
 
-- Exact ledger inventory: 562 sites
+- Exact ledger inventory: 556 sites
 - Synchronous `withWriteTx()` sites: 38
 - Synchronous `withReadDb()` sites: 44
 - Async-named DB sites: 100
 - Async-named ON-PARENT DB sites: 99
 - Async-named OFF-PARENT DB sites: 1
-- Synchronous filesystem/process sites: 380
+- Synchronous filesystem/process sites: 374
 - Compile-visible legacy DB sites remaining: 82
   - `withWriteTx`: 38
   - `withReadDb`: 44
 
-The 562-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 38 synchronous writes, 44 synchronous reads, and 100 async-named DB sites are the complete database-call inventory; 82 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 99 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
+The 556-site inventory excludes test, benchmark, generated, and `__tests__` fixtures and includes every synchronous filesystem, process, and database call, including async-named DB callbacks. The 38 synchronous writes, 44 synchronous reads, and 100 async-named DB sites are the complete database-call inventory; 82 compatibility DB operations remain transitional callers for the later migration phase. The async-named DB counts above separate the 99 ON-PARENT callbacks from the 1 OFF-PARENT callbacks. Those compatibility calls are marked with `@ts-expect-error LEGACY_SYNC_DB_ACCESS`, so the compiler reports every remaining site without forcing this phase to migrate them.
 
 ## Execution-home inventory
 
@@ -37,7 +37,7 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:auth.key.create` (withWriteTx)
 - `db:auth.key.list` (withReadDb)
 - `db:auth.key.revoke` (withWriteTx)
-- `db/maintenance/repair-actions.ts:275` (withWriteTxAsync)
+- `db/maintenance/repair-actions.ts:270` (withWriteTxAsync)
 - `db:repair.fts-consistency.read` (withReadDbAsync)
 - `db:repair.embedding-gap.read` (withReadDbAsync)
 - `db:repair.embedding-migration.read` (withReadDbAsync)
