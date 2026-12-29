@@ -367,6 +367,20 @@ describe("POST /api/diagnostics/queue/repair", () => {
 		}
 	});
 
+	it("refuses a workspace retention sweep to a project-bound admin", async () => {
+		const secret = generateSecret();
+		const config = { ...parseAuthConfig(undefined, root), mode: "team" } as const;
+		const routes = new Hono();
+		routes.use("*", createIdentityMiddleware(config, secret));
+		registerRepairRoutes(routes, { getDbAccessor: () => accessor, authConfig: config });
+		const token = createToken(secret, { sub: "retention-admin", role: "admin", scope: { project: "/fx" } }, 60);
+		const response = await routes.request("/api/repair/retention-sweep", {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}` },
+		});
+		expect(response.status).toBe(403);
+	});
+
 	it("rejects invalid action with 400", async () => {
 		const res = await app.request("/api/diagnostics/queue/repair", {
 			method: "POST",
