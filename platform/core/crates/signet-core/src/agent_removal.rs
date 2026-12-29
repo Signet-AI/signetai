@@ -2219,7 +2219,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         authorize_fail,
         fail_purge
     ),
-    domain_registration!(RetainMemoryPage, RetentionPageResult, "agent_remove"),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        RetainMemoryPage,
+        RetentionPageResult,
+        "agent_remove",
+        crate::jobs::authorize_job_retention,
+        crate::jobs::retain_job_page
+    ),
     domain_registration!(
         Read,
         DomainReadOperation,
