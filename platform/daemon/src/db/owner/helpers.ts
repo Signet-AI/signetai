@@ -231,52 +231,6 @@ export function memoryWriteDedupeSql(
 	};
 }
 
-export function completeDerivedMemoryCitationsInTx(db: WriteDb, derivedMemoryId: string, agentId: string): void {
-	const parent = prepareTypedStatement<{ compartment_id: number | null }>(
-		db,
-		"SELECT compartment_id FROM memories WHERE id=? AND agent_id=?",
-	).get(derivedMemoryId, agentId);
-	if (!parent) throw new Error("derived_memory_not_in_agent");
-	const sources = prepareTypedStatement<{ source_kind: string; source_id: string }>(
-		db,
-		"SELECT source_kind,source_id FROM derived_memory_sources WHERE derived_memory_id=? AND agent_id=?",
-	).all(derivedMemoryId, agentId);
-	const evidence = sources.map(
-		(source): CitationEvidence => ({
-			kind: citationKind(source.source_kind),
-			id: source.source_id,
-		}),
-	);
-	const compartment = evidenceCompartmentInTx(db, agentId, evidence, parent.compartment_id);
-	recordEvidenceCitationsInTx(db, { agentId, derivedKind: "memory", derivedId: derivedMemoryId, evidence });
-	db.prepare("UPDATE memories SET compartment_id=? WHERE id=? AND agent_id=?").run(
-		compartment,
-		derivedMemoryId,
-		agentId,
-	);
-	for (const [table, parentKey] of [
-		["memory_hints", "memory_id"],
-		["derived_memory_sources", "derived_memory_id"],
-	] as const)
-		db.prepare(`UPDATE ${table} SET compartment_id=? WHERE ${parentKey}=? AND agent_id=?`).run(
-			compartment,
-			derivedMemoryId,
-			agentId,
-		);
-	for (const store of ["embeddings", "embeddings_staging"] as const) {
-		const embeddings = prepareTypedStatement<{ id: string }>(
-			db,
-			`SELECT id FROM ${store} WHERE source_type='memory' AND source_id=?`,
-		).all(derivedMemoryId);
-		for (const embedding of embeddings) syncEmbeddingCompartment(db, store, embedding.id);
-	}
-}
-export function citationKind(kind: string): CitationEvidence["kind"] {
-	if (kind === "ontology_claim") return "attribute";
-	if (kind === "memory" || kind === "artifact" || kind === "transcript" || kind === "summary") return kind;
-	throw new Error(`Unsupported evidence kind: ${kind}`);
-}
-
 export function recallResultEvidenceInTx(
 	db: WriteDb,
 	agentId: string,
