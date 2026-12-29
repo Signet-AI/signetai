@@ -34,7 +34,12 @@ import type { TranscriptSkillScan, TranscriptSourceRead } from "../content/compu
 import { ClientTranscriptRefusedError, isPermanentTranscriptRefusal, statClientTranscriptFile } from "./client-file";
 import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
 import { pruneTranscriptAudit } from "../store/audit";
-import { TranscriptCapturePendingError, captureTranscriptOwned } from "../store/lifecycle";
+import {
+	TranscriptCapturePendingError,
+	captureTranscriptOwned,
+	commitSnapshotRows,
+	transcriptStorage,
+} from "../store/lifecycle";
 import { writeCanonicalTranscriptFromSnapshot } from "./capture";
 import {
 	TranscriptLockTimeoutError,
@@ -688,38 +693,53 @@ async function processTranscriptCaptureJob(
 	}
 	const sourceBacked = Boolean(job.transcriptPath);
 	const uploadedSnapshot = job.transcriptPath?.startsWith("signet-upload:") ?? false;
+	const noise = isNoiseSession({
+		project: job.project,
+		sessionKey: job.sessionKey,
+		sessionId: job.sessionId,
+		harness: job.harness,
+	});
+	const writesSession = (source: ResolvedTranscript): boolean =>
+		!noise &&
+		job.sessionKey !== null &&
+		(uploadedSnapshot || !sourceBacked || !source.sessionCompleted || job.previouslyCompleted);
+	const storesRows =
+		job.sessionKey !== null &&
+		(await transcriptStorage(await getDbOwnerForAccessor(dbAccessor), {
+			agentId: job.agentId,
+			sessionKey: job.sessionKey,
+		})) !== "text";
+	const completedAt = job.endedAt ?? (uploadedSnapshot ? undefined : job.capturedAt);
+	const identity = {
+		basePath,
+		agentId: job.agentId,
+		harness: job.harness,
+		sessionKey: job.sessionKey,
+		sessionId: job.sessionId,
+		capturedAt: job.capturedAt,
+	};
 	const write = (source: ResolvedTranscript, toolOutput: boolean): Promise<string | null> =>
 		writeCanonicalTranscriptFromSnapshot({
-			basePath,
-			agentId: job.agentId,
-			harness: job.harness,
-			sessionKey: job.sessionKey,
-			sessionId: job.sessionId,
+			...identity,
 			project: job.project,
 			...("raw" in source ? { rawTranscript: source.raw } : { sourceEvidence: source.sourceEvidence }),
 			toolOutput,
 			transcript: source.snapshot,
 			prepared: { snapshot: source.snapshot, sourceFormat: source.sourceFormat },
 			signal,
-			capturedAt: job.capturedAt,
 			transcriptPath: job.transcriptPath ?? undefined,
 			preserveExistingSession: source.sessionCompleted || job.previouslyCompleted,
 			replaceSourceSnapshot: uploadedSnapshot,
-			projection: isNoiseSession({
-				project: job.project,
-				sessionKey: job.sessionKey,
-				sessionId: job.sessionId,
-				harness: job.harness,
-			})
+			projection: noise
 				? undefined
 				: {
-						writeSession: uploadedSnapshot || !sourceBacked || !source.sessionCompleted || job.previouslyCompleted,
-						completedAt: job.endedAt ?? (uploadedSnapshot ? undefined : job.capturedAt),
+						writeSession: writesSession(source) && !storesRows,
+						completedAt,
 						endedAt: job.endedAt,
 						capturedAt: job.endedAt ?? job.capturedAt,
 						preserveExistingContent: !uploadedSnapshot,
 						fromStoredContent: source.fromStoredContent,
-						index: true,
+						index: !storesRows,
 					},
 		});
 	let written = await write(resolved, false);
@@ -735,20 +755,46 @@ async function processTranscriptCaptureJob(
 			`canonical transcript mismatch: retained JSONL is richer or divergent for session ${job.sessionKey ?? job.sessionId}`,
 		);
 	}
-	if (
-		isNoiseSession({
-			project: job.project,
-			sessionKey: job.sessionKey,
-			sessionId: job.sessionId,
-			harness: job.harness,
-		})
-	) {
+	const text = written;
+	const deriveFromSnapshot = async (): Promise<TranscriptCaptureResult> => {
+		if (storesRows && !noise)
+			await indexCanonicalTranscriptJsonl({
+				agentId: job.agentId,
+				sessionId: job.sessionId,
+				sessionKey: job.sessionKey,
+				project: job.project,
+				harness: job.harness,
+				capturedAt: job.capturedAt,
+				startedAt: null,
+				endedAt: job.endedAt,
+				transcript: text,
+				signal,
+			});
 		const auditPath = await writeCaptureAudit(basePath, job, resolved);
 		await scanCaptureSkills(job, resolved, signal);
 		return captureResult(auditPath, resolved);
-	}
-	const auditPath = await writeCaptureAudit(basePath, job, resolved);
-	await scanCaptureSkills(job, resolved, signal);
+	};
+	const derived = await deriveFromSnapshot().catch((error: unknown) => {
+		if (interruptedBy(signal, error)) throw error;
+		return { error };
+	});
+	const result = "error" in derived ? null : derived;
+	const stored =
+		storesRows && writesSession(resolved)
+			? await commitSnapshotRows(
+					dbAccessor,
+					{
+						job: captureGeneration(job),
+						identity: { ...identity, sourceFormat: resolved.sourceFormat },
+						text,
+						mode: resolved.fromStoredContent ? "keep" : uploadedSnapshot ? "replace" : "merge",
+						settlement: { kind: "snapshot", capturedAt: job.endedAt ?? job.capturedAt, completedAt, result },
+					},
+					signal,
+				)
+			: undefined;
+	if ("error" in derived) throw derived.error;
+	if (noise) return derived;
 	logger.debug("transcripts", "Transcript capture job completed", {
 		jobId: job.id,
 		harness: job.harness,
@@ -756,7 +802,7 @@ async function processTranscriptCaptureJob(
 		path: canonicalTranscriptRelativePath(job.harness),
 		transcriptPath: canonicalTranscriptRelativePath(job.harness),
 	});
-	return { ...captureResult(auditPath, resolved), supersedesLiveIndex: true };
+	return stored === "stored" ? null : { ...derived, supersedesLiveIndex: true };
 }
 
 function captureGeneration(job: TranscriptCaptureJobRow) {
