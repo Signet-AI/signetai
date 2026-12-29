@@ -287,6 +287,11 @@ The maintenance worker converts sessions stored as one text
   discarded because the text is checked again before the switch. The row cleanup
   also deletes them, and has no lease on the head to look at, so the worker tells it which
   session it is converting (`converting` in `cleanTurnRowsBatch`).
+- **A session with an unfinished hook upload is not converted.** An upload replaces only
+  what was said before it was declared. Converted rows have no capture times, so an upload
+  delivered after the switch would erase live turns stored since its declaration. This is
+  checked when a session is chosen and again in every step, including the switch.
+  Unlike other capture jobs, there is no limit after which the worker tries anyway.
 - **A refused session keeps its text.** The reason is a part without a role, tied to the
   hash and time of the text, so it is tried again only after the text changed. Text over
   the 256 MiB limit is refused, because the row writers accept no turn above it and the
