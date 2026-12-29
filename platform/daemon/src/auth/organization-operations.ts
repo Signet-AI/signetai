@@ -24,6 +24,7 @@ import {
 	usernameSchema,
 	displayNameSchema,
 	emailInUseSql,
+	lastLinkedAdministratorSql,
 	organizationLink,
 	personalAgentStatements,
 	readBoundKey,
@@ -32,6 +33,7 @@ import {
 	sourceSessionBinding,
 	readUser,
 	requireEmailFree,
+	requireOtherLinkedAdministrator,
 	type SessionRow,
 	secret,
 	sessionMaterial,
@@ -915,6 +917,8 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 	const claimed = data.email && addressChanged ? data.email : null;
 	if (claimed) await requireEmailFree(claimed, userId);
 	const free = emailInUseSql(claimed, userId);
+	const demotes = data.role !== undefined && data.role !== "admin";
+	const last = lastLinkedAdministratorSql(userId);
 	await organizationWrite(
 		[
 			...(addressChanged
@@ -922,7 +926,7 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 				: []),
 			{
 				...statement(
-					`UPDATE users SET role = COALESCE(?,role),compliance = COALESCE(?,compliance),display_name = COALESCE(?,display_name),email = CASE WHEN ? THEN ? ELSE email END,updated_at = ? WHERE id = ? AND NOT ${free.sql}`,
+					`UPDATE users SET role = COALESCE(?,role),compliance = COALESCE(?,compliance),display_name = COALESCE(?,display_name),email = CASE WHEN ? THEN ? ELSE email END,updated_at = ? WHERE id = ? AND NOT ${free.sql} AND NOT (? AND ${last.sql})`,
 					[
 						data.role ?? null,
 						data.compliance === undefined ? null : Number(data.compliance),
@@ -932,6 +936,8 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 						new Date().toISOString(),
 						userId,
 						...free.args,
+						Number(demotes),
+						...last.args,
 					],
 				),
 				requireChanges: true,
@@ -939,7 +945,10 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 			auditStatement(p, "user.updated", "user", userId),
 		],
 		409,
-	);
+	).catch(async (error: unknown) => {
+		if (demotes) await requireOtherLinkedAdministrator(userId);
+		throw error;
+	});
 	return { user: await readUser(userId).then((u) => (u ? userView(u) : null)) };
 }
 export async function changePassword(principal: Principal | undefined, input: unknown) {
