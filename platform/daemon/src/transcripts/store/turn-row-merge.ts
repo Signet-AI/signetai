@@ -66,7 +66,7 @@ function isCanonicalPrefix(keys: readonly TurnKey[], turns: readonly TranscriptT
 	let offset = 0;
 	for (const [i, key] of keys.entries()) {
 		const turn = turns[i];
-		if (!turn || key.digest !== turnDigest(turn) || (!identical && !turn.content)) return false;
+		if (!turn || key.digest !== turnDigest(turn)) return false;
 		if (i > 0 && snapshot[offset++] !== "\n") return false;
 		if (!snapshot.startsWith(LABEL[turn.role], offset)) return false;
 		offset += LABEL[turn.role].length;

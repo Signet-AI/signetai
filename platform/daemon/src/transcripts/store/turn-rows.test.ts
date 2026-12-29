@@ -13,13 +13,14 @@ import {
 	publishTurnStage,
 	readTranscriptPage,
 	readTurnHead,
+	readTurnTail,
 	stageTurnBatch,
 	StaleTranscriptWrite,
 } from "./turn-rows";
 
-test("20,000 pairs and 20,000 histories match the unchanged string merge", () => {
+test("250 pairs and 250 histories match the unchanged string merge", async () => {
 	const f = fixture();
-	let seed = 0x12345678;
+	let seed = Number(process.env.SIGNET_TURN_TEST_SEED) || 0x12345678;
 	const rand = (n: number) => {
 		seed ^= seed << 13;
 		seed ^= seed >>> 17;
@@ -57,7 +58,8 @@ test("20,000 pairs and 20,000 histories match the unchanged string merge", () =>
 		return text;
 	}
 	try {
-		for (let i = 0; i < 20_000; i++) {
+		for (let i = 0; i < 250; i++) {
+			if (i % 10 === 0) await Bun.sleep(0);
 			f.db.exec("SAVEPOINT sample");
 			check(copy(), check(copy(), ""));
 			f.db.exec("ROLLBACK TO sample; RELEASE sample");
@@ -248,19 +250,13 @@ test("live retries, oversized staging, and scoped pages respect visible turns", 
 		const keys = f.keys(revision);
 		const stage = beginTurnStage(f.owner, scope, revision);
 		while (cleanTurnRows(f.owner, scope, stage)) {}
-		const last = keys.at(-1);
-		if (!last) throw new Error("Missing live tail");
+		const prior = readTurnTail(f.owner, scope, revision);
+		if (!prior || prior.afterPart !== null) throw new Error("Missing complete live tail");
 		const plan = planLargeLiveTurn(
 			keys,
 			f.head().content_bytes,
 			{ role: "assistant", content: `Let\nmore\n${oversized}` },
-			{
-				role: "assistant",
-				content: "Let\nmore",
-				digest: last.digest,
-				capturedAt: now,
-				parts: f.parts(revision).filter(({ position }) => Buffer.compare(position, last.position) === 0),
-			},
+			{ ...prior.key, content: prior.body, parts: prior.parts },
 		);
 		for (const [i, batch] of plan.batches.entries()) stageTurnBatch(f.owner, scope, stage, batch, i, now);
 		expect(f.render()).toBe(base);

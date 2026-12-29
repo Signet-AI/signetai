@@ -7,6 +7,7 @@ import {
 	deleteTurnRows,
 	publishTurnStage,
 	readTranscriptPage,
+	readTurnTail,
 	seekTranscriptByte,
 	stageTurnBatch,
 } from "./turn-rows";
@@ -41,7 +42,10 @@ test("owner queries use indexes before and after ANALYZE", () => {
 			readTranscriptPage(f.owner, scope, revision, dir, 3, null, first.position);
 		}
 		const { stage, plan } = f.prepare(`User: prepended\n${f.render()}`);
-		for (const [i, batch] of plan.batches.entries()) stageTurnBatch(f.owner, scope, stage, batch, i, now);
+		stageTurnBatch(f.owner, scope, stage, { retire: [{ position: first.position, part: 0 }], insert: [] }, 0, now);
+		for (const [i, batch] of plan.batches.entries()) stageTurnBatch(f.owner, scope, stage, batch, i + 1, now);
+		readTurnTail(f.owner, scope, revision);
+		readTurnTail(f.owner, scope, revision, 0);
 		beginTurnStage(f.owner, scope, revision);
 		appendTranscriptTurn(f.owner, scope, revision, { role: "assistant", content: "one" }, now);
 		appendTranscriptTurn(f.owner, scope, f.head().turn_revision, { role: "assistant", content: "one\ntwo" }, now);
@@ -58,14 +62,20 @@ test("owner queries use indexes before and after ANALYZE", () => {
 				f.merge(Array.from({ length: 510 }, (_, i) => `User: stats-${i}`).join("\n"));
 				f.db.exec("ANALYZE");
 			}
+			let retirePlans = 0;
 			for (const { query, args } of f.sql)
 				for (const row of f.db.query<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`).all(...args)) {
+					if (/^UPDATE session_transcript_turns .*retired=\? WHERE .*position=\?/.test(query)) {
+						retirePlans++;
+						expect(row.detail).toMatch(/idx_session_transcript_turns_position .*position=\?/);
+					}
 					if (
 						/\bSCAN\s+(session_transcript_turns|session_transcripts)\b/.test(row.detail) ||
 						/USE TEMP B-TREE/.test(row.detail)
 					)
 						throw new Error(`${row.detail}: ${query}`);
 				}
+			expect(retirePlans).toBe(2);
 		}
 		expect(f.sql.length).toBeGreaterThan(20);
 	} finally {

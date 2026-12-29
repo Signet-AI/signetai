@@ -75,6 +75,13 @@ function requireHead(db: TurnDb, scope: TurnScope, revision: number, token?: str
 	return head;
 }
 
+function readCleanupHead(db: TurnDb, scope: TurnScope) {
+	const head = readTurnHead(db, scope);
+	if (!head && db.prepare(`SELECT 1 FROM session_transcripts WHERE ${KEY}`).get(...key(scope)))
+		throw new StaleTranscriptWrite("Transcript cleanup scope changed");
+	return head;
+}
+
 export function readTurnKeys(db: TurnDb, scope: TurnScope, revision: number, after: Uint8Array | null) {
 	return db.transaction(() => {
 		const head = requireHead(db, scope, revision);
@@ -263,7 +270,7 @@ function cleanParts(
 
 export function cleanTurnRows(db: TurnDb, scope: TurnScope, stage?: Stage): boolean {
 	return db.transaction(() => {
-		const head = stage ? requireHead(db, scope, stage.revision, stage.token) : readTurnHead(db, scope);
+		const head = stage ? requireHead(db, scope, stage.revision, stage.token) : readCleanupHead(db, scope);
 		if (head?.turn_storage !== 1 || (stage ? stageProgress(head.turn_staging) !== -1 : head.turn_staging !== null))
 			return false;
 		const { turn_revision: rev, turn_canceled: canceled } = head;
@@ -301,7 +308,7 @@ export function stageTurnBatch(db: TurnDb, scope: TurnScope, stage: Stage, batch
 		const revision = stage.revision + 1;
 		const retire = prepareTypedStatement<{ bytes: number }>(
 			db,
-			`UPDATE session_transcript_turns SET retired=? WHERE ${KEY} AND position=? AND part=? AND ${VISIBLE} RETURNING octet_length(content) AS bytes`,
+			`UPDATE session_transcript_turns INDEXED BY idx_session_transcript_turns_position SET retired=? WHERE ${KEY} AND position=? AND part=? AND ${VISIBLE} RETURNING octet_length(content) AS bytes`,
 		);
 		for (const { position, part } of batch.retire) {
 			const row = retire.get(revision, ...key(scope), position, part, ...visible(head));
@@ -325,6 +332,35 @@ export function publishTurnStage(db: TurnDb, scope: TurnScope, stage: Stage, pla
 	})();
 }
 
+function tailKey(db: TurnDb, scope: TurnScope, head: Head) {
+	return prepareTypedStatement<TurnKey & { role: TranscriptTurn["role"]; capturedAt: string | null }>(
+		db,
+		`SELECT position,role,captured_at AS capturedAt,lower(hex(turn_hash)) AS digest FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_keys WHERE ${KEY} AND part=0 AND ${VISIBLE} ORDER BY position DESC LIMIT 1`,
+	).get(...key(scope), ...visible(head));
+}
+
+export function readTurnTail(db: TurnDb, scope: TurnScope, revision: number, afterPart = -1) {
+	if (!Number.isSafeInteger(afterPart) || afterPart < -1) throw new RangeError("Invalid tail part cursor");
+	return db.transaction(() => {
+		const head = requireHead(db, scope, revision);
+		const tail = tailKey(db, scope, head);
+		if (!tail) return undefined;
+		const limit = BATCH_BYTES / PART_BYTES;
+		const rows = prepareTypedStatement<{ part: number; content: string }>(
+			db,
+			`SELECT part,content FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${KEY} AND position=? AND part>? AND ${VISIBLE} ORDER BY part LIMIT ${limit}`,
+		).all(...key(scope), tail.position, afterPart, ...visible(head));
+		return {
+			key: tail,
+			parts: rows.map(({ part, content }) => ({ position: tail.position, part, bytes: Buffer.byteLength(content) })),
+			body: rows
+				.map(({ part, content }) => (part === 0 ? content.slice(1 + LABEL[tail.role].length) : content))
+				.join(""),
+			afterPart: rows.length === limit ? (rows.at(-1)?.part ?? null) : null,
+		};
+	})();
+}
+
 export function appendTranscriptTurn(
 	db: TurnDb,
 	scope: TurnScope,
@@ -338,10 +374,7 @@ export function appendTranscriptTurn(
 		const turn = normalizeTurn(raw);
 		const next = encodeTurn(turn);
 		if (next.bytes > LIVE_BYTES) throw new RangeError("Transcript turn requires staging");
-		const tail = prepareTypedStatement<TurnKey & { role: TranscriptTurn["role"]; capturedAt: string | null }>(
-			db,
-			`SELECT position,role,captured_at AS capturedAt,lower(hex(turn_hash)) AS digest FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_keys WHERE ${KEY} AND part=0 AND ${VISIBLE} ORDER BY position DESC LIMIT 1`,
-		).get(...key(scope), ...visible(head));
+		const tail = tailKey(db, scope, head);
 		const page =
 			!exact && turn.role === "assistant" && tail?.role === turn.role && tail.digest !== next.digest
 				? readPage(db, scope, head, false, LIVE_BYTES + 1, null, tail.position)
@@ -366,12 +399,9 @@ export function appendTranscriptTurn(
 		const [position] = positionsBetween(end?.position ?? null, null, 1);
 		if (!position) throw new Error("Missing append position");
 		if (oldBytes && tail)
-			db.prepare(`UPDATE session_transcript_turns SET retired=? WHERE ${KEY} AND position=? AND ${VISIBLE}`).run(
-				now,
-				...key(scope),
-				tail.position,
-				...visible(head),
-			);
+			db.prepare(
+				`UPDATE session_transcript_turns INDEXED BY idx_session_transcript_turns_position SET retired=? WHERE ${KEY} AND position=? AND ${VISIBLE}`,
+			).run(now, ...key(scope), tail.position, ...visible(head));
 		insert(db, scope, now, turnParts(next, position), at);
 		advance(
 			db,
@@ -390,7 +420,7 @@ export function appendTranscriptTurn(
 
 export function deleteTurnRows(db: TurnDb, scope: TurnScope): boolean {
 	return db.transaction(() => {
-		const head = readTurnHead(db, scope);
+		const head = readCleanupHead(db, scope);
 		if (!head || head.turn_storage === 0) return false;
 		if (head.turn_storage === 1) {
 			db.prepare(

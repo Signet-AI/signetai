@@ -5,14 +5,14 @@ export const PART_BYTES = 64 * 1024;
 const PART_MIN_BYTES = PART_BYTES / 2;
 export const BATCH_BYTES = 1024 * 1024;
 export const BATCH_ROWS = 24;
-export const LIVE_BYTES = Math.min(7 * PART_BYTES, Math.floor(BATCH_ROWS / 2) * PART_MIN_BYTES);
+export const LIVE_BYTES = Math.floor(BATCH_ROWS / 2) * PART_MIN_BYTES;
 export const LABEL = { user: "User: ", assistant: "Assistant: ", unknown: "" } as const;
 
 export function turnDigest({ role, content }: TranscriptTurn): string {
 	return createHash("sha256").update(role).update("\0").update(content).digest("hex");
 }
 
-export function fragmentTurn(text: Buffer): string[] {
+function fragmentTurn(text: Buffer): string[] {
 	const parts: string[] = [];
 	for (let start = 0; start < text.length; ) {
 		let end = Math.min(start + PART_BYTES, text.length);
