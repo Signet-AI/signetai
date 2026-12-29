@@ -114,6 +114,13 @@ test("queued transcript deletion uses the remaining owner deadline and resumes",
 		});
 		await ready;
 		const input = { basePath: root, agentId: "agent-a", sessionKey: "budget-delete", hard: false, changedBy: "test" };
+		expect(
+			await dbOwnerTranscriptOperation(
+				owner,
+				{ kind: "session_transcript_delete", input },
+				{ operation: "test.prefix", lane: "write", deadlineMs: 5000 },
+			),
+		).toMatchObject({ status: "pending", counts: { transcripts: 1 } });
 		const blocker = owner.submit(
 			{ kind: "session_transcript_delete", input },
 			{ operation: "test.blocker", lane: "write", deadlineMs: 5000 },
@@ -216,7 +223,7 @@ for (const target of ["session", "source"] as const)
 			const rows =
 				"SELECT agent_id,count(*) AS parts FROM session_transcript_turns GROUP BY agent_id ORDER BY agent_id";
 			expect(await read(rows)).toEqual([
-				{ agent_id: "agent-a", parts: target === "session" ? 32 : 56 },
+				{ agent_id: "agent-a", parts: 32 },
 				{ agent_id: "agent-b", parts: 1 },
 			]);
 			await owner.close();

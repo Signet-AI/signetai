@@ -9,6 +9,8 @@ import {
 	serializeCompletedTranscriptMessages,
 } from "./commit";
 import { signetExportV1Adapter } from "./adapter";
+import { BATCH_BYTES, BATCH_ROWS, PART_BYTES } from "../store/turn-parts";
+import { z } from "zod";
 
 function uploadTables(db: Database): void {
 	db.exec(`
@@ -37,6 +39,12 @@ const record = (agent_id: string, content = "  exact\n\ntext  ") =>
 		],
 	});
 
+function addParts(db: ReturnType<typeof openConnection>, sessionKey: string, count: number, bytes: number): void {
+	db.prepare(
+		"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO session_transcript_turns(agent_id,session_key,position,part,revision,retired,role,turn_hash,content) SELECT 'agent-a',?,x'01',i,2,NULL,'user',NULL,char(10)||printf('%.*c',?,'x') FROM n",
+	).run(count, sessionKey, bytes);
+}
+
 describe("transcript import invariants", () => {
 	test("pending upload journal cleanup does not inflate the source purge count", () => {
 		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
@@ -51,16 +59,56 @@ describe("transcript import invariants", () => {
 			db.prepare(
 				"INSERT INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES ('agent-a',?,0,'hook-upload','detached-upload')",
 			).run(commit.canonicalKey);
+			addParts(db, commit.canonicalKey, 30, 1);
 			const first = db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
 			expect(first).toBe(0);
 			expect(db.prepare("SELECT turn_storage FROM session_transcripts").all()).toEqual([{ turn_storage: 2 }]);
-			expect(db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))()).toBe(0);
-			expect(db.prepare("SELECT COUNT(*) AS n FROM session_transcript_turns").get()).toEqual({ n: 0 });
+			expect(db.prepare("SELECT COUNT(*) AS n FROM session_transcript_turns").get()).toEqual({ n: 33 - BATCH_ROWS });
 			expect(db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))()).toBe(1);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM session_transcript_turns").get()).toEqual({ n: 0 });
 			expect(db.prepare("SELECT session_key FROM session_transcripts").all()).toEqual([]);
 			expect(db.prepare("SELECT state FROM transcript_import_conversations").get()).toEqual({ state: "committed" });
 			expect(db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))()).toBe(1);
 			expect(db.prepare("SELECT state FROM transcript_import_conversations").get()).toEqual({ state: "removed" });
+		} finally {
+			db.close();
+		}
+	});
+	test.each([
+		["rows", 20, 1],
+		["bytes", 15, PART_BYTES - 1],
+	] as const)("one source purge step stays inside one batch of %s across sessions", (_name, parts, bytes) => {
+		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+		try {
+			for (let i = 0; i < 5; i++) {
+				const commit = buildCompletedTranscriptCommit(record("agent-a"), {
+					author: { userId: null, credential: "local" },
+					agentId: "agent-a",
+					sourceId: "source-a",
+					sourceRecordId: `record-${i}`,
+				});
+				commitCompletedTranscriptBatchInTx(db, [{ ...commit, canonicalKey: `s${i}`, externalIdentity: `e${i}` }]);
+				addParts(db, `s${i}`, parts, bytes);
+			}
+			const stored = () =>
+				z
+					.object({ rows: z.number(), bytes: z.number() })
+					.parse(
+						db
+							.prepare(
+								"SELECT COUNT(*) AS rows,COALESCE(SUM(octet_length(content)),0) AS bytes FROM session_transcript_turns",
+							)
+							.get(),
+					);
+			for (let before = stored(); before.rows; ) {
+				db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
+				const after = stored();
+				expect(after.rows).toBeLessThan(before.rows);
+				expect(before.rows - after.rows).toBeLessThanOrEqual(BATCH_ROWS);
+				expect(before.bytes - after.bytes).toBeLessThanOrEqual(BATCH_BYTES);
+				before = after;
+			}
+			expect(db.prepare("SELECT session_key FROM session_transcripts").all()).toEqual([]);
 		} finally {
 			db.close();
 		}
@@ -107,7 +155,7 @@ describe("transcript import invariants", () => {
 			expect(db.prepare("SELECT session_key FROM hook_transcript_uploads WHERE id = 'removed'").all()).toEqual([]);
 			expect(
 				db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id IN ('removed','aliased')").get(),
-			).toEqual({ count: 80 });
+			).toEqual({ count: 48 });
 			for (let i = 0; i < 20; i++) {
 				db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
 				if (

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient, type DbOwnerClient } from "../../../db/owner/client";
-import { dbOwnerCaptureTransition, dbOwnerReadTranscript } from "../../../db/owner/runtime";
+import { dbOwnerCaptureTransition, dbOwnerReadTranscript, dbOwnerTranscriptOperation } from "../../../db/owner/runtime";
 import type { DbOwnerRequest } from "../../../db/owner/protocol";
 import type { TranscriptDeleteResult } from "../../store/lifecycle";
 import { canonicalSessionText, type TranscriptTurn, type TurnRebuild } from "../../store/jsonl";
@@ -215,8 +215,11 @@ export async function rowOwner() {
 	async function purge(session: Session): Promise<void> {
 		const input = { basePath: root, ...session, hard: false, changedBy: "test" };
 		for (let pass = 0; pass < 200; pass++) {
-			const result = await current.submit<TranscriptDeleteResult>({ kind: "session_transcript_delete", input }, write)
-				.result;
+			const result = await dbOwnerTranscriptOperation<TranscriptDeleteResult>(
+				current,
+				{ kind: "session_transcript_delete", input },
+				write,
+			);
 			if (result.status === "complete") return;
 			if (result.status !== "pending") throw new Error(`Purge was ${result.status}`);
 		}

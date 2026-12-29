@@ -21,6 +21,7 @@ import {
 	readTurnKeys,
 	readTurnParts,
 	stageTurnBatch,
+	turnDeleteBudget,
 	type Plan,
 	type Stage,
 	type StoredPart,
@@ -794,6 +795,7 @@ export function purgeTranscriptImportSourceInTx(db: WriteDb, agentId: string | u
 	const partitioned = db
 		.prepare("SELECT 1 FROM pragma_table_info('transcript_import_conversations') WHERE name='compartment_id'")
 		.get();
+	const budget = turnDeleteBudget();
 	for (const conversation of conversations) {
 		const owned = prepareTypedStatement<{ turn_storage: number; compartment_id: number | null }>(
 			db,
@@ -841,11 +843,15 @@ export function purgeTranscriptImportSourceInTx(db: WriteDb, agentId: string | u
 					if (!isTranscriptReadDb(db))
 						throw new Error("Transcript source deletion requires the DB owner's transaction");
 					if (
-						deleteTurnRows(db, {
-							agentId: conversation.agent_id,
-							sessionKey: conversation.canonical_key,
-							compartmentId: owned.compartment_id,
-						})
+						deleteTurnRows(
+							db,
+							{
+								agentId: conversation.agent_id,
+								sessionKey: conversation.canonical_key,
+								compartmentId: owned.compartment_id,
+							},
+							budget,
+						)
 					)
 						return changed;
 					changed++;

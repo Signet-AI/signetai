@@ -122,6 +122,42 @@ test("a stage of a session that never published leaves no trace once its job is 
 	);
 });
 
+test.each(["batch", "publish"])(
+	"maintenance before the %s of a first stage leaves the stage of a live job whole",
+	async (step) => {
+		const job = await rows.addJob(session, "live");
+		let cleaned = 0;
+		rows.intercept(async (request) => {
+			if (step === "batch" ? !isBatch(request, 1) : !isPublish(request)) return;
+			cleaned++;
+			await rows.clean();
+		});
+		expect(await rows.live(job, large)).toBe("stored");
+		expect(cleaned).toBe(1);
+		expect(await rows.text(session)).toBe(canonicalSessionText(large));
+	},
+);
+
+test("maintenance removes the hidden first stage of a job whose lease has ended", async () => {
+	const job = await rows.addJob(session, "live");
+	rows.intercept(async (request) => {
+		if (isPublish(request)) throw new Error("stopped before publishing");
+	});
+	await expect(rows.live(job, large)).rejects.toThrow("stopped before publishing");
+	rows.intercept(undefined);
+	expect(await rows.all("SELECT turn_storage,turn_revision FROM session_transcripts")).toEqual([
+		{ turn_storage: 2, turn_revision: 0 },
+	]);
+	await rows.recover();
+	await rows.clean();
+	expect(await rows.all("SELECT 1 FROM session_transcripts UNION ALL SELECT 1 FROM session_transcript_turns")).toEqual(
+		[],
+	);
+	await release(job);
+	expect(await rows.live(job, large)).toBe("stored");
+	expect(await rows.text(session)).toBe(canonicalSessionText(large));
+});
+
 test("a small live turn takes over a first stage that was abandoned half cleaned", async () => {
 	const job = await rows.addJob(session, "live");
 	rows.intercept(async (request) => {

@@ -41,6 +41,8 @@ export type PlanSummary = PlanHead & { batchCount: number };
 export type Batch = { retire: readonly PartKey[]; insert: readonly TurnPart[] };
 export type Stage = { revision: number; token: string };
 export type TurnCleanupCursor = { agentId: string; sessionKey: string };
+export type TurnDeleteBudget = { rows: number; bytes: number };
+export const turnDeleteBudget = (): TurnDeleteBudget => ({ rows: BATCH_ROWS, bytes: BATCH_BYTES });
 const stageProgress = (value: string | null) => Number(value?.split(":")[1]);
 const KEY = "agent_id=? AND session_key=?";
 const SCOPE = `${KEY} AND compartment_id IS ?`;
@@ -282,16 +284,17 @@ function cleanParts(
 	condition: string,
 	values: readonly number[],
 	reset = false,
+	budget = turnDeleteBudget(),
 ) {
 	const rows = prepareTypedStatement<{ id: number; bytes: number }>(
 		db,
-		`SELECT id,octet_length(content) AS bytes FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_${index} WHERE ${KEY} AND ${condition} LIMIT ${BATCH_ROWS}`,
-	).all(...key(scope), ...values);
+		`SELECT id,octet_length(content) AS bytes FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_${index} WHERE ${KEY} AND ${condition} LIMIT ?`,
+	).all(...key(scope), ...values, budget.rows);
 	const ids: number[] = [];
-	let bytes = 0;
 	for (const row of rows) {
-		bytes += row.bytes;
-		if (bytes > BATCH_BYTES) break;
+		if (row.bytes > budget.bytes) break;
+		budget.bytes -= row.bytes;
+		budget.rows--;
 		ids.push(row.id);
 	}
 	if (!ids.length) return false;
@@ -338,6 +341,7 @@ export function cleanTurnRowsBatch(
 			`SELECT agent_id AS agentId,session_key AS sessionKey,compartment_id AS compartmentId,turn_storage,turn_revision,turn_staging FROM session_transcripts ${after ? "WHERE (agent_id,session_key)>(?,?)" : ""} ORDER BY agent_id,session_key LIMIT ${BATCH_ROWS}`,
 		).all(...(after ? [after.agentId, after.sessionKey] : []));
 		let next = after;
+		const budget = turnDeleteBudget();
 		for (const head of heads) {
 			const { agentId, sessionKey } = head;
 			const unpublished = isUnpublished(head);
@@ -351,7 +355,7 @@ export function cleanTurnRowsBatch(
 					)
 					.get(agentId, ...sessionKeyForms(sessionKey))
 			) {
-				if (deleteTurnRows(db, head)) return { done: false, next };
+				if (deleteTurnRows(db, head, budget)) return { done: false, next };
 			}
 			if (head.turn_storage === 1 || unpublished) {
 				let active = false;
@@ -369,7 +373,8 @@ export function cleanTurnRowsBatch(
 						);
 					if (!active) db.prepare(`UPDATE session_transcripts SET turn_staging=NULL WHERE ${SCOPE}`).run(...args(head));
 				}
-				if (!active && (unpublished ? deleteTurnRows : cleanTurnRows)(db, head)) return { done: false, next };
+				if (!active && (unpublished ? deleteTurnRows(db, head, budget) : cleanTurnRows(db, head)))
+					return { done: false, next };
 			}
 			next = { agentId, sessionKey };
 		}
@@ -569,7 +574,7 @@ export function readDeletingTurnPage(db: TurnDb, scope: TurnScope, revision: num
 	return readPage(db, scope, head, false, BATCH_BYTES / 2, cursor);
 }
 
-export function deleteTurnRows(db: TurnDb, scope: TurnScope): boolean {
+export function deleteTurnRows(db: TurnDb, scope: TurnScope, budget = turnDeleteBudget()): boolean {
 	return db.transaction(() => {
 		const head = readCleanupHead(db, scope);
 		if (!head || head.turn_storage === 0) return false;
@@ -577,7 +582,7 @@ export function deleteTurnRows(db: TurnDb, scope: TurnScope): boolean {
 			db.prepare(
 				`UPDATE session_transcripts SET turn_storage=2,turn_revision=turn_revision+1,turn_staging=NULL,turn_count=0,content_bytes=0 WHERE ${SCOPE}`,
 			).run(...args(scope));
-		cleanParts(db, scope, "position", "1", []);
+		cleanParts(db, scope, "position", "1", [], false, budget);
 		if (db.prepare(`SELECT 1 FROM session_transcript_turns WHERE ${KEY} LIMIT 1`).get(...key(scope))) return true;
 		db.prepare(`DELETE FROM session_transcripts WHERE ${SCOPE}`).run(...args(scope));
 		return false;

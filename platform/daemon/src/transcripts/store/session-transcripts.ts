@@ -91,6 +91,7 @@ import {
 	cleanTurnRows,
 	deleteTurnRows,
 	hideTurnRowsForDeletion,
+	turnDeleteBudget,
 	type Plan,
 	publishTurnStage,
 	readDeletingTurnPage,
@@ -697,6 +698,7 @@ function transcriptDeletionRows(db: ReadDb, input: TranscriptDeleteInput): reado
 function drainSessionTranscriptRowsInTx(db: WriteDb, input: TranscriptDeleteInput, legacyOnly = false): boolean {
 	const rows = transcriptDeletionRows(db, input);
 	if (!rows) throw new Error("Transcript deletion scope changed");
+	const budget = turnDeleteBudget();
 	for (const row of rows) {
 		if (row.turn_storage === 0) {
 			db.prepare("DELETE FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND turn_storage = 0").run(
@@ -706,7 +708,11 @@ function drainSessionTranscriptRowsInTx(db: WriteDb, input: TranscriptDeleteInpu
 		} else if (!legacyOnly) {
 			if (!isTranscriptReadDb(db)) throw new Error("Transcript row deletion requires the DB owner's transaction");
 			if (
-				deleteTurnRows(db, { agentId: input.agentId, sessionKey: row.session_key, compartmentId: row.compartment_id })
+				deleteTurnRows(
+					db,
+					{ agentId: input.agentId, sessionKey: row.session_key, compartmentId: row.compartment_id },
+					budget,
+				)
 			)
 				return true;
 		}
