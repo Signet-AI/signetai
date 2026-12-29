@@ -644,6 +644,14 @@ test("an idempotent replay returns the stored row a fresh read returns and flags
 		const id = text(record(success(await remember({ content: "original content one" }), "first write")).id);
 		const read = async () => record(success(await request(daemon.origin, `/api/memory/${id}`, alice.session), "read"));
 		const stored = await read();
+		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
+		try {
+			expect(
+				db.query("SELECT COUNT(*) AS n FROM embeddings WHERE source_type='memory' AND source_id=?").get(id),
+			).toEqual({ n: 0 });
+		} finally {
+			db.close();
+		}
 		const replayOf = (fields: Record<string, unknown>) => ({
 			id,
 			type: fields.type,
@@ -651,7 +659,7 @@ test("an idempotent replay returns the stored row a fresh read returns and flags
 			pinned: Boolean(fields.pinned),
 			importance: fields.importance,
 			content: fields.content,
-			embedded: true,
+			embedded: false,
 			deduped: true,
 		});
 		const identical = await remember({ content: "original content one" });

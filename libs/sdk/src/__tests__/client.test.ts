@@ -138,6 +138,14 @@ describe("SignetClient", () => {
 		expect(result.embedded).toBeUndefined();
 	});
 
+	test.each([false, true])("remember preserves a replay's embedding status (embedded=%s)", async (embedded) => {
+		const { client } = mockDaemon(() => ({ id: "existing", deduped: true, embedded }));
+		const result = await client.remember("existing memory");
+		if (result.chunked) throw new Error("Expected single memory");
+		expect(result.deduped).toBe(true);
+		expect(result.embedded).toBe(embedded);
+	});
+
 	test("requires an explicit daemon URL in the browser-safe client", async () => {
 		const originalFetch = globalThis.fetch;
 		let requestedUrl = "";
