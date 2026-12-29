@@ -299,6 +299,33 @@ describe("POST /api/diagnostics/queue/repair", () => {
 		});
 	}
 
+	it.each([{ agent: "default" }, { project: "/fx" }, { agent: "default", project: "/fx" }])(
+		"denies workspace queue repair to an admin bound to %j",
+		async (scope) => {
+			const secret = generateSecret();
+			const config = { ...parseAuthConfig(undefined, root), mode: "team" } as const;
+			const routes = new Hono();
+			routes.use("*", createIdentityMiddleware(config, secret));
+			registerQueueDiagnosticsRoutes(routes, { accessor, limiter: createRateLimiter(), authConfig: config });
+			const token = createToken(secret, { sub: "bound-admin", role: "admin", scope }, 60);
+			const request = (path: string, body?: object) =>
+				routes.request(path, {
+					method: "POST",
+					headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+					body: JSON.stringify(body),
+				});
+			for (const dryRun of [true, false]) {
+				const response = await request("/api/diagnostics/queue/repair", { action: "requeue", dryRun });
+				expect(response.status).toBe(403);
+			}
+			expect(
+				await accessor.withReadDbAsync((db) =>
+					db.prepare("SELECT status FROM memory_jobs WHERE id='dead-mem-1'").get(),
+				),
+			).toEqual({ status: "dead" });
+		},
+	);
+
 	it("rejects invalid action with 400", async () => {
 		const res = await app.request("/api/diagnostics/queue/repair", {
 			method: "POST",

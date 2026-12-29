@@ -3,6 +3,7 @@ import type { Context, Hono } from "hono";
 import { requirePermission } from "../../auth";
 import type { DbAccessor } from "../../db/owner/accessor";
 import { getDbAccessor } from "../../db/owner/accessor.js";
+import { DbOwnerError } from "../../db/owner/errors";
 import {
 	getQueueDiagnosticsSnapshotAsync,
 	invalidateQueueDiagnosticsCache,
@@ -89,7 +90,10 @@ export function registerQueueDiagnosticsRoutes(
 				const message = error instanceof Error ? error.message : String(error);
 				return {
 					action: body.action,
-					outcome: { status: "failed", code: "repair_failed", reason: message },
+					outcome:
+						error instanceof DbOwnerError && error.code === "permission"
+							? { status: "refused", kind: "policy", reason: message }
+							: { status: "failed", code: "repair_failed", reason: message },
 					affected: 0,
 					message,
 				};
