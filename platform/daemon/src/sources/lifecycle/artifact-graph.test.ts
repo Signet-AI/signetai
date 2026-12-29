@@ -24,7 +24,7 @@ import {
 } from "./artifact-graph";
 import { purgeSourceOwnedRows } from "./purge";
 import { indexExternalMemoryArtifact } from "./memory-lineage";
-import { txIngestEnvelope } from "../../memory/transactions";
+import { txIngestEnvelope } from "../../../test-support/memory-fixture";
 import { WriteProject } from "../../memory/write-project";
 
 it("routes transcript source purge through the DB owner boundary", () => {

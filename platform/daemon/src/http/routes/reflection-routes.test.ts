@@ -12,7 +12,7 @@ import { readOrganization } from "../../auth/organization-store";
 import { sessionPrincipal } from "../../../test-support/reader-scope";
 import { closeDbAccessor, type DbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { closeInferenceProviderResolver, initInferenceProviderResolver } from "../../inference/router/llm";
-import { txIngestEnvelope } from "../../memory/transactions";
+import { txIngestEnvelope } from "../../../test-support/memory-fixture";
 import { registerReflectionRoutes } from "./reflection-routes";
 import { WriteProject } from "../../memory/write-project";
 

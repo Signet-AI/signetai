@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { Hono } from "hono";
 import { closeDbAccessor, getDbAccessor, runWriteTxAsync } from "../db/owner/accessor";
 import { chunkBySentence } from "../http/routes/utils";
-import { txIngestEnvelope } from "./transactions";
+import { txIngestEnvelope } from "../../test-support/memory-fixture";
 import { WriteProject } from "./write-project";
 
 let app: Hono;

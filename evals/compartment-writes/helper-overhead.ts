@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mock } from "bun:test";
 import * as core from "../../platform/core/dist/index";
+import { domainParentCall } from "../../platform/core/binding";
 
 const samples: Record<string, number[]> = { remember: [], "prompt-submit capture": [] };
 let path = "remember";
@@ -18,8 +19,6 @@ mock.module("../../platform/core/dist/index", () => ({
 		return result;
 	},
 }));
-const { txIngestEnvelope } = await import("../../platform/daemon/src/memory/transactions");
-const { WriteProject } = await import("../../platform/daemon/src/memory/write-project");
 const { writeSessionTranscriptRow } = await import("../../platform/daemon/src/transcripts/store/session-transcripts");
 const root = await mkdtemp(join(tmpdir(), "signet-bench-benchmark-"));
 process.env.SIGNET_PATH = root;
@@ -60,24 +59,38 @@ try {
 				measuring = i >= 50;
 				await accessor.withWriteTxAsync((db) => {
 					if (name === "remember") {
-						txIngestEnvelope(db, {
-							author,
-							id: `bench-${i}`,
-							content: `Classified benchmark evidence ${i}`,
-							contentHash: `bench-hash-${i}`,
-							who: "bench",
-							why: null,
-							project: WriteProject.fromSource(null),
-							importance: 0.5,
-							type: "fact",
-							tags: null,
-							pinned: 0,
-							sourceType: "user",
-							sourceId: "benchmark-source",
-							sessionKey: "benchmark-session",
-							agentId: "default",
-							createdAt: "2026-11-25T12:00:00.000Z",
-						});
+						const now = "2026-11-25T12:00:00.000Z";
+						const start = performance.now();
+						domainParentCall(
+							db,
+							"memory.insert",
+							{
+								requestId: `bench-${i}`,
+								now,
+								deadlineMs: 5000,
+								actor: { kind: "principal", principal: { kind: "local" } },
+								target: {
+									kind: "agent",
+									scope: { agentId: "default", project: null, compartmentId: null, sessionKey: "benchmark-session" },
+								},
+							},
+							{
+								author,
+								id: `bench-${i}`,
+								contentHash: `bench-hash-${i}`,
+								evidence: [],
+								input: {
+									content: `Classified benchmark evidence ${i}`,
+									who: "bench",
+									importance: 0.5,
+									memoryType: "fact",
+									sourceType: "user",
+									sourceId: "benchmark-source",
+									createdAt: now,
+								},
+							},
+						);
+						if (measuring) samples[name]?.push(performance.now() - start);
 					} else {
 						db.prepare("DELETE FROM session_transcripts WHERE session_key='benchmark-session'").run();
 						assert.equal(
@@ -104,7 +117,8 @@ try {
 			assert(p95 !== undefined);
 			console.log(
 				JSON.stringify({
-					benchmark: "actual writer compartmentForWrite duration",
+					benchmark:
+						name === "remember" ? "native memory.insert duration" : "actual writer compartmentForWrite duration",
 					path: name,
 					runtime: `Bun ${Bun.version}`,
 					platform: process.platform,

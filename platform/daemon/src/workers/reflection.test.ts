@@ -8,7 +8,7 @@ import { compartmentForWrite } from "../../../core/src/compartment-shards";
 import type { LlmProvider, PipelineReflectionsConfig } from "@signet/core";
 import { closeDbAccessor, getDbAccessor } from "../db/owner/accessor";
 import { logger } from "../runtime/logging/logger";
-import { txIngestEnvelope } from "../memory/transactions";
+import { txIngestEnvelope } from "../../test-support/memory-fixture";
 import {
 	buildReflectionPrompt,
 	collectReflectionContext,

@@ -4056,7 +4056,7 @@ describe("organization HTTP flows", () => {
 		);
 		const departing = await accepted.json();
 		const { getDbAccessor, runWriteTxAsync } = await import("../db/owner/accessor");
-		const { txIngestEnvelope } = await import("../memory/transactions");
+		const { txIngestEnvelope } = await import("../../test-support/memory-fixture");
 		const { organizationWrite } = await import("./organization-store");
 		await runWriteTxAsync(getDbAccessor(), (db) => {
 			for (const [memoryId, owner] of [
@@ -4237,7 +4237,7 @@ describe("organization HTTP flows", () => {
 			);
 			const departing = await accepted.json();
 			const { getDbAccessor, runWriteTxAsync } = await import("../db/owner/accessor");
-			const { txIngestEnvelope } = await import("../memory/transactions");
+			const { txIngestEnvelope } = await import("../../test-support/memory-fixture");
 			const { organizationWrite } = await import("./organization-store");
 			await runWriteTxAsync(getDbAccessor(), (db) => {
 				for (const [memoryId, owner] of [

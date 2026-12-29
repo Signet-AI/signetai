@@ -886,7 +886,7 @@ describe("organization credential boundary", () => {
 		expect(await response.json()).toMatchObject({ reason: "revoked" });
 	});
 	test("evidence writes persist an explicit principal author", async () => {
-		const { txIngestEnvelope } = await import("../memory/transactions");
+		const { txIngestEnvelope } = await import("../../test-support/memory-fixture");
 		const { runWriteTxAsync } = await import("../db/owner/accessor");
 		const { getDbAccessor } = await import("../db/owner/accessor");
 		await runWriteTxAsync(getDbAccessor(), (db) =>
@@ -911,7 +911,7 @@ describe("organization credential boundary", () => {
 		expect(
 			await organizationQuery(statement("SELECT author_user_id FROM memories WHERE id = 'authored'", [], "get")),
 		).toEqual({ author_user_id: userId });
-		const { txForgetMemory } = await import("../memory/transactions");
+		const { txForgetMemory } = await import("../../test-support/memory-fixture");
 		const session = await organizationQuery<{ id: string }>(
 			statement("SELECT id FROM auth_sessions WHERE user_id=? ORDER BY id LIMIT 1", [userId], "get"),
 		);

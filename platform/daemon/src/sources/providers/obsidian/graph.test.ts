@@ -12,7 +12,7 @@ import {
 	purgeObsidianSourceStructure,
 } from "./graph";
 import { indexExternalMemoryArtifact } from "../../lifecycle/memory-lineage";
-import { txIngestEnvelope } from "../../../memory/transactions";
+import { txIngestEnvelope } from "../../../../test-support/memory-fixture";
 import { WriteProject } from "../../../memory/write-project";
 
 describe("Obsidian source graph structure", () => {
