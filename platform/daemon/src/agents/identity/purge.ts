@@ -6,7 +6,6 @@ import { isolationPrincipal, type Principal } from "../../auth/principal";
 import { coreOperation } from "../../db/maintenance/core-operation";
 import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
 import { getDbOwner } from "../../db/owner/runtime";
-import { logger } from "../../runtime/logging/logger";
 import { resumeAgentPurge } from "./purge-recovery";
 import { agentLifecycleHeader, agentScope } from "./removal";
 
@@ -77,12 +76,7 @@ export async function startAgentPurge(
 	if (!reconciled.ok) throw new IdentityError(reconciled.error.status, reconciled.error.reason);
 	if (p.kind !== "user") throw new IdentityError(403, "permission");
 	const checkpoint = await admitAgentPurge(p, agentId);
-	void resumeAgentPurge({ ...checkpoint, agentId }, () => false).catch((error: unknown) => {
-		logger.error("daemon", "Agent purge failed to dispatch; checkpoint remains durable", undefined, {
-			jobId: checkpoint.jobId,
-			error: String(error),
-		});
-	});
+	void resumeAgentPurge({ ...checkpoint, agentId }, () => false);
 	return { jobId: checkpoint.jobId };
 }
 
