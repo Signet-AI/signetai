@@ -60,23 +60,27 @@ export function laterTurnsInSnapshot(
 	before: readonly string[],
 	snapshot: readonly { readonly id: string; readonly turn: TranscriptTurn }[],
 	later: readonly TranscriptTurn[],
-): Map<number, number> {
-	if (!later.length) return new Map();
+): { readonly contained: ReadonlyMap<number, number>; readonly explained: ReadonlyMap<number, number> } {
 	const ids = snapshot.map(({ id }) => id);
 	const shortest = Math.min(before.length, ids.length);
 	let prefix = 0;
 	while (prefix < shortest && before[prefix] === ids[prefix]) prefix++;
 	let suffix = 0;
 	while (suffix < shortest - prefix && before.at(-1 - suffix) === ids.at(-1 - suffix)) suffix++;
-	const covered = matchTurnsInOrder(before, ids, prefix, suffix);
+	const explained = matchTurnsInOrder(before, ids, prefix, suffix);
+	for (let i = 0; i < prefix; i++) explained.set(i, i);
+	for (let i = 1; i <= suffix; i++) explained.set(ids.length - i, before.length - i);
 	const wanted = later.map(spokenText);
 	const positions = new Map(wanted.map((text) => [text, [] as number[]]));
 	for (let i = ids.length - suffix - 1; i >= prefix; i--) {
 		const turn = snapshot[i]?.turn;
-		if (turn && !covered.has(i)) positions.get(spokenText(turn))?.push(i);
+		if (turn && !explained.has(i)) positions.get(spokenText(turn))?.push(i);
 	}
 	function* pairs() {
 		for (const [i, text] of wanted.entries()) for (const j of positions.get(text) ?? []) yield [i, j] as const;
 	}
-	return new Map([...longestCommonOrder(pairs())].map(([inSnapshot, inLater]) => [inLater, inSnapshot]));
+	const contained = new Map(
+		[...longestCommonOrder(pairs())].map(([inSnapshot, inLater]) => [inLater, inSnapshot] as const),
+	);
+	return { contained, explained };
 }

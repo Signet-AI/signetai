@@ -929,24 +929,27 @@ function replaceKeepingLaterTurns(
 	input: TranscriptIdentity,
 	existing: readonly ExistingSessionTurn[],
 	next: readonly CanonicalTranscriptRecord[],
-): readonly MergedSessionTurn[] | null {
+): readonly MergedSessionTurn[] {
 	const later: ExistingSessionTurn[] = [];
-	const before: string[] = [];
+	const before: ExistingSessionTurn[] = [];
 	const idOf = ({ role, content }: TranscriptTurn) => `${role}\0${content}`;
 	for (const turn of existing) {
 		const record = { captured_at: turn.capturedAt ?? "", source_format: turn.live ? "live" : input.sourceFormat };
 		if (isLaterLiveTurn(input, record)) later.push(turn);
-		else if (turn.capturedAt !== input.capturedAt) before.push(idOf(turn));
+		else if (turn.capturedAt !== input.capturedAt) before.push(turn);
 	}
-	const contained = laterTurnsInSnapshot(
-		before,
+	const { contained, explained } = laterTurnsInSnapshot(
+		before.map(idOf),
 		next.map((turn) => ({ id: idOf(turn), turn })),
 		later,
 	);
 	const kept = later.filter((_, i) => !contained.has(i));
-	if (!kept.length) return null;
 	return [
-		...next.map((turn) => ({ kind: "source", turn }) as const),
+		...next.map((turn, i) => {
+			const capturedAt = before[explained.get(i) ?? -1]?.capturedAt;
+			const dated = capturedAt ? makeRecord({ ...input, capturedAt }, turn, turn.seq) : null;
+			return { kind: "source", turn: dated ?? turn } as const;
+		}),
 		...kept.map((turn) => ({ kind: "live", turn }) as const),
 	];
 }
@@ -1000,11 +1003,13 @@ export function writeCanonicalTranscriptSnapshot(
 				legacySessionPrefixesTranscript(existingSessionTurns, input.transcript);
 			const replaceSource = input.replaceSourceSnapshot === true && !input.preserveExistingSession;
 			const merged =
-				unchangedSession || incomingExtendsExisting || incomingReplacesLegacy || !input.sourcePath
+				unchangedSession || incomingReplacesLegacy || !input.sourcePath
 					? null
 					: replaceSource
 						? replaceKeepingLaterTurns(input, existingSessionTurns, next)
-						: await mergeSourceWithLiveTurns(existingSessionTurns, next);
+						: incomingExtendsExisting
+							? null
+							: await mergeSourceWithLiveTurns(existingSessionTurns, next);
 			const refused =
 				!replaceSource &&
 				!incomingExtendsExisting &&

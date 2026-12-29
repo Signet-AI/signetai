@@ -103,7 +103,7 @@ export function planTurnReplacement(
 		return digest;
 	});
 	if (laterDigests.length !== later.length) throw new Error("Later turns do not match their keys");
-	const contained = laterTurnsInSnapshot(
+	const { contained } = laterTurnsInSnapshot(
 		before,
 		incoming.map((turn, i) => ({ id: turnIds[i] ?? "", turn })),
 		later,
