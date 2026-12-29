@@ -226,7 +226,7 @@ fn committed_entries(
     if rows.len() > MAX_ENTRIES {
         return Err(Error::LimitExceeded("committed head entries".into()));
     }
-    let mut cache = Cache::new();
+    let mut cache = Cache::default();
     for idx in 0..rows.len() {
         let entry_id = select_text(&rows, idx, "entry_id")?;
         let raw = select_text(&rows, idx, "provenance_json")?;
@@ -373,7 +373,7 @@ pub(super) fn commit_head(
     }
     let scope = partition.scope(tx)?;
     let mut ids = HashSet::new();
-    let mut cache = Cache::new();
+    let mut cache = Cache::default();
     for entry in &input.entries {
         if !ids.insert(entry.entry_id.as_str()) {
             return Ok(rejected("INVALID_HEAD", "duplicate entry id"));
@@ -472,8 +472,7 @@ fn persist(tx: &mut Tx<'_>, write: &Commit<'_>) -> Result<HeadCommitResult> {
         for support in &entry.support {
             let citation = write
                 .evidence
-                .get(&support.source_ref)
-                .and_then(Option::as_ref)
+                .source(&support.source_ref)
                 .ok_or(Error::AuthorityChanged)?;
             tx.execute("INSERT OR IGNORE INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES('head_entry',?1,?3,?4,?5),('head_revision',?2,?3,?4,?5)",
                 Params::Positional(&[entry_id.into(),revision_entry.as_str().into(),agent.into(),citation.kind.into(),citation.id.as_str().into()]))?;

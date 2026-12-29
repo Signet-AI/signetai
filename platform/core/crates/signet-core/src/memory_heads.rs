@@ -1,6 +1,7 @@
 mod evidence;
 mod inspection;
 mod revisions;
+mod transcript_json;
 
 pub use inspection::{inspect_owner_projection, is_owner_projection};
 mod retirement;

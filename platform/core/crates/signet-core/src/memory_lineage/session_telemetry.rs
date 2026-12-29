@@ -31,15 +31,18 @@ fn session<'a>(tx: &mut Tx<'_>, permit: &'a Permit<'_>) -> Result<&'a str> {
     if authority.allowed_projects().is_some() && (rows.is_empty() || scope.project.is_none()) {
         return Err(Error::AuthorityChanged);
     }
+    let unrestricted = authority.allowed_projects().is_none();
+    let mut project = scope.project.as_deref();
     for row in 0..rows.len() {
-        let project = rows.value(row, "project").and_then(Value::as_str);
-        if project != scope.project.as_deref()
+        let stored = rows.value(row, "project").and_then(Value::as_str);
+        if (stored != project && (!unrestricted || (stored.is_some() && project.is_some())))
             || rows.value(row, "blocked").and_then(Value::as_i64) != Some(0)
         {
             return Err(Error::AuthorityChanged);
         }
+        project = project.or(stored);
         if let Some(compartment) = rows.value(row, "compartment_id").and_then(Value::as_i64) {
-            permit.for_row(tx, project.map(str::to_owned), Some(compartment))?;
+            permit.for_transcript_memory(tx, stored.map(str::to_owned), Some(compartment))?;
         }
     }
     Ok(session)
@@ -227,12 +230,42 @@ fn feedback_rows(
     permit: &Permit<'_>,
     input: &RecordSessionFeedbackPayload,
 ) -> Result<Rows> {
-    write(tx, permit, input.reader.as_ref(), encode(&input.feedback)?, Value::Null, "c.key",
-        "UPDATE session_memories AS s SET
-            agent_relevance_score=CASE WHEN s.agent_relevance_score IS NULL THEN a.value
-                ELSE (s.agent_relevance_score * s.agent_feedback_count + a.value)/(s.agent_feedback_count + 1) END,
-            agent_feedback_count=COALESCE(s.agent_feedback_count,0)+1
-         FROM available a WHERE s.session_key=?1 AND s.agent_id=?2 AND s.memory_id=a.id")
+    let scope = permit.scope()?;
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let mut args = vec![
+        scope.session_key.as_deref().into(),
+        scope.agent_id.as_str().into(),
+        encode(&input.feedback)?.into(),
+    ];
+    let restricted = !authority.local()
+        || scope.project.is_some()
+        || input.reader.as_ref().is_some_and(|reader| {
+            reader.projects.is_some()
+                || reader.restrictions.is_some()
+                || reader.session_key.is_some()
+        });
+    let guard = if restricted {
+        let ScopePredicate { sql, params } = predicate(tx, permit, input.reader.as_ref())?;
+        args.extend([
+            scope.project.as_deref().into(),
+            authority.user_id().into(),
+            i64::from(authority.local()).into(),
+        ]);
+        args.extend(params);
+        format!(
+            " AND EXISTS(SELECT 1 FROM memories m WHERE m.id=s.memory_id
+            AND (?4 IS NULL OR m.project IS NULL OR m.project=?4)
+            AND (COALESCE(m.visibility,'global')<>'private' OR ?6 OR m.author_user_id=?5){sql})"
+        )
+    } else {
+        String::new()
+    };
+    tx.query(&format!("UPDATE session_memories AS s SET
+        agent_relevance_score=CASE WHEN s.agent_relevance_score IS NULL THEN c.value
+            ELSE (s.agent_relevance_score * s.agent_feedback_count + c.value)/(s.agent_feedback_count + 1) END,
+        agent_feedback_count=COALESCE(s.agent_feedback_count,0)+1
+        FROM json_each(?3) c WHERE s.session_key=?1 AND s.agent_id=?2 AND s.memory_id=c.key{guard}
+        RETURNING memory_id"), Params::Positional(&args))
 }
 
 pub(crate) fn record_path_feedback(

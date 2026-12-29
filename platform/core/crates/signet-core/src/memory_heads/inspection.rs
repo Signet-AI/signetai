@@ -61,11 +61,13 @@ pub fn is_owner_projection(tx: &mut Tx<'_>, input: Json) -> Result<Json> {
             classify_retirement(tx, &input.agent_id, &input.content)?.into(),
         ));
     }
-    Ok(Json::Bool(is_generated(
-        tx,
-        &input.agent_id,
-        &input.content,
-    )?))
+    let content = trim(&input.content);
+    if revision_marker().is_match(content) {
+        return Ok(Json::Bool(is_generated(tx, &input.agent_id, content)?));
+    }
+    Ok(Json::Bool(
+        classify_retirement(tx, &input.agent_id, content)? == "owned",
+    ))
 }
 
 #[derive(Serialize)]
@@ -244,7 +246,7 @@ fn body(
     }
     let mut output = Vec::new();
     let mut dependencies = BTreeSet::new();
-    let mut cache = Cache::new();
+    let mut cache = Cache::default();
     for i in 0..rows.len() {
         let Some(text) = rows.value(i, "text").and_then(Value::as_str) else {
             continue;

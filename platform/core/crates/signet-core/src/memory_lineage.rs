@@ -927,8 +927,12 @@ fn compaction_witness(
         WHERE agent_id=?1 AND session_key IN (?2,?3,'session:'||?3) ORDER BY session_key=?2 DESC LIMIT 2",
         Params::Positional(&[scope.agent_id.as_str().into(), session.into(), canonical.into()]))?;
     let project = scope.project.as_deref();
+    let matches_project = |stored: Option<&str>| {
+        stored == project || (stored.is_none() && actor.allowed_projects().is_none())
+    };
     if !deletion.is_empty() {
-        if deletion.len() > 1 || deletion.first("project").and_then(Value::as_str) != project {
+        if deletion.len() > 1 || !matches_project(deletion.first("project").and_then(Value::as_str))
+        {
             return Err(Error::Invalid(
                 "Compaction session is outside the resolved scope".into(),
             ));
@@ -950,7 +954,7 @@ fn compaction_witness(
         Params::Positional(&[scope.agent_id.as_str().into(), session.into()]),
     )?;
     if !row.is_empty() {
-        if row.first("project").and_then(Value::as_str) != project {
+        if !matches_project(row.first("project").and_then(Value::as_str)) {
             return Err(Error::Invalid(
                 "Compaction transcript is outside the resolved scope".into(),
             ));
@@ -1261,7 +1265,7 @@ fn cleanup_transcript_projections(
                  AND NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=m.classification_id
                     AND ((a.principal_kind='user' AND a.principal_id=?7) OR (a.principal_kind='group'
                     AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?7))))))";
-    let partition = "t.agent_id=?1 AND (t.project IS ?3 OR (?4 AND t.project IS NULL)) AND (?5 IS NULL OR t.compartment_id IS ?5)";
+    let partition = "t.agent_id=?1 AND (t.project IS ?3 OR (?4 AND (?3 IS NULL OR t.project IS NULL))) AND (?5 IS NULL OR t.compartment_id IS ?5)";
     let cold = tx.query(&format!("SELECT t.archive_id,t.memory_id,t.project,t.compartment_id FROM memories_cold t
         WHERE {partition} AND (t.source_id IN (?2,'session:'||?2) OR t.cold_source_id IN (?2,'session:'||?2))
           AND t.provenance_resolved=1 AND (COALESCE(json_extract(t.original_row_json,'$.visibility'),'global') IN ('global','project') OR ?6 OR t.author_user_id=?7)
@@ -1510,7 +1514,7 @@ fn detach_transcript(
                      OR EXISTS (SELECT 1 FROM aggregate_evidence_sources a WHERE a.agent_id=?1 AND a.aggregate_memory_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE (kind,id)=(a.source_kind,a.source_id)))
                      OR EXISTS (SELECT 1 FROM aggregate_memory_sources a WHERE a.agent_id=?1 AND a.aggregate_memory_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE kind='memory' AND id=a.source_memory_id)) AS independent
                 FROM memories m LEFT JOIN session_transcript_deleted_sources previous ON previous.agent_id=?1 AND previous.session_key=?2 AND previous.generation=?3 AND previous.kind='memory' AND previous.id=m.id
-                WHERE m.agent_id=?1 AND (m.project IS ?4 OR (?10 AND m.project IS NULL)) AND (?6 IS NULL OR m.compartment_id IS ?6)
+                WHERE m.agent_id=?1 AND (m.project IS ?4 OR (?10 AND (?4 IS NULL OR m.project IS NULL))) AND (?6 IS NULL OR m.compartment_id IS ?6)
                 AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?7 OR m.author_user_id=?8)
                 AND (?9 OR NOT EXISTS (SELECT 1 FROM (SELECT value AS label FROM json_each({labels}) UNION SELECT classification_id FROM compartment_members WHERE compartment_id=m.compartment_id) required
                     WHERE NOT EXISTS (SELECT 1 FROM classification_audience a WHERE a.classification_id=required.label AND ((a.principal_kind='user' AND a.principal_id=?8) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?8))))))

@@ -3,22 +3,12 @@ import {
 	domainCall,
 	dreamingPassPartition,
 	type CoreHandle,
-	type HeadPublicationPlan,
 	type DreamingPartition,
 } from "@signet/core-binding";
 import { randomUUID } from "node:crypto";
-import {
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-	type BigIntStats,
-} from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { dirname, join } from "node:path";
-import { redactCredentials } from "@signet/core";
+import { writeProjection } from "./publication";
 import { prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
 import { MEMORY_HEAD_MAX_TOKENS, nativeHeadInput, type MemoryHeadCommitInput } from "./head";
 import { countTokens } from "../../recall/text/tokenizer";
@@ -74,29 +64,6 @@ function currentHead(db: WriteDb, partition: DreamingPartition): Head | undefine
 	return head ?? undefined;
 }
 
-function writeProjection(db: WriteDb, root: string, { agentId, revision, content }: HeadPublicationPlan): void {
-	const target = agentId === "default" ? join(root, "MEMORY.md") : join(root, "agents", agentId, "MEMORY.md");
-	let existing = "";
-	if (existsSync(target)) {
-		if (statSync(target).size > 262144)
-			throw new Error("Existing MEMORY.md exceeds projection inspection budget; file preserved");
-		existing = readFileSync(target, "utf8");
-		if (!coreCall<boolean>(db, "head.isOwnerProjection", { agentId, content: existing }))
-			throw new Error("User-authored MEMORY.md preserved; remove or move it to allow generated projection");
-	}
-	const projection = `<!-- signet-generated-memory agent=${agentId} revision=${revision}; inspect only, use Signet for current context -->\n\n${redactCredentials(content)}\n`;
-	if ((content || existing) && existing !== projection) {
-		mkdirSync(dirname(target), { recursive: true });
-		const temporary = `${target}.head-${randomUUID()}.tmp`;
-		try {
-			writeFileSync(temporary, projection, { encoding: "utf8", flag: "wx" });
-			renameSync(temporary, target);
-		} finally {
-			rmSync(temporary, { force: true });
-		}
-	}
-}
-
 export function headTarget(agentId: string, compartmentId: number | null = null) {
 	return { agentId: requireMemoryHeadAgentId(agentId), compartmentId, project: null, sessionKey: null };
 }
@@ -130,10 +97,14 @@ export function publishMemoryHead(db: WriteDb, handle: CoreHandle, root: string,
 	const now = new Date().toISOString();
 	const target = headTarget(agentId);
 	const reader = headReader(agentId, now);
-	const plan = domainCall(handle, "head.publicationPlan", { reader, target, input: { revision: revision ?? null } });
+	const planFor = (revision: number | null) =>
+		domainCall(handle, "head.publicationPlan", { reader, target, input: { revision } });
+	let plan = planFor(revision ?? null);
 	if (plan === null) {
 		const head = domainCall(handle, "head.read", { reader, target, input: {} });
-		return { ok: true, publication: head.status === "current" ? "completed" : "stale" };
+		if (head.status !== "current") return { ok: true, publication: "stale" };
+		if (revision === undefined) plan = planFor(head.revision);
+		if (plan === null) return { ok: true, publication: "completed" };
 	}
 	try {
 		writeProjection(db, root, plan);
