@@ -17,7 +17,6 @@ import {
 	cleanTurnRows,
 	deleteTurnRows,
 	publishTurnStage,
-	readTranscriptPage,
 	readTurnHead,
 	readTurnKeys,
 	readTurnParts,
@@ -29,7 +28,8 @@ import {
 	type TurnKey,
 	type TurnScope,
 } from "../store/turn-rows";
-import { BATCH_BYTES } from "../store/turn-parts";
+import { LABEL } from "../store/turn-parts";
+import type { TranscriptTurn } from "../store/jsonl";
 import {
 	canonicalTranscriptIdentity,
 	externalIdentityFingerprint,
@@ -446,7 +446,7 @@ class ImportTurnStageRequired extends TurnStageRequired {
 	}
 }
 
-function writeImportedTurns(db: WriteDb, commit: CompletedTranscriptCommit, text: string, staged?: StagedImport): void {
+function writeImportedTurns(db: WriteDb, commit: CompletedTranscriptCommit, staged?: StagedImport): void {
 	if (!isTranscriptReadDb(db)) throw new Error("Transcript import requires the DB owner's transaction");
 	const at = commit.capturedAt;
 	if (staged) {
@@ -471,7 +471,13 @@ function writeImportedTurns(db: WriteDb, commit: CompletedTranscriptCommit, text
 		if (!next.length) break;
 		keys.push(...next);
 	}
-	let plan = planTurnSnapshot(keys, head.content_bytes, text);
+	const turns = commit.messages.map(({ role, content }): TranscriptTurn => {
+		if (role === "user" || role === "assistant") return { role, content };
+		const label = role === "system" ? "System: " : role === "tool" ? "Tool: " : "";
+		return { role: "unknown", content: label + content };
+	});
+	const text = turns.map(({ role, content }) => LABEL[role] + content).join("\n");
+	let plan = planTurnSnapshot(keys, head.content_bytes, text, undefined, turns);
 	if (plan === "read-text") {
 		const parts: StoredPart[] = [];
 		for (;;) {
@@ -479,14 +485,7 @@ function writeImportedTurns(db: WriteDb, commit: CompletedTranscriptCommit, text
 			if (!next.length) break;
 			parts.push(...next);
 		}
-		const bytes: Uint8Array[] = [];
-		let page = readTranscriptPage(db, scope, revision, "forward", BATCH_BYTES, null);
-		for (;;) {
-			bytes.push(page.bytes);
-			if (page.cursor === null) break;
-			page = readTranscriptPage(db, scope, revision, "forward", BATCH_BYTES, page.cursor);
-		}
-		plan = planTurnSnapshot(keys, head.content_bytes, text, { text: Buffer.concat(bytes).toString("utf8"), parts });
+		plan = planTurnSnapshot(keys, head.content_bytes, text, { text: "", parts }, turns);
 		if (plan === "read-text") throw new Error("Transcript import plan is incomplete");
 	}
 	if (!plan.batches.length) return;
@@ -561,12 +560,7 @@ function insertSessionTranscriptIfMissing(db: WriteDb, commit: CompletedTranscri
 	).run(...values);
 }
 
-function updateSessionTranscriptOwnership(
-	db: WriteDb,
-	commit: CompletedTranscriptCommit,
-	text: string,
-	staged?: StagedImport,
-): void {
+function updateSessionTranscriptOwnership(db: WriteDb, commit: CompletedTranscriptCommit, staged?: StagedImport): void {
 	const columns = db.prepare("PRAGMA table_info(session_transcripts)").all() as Array<{ name: string }>;
 	const names = new Set(columns.map((column) => column.name));
 	const updates: string[] = [];
@@ -583,7 +577,7 @@ function updateSessionTranscriptOwnership(
 			).get(commit.agentId, commit.canonicalKey)
 		: undefined;
 	if (row?.turn_storage === 2) throw new Error("Transcript import target is being deleted");
-	if (row?.turn_storage === 1) writeImportedTurns(db, commit, text, staged);
+	if (row?.turn_storage === 1) writeImportedTurns(db, commit, staged);
 	else add("content", serializeCompletedTranscriptMessages(commit.messages));
 	add("harness", commit.harness);
 	add("project", commit.project);
@@ -715,7 +709,7 @@ export function commitCompletedTranscriptBatchInTx(
 			continue;
 		}
 		insertSessionTranscriptIfMissing(db, commit);
-		updateSessionTranscriptOwnership(db, commit, transcript, staged?.get(commit.sourceRecordId));
+		updateSessionTranscriptOwnership(db, commit, staged?.get(commit.sourceRecordId));
 		auditAuthoredWriteInTx(db, commit.author, "transcript.imported", "session", commit.canonicalKey, commit.agentId);
 		if (existing) {
 			db.prepare(

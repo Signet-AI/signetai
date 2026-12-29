@@ -117,12 +117,13 @@ export function planTurnSnapshot(
 	storedBytes: number,
 	snapshot: string,
 	stored?: { text: string | null; parts: readonly StoredPart[] },
+	exactTurns?: readonly TranscriptTurn[],
 ): Plan | "read-text" {
-	const incoming = snapshotTurns(snapshot);
+	const incoming = exactTurns ?? snapshotTurns(snapshot);
 	if (isCanonicalPrefix(keys, incoming, snapshot)) return planTurns(keys, storedBytes, incoming, true);
 	if (!stored) return "read-text";
-	const merged = stored.text === null ? snapshot : mergeTranscriptContent(stored.text, snapshot);
-	if (merged === stored.text) return { count: keys.length, bytes: storedBytes, batches: [], change: "" };
+	const merged = exactTurns || stored.text === null ? snapshot : mergeTranscriptContent(stored.text, snapshot);
+	if (!exactTurns && merged === stored.text) return { count: keys.length, bytes: storedBytes, batches: [], change: "" };
 	return planTurns(keys, storedBytes, merged === snapshot ? incoming : snapshotTurns(merged), false, stored.parts);
 }
 

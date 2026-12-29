@@ -60,6 +60,7 @@ beforeEach(async () => {
 	process.env.SIGNET_AGENT_ID = "a";
 	const path = join(root, "test.db");
 	owner = createDbOwnerClient({ dbPath: path });
+	await owner.start();
 	await owner.initialize(root);
 	initDbAccessorLite(
 		path,
@@ -108,6 +109,7 @@ test("owner persists chunks across restart, rejects cross-agent access and seals
 	await closeRegisteredDbOwnerMaintenance();
 	await owner.close();
 	owner = createDbOwnerClient({ dbPath: join(root, "test.db") });
+	await owner.start();
 	await owner.initialize(root);
 	registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath: join(root, "test.db"), owner }));
 	expect((await transcriptUpload(scope)).upload_offset).toBe(first.length);
@@ -241,6 +243,112 @@ test("owner rolls back evidence when ledger write fails and preserves imported o
 		),
 	).toEqual({ n: 1 });
 }, 20_000);
+
+test.each([1, 4, 120])(
+	"owner restart preserves turn publication for %i turns",
+	async (turnCount) => {
+		const dbPath = join(root, "test.db");
+		const marker = join(root, "import-marker");
+		const gate = join(root, "import-gate");
+		const reconnect = async () => {
+			await closeRegisteredDbOwnerMaintenance();
+			await owner.close();
+			owner = createDbOwnerClient({ dbPath });
+			await owner.start();
+			await owner.initialize(root);
+			registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath, owner }));
+		};
+		process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED = marker;
+		process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS = "30000";
+		process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE = gate;
+		try {
+			await reconnect();
+		} finally {
+			delete process.env.SIGNET_DB_OWNER_TEST_COMMIT_STARTED;
+			delete process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS;
+			delete process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE;
+		}
+		await dbOwnerTransaction(
+			[
+				{ sql: "UPDATE source_import_jobs SET state='running', lease_token='lease' WHERE id='job'", result: "run" },
+				{
+					sql: "INSERT INTO source_import_records (id,job_id,file_id,source_id,agent_id,ordinal,line_number,byte_offset,byte_length,raw_hash,status) VALUES ('r','job','file','s','a',1,1,0,1,'hash','pending')",
+					result: "run",
+				},
+			],
+			options,
+		);
+		const body = turnCount === 1 ? "tiny" : "x".repeat(512 * 1024 - 32);
+		const commit = buildCompletedTranscriptCommit(
+			{
+				source: "signet",
+				id: "owner-loss",
+				harness: "claude",
+				agent_id: "a",
+				session_key: "same",
+				project: null,
+				timestamp: "2024-01-01T00:00:00Z",
+				message_count: turnCount,
+				messages: Array.from({ length: turnCount }, (_, index) => ({
+					role: index % 2 === 0 ? "user" : "assistant",
+					content: `${index}:${body}`,
+				})),
+			},
+			{ author: LOCAL_AUTHOR, agentId: "a", sourceId: "s", sourceRecordId: "r" },
+		);
+		const input = {
+			author: LOCAL_AUTHOR,
+			agentId: "a",
+			jobId: "job",
+			generation: 0,
+			leaseToken: "lease",
+			sourceId: "s",
+			harness: "claude",
+			commits: [commit],
+		};
+		await writeFile(gate, "");
+		const interrupted = failure(dbOwnerTranscriptBulkCommit(input, { ...options, deadlineMs: 30_000 }));
+		const deadline = Date.now() + 15_000;
+		while (Date.now() < deadline && (await Bun.file(marker).text()) !== "result-wait\n") await Bun.sleep(10);
+		expect(await Bun.file(marker).text()).toBe("result-wait\n");
+		const kill = () => {
+			const pid = owner.health().pid;
+			if (!pid) throw new Error("Missing owner under test");
+			process.kill(pid, "SIGKILL");
+		};
+		kill();
+		expect(await interrupted).not.toBe("unexpected success");
+		await reconnect();
+		const read = (sql: string) => dbOwnerQuery({ sql, result: "get", readonly: true }, { ...options, lane: "read" });
+		const state = () =>
+			read(
+				"SELECT r.status,t.turn_storage,t.turn_count,t.content,t.turn_staging IS NOT NULL AS staged, (SELECT count(*) FROM session_transcript_turns WHERE part=0) AS turns FROM source_import_records r JOIN session_transcripts t ON t.agent_id=r.agent_id AND t.session_key=r.canonical_key WHERE r.id='r'",
+			);
+		expect(await state()).toEqual(
+			turnCount === 1
+				? { status: "imported", turn_storage: 1, turn_count: 1, content: "", staged: 0, turns: 1 }
+				: { status: "pending", turn_storage: 1, turn_count: 0, content: "", staged: 1, turns: 0 },
+		);
+		const startedAt = performance.now();
+		expect(await dbOwnerTranscriptBulkCommit(input, { ...options, deadlineMs: 30_000 })).toMatchObject([
+			{ outcome: "imported" },
+		]);
+		console.log(`import owner call (${turnCount} turns): ${Math.round(performance.now() - startedAt)} ms`);
+		kill();
+		await reconnect();
+		expect(await dbOwnerTranscriptBulkCommit(input, options)).toMatchObject([{ outcome: "imported" }]);
+		expect(await state()).toEqual({
+			status: "imported",
+			turn_storage: 1,
+			turn_count: turnCount,
+			content: "",
+			staged: 0,
+			turns: turnCount,
+		});
+		expect(await read("SELECT count(*) AS n FROM source_import_record_attempts")).toEqual({ n: 1 });
+	},
+	60_000,
+);
 
 test("HTTP chunk upload, finalize and raw export work on the host platform", async () => {
 	const previousAgent = process.env.SIGNET_AGENT_ID;

@@ -840,15 +840,11 @@ test("partial deletion reimports the same source fingerprint and retains its new
 		},
 	);
 	const apply = () => getDbAccessor().withWriteTxAsync((db) => commitCompletedTranscriptBatchInTx(db, [commit]));
-	expect(await apply()).toMatchObject([{ outcome: "imported" }]);
-	await upsertSessionTranscriptAsync(
-		commit.canonicalKey,
-		"User: old",
-		"codex",
-		null,
-		"review",
-		"2020-01-01T00:00:00.000Z",
-	);
+	expect(
+		await getDbAccessor().withWriteTxAsync((db) =>
+			commitCompletedTranscriptBatchInTx(db, [{ ...commit, messages: commit.messages.slice(0, 1) }]),
+		),
+	).toMatchObject([{ outcome: "imported" }]);
 	let result = await deleteSessionTranscript({
 		agentId: "review",
 		sessionKey: commit.canonicalKey,
@@ -865,9 +861,9 @@ test("partial deletion reimports the same source fingerprint and retains its new
 	expect(result.status).toBe("complete");
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: commit.canonicalKey, action: "start" });
 	expect(await apply()).toMatchObject([{ outcome: "imported" }]);
-	expect(
-		JSON.parse((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content ?? "null"),
-	).toEqual([{ role: "assistant", content: "post-watermark turn" }]);
+	expect((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content).toBe(
+		"Assistant: post-watermark turn",
+	);
 	const identity = await getDbAccessor().withReadDbAsync((db) =>
 		db
 			.prepare(
@@ -914,9 +910,16 @@ test("filtered imports preserve system tool unknown roles and literal User lines
 	expect(
 		await getDbAccessor().withWriteTxAsync((db) => commitCompletedTranscriptBatchInTx(db, [commit])),
 	).toMatchObject([{ outcome: "imported" }]);
+	expect((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content).toBe(
+		"Assistant: retained reply\nSystem: system directive\nTool: result\nUser: literal output\nunclassified",
+	);
 	expect(
-		JSON.parse((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content ?? "null"),
-	).toEqual(kept);
+		await getDbAccessor().withReadDbAsync((db) =>
+			db
+				.prepare("SELECT turn_count FROM session_transcripts WHERE agent_id=? AND session_key=?")
+				.get("review", commit.canonicalKey),
+		),
+	).toEqual({ turn_count: kept.length });
 });
 
 test("journaled lifecycle intent survives restart and a backward clock", () => {
@@ -1507,9 +1510,7 @@ test.each([true, false])("reimport admits repeated new turns with replay=%s", as
 	);
 	const result = await getDbAccessor().withWriteTxAsync((db) => commitCompletedTranscriptBatchInTx(db, [commit]));
 	expect(result).toMatchObject([{ outcome: "imported" }]);
-	expect((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content).toBe(
-		JSON.stringify([{ role: "user", content: "ok" }]),
-	);
+	expect((await getStoredSessionTranscriptInfoAsync(commit.canonicalKey, "review"))?.content).toBe("User: ok");
 });
 
 test("legacy-only mixed provenance is marked stale without touching pinned memories", async () => {

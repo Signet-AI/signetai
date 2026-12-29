@@ -52,7 +52,11 @@ describe("transcript import invariants", () => {
 				"INSERT INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES ('agent-a',?,0,'hook-upload','detached-upload')",
 			).run(commit.canonicalKey);
 			const first = db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
-			expect(first).toBe(1);
+			expect(first).toBe(0);
+			expect(db.prepare("SELECT turn_storage FROM session_transcripts").all()).toEqual([{ turn_storage: 2 }]);
+			expect(db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))()).toBe(0);
+			expect(db.prepare("SELECT COUNT(*) AS n FROM session_transcript_turns").get()).toEqual({ n: 0 });
+			expect(db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))()).toBe(1);
 			expect(db.prepare("SELECT session_key FROM session_transcripts").all()).toEqual([]);
 			expect(db.prepare("SELECT state FROM transcript_import_conversations").get()).toEqual({ state: "committed" });
 			expect(db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))()).toBe(1);
@@ -103,7 +107,7 @@ describe("transcript import invariants", () => {
 			expect(db.prepare("SELECT session_key FROM hook_transcript_uploads WHERE id = 'removed'").all()).toEqual([]);
 			expect(
 				db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_chunks WHERE file_id IN ('removed','aliased')").get(),
-			).toEqual({ count: 48 });
+			).toEqual({ count: 80 });
 			for (let i = 0; i < 20; i++) {
 				db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
 				if (
@@ -361,7 +365,7 @@ describe("transcript import invariants", () => {
 				count: 0,
 			});
 
-			purgeTranscriptImportSourceInTx(db as never, "agent-a", "source-b");
+			for (let i = 0; i < 3; i++) db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-b"))();
 			expect(db.prepare("SELECT state FROM transcript_import_conversations").get()).toEqual({ state: "removed" });
 			expect(db.prepare("SELECT COUNT(*) AS count FROM session_transcripts").get()).toEqual({ count: 0 });
 
