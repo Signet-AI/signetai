@@ -244,7 +244,7 @@ fn body(
     }
     let mut output = Vec::new();
     let mut dependencies = BTreeSet::new();
-    let mut cache = Cache::new();
+    let mut cache = Cache::default();
     for i in 0..rows.len() {
         let Some(text) = rows.value(i, "text").and_then(Value::as_str) else {
             continue;

@@ -17,25 +17,44 @@ pub(super) fn trim(value: &str) -> &str {
     value.trim_matches(ecmascript_space)
 }
 
-pub(super) struct Evidence {
+pub(super) struct EvidenceSource {
     pub kind: &'static str,
     pub id: String,
-    rendered: String,
+}
+
+struct Evidence {
+    source: EvidenceSource,
+    rendered: Rendered,
+}
+
+struct Rendered {
+    text: String,
     transcript: bool,
 }
 
-impl Evidence {
+impl Rendered {
     fn contains(&self, quote: &str) -> bool {
         if self.transcript {
-            transcript_json::contains(&self.rendered, quote)
+            transcript_json::contains(&self.text, quote)
         } else {
-            self.rendered.contains(quote)
+            self.text.contains(quote)
         }
     }
 }
 
-pub(super) type Cache = HashMap<String, Option<Evidence>>;
-const MAX_RENDER_BYTES: usize = 16 * 1024 * 1024;
+#[derive(Default)]
+pub(super) struct Cache {
+    sources: HashMap<String, Option<EvidenceSource>>,
+    rendered: HashMap<String, Rendered>,
+}
+
+impl Cache {
+    pub(super) fn source(&self, reference: &str) -> Option<&EvidenceSource> {
+        self.sources.get(reference).and_then(Option::as_ref)
+    }
+}
+const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CACHE_ENTRIES: usize = 128;
 const REF_KINDS: [&str; 6] = [
     "memory",
     "artifact",
@@ -138,9 +157,6 @@ fn read_source(
     let (Some(id), Some(content)) = (field("evidence_id"), field("content")) else {
         return Ok(None);
     };
-    if content.len() > MAX_RENDER_BYTES {
-        return Err(Error::LimitExceeded("head evidence size".into()));
-    }
     let transcript = field("source_type") == Some("transcript");
     let mut text = if transcript {
         sanitize(
@@ -159,10 +175,14 @@ fn read_source(
         }
     }
     Ok(Some(Evidence {
-        kind,
-        id: id.into(),
-        rendered: redact_credentials(&text)?,
-        transcript,
+        source: EvidenceSource {
+            kind,
+            id: id.into(),
+        },
+        rendered: Rendered {
+            text: redact_credentials(&text)?,
+            transcript,
+        },
     }))
 }
 
@@ -184,26 +204,26 @@ pub(super) fn quote_valid(
     {
         return Ok(None);
     }
-    if !cache.contains_key(reference) {
-        let found = read_source(tx, agent, scope, reference)?;
-        if let Some(source) = &found {
-            let bytes: usize = cache
-                .values()
-                .filter_map(Option::as_ref)
-                .map(|v| v.rendered.len())
-                .sum();
-            if bytes.saturating_add(source.rendered.len()) > MAX_RENDER_BYTES {
-                return Err(Error::LimitExceeded("head evidence budget".into()));
-            }
-        }
-        cache.insert(reference.into(), found);
+    if let Some(rendered) = cache.rendered.get(reference) {
+        return Ok(Some(rendered.contains(quote)));
     }
-    Ok(Some(
-        cache
-            .get(reference)
-            .and_then(Option::as_ref)
-            .is_some_and(|evidence| evidence.contains(quote)),
-    ))
+    if cache.sources.get(reference).is_some_and(Option::is_none) {
+        return Ok(Some(false));
+    }
+    let Some(Evidence { source, rendered }) = read_source(tx, agent, scope, reference)? else {
+        cache.sources.insert(reference.into(), None);
+        return Ok(Some(false));
+    };
+    let matches = rendered.contains(quote);
+    let bytes: usize = cache.rendered.values().map(|v| v.text.len()).sum();
+    if cache.rendered.len() == MAX_CACHE_ENTRIES
+        || bytes.saturating_add(rendered.text.len()) > MAX_CACHE_BYTES
+    {
+        cache.rendered.clear();
+    }
+    cache.sources.insert(reference.into(), Some(source));
+    cache.rendered.insert(reference.into(), rendered);
+    Ok(Some(matches))
 }
 
 fn structured(metadata: &str) -> Option<String> {

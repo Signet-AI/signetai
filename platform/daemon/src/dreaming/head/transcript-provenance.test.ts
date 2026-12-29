@@ -103,3 +103,16 @@ test.each([
 	expect(sanitizeTranscriptForDreaming(content).includes(quote)).toBe(accepted);
 	checkQuotes([content], [{ source: 0, quote }], accepted);
 });
+
+test.each([
+	["single", [17]],
+	["aggregate", [6, 6, 6]],
+] as const)("%s large transcript evidence can be cited", (_case, sizes) => {
+	const contents = sizes.map((size, index) => `${"x".repeat(size * 1024 * 1024)}\nUser: witness ${index}`);
+	const quotes = contents.map((content, source) => {
+		const quote = `User: witness ${source}`;
+		expect(sanitizeTranscriptForDreaming(content).includes(quote)).toBe(true);
+		return { source, quote };
+	});
+	checkQuotes(contents, quotes, true);
+});
