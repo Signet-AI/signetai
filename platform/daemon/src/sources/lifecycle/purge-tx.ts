@@ -6,7 +6,6 @@ import type { WriteDb } from "../../db/owner/accessor";
 import { countChanges, syncVecDeleteByEmbeddingIds, tableExists } from "../../db/owner/helpers";
 import { reconcileOntologyContradictionsInTx } from "../../ontology/contradictions/state";
 import { purgeAttributeMemoryProjectionsInTx } from "./semantic-memory-projection";
-import { purgeSourceArtifactStructureInTx } from "./artifact-graph";
 
 export function derivedPurgeOutcome(
 	pinned: boolean,
@@ -140,66 +139,6 @@ export function purgeMemoryInTx(db: WriteDb, memoryId: string, scope?: ReadScope
 	}
 	db.prepare("DELETE FROM memory_thread_heads WHERE node_id = ?").run(memoryId);
 	db.prepare("DELETE FROM memories WHERE id = ?").run(memoryId);
-}
-
-export function purgeSummaryRecordInTx(db: WriteDb, id: string, agentId: string, scope?: ReadScope): void {
-	if (!purgeEvidenceReadable(db, "session_summaries", "id", id, agentId, scope)) return;
-	purgeColdEvidenceInTx(db, id, agentId, scope);
-	db.prepare("DELETE FROM session_summary_children WHERE parent_id=? OR child_id=?").run(id, id);
-	db.prepare("DELETE FROM session_summary_memories WHERE summary_id=?").run(id);
-	db.prepare("DELETE FROM memory_thread_heads WHERE agent_id=? AND node_id=?").run(agentId, id);
-	db.prepare("DELETE FROM session_summaries WHERE id=? AND agent_id=?").run(id, agentId);
-}
-export function purgeDocumentRecordInTx(db: WriteDb, id: string, scope?: ReadScope): void {
-	if (scope && !purgeEvidenceReadable(db, "documents", "id", id, undefined, scope)) return;
-	purgeColdEvidenceInTx(db, id, undefined, scope);
-	if (db.prepare("SELECT 1 FROM document_memories WHERE document_id=? LIMIT 1").get(id))
-		throw new Error("Document still owns memory");
-	db.prepare("DELETE FROM memory_jobs WHERE document_id=?").run(id);
-	db.prepare("DELETE FROM documents WHERE id=?").run(id);
-}
-export function purgeArtifactRecordInTx(
-	db: WriteDb,
-	artifact: { readonly agent_id: string; readonly source_path: string; readonly source_id: string | null },
-	scope?: ReadScope,
-): void {
-	if (!purgeEvidenceReadable(db, "memory_artifacts", "source_path", artifact.source_path, artifact.agent_id, scope))
-		return;
-	purgeColdEvidenceInTx(db, artifact.source_path, artifact.agent_id, scope);
-	if (artifact.source_id)
-		purgeSourceArtifactStructureInTx(db, {
-			agentId: artifact.agent_id,
-			sourceId: artifact.source_id,
-			sourcePath: artifact.source_path,
-		});
-	db.prepare("DELETE FROM memory_artifacts WHERE agent_id=? AND source_path=?").run(
-		artifact.agent_id,
-		artifact.source_path,
-	);
-}
-
-function purgeEvidenceReadable(
-	db: WriteDb,
-	table: string,
-	key: string,
-	id: string,
-	agentId: string | undefined,
-	scope?: ReadScope,
-): boolean {
-	if (!scope) return true;
-	const read = readScopeSql("r", scope, {
-		visibility: null,
-		memory: null,
-		session: table === "documents" ? null : "session_key",
-		source: table === "memory_artifacts" ? "source_id" : null,
-	});
-	return Boolean(
-		db
-			.prepare(
-				`SELECT 1 FROM ${table} r WHERE r.${key}=?${agentId === undefined ? "" : " AND r.agent_id=?"}${read.sql}`,
-			)
-			.get(id, ...(agentId === undefined ? [] : [agentId]), ...read.args),
-	);
 }
 
 export function purgeColdEvidenceInTx(db: WriteDb, sourceId: string, agentId?: string, scope?: ReadScope): number {

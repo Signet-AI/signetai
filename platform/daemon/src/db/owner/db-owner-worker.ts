@@ -2202,11 +2202,9 @@ export function runDbOwnerWorker(): void {
 			return planOffboardPurgeInTx(db, job.request.userId, job.request.scope, job.request.classificationId);
 		}
 		if (job.request.kind === "organization_memory_purge") {
-			const { purgeAuthoredMemoryBatchInTx } = await import("../../auth/organization-purge");
-			const userId = job.request.userId;
-			const author = job.request.author;
-			const options = { scope: job.request.scope, classificationId: job.request.classificationId };
-			return withBusyRetry(() => purgeAuthoredMemoryBatchInTx(db, userId, author, options), context);
+			const { purgeAuthoredPageInTx } = await import("../../auth/organization-purge");
+			const { header, input } = job.request;
+			return withBusyRetry(() => purgeAuthoredPageInTx(db, header, input), context);
 		}
 		if (job.request.kind === "agent_remove") {
 			db.exec("BEGIN IMMEDIATE");

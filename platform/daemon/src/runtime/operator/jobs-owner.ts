@@ -10,7 +10,7 @@ import {
 	type StoredOrganizationRow,
 } from "../../auth/organization-store";
 import { removeAgentInTx } from "../../agents/identity/removal";
-import { purgeAuthoredMemoryBatchInTx } from "../../auth/organization-purge";
+import { purgeAuthoredPageInTx } from "../../auth/organization-purge";
 import { canActAs, type AgentRecord } from "../../auth/agent-access";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -1112,14 +1112,42 @@ function agentPurge(db: WriteDb, request: Extract<OperatorRequest, { op: "agent-
 	const agent = prepareTypedStatement<AgentRecord>(db, "SELECT * FROM agents WHERE id=?").get(plan.agentId);
 	if (!agent?.archived_at) deny("purge_requires_archive");
 	if (request.stage === "next") {
-		const batch = purgeAuthoredMemoryBatchInTx(
+		const batch = purgeAuthoredPageInTx(
 			db,
-			request.actor.userId,
-			{ userId: request.actor.userId, credential: `${request.actor.credentialKind}:${request.actor.credentialId}` },
-			{ agentId: plan.agentId },
+			{
+				requestId: randomUUID(),
+				now,
+				deadlineMs: 30_000,
+				actor: {
+					kind: "principal",
+					principal: {
+						kind: "user",
+						userId: request.actor.userId,
+						role: "admin",
+						permissions: ["admin"],
+						compliance: false,
+						credential: { kind: request.actor.credentialKind, id: request.actor.credentialId },
+						sessionId: request.actor.credentialKind === "session" ? request.actor.credentialId : null,
+						sourceKeyId: null,
+						boundAgentId: request.actor.boundAgentId,
+						allowedProjects: request.actor.allowedProjects === null ? null : [...request.actor.allowedProjects],
+					},
+				},
+				target: {
+					kind: "agent",
+					scope: { agentId: plan.agentId, project: null, sessionKey: null, compartmentId: null },
+				},
+			},
+			{
+				authorUserId: null,
+				classificationId: null,
+				jobId: row.id,
+				runtimeId: plan.runtimeId,
+				page: { limit: 16, cursor: null },
+			},
 		);
 		if (batch.blocked) deny("purge_blocked");
-		if (Object.values(batch.counts).some((n) => n > 0)) return { more: true };
+		if (!batch.progress.complete || batch.progress.changed > 0) return { more: true };
 		const transcript = prepareTypedStatement<{ session_key: string }>(
 			db,
 			"SELECT session_key FROM session_transcripts WHERE agent_id=? UNION SELECT session_key FROM session_transcript_deletions WHERE agent_id=? AND phase<>'complete' LIMIT 1",

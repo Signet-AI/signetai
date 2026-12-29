@@ -7,8 +7,8 @@ import { expandScopeSlots } from "./statement-scope";
 import { resolveWorkspaceLayout } from "@signet/core";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
 import { type AgentRemovalInput, type AgentRemovalResult, removeAgentInTx } from "../../agents/identity/removal";
-import type { WriteAuthor } from "../../auth/audit-owner";
-import { type PurgeBatchResult, purgeAuthoredMemoryBatchInTx } from "../../auth/organization-purge";
+import { purgeAuthoredPageInTx } from "../../auth/organization-purge";
+import type { AuthoredPurgeProgress, DomainWriteHeader, PurgeAuthoredMemoryPagePayload } from "@signet/core-binding";
 import type { DbAccessor, ReadDb, WriteDb } from "./accessor";
 import { getDbAccessor, getDbAccessorPath, hasDbAccessor, resolveSqliteAgentsDir } from "./accessor";
 import { isDbAccessorClosing, registerDbAccessorCloseParticipant } from "./accessor-lifecycle";
@@ -359,10 +359,7 @@ async function executeInlineOwnerRequest(
 	if (request.kind === "organization_memory_purge")
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
 			if (!("exec" in db)) throw new Error("Purge requires writer");
-			return purgeAuthoredMemoryBatchInTx(db, request.userId, request.author, {
-				scope: request.scope,
-				classificationId: request.classificationId,
-			});
+			return purgeAuthoredPageInTx(db, request.header, request.input);
 		});
 	if (request.kind === "agent_remove")
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => removeAgentInTx(db as never, request.input));
@@ -1077,15 +1074,13 @@ export async function dbOwnerOrganizationPurgePlan(
 	);
 }
 export async function dbOwnerOrganizationPurge(
-	userId: string,
-	author: WriteAuthor,
-	scope: import("../../recall/scope/read-scope").ReadScope,
-	classificationId?: string,
-): Promise<PurgeBatchResult> {
+	header: DomainWriteHeader,
+	input: PurgeAuthoredMemoryPagePayload,
+): Promise<AuthoredPurgeProgress> {
 	return submitWithAdmission(
 		await getDbOwner(),
-		{ kind: "organization_memory_purge", userId, author, scope, classificationId },
-		{ operation: "organization.purge-memory", lane: "write", deadlineMs: 60_000 },
+		{ kind: "organization_memory_purge", header, input },
+		{ operation: "organization.purge-memory", lane: "write", deadlineMs: header.deadlineMs },
 	);
 }
 export async function dbOwnerAgentRemove(

@@ -599,10 +599,8 @@ export type DbOwnerRequest =
 	  }
 	| {
 			readonly kind: "organization_memory_purge";
-			readonly classificationId?: string;
-			readonly scope: import("../../recall/scope/read-scope").ReadScope;
-			readonly userId: string;
-			readonly author: WriteAuthor;
+			readonly header: import("@signet/core-binding").DomainWriteHeader;
+			readonly input: import("@signet/core-binding").PurgeAuthoredMemoryPagePayload;
 	  }
 	| { readonly kind: "source_artifact_index"; readonly input: DbOwnerSourceArtifactIndex }
 	| { readonly kind: "source_native_memory_index"; readonly input: DbOwnerNativeMemoryIndex }
