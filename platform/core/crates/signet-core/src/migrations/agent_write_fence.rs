@@ -1,3 +1,4 @@
+use super::helpers::has_table;
 use crate::{Connection, Params, Result, Rows, Value};
 use std::collections::BTreeSet;
 
@@ -140,6 +141,9 @@ pub(super) fn verify(conn: &mut dyn Connection) -> Result<Option<String>> {
         for action in ["insert", "retarget"] {
             let expected = trigger_name(table, action);
             if !installed.contains(expected.as_str()) {
+                if table == "embeddings" && !has_table(conn, table)? {
+                    break;
+                }
                 return Ok(Some(format!("missing trigger {expected}")));
             }
         }
