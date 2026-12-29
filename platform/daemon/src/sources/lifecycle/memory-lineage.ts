@@ -39,6 +39,7 @@ import { withSessionArtifactLease } from "../../transcripts/store/artifact-lease
 import { isNoiseSession, isTempProject } from "../../sessions/noise";
 import { admitSessionTranscriptInDb } from "../../transcripts/store/session-transcripts";
 import { awaitPressureClear, isSystemPressureHigh } from "../../telemetry/pressure/system-pressure";
+import { readCopiedNode } from "../../recall/temporal/copied-node";
 import { canonicalTranscriptRelativePath } from "../../transcripts/store/jsonl";
 
 function getAgentsDir(): string {
@@ -62,6 +63,7 @@ const PROJECTION_HEADROOM_TOKENS = 256;
 export const MEMORY_PROJECTION_MAX_TOKENS = Math.max(512, MEMORY_HEAD_MAX_TOKENS - PROJECTION_HEADROOM_TOKENS);
 export const NOISE_PURGE_REASON = "automatic projection cleanup for temp/test sessions";
 const REINDEX_BATCH_SIZE = 50;
+const PREVIEW_SCAN_BYTES = 16 * 1024;
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 const purgeSeen = new Set<string>();
@@ -337,7 +339,7 @@ function coerceSentence(
 	harness: string | null,
 	sourceKind: string,
 ): string {
-	if (text && validateSentence(text, body, project)) return text;
+	if (text && ((sourceKind === "transcript" && !body) || validateSentence(text, body, project))) return text;
 	return fallbackSentence(body, project, harness, sourceKind);
 }
 
@@ -510,6 +512,8 @@ export interface MemoryArtifactUpsertOptions {
 	readonly conflictGuardSourceId?: boolean;
 }
 
+const EMPTIED_COPY_SQL =
+	"excluded.source_kind = 'transcript' AND memory_artifacts.source_kind = 'transcript' AND memory_artifacts.content = '' AND memory_artifacts.is_deleted = 0 AND memory_artifacts.source_sha256 = excluded.source_sha256";
 const MEMORY_ARTIFACT_UPSERT_SQL = `INSERT INTO memory_artifacts (
 		agent_id, source_path, source_sha256, source_kind, session_id,
 		session_key, session_token, project, harness, captured_at,
@@ -533,7 +537,8 @@ const MEMORY_ARTIFACT_UPSERT_SQL = `INSERT INTO memory_artifacts (
 		source_node_id = excluded.source_node_id,
 		memory_sentence = excluded.memory_sentence,
 		memory_sentence_quality = excluded.memory_sentence_quality,
-		content = excluded.content,
+		content = CASE WHEN ${EMPTIED_COPY_SQL} THEN '' ELSE excluded.content END,
+		copy_kept = CASE WHEN memory_artifacts.content = excluded.content THEN memory_artifacts.copy_kept ELSE 0 END,
 		updated_at = excluded.updated_at,
 		source_mtime_ms = excluded.source_mtime_ms,
 		source_id = excluded.source_id,
@@ -806,7 +811,13 @@ export async function indexCanonicalTranscriptJsonl(input: {
 	const transcriptPath = canonicalTranscriptRelativePath(input.harness);
 	const sessionToken = deriveSessionToken(input.agentId, input.sessionId);
 	const artifact = await computeContent(
-		{ op: "artifact", transcript: input.transcript, project: input.project, harness: input.harness },
+		{
+			op: "artifact",
+			transcript: input.transcript,
+			project: input.project,
+			harness: input.harness,
+			storedSession: input.sessionKey !== null,
+		},
 		input.signal,
 	);
 	const path = join(getAgentsDir(), transcriptPath);
@@ -1834,7 +1845,8 @@ async function readTemporalNodes(
 > {
 	try {
 		const { result } = await contentRead(scopeReader(scope), { op: "memory.projection.temporal", agentId });
-		const rows = result.map((row) => ({
+		const nodes = await Promise.all(result.map((row) => readCopiedNode(row, agentId, scope, PREVIEW_SCAN_BYTES)));
+		const rows = nodes.map((row) => ({
 			id: row.id,
 			kind: row.kind,
 			source_type: row.sourceType,

@@ -60,7 +60,7 @@ import * as contentClient from "../content/client";
 import { runContentCompute, type ContentComputeRequest, type ContentComputeResult } from "../content/compute";
 import { reportSkillInvocation } from "./skill-invocations";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "../store/lifecycle";
-import { transcriptTextSql } from "../store/transcript-reader";
+import { copyTextSql, transcriptTextSql } from "../store/transcript-reader";
 
 interface HandleRead {
 	read(
@@ -327,7 +327,9 @@ describe("transcript capture worker", () => {
 	const liveArtifact = (sessionKey: string) =>
 		getDbAccessor().withReadDb((db) =>
 			db
-				.prepare("SELECT content FROM memory_artifacts WHERE source_kind = 'transcript' AND session_key = ?")
+				.prepare(
+					`SELECT ${copyTextSql("artifact", "memory_artifacts")} AS content FROM memory_artifacts WHERE source_kind = 'transcript' AND session_key = ?`,
+				)
 				.get(sessionKey),
 		) as { content: string } | null;
 	const storedTranscript = (sessionKey: string) =>
@@ -561,7 +563,7 @@ describe("transcript capture worker", () => {
 		const artifacts = getDbAccessor().withReadDb((db) =>
 			db
 				.prepare(
-					"SELECT agent_id, content FROM memory_artifacts WHERE source_kind = 'transcript' AND session_key = 'shared-key' ORDER BY agent_id",
+					`SELECT agent_id, ${copyTextSql("artifact", "memory_artifacts")} AS content FROM memory_artifacts WHERE source_kind = 'transcript' AND session_key = 'shared-key' ORDER BY agent_id`,
 				)
 				.all(),
 		);
@@ -941,7 +943,11 @@ describe("transcript capture worker", () => {
 		expect(readFileSync(join(dir, "memory", "pi", "transcripts", "transcript.jsonl"), "utf8")).toContain("second");
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
-				db.prepare("SELECT content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1").get(),
+				db
+					.prepare(
+						`SELECT ${copyTextSql("artifact", "memory_artifacts")} AS content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1`,
+					)
+					.get(),
 			),
 		).toMatchObject({ content: expect.stringContaining("second") });
 
@@ -962,7 +968,11 @@ describe("transcript capture worker", () => {
 		expect(readFileSync(join(dir, "memory", "pi", "transcripts", "transcript.jsonl"), "utf8")).toContain("second");
 		expect(
 			await getDbAccessor().withReadDbAsync((db) =>
-				db.prepare("SELECT content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1").get(),
+				db
+					.prepare(
+						`SELECT ${copyTextSql("artifact", "memory_artifacts")} AS content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1`,
+					)
+					.get(),
 			),
 		).toMatchObject({ content: expect.stringContaining("second") });
 	});
@@ -1303,9 +1313,11 @@ describe("transcript capture worker", () => {
 		expect(canonical).toContain('"content":"second answer"');
 		const artifact = await getDbAccessor().withReadDbAsync(
 			(db) =>
-				db.prepare("SELECT content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1").get() as
-					| { content: string }
-					| undefined,
+				db
+					.prepare(
+						`SELECT ${copyTextSql("artifact", "memory_artifacts")} AS content FROM memory_artifacts WHERE source_kind = 'transcript' LIMIT 1`,
+					)
+					.get() as { content: string } | undefined,
 		);
 		expect(artifact?.content).toBe(
 			[

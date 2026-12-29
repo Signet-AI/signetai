@@ -5,7 +5,13 @@ import type {
 	TurnRebuild,
 	writeCanonicalTranscriptSnapshot,
 } from "../store/jsonl";
-import type { TranscriptReadPin, TranscriptReadRequest, TranscriptReadResult } from "../store/transcript-reader";
+import type { TranscriptCopyRelation } from "../store/transcript-copy";
+import type {
+	TranscriptCopyPin,
+	TranscriptReadPin,
+	TranscriptReadRequest,
+	TranscriptReadResult,
+} from "../store/transcript-reader";
 import type { Batch, PlanSummary } from "../store/turn-rows";
 
 export type DeletionFenceStep =
@@ -79,6 +85,7 @@ export type ContentComputeRequest =
 	  }
 	| { readonly op: "convert-turns"; readonly pin: TranscriptReadPin }
 	| { readonly op: "deletion-fence"; readonly harness: string; readonly count: number; readonly hash: string }
+	| { readonly op: "compare-copy"; readonly copy: TranscriptCopyPin; readonly pin: TranscriptReadPin }
 	| {
 			readonly op: "plan-live-turns";
 			readonly pin: TranscriptReadPin;
@@ -92,6 +99,7 @@ export type ContentComputeRequest =
 			readonly transcript: string;
 			readonly project: string | null;
 			readonly harness: string;
+			readonly storedSession: boolean;
 	  }
 	| {
 			readonly op: "skills";
@@ -112,6 +120,7 @@ export interface ContentComputeResults {
 	readonly "plan-live-turns": TurnPlanResult;
 	readonly "convert-turns": TurnConversionResult;
 	readonly "deletion-fence": null;
+	readonly "compare-copy": TranscriptCopyRelation;
 	readonly artifact: { readonly content: string; readonly contentSha256: string; readonly memorySentence: string };
 	readonly skills: TranscriptSkillScan;
 	readonly "skills-content": TranscriptSkillScan;
@@ -163,7 +172,8 @@ export function needsTurnPlanExchange(request: ContentComputeRequest) {
 		request.op === "plan-turn-snapshot" ||
 		request.op === "plan-live-turns" ||
 		request.op === "convert-turns" ||
-		request.op === "deletion-fence"
+		request.op === "deletion-fence" ||
+		request.op === "compare-copy"
 	);
 }
 
@@ -174,6 +184,7 @@ export function contentComputeChars(request: ContentComputeRequest): number {
 		case "plan-live-turns":
 		case "convert-turns":
 		case "deletion-fence":
+		case "compare-copy":
 			return Number.POSITIVE_INFINITY;
 		case "normalize":
 			return request.raw.length + (request.transcript?.length ?? 0);

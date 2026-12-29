@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseTranscriptSkills, stripInternalMemoryContext } from "@signet/core";
-import { fallbackSentence, hashNormalizedBody, normalizeMarkdownBody } from "../../sources/lifecycle/artifact-body";
+import { fallbackSentence, normalizeMarkdownBody } from "../../sources/lifecycle/artifact-body";
 import type {
 	CanonicalSnapshotInput,
 	ContentComputeRequest,
@@ -79,12 +79,13 @@ export async function runContentOperation(
 		case "plan-live-turns":
 		case "convert-turns":
 		case "deletion-fence":
+		case "compare-copy":
 			throw new Error("Turn planning requires an owner exchange");
 		case "artifact": {
 			const content = normalizeMarkdownBody(request.transcript);
 			return {
-				content,
-				contentSha256: hashNormalizedBody(content),
+				content: request.storedSession ? "" : content,
+				contentSha256: createHash("sha256").update(content, "utf8").digest("hex"),
 				memorySentence: fallbackSentence(content, request.project, request.harness, "transcript"),
 			};
 		}
