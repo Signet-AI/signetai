@@ -5,8 +5,9 @@ import { test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { OrgDaemon } from "./daemon";
-import { transitionTranscriptCaptureInTx } from "../../../platform/daemon/src/transcripts/capture/owner";
-import { initDbAccessor, getDbAccessor, closeDbAccessor } from "../../../platform/daemon/src/db/owner/accessor";
+import { closeDbAccessor } from "../../../platform/daemon/src/db/owner/accessor";
+import { dbOwnerCaptureTransition, getDbOwner } from "../../../platform/daemon/src/db/owner/runtime";
+import { initTestDbAccessor } from "../../../platform/daemon/test-support/joined-accessor";
 import { Fixture, connector } from "./fixture";
 import {
 	assertStagingReleased,
@@ -385,18 +386,7 @@ test("A21 resumed sessions append turns that extend a closed head", async () => 
 			"idle turn committed",
 			60_000,
 		);
-		await daemon.stop();
-		initDbAccessor(join(daemon.workspace, "data/signet.db"), { agentsDir: daemon.workspace });
-		try {
-			await getDbAccessor().withWriteTxAsync((db) =>
-				transitionTranscriptCaptureInTx(db, {
-					action: "settle",
-					idleBefore: new Date(Date.now() + 1000).toISOString(),
-				}),
-			);
-		} finally {
-			await closeDbAccessor();
-		}
+		await settleIdleHeads(daemon);
 		await daemon.start();
 		const delta = "User: after resume\nAssistant: second\n";
 		for (const [session, prior, next] of [
@@ -431,18 +421,16 @@ test("A21 resumed sessions append turns that extend a closed head", async () => 
 
 async function settleIdleHeads(daemon: OrgDaemon): Promise<void> {
 	await daemon.stop();
-	initDbAccessor(join(daemon.workspace, "data/signet.db"), { agentsDir: daemon.workspace });
+	await initTestDbAccessor(join(daemon.workspace, "data/signet.db"), { agentsDir: daemon.workspace });
 	try {
-		await getDbAccessor().withWriteTxAsync((db) =>
-			transitionTranscriptCaptureInTx(db, {
-				action: "settle",
-				idleBefore: new Date(Date.now() + 1000).toISOString(),
-			}),
+		await dbOwnerCaptureTransition(
+			await getDbOwner(),
+			{ action: "settle", idleBefore: new Date(Date.now() + 1000).toISOString() },
+			{ operation: "capture.settle-upload" },
 		);
 	} finally {
 		await closeDbAccessor();
 	}
-	await daemon.start();
 }
 
 function headState(daemon: OrgDaemon, agentId: string, sessionKey: string) {
@@ -476,6 +464,7 @@ test("A21 resumed hidden-context sessions recover through a canonical full snaps
 		await committed(daemon, user.connector, user.agentId, final.transcriptCaptureJobId, "hidden final committed");
 		await committed(daemon, user.connector, user.agentId, idle.transcriptCaptureJobId, "hidden idle committed");
 		await settleIdleHeads(daemon);
+		await daemon.start();
 		for (const session of ["hidden-resumed-final", "hidden-resumed-idle"]) {
 			assert.deepEqual(record(headState(daemon, user.agentId, session)).closed, 1, `${session} closed`);
 			const stored = await request(
@@ -586,6 +575,7 @@ test("A21 concurrent duplicate deliveries of a rejected snapshot all get its rec
 			'409 {"error":"Transcript rewrite on closed session","reason":"transcript_rewrite_on_closed_session","retryable":false}': 144,
 		});
 		await settleIdleHeads(daemon);
+		await daemon.start();
 		assert.deepEqual(await deliverCopies(12, hidden, () => delta), {
 			'409 {"error":"Transcript base mismatch","reason":"transcript_base_mismatch"}': 48,
 		});
@@ -1178,18 +1168,7 @@ test("A21 turn commits release raw staging and idle settlement closes abandoned 
 			"committed canonical-base delta",
 			60_000,
 		);
-		await daemon.stop();
-		initDbAccessor(join(daemon.workspace, "data/signet.db"), { agentsDir: daemon.workspace });
-		try {
-			await getDbAccessor().withWriteTxAsync((db) =>
-				transitionTranscriptCaptureInTx(db, {
-					action: "settle",
-					idleBefore: new Date(Date.now() + 1000).toISOString(),
-				}),
-			);
-		} finally {
-			await closeDbAccessor();
-		}
+		await settleIdleHeads(daemon);
 		const db = new Database(join(daemon.workspace, "data/signet.db"), { readonly: true });
 		try {
 			assert.deepEqual(db.prepare("SELECT COUNT(*) AS count FROM hook_transcript_heads WHERE closed = 0").get(), {
