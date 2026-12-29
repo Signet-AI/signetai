@@ -63,7 +63,18 @@ function purgeWorkerHeader(agentId: string, deadlineMs: number): DomainWriteHead
 	};
 }
 
-export async function resumeAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () => boolean): Promise<void> {
+const activePurges = new Map<string, Promise<void>>();
+
+export function resumeAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () => boolean): Promise<void> {
+	const key = JSON.stringify([checkpoint.agentId, checkpoint.jobId, checkpoint.generation]);
+	const active = activePurges.get(key);
+	if (active) return active;
+	const execution = runAgentPurge(checkpoint, shouldStop).finally(() => activePurges.delete(key));
+	activePurges.set(key, execution);
+	return execution;
+}
+
+async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () => boolean): Promise<void> {
 	const { agentId, jobId, generation } = checkpoint;
 	let { cursor } = checkpoint;
 	const deadline = Date.now() + 60_000;

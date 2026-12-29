@@ -377,11 +377,15 @@ describe("DELETE /api/agents/:name", () => {
 		expect(body.rows["memory_history.purged"]).toBe(2);
 
 		await write((db) => {
+			expect(db.prepare("SELECT phase,generation FROM agent_purge_progress WHERE agent_id='doomed'").get()).toEqual({
+				phase: "complete",
+				generation: 1,
+			});
 			for (const table of agentScopedTables(db)) {
 				const left = db.prepare(`SELECT COUNT(*) AS n FROM "${table}" WHERE agent_id = 'doomed'`).get() as {
 					n: number;
 				};
-				expect({ table, n: left.n }).toEqual({ table, n: 0 });
+				expect({ table, n: left.n }).toEqual({ table, n: table === "agent_purge_progress" ? 1 : 0 });
 			}
 			for (const [table, column] of [
 				["memory_entity_mentions", "memory_id"],
@@ -404,11 +408,8 @@ describe("DELETE /api/agents/:name", () => {
 						"SELECT memory_id, event, old_content, new_content FROM memory_history WHERE memory_id LIKE 'doomed-%' ORDER BY memory_id",
 					)
 					.all(),
-			).toEqual([
-				{ memory_id: "doomed-mem-1", event: "purged", old_content: null, new_content: null },
-				{ memory_id: "doomed-mem-2", event: "purged", old_content: null, new_content: null },
-			]);
-			expect(db.prepare("SELECT mentions FROM entities WHERE id = 'keeper-beta'").get()).toEqual({ mentions: 2 });
+			).toEqual([]);
+			expect(db.prepare("SELECT mentions FROM entities WHERE id = 'keeper-beta'").get()).toEqual({ mentions: 4 });
 			expect(
 				db
 					.prepare("SELECT memory_id FROM memory_entity_mentions WHERE entity_id = 'keeper-beta' ORDER BY memory_id")

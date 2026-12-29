@@ -20,8 +20,16 @@ const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
     ("vector_shard_keys", "vector_shard_keys", "agent_id=?1"),
     ("embeddings", "embeddings", "agent_id=?1"),
     ("relations", "relations", OWNED_RELATIONS),
-    ("memory_history", "memory_history", "agent_id=?1"),
-    ("memory_hints", "memory_hints", "agent_id=?1"),
+    (
+        "memory_history",
+        "memory_history",
+        "agent_id=?1 OR (agent_id IS NULL AND EXISTS(SELECT 1 FROM memories m WHERE m.id=memory_history.memory_id AND m.agent_id=?1) AND NOT EXISTS(SELECT 1 FROM memories_cold c WHERE c.memory_id=memory_history.memory_id AND c.agent_id IS NOT ?1))",
+    ),
+    (
+        "memory_hints",
+        "memory_hints",
+        "agent_id=?1 OR (agent_id IS NULL AND EXISTS(SELECT 1 FROM memories m WHERE m.id=memory_hints.memory_id AND m.agent_id=?1) AND NOT EXISTS(SELECT 1 FROM memories_cold c WHERE c.memory_id=memory_hints.memory_id AND c.agent_id IS NOT ?1))",
+    ),
     (
         "entity_attributes.memory_detached",
         "entity_attributes",
@@ -1701,17 +1709,21 @@ pub fn retry_plan(
 ) -> Result<Option<AgentPurgeRetryPlan>> {
     use crate::isolation_authorization::{require_permission, require_principal_in_tx};
     use crate::isolation_contract::{IsolationPermission, IsolationPrincipal};
-    if !matches!(input.principal, IsolationPrincipal::User { .. })
-        || input.agent_id.trim().is_empty()
+    if !matches!(
+        input.principal,
+        IsolationPrincipal::User { .. } | IsolationPrincipal::Local { .. }
+    ) || input.agent_id.trim().is_empty()
         || input.agent_id.len() > 4096
     {
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
     let actor = require_principal_in_tx(tx, &input.principal, Some(&input.now))?;
     require_permission(&actor, IsolationPermission::Admin)?;
+    let organization = organization_agent_in_tx(tx)?.is_some();
     if actor.bound_agent_id().is_some()
         || actor.allowed_projects().is_some()
-        || actor.user_id().is_none()
+        || (organization && actor.user_id().is_none())
+        || (!organization && !actor.local())
     {
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     }

@@ -1,123 +1,116 @@
-import { attemptAsync } from "@signet/core";
-import type { MaintenanceResponses, PurgeProgress } from "@signet/core-binding";
-import { operatorActor, operatorRequest } from "../../runtime/operator/jobs";
-import { invalidateAgentScopeCache } from "./agent-id";
+import { randomUUID } from "node:crypto";
+import type { PurgeProgress, PurgeStatus } from "@signet/core-binding";
+import { reconcileAgentSources } from "../../auth/agent-access";
 import { IdentityError } from "../../auth/organization-store";
 import { isolationPrincipal, type Principal } from "../../auth/principal";
-import type { OperatorActor } from "../../runtime/operator/job-contract";
-import { purgeSessionTranscript } from "../../transcripts/store/purge";
-import { logger } from "../../runtime/logging/logger";
-import { reconcileAgentSources } from "../../auth/agent-access";
 import { coreOperation } from "../../db/maintenance/core-operation";
-import { getDbOwner } from "../../db/owner/runtime";
 import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
-import { agentLifecycleHeader } from "./removal";
+import { getDbOwner } from "../../db/owner/runtime";
+import { logger } from "../../runtime/logging/logger";
 import { resumeAgentPurge } from "./purge-recovery";
-const active = new Set<string>();
-export async function startAgentPurge(p: Principal, agentId: string, headerAgent?: string) {
-	const reconciled = reconcileAgentSources([agentId, headerAgent]);
-	if (!reconciled.ok) throw new IdentityError(reconciled.error.status, reconciled.error.reason);
-	const actor = operatorActor(p);
-	await operatorRequest({ op: "authorize-global", actor });
-	const admitted = await nativePurgeRetryPlan(p, agentId);
-	if (admitted) {
-		return await retryAgentPurge(p, agentId, admitted);
+import { agentLifecycleHeader, agentScope } from "./removal";
+
+function purgeError(error: unknown): never {
+	if (isDbOwnerUnavailable(error)) throw new IdentityError(503, "busy");
+	if (error instanceof DbOwnerError) {
+		switch (error.code) {
+			case "LIMIT_EXCEEDED":
+				throw new IdentityError(429, "capacity");
+			case "permission":
+				throw new IdentityError(403, "permission");
+			case "not_found":
+				throw new IdentityError(404, "not_found");
+			case "AUTHORITY_CHANGED":
+				throw new IdentityError(409, "purge_retry_conflict");
+			case "CONFLICT":
+				for (const reason of ["protected_agent", "purge_requires_archive", "purge_already_admitted"]) {
+					if (error.message.includes(reason)) throw new IdentityError(409, reason);
+				}
+				throw new IdentityError(409, "purge_retry_conflict");
+		}
 	}
-	if (active.size >= 2) throw new IdentityError(429, "capacity");
-	const { jobId } = await operatorRequest<{ jobId: string }>({
-		op: "agent-purge",
-		stage: "create",
-		actor,
-		agentId,
-		runtimeId: "",
-	});
-	active.add(jobId);
-	void run(actor, jobId, agentId).finally(() => active.delete(jobId));
-	return { jobId };
+	throw error;
 }
 
-type NativePurgeRetry = NonNullable<MaintenanceResponses["recovery.agentPurgeRetryPlan"]>;
-
-async function nativePurgeRetryPlan(p: Principal, agentId: string): Promise<NativePurgeRetry | null> {
+async function admitAgentPurge(p: Principal, agentId: string): Promise<PurgeProgress> {
 	try {
-		return await coreOperation(
-			await getDbOwner(),
+		const owner = await getDbOwner();
+		const prior = await coreOperation(
+			owner,
 			{
 				op: "recovery.agentPurgeRetryPlan",
 				payload: { agentId, now: new Date().toISOString(), principal: isolationPrincipal(p) },
 			},
 			{ lane: "read", deadlineMs: 5_000 },
 		);
-	} catch (error) {
-		if (isDbOwnerUnavailable(error)) throw new IdentityError(503, "busy");
-		if (error instanceof Error && "code" in error && error.code === "permission")
-			throw new IdentityError(403, "permission");
-		throw error;
-	}
-}
-
-async function retryAgentPurge(p: Principal, agentId: string, plan: NativePurgeRetry) {
-	if (plan.phase !== "failed") throw new IdentityError(409, "purge_already_admitted");
-	const op = "agent.purgeBegin";
-	const header = agentLifecycleHeader(p, agentId);
-	const resumed = await (await getDbOwner())
-		.submit<PurgeProgress>(
+		if (prior && prior.phase !== "failed") throw new IdentityError(409, "purge_already_admitted");
+		const op = "agent.purgeBegin";
+		const header = agentLifecycleHeader(p, agentId);
+		return await owner.submit<PurgeProgress>(
 			{
 				kind: "domain",
 				ownerKind: "operator_job",
-				command: { op, payload: { ...header, input: { jobId: plan.jobId, removeRoster: plan.removeRoster } } },
+				command: {
+					op,
+					payload: {
+						...header,
+						input: {
+							jobId: prior?.jobId ?? `job_${randomUUID().replaceAll("-", "")}`,
+							removeRoster: prior?.removeRoster ?? true,
+						},
+					},
+				},
 			},
 			{ operation: op, lane: "maintenance", deadlineMs: header.deadlineMs },
-		)
-		.result.catch((error: unknown) => {
-			if (isDbOwnerUnavailable(error)) throw new IdentityError(503, "busy");
-			if (error instanceof DbOwnerError) {
-				if (error.code === "LIMIT_EXCEEDED") throw new IdentityError(429, "capacity");
-				if (error.code === "CONFLICT" || error.code === "AUTHORITY_CHANGED")
-					throw new IdentityError(409, "purge_retry_conflict");
-			}
-			throw error;
-		});
-	void (async () => {
-		const dispatched = await attemptAsync(async () => {
-			await resumeAgentPurge({ ...resumed, agentId }, () => false);
-			return true;
-		});
-		if (!dispatched)
-			logger.error("daemon", "Agent purge retry could not be dispatched; checkpoint remains durable", undefined, {
-				jobId: plan.jobId,
-			});
-	})();
-	return { jobId: resumed.jobId };
-}
-async function run(actor: OperatorActor, jobId: string, agentId: string) {
-	const deadline = Date.now() + 60_000;
-	const completed = await attemptAsync(async () => {
-		for (;;) {
-			if (Date.now() >= deadline) throw new Error("deadline_exceeded");
-			const next = await operatorRequest<{ more: boolean; sessionKey?: string; agentId: string }>({
-				op: "agent-purge",
-				stage: "next",
-				actor,
-				jobId,
-				runtimeId: "",
-			});
-			if (next.more) continue;
-			if (!next.sessionKey) break;
-			const complete = await purgeSessionTranscript(
-				{ agentId, sessionKey: next.sessionKey, changedBy: `user:${actor.userId}` },
-				deadline,
-			);
-			if (!complete) throw new Error("transcript_purge_incomplete");
-		}
-		await operatorRequest({ op: "agent-purge", stage: "finish", actor, jobId, runtimeId: "" });
-		invalidateAgentScopeCache(agentId);
-		return true;
-	});
-	if (!completed) {
-		const settled = await attemptAsync(() =>
-			operatorRequest({ op: "agent-purge", stage: "fail", actor, jobId, runtimeId: "" }),
-		);
-		if (!settled) logger.error("daemon", "Agent purge settlement failed", undefined, { jobId });
+		).result;
+	} catch (error) {
+		purgeError(error);
 	}
+}
+
+export async function startAgentPurge(
+	p: Principal,
+	agentId: string,
+	headerAgent?: string,
+): Promise<{ readonly jobId: string }> {
+	const reconciled = reconcileAgentSources([agentId, headerAgent]);
+	if (!reconciled.ok) throw new IdentityError(reconciled.error.status, reconciled.error.reason);
+	if (p.kind !== "user") throw new IdentityError(403, "permission");
+	const checkpoint = await admitAgentPurge(p, agentId);
+	void resumeAgentPurge({ ...checkpoint, agentId }, () => false).catch((error: unknown) => {
+		logger.error("daemon", "Agent purge failed to dispatch; checkpoint remains durable", undefined, {
+			jobId: checkpoint.jobId,
+			error: String(error),
+		});
+	});
+	return { jobId: checkpoint.jobId };
+}
+
+export async function purgeAndRemoveAgent(p: Principal, agentId: string) {
+	const checkpoint = await admitAgentPurge(p, agentId);
+	await resumeAgentPurge({ ...checkpoint, agentId }, () => false);
+	const op = "agent.purgeStatus";
+	const status = await (await getDbOwner()).submit<PurgeStatus | null>(
+		{
+			kind: "domain",
+			ownerKind: "operator_job",
+			command: {
+				op,
+				payload: {
+					reader: {
+						now: new Date().toISOString(),
+						principal: isolationPrincipal(p),
+						requestedReach: { kind: "all" },
+						projects: null,
+					},
+					target: agentScope(agentId),
+					input: { jobId: checkpoint.jobId },
+				},
+			},
+		},
+		{ operation: op, lane: "read", deadlineMs: 5_000 },
+	).result;
+	if (status?.phase !== "complete" || !status.rows)
+		throw new IdentityError(503, "purge_incomplete", `Agent purge ${checkpoint.jobId} did not complete`);
+	return { status: "removed", mode: "purge", rows: status.rows } as const;
 }

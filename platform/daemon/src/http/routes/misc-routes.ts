@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { resolveAgentMemoryPolicy } from "@signet/core";
 import type { Hono } from "hono";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id.js";
-import { archiveAndRemoveAgent, type AgentRemovalResult } from "../../agents/identity/removal.js";
+import { purgeAndRemoveAgent } from "../../agents/identity/purge.js";
+import { archiveAndRemoveAgent } from "../../agents/identity/removal.js";
 import { hintConfigRetry } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
 import { localTransportIdentity } from "../server/local-endpoint";
@@ -13,7 +14,7 @@ import { operatorSettingsInputSchema } from "../../runtime/operator/settings-con
 import { operatorLogSnapshot, operatorLogStream } from "../../runtime/operator/logs";
 import { requirePermission } from "../../auth";
 import { checkPermission } from "../../auth/middleware";
-import { DB_OWNER_READ_DEADLINE_MS, dbOwnerAgentRemove, dbOwnerQuery } from "../../db/owner/runtime.js";
+import { DB_OWNER_READ_DEADLINE_MS, dbOwnerQuery } from "../../db/owner/runtime.js";
 
 import { type LogCategory, type LogEntry, logger } from "../../runtime/logging/logger.js";
 import { livePauseState } from "../../config/active-config.js";
@@ -433,15 +434,11 @@ export function registerMiscRoutes(app: Hono): void {
 		if (c.get("auth")?.claims?.scope.project || p.boundAgentId !== null || p.allowedProjects !== null) {
 			return c.json({ error: "Agent removal requires an unscoped administrator" }, 403);
 		}
-		let result: AgentRemovalResult | Awaited<ReturnType<typeof archiveAndRemoveAgent>>;
+		let result: Awaited<ReturnType<typeof archiveAndRemoveAgent>>;
 		try {
-			result = purge
-				? await dbOwnerAgentRemove(
-						{ agentId: agent.id, mode: "purge", changedBy: "agents-api", changedAt: new Date().toISOString() },
-						{ operation: "agents.purge", lane: "write", deadlineMs: 60_000 },
-					)
-				: await archiveAndRemoveAgent(p, agent.id);
+			result = purge ? await purgeAndRemoveAgent(p, agent.id) : await archiveAndRemoveAgent(p, agent.id);
 		} catch (error) {
+			if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
 			logger.error("api", "Agent removal failed", error instanceof Error ? error : new Error(String(error)), {
 				agentId: agent.id,
 				purge,

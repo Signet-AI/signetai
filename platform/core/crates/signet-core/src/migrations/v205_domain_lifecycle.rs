@@ -1,6 +1,6 @@
 use super::helpers::add_column;
 use super::{Artifacts, ColumnArtifact, Context, agent_write_fence};
-use crate::{Connection, Result};
+use crate::{Connection, Params, Result};
 
 const COLUMNS: &[(&str, &str, &str)] = &[
     (
@@ -228,7 +228,7 @@ pub(super) const ARTIFACTS: Artifacts = Artifacts {
     ],
 };
 
-pub(super) fn up(conn: &mut dyn Connection, _ctx: &Context) -> Result<()> {
+pub(super) fn up(conn: &mut dyn Connection, ctx: &Context) -> Result<()> {
     for &(table, column, definition) in COLUMNS {
         add_column(conn, table, column, definition)?;
     }
@@ -263,6 +263,12 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &Context) -> Result<()> {
             ON transcript_capture_jobs(next_attempt_at, created_at, id) WHERE status IN ('pending', 'failed');
         CREATE INDEX IF NOT EXISTS idx_board_projection_pending
             ON board_posts(projection_next_attempt_at, created_at, id) WHERE projected_at IS NULL;",
+    )?;
+    conn.execute(
+        "UPDATE org_jobs SET status='incomplete',error='purge_interrupted',finished_at=?1
+         WHERE kind='agent_purge' AND status='running'
+           AND NOT EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.job_id=org_jobs.id)",
+        Params::Positional(&[ctx.now.as_str().into()]),
     )?;
     agent_write_fence::install(conn)
 }

@@ -167,6 +167,9 @@ test("the migration fences late inserts in every write family on the owner conne
 		const before = openConnection(path, { ...opts, repair: true });
 		try {
 			const db = before;
+			db.prepare(
+				"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES ('old-purge','agent_purge','running',?,?)",
+			).run(JSON.stringify({ agentId: fenced, runtimeId: "old-runtime" }), now);
 			for (const id of [fenced, peer]) {
 				db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(id, now);
 				db.prepare(
@@ -185,6 +188,10 @@ test("the migration fences late inserts in every write family on the owner conne
 		const upgraded = open(path, opts);
 		try {
 			const db = upgraded.connection();
+			expect(db.prepare("SELECT status,error FROM org_jobs WHERE id='old-purge'").get()).toEqual({
+				status: "incomplete",
+				error: "purge_interrupted",
+			});
 			db.prepare(
 				"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES (?,'job-fence',1,'fenced',?)",
 			).run(fenced, now);

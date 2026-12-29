@@ -1527,6 +1527,11 @@ describe("organization HTTP flows", () => {
 		}
 		expect(job.status).toBe("complete");
 		expect(
+			await organizationQuery(
+				statement("SELECT agent_id,generation,phase FROM agent_purge_progress WHERE job_id=?", [started.jobId], "get"),
+			),
+		).toEqual({ agent_id: agent.agentId, generation: 1, phase: "complete" });
+		expect(
 			(await (await call("/api/agents")).json()).agents.some((row: { id: string }) => row.id === agent.agentId),
 		).toBe(false);
 		const events = (await (await call("/api/org/audit?action=agent.created")).json()).events;

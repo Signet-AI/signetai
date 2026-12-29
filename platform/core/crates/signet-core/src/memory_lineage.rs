@@ -368,6 +368,14 @@ fn purge_memory_children(
         )?;
     }
     if unambiguous {
+        if permit.agent_erasure() {
+            for table in ["memory_entity_mentions", "memory_history", "memory_hints"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE memory_id=? AND agent_id IS NULL"),
+                    Params::Positional(&[id.into()]),
+                )?;
+            }
+        }
         for table in [
             "document_memories",
             "embedding_repair_backoff",
