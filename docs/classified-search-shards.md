@@ -138,6 +138,43 @@ partition in `fts_shard_pending`; readers of that partition fail with
 - The per-row pending-job lookup must stay on `idx_org_jobs_classification_target`.
   A scan of `org_jobs` makes every write cost grow with the classification queue.
 
+## Transcripts stored as rows have one index, journaled by session
+
+`session_transcripts_fts` indexes a session whose text is one value, and
+`session_transcript_turns_fts` one whose text is rows (`turn_storage` decides, so
+a session is in exactly one). The turn base differs from the others in four ways:
+
+- It has admission partitions only. The table itself stays empty and is the schema
+  for its partitions; there are no `__cN` shards. Local readers search the
+  partitions too. A second physical copy would double the index work of every
+  publish and add nothing: the ranking no longer depends on partition statistics.
+- The journal entry of a publish or a relabel is the session, not its rows, so
+  either costs the same for one row and for 100,000. In `fts_shard_dirty` and
+  `fts_shard_pending_rows` a negative rowid is a session head and a positive one a
+  part to remove. The repair worker walks the parts behind
+  `turn_indexed_revision` and `turn_indexed_part` on the head. That position is
+  only sound because part ids are never reused (`AUTOINCREMENT`) and a part that
+  was invisible at its revision never becomes visible later.
+- Staged parts are not indexed. Retired and canceled parts are hidden by the
+  visibility check in the query and leave the index when cleanup deletes the row.
+- Its partitions are contentless, so they cannot be compared with the text. Verify
+  one by rebuilding the base.
+
+Readers do not fail while a session of up to 16 MiB waits for its index work:
+`isolation_content/transcript_search.rs` reads the unindexed parts itself. Above
+that they get `fts_shard_repair_pending` like readers of the other bases.
+
+## Transcript ranking takes its statistics from the reader's sessions
+
+`bm25()` of the two transcript bases cannot be compared: one counts sessions, the
+other parts, and a word is rarer among parts. The search therefore takes only the
+term frequency from FTS5, asks for each word separately, and computes the weight of
+a word from the sessions the reader may see. Each word counts with the best part of
+a session, dampened by the length of the session, not of the part; the length of
+the part would put short turns above whole texts. FTS5 does not report a term
+frequency, so it is recovered from `bm25()` and the size records of the partition
+(`_docsize` and the averages in `_data`).
+
 ## Duplicate memberships are repaired once, from evidence
 
 Rows with more than one published membership, left by an old SQLite null-miss

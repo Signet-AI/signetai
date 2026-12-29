@@ -240,6 +240,43 @@ test.each(["fresh", "upgrade", "partial"])("turn row schema: %s", (mode) => {
 	}
 });
 
+test("an upgrade leaves stored sessions, their index and its journal as they are", () => {
+	const db = createMigrationDb();
+	try {
+		db.migrate({ targetVersion: 204, now });
+		db.exec(`INSERT INTO classifications(id,name) VALUES('cls_label','Label');
+			INSERT INTO compartments(id,key) VALUES(42,'cls_label');
+			INSERT INTO compartment_members VALUES(42,'cls_label');`);
+		db.core("compartments.ensure_compartment_shards", { c: 42, dims: 0, now });
+		db.exec(
+			"INSERT INTO session_transcripts(session_key,agent_id,content,created_at,compartment_id) VALUES('one','alice','zephyrine text','now',NULL),('one','bob','zephyrine text','now',NULL),('two','alice','zephyrine label','now',42)",
+		);
+		const all = (sql: string) => db.prepare(sql).all();
+		const stored = () => ({
+			rows: all(
+				"SELECT rowid,session_key,agent_id,content,created_at,updated_at,content_hash,compartment_id FROM session_transcripts",
+			),
+			index: all("SELECT id,hex(block) block FROM session_transcripts_fts_data"),
+			classified: all("SELECT id,hex(block) block FROM session_transcripts_fts__c42_data"),
+			journal: all("SELECT * FROM fts_shard_dirty ORDER BY base,rowid"),
+			pending: all("SELECT * FROM fts_shard_pending_rows ORDER BY base,rowid"),
+			repairs: all("SELECT * FROM fts_shard_repairs WHERE base<>'session_transcript_turns_fts' ORDER BY base"),
+		});
+		const before = stored();
+		expect(db.migrate({ now }).applied).toEqual([205]);
+		expect(stored()).toEqual(before);
+		expect(
+			all("SELECT phase,active_generation FROM fts_shard_repairs WHERE base='session_transcript_turns_fts'"),
+		).toEqual([{ phase: "ready", active_generation: 1 }]);
+		db.exec("UPDATE session_transcripts SET content='',turn_storage=1 WHERE agent_id='alice'");
+		const found = (table: string) => all(`SELECT rowid FROM ${table} WHERE ${table} MATCH 'zephyrine'`);
+		expect(found("session_transcripts_fts")).toEqual([{ rowid: 2 }]);
+		expect(found("session_transcripts_fts__c42")).toEqual([]);
+	} finally {
+		db.close();
+	}
+});
+
 test("generic FTS admission journals the head, not its private turn rows", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

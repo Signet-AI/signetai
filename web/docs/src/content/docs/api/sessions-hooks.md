@@ -1055,6 +1055,10 @@ the query words are matched against the transcript keyword index.
 
 Hits also carry `authorUserId` and `speakerUserId`.
 
+A new or relabeled session is searchable at once. While more than 16 MiB of text
+in the reader's scope still waits for its index work, the request answers `503`
+with `"retryable": true` and `Retry-After: 1` instead of leaving that session out.
+
 ### GET /api/sessions/summaries
 
 Lists temporal summary nodes used for drill-down and `MEMORY.md` rendering.

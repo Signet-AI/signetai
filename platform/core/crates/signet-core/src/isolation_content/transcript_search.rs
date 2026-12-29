@@ -71,7 +71,7 @@ fn integer(row: &[Value], index: usize) -> Result<i64> {
 }
 
 fn damping(length: f64, average: f64) -> f64 {
-    TERM_SATURATION * (1.0 - LENGTH_WEIGHT + LENGTH_WEIGHT * length / average.max(1.0))
+    TERM_SATURATION * (1.0 - LENGTH_WEIGHT + LENGTH_WEIGHT * length / average)
 }
 
 fn varints(bytes: &[u8]) -> Vec<f64> {
@@ -95,7 +95,7 @@ fn average_words(tx: &mut Tx<'_>, table: &str) -> Result<f64> {
     )?;
     match rows.first("block") {
         Some(Value::Blob(block)) => match varints(block).as_slice() {
-            [rows, words, ..] if *rows > 0.0 => Ok((words / rows).floor()),
+            [rows, words, ..] if *rows > 0.0 => Ok(words / rows),
             _ => Err(invalid()),
         },
         _ => Err(invalid()),
@@ -298,7 +298,7 @@ pub(super) fn rank(
     let sessions = count(&readable, "sessions") as f64;
     let search = Search {
         filter,
-        average_bytes: count(&readable, "bytes") as f64 / sessions.max(1.0),
+        average_bytes: (count(&readable, "bytes") as f64 / sessions.max(1.0)).max(1.0),
     };
     let mut matches = search.unindexed(tx, &terms)?;
     let mut found: HashMap<i64, Session> = HashMap::new();
