@@ -108,6 +108,7 @@ export interface DashboardHandoffConfirmation {
 	readonly error: string | null;
 }
 let pendingHandoffCode: string | null = null;
+let pendingHandoffView: string | null = null;
 let handoffConfirmation: DashboardHandoffConfirmation | null = null;
 function publishHandoff(value: DashboardHandoffConfirmation | null): void {
 	handoffConfirmation = value;
@@ -148,6 +149,7 @@ export async function confirmDashboardHandoff(): Promise<void> {
 		return;
 	}
 	if (isRecord(response.body)) writeToken(text(response.body.token));
+	if (pendingHandoffView) location.hash = pendingHandoffView;
 	cancelDashboardHandoff();
 	await refreshSession();
 }
@@ -445,10 +447,13 @@ async function redeemHandoff(): Promise<void> {
 	const params = new URLSearchParams(location.hash.slice(1));
 	const code = params.get(DASHBOARD_HANDOFF_PARAM);
 	if (!code) return;
+	const view = params.get("view");
 	params.delete(DASHBOARD_HANDOFF_PARAM);
+	params.delete("view");
 	const hash = params.toString();
 	history.replaceState(history.state, "", `${location.pathname}${location.search}${hash ? `#${hash}` : ""}`);
 	pendingHandoffCode = code;
+	pendingHandoffView = view;
 	publishHandoff(null);
 	const res = await request("/api/auth/handoff/redeem", {
 		method: "POST",
