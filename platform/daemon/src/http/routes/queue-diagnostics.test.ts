@@ -13,6 +13,11 @@ import { createIdentityMiddleware } from "../../auth/identity-middleware";
 import { localPrincipal } from "../../auth/principal";
 import { closeDbAccessor, getDbAccessor, type DbAccessor, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import {
+	closeRegisteredDbOwnerMaintenance,
+	createDbOwnerMaintenance,
+	registerDbOwnerMaintenance,
+} from "../../db/maintenance/maintenance";
 import { createRateLimiter } from "../../db/maintenance/repair-actions";
 import { registerPipelineRoutes } from "./pipeline-routes";
 import { registerQueueDiagnosticsRoutes } from "./queue-diagnostics";
@@ -325,6 +330,42 @@ describe("POST /api/diagnostics/queue/repair", () => {
 			).toEqual({ status: "dead" });
 		},
 	);
+
+	it("refuses workspace stale-lease repair for a bound admin without releasing a foreign lease", async () => {
+		const dbPath = join(root, "memory", "memories.db");
+		const owner = await getDbOwnerForAccessor(accessor);
+		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath, owner }));
+		try {
+			const stale = "2020-01-01T00:00:00.000Z";
+			await accessor.withWriteTxAsync((db) => {
+				db.prepare(
+					"INSERT INTO documents (id,source_type,agent_id,project,created_at,updated_at) VALUES ('other-doc','text','other','/fx',?,?)",
+				).run(stale, stale);
+				db.prepare(
+					"UPDATE memory_jobs SET document_id='other-doc', status='leased', attempts=1, leased_at=? WHERE id='dead-mem-1'",
+				).run(stale);
+			});
+			const secret = generateSecret();
+			const config = { ...parseAuthConfig(undefined, root), mode: "team" } as const;
+			const routes = new Hono();
+			routes.use("*", createIdentityMiddleware(config, secret));
+			registerRepairRoutes(routes, { getDbAccessor: () => accessor, authConfig: config });
+			const state = () =>
+				accessor.withReadDbAsync((db) => db.prepare("SELECT status FROM memory_jobs WHERE id='dead-mem-1'").get());
+			for (const scope of [{ agent: "default", project: "/fx" }, { agent: "default" }, { project: "/fx" }, {}]) {
+				const token = createToken(secret, { sub: "lease-admin", role: "admin", scope }, 60);
+				const response = await routes.request("/api/repair/release-leases", {
+					method: "POST",
+					headers: { authorization: `Bearer ${token}` },
+				});
+				const bound = "agent" in scope || "project" in scope;
+				expect(response.status).toBe(bound ? 403 : 200);
+				expect(await state()).toEqual({ status: bound ? "leased" : "pending" });
+			}
+		} finally {
+			await closeRegisteredDbOwnerMaintenance();
+		}
+	});
 
 	it("rejects invalid action with 400", async () => {
 		const res = await app.request("/api/diagnostics/queue/repair", {

@@ -195,6 +195,14 @@ export function registerRepairRoutes(
 	});
 
 	app.post("/api/repair/release-leases", async (c) => {
+		const principal = c.get("principal");
+		if (!principal || principal.boundAgentId !== null || principal.allowedProjects !== null)
+			return respondRepair(c, {
+				action: "releaseStaleLeases",
+				affected: 0,
+				message: "Lease repair requires workspace-wide authority",
+				outcome: { status: "refused", kind: "policy", reason: "permission" },
+			});
 		const cfg = resolveMemoryConfig(AGENTS_DIR);
 		return respondRepair(
 			c,
