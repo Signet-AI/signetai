@@ -9,7 +9,7 @@ import { createDbOwnerClient } from "../../platform/daemon/src/db/owner/client";
 import { ownerReadOne, ownerRun } from "../../platform/daemon/src/db/owner/sql";
 import { dbOwnerTranscriptOperation } from "../../platform/daemon/src/db/owner/runtime";
 import type { TranscriptDeleteResult } from "../../platform/daemon/src/transcripts/store/lifecycle";
-import { CURRENT_CONFIG_VERSION } from "../../platform/daemon/src/config/migration";
+import { CURRENT_CONFIG_VERSION } from "../../platform/core/dist/index.js";
 
 async function fixturePort(): Promise<number> {
 	const server = createServer();
@@ -163,7 +163,7 @@ test.each(["prefix", "cleanup"])(
 			});
 			expect(response.ok, await response.clone().text()).toBe(true);
 			expect(await response.json()).toMatchObject({ sessionStore: { rows: 0 } });
-			await Bun.sleep(9000);
+			await Bun.sleep(48_000);
 			await stop(daemon, "SIGTERM");
 			owner = await open();
 			expect(

@@ -350,6 +350,77 @@ test.each([1, 4, 120])(
 	60_000,
 );
 
+test("unchanged re-import leaves the revision alone and changed re-import replaces its turn", async () => {
+	await dbOwnerTransaction(
+		[
+			{ sql: "UPDATE source_import_jobs SET state='running', lease_token='lease' WHERE id='job'", result: "run" },
+			...Array.from({ length: 3 }, (_, index) => ({
+				sql: "INSERT INTO source_import_records (id,job_id,file_id,source_id,agent_id,ordinal,line_number,byte_offset,byte_length,raw_hash,status) VALUES (?,'job','file','s','a',?,?,0,1,'hash','pending')",
+				params: [`r${index}`, index + 1, index + 1],
+				result: "run" as const,
+			})),
+		],
+		options,
+	);
+	const apply = (record: number, content: string) =>
+		dbOwnerTranscriptBulkCommit(
+			{
+				author: LOCAL_AUTHOR,
+				agentId: "a",
+				jobId: "job",
+				generation: 0,
+				leaseToken: "lease",
+				sourceId: "s",
+				harness: "claude",
+				commits: [
+					buildCompletedTranscriptCommit(
+						{
+							source: "signet",
+							id: "amend",
+							harness: "claude",
+							agent_id: "a",
+							session_key: "amend",
+							project: null,
+							timestamp: "2024-01-01T00:00:00Z",
+							message_count: 2,
+							messages: [
+								{ role: "user", content },
+								{ role: "assistant", content: "anchor" },
+							],
+						},
+						{ author: LOCAL_AUTHOR, agentId: "a", sourceId: "s", sourceRecordId: `r${record}` },
+					),
+				],
+			},
+			options,
+		);
+	const head = () =>
+		dbOwnerQuery<{ turn_revision: number; content_hash: string }>(
+			{
+				sql: "SELECT turn_revision,content_hash FROM session_transcripts WHERE agent_id='a'",
+				result: "get",
+				readonly: true,
+			},
+			{ ...options, lane: "read" },
+		);
+	expect(await apply(0, "original")).toMatchObject([{ outcome: "imported" }]);
+	const before = await head();
+	expect(await apply(1, "original")).toMatchObject([{ outcome: "duplicate" }]);
+	expect(await head()).toEqual(before);
+	expect(await apply(2, "amended")).toMatchObject([{ outcome: "imported" }]);
+	expect((await head()).turn_revision).toBe(before.turn_revision + 1);
+	expect(
+		await dbOwnerQuery(
+			{
+				sql: "SELECT p.content FROM session_transcript_turns p JOIN session_transcripts h USING(agent_id,session_key) WHERE p.revision<=h.turn_revision AND (p.retired IS NULL OR p.retired>h.turn_revision) ORDER BY p.position,p.part",
+				result: "all",
+				readonly: true,
+			},
+			{ ...options, lane: "read" },
+		),
+	).toEqual([{ content: "\nUser: amended" }, { content: "\nAssistant: anchor" }]);
+}, 20_000);
+
 test("HTTP chunk upload, finalize and raw export work on the host platform", async () => {
 	const previousAgent = process.env.SIGNET_AGENT_ID;
 	const previousPath = process.env.SIGNET_PATH;

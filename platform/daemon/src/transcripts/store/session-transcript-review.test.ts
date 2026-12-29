@@ -922,6 +922,74 @@ test("filtered imports preserve system tool unknown roles and literal User lines
 	).toEqual({ turn_count: kept.length });
 });
 
+test("deletion maintenance never replays a completed receipt against a new generation", async () => {
+	const { resumeSessionTranscriptDeletions } = await import("./session-transcripts");
+	const key = "finished-receipt";
+	await upsertSessionTranscriptAsync(key, "User: removed", "claude", null, "review", "2020-01-01T00:00:00Z");
+	const deletion = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: true, changedBy: "test" });
+	expect(deletion.status).toBe("complete");
+	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
+	await upsertSessionTranscriptAsync(
+		key,
+		"User: surviving generation",
+		"claude",
+		null,
+		"review",
+		new Date(Date.now() + 1000).toISOString(),
+	);
+	expect((await getStoredSessionTranscriptInfoAsync(key, "review"))?.content).toBe("User: surviving generation");
+	await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
+	expect((await getStoredSessionTranscriptInfoAsync(key, "review"))?.content).toBe("User: surviving generation");
+});
+
+test("paged turn rows and legacy text leave the same replay fence", async () => {
+	const { buildCompletedTranscriptCommit, commitCompletedTranscriptBatchInTx } = await import("../import/commit");
+	const { filterTranscriptMessagesInDb } = await import("./session-transcripts");
+	const messages = [
+		{ role: "user", content: "aé".repeat(195_000) },
+		{ role: "assistant", content: "old reply \n" },
+	] as const;
+	const text = `User: ${messages[0].content}\nAssistant: ${messages[1].content}`;
+	const commit = buildCompletedTranscriptCommit(
+		{
+			source: "signet",
+			id: "replay-parity",
+			agent_id: "review",
+			session_key: "row-oracle",
+			harness: "claude",
+			project: null,
+			timestamp: "2020-01-01T00:00:00Z",
+			messages,
+			message_count: messages.length,
+		},
+		{ author: { userId: null, credential: "local" }, agentId: "review", sourceId: "parity", sourceRecordId: "row" },
+	);
+	await getDbAccessor().withWriteTxAsync((db) => {
+		commitCompletedTranscriptBatchInTx(db, [commit]);
+		db.prepare(
+			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,created_at) VALUES ('review','legacy-oracle',?,'claude','2020-01-01')",
+		).run(text);
+	});
+	for (const sessionKey of [commit.canonicalKey, "legacy-oracle"]) {
+		let result = await deleteSessionTranscript({ agentId: "review", sessionKey, hard: true, changedBy: "test" });
+		for (let i = 0; i < 8 && result.status === "pending"; i++)
+			result = await deleteSessionTranscript({ agentId: "review", sessionKey, hard: true, changedBy: "test" });
+		expect(result.status).toBe("complete");
+	}
+	await getDbAccessor().withReadDbAsync((db) => {
+		const receipts = db
+			.prepare(
+				"SELECT record_count,record_hash FROM session_transcript_deleted_prefixes WHERE agent_id='review' AND origin='row' ORDER BY session_key",
+			)
+			.all();
+		expect(receipts).toHaveLength(2);
+		expect(receipts[0]).toEqual(receipts[1]);
+		expect(receipts[0]).toMatchObject({ record_count: 2 });
+		for (const sessionKey of [commit.canonicalKey, "legacy-oracle"])
+			expect(filterTranscriptMessagesInDb(db, { agentId: "review", sessionKey }, messages)).toEqual([]);
+	});
+});
+
 test("journaled lifecycle intent survives restart and a backward clock", () => {
 	const workspace = join(root, "restart-clock");
 	mkdirSync(join(workspace, "memory"), { recursive: true });
