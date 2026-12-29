@@ -5,7 +5,7 @@ import {
 	telemetrySnapshotReadScopeSql,
 } from "../../telemetry/diagnostics/diagnostics";
 import { z } from "zod";
-import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS } from "../../db/owner/runtime";
+import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS, getDbOwner } from "../../db/owner/runtime";
 import type { DbOwnerParameter } from "../../db/owner/protocol";
 import { readScopeSql, scopeReader, type ReadScope } from "../../recall/scope/read-scope";
 import { ownerContentRead } from "../../recall/scope/content-read";
@@ -13,6 +13,15 @@ import { createHash } from "node:crypto";
 import { attempt, redactCredentials, SOURCE_NATIVE_TOPOLOGY_ENTITY_TYPES } from "@signet/core";
 import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
 import { classifyEntityQuality, normalizeEntityName } from "./entity-quality";
+import {
+	openStoredTranscriptReader,
+	readTranscriptPages,
+	retryTranscriptRead,
+	TranscriptReadChanged,
+	transcriptPagesText,
+	transcriptReadableSql,
+	transcriptTextSql,
+} from "../../transcripts/store/transcript-reader";
 
 const GENERIC_ENTITY_NAMES = new Set([
 	"a",
@@ -1228,6 +1237,27 @@ function knowledgeJsonProjection(column: string, scope: ReadScope): { sql: strin
 		args,
 	};
 }
+function transcriptColumnSql(column: string): string {
+	return column === "content" ? `${transcriptTextSql("r")} AS content` : `r.${column}`;
+}
+
+function withKnowledgeTables(sql: string, tables: readonly string[]): string {
+	if (!tables.length) return sql;
+	return /^\s*WITH\s/i.test(sql)
+		? sql.replace(/^(\s*WITH\s+)(RECURSIVE\s+)?/i, (_match, keyword: string, recursive = "") => {
+				return `${keyword}${recursive}${tables.join(", ")}, `;
+			})
+		: `WITH ${tables.join(", ")} ${sql}`;
+}
+
+function unscopedKnowledgeSql(sql: string): string {
+	if (!/\b(?:FROM|JOIN)\s+session_transcripts\b/i.test(sql)) return sql;
+	const columns = (KNOWLEDGE_READ_COLUMNS.session_transcripts ?? []).map(transcriptColumnSql).join(", ");
+	return withKnowledgeTables(sql, [
+		`session_transcripts AS NOT MATERIALIZED (SELECT r.rowid AS rowid, ${columns} FROM main.session_transcripts r WHERE ${transcriptReadableSql("r")})`,
+	]);
+}
+
 function knowledgeReadableProjection(table: string, scope: ReadScope): { sql: string; args: unknown[] } {
 	const columns = KNOWLEDGE_READ_COLUMNS[table];
 	if (!columns) return { sql: "r.*", args: [] };
@@ -1263,6 +1293,7 @@ function knowledgeReadableProjection(table: string, scope: ReadScope): { sql: st
 		if (table === "memory_search_telemetry" && column === "results_json")
 			return "(SELECT json_group_array(json(json_remove(item.value,'$.source_id','$.session_id','$.source_path'))) FROM json_each(CASE WHEN json_valid(r.results_json) THEN r.results_json ELSE '[]' END) item) AS results_json";
 
+		if (table === "session_transcripts") return transcriptColumnSql(column);
 		if (["proposal_evidence", "evidence", "payload", "result"].includes(column)) {
 			const json = knowledgeJsonProjection(column, scope);
 			args.push(...json.args);
@@ -1494,7 +1525,7 @@ export function scopedKnowledgeStatement<T extends { readonly sql: string; reado
 	statement: T,
 	readScope: ReadScope | undefined,
 ): T & { readonly params: readonly unknown[] } {
-	if (!readScope) return { ...statement, params: statement.params ?? [] };
+	if (!readScope) return { ...statement, sql: unscopedKnowledgeSql(statement.sql), params: statement.params ?? [] };
 	const input = scopedSqlInput(statement.sql, readScope);
 	const tables = input.tables;
 	const parents: Readonly<Record<string, readonly string[]>> = {
@@ -1597,7 +1628,7 @@ export function scopedKnowledgeStatement<T extends { readonly sql: string; reado
 			table === "memory_search_telemetry" ? telemetryLabelReadScopeSql("r", readScope) : { sql: "", args: [] };
 		const projection = knowledgeReadableProjection(table, readScope);
 		ctes.push(
-			`${table} AS NOT MATERIALIZED (SELECT r.rowid AS rowid, ${projection.sql} FROM main.${table} r WHERE 1${scope.sql}${relations[table] ? ` AND ${relations[table]}` : ""}${citations.sql}${label.sql}${telemetry.sql})`,
+			`${table} AS NOT MATERIALIZED (SELECT r.rowid AS rowid, ${projection.sql} FROM main.${table} r WHERE ${table === "session_transcripts" ? transcriptReadableSql("r") : "1"}${scope.sql}${relations[table] ? ` AND ${relations[table]}` : ""}${citations.sql}${label.sql}${telemetry.sql})`,
 		);
 
 		args.push(...projection.args, ...scope.args, ...citations.args, ...label.args, ...telemetry.args);
@@ -1711,10 +1742,7 @@ export function scopedKnowledgeStatement<T extends { readonly sql: string; reado
 	);
 	if (readScope.reach.kind === "all")
 		sql = sql.replace(/\b(?:[a-z_][a-z_0-9]*\.)?agent_id\s*=\s*\?/gi, "? IS NOT NULL");
-	if (ctes.length)
-		sql = /^\s*WITH\s/i.test(sql)
-			? sql.replace(/^(\s*WITH\s+)(RECURSIVE\s+)?/i, `$1$2${ctes.join(", ")}, `)
-			: `WITH ${ctes.join(", ")} ${sql}`;
+	sql = withKnowledgeTables(sql, ctes);
 	return { ...statement, sql: input.restore(sql), params: [...args, ...(statement.params ?? [])] };
 }
 
@@ -1847,6 +1875,56 @@ export async function knowledgeReadOwner(
 	});
 }
 
+const knowledgeTranscriptHead = z.object({
+	agent_id: z.string(),
+	session_key: z.string(),
+	compartment_id: z.number().nullable(),
+	project: z.string().nullable(),
+	source_id: z.string().nullable(),
+	content_hash: z.string().nullable(),
+	updated_at: z.string().nullable(),
+	completed_at: z.string().nullable(),
+	source_meta_json: z.string().nullable(),
+});
+
+export async function readKnowledgeTranscript(
+	db: KnowledgeReadDb,
+	agentId: string,
+	candidates: readonly string[],
+	newest: "completed" | "updated",
+) {
+	const seen = newest === "completed" ? "completed_at,updated_at,created_at" : "updated_at,created_at";
+	const heads = db.prepare(
+		`SELECT agent_id,session_key,compartment_id,project,source_id,content_hash,updated_at,completed_at,source_meta_json FROM session_transcripts WHERE agent_id=? AND session_key IN (${candidates.map(() => "?").join(",")}) ORDER BY COALESCE(${seen}) DESC,created_at DESC LIMIT 1`,
+	);
+	return await retryTranscriptRead(async () => {
+		const head = knowledgeTranscriptHead.optional().parse(await heads.get(agentId, ...candidates));
+		if (!head) return null;
+		const reader = await openStoredTranscriptReader(await getDbOwner(), head.agent_id, head.session_key);
+		if (!reader) return null;
+		const { metadata, page } = reader;
+		if (
+			metadata.pin.scope.compartmentId !== head.compartment_id ||
+			metadata.project !== head.project ||
+			metadata.sourceId !== head.source_id ||
+			metadata.changeMarker !== head.content_hash ||
+			metadata.updatedAt !== head.updated_at
+		)
+			throw new TranscriptReadChanged("Transcript changed after its scope was checked");
+		return { head, content: await transcriptPagesText(readTranscriptPages(page, "forward", metadata.pin.bytes)) };
+	});
+}
+
+function managedTranscriptPath(meta: string | null): string | null {
+	const parsed: unknown = meta === null ? null : attempt(() => JSON.parse(meta));
+	return typeof parsed === "object" &&
+		parsed !== null &&
+		"managedPath" in parsed &&
+		typeof parsed.managedPath === "string"
+		? parsed.managedPath.trim() || null
+		: null;
+}
+
 export async function readKnowledgeTraceSource(
 	db: KnowledgeReadDb,
 	params: {
@@ -1862,6 +1940,18 @@ export async function readKnowledgeTraceSource(
 	readonly project: string | null;
 	readonly completed: boolean;
 } | null> {
+	if (params.kind === "transcript") {
+		const transcript = await readKnowledgeTranscript(db, params.agentId, params.candidates, "completed");
+		if (!transcript) return null;
+		const { head, content } = transcript;
+		return {
+			id: head.session_key,
+			content,
+			sourcePath: managedTranscriptPath(head.source_meta_json),
+			project: head.project,
+			completed: head.completed_at !== null,
+		};
+	}
 	const ph = params.candidates.map(() => "?").join(",");
 	const queries = {
 		artifact: {
@@ -1874,10 +1964,6 @@ export async function readKnowledgeTraceSource(
 				...params.candidates,
 				...params.candidates,
 			],
-		},
-		transcript: {
-			sql: `SELECT session_key AS id, content, source_meta_json, project, completed_at IS NOT NULL AS completed FROM session_transcripts WHERE agent_id=? AND session_key IN (${ph}) ORDER BY COALESCE(completed_at,updated_at,created_at) DESC,created_at DESC LIMIT 1`,
-			args: [params.agentId, ...params.candidates],
 		},
 		summary: {
 			sql: `SELECT id, content, project, 1 AS completed FROM session_summaries WHERE agent_id=? AND depth=0 AND COALESCE(source_type,'summary') IN ('summary','compaction','checkpoint') AND (id IN (${ph}) OR source_ref IN (${ph})) ORDER BY latest_at DESC LIMIT 1`,
@@ -1895,22 +1981,10 @@ export async function readKnowledgeTraceSource(
 		typeof row.content !== "string"
 	)
 		return null;
-	let sourcePath = "source_path" in row && typeof row.source_path === "string" ? row.source_path : null;
-	if ("source_meta_json" in row && typeof row.source_meta_json === "string") {
-		const meta = row.source_meta_json;
-		const parsed: unknown = attempt(() => JSON.parse(meta));
-		if (
-			typeof parsed === "object" &&
-			parsed !== null &&
-			"managedPath" in parsed &&
-			typeof parsed.managedPath === "string"
-		)
-			sourcePath = parsed.managedPath.trim() || null;
-	}
 	return {
 		id: row.id,
 		content: row.content,
-		sourcePath,
+		sourcePath: "source_path" in row && typeof row.source_path === "string" ? row.source_path : null,
 		project: "project" in row && typeof row.project === "string" ? row.project : null,
 		completed: "completed" in row && row.completed === 1,
 	};
