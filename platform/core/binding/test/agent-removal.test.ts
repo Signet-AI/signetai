@@ -394,6 +394,7 @@ test("agent purge drains its graph, including legacy unscoped relations", () => 
 	try {
 		const db = core.connection();
 		const peer = "graph-peer";
+		db.prepare("INSERT INTO classifications(id,name) VALUES ('purge-classification','Purge fixture')").run();
 		const scoped = {
 			daily_reflections: "(id,agent_id,date) VALUES (?1||'-day',?1,substr(?2,1,10))",
 			dreaming_attention: "(id,agent_id,kind,subject_ref) VALUES (?1||'-attention',?1,'review_due',substr(?2,1,10))",
@@ -448,6 +449,9 @@ test("agent purge drains its graph, including legacy unscoped relations", () => 
 				"INSERT INTO relations(id,source_entity_id,target_entity_id,relation_type,agent_id,created_at) VALUES (?1||'-rel',?1||'-a',?1||'-b','knows',NULL,?2)",
 			])
 				db.prepare(sql).run(agentId, now);
+			db.prepare(
+				"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES ('agent',?1,?1,'purge-classification')",
+			).run(agentId);
 		}
 		const tables = [
 			"entities",
@@ -461,7 +465,7 @@ test("agent purge drains its graph, including legacy unscoped relations", () => 
 		const rows = (table: string, agentId: string) =>
 			db.prepare(`SELECT * FROM ${table} WHERE id LIKE ? ORDER BY id`).all(`${agentId}-%`);
 		const untouched = tables.map((table) => rows(table, peer));
-		const scopedTables = [...Object.keys(scoped), "dreaming_pass_classification_epochs"];
+		const scopedTables = [...Object.keys(scoped), "dreaming_pass_classification_epochs", "classification_assignments"];
 		const scopedRows = (agent: string) =>
 			scopedTables.map((table) => db.prepare(`SELECT * FROM ${table} WHERE agent_id=?`).all(agent));
 		const scopedPeer = scopedRows(peer);

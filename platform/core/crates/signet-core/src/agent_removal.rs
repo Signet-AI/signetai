@@ -633,10 +633,6 @@ fn complete_purge(tx: &mut Tx<'_>, permit: &Permit, status: PurgeStatus) -> Resu
         Some(0) => {}
         Some(1) => {
             tx.execute("UPDATE users SET personal_agent_id=CASE WHEN personal_agent_id=?1 THEN NULL ELSE personal_agent_id END,default_read_agent_id=CASE WHEN default_read_agent_id=?1 THEN NULL ELSE default_read_agent_id END WHERE personal_agent_id=?1 OR default_read_agent_id=?1", Params::Positional(&[agent.into()]))?;
-            tx.execute(
-                "DELETE FROM classification_assignments WHERE agent_id=?",
-                Params::Positional(&[agent.into()]),
-            )?;
             if tx
                 .execute(
                     "DELETE FROM agents WHERE id=? AND archived_at IS NOT NULL",
@@ -1013,6 +1009,7 @@ fn purge_scoped_reference_page(
         "temporal_edges",
         "dreaming_pass_classification_epochs",
         "dreaming_passes",
+        "classification_assignments",
         "dreaming_classification_epoch",
         "session_transcript_deleted_positions",
         "session_transcript_deleted_prefixes",
