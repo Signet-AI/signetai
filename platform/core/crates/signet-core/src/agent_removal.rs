@@ -408,14 +408,13 @@ fn retry_purge(
         return Err(Error::Conflict("purge_already_admitted".into()));
     }
     let agent = agent_only(permit)?;
-    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
     let job = status.job_id.as_str();
     let plan = tx.query(
-        "UPDATE org_jobs SET status='running',error=NULL,finished_at=NULL,started_at=?5
-         WHERE id=?1 AND kind='agent_purge' AND status='incomplete' AND created_by IS ?2
-           AND json_extract(params_json,'$.agentId')=?3 AND json_extract(params_json,'$.removeRoster')=?4
+        "UPDATE org_jobs SET status='running',error=NULL,finished_at=NULL,started_at=?4
+         WHERE id=?1 AND kind='agent_purge' AND status='incomplete'
+           AND json_extract(params_json,'$.agentId')=?2 AND json_extract(params_json,'$.removeRoster')=?3
          RETURNING json_extract(progress_json,'$.resumePhase') AS phase",
-        Params::Positional(&[job.into(), actor.user_id().into(), agent.into(), i64::from(remove_roster).into(), permit.now().into()]),
+        Params::Positional(&[job.into(), agent.into(), i64::from(remove_roster).into(), permit.now().into()]),
     )?;
     let saved_phase = plan
         .first("phase")
@@ -1843,16 +1842,13 @@ pub fn retry_plan(
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
     let rows = tx.query(
-        "SELECT p.job_id,p.phase,j.created_by,json_extract(j.params_json,'$.removeRoster') AS remove_roster
+        "SELECT p.job_id,p.phase,json_extract(j.params_json,'$.removeRoster') AS remove_roster
          FROM agent_purge_progress p JOIN org_jobs j ON j.id=p.job_id
          WHERE p.agent_id=?1 AND j.kind='agent_purge' AND json_extract(j.params_json,'$.agentId')=p.agent_id",
         Params::Positional(&[input.agent_id.as_str().into()]),
     )?;
     if rows.is_empty() {
         return Ok(None);
-    }
-    if rows.first("created_by").and_then(Value::as_str) != actor.user_id() {
-        return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
     Ok(Some(AgentPurgeRetryPlan {
         job_id: rows

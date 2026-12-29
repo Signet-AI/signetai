@@ -114,6 +114,7 @@ function purgeToCompletion(core: ReturnType<typeof open>) {
 			domainCall(core, "agent.purgeFinish", {
 				...header,
 				requestId: `fixture-finish-${index}`,
+				actor: { kind: "scheduler" },
 				input: { jobId, generation: progress.generation, removedArtifacts: progress.artifacts.map(({ key }) => key) },
 			});
 		}
@@ -472,6 +473,37 @@ test("purge begin commits a fenced job before acknowledgement and reopen", () =>
 		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a different unrestricted admin resumes the original purge after its creator leaves", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		db.exec(`UPDATE organization SET claimed_at='${now}',organization_agent_id='org-agent' WHERE id=1;
+			INSERT INTO users(id,username,display_name,role,status) VALUES('creator','creator','Creator','admin','deactivated'),('other','other','Other','admin','active');
+			INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('other-session','other','browser','fake','2027-01-01T00:00:00.000Z');`);
+		db.prepare("INSERT INTO agents(id,name,archived_at,created_at,updated_at) VALUES (?1,?1,?2,?2,?2)").run(scope.agentId, now);
+		const jobId = "other-admin-purge";
+		db.prepare("INSERT INTO org_jobs(id,kind,status,created_by,params_json,progress_json) VALUES (?,'agent_purge','incomplete','creator',?,?)").run(jobId, JSON.stringify({ agentId: scope.agentId, removeRoster: true }), JSON.stringify({ resumePhase: "transcripts" }));
+		db.prepare("INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,cursor,updated_at) VALUES (?,?,1,'failed','old-session',?)").run(scope.agentId, jobId, now);
+		const principal = {
+			kind: "user",
+			userId: "other",
+			credential: { kind: "session", id: "other-session" },
+			role: "admin",
+			permissions: ["admin"],
+			compliance: false,
+			sessionId: "other-session",
+			sourceKeyId: null,
+			boundAgentId: null,
+			allowedProjects: null,
+		} as const;
+		expect(core.call("recovery.agentPurgeRetryPlan", { agentId: scope.agentId, now, principal })).toEqual({ jobId, phase: "failed", removeRoster: true });
+		expect(domainCall(core, "agent.purgeBegin", { ...header, requestId: "retry-other-admin", actor: { kind: "principal", principal }, input: { jobId, removeRoster: true } })).toMatchObject({ jobId, generation: 2, phase: "transcripts", cursor: "old-session" });
+		expect(db.prepare("SELECT created_by FROM org_jobs WHERE id=?").get(jobId)).toEqual({ created_by: "creator" });
+	} finally {
+		core.close();
 	}
 });
 
