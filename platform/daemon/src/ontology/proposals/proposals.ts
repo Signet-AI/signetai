@@ -2973,7 +2973,7 @@ export function proposalCitationsInDb(
 			continue;
 		}
 		if (
-			(partition !== undefined || readScope === undefined) &&
+			(partition !== undefined || !readScope?.organizationMode) &&
 			isDreamingAttentionEvidenceInTx(
 				db,
 				agentId,
