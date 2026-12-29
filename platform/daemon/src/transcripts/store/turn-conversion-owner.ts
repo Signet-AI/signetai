@@ -5,7 +5,12 @@ import { UNFINISHED_LIVE_TURN_SQL } from "../capture/owner";
 import {
 	decodeCursor,
 	encodeCursor,
+	copyStampSql,
 	readTranscriptMetadata,
+	requireCopy,
+	requirePin,
+	type TranscriptCopyPin,
+	TranscriptReadChanged,
 	type TranscriptReadPin,
 	type TranscriptReadRequest,
 	type TranscriptReadResult,
@@ -41,7 +46,12 @@ export type ConversionCandidate = {
 	readonly databasePath: string;
 };
 
+export type ConversionCopy = { readonly copy: TranscriptCopyPin; readonly pin: TranscriptReadPin };
+
 export type ConversionRequest =
+	| { readonly op: "next-copy"; readonly later: readonly string[] }
+	| { readonly op: "empty-copy"; readonly copy: TranscriptCopyPin; readonly pin: TranscriptReadPin }
+	| { readonly op: "keep-copy"; readonly copy: TranscriptCopyPin }
 	| { readonly op: "backlog"; readonly agentId: string | null }
 	| { readonly op: "next"; readonly later: readonly number[] }
 	| { readonly op: "clear"; readonly source: ConversionSource }
@@ -64,6 +74,7 @@ export type ConversionReply =
 	| { readonly kind: "idle" }
 	| { readonly kind: "backlog"; readonly backlog: ConversionBacklog }
 	| { readonly kind: "indexing" }
+	| { readonly kind: "copy"; readonly candidate: ConversionCopy }
 	| { readonly kind: "candidate"; readonly candidate: ConversionCandidate }
 	| { readonly kind: "changed" }
 	| { readonly kind: "more" }
@@ -78,6 +89,18 @@ const REFUSED = `session_transcript_turns r WHERE r.agent_id=t.agent_id AND r.se
 const KEY_FORMS =
 	"(t.session_key,IIF(t.session_key GLOB 'session:*',substr(t.session_key,9),'session:'||t.session_key))";
 const TEXT_SESSIONS = "session_transcripts t INDEXED BY idx_session_transcripts_text WHERE t.turn_storage=0";
+const WAITING_SESSION = `EXISTS(SELECT 1 FROM ${TEXT_SESSIONS} AND t.agent_id=c.agent_id AND t.session_key=c.session AND NOT EXISTS(SELECT 1 FROM ${REFUSED}))`;
+const STORED_SESSION =
+	"EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id=c.agent_id AND t.session_key=c.session AND t.turn_storage IN (0,1)";
+const COPY_ROWS = {
+	artifact:
+		"SELECT rowid,agent_id,COALESCE(NULLIF(session_key,''),session_id) AS session,compartment_id,project,copy_kept,source_id IS NOT NULL OR source_node_id IS NOT NULL AS sourced FROM memory_artifacts INDEXED BY idx_memory_artifacts_transcript_text WHERE source_kind='transcript' AND content<>'' AND is_deleted=0",
+	summary:
+		"SELECT rowid,agent_id,session_key AS session,compartment_id,project,copy_kept,0 AS sourced FROM session_summaries INDEXED BY idx_session_summaries_transcript_text WHERE source_type='transcript' AND content<>''",
+} as const;
+const KEPT_COPY = `CASE WHEN c.copy_kept<>0 THEN 'text differs from the session' WHEN c.sourced THEN 'belongs to a source' WHEN ${WAITING_SESSION} THEN NULL WHEN NOT ${STORED_SESSION}) THEN 'no stored session' WHEN NOT ${STORED_SESSION} AND t.compartment_id IS c.compartment_id AND (c.project IS NULL OR c.project=t.project)) THEN 'scope differs from the session' END`;
+const COPY_KINDS = ["artifact", "summary"] as const;
+const COPY_TABLES = { artifact: "memory_artifacts", summary: "session_summaries" } as const;
 const NEWEST = "COALESCE(t.updated_at,t.created_at) DESC,t.rowid DESC";
 
 function readSource(db: TurnDb, agentId: string, sessionKey: string): ConversionSource | undefined {
@@ -122,6 +145,32 @@ function removeRefusal(db: TurnDb, scope: TurnScope): void {
 	);
 }
 
+function pendingIndex(db: ConversionDb): boolean {
+	return (
+		hasPendingFtsAdmissionRepair(db, "session_transcript_turns_fts") ||
+		hasPendingFtsAdmissionRepair(db, "session_transcripts_fts")
+	);
+}
+
+function nextCopy(db: ConversionDb, later: readonly string[]): ConversionReply {
+	for (const kind of COPY_KINDS) {
+		const row = prepareTypedStatement<{ rowid: number; agent_id: string; session: string }>(
+			db,
+			`SELECT c.rowid,c.agent_id,c.session FROM (${COPY_ROWS[kind]} AND copy_kept=0) c WHERE '${kind}:'||c.rowid NOT IN (SELECT value FROM json_each(?)) AND ${KEPT_COPY} IS NULL AND NOT ${WAITING_SESSION} AND NOT EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=c.agent_id AND d.session_key=c.session AND d.blocked<>0) LIMIT 1`,
+		).get(JSON.stringify(later));
+		if (!row) continue;
+		if (pendingIndex(db)) return { kind: "indexing" };
+		const copy = prepareTypedStatement<{ bytes: number; stamp: string }>(
+			db,
+			`SELECT octet_length(c.content) AS bytes,${copyStampSql(kind)} AS stamp FROM ${COPY_TABLES[kind]} c WHERE c.rowid=?`,
+		).get(row.rowid);
+		const session = readTranscriptMetadata(db, row.agent_id, row.session);
+		if (!copy || !session) return { kind: "changed" };
+		return { kind: "copy", candidate: { copy: { kind, rowid: row.rowid, ...copy }, pin: session.pin } };
+	}
+	return { kind: "idle" };
+}
+
 function nextCandidate(db: ConversionDb, later: readonly number[]): ConversionReply {
 	const row = prepareTypedStatement<{ rowid: number; agent_id: string; session_key: string; waits: number }>(
 		db,
@@ -133,11 +182,7 @@ function nextCandidate(db: ConversionDb, later: readonly number[]): ConversionRe
 		ORDER BY waits,${NEWEST} LIMIT 1`,
 	).get(JSON.stringify(later));
 	if (!row) return { kind: "idle" };
-	if (
-		hasPendingFtsAdmissionRepair(db, "session_transcript_turns_fts") ||
-		hasPendingFtsAdmissionRepair(db, "session_transcripts_fts")
-	)
-		return { kind: "indexing" };
+	if (pendingIndex(db)) return { kind: "indexing" };
 	const source = readSource(db, row.agent_id, row.session_key);
 	if (!source) return { kind: "changed" };
 	return {
@@ -173,6 +218,16 @@ export function executeTranscriptConversion(db: ConversionDb, request: Conversio
 		return db.transaction((): ConversionReply => {
 			if (request.op === "backlog") return { kind: "backlog", backlog: readConversionBacklog(db, request.agentId) };
 			if (request.op === "next") return nextCandidate(db, request.later);
+			if (request.op === "next-copy") return nextCopy(db, request.later);
+			if (request.op === "empty-copy" || request.op === "keep-copy") {
+				const { copy } = request;
+				requireCopy(db, copy);
+				if (request.op === "empty-copy") requirePin(db, request.pin);
+				db.prepare(
+					`UPDATE ${COPY_TABLES[copy.kind]} SET ${request.op === "empty-copy" ? "content=''" : "copy_kept=1"} WHERE rowid=?`,
+				).run(copy.rowid);
+				return { kind: "done" };
+			}
 			const { source } = request;
 			const scope = requireSource(db, source);
 			const revision = source.pin.revision + 1;
@@ -213,7 +268,7 @@ export function executeTranscriptConversion(db: ConversionDb, request: Conversio
 			}
 		})();
 	} catch (error) {
-		if (error instanceof StaleTranscriptWrite) return { kind: "changed" };
+		if (error instanceof StaleTranscriptWrite || error instanceof TranscriptReadChanged) return { kind: "changed" };
 		throw error;
 	}
 }
@@ -227,6 +282,7 @@ function decodeRowCursor(wire: WireCursor) {
 export type ConversionBacklog = {
 	readonly remaining: number;
 	readonly refused: Readonly<Record<string, number>>;
+	readonly copies: { readonly remaining: number; readonly kept: Readonly<Record<string, number>> };
 	readonly next: { readonly bytes: number; readonly databasePath: string } | null;
 };
 
@@ -241,9 +297,23 @@ function readConversionBacklog(db: TurnDb, agentId: string | null): ConversionBa
 		db,
 		`SELECT octet_length(content) AS bytes FROM session_transcripts WHERE rowid=(SELECT t.rowid FROM ${TEXT_SESSIONS}${agent} AND NOT EXISTS(SELECT 1 FROM ${REFUSED}) ORDER BY ${NEWEST} LIMIT 1)`,
 	).get(...args);
+	const count = (counted: readonly { reason: string | null; sessions: number }[]) => ({
+		remaining: counted.find(({ reason }) => reason === null)?.sessions ?? 0,
+		stopped: Object.fromEntries(
+			counted.flatMap(({ reason, sessions }) => (reason === null ? [] : [[reason, sessions]])),
+		),
+	});
+	const sessions = count(rows);
+	const copies = count(
+		prepareTypedStatement<{ reason: string | null; sessions: number }>(
+			db,
+			`SELECT ${KEPT_COPY} AS reason,COUNT(*) AS sessions FROM (${COPY_KINDS.map((kind) => COPY_ROWS[kind]).join(" UNION ALL ")}) c WHERE ? IS NULL OR c.agent_id=? GROUP BY reason`,
+		).all(agentId, agentId),
+	);
 	return {
-		remaining: rows.find(({ reason }) => reason === null)?.sessions ?? 0,
-		refused: Object.fromEntries(rows.flatMap(({ reason, sessions }) => (reason === null ? [] : [[reason, sessions]]))),
+		remaining: sessions.remaining,
+		refused: sessions.stopped,
+		copies: { remaining: copies.remaining, kept: copies.stopped },
 		next: next ? { bytes: next.bytes, databasePath: databasePath(db) } : null,
 	};
 }

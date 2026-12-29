@@ -202,9 +202,15 @@ test("text that is not UTF-8 stays as it is and is counted", async () => {
 	expect(await readConversionStatus(w.owner, null)).toEqual({
 		remaining: 1,
 		refused: { "text is not valid UTF-8": 1 },
+		copies: { remaining: 0, kept: {} },
 		waitingForDisk: null,
 	});
-	expect(await readConversionStatus(w.owner, "bob")).toEqual({ remaining: 0, refused: {}, waitingForDisk: null });
+	expect(await readConversionStatus(w.owner, "bob")).toEqual({
+		remaining: 0,
+		refused: {},
+		copies: { remaining: 0, kept: {} },
+		waitingForDisk: null,
+	});
 });
 
 test("two agents, a classified session and a relabel during staging keep their scopes", async () => {

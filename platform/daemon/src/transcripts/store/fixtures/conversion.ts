@@ -4,14 +4,23 @@ import { join } from "node:path";
 import { createDbOwnerClient, type DbOwnerClient } from "../../../db/owner/client";
 import type { DbOwnerParameter, DbOwnerRequest } from "../../../db/owner/protocol";
 import { dbOwnerConvertTranscript, dbOwnerTranscriptOperation } from "../../../db/owner/runtime";
-import { convertTranscript } from "../turn-conversion";
-import type { ConversionCandidate } from "../turn-conversion-owner";
+import { copyText, type TranscriptCopyKind } from "../transcript-copy";
+import { convertTranscript, settleTranscriptCopy } from "../turn-conversion";
+import type { ConversionCandidate, ConversionCopy } from "../turn-conversion-owner";
 import type { TranscriptDeleteResult } from "../lifecycle";
 import type { SessionTranscriptWriteInput } from "../session-transcripts";
 import { transcriptTextSql } from "../transcript-reader";
 
 const options = { operation: "test.conversion", lane: "maintenance", deadlineMs: 300_000 } as const;
 export const at = "2026-12-28T00:00:00.000Z";
+
+type SeededCopy = {
+	readonly agentId?: string;
+	readonly compartmentId?: number | null;
+	readonly project?: string | null;
+	readonly id?: string;
+	readonly sourceId?: string | null;
+};
 
 export async function conversionWorkspace() {
 	const root = mkdtempSync(join(tmpdir(), "signet-conversion-"));
@@ -38,6 +47,63 @@ export async function conversionWorkspace() {
 			new Bun.CryptoHasher("sha256").update(text).digest("hex"),
 			compartmentId,
 		);
+	}
+	async function seedCopy(
+		kind: TranscriptCopyKind,
+		sessionKey: string,
+		text: string,
+		{ agentId = "alice", compartmentId = null, project = "/repo", id = `${agentId}-${sessionKey}`, sourceId = null }: SeededCopy = {},
+	) {
+		const body = { type: "bytes", base64: Buffer.from(text).toString("base64") } as const;
+		const sha = new Bun.CryptoHasher("sha256").update(text).digest("hex");
+		if (kind === "artifact")
+			await run(
+				"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_key,session_token,project,harness,captured_at,ended_at,memory_sentence,memory_sentence_quality,content,updated_at,source_mtime_ms,source_id,compartment_id) VALUES(?,?,?,'transcript',?,?,?,?,'codex','2026-12-02T00:00:00.000Z','2026-12-02T00:00:00.000Z','A short sentence.','fallback',CAST(? AS TEXT),'2026-12-02T00:00:00.000Z',1796169600000,?,?)",
+				agentId,
+				`transcripts/codex/transcript.jsonl#${id}`,
+				sha,
+				sessionKey,
+				sessionKey,
+				`token-${id}`,
+				project,
+				body,
+				sourceId,
+				compartmentId,
+			);
+		else
+			await run(
+				"INSERT INTO session_summaries(id,project,depth,kind,content,token_count,earliest_at,latest_at,session_key,harness,agent_id,source_type,source_ref,meta_json,created_at,compartment_id) VALUES(?,?,0,'session',CAST(? AS TEXT),7,'2026-12-02T00:00:00.000Z','2026-12-02T00:00:00.000Z',?,'codex',?,'transcript',?,json_object('contentHash',?),'2026-12-02T00:00:00.000Z',?)",
+				`transcript:${id}`,
+				project,
+				body,
+				sessionKey,
+				agentId,
+				sessionKey,
+				sha,
+				compartmentId,
+			);
+	}
+	const seedCopies = async (sessionKey: string, text: string, options: SeededCopy = {}) => {
+		for (const kind of ["artifact", "summary"] as const) await seedCopy(kind, sessionKey, copyText(kind, text), options);
+	};
+	const copies = () =>
+		all<{ kind: string; id: string; text: string; kept: number }>(
+			"SELECT 'artifact' AS kind,substr(source_path,instr(source_path,'#')+1) AS id,content AS text,copy_kept AS kept FROM memory_artifacts WHERE source_kind='transcript' UNION ALL SELECT 'summary',substr(id,12),content,copy_kept FROM session_summaries WHERE source_type='transcript' ORDER BY id,kind",
+		);
+	async function nextCopy(later: readonly string[] = []): Promise<ConversionCopy | undefined> {
+		for (;;) {
+			const reply = await dbOwnerConvertTranscript(owner, { op: "next-copy", later }, {});
+			if (reply.kind === "copy") return reply.candidate;
+			if (reply.kind !== "indexing") return undefined;
+			await Bun.sleep(20);
+		}
+	}
+	async function settle(through: DbOwnerClient = owner) {
+		const candidate = await nextCopy();
+		return candidate && (await settleTranscriptCopy(through, candidate, new AbortController().signal));
+	}
+	async function settleAll() {
+		while (await settle()) {}
 	}
 	async function text(sessionKey: string, agentId = "alice") {
 		const [row] = await all<{ hex: string }>(
@@ -140,6 +206,12 @@ export async function conversionWorkspace() {
 		run,
 		all,
 		seed,
+		seedCopy,
+		seedCopies,
+		copies,
+		nextCopy,
+		settle,
+		settleAll,
 		text,
 		heads,
 		next,

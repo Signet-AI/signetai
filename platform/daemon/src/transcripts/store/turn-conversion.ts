@@ -13,7 +13,16 @@ import {
 	type TurnPlanMessage,
 } from "../content/compute";
 import { computeTurnConversion } from "../content/turn-conversion";
-import type { ConversionReply, ConversionRequest, ConversionSource, ConversionStage } from "./turn-conversion-owner";
+import { computeCopyRelation } from "../content/copy-comparison";
+import type { TranscriptCopyRelation } from "./transcript-copy";
+import type { TranscriptReadRequest } from "./transcript-reader";
+import type {
+	ConversionCopy,
+	ConversionReply,
+	ConversionRequest,
+	ConversionSource,
+	ConversionStage,
+} from "./turn-conversion-owner";
 import { TRANSCRIPT_BYTES } from "./turn-parts";
 import type { TurnCleanupCursor } from "./turn-rows";
 
@@ -25,6 +34,8 @@ const PRESSURE_MS = 5_000;
 const IDLE_MS = 60_000;
 const START_MS = 1_000;
 const WAITING_ROUNDS = 10;
+const COPY_INLINE_BYTES = 64 * 1024;
+const COPY_BYTES = 2 * TRANSCRIPT_BYTES;
 
 class SourceChanged extends Error {}
 
@@ -63,6 +74,53 @@ async function rest(ms: number, signal: AbortSignal): Promise<void> {
 	});
 }
 
+async function readForConversion(owner: DbOwnerClient, request: TranscriptReadRequest, signal: AbortSignal) {
+	const operation = "maintenance.transcript-conversion.read";
+	const page = await dbOwnerReadTranscript(owner, request, { operation, deadlineMs: STEP_DEADLINE_MS, signal });
+	if (page.action === "changed") throw new SourceChanged("Transcript changed during its conversion");
+	return page;
+}
+
+async function compareCopy(
+	owner: DbOwnerClient,
+	{ copy, pin }: ConversionCopy,
+	signal: AbortSignal,
+): Promise<TranscriptCopyRelation> {
+	if (Math.max(copy.bytes, pin.bytes) > COPY_BYTES) return "different";
+	const request = { op: "compare-copy", copy, pin } as const;
+	const exchange = async (message: TurnPlanMessage) => {
+		if (message.kind !== "read") throw new Error("Expected a transcript read");
+		return await readForConversion(owner, message.request, signal);
+	};
+	if (Math.max(copy.bytes, pin.bytes) <= COPY_INLINE_BYTES) return computeCopyRelation(request, exchange, signal);
+	const worker = createContentComputeClient({ memoryLimitBytes: 3 * GIBIBYTE });
+	try {
+		return await worker.compute(request, signal, exchange);
+	} finally {
+		await worker.stop();
+	}
+}
+
+export async function settleTranscriptCopy(
+	owner: DbOwnerClient,
+	candidate: ConversionCopy,
+	signal: AbortSignal,
+): Promise<"emptied" | "kept" | "changed"> {
+	try {
+		const relation = await compareCopy(owner, candidate, signal);
+		const holds = relation === "equal" || relation === "prefix";
+		const reply = await dbOwnerConvertTranscript(
+			owner,
+			holds ? { op: "empty-copy", ...candidate } : { op: "keep-copy", copy: candidate.copy },
+			{ deadlineMs: PUBLISH_DEADLINE_MS, signal },
+		);
+		return reply.kind === "changed" ? "changed" : holds ? "emptied" : "kept";
+	} catch (error) {
+		if (error instanceof SourceChanged) return "changed";
+		throw error;
+	}
+}
+
 async function splitInWorker(
 	source: ConversionSource,
 	exchange: TurnPlanExchange,
@@ -92,21 +150,18 @@ export async function convertTranscript(
 	};
 	let stage: ConversionStage = { parts: 0, lastId: 0 };
 	const exchange = async (message: TurnPlanMessage) => {
-		if (message.kind === "read" && message.request.pin.revision !== source.pin.revision) {
+		if (
+			message.kind === "read" &&
+			message.request.action !== "copy" &&
+			message.request.pin.revision !== source.pin.revision
+		) {
 			const cursor = message.request.action === "page" ? message.request.cursor : null;
 			const reply = await run({ op: "page", source, cursor });
 			if (reply.kind !== "page") throw new Error("Expected a staged transcript page");
 			return reply.page;
 		}
 		if (message.kind === "read") {
-			const operation = "maintenance.transcript-conversion.read";
-			const page = await dbOwnerReadTranscript(owner, message.request, {
-				operation,
-				deadlineMs: STEP_DEADLINE_MS,
-				signal,
-			});
-			if (page.action === "changed") throw new SourceChanged("Transcript changed during its conversion");
-			return page;
+			return await readForConversion(owner, message.request, signal);
 		}
 		if (message.kind !== "stage") throw new Error("Expected staged transcript turns");
 		const parts = message.batch.insert.map((part) => ({
@@ -145,13 +200,37 @@ export function startTranscriptConversion(
 	const stopping = new AbortController();
 	const { signal } = stopping;
 	const later = new Set<number>();
+	const laterCopies = new Set<string>();
+	const failedCopies = new Set<string>();
 	let waited = 0;
 	let paused = false;
 	let open: TurnCleanupCursor | null = null;
 
+	async function settleNextCopy(): Promise<number | null> {
+		const reply = await dbOwnerConvertTranscript(
+			owner,
+			{ op: "next-copy", later: [...laterCopies, ...failedCopies] },
+			{ deadlineMs: STEP_DEADLINE_MS, signal },
+		);
+		if (reply.kind === "indexing") return INDEX_POLL_MS;
+		if (reply.kind !== "copy") {
+			laterCopies.clear();
+			return null;
+		}
+		const { kind, rowid } = reply.candidate.copy;
+		const key = `${kind}:${rowid}`;
+		laterCopies.add(key);
+		failedCopies.add(key);
+		await settleTranscriptCopy(owner, reply.candidate, signal);
+		failedCopies.delete(key);
+		return 0;
+	}
+
 	async function step(): Promise<number> {
 		if (isSystemPressureHigh()) return Math.min(PRESSURE_MS, idleMs);
 		if (!(await maintenance.queueIsHealthy())) return idleMs;
+		const copied = await settleNextCopy();
+		if (copied !== null) return copied;
 		const reply = await dbOwnerConvertTranscript(
 			owner,
 			{ op: "next", later: [...later] },

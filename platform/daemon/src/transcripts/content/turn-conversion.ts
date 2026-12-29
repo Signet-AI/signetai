@@ -6,28 +6,42 @@ import type { ContentComputeRequest, TurnConversionResult, TurnPlanExchange } fr
 
 type Page = Extract<TranscriptReadResult, { action: "page" }>;
 
+type PageSource = {
+	readonly bytes: number;
+	readonly read: (offset: number, cursor: Page["cursor"]) => Promise<TranscriptReadResult | undefined>;
+};
+
+export function sessionPages(pin: TranscriptReadPin, exchange: TurnPlanExchange): PageSource {
+	return {
+		bytes: pin.bytes,
+		read: (_offset, cursor) =>
+			exchange({
+				kind: "read",
+				request: { action: "page", pin, cursor, direction: "forward", limit: BATCH_BYTES },
+			}),
+	};
+}
+
 async function eachPage(
-	pin: TranscriptReadPin,
-	exchange: TurnPlanExchange,
+	source: PageSource,
 	signal: AbortSignal,
 	use: (page: Buffer, offset: number) => boolean,
 ): Promise<boolean> {
-	if (pin.bytes === 0) return true;
+	if (source.bytes === 0) return true;
 	let cursor: Page["cursor"] = null;
 	for (let offset = 0; ; ) {
 		signal.throwIfAborted();
-		const request = { action: "page", pin, cursor, direction: "forward", limit: BATCH_BYTES } as const;
-		const reply: TranscriptReadResult | undefined = await exchange({ kind: "read", request });
+		const reply = await source.read(offset, cursor);
 		if (reply?.action !== "page") throw new Error("Expected a transcript page");
 		const page = Buffer.from(reply.bytes, "base64");
 		if (!use(page, offset)) return false;
 		offset += page.length;
 		cursor = reply.cursor;
-		if (cursor === null) return offset === pin.bytes;
+		if (cursor === null) return offset === source.bytes;
 	}
 }
 
-function decode(text: Uint8Array): string | undefined {
+export function decodeUtf8(text: Uint8Array): string | undefined {
 	try {
 		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(text);
 	} catch (error) {
@@ -36,15 +50,20 @@ function decode(text: Uint8Array): string | undefined {
 	}
 }
 
+export async function readAllPages(source: PageSource, signal: AbortSignal): Promise<Buffer> {
+	const text = Buffer.allocUnsafe(source.bytes);
+	const complete = await eachPage(source, signal, (page, offset) => page.copy(text, offset) === page.length);
+	if (!complete) throw new Error("Incomplete transcript text");
+	return text;
+}
+
 export async function computeTurnConversion(
 	{ pin }: Extract<ContentComputeRequest, { op: "convert-turns" }>,
 	exchange: TurnPlanExchange,
 	signal: AbortSignal,
 ): Promise<TurnConversionResult> {
-	const original = Buffer.allocUnsafe(pin.bytes);
-	const complete = await eachPage(pin, exchange, signal, (page, offset) => page.copy(original, offset) === page.length);
-	if (!complete) throw new Error("Incomplete transcript conversion input");
-	const text = decode(original);
+	const original = await readAllPages(sessionPages(pin, exchange), signal);
+	const text = decodeUtf8(original);
 	if (text === undefined) return { turns: 0, refusal: "text is not valid UTF-8" };
 	const turns = splitTranscriptText(text);
 	const positions = positionsBetween(null, null, turns.length);
@@ -61,7 +80,7 @@ export async function computeTurnConversion(
 		await exchange({ kind: "stage", batch: { retire: [], insert }, index: index++ });
 	}
 	const staged = { ...pin, revision: pin.revision + 1 };
-	const equal = await eachPage(staged, exchange, signal, (page, offset) =>
+	const equal = await eachPage(sessionPages(staged, exchange), signal, (page, offset) =>
 		page.equals(original.subarray(offset, offset + page.length)),
 	);
 	return { turns: turns.length, refusal: equal ? null : "rows differ from the text" };
