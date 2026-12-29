@@ -23,22 +23,28 @@ fn scoped_memory(
 ) -> Result<crate::Rows> {
     let scope = permit.scope()?;
     let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
-    let resolved = crate::memory_write::resolve_mutation_scope_in_tx(
-        tx,
-        actor,
-        id,
-        Some(&scope.agent_id),
-        scope.project.as_deref(),
-    )?;
-    if !resolved.is_some_and(|resolved| {
-        resolved.project == scope.project && resolved.compartment_id == scope.compartment_id
-    }) {
-        return Err(not_found());
+    if !permit.uses_authored_purge_plan() {
+        let resolved = crate::memory_write::resolve_mutation_scope_in_tx(
+            tx,
+            actor,
+            id,
+            Some(&scope.agent_id),
+            scope.project.as_deref(),
+        )?;
+        if !resolved.is_some_and(|resolved| {
+            resolved.project == scope.project && resolved.compartment_id == scope.compartment_id
+        }) {
+            return Err(not_found());
+        }
     }
     let rows = tx.query(
-        "SELECT * FROM memories WHERE id=?1 AND (?2 IS NULL OR source_id IN (?2,'session:'||?2))",
+        "SELECT * FROM memories WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4
+            AND (?5 IS NULL OR source_id IN (?5,'session:'||?5))",
         Params::Positional(&[
             id.into(),
+            scope.agent_id.as_str().into(),
+            scope.project.as_deref().into(),
+            scope.compartment_id.into(),
             if match_session {
                 scope
                     .session_key
