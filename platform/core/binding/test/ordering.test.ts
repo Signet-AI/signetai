@@ -498,6 +498,45 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 			base: "memories_fts",
 			budget: { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
 		}),
+		"memory.stageEmbeddings": () => {
+			const profileId = JSON.stringify({ model: "stage-fixture", dimensions: 3 });
+			const profile = JSON.stringify({ fingerprint: profileId, model: "stage-fixture", dimensions: 3 });
+			db.prepare(
+				"INSERT INTO embedding_index_state(id,active_profile_json,staging_profile_json,state,created_at,updated_at) VALUES(1,?,?,'building',?,?) ON CONFLICT(id) DO UPDATE SET active_profile_json=excluded.active_profile_json,staging_profile_json=excluded.staging_profile_json,state='building'",
+			).run(profile, profile, seedTime, seedTime);
+			db.exec(
+				"CREATE VIRTUAL TABLE IF NOT EXISTS vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+			);
+			db.prepare(
+				"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at) VALUES('ordering-stage','ordering-stage-hash',zeroblob(12),3,'source_chunk','ordering:stage','ordering evidence','fixture',?)",
+			).run(seedTime);
+			return {
+				deadlineMs: 5000,
+				actor: { kind: "principal", principal: { kind: "local" } },
+				target: { kind: "workspace" },
+				operation: {
+					op: "memory.stageEmbeddings",
+					input: {
+						profileId,
+						model: "stage-fixture",
+						dimensions: 3,
+						slot: "staging",
+						items: [
+							{
+								activeId: "ordering-stage",
+								agentId: "fixture",
+								compartmentId: null,
+								sourceType: "source_chunk",
+								sourceId: "ordering:stage",
+								contentHash: "ordering-stage-hash",
+								chunkText: "ordering evidence",
+								vector: [1, 0, 0],
+							},
+						],
+					},
+				},
+			};
+		},
 		"classification.mutate": () => ({
 			op: "create",
 			principal: { kind: "local" },
