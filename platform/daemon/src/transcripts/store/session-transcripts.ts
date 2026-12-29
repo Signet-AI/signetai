@@ -29,6 +29,7 @@ import {
 } from "../../db/owner/runtime";
 import { cancellableOwner, ownerReadAll, ownerReadOne } from "../../db/owner/sql";
 import {
+	isTranscriptReadDb,
 	openStoredTranscriptReader,
 	readTranscriptPages,
 	retryTranscriptRead,
@@ -81,6 +82,7 @@ import {
 import { decodeEvidenceTurns, evidenceTurns, type EvidenceTurn } from "./evidence-turns";
 import { oversizedTranscript } from "../capture/client-file";
 import { mergeTranscriptContent } from "./turn-merge";
+import { deleteTurnRows } from "./turn-rows";
 import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
 function transcriptFilterWatermark(
@@ -589,23 +591,23 @@ function deletionResult(
 	};
 }
 
-function transcriptDeletionRows(
-	db: ReadDb,
-	input: TranscriptDeleteInput,
-):
-	| readonly {
-			readonly harness: string | null;
-			readonly project: string | null;
-			readonly readable: number;
-	  }[]
-	| null {
+type TranscriptDeletionHead = {
+	readonly session_key: string;
+	readonly harness: string | null;
+	readonly project: string | null;
+	readonly readable: number;
+	readonly compartment_id: number | null;
+	readonly turn_storage: number;
+};
+
+function transcriptDeletionRows(db: ReadDb, input: TranscriptDeleteInput): readonly TranscriptDeletionHead[] | null {
 	const read = input.readScope
 		? readScopeSql("t", input.readScope, { visibility: null, memory: null, session: "session_key", source: null })
 		: { sql: "", args: [] };
 	const keys = sessionKeyForms(input.sessionKey);
-	const rows = prepareTypedStatement<{ harness: string | null; project: string | null; readable: number }>(
+	const rows = prepareTypedStatement<TranscriptDeletionHead>(
 		db,
-		`SELECT harness, project, CASE WHEN 1${read.sql} THEN 1 ELSE 0 END AS readable FROM session_transcripts t WHERE agent_id = ? AND session_key IN (?,?) ORDER BY session_key = ? DESC`,
+		`SELECT session_key, harness, project, compartment_id, turn_storage, CASE WHEN 1${read.sql} THEN 1 ELSE 0 END AS readable FROM session_transcripts t WHERE agent_id = ? AND session_key IN (?,?) ORDER BY session_key = ? DESC`,
 	).all(...read.args, input.agentId, ...keys, keys[0]);
 	const project = rows.find((row) => row.project !== null)?.project;
 	if (
@@ -620,11 +622,24 @@ function transcriptDeletionRows(
 	return rows;
 }
 
-function purgeSessionTranscriptRowsInTx(db: WriteDb, input: TranscriptDeleteInput): number {
-	if (transcriptDeletionRows(db, input) === null) throw new Error("Transcript deletion scope changed");
-	return db
-		.prepare("DELETE FROM session_transcripts WHERE agent_id = ? AND session_key IN (?,?)")
-		.run(input.agentId, ...sessionKeyForms(input.sessionKey)).changes;
+function drainSessionTranscriptRowsInTx(db: WriteDb, input: TranscriptDeleteInput, legacyOnly = false): boolean {
+	const rows = transcriptDeletionRows(db, input);
+	if (!rows) throw new Error("Transcript deletion scope changed");
+	for (const row of rows) {
+		if (row.turn_storage === 0) {
+			db.prepare("DELETE FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND turn_storage = 0").run(
+				input.agentId,
+				row.session_key,
+			);
+		} else if (!legacyOnly) {
+			if (!isTranscriptReadDb(db)) throw new Error("Transcript row deletion requires the DB owner's transaction");
+			if (
+				deleteTurnRows(db, { agentId: input.agentId, sessionKey: row.session_key, compartmentId: row.compartment_id })
+			)
+				return true;
+		}
+	}
+	return false;
 }
 
 export function deleteSessionTranscriptInTx(
@@ -658,7 +673,7 @@ export function deleteSessionTranscriptInTx(
 	if (input.generation !== undefined && input.generation !== generation) return { status: "conflict", generation };
 	const scope = [input.agentId, input.sessionKey, generation];
 	if (previous?.receipt_generation !== generation) {
-		const counts = { transcripts: Number(Boolean(stored)) };
+		const counts = { transcripts: storedRows.length };
 		db.prepare("DELETE FROM session_extract_cursors WHERE agent_id = ? AND session_key IN (?,?)").run(
 			input.agentId,
 			...keys,
@@ -877,6 +892,11 @@ export function deleteSessionTranscriptInTx(
 	}
 	if (Date.now() >= deadlineAt - 100) budget = 0;
 	if (phase === "cleanup" && budget > 0) {
+		const detached = detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
+		if (detached.removed > 0) add("hookUploadRows", detached.removed);
+		if (detached.pending || drainSessionTranscriptRowsInTx(db, input)) budget = 0;
+	}
+	if (phase === "cleanup" && budget > 0) {
 		for (const key of keys) purgeColdEvidenceInTx(db, key, input.agentId, input.readScope);
 		const skills = prepareTypedStatement<{ skill_name: string }>(
 			db,
@@ -896,14 +916,9 @@ export function deleteSessionTranscriptInTx(
 		}
 		add("skillInvocations", skills.length);
 		budget -= skills.length;
-		const detached = detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
 		const purged = purgeHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
-		if (detached.removed + purged.removed > 0) add("hookUploadRows", detached.removed + purged.removed);
-		if (detached.pending || purged.pending) budget = 0;
-		if (!detached.pending) {
-			const removed = purgeSessionTranscriptRowsInTx(db, input);
-			if (removed > 0) add("transcripts", removed);
-		}
+		if (purged.removed > 0) add("hookUploadRows", purged.removed);
+		if (purged.pending) budget = 0;
 		const redacted = redactSessionTranscriptUploadBatchInTx(db, input.agentId, input.sessionKey);
 		if (redacted !== 0) {
 			add("uploadedBytes", Math.max(0, redacted));
@@ -1041,7 +1056,7 @@ export async function deleteSessionTranscriptOwned(
 			const batch = detachHookUploadSessionBatchInTx(db, input.agentId, input.sessionKey);
 			const counts = deletionCounts(prefix.counts);
 			if (batch.removed > 0) counts.hookUploadRows = (counts.hookUploadRows ?? 0) + batch.removed;
-			if (!batch.pending) counts.transcripts = purgeSessionTranscriptRowsInTx(db, input);
+			if (!batch.pending) drainSessionTranscriptRowsInTx(db, input, true);
 			db.prepare(
 				"UPDATE session_transcript_deletions SET phase = ?, counts = ? WHERE agent_id = ? AND session_key = ?",
 			).run(batch.pending ? "prefix" : "evidence", JSON.stringify(counts), input.agentId, input.sessionKey);

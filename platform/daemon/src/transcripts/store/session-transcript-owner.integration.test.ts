@@ -146,3 +146,63 @@ test("queued transcript deletion uses the remaining owner deadline and resumes",
 		rmSync(root, { recursive: true, force: true });
 	}
 }, 15000);
+
+test("row purge resumes after owner restart and keeps the peer session", async () => {
+	const root = mkdtempSync(join(tmpdir(), "signet-delete-turn-rows-"));
+	mkdirSync(join(root, "memory"));
+	const dbPath = join(root, "memory", "memories.db");
+	let owner = createDbOwnerClient({ dbPath });
+	const input = { basePath: root, agentId: "agent-a", sessionKey: "shared", hard: true, changedBy: "test" };
+	const options = { operation: "test.purge-turn-rows", lane: "write", deadlineMs: 5000 } as const;
+	const purge = () =>
+		owner.submit<TranscriptDeleteResult>({ kind: "session_transcript_delete", input }, options).result;
+	const read = (sql: string) =>
+		owner.submit({ kind: "query", statement: { sql, result: "all", readonly: true } }, { ...options, lane: "read" })
+			.result;
+	try {
+		await owner.start();
+		await owner.initialize(root);
+		await owner.submit(
+			{
+				kind: "batch",
+				statements: [
+					{
+						sql: `INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,content,turn_storage,turn_revision,turn_count,content_bytes) VALUES ('agent-a','shared','budget','2020-01-01','',1,1,80,1199),('agent-b','shared','budget','2020-01-01','',1,1,1,10)`,
+						result: "run",
+					},
+					{
+						sql: `WITH RECURSIVE turns(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM turns WHERE n<80)
+						INSERT INTO session_transcript_turns(agent_id,session_key,position,part,revision,role,turn_hash,content)
+						SELECT 'agent-a','shared',CAST(printf('%03d',n) AS BLOB),0,1,'user',zeroblob(32),char(10)||'User: evidence' FROM turns
+						UNION ALL SELECT 'agent-b','shared',x'80',0,1,'user',zeroblob(32),char(10)||'User: peer'`,
+						result: "run",
+					},
+				],
+			},
+			options,
+		).result;
+		expect(await purge()).toMatchObject({ status: "pending", counts: { transcripts: 1 } });
+		expect(await read("SELECT agent_id,turn_storage FROM session_transcripts ORDER BY agent_id")).toEqual([
+			{ agent_id: "agent-a", turn_storage: 2 },
+			{ agent_id: "agent-b", turn_storage: 1 },
+		]);
+		expect(await purge()).toMatchObject({ status: "pending", counts: { transcripts: 1 } });
+		const rows = "SELECT agent_id,count(*) AS parts FROM session_transcript_turns GROUP BY agent_id ORDER BY agent_id";
+		expect(await read(rows)).toEqual([
+			{ agent_id: "agent-a", parts: 56 },
+			{ agent_id: "agent-b", parts: 1 },
+		]);
+		await owner.close();
+		owner = createDbOwnerClient({ dbPath });
+		await owner.start();
+		await owner.initialize(root);
+		let result = await purge();
+		for (let i = 0; i < 8 && result.status === "pending"; i++) result = await purge();
+		expect(result).toMatchObject({ status: "complete", counts: { transcripts: 1 } });
+		expect(await read(rows)).toEqual([{ agent_id: "agent-b", parts: 1 }]);
+		expect(await read("SELECT agent_id FROM session_transcripts")).toEqual([{ agent_id: "agent-b" }]);
+	} finally {
+		await owner.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+}, 30000);
