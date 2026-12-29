@@ -326,3 +326,60 @@ test("generic FTS admission journals the head, not its private turn rows", () =>
 		handle.close();
 	}
 });
+
+test("v205 keeps artifact text searchable and drops documents of transcripts without text", () => {
+	const db = createMigrationDb(":memory:");
+	try {
+		db.migrate({ targetVersion: 204, now });
+		const insert = db.prepare(
+			"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_key,session_token,captured_at,ended_at,content,updated_at) VALUES('alice',?,'sha',?,?,?,'t','now','now',?,'now')",
+		);
+		insert.run("quokkapath/full.jsonl", "transcript", "full", "full", "zephyrine text");
+		insert.run("quokkapath/empty.jsonl", "transcript", "empty", "empty", "");
+		insert.run("quokkapath/page.md", "source_web_page", "page", "page", "");
+		const found = () =>
+			db
+				.prepare(
+					"SELECT a.session_id FROM memory_artifacts_fts f JOIN memory_artifacts a ON a.rowid=f.rowid WHERE memory_artifacts_fts MATCH 'quokkapath' ORDER BY 1",
+				)
+				.all()
+				.map(({ session_id }) => session_id);
+		expect(found()).toEqual(["empty", "full", "page"]);
+		for (const expected of [[205], []]) {
+			expect(db.migrate({ now }).applied).toEqual(expected);
+			expect(found()).toEqual(["full", "page"]);
+		}
+		const heads = () => db.prepare("SELECT revision,is_current FROM memory_md_heads").all();
+		db.exec(
+			"INSERT INTO memory_md_heads(agent_id,content,content_hash,revision,updated_at,is_current) VALUES('alice','head','h',3,'now',1); UPDATE memory_artifacts SET content='' WHERE session_id='full'",
+		);
+		expect(found()).toEqual(["page"]);
+		expect(heads()).toEqual([{ revision: 3, is_current: 1 }]);
+		db.exec("DELETE FROM memory_artifacts WHERE session_id='full'");
+		db.exec("INSERT INTO memory_artifacts_fts(memory_artifacts_fts) VALUES('integrity-check')");
+		db.exec("UPDATE memory_md_heads SET is_current=1");
+		db.exec("UPDATE memory_artifacts SET content='changed page' WHERE session_id='page'");
+		expect(heads()).toEqual([{ revision: 5, is_current: 0 }]);
+	} finally {
+		db.close();
+	}
+});
+
+test("an older build that reads a session as empty keeps the artifact of that session", () => {
+	const db = createMigrationDb(":memory:");
+	try {
+		db.migrate({ now });
+		const upsert = db.prepare(
+			"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,captured_at,ended_at,memory_sentence,content,updated_at) VALUES('alice','p',?,?,'s','t','now',?,?,'','now') ON CONFLICT(agent_id,source_path) DO UPDATE SET source_sha256=excluded.source_sha256,ended_at=excluded.ended_at,memory_sentence=excluded.memory_sentence,content=excluded.content",
+		);
+		const row = () => db.prepare("SELECT source_sha256,ended_at,memory_sentence FROM memory_artifacts").all();
+		const empty = new Bun.CryptoHasher("sha256").update("").digest("hex");
+		upsert.run("full", "transcript", "end", "sentence");
+		upsert.run(empty, "transcript", null, "wrong");
+		expect(row()).toEqual([{ source_sha256: "full", ended_at: "end", memory_sentence: "sentence" }]);
+		upsert.run("longer", "transcript", "later", "newer");
+		expect(row()).toEqual([{ source_sha256: "longer", ended_at: "later", memory_sentence: "newer" }]);
+	} finally {
+		db.close();
+	}
+});

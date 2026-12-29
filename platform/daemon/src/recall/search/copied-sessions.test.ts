@@ -43,6 +43,10 @@ beforeAll(async () => {
 	await w.seedCopies("s7", secret, { agentId: "bob" });
 	await w.seed("hidden", "User: topic8 hiddensecret", "alice", LABEL);
 	await w.seedCopies("hidden", "User: topic8 hiddensecret", { compartmentId: LABEL });
+	await w.seed("labeled", "User: labeledsecret", "alice", LABEL);
+	await w.seedCopy("artifact", "labeled", "");
+	await w.seed("unlabeled", "User: unlabeledsecret");
+	await w.seedCopy("artifact", "unlabeled", "", { compartmentId: LABEL });
 	await w.seedCopy("artifact", "orphan", "User: orphanword topic9");
 	await w.seed("edited", "User: storedword");
 	await w.seedCopy("artifact", "edited", "User: storedword\nUser: onlycopyword");
@@ -118,7 +122,8 @@ test("recall finds the sessions their copies were found by, as high as before", 
 	};
 	const isolated = async () => {
 		expect((await find(["topic7"], 50, "bob")).map(({ sessionId }) => sessionId)).toEqual(["s7"]);
-		for (const word of ["bobsecret", "hiddensecret"]) expect(await find([word])).toEqual([]);
+		for (const word of ["bobsecret", "hiddensecret", "labeledsecret", "unlabeledsecret"])
+			expect(await find([word])).toEqual([]);
 		expect(await find(["orphanword"])).toMatchObject([{ sessionId: "orphan", transcriptKey: null }]);
 		expect(await find(["onlycopyword"])).toMatchObject([{ sessionId: "edited", transcriptKey: null }]);
 		expect(await find(["storedword"])).toMatchObject([{ sessionId: "edited", transcriptKey: "edited" }]);

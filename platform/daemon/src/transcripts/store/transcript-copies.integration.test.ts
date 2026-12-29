@@ -224,3 +224,53 @@ test("the job converts sessions and empties their copies without marking heads s
 	await w.write({ sessionKey: "s0", transcript: `${text}User: something new` });
 	expect(await w.all("SELECT is_current FROM memory_md_heads")).toEqual([{ is_current: 0 }]);
 });
+
+test("a Markdown transcript that is indexed again does not bring its text back", async () => {
+	const { upsertMemoryArtifactInTx } = await import("../../sources/lifecycle/memory-lineage");
+	await w.owner.close();
+	const { fixture } = await import("./fixtures/turn-rows");
+	const { handle, db } = fixture(w.path, false);
+	const index = (content: string, sourceSha256: string, sourceKind = "transcript") =>
+		upsertMemoryArtifactInTx(db as never, {
+			agentId: "alice",
+			sourcePath: `memory/one--${sourceKind}.md`,
+			sourceSha256,
+			sourceKind,
+			sessionId: "s",
+			sessionKey: "s",
+			sessionToken: "t",
+			project: null,
+			harness: "codex",
+			capturedAt: "2026-12-02T00:00:00.000Z",
+			startedAt: null,
+			endedAt: null,
+			manifestPath: null,
+			sourceNodeId: null,
+			memorySentence: null,
+			memorySentenceQuality: null,
+			content,
+			updatedAt: "2026-12-02T00:00:00.000Z",
+			sourceMtimeMs: null,
+			sourceId: null,
+			sourceRoot: null,
+			sourceExternalId: null,
+			sourceParentPath: null,
+			sourceMetaJson: null,
+		});
+	const rows = () =>
+		db.prepare("SELECT source_kind,content,copy_kept FROM memory_artifacts ORDER BY source_kind").all();
+	try {
+		for (const kind of ["summary", "transcript"]) expect(index("User: one", "one", kind)).toBe(true);
+		db.exec("UPDATE memory_artifacts SET content=''");
+		for (const kind of ["summary", "transcript"]) index("User: one", "one", kind);
+		expect(rows()).toMatchObject([{ content: "User: one" }, { content: "" }]);
+		index("User: two", "two");
+		db.exec("UPDATE memory_artifacts SET copy_kept=1");
+		index("User: two", "two");
+		expect(rows()).toMatchObject([{}, { content: "User: two", copy_kept: 1 }]);
+		index("User: three", "three");
+		expect(rows()).toMatchObject([{}, { content: "User: three", copy_kept: 0 }]);
+	} finally {
+		handle.close();
+	}
+});
