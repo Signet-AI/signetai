@@ -3,7 +3,14 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { domainCall, domainParentCall, maintenanceCall, open, type DomainScope } from "@signet/core-binding";
+import {
+	domainCall,
+	domainParentCall,
+	maintenanceCall,
+	open,
+	type DomainScope,
+	type IsolationPrincipal,
+} from "@signet/core-binding";
 
 const now = "2026-12-27T00:00:00.000Z";
 const expiresAt = "2026-12-27T00:01:00.000Z";
@@ -151,6 +158,57 @@ test("native document deletion tombstones only its last scoped reference and rev
 				input: { stage: { kind: "extracting" } },
 			}),
 		).toThrow();
+	} finally {
+		handle.close();
+	}
+});
+
+test("project-bound authority cannot purge a projectless document and its job", () => {
+	const now = "2026-12-27T00:00:00.000Z";
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES ('worker-agent','Worker','isolated',?,?)",
+		).run(now, now);
+		db.prepare(
+			"INSERT INTO documents(id,source_type,agent_id,status,created_at,updated_at) VALUES ('doc','text','worker-agent','queued',?,?)",
+		).run(now, now);
+		db.prepare(
+			"INSERT INTO memory_jobs(id,document_id,job_type,status,created_at,updated_at) VALUES ('job','doc','document_ingest','pending',?,?)",
+		).run(now, now);
+		const run = (principal: IsolationPrincipal) =>
+			db
+				.transaction(() =>
+					domainParentCall(
+						db,
+						"job.purgeDocument",
+						{
+							requestId: "purge-projectless",
+							now,
+							deadlineMs: 1000,
+							actor: { kind: "principal", principal },
+							target: {
+								kind: "agent",
+								scope: { agentId: "worker-agent", project: null, compartmentId: null, sessionKey: null },
+							},
+						},
+						{ documentId: "doc", generation: 0, page: { limit: 10, cursor: null } },
+					),
+				)
+				.immediate();
+		expect(() =>
+			run({
+				kind: "legacy",
+				credential: { kind: "token", id: "bound-admin" },
+				role: "admin",
+				permissions: ["connectors"],
+				boundAgentId: "worker-agent",
+				allowedProjects: ["project-a"],
+			}),
+		).toThrow(expect.objectContaining({ code: "project_not_permitted" }));
+		expect(db.prepare("SELECT id FROM memory_jobs").all()).toEqual([{ id: "job" }]);
+		expect(run({ kind: "local" })).toEqual({ changed: 1, cursor: null, complete: true });
 	} finally {
 		handle.close();
 	}

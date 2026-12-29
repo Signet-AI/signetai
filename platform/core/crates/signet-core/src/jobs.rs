@@ -638,6 +638,7 @@ fn purge_document(
 ) -> Result<DomainProgress> {
     permit.require_fresh()?;
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     if input.document_id.trim().is_empty()
         || input.document_id.len() > 4096
         || !(1..=1000).contains(&input.page.limit)
