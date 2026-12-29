@@ -131,7 +131,13 @@ const REACHABLE: &str = "
  ) SELECT x.kind,x.id,x.agent,
    CASE x.kind WHEN 'memory' THEN m.project WHEN 'summary' THEN s.project WHEN 'document' THEN d.project WHEN 'artifact' THEN a.project WHEN 'cold' THEN c.project END AS project,
    CASE x.kind WHEN 'memory' THEN m.compartment_id WHEN 'summary' THEN s.compartment_id WHEN 'document' THEN d.compartment_id WHEN 'artifact' THEN a.compartment_id WHEN 'cold' THEN c.compartment_id END AS compartment,
-   m.version,m.pinned,m.source_type,m.source_id,
+   m.version,m.pinned,m.source_id,
+   CASE WHEN m.type='session_summary' AND EXISTS(
+      SELECT 1 FROM evidence_citations e JOIN v_summary n ON n.agent_id=e.agent_id AND n.id=e.evidence_id
+      WHERE e.agent_id=m.agent_id AND e.derived_kind='memory' AND e.derived_id=m.id AND e.evidence_kind='summary'
+        AND n.source_type='compaction' AND n.harness=m.source_type AND n.source_ref=m.source_id
+        AND n.project IS m.project
+   ) THEN 'transcript' ELSE m.source_type END AS source_type,
    CASE x.kind WHEN 'memory' THEN m.author_user_id WHEN 'summary' THEN s.author_user_id WHEN 'document' THEN d.author_user_id WHEN 'artifact' THEN a.author_user_id WHEN 'cold' THEN c.author_user_id END AS author,
    CASE x.kind WHEN 'memory' THEN m.updated_at WHEN 'summary' THEN s.created_at WHEN 'document' THEN d.updated_at WHEN 'artifact' THEN a.updated_at WHEN 'cold' THEN c.archived_at END AS revision_at,
    (m.id IS NOT NULL OR s.id IS NOT NULL OR d.id IS NOT NULL OR a.source_path IS NOT NULL OR c.archive_id IS NOT NULL) AS present
