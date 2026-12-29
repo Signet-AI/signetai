@@ -385,7 +385,9 @@ Per-queue job counts, oldest dead jobs, and thresholds. Requires the
 ### POST /api/diagnostics/queue/repair
 
 Run a queue repair action. Requires the `diagnostics` and `admin` permissions.
-In organization mode returns `403` with `reason: "org_policy"`.
+An agent- or project-bound administrator receives `403` on both previews and
+applied repairs. In organization mode the route returns `403` with
+`reason: "org_policy"`.
 
 **Request body**
 

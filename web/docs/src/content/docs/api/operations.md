@@ -485,7 +485,8 @@ Return up to 50 dead memory jobs to `pending`. Takes no body.
 ### POST /api/repair/release-leases
 
 Release stale memory job leases. Jobs with retries left return to `pending`;
-the others move to `dead`. Takes no body.
+the others move to `dead`. Takes no body. This is workspace-wide; an
+agent- or project-bound admin receives `403`.
 
 ```json
 {
@@ -512,6 +513,7 @@ index is consistent; read `message`.
 ### POST /api/repair/retention-sweep
 
 Run a retention cleanup sweep now instead of waiting for the retention worker.
+This is workspace-wide; an agent- or project-bound admin receives `403`.
 
 ```json
 {
