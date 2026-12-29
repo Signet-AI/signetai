@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hono } from "hono";
@@ -111,6 +111,35 @@ describe("compaction summary admission follows the evidence timestamp", () => {
 		const res = await compact({ sessionKey: "bad-date", summary: "bad date summary", capturedAt });
 		expect(res.status).toBe(400);
 		expect(await stored("bad date summary")).toEqual({ memories: 0, nodes: 0 });
+	});
+});
+
+describe("compaction summary project attribution", () => {
+	it("uses cwd as the project fallback when the transcript is not stored yet", async () => {
+		const summary = "Decided to use the new build configuration.";
+		const res = await compact({
+			sessionKey: "compaction-cwd-example",
+			cwd: "/example/repo",
+			summary,
+		});
+		expect(res.status).toBe(200);
+		expect(await res.json()).toMatchObject({ success: true, memoryId: expect.any(String) });
+		const rows = await getDbAccessor().withReadDbAsync((db) => ({
+			memory: prepareTypedStatement<{ project: string | null }>(
+				db,
+				"SELECT project FROM memories WHERE type = 'session_summary' AND content = ?",
+			).get(summary),
+			node: prepareTypedStatement<{ project: string | null }>(
+				db,
+				"SELECT project FROM session_summaries WHERE source_type = 'compaction' AND content = ?",
+			).get(summary),
+		}));
+		expect(rows).toEqual({ memory: { project: "/example/repo" }, node: { project: "/example/repo" } });
+		const artifact = readdirSync(join(root, "memory"))
+			.filter((name) => name.endsWith("--compaction.md"))
+			.map((name) => readFileSync(join(root, "memory", name), "utf8"))
+			.find((text) => text.includes('session_key: "compaction-cwd-example"'));
+		expect(artifact).toContain('project: "/example/repo"');
 	});
 });
 

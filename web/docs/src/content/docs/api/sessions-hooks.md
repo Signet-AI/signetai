@@ -719,7 +719,8 @@ ISO timestamp; malformed values return `400`. `agentId` and `cwd` are
 optional.
 
 The project comes from the session's stored transcript when one exists, then
-from `project`. Send `project` when compaction can precede transcript capture.
+from `project`, then from `cwd`. Send `project` when compaction can precede
+transcript capture and `cwd` does not identify the project.
 
 After a session key's transcript was deleted and the key reused, a summary
 that is undated or dated before the new session is not saved, and the response

@@ -1655,6 +1655,7 @@ function registerCompactionComplete(app: Hono): void {
 				return c.json({ error: "capturedAt must be an ISO timestamp" }, 400);
 			}
 			const summary = normalizeMarkdownBody(body.summary);
+			const cwd = parseOptionalString(body.cwd);
 
 			const runtimePath = resolveRuntimePath(c, body);
 			const scopedAgent = resolveScopedAgentId(
@@ -1705,13 +1706,12 @@ function registerCompactionComplete(app: Hono): void {
 						"db:hooks.session-transcript.project.read",
 					)
 				: undefined;
-			const requestedProject = transcriptRow?.project ?? compactionBinding.project;
+			const requestedProject = transcriptRow?.project ?? compactionBinding.project ?? cwd;
 			const scopedProject = resolveWriteProject(c, requestedProject ?? undefined);
 			if (scopedProject.error !== undefined) {
 				return c.json({ error: scopedProject.error }, 403);
 			}
 			const project = scopedProject.project.value;
-			const cwd = parseOptionalString(body.cwd);
 
 			const sessionId = body.sessionKey ?? `compaction:${now}`;
 			const noise = isNoiseSession({
