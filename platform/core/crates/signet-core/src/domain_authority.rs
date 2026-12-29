@@ -1087,9 +1087,10 @@ pub(crate) fn authorize_transcript_erasure_in_tx(
         return Err(Error::AuthorityChanged);
     }
     let generation = i64::try_from(generation).map_err(|_| Error::AuthorityChanged)?;
-    if tx.query("SELECT 1 FROM agent_purge_progress p JOIN org_jobs j ON j.id=p.job_id JOIN agents a ON a.id=p.agent_id
+    if tx.query("SELECT 1 FROM agent_purge_progress p JOIN org_jobs j ON j.id=p.job_id LEFT JOIN agents a ON a.id=p.agent_id
         WHERE p.agent_id=?1 AND p.job_id=?2 AND p.generation=?3 AND p.phase='transcripts'
-          AND a.archived_at IS NOT NULL AND a.kind<>'organization'
+          AND ((a.archived_at IS NOT NULL AND a.kind<>'organization')
+            OR (a.id IS NULL AND json_extract(j.params_json,'$.rosterAlreadyRemoved')=1))
           AND p.cursor IN (?4,'session:'||?4) AND j.kind='agent_purge' AND j.status='running'
           AND (j.created_by IS ?5 OR ?7) AND json_extract(j.params_json,'$.agentId')=p.agent_id
           AND (EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id=?1 AND t.session_key IN (?4,'session:'||?4) AND t.project IS ?6)
