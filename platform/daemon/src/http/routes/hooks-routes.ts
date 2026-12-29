@@ -1270,7 +1270,6 @@ function registerSkillInvocation(app: Hono): void {
 			if (denied) return denied;
 			const scopedAgent = resolveScopedAgentId(c, requestedAgentId);
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
-			if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, {
 				context: "sessionKey",
 				project: parseOptionalString(body.cwd),
