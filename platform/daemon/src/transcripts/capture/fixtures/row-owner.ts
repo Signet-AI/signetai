@@ -1,0 +1,278 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDbOwnerClient, type DbOwnerClient } from "../../../db/owner/client";
+import { dbOwnerCaptureTransition, dbOwnerReadTranscript } from "../../../db/owner/runtime";
+import type { DbOwnerRequest } from "../../../db/owner/protocol";
+import type { TranscriptDeleteResult } from "../../store/lifecycle";
+import { canonicalSessionText, type TranscriptTurn, type TurnRebuild } from "../../store/jsonl";
+import { readTranscriptPages, transcriptPageReader, transcriptPagesText } from "../../store/transcript-reader";
+import { LIVE_CAPTURE_REQUIRES_STAGE } from "../owner";
+import { commitTurnStage, type SnapshotMode } from "../turn-stage";
+
+const PAUSES = {
+	during: { SIGNET_DB_OWNER_TEST_COMMIT_PAUSE_MS: "20000" },
+	after: { SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS: "20000" },
+};
+const MARKER = "SIGNET_DB_OWNER_TEST_COMMIT_STARTED";
+const GATE = "SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE";
+
+export type Cut = "before" | "during" | "after";
+export type Session = { readonly agentId: string; readonly sessionKey: string };
+export type Job = ReturnType<typeof captureJob>;
+
+function captureJob(session: Session, kind: "live" | "snapshot", capturedAt: string) {
+	return {
+		...session,
+		kind,
+		capturedAt,
+		lease: {
+			id: `tcj_${randomUUID()}`,
+			lifecycleToken: randomUUID(),
+			agentId: session.agentId,
+			sourceSha256: null,
+			sourceSizeBytes: null,
+			sourceMtimeMs: null,
+		},
+	};
+}
+
+export async function rowOwner() {
+	const root = mkdtempSync(join(tmpdir(), "signet-row-owner-"));
+	const dbPath = join(root, "memory", "memories.db");
+	mkdirSync(join(root, "memory"));
+	const write = { operation: "test.rows", lane: "write", deadlineMs: 20_000 } as const;
+	let current = createDbOwnerClient({ dbPath });
+	let intercept: ((request: DbOwnerRequest) => Promise<void>) | undefined;
+	let clock = Date.now();
+	await current.start();
+	await current.initialize(root);
+
+	const owner: DbOwnerClient = {
+		start: () => current.start(),
+		initialize: (path) => current.initialize(path),
+		retireWrites: () => current.retireWrites(),
+		setWriteBlocked: (blocked) => current.setWriteBlocked(blocked),
+		cancel: (id) => current.cancel(id),
+		health: () => current.health(),
+		close: () => current.close(),
+		migrationControl: () => current.migrationControl(),
+		awaitResult: (handle) => handle.result,
+		submit: <Result>(request: DbOwnerRequest, options: Parameters<DbOwnerClient["submit"]>[1]) => {
+			const hook = intercept;
+			if (!hook) return current.submit<Result>(request, options);
+			const result = hook(request).then(() => current.submit<Result>(request, options).result);
+			const now = Date.now();
+			return {
+				job: {
+					...options,
+					id: randomUUID(),
+					workloadClass: "foreground",
+					enqueuedAt: now,
+					deadlineAt: now + options.deadlineMs,
+					estimatedWorkUnits: 1,
+					cancellation: "pending",
+					request,
+				},
+				result,
+				cancel: () => undefined,
+			};
+		},
+	};
+
+	async function restart(cut?: "during" | "after"): Promise<{ kill(): Promise<void> }> {
+		await current.close();
+		const marker = join(root, `marker-${randomUUID()}`);
+		const gate = join(root, `gate-${randomUUID()}`);
+		const env = cut ? { ...PAUSES[cut], [MARKER]: marker, [GATE]: gate } : {};
+		Object.assign(process.env, env);
+		try {
+			current = createDbOwnerClient({ dbPath });
+			await current.start();
+			await current.initialize(root);
+		} finally {
+			for (const key of Object.keys(env)) Reflect.deleteProperty(process.env, key);
+		}
+		if (cut === "after") await Bun.write(gate, "");
+		return {
+			async kill() {
+				const expected = cut === "during" ? "waiting\n" : "result-wait\n";
+				const file = Bun.file(marker);
+				const limit = Date.now() + 15_000;
+				while (!(await file.exists()) || (await file.text()) !== expected) {
+					if (Date.now() >= limit) throw new Error(`Owner did not reach the ${cut} boundary`);
+					await Bun.sleep(5);
+				}
+				killOwner();
+			},
+		};
+	}
+
+	function killOwner(): void {
+		const { pid } = current.health();
+		if (pid === null) throw new Error("Missing fixture owner");
+		process.kill(pid, "SIGKILL");
+	}
+
+	const run = (sql: string, ...params: (string | number | null)[]) =>
+		current.submit({ kind: "batch", statements: [{ sql, params, result: "run" }] }, write).result;
+	const all = <Row>(sql: string, ...params: (string | number | null)[]) =>
+		current.submit<Row[]>(
+			{ kind: "query", statement: { sql, params, result: "all", readonly: true } },
+			{ ...write, lane: "read" },
+		).result;
+
+	async function addJob(session: Session, kind: Job["kind"], capturedAt = tick()): Promise<Job> {
+		const job = captureJob(session, kind, capturedAt);
+		await insertJob(job);
+		return job;
+	}
+
+	async function insertJob(job: Job): Promise<void> {
+		await run(
+			"INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,transcript,source_identity,captured_at,created_at,updated_at,status,lifecycle_token) VALUES (?,?,?,?,'test','',?,?,?,?,'processing',?)",
+			job.lease.id,
+			job.agentId,
+			job.sessionKey,
+			job.sessionKey,
+			`${job.kind === "live" ? "live-turns" : "file"}:${job.lease.id}`,
+			job.capturedAt,
+			job.capturedAt,
+			job.capturedAt,
+			job.lease.lifecycleToken,
+		);
+	}
+
+	async function live(
+		job: Job,
+		turns: readonly TranscriptTurn[],
+		options: { exact?: boolean; rebuild?: TurnRebuild; userId?: string } = {},
+	) {
+		const { exact = true, rebuild = null, userId = null } = options;
+		const author = { userId, credential: "local" };
+		const at = tick();
+		const target = { agentId: job.agentId, sessionKey: job.sessionKey, harness: "test", project: null };
+		const result = await dbOwnerCaptureTransition(
+			owner,
+			{
+				action: "commit-turn",
+				job: job.lease,
+				at,
+				turns,
+				exact,
+				rebuild,
+				present: false,
+				index: { ...target, answered: false },
+				projection: { ...target, author, transcript: canonicalSessionText(turns), capturedAt: at },
+			},
+			{ operation: "test.commit-turn" },
+		);
+		if (result !== LIVE_CAPTURE_REQUIRES_STAGE) return "stored";
+		return await commitTurnStage(owner, {
+			job: job.lease,
+			openedAt: at,
+			staged: { kind: "live", turns, exact, rebuild },
+			settlement: { kind: "live", author, answered: false },
+		});
+	}
+
+	function snapshot(job: Job, text: string, mode: SnapshotMode = "merge", completedAt: string | undefined = tick()) {
+		return commitTurnStage(owner, {
+			job: job.lease,
+			openedAt: job.capturedAt,
+			staged: { kind: "snapshot", text, mode },
+			settlement: {
+				kind: "snapshot",
+				capturedAt: job.capturedAt,
+				completedAt,
+				result: {
+					auditPath: "audit.json",
+					sourceFormat: "normalized",
+					sourceSha256: createHash("sha256").update(text).digest("hex"),
+					sourceSizeBytes: null,
+					sourceMtimeMs: null,
+				},
+			},
+		});
+	}
+
+	async function head(session: Session) {
+		const reply = await dbOwnerReadTranscript(current, { action: "metadata", ...session }, { operation: "test.head" });
+		if (reply.action !== "metadata") throw new Error("Expected transcript metadata");
+		return reply.metadata;
+	}
+
+	async function text(session: Session): Promise<string | undefined> {
+		const metadata = await head(session);
+		if (!metadata) return undefined;
+		const read = (input: Parameters<typeof dbOwnerReadTranscript>[1]) =>
+			dbOwnerReadTranscript(current, input, { operation: "test.text" });
+		const page = transcriptPageReader(read, metadata.pin);
+		return transcriptPagesText(readTranscriptPages(page, "forward", metadata.pin.bytes));
+	}
+
+	async function purge(session: Session): Promise<void> {
+		const input = { basePath: root, ...session, hard: false, changedBy: "test" };
+		for (let pass = 0; pass < 200; pass++) {
+			const result = await current.submit<TranscriptDeleteResult>({ kind: "session_transcript_delete", input }, write)
+				.result;
+			if (result.status === "complete") return;
+			if (result.status !== "pending") throw new Error(`Purge was ${result.status}`);
+		}
+		throw new Error("Purge did not finish");
+	}
+
+	function tick(): string {
+		clock = Math.max(clock + 1, Date.now());
+		return new Date(clock).toISOString();
+	}
+
+	return {
+		owner,
+		addJob,
+		insertJob,
+		live,
+		snapshot,
+		head,
+		text,
+		purge,
+		run,
+		all,
+		restart,
+		killOwner,
+		tick,
+		jobStatus: async (job: Job) =>
+			(await all<{ status: string }>("SELECT status FROM transcript_capture_jobs WHERE id=?", job.lease.id))[0]?.status,
+		lifecycle: (session: Session, action: "start" | "end") =>
+			current.submit({ kind: "session_transcript_lifecycle", input: { ...session, action } }, write).result,
+		recover: () =>
+			current.submit({ kind: "transcript_capture_transition", input: { action: "recover", at: tick() } }, write).result,
+		clean: async () => {
+			for (let pass = 0; pass < 500; pass++) {
+				const batch = await current.submit<{ done: boolean }>(
+					{ kind: "transcript_turn_cleanup", after: null },
+					{ ...write, lane: "maintenance" },
+				).result;
+				if (batch.done) return;
+			}
+			throw new Error("Cleanup did not finish");
+		},
+		intercept(next: typeof intercept) {
+			intercept = next;
+		},
+		async close() {
+			intercept = undefined;
+			await current.close();
+			rmSync(root, { recursive: true, force: true });
+		},
+	};
+}
+
+export function isPublish(request: DbOwnerRequest): boolean {
+	return request.kind === "transcript_turn_stage" && request.input.op === "publish";
+}
+
+export function isBatch(request: DbOwnerRequest, index: number): boolean {
+	return request.kind === "transcript_turn_stage" && request.input.op === "batch" && request.input.index === index;
+}

@@ -1127,7 +1127,7 @@ export function transitionTurnCaptureStageInTx(
 	}
 	const { settlement, plan, at } = input;
 	if (settlement.kind === "snapshot") {
-		updateRowTranscriptInTx(db, head);
+		updateRowTranscriptInTx(db, scope, head);
 		if (settlement.result)
 			transitionTranscriptCaptureInTx(db, {
 				action: "complete",
@@ -1139,7 +1139,10 @@ export function transitionTurnCaptureStageInTx(
 		return true;
 	}
 	if (plan.batchCount)
-		updateRowTranscriptInTx(db, { ...head, author: liveTurnAuthorOf(lease.raw_transcript) ?? settlement.author });
+		updateRowTranscriptInTx(db, scope, {
+			...head,
+			author: liveTurnAuthorOf(lease.raw_transcript) ?? settlement.author,
+		});
 	db.prepare(`DELETE FROM transcript_capture_jobs ${CAPTURE_LEASE_MATCH}`).run(...params);
 	markLiveSessionIndexInTx(db, head, at, settlement.answered);
 	return true;

@@ -1754,7 +1754,8 @@ export function openRowTranscriptInTx(
 
 export function updateRowTranscriptInTx(
 	db: WriteDb,
-	{ agentId, sessionKey, harness, project, author }: RowTranscriptTarget & Pick<SessionTranscriptWriteInput, "author">,
+	{ agentId, sessionKey, compartmentId }: TurnScope,
+	{ harness, project, author }: Pick<SessionTranscriptWriteInput, "harness" | "project" | "author">,
 ): void {
 	const updated = prepareTypedStatement<{ session_key: string }>(
 		db,
@@ -1762,7 +1763,7 @@ export function updateRowTranscriptInTx(
 	).get(
 		harness,
 		project,
-		compartmentForWrite(db, { agentId, sessionKey }),
+		compartmentForWrite(db, { agentId, sessionKey, parentCompartment: compartmentId }),
 		author?.userId ?? null,
 		agentId,
 		sessionKey,
@@ -1796,7 +1797,7 @@ export function commitLiveTurnRowsInTx(
 			const turns = input.rebuild?.from.length === 0 ? input.rebuild.to : own;
 			const { scope, revision } = opened;
 			if (appendTranscriptTurn(db, scope, revision, turns, input.at, input.exact, input.capturedAt))
-				updateRowTranscriptInTx(db, input);
+				updateRowTranscriptInTx(db, scope, input);
 			return "stored";
 		})();
 	} catch (error) {
@@ -1842,7 +1843,7 @@ function writeRowTranscriptTextInTx(db: WriteDb, input: SessionTranscriptWriteIn
 	while (cleanTurnRows(db, scope, stage)) {}
 	for (const [index, batch] of plan.batches.entries()) stageTurnBatch(db, scope, stage, batch, index, at);
 	publishTurnStage(db, scope, stage, plan, at, input.completedAt);
-	updateRowTranscriptInTx(db, input);
+	updateRowTranscriptInTx(db, scope, input);
 }
 
 export function writeSessionTranscriptRow(
@@ -1867,7 +1868,7 @@ export function writeSessionTranscriptRow(
 		"SELECT turn_storage,speaker_user_id,octet_length(content) AS text_bytes FROM session_transcripts WHERE agent_id=? AND session_key=?",
 	).get(agentId, sessionKey);
 	if (input.author && previous?.speaker_user_id && previous.speaker_user_id !== input.author.userId) return "conflict";
-	if (!previous || previous.turn_storage !== 0 || previous.text_bytes === 0) {
+	if (previous?.turn_storage !== 0 || previous.text_bytes === 0) {
 		if (input.append) throw new StaleTranscriptWrite("Transcript append requires text storage");
 		writeRowTranscriptTextInTx(db, input, transcript);
 		return "written";

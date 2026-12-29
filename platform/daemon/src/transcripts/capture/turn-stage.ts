@@ -37,7 +37,13 @@ export async function commitTurnStage(
 	const deadline = AbortSignal.timeout(STAGE_DEADLINE_MS);
 	const signal = parentSignal ? AbortSignal.any([parentSignal, deadline]) : deadline;
 	try {
-		await retryTranscriptRead(() => runTurnStage(owner, commit, signal));
+		let generation: number | undefined;
+		await retryTranscriptRead(() =>
+			runTurnStage(owner, commit, signal, (opened) => {
+				generation ??= opened;
+				if (generation !== opened) throw new TranscriptDeleted("Transcript was deleted between two attempts");
+			}),
+		);
 		return "stored";
 	} catch (error) {
 		if (error instanceof TranscriptReadChanged) return "changed";
@@ -50,6 +56,7 @@ async function runTurnStage(
 	owner: DbOwnerClient,
 	{ job, openedAt, staged, settlement }: TurnStageCommit,
 	signal: AbortSignal,
+	requireGeneration: (generation: number) => void,
 ): Promise<void> {
 	const options = { operation: `transcript-capture.stage-${staged.kind}`, signal };
 	const execute = async (input: TurnCaptureStageInput) => {
@@ -62,6 +69,7 @@ async function runTurnStage(
 	const opened = await execute({ op: "begin", job, at: openedAt });
 	if (typeof opened !== "object") throw new Error("Expected a transcript stage");
 	const { stage, scope, generation } = opened;
+	requireGeneration(generation);
 	const target = { stage, scope, generation };
 	while (await execute({ op: "cleanup", job, target })) signal.throwIfAborted();
 	const plan = await planStagedTurns(opened, staged, signal, async (message) => {
