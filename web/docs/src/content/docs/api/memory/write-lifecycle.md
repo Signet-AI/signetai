@@ -603,7 +603,7 @@ Soft-delete a batch of memories in two steps: preview, then execute. Requires
 | Field | Type | Description |
 |---|---|---|
 | `mode` | string | `preview` (default) or `execute`. |
-| `ids` | string[] | Explicit memory IDs. When present, the filters below are ignored. |
+| `ids` | string[] | Explicit memory IDs, at most 200. When present, the filters below and `limit` are ignored and every listed ID is considered. A longer list returns `400` and deletes nothing. |
 | `query` | string | Keyword query. |
 | `type`, `tags`, `who`, `source_type`, `since`, `until`, `scope` | string | Filters. |
 | `limit` | integer | Max candidates, default 20, capped at 200. |

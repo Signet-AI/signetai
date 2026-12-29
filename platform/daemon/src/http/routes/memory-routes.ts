@@ -3256,7 +3256,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				}
 				parsedIds.push(value.trim());
 			}
-			if (c.get("organization") && parsedIds.length > MAX_MUTATION_BATCH)
+			if (parsedIds.length > MAX_MUTATION_BATCH)
 				return c.json({ error: `ids exceeds maximum batch size (${MAX_MUTATION_BATCH})` }, 400);
 			ids = c.get("organization") ? [...new Set(parsedIds)] : parsedIds;
 		}
@@ -3270,7 +3270,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			since: parseOptionalString(payload.since) ?? "",
 			until: parseOptionalString(payload.until) ?? "",
 			scope: parseOptionalString(payload.scope) ?? null,
-			limit: c.get("organization") && ids.length ? ids.length : limit,
+			limit: ids.length || limit,
 		};
 
 		const hasQueryScope =
