@@ -29,3 +29,21 @@ test("100,000 positions fit between consecutive keys", () => {
 	}
 	expect(Buffer.compare(previous, after)).toBeLessThan(0);
 });
+
+for (const prepend of [false, true]) {
+	test(`one million ${prepend ? "prepending" : "appending"} positions fit within eight bytes`, () => {
+		let last: Uint8Array = Buffer.of(128);
+		for (let i = 0; i < 1_000_000; i++) {
+			const [next] = prepend ? positionsBetween(null, last, 1) : positionsBetween(last, null, 1);
+			if (!next || next.length > 8 || Math.sign(Buffer.compare(next, last)) !== (prepend ? -1 : 1))
+				throw new Error(`Invalid key at ${i}: ${next?.length} bytes`);
+			if (i % 10_000 === 0) {
+				const [left, right] = prepend ? [next, last] : [last, next];
+				const [mid] = positionsBetween(left, right, 1);
+				if (!mid || Buffer.compare(left, mid) >= 0 || Buffer.compare(mid, right) >= 0)
+					throw new Error(`Invalid middle key at ${i}`);
+			}
+			last = next;
+		}
+	});
+}
