@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type DomainWriteHeader, domainCall, domainParentCall, open } from "@signet/core-binding";
+import { type DomainActor, type DomainWriteHeader, domainCall, domainParentCall, open } from "@signet/core-binding";
 
 test("compaction persists one scoped summary and replays without rewriting it", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
@@ -280,16 +280,27 @@ test("only the matching fenced agent purge can admit transcript erasure", () => 
 		db.prepare(
 			"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,cursor,updated_at) VALUES('writer','job_writer',9,'transcripts','session:shared',?)",
 		).run(now);
-		const admit = (agentId: string, generation?: number, sessionKey = "shared", project = "alpha") =>
+		const admit = (
+			agentId: string,
+			generation?: number,
+			sessionKey = "shared",
+			project = "alpha",
+			actor: DomainActor = { kind: "principal", principal: { kind: "local" } },
+		) =>
 			db
 				.transaction(() =>
-					domainParentCall(db, "lineage.detachTranscript", header(agentId, project, sessionKey), {
-						sessionKey,
-						generation: 1,
-						admitHard: true,
-						purge: generation === undefined ? undefined : { kind: "agentPurge", jobId: "job_writer", generation },
-						page: { limit: 1, cursor: null },
-					}),
+					domainParentCall(
+						db,
+						"lineage.detachTranscript",
+						{ ...header(agentId, project, sessionKey), actor },
+						{
+							sessionKey,
+							generation: 1,
+							admitHard: true,
+							purge: generation === undefined ? undefined : { kind: "agentPurge", jobId: "job_writer", generation },
+							page: { limit: 1, cursor: null },
+						},
+					),
 				)
 				.immediate();
 		expect(() => admit("writer")).toThrow();
@@ -298,6 +309,14 @@ test("only the matching fenced agent purge can admit transcript erasure", () => 
 		expect(() => admit("writer", 9, "another")).toThrow();
 		expect(() => admit("writer", 9, "shared", "other")).toThrow();
 		expect(admit("writer", 9)).toEqual({ changed: 0, complete: true, cursor: null });
+		db.exec("UPDATE org_jobs SET created_by = 'initiating-user' WHERE id = 'job_writer'");
+		const scheduler = { kind: "scheduler" } as const;
+		expect(() => admit("writer", 9)).toThrow();
+		expect(() => admit("writer", 8, "shared", "alpha", scheduler)).toThrow();
+		expect(() => admit("neighbor", 9, "shared", "alpha", scheduler)).toThrow();
+		expect(() => admit("writer", 9, "another", "alpha", scheduler)).toThrow();
+		expect(() => admit("writer", 9, "shared", "other", scheduler)).toThrow();
+		expect(admit("writer", 9, "shared", "alpha", scheduler)).toEqual({ changed: 0, complete: true, cursor: null });
 		expect(db.prepare("SELECT agent_id FROM session_transcripts ORDER BY agent_id").all()).toEqual([
 			{ agent_id: "neighbor" },
 			{ agent_id: "writer" },

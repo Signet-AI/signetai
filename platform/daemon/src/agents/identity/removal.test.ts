@@ -243,7 +243,6 @@ describe("DELETE /api/agents/:name", () => {
 		const { writeCanonicalTranscriptFromSnapshot } = await import("../../transcripts/capture/capture");
 		const { writeTranscriptAudit } = await import("../../transcripts/store/audit");
 		const { canonicalTranscriptPath } = await import("../../transcripts/store/jsonl");
-		const { purgeSessionTranscript } = await import("../../transcripts/store/purge");
 		const sessionKey = "shared-session-for-agent-purge";
 		const path = canonicalTranscriptPath(workspace, "codex");
 		const expectedPeer = "User: keep this other agent's original transcript";
@@ -270,7 +269,7 @@ describe("DELETE /api/agents/:name", () => {
 			await write((db) => {
 				db.prepare(
 					"INSERT INTO session_transcripts (session_key, agent_id, harness, content, created_at) VALUES (?, ?, 'codex', ?, ?)",
-				).run(sessionKey, agentId, transcript, NOW);
+				).run(agentId === "doomed" ? `session:${sessionKey}` : sessionKey, agentId, transcript, NOW);
 				db.prepare(`INSERT INTO transcript_capture_jobs
 					(id,agent_id,harness,session_key,session_id,transcript,captured_at,summary_status,status,attempts,max_attempts,created_at,updated_at,audit_path)
 					VALUES (?1,?2,'codex',?3,?3,?4,?5,'not_requested','done',1,5,?5,?5,?6)`).run(
@@ -302,17 +301,12 @@ describe("DELETE /api/agents/:name", () => {
 		expect(peerAudit.original).toContain(expectedPeer);
 		expect(peer).toHaveLength(1);
 		expect(before.some((line) => line.includes('"agent_id":"doomed"'))).toBe(true);
-		await fenceAgent("doomed");
-		expect(
-			await purgeSessionTranscript(
-				{ agentId: "doomed", sessionKey, changedBy: "agent-purge-fixture" },
-				Date.now() + 4000,
-			),
-		).toBe(true);
+		const response = await app.request("/api/agents/doomed?purge=true", { method: "DELETE" });
+		expect(response.status).toBe(200);
 		const rows = await write((db) =>
 			db
-				.prepare("SELECT agent_id, content FROM session_transcripts WHERE session_key=? ORDER BY agent_id")
-				.all(sessionKey),
+				.prepare("SELECT agent_id, content FROM session_transcripts WHERE session_key IN (?,?) ORDER BY agent_id")
+				.all(sessionKey, `session:${sessionKey}`),
 		);
 		expect(rows).toEqual([{ agent_id: "keeper", content: expectedPeer }]);
 		expect(await Bun.file(path).text()).toBe(`${peer.join("\n")}\n`);

@@ -4100,7 +4100,13 @@ describe("transcript capture worker", () => {
 				expectedSessionId: sessionKey,
 			}),
 		]);
-		const input = { agentId: upload.agentId, sessionKey, hard: true, changedBy: "test" };
+		const input = {
+			agentId: upload.agentId,
+			sessionKey,
+			hard: true,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		};
 		try {
 			await Promise.race([
 				entered.promise,

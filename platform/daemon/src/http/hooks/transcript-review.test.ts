@@ -54,9 +54,21 @@ async function deleteCompletely(agentId: string, sessionKey: string): Promise<vo
 		agentId,
 		"2020-01-01T00:00:00.000Z",
 	);
-	let result = await deleteSessionTranscript({ agentId, sessionKey, hard: false, changedBy: "test" });
+	let result = await deleteSessionTranscript({
+		agentId,
+		sessionKey,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	for (let i = 0; result.status === "pending" && i < 20; i++)
-		result = await deleteSessionTranscript({ agentId, sessionKey, hard: false, changedBy: "test" });
+		result = await deleteSessionTranscript({
+			agentId,
+			sessionKey,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		});
 	expect(result.status).toBe("complete");
 }
 

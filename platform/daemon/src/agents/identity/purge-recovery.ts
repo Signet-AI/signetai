@@ -5,6 +5,7 @@ import { z } from "zod";
 import { coreOperation } from "../../db/maintenance/core-operation";
 import { getDbOwner } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
+import { normalizeSessionKey } from "../../sessions/end-state";
 import { purgeManagedImportOriginal } from "../../sources/lifecycle/item-purge";
 import { purgeTranscriptBytes } from "../../transcripts/import/bytes";
 import { migrateTranscriptImportFile } from "../../transcripts/import/migration";
@@ -104,7 +105,12 @@ async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () =
 			cursor = advanced;
 			if (phase === "transcripts" && cursor !== null) {
 				const removed = await purgeSessionTranscript(
-					{ agentId, sessionKey: cursor, changedBy: "daemon:agent-purge" },
+					{
+						agentId,
+						sessionKey: normalizeSessionKey(cursor),
+						changedBy: "daemon:agent-purge",
+						purge: { kind: "agentPurge", jobId, generation },
+					},
 					deadline,
 				);
 				if (!removed) throw new Error("Agent transcript cleanup incomplete");

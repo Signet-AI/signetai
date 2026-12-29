@@ -40,9 +40,21 @@ async function deleteCompletely(sessionKey: string): Promise<void> {
 		"default",
 		"2020-01-01T00:00:00.000Z",
 	);
-	let result = await deleteSessionTranscript({ agentId: "default", sessionKey, hard: false, changedBy: "test" });
+	let result = await deleteSessionTranscript({
+		agentId: "default",
+		sessionKey,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	for (let i = 0; result.status === "pending" && i < 20; i++)
-		result = await deleteSessionTranscript({ agentId: "default", sessionKey, hard: false, changedBy: "test" });
+		result = await deleteSessionTranscript({
+			agentId: "default",
+			sessionKey,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		});
 	expect(result.status).toBe("complete");
 }
 
@@ -165,6 +177,7 @@ describe("compaction summary commits through the database owner process", () => 
 				sessionKey: "owner-deleted",
 				hard: false,
 				changedBy: "test",
+				principal: { kind: "local" } as const,
 			};
 			for (let i = 0; i < 20; i++) {
 				const result = await owner.submit<{ status: string }>(

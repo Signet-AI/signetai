@@ -1058,7 +1058,7 @@ fn transcript_purge_permit(
 
 pub(crate) fn authorize_transcript_erasure_in_tx(
     tx: &mut Tx<'_>,
-    principal: &IsolationPrincipal,
+    actor: &DomainActor,
     scope: &DomainScope,
     job_id: &str,
     generation: u64,
@@ -1070,11 +1070,18 @@ pub(crate) fn authorize_transcript_erasure_in_tx(
         .session_key
         .as_deref()
         .ok_or(Error::AuthorityChanged)?;
+    let scheduler = matches!(actor, DomainActor::Scheduler {});
+    let principal = match actor {
+        DomainActor::Principal { principal } => principal,
+        DomainActor::Scheduler {} => &IsolationPrincipal::Local {},
+        DomainActor::Continuation { .. } => return Err(Error::AuthorityChanged),
+    };
     let authority = principal_in_tx(tx, principal, now)?;
     require_permission(&authority, IsolationPermission::Admin)?;
     if authority.bound_agent_id().is_some()
         || authority.allowed_projects().is_some()
         || !identifier(job_id)
+        || scope.compartment_id.is_some()
     {
         return Err(Error::AuthorityChanged);
     }
@@ -1083,10 +1090,10 @@ pub(crate) fn authorize_transcript_erasure_in_tx(
         WHERE p.agent_id=?1 AND p.job_id=?2 AND p.generation=?3 AND p.phase='transcripts'
           AND a.archived_at IS NOT NULL AND a.kind<>'organization'
           AND p.cursor IN (?4,'session:'||?4) AND j.kind='agent_purge' AND j.status='running'
-          AND j.created_by IS ?5 AND json_extract(j.params_json,'$.agentId')=p.agent_id
+          AND (j.created_by IS ?5 OR ?7) AND json_extract(j.params_json,'$.agentId')=p.agent_id
           AND (EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id=?1 AND t.session_key IN (?4,'session:'||?4) AND t.project IS ?6)
             OR EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=?1 AND d.session_key=?4 AND d.project IS ?6))",
-        Params::Positional(&[scope.agent_id.as_str().into(),job_id.into(),generation.into(),session.into(),authority.user_id().into(),scope.project.as_deref().into()]))?.is_empty() {
+        Params::Positional(&[scope.agent_id.as_str().into(),job_id.into(),generation.into(),session.into(),authority.user_id().into(),scope.project.as_deref().into(),i64::from(scheduler).into()]))?.is_empty() {
         return Err(Error::AuthorityChanged);
     }
     Ok(transcript_purge_permit(scope, now, authority))

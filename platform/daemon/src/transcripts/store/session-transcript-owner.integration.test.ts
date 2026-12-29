@@ -112,7 +112,14 @@ test("queued transcript deletion uses the remaining owner deadline and resumes",
 			});
 		});
 		await ready;
-		const input = { basePath: root, agentId: "agent-a", sessionKey: "budget-delete", hard: false, changedBy: "test" };
+		const input = {
+			basePath: root,
+			agentId: "agent-a",
+			sessionKey: "budget-delete",
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		};
 		const blocker = owner.submit(
 			{ kind: "session_transcript_delete", input },
 			{ operation: "test.blocker", lane: "write", deadlineMs: 5000 },

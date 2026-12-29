@@ -5,8 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { resolveWorkspaceLayout, runMigrations } from "@signet/core";
-import { Database } from "bun:sqlite";
+import { resolveWorkspaceLayout } from "@signet/core";
 import { openConnection } from "@signet/core-binding";
 import { logger } from "../../runtime/logging/logger";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
@@ -60,17 +59,31 @@ async function deleted(key: string, live = false): Promise<void> {
 		sessionKey: key,
 		hard: false,
 		changedBy: "test",
+		principal: { kind: "local" } as const,
 		...(live ? { live: { harness: "claude-code", project: null } } : {}),
 	});
 	for (let i = 0; result.status === "pending" && i < 20; i++)
-		result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+		result = await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: key,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		});
 	expect(result.status).toBe("complete");
 }
 
 test("skill reconciliation uses its completion time instead of the deletion watermark", async () => {
 	const key = "reconcile-time";
 	await upsertSessionTranscriptAsync(key, "User: evidence", "codex", null, "review", "2020-01-01T00:00:00.000Z");
-	const input = { agentId: "review", sessionKey: key, hard: false, changedBy: "test", basePath: root };
+	const input = {
+		agentId: "review",
+		sessionKey: key,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+		basePath: root,
+	};
 	await getDbAccessor().withWriteTxAsync((db) => {
 		db.exec(
 			"INSERT INTO entities(id,name,canonical_name,entity_type,agent_id,mentions,created_at,updated_at) VALUES ('s','web-search','web-search','skill','review',0,'2020','2020')",
@@ -128,12 +141,16 @@ test("deletion waits for admitted summary writers before reporting completion", 
 	);
 	await entered.promise;
 	let completed = false;
-	const deletion = deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" }).then(
-		(result) => {
-			completed = result.status === "complete";
-			return result;
-		},
-	);
+	const deletion = deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: key,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	}).then((result) => {
+		completed = result.status === "complete";
+		return result;
+	});
 	try {
 		await new Promise<void>((resolve) => setTimeout(resolve, 100));
 		expect(completed).toBe(false);
@@ -144,7 +161,13 @@ test("deletion waits for admitted summary writers before reporting completion", 
 	}
 	let result = await deletion;
 	for (let i = 0; result.status === "pending" && i < 20; i++)
-		result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+		result = await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: key,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		});
 	expect(result.status).toBe("complete");
 	const rows = await getDbAccessor().withReadDbAsync((db) =>
 		db.prepare("SELECT source_path FROM memory_artifacts WHERE agent_id = 'review' AND session_key = ?").all(key),
@@ -186,10 +209,17 @@ test.each([false, true])(
 			sessionKey: key,
 			hard: false,
 			changedBy: "test",
+			principal: { kind: "local" } as const,
 			...(canonicalOnly ? { live: { harness: identity.harness, project: null } } : {}),
 		});
 		for (let i = 0; result.status === "pending" && i < 20; i++)
-			result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+			result = await deleteSessionTranscript({
+				agentId: "review",
+				sessionKey: key,
+				hard: false,
+				changedBy: "test",
+				principal: { kind: "local" } as const,
+			});
 		expect(result.status).toBe("complete");
 		await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "end" });
 		await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
@@ -242,14 +272,26 @@ test("lease expiry returns retryable pending while a slow summary writer drains"
 	await entered.promise;
 	try {
 		expect(
-			await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" }),
+			await deleteSessionTranscript({
+				agentId: "review",
+				sessionKey: key,
+				hard: false,
+				changedBy: "test",
+				principal: { kind: "local" } as const,
+			}),
 		).toMatchObject({ status: "pending", pendingReason: expect.stringContaining("lease") });
 	} finally {
 		release.resolve("A slow summary was recorded.");
 		await writer;
 	}
 	expect(
-		await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" }),
+		await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: key,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		}),
 	).toMatchObject({ status: "complete" });
 }, 30_000);
 
@@ -307,12 +349,24 @@ test("completing deletion invalidates only DB-registered pending temps for the s
 		}
 	});
 	expect(
-		await deleteSessionTranscript({ agentId: "review", sessionKey: "temp-a", hard: false, changedBy: "test" }),
+		await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: "temp-a",
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		}),
 	).toMatchObject({ status: "complete" });
 	expect(readFileSync(path, "utf8")).toBe(second);
 	expect(readdirSync(root).filter((name) => name.includes(".delete-"))).toEqual([]);
 	expect(
-		await deleteSessionTranscript({ agentId: "review", sessionKey: "temp-b", hard: false, changedBy: "test" }),
+		await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: "temp-b",
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		}),
 	).toMatchObject({ status: "complete" });
 	expect(readFileSync(path, "utf8")).toBe("");
 });
@@ -438,9 +492,21 @@ test("one normalized hard delete removes both stored forms and preserves other s
 			})
 			.join("\n") + "\n";
 	const key = normalizeSessionKey("session:x");
-	let result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: true, changedBy: "test" });
+	let result = await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: key,
+		hard: true,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	for (let i = 0; result.status === "pending" && i < 40; i++)
-		result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: true, changedBy: "test" });
+		result = await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: key,
+			hard: true,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		});
 	expect(result.status).toBe("complete");
 	const after = await getDbAccessor().withReadDbAsync((db) =>
 		Object.fromEntries(
@@ -493,6 +559,7 @@ test.each([
 				sessionKey: "project-alias",
 				hard: true,
 				changedBy: "test",
+				principal: { kind: "local" } as const,
 				...scope,
 			}),
 		).toEqual({ status: "not_found" });
@@ -512,7 +579,13 @@ test.each([
 test("deletion permits a null alias project but rejects a different project scope", async () => {
 	await upsertSessionTranscriptAsync("mixed-project", "User: first", "codex", null, "review", "2020-01-01");
 	await upsertSessionTranscriptAsync("session:mixed-project", "User: second", "codex", "p", "review", "2020-01-01");
-	const input = { agentId: "review", sessionKey: "mixed-project", hard: true, changedBy: "test" };
+	const input = {
+		agentId: "review",
+		sessionKey: "mixed-project",
+		hard: true,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	};
 	const readScope = { reach: { kind: "own", agentId: "review" }, compartments: "all", projects: ["q"] } as const;
 	expect(await deleteSessionTranscript({ ...input, readScope })).toEqual({ status: "not_found" });
 	expect(
@@ -552,6 +625,7 @@ test.each(["scope-alias", "session:scope-alias"])(
 					sessionKey: "scope-alias",
 					hard: true,
 					changedBy: "test",
+					principal: { kind: "local" } as const,
 					readScope,
 				}),
 			).toEqual({ status: "not_found" });
@@ -571,6 +645,7 @@ test.each(["scope-alias", "session:scope-alias"])(
 			sessionKey: "scope-alias",
 			hard: true,
 			changedBy: "test",
+			principal: { kind: "local" } as const,
 			readScope: allowed,
 		});
 		for (let i = 0; result.status === "pending" && i < 20; i++)
@@ -579,6 +654,7 @@ test.each(["scope-alias", "session:scope-alias"])(
 				sessionKey: "scope-alias",
 				hard: true,
 				changedBy: "test",
+				principal: { kind: "local" } as const,
 				readScope: allowed,
 			});
 		expect(result).toMatchObject({ status: "complete", counts: { transcripts: 2 } });
@@ -637,6 +713,7 @@ test("deletion uses the longest matching harness prefix and preserves other scop
 		sessionKey: "multi-harness",
 		hard: true,
 		changedBy: "test",
+		principal: { kind: "local" } as const,
 	});
 	for (let i = 0; result.status === "pending" && i < 20; i++)
 		result = await deleteSessionTranscript({
@@ -644,6 +721,7 @@ test("deletion uses the longest matching harness prefix and preserves other scop
 			sessionKey: "multi-harness",
 			hard: true,
 			changedBy: "test",
+			principal: { kind: "local" } as const,
 		});
 	expect(result).toMatchObject({ status: "complete", counts: { transcripts: 2 } });
 	for (const [path, content] of kept) expect(readFileSync(path, "utf8")).toBe(content);
@@ -668,7 +746,14 @@ test("deletion uses the longest matching harness prefix and preserves other scop
 
 test("upload bindings disappear atomically before interrupted chunk cleanup resumes", async () => {
 	const path = join(root, "interrupted.db");
-	const input = { basePath: root, agentId: "review", sessionKey: "interrupted", hard: false, changedBy: "test" };
+	const input = {
+		basePath: root,
+		agentId: "review",
+		sessionKey: "interrupted",
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	};
 	let db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString() });
 	const sha = "a".repeat(64);
 	try {
@@ -756,7 +841,13 @@ test("receipt count remains authoritative when positional rows extend past its b
 		"review",
 		"2020-01-01T00:00:00.000Z",
 	);
-	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+	await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: key,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
 	await getDbAccessor().withWriteTxAsync((db) =>
 		db
@@ -814,6 +905,7 @@ test("partial deletion reimports the same source fingerprint and retains its new
 		sessionKey: commit.canonicalKey,
 		hard: false,
 		changedBy: "test",
+		principal: { kind: "local" } as const,
 	});
 	for (let i = 0; result.status === "pending" && i < 20; i++)
 		result = await deleteSessionTranscript({
@@ -821,6 +913,7 @@ test("partial deletion reimports the same source fingerprint and retains its new
 			sessionKey: commit.canonicalKey,
 			hard: false,
 			changedBy: "test",
+			principal: { kind: "local" } as const,
 		});
 	expect(result.status).toBe("complete");
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: commit.canonicalKey, action: "start" });
@@ -842,7 +935,13 @@ test("partial deletion reimports the same source fingerprint and retains its new
 test("filtered imports preserve system tool unknown roles and literal User lines", async () => {
 	const key = "message-roles";
 	await upsertSessionTranscriptAsync(key, "User: old", "codex", null, "review", "2020-01-01T00:00:00.000Z");
-	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+	await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: key,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
 	const { signetExportV1Adapter } = await import("../import/adapter");
 	const { buildCompletedTranscriptCommit, commitCompletedTranscriptBatchInTx } = await import("../import/commit");
@@ -896,7 +995,7 @@ test("journaled lifecycle intent survives restart and a backward clock", () => {
 	`;
 	const phases = [
 		`await upsertSessionTranscriptAsync(input.sessionKey, "User: old", "codex", null, input.agentId, "2020-01-01T00:00:00.000Z");
-		await deleteSessionTranscript({ ...input, hard: false, changedBy: "test", live: { harness: "codex", project: null } });
+		await deleteSessionTranscript({ ...input, hard: false, changedBy: "test", principal: { kind: "local" }, live: { harness: "codex", project: null } });
 		const owner = await getDbOwnerForAccessor(getDbAccessor());
 		Date.now = () => clock() + 60_000;
 		try { await withTranscriptLifecycleIntents({ ...input, action: "end" }, async () => { throw new Error("offline"); }); } catch (error) { if (error.message !== "offline") throw error; }
@@ -1045,9 +1144,21 @@ test("a live turn refused by transcript admission is refused by every later admi
 	}
 	const apply = async (key: string, op: (typeof ops)[number]) => {
 		if (op !== "delete") return updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: op });
-		let result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+		let result = await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: key,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		});
 		for (let i = 0; result.status === "pending" && i < 20; i++)
-			result = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+			result = await deleteSessionTranscript({
+				agentId: "review",
+				sessionKey: key,
+				hard: false,
+				changedBy: "test",
+				principal: { kind: "local" } as const,
+			});
 	};
 	const transitions = { refused: 0, admittedThenRefused: 0 };
 	for (const initial of ["fresh", "deleted", "reopened"] as const) {
@@ -1093,7 +1204,14 @@ test("pending deletion remembers an explicit start until cleanup completes", asy
 		updateTranscriptLifecycleInTx(db, { agentId: "review", sessionKey: "pending-start", action: "start" });
 		const result = await deleteSessionTranscriptOwned(
 			db,
-			{ basePath: root, agentId: "review", sessionKey: "pending-start", hard: false, changedBy: "test" },
+			{
+				basePath: root,
+				agentId: "review",
+				sessionKey: "pending-start",
+				hard: false,
+				changedBy: "test",
+				principal: { kind: "local" } as const,
+			},
 			root,
 			(op) => op(),
 			Date.now() + 2000,
@@ -1119,7 +1237,14 @@ test("an end cancels a start still waiting for deletion cleanup", async () => {
 		updateTranscriptLifecycleInTx(db, { agentId: "review", sessionKey: "pending-ended", action: "end" });
 		await deleteSessionTranscriptOwned(
 			db,
-			{ basePath: root, agentId: "review", sessionKey: "pending-ended", hard: false, changedBy: "test" },
+			{
+				basePath: root,
+				agentId: "review",
+				sessionKey: "pending-ended",
+				hard: false,
+				changedBy: "test",
+				principal: { kind: "local" } as const,
+			},
 			root,
 			(op) => op(),
 			Date.now() + 2000,
@@ -1192,7 +1317,13 @@ test("positional replay removes only the deleted prefix, not repeated new turns"
 	for (const replay of [true, false]) {
 		const key = `repeated-ok-${replay}`;
 		await upsertSessionTranscriptAsync(key, "User: old\nUser: ok", "codex", null, "review", "2020-01-01T00:00:00.000Z");
-		await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+		await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey: key,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		});
 		await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
 		const transcript = replay ? "User: old\nUser: ok\nUser: ok" : "User: ok";
 		await upsertSessionTranscriptAsync(key, transcript, "codex", null, "review", new Date().toISOString());
@@ -1216,7 +1347,13 @@ test("successive deletions retain positional receipts without rejecting new live
 	const lifecycle = (action: "start" | "end") =>
 		updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action });
 	await upsertSessionTranscriptAsync(key, "User: first", "codex", null, "review", "2020-01-01T00:00:00.000Z");
-	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+	await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: key,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	expect(await lifecycle("start")).toMatchObject({ generation: 2 });
 	await upsertSessionTranscriptAsync(
 		key,
@@ -1237,7 +1374,13 @@ test("successive deletions retain positional receipts without rejecting new live
 			userMessage: "late after end",
 		}),
 	).toBe(false);
-	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+	await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: key,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	expect(await lifecycle("start")).toMatchObject({ generation: 3 });
 	await upsertSessionTranscriptAsync(
 		key,
@@ -1290,6 +1433,7 @@ test("legacy session-id-only artifacts are discovered and removed only for the o
 		sessionKey: "legacy-only",
 		hard: false,
 		changedBy: "test",
+		principal: { kind: "local" } as const,
 	});
 	for (let i = 0; result.status === "pending" && i < 20; i++)
 		result = await deleteSessionTranscript({
@@ -1297,6 +1441,7 @@ test("legacy session-id-only artifacts are discovered and removed only for the o
 			sessionKey: "legacy-only",
 			hard: false,
 			changedBy: "test",
+			principal: { kind: "local" } as const,
 		});
 	expect(result.status).toBe("complete");
 	expect(existsSync(path)).toBe(false);
@@ -1336,7 +1481,14 @@ test("inline transcript deletion uses the write handle rather than the read faca
 	const result = await owner.submit(
 		{
 			kind: "session_transcript_delete",
-			input: { basePath: root, agentId: "review", sessionKey: "inline-write", hard: false, changedBy: "test" },
+			input: {
+				basePath: root,
+				agentId: "review",
+				sessionKey: "inline-write",
+				hard: false,
+				changedBy: "test",
+				principal: { kind: "local" } as const,
+			},
 		},
 		{ operation: "test.inline-delete", lane: "write", deadlineMs: 2000 },
 	).result;
@@ -1360,6 +1512,7 @@ test("canonical-only records leave a scoped positional prefix that rejects repla
 		sessionKey: identity.sessionKey,
 		hard: false,
 		changedBy: "test",
+		principal: { kind: "local" } as const,
 		live: { harness: identity.harness, project: null },
 	});
 	for (let i = 0; result.status === "pending" && i < 20; i++)
@@ -1368,6 +1521,7 @@ test("canonical-only records leave a scoped positional prefix that rejects repla
 			sessionKey: identity.sessionKey,
 			hard: false,
 			changedBy: "test",
+			principal: { kind: "local" } as const,
 		});
 	expect(result.status).toBe("complete");
 	await updateTranscriptLifecycle({ agentId: identity.agentId, sessionKey: identity.sessionKey, action: "end" });
@@ -1409,6 +1563,7 @@ test("deletion completes beyond 65536 records without a hash receipt limit", asy
 		sessionKey: "hash-budget",
 		hard: false,
 		changedBy: "test",
+		principal: { kind: "local" } as const,
 	});
 	for (let i = 0; result.status === "pending" && i < 20; i++)
 		result = await deleteSessionTranscript({
@@ -1416,6 +1571,7 @@ test("deletion completes beyond 65536 records without a hash receipt limit", asy
 			sessionKey: "hash-budget",
 			hard: false,
 			changedBy: "test",
+			principal: { kind: "local" } as const,
 		});
 	expect(result.status).toBe("complete");
 	expect(await getStoredSessionTranscriptInfoAsync("hash-budget", "review")).toBeUndefined();
@@ -1431,7 +1587,13 @@ test.each([true, false])("reimport admits repeated new turns with replay=%s", as
 		"review",
 		"2020-01-01T00:00:00.000Z",
 	);
-	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+	await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: key,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
 	const { signetExportV1Adapter } = await import("../import/adapter");
 	const { buildCompletedTranscriptCommit, commitCompletedTranscriptBatchInTx } = await import("../import/commit");
@@ -1487,6 +1649,7 @@ test("legacy-only mixed provenance is marked stale without touching pinned memor
 		sessionKey: "legacy-mixed",
 		hard: false,
 		changedBy: "test",
+		principal: { kind: "local" } as const,
 	});
 	for (let i = 0; result.status === "pending" && i < 20; i++)
 		result = await deleteSessionTranscript({
@@ -1494,6 +1657,7 @@ test("legacy-only mixed provenance is marked stale without touching pinned memor
 			sessionKey: "legacy-mixed",
 			hard: false,
 			changedBy: "test",
+			principal: { kind: "local" } as const,
 		});
 	expect(result.status).toBe("complete");
 	const rows = await getDbAccessor().withReadDbAsync((db) =>
@@ -1507,7 +1671,13 @@ test("post-watermark records survive a matching deleted prefix", async () => {
 	const key = "fresh-dated-prefix";
 	const transcript = "User: hello\nAssistant: hi";
 	await upsertSessionTranscriptAsync(key, transcript, "claude-code", null, "review", "2020-01-01T00:00:00.000Z");
-	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+	await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: key,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
 	const timestamp = new Date(Date.now() + 1000).toISOString();
 	const raw = [

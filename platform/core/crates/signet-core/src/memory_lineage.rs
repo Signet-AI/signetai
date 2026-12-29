@@ -1511,7 +1511,12 @@ fn detach_transcript(
             ), eligible AS (
                 SELECT m.id,m.version,m.project,m.compartment_id,m.pinned,previous.outcome AS previous,
                     EXISTS (SELECT 1 FROM lost WHERE id=m.source_id AND kind=CASE
-                        WHEN m.source_type IN ('session','session_summary','checkpoint') OR (m.source_type IS NULL AND m.type='session_summary') THEN 'transcript'
+                        WHEN m.source_type IN ('session','session_summary','checkpoint') OR (m.type='session_summary' AND (m.source_type IS NULL OR EXISTS(
+                            SELECT 1 FROM evidence_citations c JOIN lost s ON s.kind='summary' AND s.id=c.evidence_id
+                            JOIN session_summaries n ON n.agent_id=c.agent_id AND n.id=c.evidence_id
+                            WHERE c.agent_id=m.agent_id AND c.derived_kind='memory' AND c.derived_id=m.id AND c.evidence_kind='summary'
+                              AND n.source_type='compaction' AND n.harness=m.source_type AND n.source_ref=m.source_id
+                        ))) THEN 'transcript'
                         ELSE m.source_type END) AS direct,
                     EXISTS (SELECT 1 FROM derived_memory_sources d WHERE d.agent_id=?1 AND d.derived_memory_id=m.id AND NOT EXISTS(SELECT 1 FROM lost WHERE (kind,id)=(d.source_kind,d.source_id)))
                      OR EXISTS (SELECT 1 FROM evidence_citations c WHERE c.agent_id=?1 AND c.derived_kind='memory' AND c.derived_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE (kind,id)=(c.evidence_kind,c.evidence_id)))

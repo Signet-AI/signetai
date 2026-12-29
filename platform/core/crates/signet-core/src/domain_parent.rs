@@ -354,9 +354,6 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
         DetachTranscript(input) => {
             use crate::domain_types::TranscriptPurgeAuthority;
             let permit = if let Some(purge) = &input.purge {
-                let DomainActor::Principal { principal } = &header.actor else {
-                    return Err(Error::AuthorityChanged);
-                };
                 let DomainTarget::Agent { scope } = &header.target else {
                     return Err(Error::AuthorityChanged);
                 };
@@ -364,7 +361,7 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
                     TranscriptPurgeAuthority::AgentPurge { job_id, generation } => {
                         crate::domain_authority::authorize_transcript_erasure_in_tx(
                             tx,
-                            principal,
+                            &header.actor,
                             scope,
                             job_id,
                             *generation,
@@ -372,6 +369,9 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
                         )?
                     }
                     TranscriptPurgeAuthority::UserOffboard { job_id } => {
+                        let DomainActor::Principal { principal } = &header.actor else {
+                            return Err(Error::AuthorityChanged);
+                        };
                         crate::domain_authority::authorize_user_transcript_offboard_in_tx(
                             tx,
                             principal,
