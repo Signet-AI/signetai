@@ -86,6 +86,11 @@ describe("transcript turn merge", () => {
 		expect(mergeTranscriptContent(merged, stored)).toBe(merged);
 	});
 
+	it.each(["", "\n", "\n\n"])("does not change the stored text for the empty snapshot %j", (snapshot) => {
+		for (const stored of ["User: a\n", "User: a\r\nAssistant: b\r\n", "Assistant: a\n\n\nUser: b"])
+			expect(mergeTranscriptContent(stored, snapshot)).toBe(stored);
+	});
+
 	it("does not change the stored text for line breaks at the end of a snapshot", () => {
 		const snapshot = "Assistant: b\nUser: ab\nAssistant: a\nb\n";
 		const merged = mergeTranscriptContent("Assistant: b\n\n\nUser: ab", snapshot);

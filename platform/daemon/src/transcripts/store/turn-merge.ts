@@ -169,7 +169,8 @@ function containsLines(text: string, lines: string): boolean {
 
 export function mergeTranscriptContent(existing: string, incoming: string): string {
 	if (existing.length === 0) return incoming;
-	if (containsLines(existing, withoutTrailingBreaks(incoming))) return existing;
+	const lines = withoutTrailingBreaks(incoming);
+	if (lines.length === 0 || containsLines(existing, lines)) return existing;
 	if (containsLines(incoming, existing)) return incoming;
 	const extended = withRetainedTurns(incoming, existing, false) ?? withRetainedTurns(incoming, existing, true);
 	if (extended !== undefined) return extended;
