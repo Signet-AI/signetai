@@ -73,6 +73,43 @@ async function injectMemory(): Promise<void> {
 	);
 }
 
+test("batch forget deletes every listed id, not only the first 20", async () => {
+	const ids = await seedMemories(30);
+	const preview = await post("/api/memory/forget", { ids });
+	expect(preview.body).toMatchObject({ count: 30, requiresConfirm: true });
+	const executed = await post("/api/memory/forget", {
+		ids,
+		mode: "execute",
+		reason: "cleanup",
+		confirm_token: confirmToken(preview.body),
+	});
+	expect(executed.body).toMatchObject({ requested: 30, deleted: 30 });
+	expect(await count("SELECT COUNT(*) AS n FROM memories WHERE is_deleted = 0")).toBe(0);
+});
+
+test("batch forget over the cap is refused and deletes nothing", async () => {
+	const ids = [...(await seedMemories(1)), ...Array.from({ length: 200 }, (_, index) => `missing-${index}`)];
+	expect(await post("/api/memory/forget", { ids, mode: "execute", reason: "cleanup" })).toEqual({
+		status: 400,
+		body: { error: "ids exceeds maximum batch size (200)" },
+	});
+	expect(await count("SELECT COUNT(*) AS n FROM memories WHERE is_deleted = 0")).toBe(1);
+});
+
+async function seedMemories(total: number): Promise<readonly string[]> {
+	const ids = Array.from({ length: total }, (_, index) => `memory-${index}`);
+	for (const id of ids) {
+		await run(
+			`INSERT INTO memories (id, type, content, created_at, updated_at, updated_by, agent_id, visibility) VALUES ('${id}', 'fact', 'content ${id}', '2026-01-01', '2026-01-01', 'test', 'default', 'global')`,
+		);
+	}
+	return ids;
+}
+
+function confirmToken(body: unknown): unknown {
+	return typeof body === "object" && body !== null && "confirmToken" in body ? body.confirmToken : undefined;
+}
+
 test("fallback feedback reports the ratings it wrote", async () => {
 	await injectMemory();
 	await run("DROP TABLE path_feedback_sessions");
