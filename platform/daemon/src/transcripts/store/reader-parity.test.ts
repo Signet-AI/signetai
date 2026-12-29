@@ -115,7 +115,7 @@ function seed(sessionKey: string, text: string, state: { compartmentId?: number;
 		);
 		const at = new Date(Date.parse(now) + names.indexOf(sessionKey) * 1000).toISOString();
 		db.prepare(
-			"UPDATE session_transcripts SET updated_at=?,completed_at=?,turn_storage=CASE WHEN ? THEN 2 ELSE turn_storage END WHERE session_key=?",
+			"UPDATE session_transcripts SET updated_at=?,completed_at=?,turn_storage=IIF(deleted.yes,2,turn_storage),content=IIF(deleted.yes,'',content) FROM (SELECT ? AS yes) deleted WHERE session_key=?",
 		).run(at, state.open ? null : at, state.deleted ? 1 : 0, sessionKey);
 	} finally {
 		handle.close();
