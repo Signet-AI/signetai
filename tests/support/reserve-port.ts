@@ -1,7 +1,8 @@
 import { randomInt } from "node:crypto";
 import { createServer } from "node:net";
 
-const belowEphemeralRange = { min: 20_000, max: 32_768 };
+const serverPorts = { min: 20_000, max: 30_000 };
+const closedPorts = { min: 30_000, max: 32_768 };
 
 async function available(port: number): Promise<boolean> {
 	return new Promise((accept) => {
@@ -11,10 +12,14 @@ async function available(port: number): Promise<boolean> {
 	});
 }
 
-export async function reservePort(): Promise<number> {
+async function reserveIn(range: { readonly min: number; readonly max: number }): Promise<number> {
 	for (let attempt = 0; attempt < 100; attempt++) {
-		const port = randomInt(belowEphemeralRange.min, belowEphemeralRange.max);
+		const port = randomInt(range.min, range.max);
 		if (await available(port)) return port;
 	}
 	throw new Error("No free port below the ephemeral range");
 }
+
+export const reservePort = (): Promise<number> => reserveIn(serverPorts);
+
+export const reserveClosedPort = (): Promise<number> => reserveIn(closedPorts);

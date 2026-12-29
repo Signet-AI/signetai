@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildProductionDb, type ProductionDbResult } from "./build-db";
 import { evaluateStability, percentile, type StabilityMeasurements } from "./criteria";
-import { reservePort } from "../../support/reserve-port";
+import { reserveClosedPort, reservePort } from "../../support/reserve-port";
 
 const harnessDir = import.meta.dir;
 const repoRoot = resolve(harnessDir, "..", "..", "..");
@@ -213,7 +213,7 @@ async function main(): Promise<number> {
 		});
 		const dbMb = (statSync(dbResult.dbPath).size / (1024 * 1024)).toFixed(1);
 		console.error(`[phase-d] db built in ${Date.now() - buildStarted}ms (${dbMb} MB) at ${dbResult.dbPath}`);
-		deadEmbeddingPort = await reservePort();
+		deadEmbeddingPort = await reserveClosedPort();
 		writeFileSync(
 			join(agentsDir, "agent.yaml"),
 			[

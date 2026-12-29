@@ -44,7 +44,7 @@ import {
 	startDaemon,
 	waitForDaemonLiveness,
 } from "./runtime.js";
-import { reservePort } from "../../../../tests/support/reserve-port";
+import { reserveClosedPort } from "../../../../tests/support/reserve-port";
 
 const originalFetch = globalThis.fetch;
 
@@ -806,7 +806,7 @@ describe("startDaemon startup diagnostics", () => {
 		};
 
 		try {
-			const port = await reservePort();
+			const port = await reserveClosedPort();
 			root = mkdtempSync(join(tmpdir(), "signet-startup-diagnostics-"));
 			const agentsDir = join(root, "workspace");
 			const memoryDir = join(agentsDir, "memory");
@@ -1132,7 +1132,7 @@ describe("stopDaemon", () => {
 		const foreign = join(root, "foreign");
 		mkdirSync(own);
 		mkdirSync(foreign);
-		const port = await reservePort();
+		const port = await reserveClosedPort();
 		const ownDaemon = launchMarked({ SIGNET_PATH: own });
 		const foreignDaemon = launchMarked({ SIGNET_PATH: foreign });
 		try {
@@ -1160,7 +1160,7 @@ describe("stopDaemon", () => {
 		const callerHome = join(root, "caller-home");
 		mkdirSync(join(daemonHome, "workspace"), { recursive: true });
 		mkdirSync(join(callerHome, "workspace"), { recursive: true });
-		const port = await reservePort();
+		const port = await reserveClosedPort();
 		const previousCwd = process.cwd();
 		const daemon = launchMarked({ SIGNET_PATH: "workspace" }, daemonHome);
 		try {
