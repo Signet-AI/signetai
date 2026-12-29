@@ -37,7 +37,7 @@ const EXCERPT_START_CHARS: usize = 1000;
 const PASSAGE_BYTES: usize = 160;
 const PASSAGE_LEAD_BYTES: usize = 40;
 const CANDIDATE_BATCH: usize = 64;
-const COPIED_KEY: &str = "COALESCE(NULLIF(ma.session_key,''),ma.session_id)";
+pub(super) const COPIED_KEY: &str = "COALESCE(NULLIF(ma.session_key,''),ma.session_id)";
 
 pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<ContentReadResponse> {
     use ContentRead as R;

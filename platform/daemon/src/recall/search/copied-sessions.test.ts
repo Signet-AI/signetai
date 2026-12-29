@@ -53,7 +53,7 @@ beforeAll(async () => {
 }, 300_000);
 afterAll(() => w.close());
 
-async function find(words: readonly string[], limit = 4096, agentId = "alice"): Promise<Candidate[]> {
+async function find(words: readonly string[], limit = 4096, agentId = "alice", { owner } = w): Promise<Candidate[]> {
 	const compartments: number[] = [];
 	const reader = {
 		principal: { kind: "local" },
@@ -71,7 +71,7 @@ async function find(words: readonly string[], limit = 4096, agentId = "alice"): 
 		since: null,
 		until: null,
 	} as const;
-	const answer = await w.owner.submit<{ result: Candidate[] }>(
+	const answer = await owner.submit<{ result: Candidate[] }>(
 		{ kind: "content_read", command: { op: "content.read", payload: { reader, read } } },
 		{ operation: "test.recall", lane: "read", deadlineMs: 60_000 },
 	).result;
@@ -158,5 +158,48 @@ test("a classified session stays hidden while its turns wait for the index", asy
 		expect(waiting).toBe(1);
 		expect(found.map(({ sessionId }) => sessionId)).toEqual(label === null ? [key] : []);
 		await w.indexed();
+	}
+}, 120_000);
+
+test("a kept copy and its session count as one session and rank like one", async () => {
+	const own = await conversionWorkspace();
+	try {
+		const filler = Array.from({ length: 80 }, (_, i) => `filler${i}`).join(" ");
+		const text = (words: string) => `User: ${filler}\nAssistant: ${words} ${filler}`;
+		const look = (...words: string[]) => find(words, 50, "alice", own);
+		for (let i = 0; i < 8; i++) await own.seed(`rest${i}`, text("nothing"));
+		await own.seed("one", text("heliotrope splitone"));
+		await own.seed("two", text("heliotrope"));
+		await own.convertAll();
+		await own.indexed();
+		for (const key of ["one", "two"]) await own.seedCopy("artifact", key, "", { id: `empty-${key}` });
+		const before = await look("heliotrope");
+		for (const key of ["one", "two"]) await own.seedCopy("artifact", key, text("heliotrope splittwo"));
+		const found = await look("heliotrope");
+		const ranks = (hits: typeof found) => Object.fromEntries(hits.map(({ sessionId, rank }) => [sessionId, rank]));
+		expect(Object.keys(ranks(before)).sort()).toEqual(["one", "two"]);
+		expect(ranks(found)).toEqual(ranks(before));
+		expect(found).toHaveLength(2);
+
+		expect(await look("splitone", "splittwo")).toMatchObject([{ sessionId: "one", transcriptKey: "one" }]);
+		expect(await look("heliotrope", "splittwo", "filler3")).toMatchObject([
+			{ transcriptKey: null },
+			{ transcriptKey: null },
+		]);
+
+		await own.seed("stored", text("indigo"));
+		await own.convertAll();
+		await own.indexed();
+		await own.seedCopy("artifact", "stored", "");
+		await own.seedCopy("artifact", "short", text("indigo"));
+		await own.seedCopy("artifact", "long", `${text("indigo")}\nUser: ${`${filler}\n`.repeat(20)}`);
+		await own.seedCopy("artifact", "long", `${text("indigo")}\nUser: ${filler}`, { id: "second" });
+		const ranked = await look("indigo");
+		const rank = (id: string) => ranked.find(({ sessionId }) => sessionId === id)?.rank ?? 0;
+		expect(ranked.map(({ sessionId }) => sessionId).sort()).toEqual(["long", "short", "stored"]);
+		expect(rank("short")).toBeCloseTo(rank("stored"), 6);
+		expect(rank("long")).toBeGreaterThan(rank("short") * 0.95);
+	} finally {
+		await own.close();
 	}
 }, 120_000);

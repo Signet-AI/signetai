@@ -162,18 +162,22 @@ a session is in exactly one). The turn base differs from the others in four ways
 
 Readers do not fail while a session of up to 16 MiB waits for its index work:
 `isolation_content/transcript_search.rs` reads the unindexed parts itself. Above
-that they get `fts_shard_repair_pending` like readers of the other bases.
+that they get `fts_shard_repair_pending` like readers of the other bases. A job that
+converts stored sessions to rows must wait for the index to drain before it takes the
+next session, so that a normal workspace does not reach this limit.
 
 ## Transcript ranking takes its statistics from the reader's sessions
 
 `bm25()` of the two transcript bases cannot be compared: one counts sessions, the
 other parts, and a word is rarer among parts. The search therefore takes only the
 term frequency from FTS5, asks for each word separately, and computes the weight of
-a word from the sessions the reader may see. Each word counts with the best part of
-a session, dampened by the length of the session, not of the part; the length of
-the part would put short turns above whole texts. FTS5 does not report a term
+a word from the sessions the reader may see. The frequency of a word is its sum over
+the visible parts of a session; saturation and length damping are applied once, with
+the length of the session, as for a whole text. The excerpt comes from the best part.
+During a relabel a part can be found both unindexed and in its old partition, so
+frequencies are kept per part before they are added. FTS5 does not report a term
 frequency, so it is recovered from `bm25()` and the size records of the partition
-(`_docsize` and the averages in `_data`).
+(`_docsize` and the averages in `_data`); a test pins their format.
 
 ## Duplicate memberships are repaired once, from evidence
 

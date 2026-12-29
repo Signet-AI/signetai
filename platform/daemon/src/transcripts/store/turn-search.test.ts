@@ -280,6 +280,61 @@ test("one ranking holds both kinds, and a word count does not depend on the kind
 	}
 });
 
+test("every mention in a session counts, wherever its turns are", () => {
+	const f = fixture();
+	try {
+		const filler = Array.from({ length: 40 }, (_, i) => `filler${i}`).join(" ");
+		const conversation = (mentions: readonly number[]) =>
+			mentions
+				.map(
+					(n, i) =>
+						`${i % 2 ? "Assistant" : "User"}: ${"heliotrope ".repeat(n)}${"lavenders1 ".repeat(6 - n)}${filler}`,
+				)
+				.join("\n");
+		const sessions = {
+			spread: conversation([1, 1, 1, 1, 1, 1, 1, 1]),
+			dense: conversation([0, 0, 0, 3, 0, 0, 0, 0]),
+			single: conversation([0, 1, 0, 0, 0, 0, 0, 0]),
+			uneven: conversation([1, 0, 1, 0, 1, 5, 0, 0]),
+		};
+		for (let i = 0; i < 20; i++) insertHead(f.db, at(`rest${i}`), conversation([0, 0, 0, 0, 0, 0, 0, 0]));
+		for (const [key, text] of Object.entries(sessions)) storeRows(f, at(key), text);
+		drain(f.db, [TEXT_BASE]);
+		const pending = search(f.handle, "heliotrope");
+		drain(f.db);
+		const hits = search(f.handle, "heliotrope");
+		expect(hits).toEqual(pending);
+		expect(hits.map(({ key }) => key).slice(2)).toEqual(["dense", "single"]);
+		const rank = (key: string) => hits.find((hit) => hit.key === key)?.rank;
+		expect(rank("spread")).toBe(rank("uneven"));
+		expect(hits.find(({ key }) => key === "uneven")?.excerpt).toContain("heliotrope heliotrope heliotrope");
+	} finally {
+		f.handle.close();
+	}
+});
+
+test("the FTS5 size records behind the term frequency keep their format", () => {
+	const f = fixture();
+	try {
+		const words = [3, 300, 20_000];
+		for (const [i, count] of words.entries())
+			f.db.prepare(`INSERT INTO ${BASE}(rowid,content) VALUES(?,?)`).run(i + 1, "word ".repeat(count));
+		const varint = (n: number): string =>
+			(n > 127 ? [...Buffer.from(varint(Math.floor(n / 128)), "hex")].map((byte) => byte | 0x80) : [])
+				.concat(n % 128)
+				.map((byte) => byte.toString(16).padStart(2, "0"))
+				.join("");
+		expect(f.db.prepare(`SELECT id,lower(hex(sz)) sz FROM ${BASE}_docsize ORDER BY id`).all()).toEqual(
+			words.map((count, i) => ({ id: i + 1, sz: varint(count) })),
+		);
+		expect(f.db.prepare(`SELECT lower(hex(block)) block FROM ${BASE}_data WHERE id=1`).get()).toEqual({
+			block: varint(words.length) + varint(words.reduce((sum, count) => sum + count, 0)),
+		});
+	} finally {
+		f.handle.close();
+	}
+});
+
 describe("scope", () => {
 	const visible = "User: the zephyrine plan\nAssistant: noted";
 
@@ -405,6 +460,7 @@ describe("scope", () => {
 			drain(f.db);
 			const found = () => [member(), local()].map((reader) => keys(search(f.handle, "zephyrine", reader)));
 			expect(found()).toEqual([["moving"], ["moving"]]);
+			const before = search(f.handle, "zephyrine");
 			const partitions = () =>
 				f.db
 					.prepare(
@@ -425,6 +481,7 @@ describe("scope", () => {
 					drain(f.db);
 					expect(partitions()).toEqual([{ c: compartment, n: 140 }]);
 				}
+				expect(search(f.handle, "zephyrine")).toEqual(before);
 			};
 			label("cls_hidden", 41);
 			expect(found()).toEqual([[], ["moving"]]);
