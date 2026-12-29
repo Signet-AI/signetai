@@ -38,7 +38,7 @@ function tableExists(name: string): boolean {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
 		return getDbAccessor().withReadDb(
 			(db: import("../../db/owner/accessor").ReadDb) => tableExistsIn(db, name),
-			"recall/temporal/fallback.ts:36",
+			"recall/temporal/fallback.ts:39",
 		);
 	} catch (err) {
 		logger.warn("temporal-fallback", "tableExists failed", {
@@ -175,7 +175,7 @@ function searchFromThreadHeads(params: {
 			parts.push("ORDER BY rank DESC, latest_at DESC LIMIT ?");
 			args.push(params.limit * 4);
 			return db.prepare(parts.join("\n")).all(...args) as TemporalRow[];
-		}, "recall/temporal/fallback.ts:153");
+		}, "recall/temporal/fallback.ts:156");
 
 		return toHits(rows, params.query, params.project, params.termCount, params.anchorCount, params.limit);
 	} catch (err) {
@@ -225,7 +225,7 @@ function searchFromSessionSummaries(params: {
 			parts.push("ORDER BY rank DESC, latest_at DESC LIMIT ?");
 			args.push(params.limit * 4);
 			return db.prepare(parts.join("\n")).all(...args) as TemporalRow[];
-		}, "recall/temporal/fallback.ts:202");
+		}, "recall/temporal/fallback.ts:205");
 
 		return toHits(rows, params.query, params.project, params.termCount, params.anchorCount, params.limit);
 	} catch (err) {

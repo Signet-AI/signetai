@@ -1664,6 +1664,48 @@ export const TRANSCRIPT_PAGE_BYTES = Math.floor((DB_OWNER_MAX_RESULT_BYTES - 409
 export const TRANSCRIPT_EVIDENCE_MAX_PAGES = 16;
 const TRANSCRIPT_EVIDENCE_DEADLINE_MS = 30_000;
 
+async function transcriptEvidenceVisible(
+	owner: DbOwnerClient,
+	scope: ReadScope,
+	row: TranscriptEvidenceRow,
+	options: Parameters<typeof ownerReadOne>[3],
+	session?: { readonly compartmentId: number | null; readonly project: string | null },
+): Promise<boolean> {
+	const artifact = scopedRowSql("ma", scope, ARTIFACT_COLUMNS);
+	const access = scopedRowSql("t", scope, ARTIFACT_COLUMNS);
+	const active = await ownerReadOne<{ readonly active: number }>(
+		owner,
+		`SELECT 1 AS active FROM memory_artifacts ma
+		 WHERE ma.rowid = ?${artifact.sql} AND ma.source_kind = 'transcript'
+		   AND COALESCE(ma.is_deleted, 0) = 0
+		   AND (? IS NULL OR EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id = ma.agent_id AND t.session_key = ?
+		     AND (? = 0 OR (t.compartment_id IS ? AND t.project IS ?)) AND ${transcriptReadableSql("t")}${access.sql}))
+		   AND ma.source_path = ? AND ma.source_sha256 = ? AND ma.updated_at = ?
+		   AND ma.session_id IS ? AND ma.source_id IS ? AND ma.project IS ? AND ma.harness IS ?
+		   AND COALESCE(ma.started_at, ma.captured_at) = ?`,
+		[
+			row.artifactRowid,
+			...artifact.args,
+			row.transcriptKey,
+			row.transcriptKey,
+			session ? 1 : 0,
+			session?.compartmentId ?? null,
+			session?.project ?? null,
+			...access.args,
+			row.sourcePath,
+			row.sourceSha256,
+			row.updatedAt,
+			row.sessionId,
+			row.sourceId,
+			row.project,
+			row.harness,
+			row.capturedAt,
+		],
+		options,
+	);
+	return active !== null;
+}
+
 async function readTranscriptContent(
 	owner: DbOwnerClient,
 	scope: ReadScope,
@@ -1687,22 +1729,13 @@ async function readTranscriptContent(
 	const limit = TRANSCRIPT_PAGE_BYTES * TRANSCRIPT_EVIDENCE_MAX_PAGES;
 	if (row.transcriptKey !== null) {
 		const { agentId, transcriptKey: sessionKey } = row;
-		const session = scopedRowSql("t", scope, ARTIFACT_COLUMNS);
-		const head = await ownerReadOne<{ readonly compartment_id: number | null; readonly project: string | null }>(
-			owner,
-			`SELECT t.compartment_id,t.project FROM memory_artifacts ma JOIN session_transcripts t ON t.agent_id=ma.agent_id
-			 WHERE ma.rowid = ?${artifact.sql} AND ma.source_kind = 'transcript' AND COALESCE(ma.is_deleted, 0) = 0
-			   AND t.session_key = ?${session.sql}`,
-			[row.artifactRowid, ...artifact.args, sessionKey, ...session.args],
-			options(),
-		);
-		if (head === null) return null;
 		return await retryTranscriptRead(async () => {
 			const read = (request: TranscriptReadRequest) => dbOwnerReadTranscript(owner, request, options());
 			const found = await read({ action: "metadata", agentId, sessionKey });
 			if (found.action !== "metadata" || !found.metadata) return null;
 			const { pin, project } = found.metadata;
-			if (pin.scope.compartmentId !== head.compartment_id || project !== head.project) return null;
+			const session = { compartmentId: pin.scope.compartmentId, project };
+			if (!(await transcriptEvidenceVisible(owner, scope, row, options(), session))) return null;
 			const bytes = Math.min(pin.bytes, limit);
 			const pages = readTranscriptPages(transcriptPageReader(read, pin), "forward", bytes);
 			return { text: copyText("artifact", await transcriptPagesText(pages)), complete: bytes === pin.bytes };
@@ -1900,41 +1933,13 @@ async function buildTranscriptEvidenceResults(
 			checkRecallCancellation(execution);
 			const remainingMs = deadlineAt - Date.now();
 			if (remainingMs <= 0) throw new Error("Transcript evidence read exceeded its deadline");
-			const artifact = scopedRowSql("ma", scope, ARTIFACT_COLUMNS);
-			const session = scopedRowSql("t", scope, ARTIFACT_COLUMNS);
-			const active = await ownerReadOne<{ readonly active: number }>(
-				owner,
-				`SELECT 1 AS active FROM memory_artifacts ma
-				 WHERE ma.rowid = ?${artifact.sql} AND ma.source_kind = 'transcript'
-				   AND COALESCE(ma.is_deleted, 0) = 0
-				   AND (? IS NULL OR EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id = ma.agent_id AND t.session_key = ?
-				     AND ${transcriptReadableSql("t")}${session.sql}))
-				   AND ma.source_path = ? AND ma.source_sha256 = ? AND ma.updated_at = ?
-				   AND ma.session_id IS ? AND ma.source_id IS ? AND ma.project IS ? AND ma.harness IS ?
-				   AND COALESCE(ma.started_at, ma.captured_at) = ?`,
-				[
-					row.artifactRowid,
-					...artifact.args,
-					row.transcriptKey,
-					row.transcriptKey,
-					...session.args,
-					row.sourcePath,
-					row.sourceSha256,
-					row.updatedAt,
-					row.sessionId,
-					row.sourceId,
-					row.project,
-					row.harness,
-					row.capturedAt,
-				],
-				{
-					operation: "memory-search.transcript-evidence.validate",
-					workloadClass: "foreground",
-					estimatedWorkUnits: 1,
-					deadlineMs: remainingMs,
-				},
-			);
-			return active === null ? null : prefetched;
+			const visible = await transcriptEvidenceVisible(owner, scope, row, {
+				operation: "memory-search.transcript-evidence.validate",
+				workloadClass: "foreground",
+				estimatedWorkUnits: 1,
+				deadlineMs: remainingMs,
+			});
+			return visible ? prefetched : null;
 		}),
 	);
 	checkRecallCancellation(execution);

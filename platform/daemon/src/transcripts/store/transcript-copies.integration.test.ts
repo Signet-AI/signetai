@@ -184,7 +184,10 @@ test("emptied copies leave the search index, and a purge removes every row", asy
 	await w.seedCopies("s", text);
 	await w.seedCopy("artifact", "gone", "User: orphan alpha");
 	await w.run(
-		"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id) SELECT 'e','h',x'00000000',1,'artifact',source_path,'alpha','now',agent_id FROM memory_artifacts WHERE session_key='s'",
+		"INSERT INTO memories(id,content,agent_id,source_type,source_id,created_at,updated_at) VALUES('m','alpha','alice','transcript','s','now','now')",
+	);
+	await w.run(
+		"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id) VALUES('e','h',x'00000000',1,'memory','m','alpha','now','alice')",
 	);
 	const documents = () =>
 		w.all(
@@ -194,13 +197,14 @@ test("emptied copies leave the search index, and a purge removes every row", asy
 	await w.convertAll();
 	await w.settleAll();
 	expect(await documents()).toEqual([{ session: "gone" }]);
+	expect(await w.all("SELECT source_id FROM embeddings")).toHaveLength(1);
 	expect(await w.purge("s")).toBe("complete");
 	expect(await w.copies()).toMatchObject([{ id: "alice-gone" }]);
 	expect(
 		await w.all(
-			"SELECT (SELECT count(*) FROM session_transcripts) AS heads,(SELECT count(*) FROM session_transcript_turns) AS turns",
+			"SELECT (SELECT count(*) FROM session_transcripts) AS heads,(SELECT count(*) FROM session_transcript_turns) AS turns,(SELECT count(*) FROM embeddings) AS embeddings",
 		),
-	).toEqual([{ heads: 0, turns: 0 }]);
+	).toEqual([{ heads: 0, turns: 0, embeddings: 0 }]);
 	await w.run("INSERT INTO memory_artifacts_fts(memory_artifacts_fts) VALUES('integrity-check')");
 	expect(await documents()).toEqual([{ session: "gone" }]);
 });
