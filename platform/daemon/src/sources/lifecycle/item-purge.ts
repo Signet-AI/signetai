@@ -109,13 +109,19 @@ export async function purgeImportOriginals(
 				throw new Error(`Retained import original is outside managed storage: ${row.key}`);
 			await rm(managed.managed, { recursive: true, force: true });
 			originals++;
-			await dbOwnerTransaction(
-				deleteImportAdmissionStatements({ key: row.key, agentId: row.agent_id, workspaceId: row.workspace_id }).map(
-					(statement) => ownerStatement(statement.sql, [...statement.params]),
-				),
-				{ operation: "sources.import.admission.delete", lane: "write", deadlineMs: 10_000, estimatedWorkUnits: 2 },
-			);
+			await deleteImportAdmission({ key: row.key, agentId: row.agent_id, workspaceId: row.workspace_id });
 			admissions++;
 		}
 	}
+}
+
+export async function deleteImportAdmission(row: {
+	readonly key: string;
+	readonly agentId: string;
+	readonly workspaceId: string;
+}): Promise<void> {
+	await dbOwnerTransaction(
+		deleteImportAdmissionStatements(row).map((statement) => ownerStatement(statement.sql, [...statement.params])),
+		{ operation: "sources.import.admission.delete", lane: "write", deadlineMs: 10_000, estimatedWorkUnits: 2 },
+	);
 }
