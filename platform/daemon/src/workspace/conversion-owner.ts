@@ -169,7 +169,15 @@ export async function requireConversionSettled(): Promise<void> {
 		);
 }
 export async function agentIdTaken(id: string): Promise<boolean> {
-	return Boolean(await organizationQuery(statement("SELECT 1 FROM agents WHERE id=?", [id], "get")));
+	return Boolean(
+		await organizationQuery(
+			statement(
+				"SELECT 1 FROM agents WHERE id=?1 UNION ALL SELECT 1 FROM agent_purge_progress WHERE agent_id=?1 LIMIT 1",
+				[id],
+				"get",
+			),
+		),
+	);
 }
 export async function classificationNameTaken(name: string): Promise<boolean> {
 	return Boolean(await organizationQuery(statement("SELECT 1 FROM classifications WHERE name=?", [name], "get")));

@@ -80,16 +80,18 @@ test("an unsupervised daemon converts and reverts in process without a restart",
 test("conversion preserves evidence for a legacy-removed agent without recreating it", async () => {
 	const daemon = await personalDaemon();
 	try {
-		const agentId = "retired-conversion-fixture";
-		success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create agent");
-		success(
-			await request(daemon.origin, "/api/memory/remember", {}, "POST", {
-				agentId,
-				content: "Archived conversion fixture.",
-			}),
-			"remember",
-		);
-		success(await request(daemon.origin, `/api/agents/${agentId}`, {}, "DELETE"), "archive agent");
+		const retired = ["retired-conversion-fixture", "organization"];
+		for (const agentId of retired) {
+			success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create agent");
+			success(
+				await request(daemon.origin, "/api/memory/remember", {}, "POST", {
+					agentId,
+					content: `Archived conversion fixture for ${agentId}.`,
+				}),
+				"remember",
+			);
+			success(await request(daemon.origin, `/api/agents/${agentId}`, {}, "DELETE"), "archive agent");
+		}
 		const snapshot = await manualSnapshot(daemon);
 		const preparation = await socketRequest(daemon, "/api/org/convert/prepare", "POST", { snapshot });
 		expect(preparation.status, bodyText(preparation)).toBe(200);
@@ -102,10 +104,12 @@ test("conversion preserves evidence for a legacy-removed agent without recreatin
 		expect(committed.status, bodyText(committed)).toBe(200);
 		const db = new Database(resolveWorkspaceLayout(daemon.workspace).database, { readonly: true });
 		try {
-			expect(db.query("SELECT id FROM agents WHERE id=?").get(agentId)).toBeNull();
-			expect(db.query("SELECT visibility FROM memories WHERE agent_id=?").all(agentId)).toEqual([
-				{ visibility: "archived" },
-			]);
+			for (const agentId of retired) {
+				expect(db.query("SELECT id FROM agents WHERE id=?").get(agentId)).toBeNull();
+				expect(db.query("SELECT visibility FROM memories WHERE agent_id=?").all(agentId)).toEqual([
+					{ visibility: "archived" },
+				]);
+			}
 		} finally {
 			db.close();
 		}
