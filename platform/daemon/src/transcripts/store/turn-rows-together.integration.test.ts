@@ -34,8 +34,8 @@ afterEach(async () => {
 	if (workspace === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 	else process.env.SIGNET_PATH = workspace;
 	await closeRegisteredDbOwnerMaintenance();
-	await rows.close();
 	await closeDbAccessor();
+	await rows.close();
 });
 
 const session = (sessionKey: string, agentId = "agent-a") => ({ agentId, sessionKey });
