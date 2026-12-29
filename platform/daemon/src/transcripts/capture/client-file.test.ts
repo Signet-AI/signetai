@@ -365,9 +365,34 @@ describe("readClientTranscriptFile", () => {
 		{ name: "55 MiB", bytes: 55 * 1024 * 1024, refused: null },
 		{ name: "exactly the largest size", bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES, refused: null },
 		{ name: "one byte more", bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES + 1, refused: "too_large" },
-	])("checks a first line of $name for capture", async ({ bytes, refused }) => {
+		{
+			name: "the largest size after a blank line",
+			bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES,
+			refused: null,
+			blank: "\n",
+		},
+		{
+			name: "the largest size after many blank lines",
+			bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES,
+			refused: null,
+			blank: "\n".repeat(300_000),
+		},
+		{
+			name: "the largest size with LF after blank lines",
+			bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES,
+			refused: null,
+			blank: "\n\n",
+			end: "\n",
+		},
+		{
+			name: "one byte more after a blank line",
+			bytes: CLIENT_TRANSCRIPT_MAX_LINE_BYTES + 1,
+			refused: "too_large",
+			blank: "\n",
+		},
+	])("checks a first line of $name for capture", async ({ bytes, refused, blank = "", end = "\r\n" }) => {
 		const line = `{"text":"${"a".repeat(bytes - '{"text":""}'.length)}"}`;
-		const path = file("first.jsonl", `${line}\r\n${CLAUDE_LINE}\n`);
+		const path = file("first.jsonl", `${blank}${line}${end}${CLAUDE_LINE}\n`);
 		let read = 0;
 		const captured = withClientTranscriptChunks(path, { agentsDir: [agentsDir] }, (_, chunks) =>
 			chunks((chunk) => {
@@ -377,7 +402,7 @@ describe("readClientTranscriptFile", () => {
 		if (refused) await expect(captured).rejects.toMatchObject({ code: refused });
 		else {
 			await captured;
-			expect(read).toBe(bytes + CLAUDE_LINE.length + 3);
+			expect(read).toBe(blank.length + bytes + end.length + CLAUDE_LINE.length + 1);
 		}
 	});
 
