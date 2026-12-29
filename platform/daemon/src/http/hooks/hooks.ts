@@ -18,6 +18,7 @@ import {
 	type PROMPT_CONTEXT_VERSION,
 	type ReadScope,
 	createPromptContext,
+	normalizePromptContext,
 	identityModeManagesFiles,
 	identityModeReadsFiles,
 	requireReadScope,
@@ -83,7 +84,8 @@ import {
 	setTraversalStatus,
 	traverseKnowledgeGraphViaOwner,
 } from "../../recall/graph/traversal";
-import { estimateTokens } from "../../recall/text/tokenizer";
+import { countTokens, estimateTokens } from "../../recall/text/tokenizer";
+import { appendNotificationInject, type HookNotificationsBlock } from "../../agents/cross-agent/notifications";
 import { getDefaultPluginHost } from "../../plugins/index";
 import type { PluginPromptTargetV1 } from "../../plugins/types";
 import { type PromptEntityMatch, matchPromptEntities } from "../../recall/context/prompt-entity-context";
@@ -641,17 +643,25 @@ async function getRecentMemories(
 	}
 }
 
+const TOKEN_SEAM = 8;
+
+function deliveredTokens(content: string, notices: HookNotificationsBlock | null = null): number {
+	return countTokens(appendNotificationInject(createPromptContext(content)?.serialized, notices));
+}
+
 function boundSessionStartAggregate(stableSystemPrompt: string, rawInject: string, maxTokens: number): string {
-	const boundedInject = applyTokenBudget(rawInject, maxTokens);
-	if (boundedInject === stableSystemPrompt || boundedInject.startsWith(`${stableSystemPrompt}\n`)) {
-		return boundedInject;
-	}
-	return "";
+	const excess = deliveredTokens(rawInject) - maxTokens;
+	if (excess <= 0) return rawInject;
+	const content = normalizePromptContext(rawInject);
+	const bounded = applyTokenBudget(content, countTokens(content) - excess - TOKEN_SEAM);
+	if (bounded.startsWith(`${stableSystemPrompt}\n`)) return bounded;
+	return deliveredTokens(stableSystemPrompt) <= maxTokens ? stableSystemPrompt : "";
 }
 
 export async function handleSessionStart(
 	req: SessionStartRequest,
 	readScope: ReadScope,
+	collectNotices?: () => Promise<HookNotificationsBlock | null>,
 ): Promise<SessionStartResponse> {
 	const scope = requireReadScope(readScope);
 	requireWriteAuthor(req.author);
@@ -1192,8 +1202,9 @@ export async function handleSessionStart(
 		estimateTokens(inheritedSection);
 	const mainBudget = Math.max(0, maxTokens - reservedTokens);
 	const dynamicBudget = Math.max(0, mainBudget - estimateTokens(stableSystemPrompt));
+	let mainContext = applyTokenBudget(dynamicParts.join("\n").replace(/\r\n?/g, "\n"), dynamicBudget);
 	const buildDynamicContext = (sessionContinuitySection: string): string => {
-		let context = applyTokenBudget(dynamicParts.join("\n"), dynamicBudget);
+		let context = mainContext;
 		if (sessionContinuitySection) {
 			context += sessionContinuitySection;
 		}
@@ -1208,15 +1219,21 @@ export async function handleSessionStart(
 		}
 		return context;
 	};
+	const buildRawInject = (sessionContinuitySection: string): string =>
+		[stableSystemPrompt, buildDynamicContext(sessionContinuitySection)]
+			.filter((part) => part.trim().length > 0)
+			.join("\n");
 	const buildBoundedContext = (
 		sessionContinuitySection: string,
 	): {
 		readonly dynamicContext: string;
 		readonly inject: string;
 	} => {
-		const rawDynamicContext = buildDynamicContext(sessionContinuitySection);
-		const rawInject = [stableSystemPrompt, rawDynamicContext].filter((part) => part.trim().length > 0).join("\n");
-		const boundedInject = boundSessionStartAggregate(stableSystemPrompt, rawInject, maxTokens);
+		const boundedInject = boundSessionStartAggregate(
+			stableSystemPrompt,
+			buildRawInject(sessionContinuitySection),
+			maxTokens,
+		);
 		if (boundedInject === stableSystemPrompt) {
 			return { dynamicContext: "", inject: boundedInject };
 		}
@@ -1235,8 +1252,17 @@ export async function handleSessionStart(
 			reservedTokens,
 		});
 	}
+	const shrinkMainContext = (notices: HookNotificationsBlock | null): boolean => {
+		const excess = deliveredTokens(buildRawInject(sessionContinuity.section), notices) - maxTokens;
+		if (excess > 0) mainContext = applyTokenBudget(mainContext, countTokens(mainContext) - excess - TOKEN_SEAM);
+		return excess > 0;
+	};
+	shrinkMainContext(null);
 	let boundedContext = buildBoundedContext(sessionContinuity.section);
-	if (sessionContinuity.section && !boundedContext.inject.includes(sessionContinuity.section)) {
+	if (
+		sessionContinuity.section &&
+		!normalizePromptContext(boundedContext.inject).includes(normalizePromptContext(sessionContinuity.section))
+	) {
 		sessionContinuity = renderSessionContinuity([], sessionContinuityOptions);
 		boundedContext = buildBoundedContext("");
 	}
@@ -1265,6 +1291,9 @@ export async function handleSessionStart(
 	}
 	const injectedSet = new Set(sessionContinuity.included.map((memory) => memory.id));
 	await recordSessionCandidates(req.sessionKey, held ? [] : candidatesForRecording, injectedSet, agentId);
+	const notices = (await collectNotices?.()) ?? null;
+	if (notices && shrinkMainContext(notices))
+		({ dynamicContext, inject } = buildBoundedContext(sessionContinuity.section));
 
 	logger.info("hooks", "Session start completed", {
 		harness: req.harness,
