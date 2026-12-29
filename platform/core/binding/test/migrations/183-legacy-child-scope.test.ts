@@ -40,7 +40,7 @@ test("legacy embedding repair retains every unresolved row across bounded progre
 	}
 });
 
-test("doubling legacy embeddings costs at most 2.5 times the repair time", () => {
+test("doubling legacy embeddings costs at most 2.5 times the repair CPU time", () => {
 	const child = Bun.spawnSync({
 		cmd: [process.execPath, fileURLToPath(new URL("./__tests__/legacy-child-scope-fixture.ts", import.meta.url))],
 		stdout: "pipe",
@@ -49,9 +49,8 @@ test("doubling legacy embeddings costs at most 2.5 times the repair time", () =>
 	expect(child.exitCode, child.stderr.toString()).toBe(0);
 	const measured: unknown = JSON.parse(child.stdout.toString());
 	assert(measured !== null && typeof measured === "object");
-	assert("small" in measured && typeof measured.small === "number" && measured.small > 0);
-	assert("large" in measured && typeof measured.large === "number" && measured.large > 0);
-	expect(measured.large / measured.small).toBeLessThanOrEqual(2.5);
+	assert("ratio" in measured && typeof measured.ratio === "number" && measured.ratio > 0);
+	expect(measured.ratio).toBeLessThanOrEqual(2.5);
 });
 
 test("legacy vectors retain all parent-owned recall candidates after upgrade", () => {
