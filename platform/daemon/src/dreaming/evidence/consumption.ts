@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { prepareTypedStatement, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import { type EpisodicSourceKind, type EpisodicSourceRecord, readEpisodicSource } from "./episodic-sources";
+import { transcriptReadableSql } from "../../transcripts/store/transcript-reader";
 import { renderDreamingEvidence } from "./evidence";
 import { DREAMING_ATTENTION_OPERATIONS } from "../operations/contract";
 
@@ -1002,6 +1003,7 @@ export function pendingDreamingEvidenceContinuations(
 			     OR (dec.source_kind = 'transcript' AND EXISTS (
 			       SELECT 1 FROM session_transcripts st
 			       WHERE st.agent_id = dec.agent_id AND st.session_key = dec.source_id AND st.compartment_id IS ?
+			         AND ${transcriptReadableSql("st")}
 			         AND dec.source_captured_at = ${transcriptRevision}
 			         AND dec.source_entry_id = COALESCE(${transcriptSourceId}, '')
 			         AND dec.source_revision = CASE WHEN ${transcriptSourceId} IS NULL OR ${transcriptSourceId} = '' THEN ${transcriptRevision} ELSE COALESCE(${transcriptContentHash}, ${transcriptRevision}) END
@@ -1138,7 +1140,8 @@ function sourceCandidateBranches(
 		branches.push({
 			kind: "transcript",
 			select: `SELECT st.session_key AS id FROM session_transcripts st
-			 WHERE st.agent_id = ? AND st.compartment_id IS ? AND st.source_id = ? AND st.completed_at IS NOT NULL`,
+			 WHERE st.agent_id = ? AND st.compartment_id IS ? AND st.source_id = ? AND st.completed_at IS NOT NULL
+			   AND ${transcriptReadableSql("st")}`,
 			args: [agentId, compartmentId, sourceEntryId],
 			id: "st.session_key",
 			identity: identity(
