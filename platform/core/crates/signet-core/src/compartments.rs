@@ -29,12 +29,6 @@ pub(crate) fn visible_turn_sql(part: &str, head: &str) -> String {
     )
 }
 
-pub(crate) fn searchable_turn_sql(part: &str) -> String {
-    format!(
-        "{part}.content||CASE WHEN octet_length({part}.content)>=32768 AND substr({part}.content,-1) NOT IN (' ',char(10)) THEN COALESCE((SELECT substr(next.content,1,256) FROM session_transcript_turns next WHERE next.agent_id={part}.agent_id AND next.session_key={part}.session_key AND next.position={part}.position AND next.part={part}.part+1),'') ELSE '' END"
-    )
-}
-
 pub fn fts_source(base: &str) -> Result<(&'static str, &'static [&'static str])> {
     match base {
         "memories_fts" => Ok(("memories", &["content"])),
@@ -476,7 +470,10 @@ pub fn fts_admission_rows_sql(
         "NULL".into()
     };
     let names = if turns {
-        format!("r.id rowid,{} content", searchable_turn_sql("r"))
+        format!(
+            "r.id rowid,{} content",
+            crate::turn_text::uncut_text_sql("r")
+        )
     } else {
         cols.iter()
             .fold("r.rowid".to_owned(), |names, c| format!("{names},r.{c}"))

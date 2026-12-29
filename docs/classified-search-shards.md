@@ -160,9 +160,20 @@ a session is in exactly one). The turn base differs from the others in four ways
 - Its partitions are contentless, so they cannot be compared with the text. Verify
   one by rebuilding the base.
 
+A long turn without spaces is cut into parts inside a word. The stored parts stay as
+they are; `turn_text.rs` decides what the index sees. A word belongs to the part it
+starts in, and that part is completed from the following ones, so every word of a
+session is indexed once and whole. FTS5's own tokenizer says where a word ends; a
+second set of rules would drift from the index. Two cases are left out: a query word
+of several tokens (`foo-bar.ts`) is not found where a part boundary separates its
+tokens, and more than 32 KiB of nothing but combining marks counts as the end of a word.
+
 Readers do not fail while a session of up to 16 MiB waits for its index work:
-`isolation_content/transcript_search.rs` reads the unindexed parts itself. Above
-that they get `fts_shard_repair_pending` like readers of the other bases. A job that
+`isolation_content/transcript_search.rs` reads the unindexed parts itself, with the
+same text and the same tokenizer as the index, so the answer does not change when the
+work is done. The limit is on text only: a turn has at least six bytes, which bounds
+the number of parts. Above that they get `fts_shard_repair_pending` like readers of
+the other bases. A job that
 converts stored sessions to rows must wait for the index to drain before it takes the
 next session, so that a normal workspace does not reach this limit.
 

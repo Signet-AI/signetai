@@ -435,6 +435,24 @@ describe("readers return the same for a session stored as text and as rows", () 
 		});
 });
 
+test("the Dreaming term match stops at a NUL character, for a whole text for good and for rows until the next part", () => {
+	const f = fixture();
+	try {
+		const text = "User: beforenul\u0000samepart\nAssistant: laterturn";
+		f.merge(text);
+		f.db.prepare("UPDATE session_transcripts SET content=? WHERE agent_id='bob'").run(text);
+		f.db.exec(`UPDATE session_transcripts SET completed_at='${now}',updated_at='${now}'`);
+		const found = (agentId: string) =>
+			["beforenul", "samepart", "laterturn"].filter(
+				(query) => searchEpisodicSources(f.db, { agentId, kind: "transcript", query }).length > 0,
+			);
+		expect(found("bob")).toEqual(["beforenul"]);
+		expect(found("alice")).toEqual(["beforenul", "laterturn"]);
+	} finally {
+		f.handle.close();
+	}
+});
+
 test("full-text search finds the same sessions, and the owner finishes the index work", async () => {
 	const search = async (agent: string, query: string) => {
 		const { result } = await contentRead(scopeReader(scopeFor(agent)), {

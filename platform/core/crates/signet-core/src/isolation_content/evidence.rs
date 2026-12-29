@@ -1048,7 +1048,7 @@ struct RankedMatch {
     part: Option<i64>,
 }
 
-pub(super) fn words() -> Result<&'static Regex> {
+fn words() -> Result<&'static Regex> {
     static WORDS: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
     WORDS
         .get_or_init(|| Regex::new(r"[\p{L}\p{M}\p{N}]+").map_err(|error| error.to_string()))
@@ -1125,7 +1125,7 @@ fn hits(
         .into_iter()
         .map(|(transcript, found)| {
             let text = match found.part {
-                Some(part) => transcript_search::part_text(tx, part)?,
+                Some(part) => crate::turn_text::whole_words(tx, part)?,
                 None => match transcript::head(tx, found.rowid)? {
                     Some(head) => transcript::start(tx, &head, chars)?,
                     None => String::new(),
@@ -1307,8 +1307,8 @@ fn transcripts(
 
 fn holds_every_word(
     found: &transcript_search::Found,
-    phrases: &[Vec<String>],
-    path: &[String],
+    phrases: &[Vec<Vec<u8>>],
+    path: &[Vec<u8>],
 ) -> bool {
     phrases.iter().enumerate().all(|(word, phrase)| {
         found.words.contains(&word)
@@ -1349,9 +1349,10 @@ fn transcript_fts_candidates(
             unique.push(word);
         }
     }
+    let mut tokenizer = tx.tokenizer()?;
     let phrases = unique
         .iter()
-        .map(|word| transcript_search::tokens(word))
+        .map(|word| transcript_search::tokens(tokenizer.as_mut(), word))
         .collect::<Result<Vec<_>>>()?;
     let wanted: Vec<&str> = words.iter().map(String::as_str).collect();
     let mut found = transcript_search::rank(tx, &reader.scope, &sessions, Some(&copies), &wanted)?;
@@ -1397,7 +1398,7 @@ fn transcript_fts_candidates(
             else {
                 continue;
             };
-            let path = transcript_search::tokens(&candidate.source_path)?;
+            let path = transcript_search::tokens(tokenizer.as_mut(), &candidate.source_path)?;
             let holds = |found| !every_word || holds_every_word(found, &phrases, &path);
             let stored = rows
                 .value(index, "stored")

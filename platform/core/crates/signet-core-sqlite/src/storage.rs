@@ -1133,6 +1133,10 @@ impl Connection for Sqlite {
         })
     }
 
+    fn tokenizer(&mut self) -> Result<Box<dyn signet_core::Tokenizer>> {
+        crate::tokenizer::unicode61(unsafe { self.db.handle() })
+    }
+
     fn is_autocommit(&self) -> bool {
         self.db.is_autocommit()
     }

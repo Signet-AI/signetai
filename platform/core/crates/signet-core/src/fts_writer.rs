@@ -1,6 +1,7 @@
 use crate::compartments::{self as c, query, run};
 use crate::executor::{RepairTurn, Tx};
 use crate::shard_ops::Step;
+use crate::turn_text::whole_words;
 use crate::{Error, Result, Rows, Value};
 
 const PAGE: i64 = 100;
@@ -203,11 +204,13 @@ fn move_member(
     let id = number(&key, "id")?;
     let key_generation = number(&key, "generation")?;
     let mut args = vec![rowid.into()];
-    args.extend(
-        columns
-            .iter()
-            .map(|column| row.first(column).cloned().unwrap_or(Value::Null)),
-    );
+    for column in columns {
+        args.push(match row.first(column) {
+            Some(Value::Null) if base == c::TURNS_FTS => whole_words(tx, rowid)?.into(),
+            value => value.cloned().unwrap_or(Value::Null),
+        });
+    }
+    let conn = &mut *tx.conn;
     run(
         conn,
         &format!(

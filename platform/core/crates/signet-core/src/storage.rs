@@ -127,6 +127,11 @@ pub(crate) fn with_index_page_scope<T>(run: impl FnOnce() -> T) -> T {
 }
 
 pub type RowVisitor<'f> = dyn FnMut(&[String], &[Value]) -> Result<bool> + 'f;
+pub type TokenVisitor<'f> = dyn FnMut(&[u8], std::ops::Range<usize>) -> bool + 'f;
+
+pub trait Tokenizer {
+    fn tokenize(&mut self, text: &str, visit: &mut TokenVisitor<'_>) -> Result<()>;
+}
 
 pub trait Connection {
     fn deadline(&self, _budget: std::time::Duration) -> Result<Box<dyn Fn() -> bool>> {
@@ -176,6 +181,10 @@ pub trait Connection {
 
     fn has_maintenance_headroom(&self) -> bool {
         false
+    }
+
+    fn tokenizer(&mut self) -> Result<Box<dyn Tokenizer>> {
+        Err(crate::Error::Unsupported("full-text tokenizer".into()))
     }
 
     fn is_autocommit(&self) -> bool;

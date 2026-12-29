@@ -335,6 +335,317 @@ test("the FTS5 size records behind the term frequency keep their format", () => 
 	}
 });
 
+const inPart = PART_BYTES - "\nUser: ".length;
+
+test("a word cut by a part boundary is one word, before and after its index work", () => {
+	const f = fixture();
+	try {
+		const cut = (before: string, word: string, after: string) =>
+			`${",".repeat(inPart - Buffer.byteLength(before))}${word}${after}`;
+		const run = "z".repeat(3 * PART_BYTES);
+		const texts = {
+			tail: `User: ${cut("left", "leftsuffixneedle", ",q".repeat(5000))}`,
+			head: `User: ${cut("wholeneedle", "wholeneedle", "extra ".repeat(5000))}`,
+			repeated: `User: ${cut("", ",twiceneedle", ",q".repeat(5000))}`,
+			marks: `User: ${cut("cafe", "cafe\u0301s", ",q".repeat(5000))}`,
+			cjk: `User: ${cut("東京", "東京都庁", "。q".repeat(9000))}`,
+			parts: `User: ${",".repeat(inPart - 5)}start${run}end afterneedle`,
+			manyMarks: `User: ${cut(`stacked${"\u0301".repeat(200)}`, `stacked${"\u0301".repeat(300)}word`, ",q".repeat(5000))}`,
+			wide: `User: ${",".repeat(inPart - 3)}${"\u1e61".repeat(60_000)}`,
+		};
+		for (const [key, text] of Object.entries(texts)) {
+			insertHead(f.db, at(key, "bob"), text);
+			storeRows(f, at(key), text);
+		}
+		drain(f.db, [TEXT_BASE]);
+		const expected = {
+			leftsuffixneedle: ["tail"],
+			suffixneedle: [],
+			left: [],
+			wholeneedleextra: ["head"],
+			wholeneedle: [],
+			extra: ["head"],
+			twiceneedle: ["repeated"],
+			cafes: ["marks"],
+			cafe: [],
+			s: [],
+			東京都庁: ["cjk"],
+			都庁: [],
+			東京: [],
+			start: [],
+			end: [],
+			afterneedle: ["parts"],
+			stackedword: ["manyMarks"],
+			stacked: [],
+			word: [],
+		};
+		const found = (agent: string) =>
+			Object.fromEntries(Object.keys(expected).map((word) => [word, keys(search(f.handle, word, local(agent)))]));
+		expect(found("bob")).toEqual(expected);
+		expect(found("alice")).toEqual(expected);
+		drain(f.db);
+		expect(found("alice")).toEqual(expected);
+		expect(search(f.handle, "leftsuffixneedle")[0]?.excerpt).toContain("leftsuffixneedle");
+		expect(termCounts(f.db, BASE, "alice")).toEqual(termCounts(f.db, TEXT_BASE, "bob"));
+	} finally {
+		f.handle.close();
+	}
+});
+
+test("a word with accents is found before its index work", () => {
+	const f = fixture();
+	try {
+		const words = [
+			"ṡearchword",
+			"ＦＵＬＬ",
+			"Ǆungla",
+			"Ωmega",
+			"STRASSE",
+			"İstanbul",
+			"naïve",
+			"e\u0301clair",
+			"ﬁne",
+			"ѝ",
+		];
+		for (const [i, word] of words.entries()) storeRows(f, at(`w${i}`), `User: ${word}`);
+		insertHead(f.db, at("rest"), "User: nothing");
+		drain(f.db, [TEXT_BASE]);
+		const asked = [...words, "searchword", "full", "ωmega", "istanbul", "naive", "eclair", "fine", "strasse", "straße"];
+		const answers = () => asked.map((word) => [word, search(f.handle, word)]);
+		const pending = answers();
+		expect(keys(search(f.handle, "searchword"))).toEqual(["w0"]);
+		drain(f.db);
+		expect(pending).toEqual(answers());
+	} finally {
+		f.handle.close();
+	}
+});
+
+test("100,000 short turns are searchable directly after their publish", () => {
+	const f = fixture();
+	try {
+		const turns = Array.from({ length: 100_000 }, (_, i) => `User: minitoken t${i}`);
+		storeRows(f, at("turns"), turns.join("\n"));
+		expect(f.db.prepare("SELECT turn_count n FROM session_transcripts WHERE session_key='turns'").get()).toEqual({
+			n: 100_000,
+		});
+		expect(keys(search(f.handle, "minitoken"))).toEqual(["turns"]);
+		expect(search(f.handle, "t99999")[0]?.excerpt).toBe("User: minitoken t99999");
+	} finally {
+		f.handle.close();
+	}
+});
+
+test("two mentions in different turns rank above one in a corpus of two sessions", () => {
+	const f = fixture();
+	try {
+		storeRows(f, at("mentions-once"), "User: cobalt\nAssistant: violet");
+		storeRows(f, at("mentions-twice"), "User: cobalt\nAssistant: cobalt");
+		drain(f.db);
+		const [first, second] = search(f.handle, "cobalt");
+		expect([first?.key, second?.key]).toEqual(["mentions-twice", "mentions-once"]);
+		expect(first?.rank).toBeLessThan(second?.rank ?? 0);
+	} finally {
+		f.handle.close();
+	}
+});
+
+test("only a query word of several tokens can miss a mention at a part boundary", () => {
+	const f = fixture();
+	try {
+		const text = `User: ${",".repeat(inPart - "foo-".length)}foo-bar.ts${",q".repeat(5000)}`;
+		insertHead(f.db, at("seam", "bob"), text);
+		storeRows(f, at("seam"), text);
+		drain(f.db, [TEXT_BASE]);
+		const found = (agent: string) =>
+			["foo", "bar", "ts", "bar.ts", "foo-bar.ts"].map((word) => search(f.handle, word, local(agent)).length);
+		expect(found("bob")).toEqual([1, 1, 1, 1, 1]);
+		expect(found("alice")).toEqual([1, 1, 1, 1, 0]);
+		drain(f.db);
+		expect(found("alice")).toEqual([1, 1, 1, 1, 0]);
+	} finally {
+		f.handle.close();
+	}
+});
+
+test("cut words leave the index in the statement that deletes their part, and only they do", () => {
+	const f = fixture();
+	try {
+		const db = withFtsAdmissionWrites(f.db);
+		const owner: TurnDb = { prepare: (sql) => db.prepare(sql), transaction: (work) => db.transaction(work) };
+		const cutTurn = (name: string, parts: number) => {
+			let text = "";
+			for (let i = 0; i < parts; i++) {
+				const word = `${name}cut${i}word`;
+				text += `${",".repeat((i + 1) * PART_BYTES - 7 - 4 - text.length)}${word}`;
+			}
+			return `${text}${",".repeat(20_000)}`;
+		};
+		const kept = cutTurn("kept", 3);
+		const text = `User: ${kept}\nUser: ${cutTurn("gone", 30)}\nUser: ${kept.replaceAll("kept", "last")}`;
+		const scope = at("cut");
+		insertHead(f.db, scope, null);
+		stageRows(owner, scope, text).publish();
+		drain(f.db);
+		const count = (sql: string) => f.db.prepare<{ n: number }, []>(`SELECT ${sql} n`).get()?.n;
+		const orphans = () => ({
+			members: count(
+				`(SELECT count(*) FROM fts_shard_members WHERE base='${BASE}' AND rowid NOT IN (SELECT id FROM session_transcript_turns))`,
+			),
+			journal: count(`(SELECT count(*) FROM fts_shard_dirty WHERE base='${BASE}' AND rowid>0)`),
+			counted: count(
+				`(SELECT coalesce(sum(row_count),0) FROM fts_shard_keys WHERE base='${BASE}')-(SELECT count(*) FROM fts_shard_members WHERE base='${BASE}')`,
+			),
+			entries: shards(f.db).reduce(
+				(sum, shard) =>
+					sum +
+					(count(`(SELECT count(*) FROM ${shard}_docsize WHERE id NOT IN (SELECT id FROM session_transcript_turns))`) ??
+						0),
+				0,
+			),
+		});
+		const clean = { members: 0, journal: 0, counted: 0, entries: 0 };
+		const found = (name: string) =>
+			[`${name}cut0word`, `${name}cut2word`, `${name}cut0`, "0word", "2word", "word"].map(
+				(word) => search(f.handle, word).length,
+			);
+		expect(found("kept")).toEqual([1, 1, 0, 0, 0, 0]);
+		expect(found("gone")).toEqual([1, 1, 0, 0, 0, 0]);
+
+		const revision = head(owner, scope).turn_revision;
+		const stage = beginTurnStage(owner, scope, revision);
+		while (cleanTurnRows(owner, scope, stage)) {}
+		const retire = f.db
+			.prepare<{ position: Uint8Array; part: number }, []>(
+				"SELECT position,part FROM session_transcript_turns WHERE position=(SELECT position FROM session_transcript_turns WHERE part=20) ORDER BY part",
+			)
+			.all();
+		expect(retire.length).toBeGreaterThan(30);
+		const batches = [retire.slice(0, 15), retire.slice(15)].map((parts) => ({ retire: parts, insert: [] }));
+		for (const [i, batch] of batches.entries()) stageTurnBatch(owner, scope, stage, batch, i, now);
+		publishTurnStage(owner, scope, stage, { count: 2, bytes: 2 * kept.length, change: "gone", batches }, now);
+		let steps = 0;
+		for (; cleanTurnRows(owner, scope); steps++) {
+			expect(orphans()).toEqual(clean);
+			expect(found("kept")).toEqual([1, 1, 0, 0, 0, 0]);
+			expect(found("last")).toEqual([1, 1, 0, 0, 0, 0]);
+			expect(found("gone")).toEqual([0, 0, 0, 0, 0, 0]);
+		}
+		expect(steps).toBeGreaterThan(1);
+		drain(f.db);
+		expect(count("(SELECT count(*) FROM session_transcript_turns)")).toBe(8);
+		expectIndexEqualsRebuild(f);
+
+		while (deleteTurnRows(owner, scope)) expect(orphans()).toEqual(clean);
+		expect(orphans()).toEqual(clean);
+		expect(count(`(SELECT count(*) FROM fts_shard_members WHERE base='${BASE}')`)).toBe(0);
+	} finally {
+		f.handle.close();
+	}
+});
+
+function termCounts(db: Db, base: typeof BASE | typeof TEXT_BASE, agent: string): Map<string, number> {
+	const counts = new Map<string, number>();
+	const partitions = db
+		.prepare<{ id: number }, [string, string]>(
+			"SELECT id FROM fts_shard_keys WHERE base=? AND agent_id=? AND retired_generation IS NULL",
+		)
+		.all(base, agent);
+	for (const { id } of partitions) {
+		db.exec(`CREATE VIRTUAL TABLE temp.vocabulary USING fts5vocab(main,'${base}__admission_${id}','row')`);
+		for (const { term, cnt } of db
+			.prepare<{ term: string; cnt: number }, []>("SELECT term,cnt FROM temp.vocabulary")
+			.all())
+			counts.set(term, (counts.get(term) ?? 0) + cnt);
+		db.exec("DROP TABLE temp.vocabulary");
+	}
+	return counts;
+}
+
+test.each([1, 2, 3, 4, 5, 6, 7, 8])("random text %d counts and finds the same words in every form", (seed) => {
+	const f = fixture();
+	try {
+		let state = seed * 7919;
+		const random = (n: number) => {
+			state = (state * 1103515245 + 12345) % 2147483648;
+			return Math.floor((state / 2147483648) * n);
+		};
+		const pick = (list: readonly string[]) => list[random(list.length)] ?? "";
+		const letters = [
+			[..."abcdefgxyz0189"],
+			[..."éèñṡǆİßøﬁåЖѝωΣ"],
+			["e\u0301", "a\u0308\u0304", "o", "n\u0303", "\u0301"],
+			[..."東京都天気晴"],
+			[..."한글かなカナ"],
+			["🙂", "🚀", "👩‍👧", "a", "🎉b"],
+		];
+		const joints = [",", ".", "-", "_", "🙂", "。", "\u200b", "\u00a0", "/", "=", "\u0000"];
+		const word = () => {
+			const alphabet = letters[random(letters.length)] ?? [];
+			return Array.from({ length: 1 + random(random(12) ? 9 : 400) }, () => pick(alphabet)).join("");
+		};
+		const run = (bytes: number, joint: () => string) => {
+			const pieces: string[] = [];
+			for (let size = 0; size < bytes; ) {
+				const piece = `${word()}${joint()}`;
+				pieces.push(piece);
+				size += Buffer.byteLength(piece);
+			}
+			return pieces.join("");
+		};
+		const turns = Array.from({ length: 6 }, (_, i) => {
+			const body = Array.from({ length: 1 + random(3) }, () =>
+				random(3)
+					? run(20_000 + random(150_000), () => (random(40) ? pick(joints) : ""))
+					: run(random(40_000), () => (random(9) ? " " : "\n")),
+			).join(" ");
+			return `${i % 2 ? "Assistant" : "User"}: ${body}`;
+		});
+		turns.push(`User: ${pick(["a", "é", "東"]).repeat(90_000 + random(90_000))},last`);
+		const text = turns.join("\n");
+		insertHead(f.db, at("one", "bob"), text);
+		storeRows(f, at("one"), text);
+		drain(f.db, [TEXT_BASE]);
+		const parts = f.db
+			.prepare<{ content: string }, []>("SELECT content FROM session_transcript_turns ORDER BY position,part")
+			.all();
+		expect(parts.map(({ content }) => content).join("")).toBe(`\n${text}`);
+		const cuts = parts.flatMap(({ content }, i) => {
+			const edge = (part: string) => part.split(/[^\p{L}\p{M}\p{N}]+/u);
+			const left = edge(content).at(-1) ?? "";
+			const right = edge(parts[i + 1]?.content ?? "")[0] ?? "";
+			return [left, right, left + right];
+		});
+		const words = Array.from(
+			{ length: 40 },
+			() => text.slice(random(text.length)).split(/[^\p{L}\p{M}\p{N}]+/u)[1] ?? "",
+		);
+		const asked = [...cuts, ...words].filter((each) => each && each.length < 2000);
+		expect(cuts.some((each, i) => i % 3 === 0 && each && cuts[i + 1])).toBe(true);
+		const phrases = Array.from(
+			{ length: 20 },
+			() =>
+				Array.from(text.slice(random(text.length), text.length))
+					.slice(1, 40)
+					.join("")
+					.split(/[\s\0]+/)[0] ?? "",
+		).filter(Boolean);
+		const phraseAnswers = () => phrases.map((each) => search(f.handle, each));
+		const answers = (agent: string) => asked.map((each) => search(f.handle, each, local(agent)));
+		const pending = answers("alice");
+		const pendingPhrases = phraseAnswers();
+		drain(f.db);
+		expect(answers("alice")).toEqual(pending);
+		expect(phraseAnswers()).toEqual(pendingPhrases);
+		expect(pending.map(keys)).toEqual(answers("bob").map(keys));
+		const counted = termCounts(f.db, BASE, "alice");
+		expect(counted.size).toBeGreaterThan(50);
+		expect(counted).toEqual(termCounts(f.db, TEXT_BASE, "bob"));
+	} finally {
+		f.handle.close();
+	}
+});
+
 describe("scope", () => {
 	const visible = "User: the zephyrine plan\nAssistant: noted";
 

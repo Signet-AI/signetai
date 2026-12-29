@@ -1,42 +1,21 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{count, query, transcript};
-use crate::compartments::{TURNS_FTS, searchable_turn_sql, visible_turn_sql};
+use crate::compartments::{TURNS_FTS, visible_turn_sql};
 use crate::executor::Tx;
 use crate::isolation_contract::FtsBase;
 use crate::isolation_scope::ReadScope;
 use crate::isolation_search::fts_tables;
 use crate::read_scope::ScopePredicate;
-use crate::{Error, Params, Result, Value};
+use crate::turn_text::{uncut_text_sql, whole_words};
+use crate::{Error, Params, Result, Tokenizer, Value};
 
 const TERM_SATURATION: f64 = 1.2;
 const LENGTH_WEIGHT: f64 = 0.75;
 const MINIMUM_IDF: f64 = 1e-6;
 const TABLES_PER_QUERY: usize = 256;
 const MAX_UNINDEXED_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_UNINDEXED_PARTS: u64 = 65_536;
 const COPY_PART: i64 = 0;
-const DIACRITICS: [(char, &str); 19] = [
-    ('a', "àáâãäåāăą"),
-    ('c', "çćĉċč"),
-    ('d', "ď"),
-    ('e', "èéêëēĕėęě"),
-    ('g', "ĝğġģ"),
-    ('h', "ĥ"),
-    ('i', "ìíîïĩīĭį"),
-    ('j', "ĵ"),
-    ('k', "ķ"),
-    ('l', "ĺļľ"),
-    ('n', "ñńņň"),
-    ('o', "òóôõöōŏőơ"),
-    ('r', "ŕŗř"),
-    ('s', "śŝşš"),
-    ('t', "ţť"),
-    ('u', "ùúûüũūŭůűųư"),
-    ('w', "ŵ"),
-    ('y', "ýÿŷ"),
-    ('z', "źżž"),
-];
 
 pub(super) struct Found {
     pub head: i64,
@@ -66,6 +45,64 @@ type Turns = HashMap<i64, Mentions>;
 
 fn saturated(times: f64, damping: f64) -> f64 {
     times / (times + damping)
+}
+
+struct Phrase {
+    tokens: Vec<Vec<u8>>,
+    begun: Vec<usize>,
+    times: u32,
+}
+
+pub(super) fn tokens(tokenizer: &mut dyn Tokenizer, text: &str) -> Result<Vec<Vec<u8>>> {
+    let mut tokens = Vec::new();
+    tokenizer.tokenize(text, &mut |token, _| {
+        tokens.push(token.to_vec());
+        true
+    })?;
+    Ok(tokens)
+}
+
+impl Phrase {
+    fn new(tokenizer: &mut dyn Tokenizer, word: &str) -> Result<Self> {
+        Ok(Self {
+            tokens: tokens(tokenizer, word)?,
+            begun: Vec::new(),
+            times: 0,
+        })
+    }
+
+    fn advance(&mut self, token: &[u8]) {
+        let Self {
+            tokens,
+            begun,
+            times,
+        } = self;
+        if !tokens.is_empty() {
+            begun.push(0);
+        }
+        begun.retain_mut(|at| {
+            if tokens[*at] != token {
+                return false;
+            }
+            *at += 1;
+            let complete = *at == tokens.len();
+            *times += u32::from(complete);
+            !complete
+        });
+    }
+}
+
+fn count_phrases(tokenizer: &mut dyn Tokenizer, text: &str, phrases: &mut [Phrase]) -> Result<()> {
+    tokenizer.tokenize(text, &mut |token, _| {
+        for phrase in &mut *phrases {
+            phrase.advance(token);
+        }
+        true
+    })?;
+    for phrase in phrases {
+        phrase.begun.clear();
+    }
+    Ok(())
 }
 
 fn invalid() -> Error {
@@ -321,68 +358,52 @@ impl Search<'_> {
         );
         let size = query(
             tx,
-            &format!("SELECT count(*) parts,sum(octet_length(p.content)) bytes {source}"),
+            &format!("SELECT sum(octet_length(p.content)) bytes {source}"),
             &self.filter.params,
         )?;
-        let parts = count(&size, "parts");
-        if parts > MAX_UNINDEXED_PARTS || count(&size, "bytes") > MAX_UNINDEXED_BYTES {
+        let bytes = count(&size, "bytes");
+        if bytes > MAX_UNINDEXED_BYTES {
             return Err(Error::Conflict("fts_shard_repair_pending".into()));
         }
-        if parts == 0 {
+        if bytes == 0 {
             return Ok(found);
         }
-        let phrases = words
+        let mut tokenizer = tx.tokenizer()?;
+        let mut phrases = words
             .iter()
-            .map(|(word, _)| tokens(word))
+            .map(|(word, _)| Phrase::new(tokenizer.as_mut(), word))
             .collect::<Result<Vec<_>>>()?;
+        let mut mention = |row: &[Value], text: &str| -> Result<()> {
+            count_phrases(tokenizer.as_mut(), text, &mut phrases)?;
+            for (phrase, turns) in phrases.iter_mut().zip(&mut found) {
+                let times = std::mem::take(&mut phrase.times);
+                if times > 0 {
+                    self.mention(turns, row, f64::from(times))?;
+                }
+            }
+            Ok(())
+        };
+        let mut cut_parts: Vec<Vec<Value>> = Vec::new();
         tx.query_each(
             &format!(
                 "SELECT t.rowid,p.id,t.content_bytes,{} {source}",
-                searchable_turn_sql("p")
+                uncut_text_sql("p")
             ),
             Params::Positional(&self.filter.params),
             &mut |_, row| {
-                let text = tokens(row.get(3).and_then(Value::as_str).unwrap_or_default())?;
-                for (phrase, turns) in phrases.iter().zip(&mut found) {
-                    if phrase.is_empty() {
-                        continue;
-                    }
-                    let times = text
-                        .windows(phrase.len())
-                        .filter(|window| window == phrase)
-                        .count();
-                    if times > 0 {
-                        self.mention(turns, row, times as f64)?;
-                    }
+                match row.get(3) {
+                    Some(Value::Null) => cut_parts.push(row.to_vec()),
+                    text => mention(row, text.and_then(Value::as_str).ok_or_else(invalid)?)?,
                 }
                 Ok(true)
             },
         )?;
+        for row in cut_parts {
+            let text = whole_words(tx, integer(&row, 1)?)?;
+            mention(&row, &text)?;
+        }
         Ok(found)
     }
-}
-
-fn plain(letter: char) -> char {
-    if letter.is_ascii() {
-        return letter;
-    }
-    DIACRITICS
-        .iter()
-        .find(|(_, marked)| marked.contains(letter))
-        .map_or(letter, |(plain, _)| *plain)
-}
-
-pub(super) fn tokens(text: &str) -> Result<Vec<String>> {
-    Ok(super::evidence::words()?
-        .find_iter(text)
-        .map(|word| {
-            word.as_str()
-                .chars()
-                .flat_map(char::to_lowercase)
-                .map(plain)
-                .collect()
-        })
-        .collect())
 }
 
 pub(super) fn rank(
@@ -475,19 +496,4 @@ pub(super) fn rank(
                 .filter(|_| head > 0),
         })
         .collect())
-}
-
-pub(super) fn part_text(tx: &mut Tx<'_>, part: i64) -> Result<String> {
-    let rows = query(
-        tx,
-        &format!(
-            "SELECT {} body FROM session_transcript_turns p WHERE p.id=?",
-            searchable_turn_sql("p")
-        ),
-        &[part.into()],
-    )?;
-    rows.first("body")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(invalid)
 }
