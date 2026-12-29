@@ -88,9 +88,9 @@ describe("cross-agent hook notifications", () => {
 				agentId: "beta",
 				sessionKey,
 			});
-		expect(collect("sess-gone")?.inject).not.toContain("Addressed to session");
+		expect(collect("sess-gone")?.inject).not.toContain("Sent to session");
 		removeAgentPresence("sess-gone", "beta");
-		expect(collect("sess-next")?.inject).toContain("Addressed to session sess-gone, which is not active.");
+		expect(collect("sess-next")?.inject).toContain("Sent to session sess-gone, not to this one.");
 	});
 
 	it("neutralizes control characters in peer content and sender labels", async () => {
