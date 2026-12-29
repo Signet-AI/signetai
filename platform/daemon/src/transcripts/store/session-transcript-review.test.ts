@@ -49,13 +49,6 @@ afterEach(async () => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-async function purge(key: string) {
-	const input = { agentId: "review", sessionKey: key, hard: false, changedBy: "test" };
-	let result = await deleteSessionTranscript(input);
-	for (let i = 0; result.status === "pending" && i < 20; i++) result = await deleteSessionTranscript(input);
-	return result;
-}
-
 async function deleted(key: string, live = false): Promise<void> {
 	await upsertSessionTranscriptAsync(
 		key,
@@ -258,7 +251,9 @@ test("lease expiry returns retryable pending while a slow summary writer drains"
 		release.resolve("A slow summary was recorded.");
 		await writer;
 	}
-	expect(await purge(key)).toMatchObject({ status: "complete" });
+	expect(
+		await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" }),
+	).toMatchObject({ status: "complete" });
 }, 30_000);
 
 test("journal allocation follows the last owner high-water despite a backward clock", async () => {
@@ -765,7 +760,7 @@ test("receipt count remains authoritative when positional rows extend past its b
 		"review",
 		"2020-01-01T00:00:00.000Z",
 	);
-	await purge(key);
+	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
 	await getDbAccessor().withWriteTxAsync((db) =>
 		db
@@ -793,7 +788,7 @@ test("a source read with its tool output is matched to receipts written without 
 		"review",
 		"2020-01-01T00:00:00.000Z",
 	);
-	await purge(key);
+	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
 	const output = { type: "tool_result", tool_use_id: "toolu_1", content: "output" };
 	const rawTranscript = [
 		[output, { type: "text", text: "first" }],
@@ -887,7 +882,7 @@ test("partial deletion reimports the same source fingerprint and retains its new
 test("filtered imports preserve system tool unknown roles and literal User lines", async () => {
 	const key = "message-roles";
 	await upsertSessionTranscriptAsync(key, "User: old", "codex", null, "review", "2020-01-01T00:00:00.000Z");
-	await purge(key);
+	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
 	const { signetExportV1Adapter } = await import("../import/adapter");
 	const { buildCompletedTranscriptCommit, commitCompletedTranscriptBatchInTx } = await import("../import/commit");
@@ -941,8 +936,7 @@ test("journaled lifecycle intent survives restart and a backward clock", () => {
 	`;
 	const phases = [
 		`await upsertSessionTranscriptAsync(input.sessionKey, "User: old", "codex", null, input.agentId, "2020-01-01T00:00:00.000Z");
-		const purge = { ...input, hard: false, changedBy: "test", live: { harness: "codex", project: null } };
-		for (let i = 0; i < 20 && (await deleteSessionTranscript(purge)).status === "pending"; i++) {}
+		await deleteSessionTranscript({ ...input, hard: false, changedBy: "test", live: { harness: "codex", project: null } });
 		const owner = await getDbOwnerForAccessor(getDbAccessor());
 		Date.now = () => clock() + 60_000;
 		try { await withTranscriptLifecycleIntents({ ...input, action: "end" }, async () => { throw new Error("offline"); }); } catch (error) { if (error.message !== "offline") throw error; }
@@ -1248,7 +1242,7 @@ test("positional replay removes only the deleted prefix, not repeated new turns"
 	for (const replay of [true, false]) {
 		const key = `repeated-ok-${replay}`;
 		await upsertSessionTranscriptAsync(key, "User: old\nUser: ok", "codex", null, "review", "2020-01-01T00:00:00.000Z");
-		await purge(key);
+		await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
 		await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
 		const transcript = replay ? "User: old\nUser: ok\nUser: ok" : "User: ok";
 		await upsertSessionTranscriptAsync(key, transcript, "codex", null, "review", new Date().toISOString());
@@ -1272,7 +1266,7 @@ test("successive deletions retain positional receipts without rejecting new live
 	const lifecycle = (action: "start" | "end") =>
 		updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action });
 	await upsertSessionTranscriptAsync(key, "User: first", "codex", null, "review", "2020-01-01T00:00:00.000Z");
-	await purge(key);
+	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
 	expect(await lifecycle("start")).toMatchObject({ generation: 2 });
 	await upsertSessionTranscriptAsync(
 		key,
@@ -1293,7 +1287,7 @@ test("successive deletions retain positional receipts without rejecting new live
 			userMessage: "late after end",
 		}),
 	).toBe(false);
-	await purge(key);
+	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
 	expect(await lifecycle("start")).toMatchObject({ generation: 3 });
 	await upsertSessionTranscriptAsync(
 		key,
@@ -1389,16 +1383,13 @@ test("inline transcript deletion uses the write handle rather than the read faca
 		if (prior === undefined) delete process.env.SIGNET_DB_OWNER_WORKER;
 		else process.env.SIGNET_DB_OWNER_WORKER = prior;
 	}
-	const submit = () =>
-		owner.submit<{ status: string }>(
-			{
-				kind: "session_transcript_delete",
-				input: { basePath: root, agentId: "review", sessionKey: "inline-write", hard: false, changedBy: "test" },
-			},
-			{ operation: "test.inline-delete", lane: "write", deadlineMs: 2000 },
-		).result;
-	let result = await submit();
-	for (let i = 0; result.status === "pending" && i < 20; i++) result = await submit();
+	const result = await owner.submit(
+		{
+			kind: "session_transcript_delete",
+			input: { basePath: root, agentId: "review", sessionKey: "inline-write", hard: false, changedBy: "test" },
+		},
+		{ operation: "test.inline-delete", lane: "write", deadlineMs: 2000 },
+	).result;
 	expect(result).toMatchObject({ status: "complete" });
 	expect(await getStoredSessionTranscriptInfoAsync("inline-write", "review")).toBeUndefined();
 });
@@ -1490,7 +1481,7 @@ test.each([true, false])("reimport admits repeated new turns with replay=%s", as
 		"review",
 		"2020-01-01T00:00:00.000Z",
 	);
-	await purge(key);
+	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
 	const { signetExportV1Adapter } = await import("../import/adapter");
 	const { buildCompletedTranscriptCommit, commitCompletedTranscriptBatchInTx } = await import("../import/commit");
@@ -1566,7 +1557,7 @@ test("post-watermark records survive a matching deleted prefix", async () => {
 	const key = "fresh-dated-prefix";
 	const transcript = "User: hello\nAssistant: hi";
 	await upsertSessionTranscriptAsync(key, transcript, "claude-code", null, "review", "2020-01-01T00:00:00.000Z");
-	await purge(key);
+	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
 	const timestamp = new Date(Date.now() + 1000).toISOString();
 	const raw = [

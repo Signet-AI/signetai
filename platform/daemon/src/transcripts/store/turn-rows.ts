@@ -547,13 +547,12 @@ export function deleteTurnRows(db: TurnDb, scope: TurnScope): boolean {
 	return db.transaction(() => {
 		const head = readCleanupHead(db, scope);
 		if (!head || head.turn_storage === 0) return false;
-		if (head.turn_storage === 1 || head.turn_staging !== null) {
+		if (head.turn_storage === 1 || head.turn_staging !== null)
 			db.prepare(
 				`UPDATE session_transcripts SET turn_storage=2,turn_revision=turn_revision+1,turn_staging=NULL,turn_count=0,content_bytes=0 WHERE ${SCOPE}`,
 			).run(...args(scope));
-			return true;
-		}
-		if (cleanParts(db, scope, "position", "1", [])) return true;
+		cleanParts(db, scope, "position", "1", []);
+		if (db.prepare(`SELECT 1 FROM session_transcript_turns WHERE ${KEY} LIMIT 1`).get(...key(scope))) return true;
 		db.prepare(`DELETE FROM session_transcripts WHERE ${SCOPE}`).run(...args(scope));
 		return false;
 	})();

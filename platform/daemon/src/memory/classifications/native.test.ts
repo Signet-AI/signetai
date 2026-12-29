@@ -365,7 +365,7 @@ describe("classification transitions", () => {
 					for (const [i, step] of steps.entries()) {
 						if (i === cut) {
 							if (action === "purge") {
-								expect(deleteTurnRows(db, scope)).toBe(true);
+								expect(deleteTurnRows(db, scope)).toBe(false);
 								expect(() => readTranscriptPage(db, scope, i <= 4 ? 1 : cancel ? 3 : 2, "forward", 1024, null)).toThrow(
 									StaleTranscriptWrite,
 								);

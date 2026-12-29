@@ -3886,11 +3886,7 @@ describe("transcript capture worker", () => {
 		const line = (role: string, content: unknown): string => JSON.stringify({ message: { role, content } });
 		const output = (content: string) => ({ type: "tool_result", tool_use_id: "toolu_1", content });
 		await upsertSessionTranscriptAsync(session, stored, "claude-code", null, "agent-a", "2020-01-01T00:00:00.000Z");
-		const purge = { agentId: "agent-a", sessionKey: session, hard: false, changedBy: "test" };
-		let deletion = await deleteSessionTranscript(purge);
-		for (let pass = 0; deletion.status === "pending" && pass < 30; pass++)
-			deletion = await deleteSessionTranscript(purge);
-		expect(deletion.status).toBe("complete");
+		await deleteSessionTranscript({ agentId: "agent-a", sessionKey: session, hard: false, changedBy: "test" });
 		await updateTranscriptLifecycle({ agentId: "agent-a", sessionKey: session, action: "start" });
 		writeFileSync(
 			source,

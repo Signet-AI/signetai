@@ -176,7 +176,7 @@ for (const writer of ["append", "delete", "merge"])
 					expect(f.render()).toBe("User: q\nAssistant: one\nnew evidence\nUser: live\nAssistant: next");
 				} else if (writer === "delete") {
 					deleteTurnRows(f.owner, scope);
-					expect(() => f.render()).toThrow(StaleTranscriptWrite);
+					expect(() => f.render(stage.revision)).toThrow(StaleTranscriptWrite);
 					while (deleteTurnRows(f.owner, scope)) {}
 					expect(readTurnHead(f.owner, scope)).toBeUndefined();
 				} else {

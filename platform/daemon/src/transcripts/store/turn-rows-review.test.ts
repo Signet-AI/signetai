@@ -161,8 +161,9 @@ test("cleanup using an active stage token cannot erase its staged batch", () => 
 for (const name of ["cleanup", "purge"] as const) {
 	test(`${name} refuses a stale compartment instead of reporting completion`, () => {
 		const f = fixture();
+		const text = Array.from({ length: 30 }, () => "User: retain").join("\n");
 		try {
-			f.merge("User: retain");
+			f.merge(text);
 			f.db.exec(
 				"INSERT INTO compartments(id,key) VALUES(42,'review'); UPDATE session_transcripts SET compartment_id=42 WHERE agent_id='alice'",
 			);
@@ -171,7 +172,7 @@ for (const name of ["cleanup", "purge"] as const) {
 			const head = readTurnHead(f.owner, classified);
 			if (!head) throw new Error("Missing relabeled head");
 			expect(readTranscriptPage(f.owner, classified, head.turn_revision, "forward", 1024, null).bytes.toString()).toBe(
-				"User: retain",
+				text.split("\n").slice(0, BATCH_ROWS).join("\n"),
 			);
 			expect(deleteTurnRows(f.owner, classified)).toBe(true);
 			expect(readTurnHead(f.owner, classified)?.turn_revision).toBe(head.turn_revision + 1);

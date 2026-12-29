@@ -303,7 +303,7 @@ describe("scope", () => {
 				"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('session','classified','alice','cls_hidden')",
 			);
 			storeRows(f, at("classified", "alice", 41), secret, "/q");
-			storeRows(f, at("purging"), secret, "/p");
+			storeRows(f, at("purging"), Array.from({ length: 30 }, () => secret).join("\n"), "/p");
 			drain(f.db);
 			expect(deleteTurnRows(f.owner, at("purging"))).toBe(true);
 			expect(answers()).toEqual(before);
