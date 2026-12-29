@@ -1,5 +1,13 @@
 import type { ParsedSkillInvocation } from "@signet/core";
 import type { TranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
+import type { TranscriptReadPin, TranscriptReadRequest, TranscriptReadResult } from "../store/transcript-reader";
+import type { Batch, Plan } from "../store/turn-rows";
+
+export type TurnPlanMessage =
+	| { readonly kind: "read"; readonly request: Exclude<TranscriptReadRequest, { action: "metadata" }> }
+	| { readonly kind: "batch"; readonly batch: Batch; readonly index: number };
+export type TurnPlanExchange = (message: TurnPlanMessage) => Promise<TranscriptReadResult | undefined>;
+export type TurnPlanResult = Omit<Plan, "batches"> & { readonly batchCount: number };
 
 export const CONTENT_COMPUTE_INLINE_CHARS = 1 << 20;
 const DETACHED_STRING_CHARS = 64 * 1024;
@@ -51,6 +59,7 @@ export type ContentComputeRequest =
 	  }
 	| { readonly op: "snapshot"; readonly raw: string; readonly transcript: string }
 	| { readonly op: "write-snapshot"; readonly input: CanonicalSnapshotInput }
+	| { readonly op: "plan-turn-snapshot"; readonly pin: TranscriptReadPin; readonly snapshot: string }
 	| {
 			readonly op: "artifact";
 			readonly transcript: string;
@@ -72,6 +81,7 @@ export interface ContentComputeResults {
 	readonly normalize: NormalizedTranscript;
 	readonly snapshot: { readonly snapshot: string; readonly sourceFormat: TranscriptSourceFormat };
 	readonly "write-snapshot": { readonly text: string | null };
+	readonly "plan-turn-snapshot": TurnPlanResult;
 	readonly artifact: { readonly content: string; readonly contentSha256: string; readonly memorySentence: string };
 	readonly skills: TranscriptSkillScan;
 	readonly "skills-content": TranscriptSkillScan;
@@ -121,6 +131,7 @@ export function plainValueChars(value: unknown, limit: number): number | null {
 export function contentComputeChars(request: ContentComputeRequest): number {
 	switch (request.op) {
 		case "source":
+		case "plan-turn-snapshot":
 			return Number.POSITIVE_INFINITY;
 		case "normalize":
 			return request.raw.length + (request.transcript?.length ?? 0);

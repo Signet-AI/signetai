@@ -8,6 +8,8 @@ import {
 	stringFields,
 	stringFrame,
 	type ContentComputeRequest,
+	type TurnPlanMessage,
+	type TurnPlanExchange,
 } from "./compute";
 
 type Incoming =
@@ -18,18 +20,36 @@ type Incoming =
 			readonly token: string;
 			readonly holder: { request: ContentComputeRequest };
 	  }
+	| { readonly kind: "exchange-result"; readonly id: number; readonly value: Awaited<ReturnType<TurnPlanExchange>> }
 	| { readonly kind: "cancel" };
 
 const port = parentPort;
 if (!port) throw new Error("Content compute requires a worker thread");
 const received = new Map<number, string[]>();
 const cancelled = new AbortController();
+const waiting = new Map<number, (value: Awaited<ReturnType<TurnPlanExchange>>) => void>();
+
+function exchange(id: number, message: TurnPlanMessage): ReturnType<TurnPlanExchange> {
+	return new Promise((resolve) => {
+		waiting.set(id, resolve);
+		port?.postMessage({ id, kind: "exchange", message });
+	});
+}
 
 async function run(id: number, token: string, holder: { request: ContentComputeRequest }): Promise<void> {
 	try {
 		attachLargeStrings(holder, token, received.get(id) ?? []);
 		received.delete(id);
-		const value = await runContentCompute(holder.request, cancelled.signal);
+		const request = holder.request;
+		const value =
+			request.op === "plan-turn-snapshot"
+				? await (await import("./turn-plan")).computeTurnSnapshotPlan(
+						request.pin,
+						request.snapshot,
+						(message) => exchange(id, message),
+						cancelled.signal,
+					)
+				: await runContentCompute(request, cancelled.signal);
 		const strings: string[] = [];
 		const replyToken = `\u0000content-compute:${randomUUID()}:`;
 		const result = detachLargeStrings({ result: value }, replyToken, strings);
@@ -52,6 +72,12 @@ async function run(id: number, token: string, holder: { request: ContentComputeR
 port.on("message", (message: Incoming) => {
 	if (message.kind === "cancel") {
 		cancelled.abort();
+		return;
+	}
+	if (message.kind === "exchange-result") {
+		const resolve = waiting.get(message.id);
+		waiting.delete(message.id);
+		resolve?.(message.value);
 		return;
 	}
 	if (message.kind === "strings") {

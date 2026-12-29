@@ -6,7 +6,12 @@ import { BATCH_BYTES, PART_MIN_BYTES } from "./turn-parts";
 import {
 	type PartKey,
 	readTranscriptPage,
+	readTurnKeys,
+	readTurnParts,
 	seekTranscriptByte,
+	StaleTranscriptWrite,
+	type StoredPart,
+	type TurnKey,
 	type TurnDb,
 	type TurnScope,
 	visibleTurnSql,
@@ -219,9 +224,12 @@ export function seekPinnedTranscriptByte(db: TurnDb, pin: TranscriptReadPin, ski
 }
 
 type WireCursor = number | (Omit<RowCursor, "position"> & { position: string });
+export type WirePosition<T extends { position: Uint8Array }> = Omit<T, "position"> & { position: string };
 
 export type TranscriptReadRequest =
 	| { action: "metadata"; agentId: string; sessionKey: string; alias?: string }
+	| { action: "keys"; pin: TranscriptReadPin; after: string | null }
+	| { action: "parts"; pin: TranscriptReadPin; after: WirePosition<PartKey> | null }
 	| { action: "page"; pin: TranscriptReadPin; direction: Direction; limit: number; cursor: WireCursor | null };
 
 function encodeCursor(cursor: PageCursor | null): WireCursor | null {
@@ -236,18 +244,46 @@ function decodeCursor(cursor: WireCursor | null): PageCursor | null {
 		: cursor;
 }
 
-type ReadResult =
+export type TranscriptReadResult =
 	| { action: "metadata"; metadata: TranscriptMetadata | undefined }
+	| { action: "keys"; keys: WirePosition<TurnKey>[] }
+	| { action: "parts"; parts: WirePosition<StoredPart>[] }
 	| { action: "page"; bytes: string; cursor: WireCursor | null }
 	| { action: "changed" };
 
-export function executeTranscriptRead(db: TurnDb, request: TranscriptReadRequest): ReadResult {
+function encodePosition<T extends { position: Uint8Array }>(value: T): WirePosition<T> {
+	return { ...value, position: Buffer.from(value.position).toString("hex") };
+}
+
+export function executeTranscriptRead(db: TurnDb, request: TranscriptReadRequest): TranscriptReadResult {
 	if (request.action === "metadata")
 		return {
 			action: "metadata",
 			metadata: readTranscriptMetadata(db, request.agentId, request.sessionKey, request.alias),
 		};
 	try {
+		if (request.action === "keys" || request.action === "parts") {
+			return db.transaction(() => {
+				const { pin, after } = request;
+				requirePin(db, pin);
+				if (pin.mode !== 1) throw new TypeError("Expected row-backed transcript");
+				if (request.action === "keys") {
+					const cursor = typeof after === "string" ? Buffer.from(after, "hex") : null;
+					return {
+						action: "keys" as const,
+						keys: readTurnKeys(db, pin.scope, pin.revision, cursor).map(encodePosition),
+					};
+				}
+				const cursor =
+					after !== null && typeof after !== "string"
+						? { ...after, position: Buffer.from(after.position, "hex") }
+						: null;
+				return {
+					action: "parts" as const,
+					parts: readTurnParts(db, pin.scope, pin.revision, cursor).map(encodePosition),
+				};
+			})();
+		}
 		const page = readPinnedTranscriptPage(
 			db,
 			request.pin,
@@ -257,13 +293,13 @@ export function executeTranscriptRead(db: TurnDb, request: TranscriptReadRequest
 		);
 		return { action: "page", bytes: Buffer.from(page.bytes).toString("base64"), cursor: encodeCursor(page.cursor) };
 	} catch (error) {
-		if (error instanceof TranscriptReadChanged) return { action: "changed" };
+		if (error instanceof TranscriptReadChanged || error instanceof StaleTranscriptWrite) return { action: "changed" };
 		throw error;
 	}
 }
 
 export function transcriptPageReader(
-	read: (request: TranscriptReadRequest) => Promise<ReadResult>,
+	read: (request: TranscriptReadRequest) => Promise<TranscriptReadResult>,
 	pin: TranscriptReadPin,
 ) {
 	return async (direction: Direction, limit: number, cursor: PageCursor | null): Promise<Page> => {
