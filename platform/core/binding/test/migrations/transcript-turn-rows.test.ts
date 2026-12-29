@@ -64,14 +64,14 @@ test.each([null, 42])("two FTS bases return one copy through conversion in compa
 			JOIN session_transcripts h ON h.rowid=${legacy}.rowid
 			WHERE ${legacy} MATCH 'zephyrine' AND h.turn_storage=0 AND h.agent_id='alice' AND h.compartment_id IS ?
 			UNION ALL
-			SELECT h.session_key FROM session_transcript_turns_fts
+			SELECT t.content as session_key FROM session_transcript_turns_fts
 			JOIN session_transcript_turns t ON t.id=session_transcript_turns_fts.rowid
 			JOIN session_transcripts h ON h.agent_id=t.agent_id AND h.session_key=t.session_key
-			WHERE session_transcript_turns_fts MATCH 'zephyrine' AND h.turn_storage=1 AND h.agent_id='alice' AND h.compartment_id IS ? AND t.compartment_id IS h.compartment_id AND t.revision<=h.turn_revision AND (t.retired IS NULL OR t.retired>h.turn_revision)
+			WHERE session_transcript_turns_fts MATCH 'zephyrine' AND h.turn_storage=1 AND h.agent_id='alice' AND h.compartment_id IS ? AND t.compartment_id IS h.compartment_id AND t.revision<=h.turn_revision AND t.revision<>h.turn_canceled AND (t.retired IS NULL OR t.retired>h.turn_revision OR t.retired=h.turn_canceled)
 		`)
 				.all(audience, audience);
-		const check = () => {
-			expect(hits(compartment)).toEqual([{ session_key: "session" }]);
+		const check = (visible = "session") => {
+			expect(hits(compartment)).toEqual([{ session_key: visible }]);
 			expect(hits(compartment === null ? 42 : null)).toEqual([]);
 		};
 		check();
@@ -82,7 +82,15 @@ test.each([null, 42])("two FTS bases return one copy through conversion in compa
 		db.exec(
 			"UPDATE session_transcripts SET turn_storage=1,content='' WHERE agent_id='alice' AND session_key='session'",
 		);
-		check();
+		check("zephyrine transcript");
+		db.prepare(`INSERT INTO session_transcript_turns(agent_id,session_key,compartment_id,position,revision,content)
+			VALUES('alice','session',?,x'81',1,'zephyrine staged')`).run(compartment);
+		db.exec("UPDATE session_transcript_turns SET retired=1 WHERE position=x'80'");
+		check("zephyrine transcript");
+		db.exec("UPDATE session_transcripts SET turn_revision=2,turn_canceled=1 WHERE session_key='session'");
+		check("zephyrine transcript");
+		db.exec("UPDATE session_transcripts SET turn_canceled=0 WHERE session_key='session'");
+		check("zephyrine staged");
 		expect(db.prepare(`SELECT rowid FROM ${legacy} WHERE ${legacy} MATCH 'zephyrine'`).all()).toEqual([]);
 	} finally {
 		handle.close();
