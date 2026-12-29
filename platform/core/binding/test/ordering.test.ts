@@ -534,7 +534,7 @@ test("dispatcher mutations replay once and bind receipts to payload identity", (
 		assert.equal(typeof fixture, "function", `A replay fixture is required for ${operation.name}`);
 		if (fixture === undefined) throw new Error(operation.name);
 		if (operation.name === "offline.importChunk" || operation.name === "offline.importCommit") {
-			verifyImportReplay(operation.name, index);
+			verifyImportReplay(workspace(), operation.name, index);
 			continue;
 		}
 		const requestId = `enumerated-${index}`;
