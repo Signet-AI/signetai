@@ -2848,6 +2848,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			results.push({
 				id: txResult.memoryId,
 				status: txResult.status,
+				error: txResult.status === "not_found" && mutationScope.sql.length > 0 ? "Not found" : undefined,
 				currentVersion: txResult.currentVersion,
 				newVersion: txResult.newVersion,
 				duplicateMemoryId: txResult.duplicateMemoryId,
