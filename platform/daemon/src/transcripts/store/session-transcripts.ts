@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 
 import { dirname, join } from "node:path";
 import { resolveWorkspaceLayout, redactCredentials } from "@signet/core";
+import { finishDeletionPass, recordDeletionFailure } from "./deletion-failures";
 import { FENCE_HASHES, FENCE_REWIND } from "../content/deletion-fence";
 import type { DeletionFenceStep } from "../content/compute";
 import {
@@ -643,15 +644,13 @@ export async function resumeSessionTranscriptDeletions(accessor: DbAccessor, aft
 		try {
 			await resumeSessionTranscriptDeletion(row, row.request);
 		} catch (error) {
-			logger.warn("transcripts", "Transcript deletion could not resume", {
-				agentId: row.agent_id,
-				sessionKey: row.session_key,
-				error: error instanceof Error ? error.message : String(error),
-			});
+			recordDeletionFailure(row.agent_id, row.session_key, error);
 		}
 		if (++resumed === 4) return after;
 	}
-	return rows.length < 24 ? null : after;
+	if (rows.length === 24) return after;
+	finishDeletionPass();
+	return null;
 }
 
 function deletionCounts(value: string): Record<string, number> {

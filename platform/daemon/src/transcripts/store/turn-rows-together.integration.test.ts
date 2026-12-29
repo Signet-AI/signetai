@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
 import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
 import {
@@ -9,11 +9,13 @@ import {
 import { closeDbAccessor, getDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import type { DbOwnerRequest } from "../../db/owner/protocol";
 import { dbOwnerCleanTurnRows, dbOwnerConvertTranscript } from "../../db/owner/runtime";
+import { logger } from "../../runtime/logging/logger";
 import { createProviderTracker } from "../../telemetry/diagnostics/diagnostics";
 import { startMaintenanceWorker } from "../../workers/maintenance";
 import { stopContentCompute } from "../content/client";
 import { isPublish, rowOwner } from "../capture/fixtures/row-owner";
 import { buildCompletedTranscriptCommit } from "../import/commit";
+import { getTranscriptHealthReport } from "./health";
 import { canonicalSessionText, type TranscriptTurn } from "./jsonl";
 import { purgeSessionTranscript } from "./purge";
 import { convertTranscript } from "./turn-conversion";
@@ -470,11 +472,22 @@ test("after a restart with an open conversion, import stage, first capture stage
 	expect((await rows.text(converted)) === long).toBe(true);
 	for (const hidden of [deleting, imported, capturing]) expect(await rows.text(hidden)).toBeUndefined();
 	await rows.recover();
+	const warned = spyOn(logger, "warn");
 	const worker = startMaintenance();
 	try {
 		await until(async () => JSON.stringify(await storage()) === '[{"session_key":"converting","turn_storage":1}]');
+		const failures = async (agentId: string | null) =>
+			(await getTranscriptHealthReport(getDbAccessor(), rows.root, agentId)).deletions.cannotResume;
+		expect(await Promise.all(["agent-a", "agent-b", null].map(failures))).toEqual([1, 0, 1]);
+		await Bun.sleep(2500);
+		expect(warned.mock.calls.filter(([, message]) => message === "Transcript deletion could not resume")).toHaveLength(
+			1,
+		);
+		await rows.run("DELETE FROM session_transcript_deletions WHERE session_key='broken'");
+		await until(async () => (await failures(null)) === 0);
 	} finally {
 		worker.stop();
+		warned.mockRestore();
 	}
 	expect((await rows.text(converted)) === long).toBe(true);
 	expect(await rows.all("SELECT phase,blocked FROM session_transcript_deletions WHERE session_key='deleting'")).toEqual(
