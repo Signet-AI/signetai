@@ -166,7 +166,7 @@ fn require_workspace_maintenance(header: &DomainWriteHeader) -> Result<()> {
             DomainActor::Principal {
                 principal: crate::isolation_contract::IsolationPrincipal::Local {}
             },
-            DomainTarget::Workspace {},
+            DomainTarget::Workspace,
         )
     ) {
         return Err(Error::Isolation(IsolationErrorCode::Permission));
