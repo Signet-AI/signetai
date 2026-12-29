@@ -2070,7 +2070,7 @@ describe("direct transcript regressions", () => {
 					}),
 				)}\n`,
 			);
-			return await writeCanonicalTranscriptFromSnapshot({
+			const written = await writeCanonicalTranscriptFromSnapshot({
 				basePath: TEST_DIR,
 				agentId: "default",
 				harness: "claude-code",
@@ -2080,6 +2080,7 @@ describe("direct transcript regressions", () => {
 				rawTranscript: transcript,
 				transcript,
 			});
+			return written?.text ?? null;
 		};
 		const source = "User: source prompt\nAssistant: source reply";
 		expect(await snapshot(source)).toBe(`${source}\nAssistant: ${message}`);

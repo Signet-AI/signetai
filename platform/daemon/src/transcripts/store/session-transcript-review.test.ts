@@ -657,15 +657,17 @@ test("deletion uses the longest matching harness prefix and preserves other scop
 		const key = index === 0 ? "multi-harness" : "session:multi-harness";
 		const transcript = `User: shared review\n${index === 0 ? "" : "Assistant: longer deleted prefix\n"}Assistant: fresh ${harness}`;
 		expect(
-			await writeCanonicalTranscriptFromSnapshot({
-				basePath: root,
-				agentId: "review",
-				harness,
-				sessionKey: key,
-				transcript,
-				rawTranscript: transcript,
-				capturedAt: new Date().toISOString(),
-			}),
+			(
+				await writeCanonicalTranscriptFromSnapshot({
+					basePath: root,
+					agentId: "review",
+					harness,
+					sessionKey: key,
+					transcript,
+					rawTranscript: transcript,
+					capturedAt: new Date().toISOString(),
+				})
+			)?.text,
 		).toBe(`Assistant: fresh ${harness}`);
 	}
 });
@@ -1311,7 +1313,7 @@ test("a resumed snapshot stores only new undated records in the row and canonica
 		transcript,
 		capturedAt: new Date().toISOString(),
 	});
-	expect(output).toBe("Assistant: new reply");
+	expect(output?.text).toBe("Assistant: new reply");
 	const records = readFileSync(canonicalTranscriptPath(root, "claude-code"), "utf8");
 	expect(records).not.toContain("deleted turn");
 	expect(records).toContain("new reply");
@@ -1327,15 +1329,17 @@ test("positional replay removes only the deleted prefix, not repeated new turns"
 		await upsertSessionTranscriptAsync(key, transcript, "codex", null, "review", new Date().toISOString());
 		expect((await getStoredSessionTranscriptInfoAsync(key, "review"))?.content).toBe("User: ok");
 		expect(
-			await writeCanonicalTranscriptFromSnapshot({
-				basePath: root,
-				agentId: "review",
-				harness: "codex",
-				sessionKey: key,
-				rawTranscript: transcript,
-				transcript,
-				capturedAt: new Date().toISOString(),
-			}),
+			(
+				await writeCanonicalTranscriptFromSnapshot({
+					basePath: root,
+					agentId: "review",
+					harness: "codex",
+					sessionKey: key,
+					rawTranscript: transcript,
+					transcript,
+					capturedAt: new Date().toISOString(),
+				})
+			)?.text,
 		).toBe("User: ok");
 	}
 });
@@ -1504,12 +1508,14 @@ test("canonical-only records leave a scoped positional prefix that rejects repla
 	await updateTranscriptLifecycle({ agentId: identity.agentId, sessionKey: identity.sessionKey, action: "start" });
 	const replay = "User: canonical secret\nAssistant: fresh after canonical";
 	expect(
-		await writeCanonicalTranscriptFromSnapshot({
-			...identity,
-			rawTranscript: replay,
-			transcript: replay,
-			capturedAt: new Date().toISOString(),
-		}),
+		(
+			await writeCanonicalTranscriptFromSnapshot({
+				...identity,
+				rawTranscript: replay,
+				transcript: replay,
+				capturedAt: new Date().toISOString(),
+			})
+		)?.text,
 	).toBe("Assistant: fresh after canonical");
 	await upsertSessionTranscriptAsync(
 		identity.sessionKey,
@@ -1697,6 +1703,6 @@ test("record timestamps reject pre-watermark replay even when content has change
 		transcript: normalizeSessionTranscript("claude-code", raw),
 		capturedAt: new Date().toISOString(),
 	});
-	expect(output).toBe("Assistant: fresh dated reply");
+	expect(output?.text).toBe("Assistant: fresh dated reply");
 	expect(readFileSync(canonicalTranscriptPath(root, "claude-code"), "utf8")).not.toContain("old changed content");
 });
