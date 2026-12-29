@@ -319,9 +319,11 @@ describe("POST /api/diagnostics/queue/repair", () => {
 					headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
 					body: JSON.stringify(body),
 				});
-			for (const dryRun of [true, false]) {
-				const response = await request("/api/diagnostics/queue/repair", { action: "requeue", dryRun });
-				expect(response.status).toBe(403);
+			for (const tables of [["memory"], ["capture"]]) {
+				for (const dryRun of [true, false]) {
+					const response = await request("/api/diagnostics/queue/repair", { action: "requeue", tables, dryRun });
+					expect(response.status).toBe(403);
+				}
 			}
 			expect(
 				await accessor.withReadDbAsync((db) =>

@@ -231,7 +231,7 @@ export function registerRepairRoutes(
 	});
 
 	app.post("/api/repair/retention-sweep", async (c) => {
-		const denied = workspaceRepairRefusal(c, "retentionSweep");
+		const denied = workspaceRepairRefusal(c, "retention_sweep");
 		if (denied) return denied;
 		const worker = getRetentionWorker();
 		if (!worker) return c.json({ error: "retention worker unavailable" }, 503);

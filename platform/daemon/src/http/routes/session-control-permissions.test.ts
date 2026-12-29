@@ -143,18 +143,24 @@ it("denies project-bound retry of a projectless capture", async () => {
 			},
 			bearer("admin", { scope }),
 		);
-	for (const project of [undefined, null]) {
-		expect((await retry({ project: "proj-a" }, project)).status).toBe(403);
+	try {
+		for (const project of [undefined, null]) {
+			expect((await retry({ project: "proj-a" }, project)).status).toBe(403);
+			expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id=?", jobId)).toEqual({
+				status: "dead",
+				attempts: 3,
+			});
+		}
+		expect((await retry({ agent: "agent-a" })).status).toBe(200);
 		expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id=?", jobId)).toEqual({
-			status: "dead",
-			attempts: 3,
+			status: "pending",
+			attempts: 0,
+		});
+	} finally {
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.prepare("DELETE FROM transcript_capture_jobs WHERE id=? AND agent_id='agent-a'").run(jobId);
 		});
 	}
-	expect((await retry({ agent: "agent-a" })).status).toBe(200);
-	expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id=?", jobId)).toEqual({
-		status: "pending",
-		attempts: 0,
-	});
 });
 
 it("retries only a dead capture in the requested scope and with the exact reason", async () => {
