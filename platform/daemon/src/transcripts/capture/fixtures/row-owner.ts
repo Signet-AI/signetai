@@ -232,6 +232,8 @@ export async function rowOwner() {
 	}
 
 	return {
+		root,
+		dbPath,
 		owner,
 		addJob,
 		insertJob,

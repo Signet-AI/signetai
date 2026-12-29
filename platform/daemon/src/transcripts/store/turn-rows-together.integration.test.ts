@@ -1,0 +1,414 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { LOCAL_AUTHOR } from "../../auth/audit-owner";
+import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
+import {
+	closeRegisteredDbOwnerMaintenance,
+	createDbOwnerMaintenance,
+	registerDbOwnerMaintenance,
+} from "../../db/maintenance/maintenance";
+import { closeDbAccessor, getDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
+import type { DbOwnerRequest } from "../../db/owner/protocol";
+import { dbOwnerCleanTurnRows, dbOwnerConvertTranscript } from "../../db/owner/runtime";
+import { createProviderTracker } from "../../telemetry/diagnostics/diagnostics";
+import { startMaintenanceWorker } from "../../workers/maintenance";
+import { isPublish, rowOwner } from "../capture/fixtures/row-owner";
+import { buildCompletedTranscriptCommit } from "../import/commit";
+import { canonicalSessionText, type TranscriptTurn } from "./jsonl";
+import { convertTranscript } from "./turn-conversion";
+import { mergeTranscriptContent } from "./turn-merge";
+
+let rows: Awaited<ReturnType<typeof rowOwner>>;
+const workspace = process.env.SIGNET_PATH;
+beforeEach(async () => {
+	rows = await rowOwner();
+	process.env.SIGNET_PATH = rows.root;
+});
+afterEach(async () => {
+	if (workspace === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
+	else process.env.SIGNET_PATH = workspace;
+	await closeRegisteredDbOwnerMaintenance();
+	await rows.close();
+	await closeDbAccessor();
+});
+
+const session = (sessionKey: string, agentId = "agent-a") => ({ agentId, sessionKey });
+type Session = ReturnType<typeof session>;
+const filler = "word alpha beta gamma ".repeat(40);
+const long = `notes\n${`User: ${filler}\r\n\nHuman: raw\nAssistant: ${filler}\n`.repeat(1000)}Assistant: end\n\n`;
+
+const seed = (target: Session, text: string, updatedAt = "2020-01-02") =>
+	rows.run(
+		"INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,updated_at,content_hash,content) VALUES(?,?,'test','2020-01-01',?,?,?)",
+		target.agentId,
+		target.sessionKey,
+		updatedAt,
+		new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+		text,
+	);
+
+async function next() {
+	for (;;) {
+		const reply = await dbOwnerConvertTranscript(rows.owner, { op: "next", later: [] }, {});
+		if (reply.kind === "candidate") return reply.candidate.source;
+		if (reply.kind !== "indexing") return undefined;
+		await Bun.sleep(20);
+	}
+}
+
+async function convert() {
+	const source = await next();
+	return source && (await convertTranscript(rows.owner, source, new AbortController().signal));
+}
+
+const isConversion = (request: DbOwnerRequest, op: string) =>
+	request.kind === "transcript_conversion" && request.input.op === op;
+
+function admit(target: Session, transcript: string) {
+	const capturedAt = new Date(Date.now() + 1000).toISOString();
+	const input = {
+		basePath: rows.root,
+		...target,
+		harness: "test",
+		sourceFormat: "normalized",
+		transcript,
+		capturedAt,
+	} as const;
+	return rows.owner.submit<{ capture?: { input: { transcript: string } } } | null>(
+		{ kind: "session_transcript_capture", input: { kind: "snapshot", input } },
+		{ operation: "test.admit", lane: "write", deadlineMs: 10_000 },
+	).result;
+}
+
+test("converted sessions take live turns and snapshots from the capture writer like the string merge", async () => {
+	let state = Number(process.env.SIGNET_TURN_TEST_SEED) || 0x1b873593;
+	const rand = (n: number) => {
+		state ^= state << 13;
+		state ^= state >>> 17;
+		state ^= state << 5;
+		return (state >>> 0) % n;
+	};
+	const pick = (values: readonly string[]) => values[rand(values.length)] ?? "";
+	const lines = () =>
+		Array.from(
+			{ length: 1 + rand(5) },
+			() =>
+				pick(["User: ", "Assistant: ", "Human: ", "user:", ""]) + pick(["a", "a b", "a\nb", "a\r\nb", "é 😀", "same"]),
+		).join(pick(["\n", "\r\n", "\n\n"]));
+	const bodies = ["a", "same", "x\n\ny", "é 😀"];
+	for (let sequence = 0; sequence < 40; sequence++) {
+		const target = session(`s${sequence}`);
+		let text = lines() + pick(["", "\n", "\r\n", "\n\n"]);
+		const history = [text];
+		await seed(target, text);
+		expect(await convert()).toBe("converted");
+		for (let step = 0; step < 4; step++) {
+			if (step % 2 === 0) {
+				const turns: TranscriptTurn[] = [
+					{ role: "assistant", content: pick(bodies) },
+					{ role: "user", content: pick(bodies) },
+				];
+				expect(await rows.live(await rows.addJob(target, "live"), turns)).toBe("stored");
+				text = `${text}\n${canonicalSessionText(turns)}`;
+			} else {
+				const incoming = rand(2) ? `${text}\n${lines()}` : lines();
+				expect(await rows.snapshot(await rows.addJob(target, "snapshot"), incoming)).toBe("stored");
+				text = mergeTranscriptContent(text, incoming);
+			}
+			history.push(text);
+			if ((await rows.text(target)) !== text) expect({ history, stored: await rows.text(target) }).toBe(history);
+		}
+	}
+}, 300_000);
+
+test("a large converted session takes a staged snapshot and ignores a replayed answer", async () => {
+	const target = session("large");
+	await seed(target, long);
+	expect(await convert()).toBe("converted");
+	const replay: TranscriptTurn[] = [{ role: "assistant", content: "end" }];
+	expect(await rows.live(await rows.addJob(target, "live"), replay, { exact: false })).toBe("stored");
+	expect(await rows.text(target)).toBe(long);
+	const incoming = `${long}User: ${filler.repeat(3000)}`;
+	expect(await rows.snapshot(await rows.addJob(target, "snapshot"), incoming)).toBe("stored");
+	expect((await rows.text(target)) === mergeTranscriptContent(long, incoming)).toBe(true);
+}, 60_000);
+
+test.each(["clear", "stage", "page", "publish"])(
+	"a purge that starts before %s and ends after the conversion gave up fences the old text",
+	async (op) => {
+		const target = session("s");
+		await seed(target, long);
+		const input = { basePath: rows.root, ...target, hard: false, changedBy: "test" };
+		let started = false;
+		rows.intercept(async (request) => {
+			if (started || !isConversion(request, op)) return;
+			started = true;
+			rows.intercept(undefined);
+			await rows.owner.submit(
+				{ kind: "session_transcript_delete", input },
+				{ operation: "test.purge", lane: "write", deadlineMs: 20_000 },
+			).result;
+		});
+		expect(await convert()).toBe("changed");
+		expect(started).toBe(true);
+		expect(await next()).toBeUndefined();
+		await rows.purge(target);
+		expect(
+			await rows.all("SELECT 1 FROM session_transcripts UNION ALL SELECT 1 FROM session_transcript_turns"),
+		).toEqual([]);
+		await rows.lifecycle(target, "end");
+		await rows.lifecycle(target, "start");
+		expect(await admit(target, `${long}User: new`)).toMatchObject({ capture: { input: { transcript: "User: new" } } });
+	},
+	60_000,
+);
+
+test("the replay fence of a converted session equals the fence of the same session kept as text", async () => {
+	const texts = {
+		plain: "User: a\nAssistant: b",
+		labels: "notes\nHuman: a\nuser: b\nUser:c\nAssistant : d",
+		endings: "User: a\r\n\r\nb\r\nAssistant: c\r\n\r\n",
+		blank: "\nUser: \nAssistant: \n\nUser: a\u0000b\n\n",
+		many: Array.from({ length: 1200 }, (_, i) => `User: q${i}\nAssistant: r${i}`).join("\n"),
+		large: long,
+	};
+	for (const [key, text] of Object.entries(texts)) await seed(session(key), text);
+	while (await next()) expect(await convert()).toBe("converted");
+	for (const [key, text] of Object.entries(texts)) await seed(session(key, "agent-b"), text);
+	const receipts = (agentId: string) =>
+		rows.all(
+			"SELECT session_key,generation,origin,position,record_hash FROM session_transcript_deleted_positions WHERE agent_id=? ORDER BY 1,2,3,4",
+			agentId,
+		);
+	for (const [key, text] of Object.entries(texts))
+		for (const agentId of ["agent-a", "agent-b"]) {
+			const target = session(key, agentId);
+			await rows.purge(target);
+			await rows.lifecycle(target, "end");
+			await rows.lifecycle(target, "start");
+			const replayed = await admit(target, text);
+			expect(replayed?.capture?.input.transcript ?? "").toBe("");
+			expect(await admit(target, `${text}${text.endsWith("\n") ? "" : "\n"}User: new`)).toMatchObject({
+				capture: { input: { transcript: "User: new" } },
+			});
+		}
+	const fence = await receipts("agent-a");
+	expect(fence.length).toBeGreaterThan(4000);
+	expect(await receipts("agent-b")).toEqual(fence);
+}, 120_000);
+
+const lease = { jobId: "import", generation: 0, leaseToken: "lease", sourceId: "source", agentId: "agent-a" };
+
+async function importJob(records: number) {
+	await rows.run(
+		"INSERT INTO source_import_jobs(id,kind,agent_id,schema_id,adapter_version,state,generation,lease_token,author_credential) VALUES('import','import','agent-a','signet-export-v1','1','running',0,'lease','local')",
+	);
+	await rows.run(
+		"INSERT INTO source_import_files(id,job_id,agent_id,source_id,ordinal,name,managed_path,state,storage_state) VALUES('file','import','agent-a','source',0,'x','x','completed','sealed')",
+	);
+	for (let i = 0; i < records; i++)
+		await rows.run(
+			"INSERT INTO source_import_records(id,job_id,file_id,source_id,agent_id,ordinal,line_number,byte_offset,byte_length,raw_hash,status) VALUES(?,'import','file','source','agent-a',?,?,?,1,'hash','pending')",
+			`r${i}`,
+			i + 1,
+			i + 1,
+			i,
+		);
+}
+
+function commitOf(record: number, contents: readonly string[], id = "one") {
+	return buildCompletedTranscriptCommit(
+		{
+			source: "signet",
+			id,
+			harness: "test",
+			agent_id: "agent-a",
+			session_key: id,
+			project: null,
+			timestamp: "2024-01-01T00:00:00Z",
+			message_count: contents.length,
+			messages: contents.map((content, i) => ({ role: i % 2 ? "assistant" : "user", content })),
+		},
+		{ author: LOCAL_AUTHOR, agentId: "agent-a", sourceId: "source", sourceRecordId: `r${record}` },
+	);
+}
+
+const importText = (commit: ReturnType<typeof commitOf>) =>
+	rows.owner.submit<{ outcome: string }[]>(
+		{ kind: "transcript_bulk_commit", input: { ...lease, author: LOCAL_AUTHOR, harness: "test", commits: [commit] } },
+		{ operation: "test.import", lane: "write", deadlineMs: 30_000 },
+	).result;
+
+test("an import into a converted session replaces its text, and the source purge removes it", async () => {
+	await importJob(4);
+	const first = commitOf(0, ["old", "answer"]);
+	const target = session(first.canonicalKey);
+	expect(await importText(first)).toMatchObject([{ outcome: "imported" }]);
+	await rows.run("UPDATE session_transcripts SET turn_storage=2");
+	await rows.run("DELETE FROM session_transcript_turns WHERE agent_id='agent-a'");
+	await rows.run("DELETE FROM session_transcripts WHERE agent_id='agent-a'");
+	await seed(target, JSON.stringify(first.messages));
+	await rows.run("UPDATE session_transcripts SET source_id='source'");
+	expect(await convert()).toBe("converted");
+	expect(await importText(commitOf(1, ["old", "answer"]))).toMatchObject([{ outcome: "duplicate" }]);
+	expect(await rows.text(target)).toBe(JSON.stringify(first.messages));
+	const label = "in text\nAssistant: is no turn";
+	expect(await importText(commitOf(2, [label, "answer"]))).toMatchObject([{ outcome: "imported" }]);
+	expect(await rows.text(target)).toBe(`User: ${label}\nAssistant: answer`);
+	expect(await rows.all("SELECT turn_count AS n FROM session_transcripts")).toEqual([{ n: 2 }]);
+	const large = Array.from({ length: 40 }, (_, i) => `${i} ${filler.repeat(100)}`.trimEnd());
+	expect(await importText(commitOf(3, large))).toMatchObject([{ outcome: "imported" }]);
+	expect(
+		(await rows.text(target)) === large.map((text, i) => `${i % 2 ? "Assistant" : "User"}: ${text}`).join("\n"),
+	).toBe(true);
+	await rows.clean();
+	expect(
+		await rows.all(
+			"SELECT turn_storage,turn_count,(SELECT count(*) FROM session_transcript_turns WHERE part=0) AS n FROM session_transcripts",
+		),
+	).toEqual([{ turn_storage: 1, turn_count: 40, n: 40 }]);
+	await rows.run("UPDATE source_import_jobs SET state='completed'");
+	for (let pending = true; pending; )
+		({ pending } = await rows.owner.submit<{ pending: boolean }>(
+			{ kind: "source_purge", input: { agentId: "agent-a", sourceId: "source" } },
+			{ operation: "test.source-purge", lane: "write", deadlineMs: 10_000 },
+		).result);
+	expect(await rows.all("SELECT 1 FROM session_transcripts UNION ALL SELECT 1 FROM session_transcript_turns")).toEqual(
+		[],
+	);
+}, 60_000);
+
+function startMaintenance() {
+	initDbAccessorLite(
+		rows.dbPath,
+		"builtin:sqlite-vec",
+		() => rows.owner.health(),
+		() => rows.owner.retireWrites(),
+	);
+	const maintenance = createDbOwnerMaintenance({ dbPath: rows.dbPath, owner: rows.owner });
+	registerDbOwnerMaintenance(maintenance);
+	const config = { ...DEFAULT_PIPELINE_V2, enabled: false };
+	return startMaintenanceWorker(getDbAccessor(), config, createProviderTracker(), null, undefined, maintenance);
+}
+
+async function until(done: () => Promise<boolean>) {
+	const limit = Date.now() + 60_000;
+	while (!(await done())) {
+		if (Date.now() > limit) throw new Error("Maintenance did not finish");
+		await Bun.sleep(50);
+	}
+}
+
+test("cleanup leaves the stage of the running conversion alone and discards any other", async () => {
+	await seed(session("s"), long);
+	const source = await next();
+	if (!source) throw new Error("Missing conversion candidate");
+	let steps = 0;
+	const attempt = (converting: Session | null) => {
+		rows.intercept(async (request) => {
+			if (!isConversion(request, "stage") && !isConversion(request, "page") && !isConversion(request, "publish"))
+				return;
+			steps++;
+			await dbOwnerCleanTurnRows(rows.owner, null, converting);
+		});
+		return convertTranscript(rows.owner, source, new AbortController().signal);
+	};
+	expect(await attempt(session("other"))).toBe("changed");
+	expect(await attempt(session("s", "agent-b"))).toBe("changed");
+	expect(await attempt(source.pin.scope)).toBe("converted");
+	expect(steps).toBeGreaterThan(20);
+	expect((await rows.text(session("s"))) === long).toBe(true);
+}, 60_000);
+
+test("maintenance cycles do not restart the conversion they run beside", async () => {
+	const text = long.repeat(4);
+	await seed(session("s"), text);
+	const worker = startMaintenance();
+	try {
+		await until(async () => {
+			await worker.tick();
+			return (await rows.all("SELECT 1 FROM session_transcripts WHERE turn_storage=1")).length === 1;
+		});
+	} finally {
+		worker.stop();
+	}
+	expect((await rows.text(session("s"))) === text).toBe(true);
+	expect(
+		await rows.all(
+			"SELECT (SELECT count(*) FROM session_transcript_turns)=(SELECT seq FROM sqlite_sequence WHERE name='session_transcript_turns') AS once",
+		),
+	).toEqual([{ once: 1 }]);
+}, 90_000);
+
+test("after a restart with an open conversion, import stage, first capture stage and deletion each one settles", async () => {
+	await importJob(1);
+	const deleting = session("deleting");
+	const converted = session("converting");
+	const capturing = session("capturing");
+	await seed(deleting, long, "2021-01-01");
+	expect(await convert()).toBe("converted");
+	const job = await rows.addJob(capturing, "live");
+	const turns: TranscriptTurn[] = [{ role: "user", content: filler.repeat(3000).trimEnd() }];
+	rows.intercept(async (request) => {
+		if (isPublish(request) || isConversion(request, "publish")) throw new Error("stopped before publishing");
+	});
+	await expect(rows.live(job, turns)).rejects.toThrow("stopped before publishing");
+	await seed(converted, long);
+	const source = await next();
+	if (!source) throw new Error("Missing conversion candidate");
+	await expect(convertTranscript(rows.owner, source, new AbortController().signal)).rejects.toThrow(
+		"stopped before publishing",
+	);
+	rows.intercept(undefined);
+	const input = { basePath: rows.root, ...deleting, hard: false, changedBy: "test" };
+	const admitted = await rows.owner.submit(
+		{ kind: "session_transcript_delete", input },
+		{ operation: "test.delete", lane: "write", deadlineMs: 10_000 },
+	).result;
+	expect(admitted).toMatchObject({ status: "pending" });
+	await rows.run(
+		"INSERT INTO session_transcript_deletions(agent_id,session_key,generation,watermark,phase,blocked,ended,counts) VALUES('agent-a','broken',1,'2020','prefix',1,1,'{\"request\":{}}')",
+	);
+	const commit = commitOf(
+		0,
+		Array.from({ length: 40 }, (_, i) => `${i} ${filler.repeat(100)}`.trimEnd()),
+	);
+	const paused = await rows.restart("after");
+	const interrupted = importText(commit).catch((error: unknown) => error);
+	await paused.kill();
+	expect(await interrupted).toBeInstanceOf(Error);
+	await rows.restart();
+	const imported = session(commit.canonicalKey);
+	const storage = () =>
+		rows.all<{ session_key: string; turn_storage: number }>(
+			"SELECT session_key,turn_storage FROM session_transcripts ORDER BY session_key",
+		);
+	expect(await storage()).toEqual(
+		[
+			{ session_key: "capturing", turn_storage: 2 },
+			{ session_key: "converting", turn_storage: 0 },
+			{ session_key: "deleting", turn_storage: 2 },
+			{ session_key: commit.canonicalKey, turn_storage: 2 },
+		].sort((a, b) => (a.session_key < b.session_key ? -1 : 1)),
+	);
+	expect((await rows.text(converted)) === long).toBe(true);
+	for (const hidden of [deleting, imported, capturing]) expect(await rows.text(hidden)).toBeUndefined();
+	await rows.recover();
+	const worker = startMaintenance();
+	try {
+		await until(async () => JSON.stringify(await storage()) === '[{"session_key":"converting","turn_storage":1}]');
+	} finally {
+		worker.stop();
+	}
+	expect((await rows.text(converted)) === long).toBe(true);
+	expect(await rows.all("SELECT phase,blocked FROM session_transcript_deletions WHERE session_key='deleting'")).toEqual(
+		[{ phase: "complete", blocked: 1 }],
+	);
+	expect(await rows.all("SELECT DISTINCT session_key AS k FROM session_transcript_turns")).toEqual([
+		{ k: "converting" },
+	]);
+	expect(await importText(commit)).toMatchObject([{ outcome: "imported" }]);
+	expect((await rows.head(imported))?.turnCount).toBe(40);
+	await rows.run("UPDATE transcript_capture_jobs SET status='processing' WHERE id=?", job.lease.id);
+	expect(await rows.live(job, turns)).toBe("stored");
+	expect(await rows.text(capturing)).toBe(canonicalSessionText(turns));
+}, 120_000);

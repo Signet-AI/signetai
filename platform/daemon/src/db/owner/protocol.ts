@@ -616,6 +616,7 @@ export type DbOwnerRequest =
 	| {
 			readonly kind: "transcript_turn_cleanup";
 			readonly after: import("../../transcripts/store/turn-rows").TurnCleanupCursor | null;
+			readonly converting?: import("../../transcripts/store/turn-rows").TurnCleanupCursor | null;
 	  }
 	| {
 			readonly kind: "session_transcript_write";

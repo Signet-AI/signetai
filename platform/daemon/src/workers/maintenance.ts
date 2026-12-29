@@ -508,7 +508,7 @@ export function startMaintenanceWorker(
 	async function cleanTranscriptTurns(): Promise<void> {
 		if (!ownerMaintenance || isSystemPressureHigh() || !(await ownerMaintenance.queueIsHealthy())) return;
 		for (let step = 0; running && step < 16; step++) {
-			const batch = await dbOwnerCleanTurnRows(ownerMaintenance.owner, turnCleanup);
+			const batch = await dbOwnerCleanTurnRows(ownerMaintenance.owner, turnCleanup, conversion?.open);
 			turnCleanup = batch.next;
 			if (batch.done) {
 				startupTurnCleanup = false;

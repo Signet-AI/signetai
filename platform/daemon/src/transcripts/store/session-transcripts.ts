@@ -587,15 +587,42 @@ export async function captureSessionTranscriptOwned(
 	};
 }
 
+type ResumableDeletion = {
+	readonly agent_id: string;
+	readonly session_key: string;
+	readonly generation: number;
+	readonly hard: number;
+	readonly request: string | null;
+};
+
+async function resumeSessionTranscriptDeletion(row: ResumableDeletion, stored: string): Promise<void> {
+	const request: unknown = JSON.parse(stored);
+	if (
+		typeof request !== "object" ||
+		request === null ||
+		!("changedBy" in request) ||
+		typeof request.changedBy !== "string"
+	)
+		throw new Error("Invalid durable transcript deletion request");
+	const input = {
+		agentId: row.agent_id,
+		sessionKey: row.session_key,
+		generation: row.generation,
+		hard: row.hard === 1,
+		project: "project" in request && typeof request.project === "string" ? request.project : undefined,
+		changedBy: request.changedBy,
+		readScope: "readScope" in request ? requireReadScope(request.readScope) : undefined,
+	};
+	const deadline = Date.now() + 750;
+	for (let step = 0; step < 16 && Date.now() < deadline; step++) {
+		const result = await deleteSessionTranscript(input);
+		if (result.status !== "pending" || result.pendingReason) return;
+	}
+}
+
 export async function resumeSessionTranscriptDeletions(accessor: DbAccessor, after: [string, string]) {
 	const owner = await getDbOwnerForAccessor(accessor);
-	const rows = await ownerReadAll<{
-		agent_id: string;
-		session_key: string;
-		generation: number;
-		hard: number;
-		request: string | null;
-	}>(
+	const rows = await ownerReadAll<ResumableDeletion>(
 		owner,
 		`SELECT agent_id,session_key,generation,hard,
 		 CASE WHEN phase <> 'complete' THEN json_extract(counts,'$.request') END AS request
@@ -608,27 +635,14 @@ export async function resumeSessionTranscriptDeletions(accessor: DbAccessor, aft
 	for (const row of rows) {
 		after = [row.agent_id, row.session_key];
 		if (row.request === null) continue;
-		const request: unknown = JSON.parse(row.request);
-		if (
-			typeof request !== "object" ||
-			request === null ||
-			!("changedBy" in request) ||
-			typeof request.changedBy !== "string"
-		)
-			throw new Error("Invalid durable transcript deletion request");
-		const input = {
-			agentId: row.agent_id,
-			sessionKey: row.session_key,
-			generation: row.generation,
-			hard: row.hard === 1,
-			project: "project" in request && typeof request.project === "string" ? request.project : undefined,
-			changedBy: request.changedBy,
-			readScope: "readScope" in request ? requireReadScope(request.readScope) : undefined,
-		};
-		const deadline = Date.now() + 750;
-		for (let step = 0; step < 16 && Date.now() < deadline; step++) {
-			const result = await deleteSessionTranscript(input);
-			if (result.status !== "pending" || result.pendingReason) break;
+		try {
+			await resumeSessionTranscriptDeletion(row, row.request);
+		} catch (error) {
+			logger.warn("transcripts", "Transcript deletion could not resume", {
+				agentId: row.agent_id,
+				sessionKey: row.session_key,
+				error: error instanceof Error ? error.message : String(error),
+			});
 		}
 		if (++resumed === 4) return after;
 	}

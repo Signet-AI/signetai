@@ -15,6 +15,7 @@ import {
 import { computeTurnConversion } from "../content/turn-conversion";
 import type { ConversionReply, ConversionRequest, ConversionSource, ConversionStage } from "./turn-conversion-owner";
 import { TRANSCRIPT_BYTES } from "./turn-parts";
+import type { TurnCleanupCursor } from "./turn-rows";
 
 const GIBIBYTE = 1024 ** 3;
 const STEP_DEADLINE_MS = 60_000;
@@ -138,13 +139,14 @@ export async function convertTranscript(
 export function startTranscriptConversion(
 	maintenance: Pick<DbOwnerMaintenance, "owner" | "queueIsHealthy">,
 	{ idleMs = IDLE_MS, freeBytes = freeDiskBytes } = {},
-): { stop(): Promise<void> } {
+): { readonly open: TurnCleanupCursor | null; stop(): Promise<void> } {
 	const { owner } = maintenance;
 	const stopping = new AbortController();
 	const { signal } = stopping;
 	const later = new Set<number>();
 	let waited = 0;
 	let paused = false;
+	let open: TurnCleanupCursor | null = null;
 
 	async function step(): Promise<number> {
 		if (isSystemPressureHigh()) return Math.min(PRESSURE_MS, idleMs);
@@ -169,7 +171,10 @@ export function startTranscriptConversion(
 		}
 		paused = false;
 		later.add(rowid);
-		const outcome = await convertTranscript(owner, source, signal);
+		open = source.pin.scope;
+		const outcome = await convertTranscript(owner, source, signal).finally(() => {
+			open = null;
+		});
 		if (outcome !== "changed") later.delete(rowid);
 		if (outcome === "refused")
 			logger.warn("maintenance", "Transcript kept as text", { sessionKey: source.pin.scope.sessionKey });
@@ -189,6 +194,9 @@ export function startTranscriptConversion(
 		}
 	})();
 	return {
+		get open() {
+			return open;
+		},
 		stop() {
 			stopping.abort();
 			return finished;

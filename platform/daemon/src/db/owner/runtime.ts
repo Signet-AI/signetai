@@ -299,7 +299,7 @@ async function executeInlineOwnerRequest(
 		const { isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
 			if (!isTranscriptReadDb(db)) throw new Error("Transcript cleanup requires an owner transaction");
-			return cleanTurnRowsBatch(db, request.after);
+			return cleanTurnRowsBatch(db, request.after, request.converting);
 		});
 	}
 	if (request.kind === "session_transcript_write") {
@@ -962,10 +962,11 @@ export async function dbOwnerTurnCaptureStage(
 export async function dbOwnerCleanTurnRows(
 	owner: DbOwnerClient,
 	after: import("../../transcripts/store/turn-rows").TurnCleanupCursor | null,
+	converting: import("../../transcripts/store/turn-rows").TurnCleanupCursor | null = null,
 ): Promise<ReturnType<typeof import("../../transcripts/store/turn-rows").cleanTurnRowsBatch>> {
 	return submitWithAdmission(
 		owner,
-		{ kind: "transcript_turn_cleanup", after },
+		{ kind: "transcript_turn_cleanup", after, converting },
 		{
 			operation: "transcripts.turn-cleanup",
 			lane: "maintenance",

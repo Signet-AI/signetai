@@ -340,6 +340,7 @@ export function cleanTurnRows(db: TurnDb, scope: TurnScope, stage?: Stage): bool
 export function cleanTurnRowsBatch(
 	db: TurnDb,
 	after: TurnCleanupCursor | null,
+	converting: TurnCleanupCursor | null = null,
 ): { done: boolean; next: TurnCleanupCursor | null } {
 	return db.transaction(() => {
 		const heads = prepareTypedStatement<TurnScope & Pick<Head, "turn_storage" | "turn_revision" | "turn_staging">>(
@@ -350,7 +351,8 @@ export function cleanTurnRowsBatch(
 		const budget = turnDeleteBudget();
 		for (const head of heads) {
 			const { agentId, sessionKey } = head;
-			if (head.turn_storage === 0 && cleanParts(db, head, "position", "role IS NOT NULL", []))
+			const open = converting?.agentId === agentId && converting.sessionKey === sessionKey;
+			if (head.turn_storage === 0 && !open && cleanParts(db, head, "position", "role IS NOT NULL", []))
 				return { done: false, next };
 			const unpublished = isUnpublished(head);
 			if (

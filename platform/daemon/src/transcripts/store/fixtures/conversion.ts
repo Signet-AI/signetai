@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient, type DbOwnerClient } from "../../../db/owner/client";
 import type { DbOwnerParameter, DbOwnerRequest } from "../../../db/owner/protocol";
-import { dbOwnerConvertTranscript } from "../../../db/owner/runtime";
+import { dbOwnerConvertTranscript, dbOwnerTranscriptOperation } from "../../../db/owner/runtime";
 import { convertTranscript } from "../turn-conversion";
 import type { ConversionCandidate } from "../turn-conversion-owner";
 import type { TranscriptDeleteResult } from "../lifecycle";
@@ -105,10 +105,11 @@ export async function conversionWorkspace() {
 	async function purge(sessionKey: string, agentId = "alice") {
 		const input = { basePath: root, agentId, sessionKey, hard: false, changedBy: "test" };
 		for (;;) {
-			const { status } = await owner.submit<TranscriptDeleteResult>(
+			const { status } = await dbOwnerTranscriptOperation<TranscriptDeleteResult>(
+				owner,
 				{ kind: "session_transcript_delete", input },
 				{ ...options, lane: "write", deadlineMs: 5000 },
-			).result;
+			);
 			if (status !== "pending") return status;
 		}
 	}
