@@ -1,0 +1,268 @@
+import { createHash } from "node:crypto";
+import { prepareTypedStatement } from "../../db/owner/accessor";
+import type { DbOwnerClient } from "../../db/owner/client";
+import { dbOwnerReadTranscript } from "../../db/owner/runtime";
+import { BATCH_BYTES } from "./turn-parts";
+import { type PartKey, readTranscriptPage, seekTranscriptByte, type TurnDb, type TurnScope } from "./turn-rows";
+
+type Head = {
+	rowid: number;
+	agent_id: string;
+	session_key: string;
+	compartment_id: number | null;
+	project: string | null;
+	source_id: string | null;
+	harness: string | null;
+	created_at: string;
+	updated_at: string | null;
+	completed_at: string | null;
+	content_hash: string | null;
+	turn_storage: 0 | 1;
+	turn_revision: number;
+	bytes: number;
+	generation: number;
+};
+
+export type TranscriptReadPin = {
+	readonly scope: TurnScope;
+	readonly revision: number;
+	readonly mode: 0 | 1;
+	readonly bytes: number;
+	readonly stamp: string;
+};
+
+export type TranscriptMetadata = {
+	readonly pin: TranscriptReadPin;
+	readonly harness: string | null;
+	readonly project: string | null;
+	readonly sourceId: string | null;
+	readonly createdAt: string;
+	readonly updatedAt: string | null;
+	readonly completedAt: string | null;
+	readonly changeMarker: string | null;
+};
+
+type RowCursor = NonNullable<ReturnType<typeof readTranscriptPage>["cursor"]>;
+type PageCursor = number | RowCursor;
+type Direction = "forward" | "backward";
+type Page = { readonly bytes: Uint8Array; readonly cursor: PageCursor | null };
+
+export class TranscriptReadChanged extends Error {}
+
+export function isTranscriptReadDb(db: Pick<TurnDb, "prepare">): db is TurnDb {
+	return "transaction" in db && typeof db.transaction === "function";
+}
+
+export function readTranscriptMetadata(
+	db: Pick<TurnDb, "prepare">,
+	agentId: string,
+	sessionKey: string,
+): TranscriptMetadata | undefined {
+	if (!agentId.trim() || !sessionKey.trim()) throw new TypeError("Transcript identity is required");
+	const row = prepareTypedStatement<Head>(
+		db,
+		`SELECT t.rowid,t.agent_id,t.session_key,t.compartment_id,t.project,t.source_id,t.harness,t.created_at,
+		 t.updated_at,t.completed_at,t.content_hash,t.turn_storage,t.turn_revision,
+		 CASE t.turn_storage WHEN 1 THEN t.content_bytes ELSE octet_length(t.content) END AS bytes,
+		 COALESCE(d.generation,0) AS generation
+		 FROM session_transcripts t LEFT JOIN session_transcript_deletions d USING (agent_id,session_key)
+		 WHERE t.agent_id=? AND t.session_key=? AND t.turn_storage IN (0,1) AND COALESCE(d.blocked,0)=0`,
+	).get(agentId, sessionKey);
+	if (!row) return undefined;
+	return {
+		pin: {
+			scope: { agentId, sessionKey, compartmentId: row.compartment_id },
+			revision: row.turn_revision,
+			mode: row.turn_storage,
+			bytes: row.bytes,
+			stamp: JSON.stringify([
+				row.agent_id,
+				row.session_key,
+				row.turn_storage,
+				row.turn_revision,
+				row.bytes,
+				row.rowid,
+				row.compartment_id,
+				row.project,
+				row.source_id,
+				row.created_at,
+				row.updated_at,
+				row.content_hash,
+				row.generation,
+			]),
+		},
+		harness: row.harness,
+		project: row.project,
+		sourceId: row.source_id,
+		createdAt: row.created_at,
+		updatedAt: row.updated_at,
+		completedAt: row.completed_at,
+		changeMarker: row.content_hash,
+	};
+}
+
+function requirePin(db: TurnDb, pin: TranscriptReadPin): void {
+	const current = readTranscriptMetadata(db, pin.scope.agentId, pin.scope.sessionKey)?.pin;
+	if (
+		!current ||
+		current.mode !== pin.mode ||
+		current.bytes !== pin.bytes ||
+		current.revision !== pin.revision ||
+		current.scope.compartmentId !== pin.scope.compartmentId ||
+		current.stamp !== pin.stamp
+	)
+		throw new TranscriptReadChanged("Transcript changed while reading");
+}
+
+export function readPinnedTranscriptPage(
+	db: TurnDb,
+	pin: TranscriptReadPin,
+	direction: Direction,
+	limit: number,
+	cursor: PageCursor | null,
+): Page {
+	if (!Number.isSafeInteger(limit) || limit < 1 || limit > BATCH_BYTES)
+		throw new RangeError("Invalid transcript page size");
+	return db.transaction(() => {
+		requirePin(db, pin);
+		if (pin.mode === 1) {
+			if (typeof cursor === "number") throw new TypeError("Invalid turn cursor");
+			return readTranscriptPage(db, pin.scope, pin.revision, direction, limit, cursor);
+		}
+		const backwards = direction === "backward";
+		const offset = cursor ?? (backwards ? pin.bytes : 0);
+		if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > pin.bytes)
+			throw new RangeError("Invalid legacy transcript offset");
+		const start = backwards ? Math.max(0, offset - limit) : offset;
+		const end = backwards ? offset : Math.min(pin.bytes, offset + limit);
+		const bytes = prepareTypedStatement<{ body: Uint8Array }>(
+			db,
+			"SELECT substr(CAST(content AS BLOB),?,?) AS body FROM session_transcripts WHERE agent_id=? AND session_key=?",
+		).get(start + 1, end - start, pin.scope.agentId, pin.scope.sessionKey)?.body;
+		if (!bytes || bytes.byteLength !== end - start) throw new TranscriptReadChanged("Transcript page length changed");
+		return { bytes, cursor: backwards ? start || null : end === pin.bytes ? null : end };
+	})();
+}
+
+export function readHashlessLegacyText(db: Pick<TurnDb, "prepare">, pin: TranscriptReadPin): string | undefined {
+	if (pin.mode !== 0) throw new TypeError("Expected legacy transcript");
+	return prepareTypedStatement<{ content: string }>(
+		db,
+		"SELECT content FROM session_transcripts WHERE agent_id=? AND session_key=? AND turn_storage=0 AND content_hash IS NULL",
+	).get(pin.scope.agentId, pin.scope.sessionKey)?.content;
+}
+
+export function seekPinnedTranscriptByte(db: TurnDb, pin: TranscriptReadPin, skip: number, after?: PartKey) {
+	if (!Number.isSafeInteger(skip) || skip < 0) throw new RangeError("Invalid transcript byte offset");
+	return db.transaction(() => {
+		requirePin(db, pin);
+		if (pin.mode === 1) return seekTranscriptByte(db, pin.scope, pin.revision, skip, after);
+		return skip < pin.bytes ? { kind: "found" as const, cursor: skip } : { kind: "end" as const };
+	})();
+}
+
+type WireCursor = number | (Omit<RowCursor, "position"> & { position: string });
+
+export type TranscriptReadRequest =
+	| { action: "metadata"; agentId: string; sessionKey: string }
+	| { action: "page"; pin: TranscriptReadPin; direction: Direction; limit: number; cursor: WireCursor | null };
+
+function encodeCursor(cursor: PageCursor | null): WireCursor | null {
+	return typeof cursor === "object" && cursor !== null
+		? { ...cursor, position: Buffer.from(cursor.position).toString("hex") }
+		: cursor;
+}
+
+function decodeCursor(cursor: WireCursor | null): PageCursor | null {
+	return typeof cursor === "object" && cursor !== null
+		? { ...cursor, position: Buffer.from(cursor.position, "hex") }
+		: cursor;
+}
+
+type ReadResult =
+	| { action: "metadata"; metadata: TranscriptMetadata | undefined }
+	| { action: "page"; bytes: string; cursor: WireCursor | null }
+	| { action: "changed" };
+
+export function executeTranscriptRead(db: TurnDb, request: TranscriptReadRequest): ReadResult {
+	if (request.action === "metadata")
+		return { action: "metadata", metadata: readTranscriptMetadata(db, request.agentId, request.sessionKey) };
+	try {
+		const page = readPinnedTranscriptPage(
+			db,
+			request.pin,
+			request.direction,
+			request.limit,
+			decodeCursor(request.cursor),
+		);
+		return { action: "page", bytes: Buffer.from(page.bytes).toString("base64"), cursor: encodeCursor(page.cursor) };
+	} catch (error) {
+		if (error instanceof TranscriptReadChanged) return { action: "changed" };
+		throw error;
+	}
+}
+
+export function transcriptPageReader(
+	read: (request: TranscriptReadRequest) => Promise<ReadResult>,
+	pin: TranscriptReadPin,
+) {
+	return async (direction: Direction, limit: number, cursor: PageCursor | null): Promise<Page> => {
+		const result = await read({ action: "page", pin, direction, limit, cursor: encodeCursor(cursor) });
+		if (result.action === "changed") throw new TranscriptReadChanged("Transcript changed while reading");
+		if (result.action !== "page") throw new TypeError("Expected a transcript page");
+		return { bytes: Buffer.from(result.bytes, "base64"), cursor: decodeCursor(result.cursor) };
+	};
+}
+
+export async function openStoredTranscriptReader(
+	owner: DbOwnerClient,
+	agentId: string,
+	sessionKey: string,
+	signal?: AbortSignal,
+) {
+	const read = (request: TranscriptReadRequest) =>
+		dbOwnerReadTranscript(owner, request, { operation: "transcripts.lookup", signal });
+	const result = await read({ action: "metadata", agentId, sessionKey });
+	if (result.action !== "metadata") throw new Error("Expected transcript metadata");
+	if (!result.metadata) return undefined;
+	return { metadata: result.metadata, page: transcriptPageReader(read, result.metadata.pin) };
+}
+
+export async function* readTranscriptPages(
+	read: (direction: Direction, limit: number, cursor: PageCursor | null) => Promise<Page>,
+	direction: Direction,
+	bytes: number,
+	cursor: PageCursor | null = null,
+): AsyncGenerator<Uint8Array> {
+	if (!Number.isSafeInteger(bytes) || bytes < 0) throw new RangeError("Invalid transcript byte count");
+	while (bytes > 0) {
+		const page = await read(direction, Math.min(bytes, BATCH_BYTES), cursor);
+		bytes -= page.bytes.byteLength;
+		if (page.bytes.byteLength) yield page.bytes;
+		if (page.cursor === null) {
+			if (bytes) throw new TranscriptReadChanged("Transcript ended before the expected byte count");
+			return;
+		}
+		cursor = page.cursor;
+	}
+}
+
+export async function transcriptEndsWith(
+	reader: NonNullable<Awaited<ReturnType<typeof openStoredTranscriptReader>>>,
+	suffix: string,
+): Promise<boolean> {
+	const desired = Buffer.from(suffix);
+	let offset = desired.length;
+	if (offset > reader.metadata.pin.bytes) return false;
+	for await (const bytes of readTranscriptPages(reader.page, "backward", offset)) {
+		offset -= bytes.byteLength;
+		if (Buffer.compare(bytes, desired.subarray(offset, offset + bytes.byteLength)) !== 0) return false;
+	}
+	return true;
+}
+
+export async function transcriptPagesHash(pages: AsyncIterable<Uint8Array>): Promise<string> {
+	const hash = createHash("sha256");
+	for await (const page of pages) hash.update(page);
+	return hash.digest("hex");
+}

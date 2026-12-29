@@ -12,7 +12,8 @@ import {
 import { getDbAccessor, type DbAccessor } from "../../db/owner/accessor";
 import { TranscriptCaptureQueue } from "../capture/queue";
 import { requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
-import { upsertSessionTranscriptAsync, getStoredSessionTranscriptInfoAsync } from "./session-transcripts";
+import { canonicalizeTranscriptLookup, upsertSessionTranscriptAsync } from "./session-transcripts";
+import { openStoredTranscriptReader, transcriptEndsWith } from "./transcript-reader";
 import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
 import {
 	dbOwnerCaptureTransition,
@@ -438,12 +439,15 @@ async function commitLiveTurns(
 		);
 		appended = true;
 		const superseded = outcome === "superseded";
-		const present =
-			outcome === "unchanged" &&
-			capture.input.exact !== true &&
-			(await getStoredSessionTranscriptInfoAsync(sessionKey, capture.input.agentId, accessor))?.content.endsWith(
-				projection.transcript,
-			) === true;
+		let present = false;
+		if (outcome === "unchanged" && capture.input.exact !== true) {
+			for (const key of new Set([sessionKey, canonicalizeTranscriptLookup(sessionKey)])) {
+				const reader = await openStoredTranscriptReader(owner, capture.input.agentId, key);
+				if (!reader) continue;
+				present = await transcriptEndsWith(reader, projection.transcript);
+				break;
+			}
+		}
 		const at = new Date().toISOString();
 		const target = {
 			agentId: capture.input.agentId,

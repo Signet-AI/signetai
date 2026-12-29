@@ -1910,6 +1910,12 @@ export function runDbOwnerWorker(): void {
 			const request = job.request;
 			return withBusyRetry(() => writeSessionCheckpointInTx(db, request.input, request.maxPerSession), context);
 		}
+		if (job.request.kind === "transcript_read") {
+			if (job.lane !== "read") throw new Error("Transcript reads require the read lane");
+			const { executeTranscriptRead, isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
+			if (!isTranscriptReadDb(db)) throw new Error("Transcript reads require an owner transaction");
+			return executeTranscriptRead(db, job.request.input);
+		}
 		if (job.request.kind === "session_transcript_write")
 			return await executeSessionTranscriptWrite(job.request, context);
 		if (job.request.kind === "session_compaction_summary")

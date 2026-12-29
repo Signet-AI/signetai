@@ -274,6 +274,13 @@ async function executeInlineOwnerRequest(
 			return writeSessionCheckpointInTx(db, request.input, request.maxPerSession);
 		});
 	}
+	if (request.kind === "transcript_read") {
+		const { executeTranscriptRead, isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
+		return await invokeAccessorAsync(accessor, "withReadDbAsync", (db) => {
+			if (!isTranscriptReadDb(db)) throw new Error("Transcript reads require an owner transaction");
+			return executeTranscriptRead(db, request.input);
+		});
+	}
 	if (request.kind === "session_transcript_write") {
 		const { writeSessionTranscriptRow } = await import("../../transcripts/store/session-transcripts");
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) =>
@@ -879,6 +886,14 @@ export async function dbOwnerCommitCompactionSummary(
 		},
 		{ ...options, lane: "write", workloadClass: "foreground", estimatedWorkUnits: 1 },
 	);
+}
+
+export async function dbOwnerReadTranscript(
+	owner: DbOwnerClient,
+	input: import("../../transcripts/store/transcript-reader").TranscriptReadRequest,
+	options: DbOwnerSqlOptions,
+): Promise<ReturnType<typeof import("../../transcripts/store/transcript-reader").executeTranscriptRead>> {
+	return await submitWithAdmission(owner, { kind: "transcript_read", input }, { ...options, lane: "read" });
 }
 
 export async function dbOwnerWriteSessionTranscript(

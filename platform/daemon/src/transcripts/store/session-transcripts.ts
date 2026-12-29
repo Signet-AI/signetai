@@ -28,6 +28,7 @@ import {
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
 import { cancellableOwner, ownerReadAll, ownerReadOne } from "../../db/owner/sql";
+import { openStoredTranscriptReader, readTranscriptPages } from "./transcript-reader";
 import { markDerivedMemoriesStaleForSourceInTx } from "../../memory/derived-memory-provenance";
 import { logger } from "../../runtime/logging/logger";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
@@ -1897,57 +1898,6 @@ export function getStoredSessionTranscriptInfo(sessionKey: string, agentId: stri
 	}
 }
 
-function readStoredSessionTranscriptInfo(
-	db: ReadDb,
-	sessionKey: string,
-	agentId: string,
-	includeContent: boolean,
-): StoredTranscriptInfo | undefined {
-	const aliases = [...new Set([sessionKey, canonicalizeTranscriptLookup(sessionKey)])];
-	const placeholders = aliases.map(() => "?").join(", ");
-	const cols = db.prepare("PRAGMA table_info(session_transcripts)").all<Record<string, unknown>>();
-	const hasUpdated = cols.some((col) => col.name === "updated_at");
-	const hasCompleted = cols.some((col) => col.name === "completed_at");
-	const hasHash = cols.some((col) => col.name === "content_hash");
-	const updatedAtExpr = hasUpdated ? "updated_at" : "NULL AS updated_at";
-	const completedAtExpr = hasCompleted ? "completed_at" : "NULL AS completed_at";
-	const contentHashExpr = hasHash ? "content_hash" : "NULL AS content_hash";
-	const seenExpr = hasUpdated ? "COALESCE(updated_at, created_at)" : "created_at";
-	const contentExpr = includeContent ? "content" : "'' AS content";
-	const row = db
-		.prepare(
-			`SELECT session_key, agent_id, ${contentExpr}, harness, project, created_at, ${updatedAtExpr}, ${completedAtExpr}, ${contentHashExpr}
-			 FROM session_transcripts
-			 WHERE agent_id = ? AND session_key IN (${placeholders})
-			 ORDER BY CASE WHEN session_key = ? THEN 0 ELSE 1 END, ${seenExpr} DESC
-			 LIMIT 1`,
-		)
-		.get(agentId, ...aliases, sessionKey) as
-		| {
-				session_key: string;
-				agent_id: string;
-				content: string;
-				harness: string | null;
-				project: string | null;
-				created_at: string;
-				updated_at?: string | null;
-				completed_at?: string | null;
-				content_hash?: string | null;
-		  }
-		| undefined;
-	if (!row) return undefined;
-	return {
-		sessionKey: row.session_key,
-		agentId: row.agent_id,
-		content: row.content,
-		harness: row.harness,
-		project: row.project,
-		createdAt: row.created_at,
-		updatedAt: row.updated_at ?? null,
-		completedAt: row.completed_at ?? null,
-		contentHash: row.content_hash ?? null,
-	};
-}
 export async function getStoredSessionTranscriptInfoStrictAsync(
 	sessionKey: string,
 	agentId: string,
@@ -1956,13 +1906,32 @@ export async function getStoredSessionTranscriptInfoStrictAsync(
 	includeContent = true,
 ): Promise<StoredTranscriptInfo | undefined> {
 	if (sessionKey.trim().length === 0 || agentId.trim().length === 0) return undefined;
-	return await accessor.withReadDbAsync(
-		(db) => {
-			if (!tableExistsInDatabase(db, "session_transcripts")) return undefined;
-			return readStoredSessionTranscriptInfo(db, sessionKey, agentId, includeContent);
-		},
-		{ siteToken: "db:transcript.info.read-async", operation: "transcripts.lookup", signal },
-	);
+	const owner = await getDbOwnerForAccessor(accessor);
+	for (const key of new Set([sessionKey, canonicalizeTranscriptLookup(sessionKey)])) {
+		const reader = await openStoredTranscriptReader(owner, agentId, key, signal);
+		if (!reader) continue;
+		const { metadata, page } = reader;
+		const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+		const parts: string[] = [];
+		if (includeContent) {
+			for await (const bytes of readTranscriptPages(page, "forward", metadata.pin.bytes)) {
+				parts.push(decoder.decode(bytes, { stream: true }));
+			}
+			parts.push(decoder.decode());
+		}
+		return {
+			sessionKey: key,
+			agentId,
+			content: parts.join(""),
+			harness: metadata.harness,
+			project: metadata.project,
+			createdAt: metadata.createdAt,
+			updatedAt: metadata.updatedAt,
+			completedAt: metadata.completedAt,
+			contentHash: metadata.changeMarker,
+		};
+	}
+	return undefined;
 }
 
 export interface StoredSessionRef {

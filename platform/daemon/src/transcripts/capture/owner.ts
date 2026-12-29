@@ -15,6 +15,7 @@ import {
 import type { TranscriptCaptureJobInput } from "./worker";
 import { stagedScopeFilter } from "../import/staged-upload-owner";
 import { TranscriptRecordTooLargeError } from "../store/canonical-stream";
+import { readHashlessLegacyText, readTranscriptMetadata } from "../store/transcript-reader";
 export interface CaptureEnqueueInput {
 	readonly input: TranscriptCaptureJobInput;
 	readonly source: { readonly path: string; readonly sizeBytes: number; readonly mtimeMs: number } | null;
@@ -30,8 +31,8 @@ export interface CaptureEnqueueInput {
 	readonly comparison?: {
 		readonly headUploadId: string;
 		readonly headGeneration: number;
-		readonly prefixSha256: string | null;
-		readonly prefixBytes: number;
+		readonly prefixStamp: string | null;
+		readonly hashlessLegacySha256?: string;
 		readonly result: "extends" | "rewrite" | "unavailable" | "record_too_large";
 	} | null;
 }
@@ -254,25 +255,6 @@ export function extendsHookHead(
 	if (!head || baseOffset <= 0) return false;
 	return head.size_bytes === baseOffset && head.sha256 === baseSha256;
 }
-function storedEvidenceHash(db: WriteDb, agentId: string, sessionKey: string): string | null {
-	const evidence = prepareTypedStatement<{ content_hash: string | null }>(
-		db,
-		"SELECT content_hash FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-	).get(agentId, sessionKey);
-	if (!evidence) return null;
-	if (evidence.content_hash !== null) return evidence.content_hash;
-	const stored = prepareTypedStatement<{ content: string }>(
-		db,
-		"SELECT content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-	).get(agentId, sessionKey);
-	const sha256 = createHash("sha256")
-		.update(stored?.content ?? "")
-		.digest("hex");
-	db.prepare(
-		"UPDATE session_transcripts SET content_hash = ? WHERE agent_id = ? AND session_key = ? AND content_hash IS NULL",
-	).run(sha256, agentId, sessionKey);
-	return sha256;
-}
 function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): CaptureEnqueueInput {
 	const scope = prepared.input.upload;
 	if (!scope || !prepared.source) return prepared;
@@ -357,8 +339,17 @@ function composeHookSnapshot(db: WriteDb, prepared: CaptureEnqueueInput): Captur
 		if (proof?.result === "record_too_large") throw new TranscriptRecordTooLargeError();
 		if (!proof || proof.headUploadId !== (head?.upload_id ?? "") || proof.headGeneration !== (head?.generation ?? 0))
 			throw new TranscriptBaseMismatchError();
-		if (storedEvidenceHash(db, scope.agentId, scope.sessionKey) !== proof.prefixSha256)
-			throw new TranscriptBaseMismatchError();
+		const prefix = readTranscriptMetadata(db, scope.agentId, scope.sessionKey);
+		if ((prefix?.pin.stamp ?? null) !== proof.prefixStamp) throw new TranscriptBaseMismatchError();
+		if (prefix?.pin.mode === 0 && prefix.changeMarker === null) {
+			const text = readHashlessLegacyText(db, prefix.pin);
+			if (text === undefined) throw new TranscriptBaseMismatchError();
+			const sha = createHash("sha256").update(text).digest("hex");
+			if (sha !== proof.hashlessLegacySha256) throw new TranscriptBaseMismatchError();
+			db.prepare(
+				"UPDATE session_transcripts SET content_hash=? WHERE agent_id=? AND session_key=? AND turn_storage=0 AND content_hash IS NULL",
+			).run(sha, scope.agentId, scope.sessionKey);
+		}
 		if (proof.result !== "extends") throw new TranscriptRewriteOnClosedSessionError();
 	}
 	const copySnapshot = (id: string, size: number, sha256: string, depth: number): void => {

@@ -1,0 +1,80 @@
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { fixture, now, scope } from "./fixtures/turn-rows";
+import {
+	executeTranscriptRead,
+	readPinnedTranscriptPage,
+	readTranscriptMetadata,
+	readTranscriptPages,
+	seekPinnedTranscriptByte,
+	transcriptPageReader,
+	transcriptPagesHash,
+} from "./transcript-reader";
+import { appendTranscriptTurn } from "./turn-rows";
+
+test("reads mixed formats in bounded pages, with matching bytes and SHA-256", async () => {
+	const { handle, db, owner, merge } = fixture();
+	try {
+		const text = `User: ${"é🙂".repeat(170_000)}\nAssistant: ${"response\n".repeat(30_000)}end`;
+		merge(text);
+		db.prepare("UPDATE session_transcripts SET turn_storage=0,content=? WHERE agent_id=? AND session_key=?").run(
+			text,
+			"bob",
+			scope.sessionKey,
+		);
+		const original = Buffer.from(text);
+		for (const agent of [scope.agentId, "bob"]) {
+			const metadata = readTranscriptMetadata(owner, agent, scope.sessionKey);
+			if (!metadata) throw new Error("Expected transcript");
+			const read = transcriptPageReader(async (request) => executeTranscriptRead(owner, request), metadata.pin);
+			expect(metadata.pin.bytes).toBe(original.byteLength);
+			expect(await transcriptPagesHash(readTranscriptPages(read, "forward", metadata.pin.bytes))).toBe(
+				createHash("sha256").update(original).digest("hex"),
+			);
+			const tail: Uint8Array[] = [];
+			for await (const part of readTranscriptPages(read, "backward", 300_001)) tail.unshift(part);
+			expect(Buffer.concat(tail).equals(original.subarray(-300_001))).toBe(true);
+			const offset = 111_112;
+			const range = seekPinnedTranscriptByte(owner, metadata.pin, offset);
+			if (range.kind !== "found") throw new Error("Expected byte position");
+			expect(
+				Buffer.from((await read("forward", 701, range.cursor)).bytes).equals(original.subarray(offset, offset + 701)),
+			).toBe(true);
+		}
+	} finally {
+		handle.close();
+	}
+});
+
+test("rejects another scope and both revisions of a changed transcript", () => {
+	const { handle, db, owner, merge } = fixture();
+	try {
+		merge("User: original");
+		db.prepare("UPDATE session_transcripts SET turn_storage=0,content=? WHERE agent_id=? AND session_key=?").run(
+			"User: original",
+			"bob",
+			scope.sessionKey,
+		);
+		const rows = readTranscriptMetadata(owner, scope.agentId, scope.sessionKey)?.pin;
+		const legacy = readTranscriptMetadata(owner, "bob", scope.sessionKey)?.pin;
+		if (!rows || !legacy) throw new Error("Expected both transcripts");
+		expect(() =>
+			readPinnedTranscriptPage(owner, { ...rows, scope: { ...rows.scope, agentId: "bob" } }, "forward", 4, null),
+		).toThrow("Transcript changed");
+		const page = readPinnedTranscriptPage(owner, rows, "forward", 4, null);
+		const legacyPage = readPinnedTranscriptPage(owner, legacy, "forward", 4, null);
+		appendTranscriptTurn(owner, scope, rows.revision, { role: "assistant", content: "new" }, now);
+		db.prepare("UPDATE session_transcripts SET content=?,content_hash=? WHERE agent_id=? AND session_key=?").run(
+			"User: modified",
+			"changed",
+			"bob",
+			scope.sessionKey,
+		);
+		expect(() => readPinnedTranscriptPage(owner, rows, "forward", 10, page.cursor)).toThrow("Transcript changed");
+		expect(() => readPinnedTranscriptPage(owner, legacy, "forward", 10, legacyPage.cursor)).toThrow(
+			"Transcript changed",
+		);
+	} finally {
+		handle.close();
+	}
+});

@@ -601,6 +601,10 @@ export type DbOwnerRequest =
 	| { readonly kind: "dreaming_evidence_coverage"; readonly input: DbOwnerDreamingEvidenceCoverage }
 	| { readonly kind: "transcript_bulk_commit"; readonly input: DbOwnerTranscriptBulkCommit }
 	| {
+			readonly kind: "transcript_read";
+			readonly input: import("../../transcripts/store/transcript-reader").TranscriptReadRequest;
+	  }
+	| {
 			readonly kind: "session_transcript_write";
 			readonly input: SessionTranscriptWriteInput;
 	  }

@@ -3444,8 +3444,7 @@ describe("transcript capture worker", () => {
 			comparison: {
 				headUploadId: head,
 				headGeneration: 1,
-				prefixSha256: null,
-				prefixBytes: 0,
+				prefixStamp: null,
 				result: "record_too_large" as const,
 			},
 		};
