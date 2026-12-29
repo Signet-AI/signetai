@@ -2096,6 +2096,8 @@ fn mutation_rows(
     let audience = actor.and_then(|actor| actor.audience_user());
     let author = actor.and_then(|actor| actor.write_author_user_id());
     let local = actor.is_none_or(|actor| actor.local());
+    let organization_member =
+        actor.is_some_and(|actor| actor.organization_mode() && actor.user_id().is_some());
     let labels = if audience.is_some() {
         crate::read_scope::in_flight_classification_labels_sql(
             "m",
@@ -2107,13 +2109,17 @@ fn mutation_rows(
     };
     tx.query(&format!("SELECT {columns} FROM memories m WHERE m.id=?1 AND length(trim(m.agent_id))>0 AND (?2 IS NULL OR m.agent_id=?2)
         AND (NOT ?8 OR m.project IS ?3) AND (NOT ?7 OR m.compartment_id IS ?4)
-        AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?5 OR m.author_user_id IS ?9)
-        AND NOT EXISTS (SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS (SELECT 1 FROM classification_audience a
-          WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?6)
+        AND (CASE WHEN ?10 THEN COALESCE(m.visibility,'global') <> 'archived'
+          ELSE COALESCE(m.visibility,'global') IN ('global','project') OR ?5 OR m.author_user_id IS ?9 END)
+        AND NOT EXISTS (SELECT 1 FROM (
+          SELECT value AS classification_id FROM json_each({labels})
+          UNION ALL SELECT classification_id FROM compartment_members WHERE ?10 AND compartment_id=m.compartment_id
+        ) label WHERE NOT EXISTS (SELECT 1 FROM classification_audience a
+          WHERE a.classification_id=label.classification_id AND ((a.principal_kind='user' AND a.principal_id=?6)
           OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?6)))))"), Params::Positional(&[
         id.into(),text(filter.agent_id),text(filter.project.flatten()),nullable_compartment(filter.compartment_id.flatten()),
         i64::from(local).into(),text(audience.flatten()),i64::from(filter.compartment_id.is_some()).into(),
-        i64::from(filter.project.is_some()).into(),text(author),
+        i64::from(filter.project.is_some()).into(),text(author),i64::from(organization_member).into(),
     ]))
 }
 
