@@ -996,6 +996,8 @@ fn summary_expand(
             let content = transcript::text(tx, &head)?;
             let limit = char_limit.unwrap_or(2000).clamp(400, 12000) as usize;
             let raw = clean(&redact_credentials(&content)?);
+            let copied =
+                node.source_type.as_deref() == Some("transcript") && node.content.is_empty();
             let chars: Vec<char> = raw.chars().collect();
             let body = if chars.len() <= limit {
                 raw.clone()
@@ -1021,7 +1023,7 @@ fn summary_expand(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .into(),
-                excerpt: excerpt(&raw, &node.content),
+                excerpt: excerpt(&raw, if copied { &raw } else { &node.content }),
                 content: Some(body),
             });
         }
