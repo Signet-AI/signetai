@@ -1674,6 +1674,77 @@ describe("native memory sources", () => {
 		}
 	});
 
+	it.each([false, true])(
+		"worker-owned indexing keeps source vectors searchable, classified: %s",
+		async (classified) => {
+			const root = join(dir, "vector-vault");
+			mkdirSync(root, { recursive: true });
+			const file = join(root, "A.md");
+			writeFileSync(file, "# First heading\n\nThis source has a provider-safe non-empty chunk.\n");
+			const provider = Bun.serve({
+				port: 0,
+				fetch: (request) =>
+					request.method === "HEAD"
+						? new Response(null)
+						: Response.json({ data: [{ embedding: Array.from({ length: 768 }, () => 1) }] }),
+			});
+			const embeddingConfig = {
+				provider: "openai",
+				model: "vector-vault",
+				dimensions: 768,
+				base_url: `http://127.0.0.1:${provider.port}/v1`,
+				api_key: "test",
+			} as const;
+			getDbAccessor().withWriteTx((db) => {
+				db.exec("DELETE FROM embedding_index_state");
+				ensureEmbeddingIndexState(db, embeddingConfig);
+				if (classified)
+					db.exec(
+						"INSERT INTO classifications(id,name) VALUES('cls_vault','Vault'); INSERT INTO classification_assignments VALUES('source','obsidian:vector-vault','agent-vectors','cls_vault','alice','now')",
+					);
+			});
+			const bridge = startNativeMemoryBridge([obsidianNativeMemorySource(root, "Vectors", "obsidian:vector-vault")], {
+				agentId: "agent-vectors",
+				pollIntervalMs: 0,
+				sourceGraphEnabled: false,
+				workerOwnedIndexing: true,
+				embeddingConfig,
+				fetchEmbedding: async () => [9, 9, 9],
+			});
+			const stored = () =>
+				getDbAccessor().withReadDb((db) => {
+					const ids = (sql: string) =>
+						db
+							.prepare(sql)
+							.all()
+							.map((row) => String((row as { id: unknown }).id));
+					const compartment = db.prepare("SELECT DISTINCT compartment_id AS id FROM embeddings").get() as {
+						id: number | null;
+					};
+					expect(compartment.id === null).toBe(!classified);
+					return {
+						chunks: ids("SELECT id FROM embeddings WHERE source_type='source_chunk' ORDER BY id"),
+						vectors: ids(`SELECT id FROM vec_embeddings${classified ? `__c${compartment.id}` : ""} ORDER BY id`),
+					};
+				});
+			try {
+				expect(await bridge.syncExisting()).toBe(1);
+				const first = stored();
+				expect(first.chunks).toHaveLength(1);
+				expect(first.vectors).toEqual(first.chunks);
+				writeFileSync(file, "# Second heading\n\nThe edited source has another provider-safe chunk.\n");
+				expect(await bridge.syncExisting()).toBe(1);
+				const second = stored();
+				expect(second.chunks).toHaveLength(1);
+				expect(second.chunks).not.toEqual(first.chunks);
+				expect(second.vectors).toEqual(second.chunks);
+			} finally {
+				await bridge.close();
+				provider.stop();
+			}
+		},
+	);
+
 	it("leaves a provider-failed descriptor pending for restart after a mid-batch failure", async () => {
 		const root = join(dir, "mid-batch-provider-vault");
 		const file = join(root, "permanent", "Pending.md");

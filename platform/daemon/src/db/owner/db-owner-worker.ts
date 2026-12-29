@@ -1136,7 +1136,7 @@ export function runDbOwnerWorker(): void {
 			.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
 			.get(vecTable) as { sql?: string } | null;
 		const vecAvailable = vecSchema !== null;
-		const vecDimensions = vecSchema?.sql?.match(/float\\s*\\[\\s*(\\d+)\\s*\\]/i)?.[1];
+		const vecDimensions = vecSchema?.sql?.match(/float\s*\[\s*(\d+)\s*\]/i)?.[1];
 		const currentHashes = new Set<string>();
 		let embedded = 0;
 		let skipped = 0;
@@ -1237,7 +1237,7 @@ export function runDbOwnerWorker(): void {
 		}>;
 		for (const row of stale) {
 			if (row.source_type === "obsidian_chunk" || currentHashes.has(row.content_hash)) continue;
-			if (vecAvailable) database.prepare(`DELETE FROM ${vecTable} WHERE id = ?`).run(row.id);
+			if (vecAvailable) deleteCompartmentVectors(database, [row.id]);
 			database.prepare("DELETE FROM embeddings WHERE id = ?").run(row.id);
 		}
 		return { embedded, skipped, providerUnavailable: false };
