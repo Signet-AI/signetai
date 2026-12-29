@@ -241,6 +241,9 @@ export async function readOrganization(): Promise<OrganizationRow> {
 		await organizationQuery<StoredOrganizationRow>(statement("SELECT * FROM organization WHERE id = 1", [], "get")),
 	);
 }
+export function passwordSignInAvailable(org: Pick<OrganizationRow, "password_login" | "require_sso">): boolean {
+	return Boolean(org.password_login) && !org.require_sso;
+}
 const TEAM_MODE_PHASES = ["cutover", "labeling", "complete", "reverting"] as const;
 export async function organizationRequiresTeamMode(): Promise<boolean> {
 	const row = await organizationQuery<{ requires: number } | null>(
