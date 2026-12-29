@@ -1209,7 +1209,7 @@ export async function dbOwnerAgentRemove(
 	options: DbOwnerSqlOptions,
 ): Promise<AgentRemovalResult> {
 	const owner = await getDbOwner();
-	if (input.mode === "purge") await drainAgentTranscriptRows(owner, input, Date.now() + (options.deadlineMs ?? 60_000));
+	if (input.mode === "purge") await drainAgentTranscriptRows(input, Date.now() + (options.deadlineMs ?? 60_000));
 	return await submitWithAdmission<AgentRemovalResult>(
 		owner,
 		{ kind: "agent_remove", input },

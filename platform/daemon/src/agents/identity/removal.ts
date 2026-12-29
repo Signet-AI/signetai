@@ -1,10 +1,10 @@
 import { purgeFtsAgentPartitionsInTx } from "@signet/core";
 import type { WriteDb } from "../../db/owner/accessor";
-import type { DbOwnerClient } from "../../db/owner/client";
-import { ownerReadOne } from "../../db/owner/sql";
+import { dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
 import { purgeSessionTranscript } from "../../transcripts/store/purge";
 import { syncVecDeleteByEmbeddingIds } from "../../db/owner/helpers";
 import { txDecrementEntityMentions } from "../../ontology/graph/transactions";
+import { z } from "zod";
 
 export type AgentRemovalMode = "archive" | "purge";
 
@@ -47,16 +47,17 @@ type Rows = Record<string, number>;
 const PENDING_TRANSCRIPT = `SELECT session_key FROM session_transcripts WHERE agent_id=?1 AND turn_storage IN (1,2)
 	UNION SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete' LIMIT 1`;
 
-export async function drainAgentTranscriptRows(
-	owner: DbOwnerClient,
-	input: AgentRemovalInput,
-	deadline: number,
-): Promise<void> {
+const pendingTranscript = z.object({ session_key: z.string() }).nullish();
+
+export async function drainAgentTranscriptRows(input: AgentRemovalInput, deadline: number): Promise<void> {
 	while (Date.now() < deadline) {
-		const pending = await ownerReadOne<{ session_key: string }>(owner, PENDING_TRANSCRIPT, [input.agentId], {
-			operation: "agents.purge.next-transcript",
-			deadlineMs: Math.min(5000, deadline - Date.now()),
-		});
+		const pending = pendingTranscript.parse(
+			await dbOwnerQuery(ownerStatement(PENDING_TRANSCRIPT, [input.agentId], "get"), {
+				operation: "agents.purge.next-transcript",
+				lane: "read",
+				deadlineMs: Math.max(1, Math.min(5000, deadline - Date.now())),
+			}),
+		);
 		if (!pending) return;
 		if (
 			!(await purgeSessionTranscript(

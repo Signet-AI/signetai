@@ -14,6 +14,7 @@ import { startMaintenanceWorker } from "../../workers/maintenance";
 import { isPublish, rowOwner } from "../capture/fixtures/row-owner";
 import { buildCompletedTranscriptCommit } from "../import/commit";
 import { canonicalSessionText, type TranscriptTurn } from "./jsonl";
+import { purgeSessionTranscript } from "./purge";
 import { convertTranscript } from "./turn-conversion";
 import { mergeTranscriptContent } from "./turn-merge";
 
@@ -277,7 +278,7 @@ test("an import into a converted session replaces its text, and the source purge
 	);
 }, 60_000);
 
-function startMaintenance() {
+function openAccessor() {
 	initDbAccessorLite(
 		rows.dbPath,
 		"builtin:sqlite-vec",
@@ -286,6 +287,11 @@ function startMaintenance() {
 	);
 	const maintenance = createDbOwnerMaintenance({ dbPath: rows.dbPath, owner: rows.owner });
 	registerDbOwnerMaintenance(maintenance);
+	return maintenance;
+}
+
+function startMaintenance() {
+	const maintenance = openAccessor();
 	const config = { ...DEFAULT_PIPELINE_V2, enabled: false };
 	return startMaintenanceWorker(getDbAccessor(), config, createProviderTracker(), null, undefined, maintenance);
 }
@@ -297,6 +303,17 @@ async function until(done: () => Promise<boolean>) {
 		await Bun.sleep(50);
 	}
 }
+
+test("a purge finishes a converted session that needs more steps than it may be blocked", async () => {
+	const target = session("many");
+	await seed(target, Array.from({ length: 2400 }, (_, i) => `User: q${i}`).join("\n"));
+	expect(await convert()).toBe("converted");
+	openAccessor();
+	expect(await purgeSessionTranscript({ ...target, changedBy: "test" }, Date.now() + 30_000)).toBe(true);
+	expect(await rows.all("SELECT 1 FROM session_transcripts UNION ALL SELECT 1 FROM session_transcript_turns")).toEqual(
+		[],
+	);
+}, 60_000);
 
 test("cleanup leaves the stage of the running conversion alone and discards any other", async () => {
 	await seed(session("s"), long);

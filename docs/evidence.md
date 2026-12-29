@@ -251,7 +251,9 @@ The maintenance worker converts sessions stored as one text
   consumed. A conversion that touched either would make every session look new.
 - **Staged parts belong to the text head.** Every deletion path deletes that head, and a
   trigger removes the staged parts with it. A newer write leaves them behind; they are
-  discarded because the text is checked again before the switch.
+  discarded because the text is checked again before the switch. The row cleanup
+  also deletes them, and has no lease on the head to look at, so the worker tells it which
+  session it is converting (`converting` in `cleanTurnRowsBatch`).
 - **A refused session keeps its text.** The reason is a part without a role, tied to the
   hash and time of the text, so it is tried again only after the text changed. Text over
   the 256 MiB limit is refused, because the row writers accept no turn above it and the
