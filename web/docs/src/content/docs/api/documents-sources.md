@@ -470,8 +470,8 @@ embeddings for it. Source files are not modified.
 | Status | `removal` | Meaning |
 |--------|-----------|---------|
 | `200` | `removed` | The source and its data are gone. |
-| `200` | `cleanup_pending` | The daemon is finishing cleanup in the background. |
-| `202` | `pending` | A cleanup step failed. Retry the same `DELETE`, or restart the daemon. |
+| `200` | `cleanup_pending` | The daemon is finishing cleanup in the background. The response includes `cleanupPending: true`. |
+| `202` | `pending` | Deletion is unfinished. The response includes `pending: true`. Retry the same `DELETE`, or restart the daemon. |
 
 Until the removal finishes, `GET /api/sources` leaves the source out and other
 changes to it can return `409`.

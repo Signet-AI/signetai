@@ -266,6 +266,12 @@ In an organization, these routes replace the local
 | GET | `/api/org/agents/legacy` | Admin | Agents from before the claim that have no owner yet. |
 | POST | `/api/org/agents/:id/map` | Admin | `{ kind, ownerUserId?, ownerGroupId? }`. |
 
+Archive and restore use `PATCH` with `archived: true` and `archived: false`,
+respectively. Restore is refused after a purge is admitted, even if it is
+incomplete. The purge response means the job was accepted, not that any
+data was erased. A retry after `incomplete` starts a new attempt under the
+same job ID; a running job resumes after a daemon restart.
+
 Creating an agent:
 
 - A personal agent needs self-service personal agents turned on

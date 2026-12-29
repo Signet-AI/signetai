@@ -818,6 +818,10 @@ select the agent.
 `prompt` holds the rendered markdown; it is not a model prompt. `indexBlock`
 repeats the `## Temporal Index` block from `prompt`.
 
+Dreaming commits the head before replacing the generated `MEMORY.md` file.
+The read is scoped to the caller and does not expose uncommitted content or
+write the file when a publication is pending.
+
 ### POST /api/hooks/synthesis/complete
 
 Retired. Returns `410` with `code: "SYNTHESIS_COMPLETION_RETIRED"` and writes
@@ -947,7 +951,7 @@ deletion; `["forget"]` allows soft deletion but not hard purge.
 
 Counts are cumulative for this deletion generation; omitted categories are
 zero. Other categories include `artifacts`, `summaries`, `captureJobs`,
-`sourceEdges`, `embeddings`, `skillInvocations`, and `uploadedBytes`.
+`coldMemories`, `sourceEdges`, `embeddings`, `skillInvocations`, and `uploadedBytes`.
 
 - Skill invocations found by transcript scans for this session are deleted.
   Invocations reported through
@@ -963,9 +967,9 @@ zero. Other categories include `artifacts`, `summaries`, `captureJobs`,
 - Harness source files and user backups are not touched. Hard purge does not
   securely erase SQLite free pages or storage media.
 
-**`pending`.** `{ "status": "pending", "pendingReason": "..." }` means the
-deletion has not finished. Retry the same request with the returned
-`generation` to resume. While the generation is unchanged, a retry after
+**`pending`.** HTTP `200` with `status: "pending"` means deletion has not
+finished. Retry the same request with the returned `generation` if present.
+While the generation is unchanged, a retry after
 completion returns the same receipt. An admin can retry a completed soft
 deletion with `purge=hard` to purge its eligible soft-deleted memories.
 

@@ -105,8 +105,10 @@ the current group is kept otherwise.
 Remove an agent. Requires `admin`. The `default` agent cannot be removed
 (`400`).
 
-By default the agent is archived: its memories and graph records are marked
-archived and kept. With `purge=true`, the agent's rows are deleted.
+Without `purge=true`, the agent is removed from the local roster and its
+archived records are kept. This is not the reversible archive operation
+available in an [organization](/api/organization/#agents). With `purge=true`,
+the daemon fences the agent against writes and waits for deletion to finish.
 
 | Query | Description |
 |---|---|
@@ -125,8 +127,12 @@ archived and kept. With `purge=true`, the agent's rows are deleted.
 
 `rows` counts changed rows by kind; keys vary with what the agent owned.
 
-**Errors:** `404` if the agent does not exist. `500` with `error` if any step
-fails; nothing is committed.
+**Errors:** `404` if the agent does not exist; `409` with
+`reason: "purge_already_admitted"` if a purge is already running. `503` with
+`reason: "purge_incomplete"` means deletion started but did not finish. It can
+resume after restart; retry the same request if the job is incomplete. A
+`503` with `removed: true` means removal finished but the roster file could
+not be updated.
 
 ## Skills
 
