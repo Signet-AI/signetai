@@ -10,16 +10,10 @@ import {
 	type LiveTurnTail,
 	normalizeTurn,
 	turnDigest,
+	turnParts,
 } from "./turn-parts";
 import { positionsBetween } from "./turn-positions";
-import {
-	type Batch,
-	type Insert,
-	type Plan,
-	type StoredPart,
-	type TurnKey,
-	turnParts,
-} from "./turn-rows";
+import type { Batch, Plan, StoredPart, TurnKey } from "./turn-rows";
 
 const LIMIT = 256 * 1024 * 1024;
 
@@ -198,7 +192,7 @@ export function planLargeLiveTurn(
 	if (!position) throw new Error("Missing append position");
 	const retired = action === "replace" && tail ? tail.parts : [];
 	const batches: Batch[] = batchParts(retired, ({ bytes }) => bytes).map((retire) => ({ retire, insert: [] }));
-	for (const insert of batchParts<Insert>(turnParts(next, position), (row) => Buffer.byteLength(row.content)))
+	for (const insert of batchParts(turnParts(next, position), (row) => Buffer.byteLength(row.content)))
 		batches.push({ retire: [], insert });
 	const bytes = storedBytes + next.bytes - retired.reduce((n, part) => n + part.bytes, Number(!last));
 	if (bytes > LIMIT) throw new RangeError("Live transcript exceeds conversation limit");

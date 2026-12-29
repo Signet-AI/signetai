@@ -5,12 +5,13 @@ import {
 	BATCH_BYTES,
 	BATCH_ROWS,
 	encodeTurn,
-	type EncodedTurn,
 	LABEL,
 	LIVE_BYTES,
 	liveTurnAction,
 	normalizeTurn,
 	PART_BYTES,
+	type TurnPart,
+	turnParts,
 } from "./turn-parts";
 import { positionsBetween } from "./turn-positions";
 
@@ -33,14 +34,7 @@ type Head = {
 	content_hash: string | null;
 };
 export type Plan = { count: number; bytes: number; batches: readonly Batch[]; change: string };
-export type Batch = { retire: readonly PartKey[]; insert: readonly Insert[] };
-export type Insert = {
-	position: Uint8Array;
-	part: number;
-	content: string;
-	role: TranscriptTurn["role"];
-	digest: string;
-};
+export type Batch = { retire: readonly PartKey[]; insert: readonly TurnPart[] };
 type Stage = { revision: number; token: string };
 const stageProgress = (value: string | null) => Number(value?.split(":")[1]);
 const KEY = "agent_id=? AND session_key=?";
@@ -194,7 +188,7 @@ export function seekTranscriptByte(db: TurnDb, scope: TurnScope, revision: numbe
 	})();
 }
 
-function insert(db: TurnDb, scope: TurnScope, revision: number, parts: readonly Insert[], at: string) {
+function insert(db: TurnDb, scope: TurnScope, revision: number, parts: readonly TurnPart[], at: string) {
 	const statement = db.prepare(
 		`INSERT INTO session_transcript_turns(agent_id,session_key,position,part,revision,role,captured_at,turn_hash,content) VALUES(?,?,?,?,?,?,?,?,?)`,
 	);
@@ -209,11 +203,6 @@ function insert(db: TurnDb, scope: TurnScope, revision: number, parts: readonly 
 			row.part === 0 ? Buffer.from(row.digest, "hex") : null,
 			row.content,
 		);
-}
-
-export function turnParts(turn: EncodedTurn, position: Uint8Array): Insert[] {
-	const { role, digest } = turn;
-	return turn.parts.map((content, part) => ({ position, part, role, digest, content }));
 }
 
 function advance(

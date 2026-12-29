@@ -35,7 +35,11 @@ export function encodeTurn(turn: TranscriptTurn) {
 	return { digest: turnDigest(turn), bytes: text.length, role: turn.role, parts: fragmentTurn(text) };
 }
 
-export type EncodedTurn = ReturnType<typeof encodeTurn>;
+export function turnParts({ role, digest, parts }: ReturnType<typeof encodeTurn>, position: Uint8Array) {
+	return parts.map((content, part) => ({ position, part, role, digest, content }));
+}
+
+export type TurnPart = ReturnType<typeof turnParts>[number];
 
 export function normalizeTurn({ role, content }: TranscriptTurn): TranscriptTurn {
 	return { role, content: content.replace(/\r\n?/g, "\n").replace(/\n+$/, "") };
