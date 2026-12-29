@@ -11,6 +11,7 @@ import { loadMemoryConfig } from "../../config/memory-config";
 import { TRANSCRIPT_PAGE_BYTES, hybridRecall as scopedHybridRecall, prefetchTranscriptEvidence } from "./memory-search";
 import { type LocalScopeHint, localTestReadScope, withLocalReadScope } from "../scope/test-support/local-read-scope";
 import type { RecallParams } from "./memory-search";
+import { localReaderScope } from "../../../test-support/reader-scope";
 
 const TRANSCRIPT_EVIDENCE_TEST_DEADLINE_MS = 30_000;
 type ScopedHybridRecallRest = Parameters<typeof scopedHybridRecall> extends [unknown, ...infer Rest] ? Rest : never;
@@ -75,6 +76,53 @@ describe("transcript evidence prefetch owner scheduling", () => {
 				["memory-search.transcript-evidence", "maintenance"],
 				["memory-search.transcript-evidence.content", "maintenance"],
 			]);
+		} finally {
+			owner.submit = submit;
+		}
+	});
+
+	it.each([
+		["stays readable", "UPDATE session_transcripts SET harness = harness", "user: Worms harbor phone 777"],
+		["is classified", "UPDATE session_transcripts SET compartment_id = 41", undefined],
+		["is deleted", "UPDATE session_transcripts SET turn_storage = 2, content = ''", undefined],
+	])("reads the text of a found session only if it %s before the read", async (_name, change, expected) => {
+		await getDbAccessor().withWriteTxAsync((db) => {
+			db.exec(
+				`INSERT INTO classifications(id,name,created_at) VALUES('cls_hidden','Hidden','now');
+				 INSERT INTO compartments(id,key) VALUES(41,'cls_hidden');
+				 INSERT INTO compartment_members VALUES(41,'cls_hidden');
+				 INSERT INTO session_transcripts(agent_id,session_key,content,harness,created_at,updated_at,completed_at)
+				 VALUES('agent-a','session-copied','user: Worms harbor phone 777','codex','2026-12-01','2026-12-01','2026-12-01');
+				 INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_key,session_token,harness,captured_at,content,updated_at,is_deleted)
+				 VALUES('agent-a','copied.jsonl','copied','transcript','session-copied','session-copied','token-copied','codex','2026-12-01','','2026-12-01',0)`,
+			);
+		});
+		const owner = await getDbOwner();
+		const submit = owner.submit.bind(owner);
+		owner.submit = <Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions): DbOwnerJobHandle<Result> => {
+			const handle = submit<Result>(request, options);
+			if (options.operation !== "memory-search.transcript-evidence") return handle;
+			return {
+				...handle,
+				result: handle.result.then(async (result) => {
+					await getDbAccessor().withWriteTxAsync((db) => db.exec(change));
+					return result;
+				}),
+			};
+		};
+		try {
+			const prefetch = await prefetchTranscriptEvidence(
+				undefined,
+				{},
+				"Worms harbor",
+				1,
+				3,
+				Date.now() + TRANSCRIPT_EVIDENCE_TEST_DEADLINE_MS,
+				undefined,
+				localReaderScope({ reach: { kind: "own", agentId: "agent-a" }, compartments: [], projects: null }),
+			);
+			expect(prefetch?.rows.map(({ sessionId }) => sessionId)).toEqual(["session-copied"]);
+			expect([...(prefetch?.results.values() ?? [])].map((row) => row?.content)).toEqual([expected]);
 		} finally {
 			owner.submit = submit;
 		}
