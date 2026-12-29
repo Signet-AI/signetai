@@ -1,7 +1,6 @@
 import { cliTarget } from "../lib/organization-target.js";
 import { attributed } from "./result-attribution.js";
 import { printResultAttribution, resultField } from "../lib/result-attribution.js";
-import { loadSourcesConfig } from "@signet/core";
 import { open } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import type { SignetSourceEntry, SourceRemovalResponse } from "@signet/core";
@@ -13,6 +12,7 @@ import {
 	addGitHubSourceFromCli,
 	addNotionSourceFromCli,
 	addObsidianVaultSource,
+	configuredSources,
 	exportConfiguredSourceSnapshot,
 	importConfiguredSourceSnapshot,
 	controlTranscriptImport,
@@ -280,7 +280,7 @@ export function registerSourcesCommands(program: Command, deps: RegisterSourcesC
 				}
 				return;
 			}
-			const sources = loadSourcesConfig(deps.agentsDir).sources;
+			const sources = configuredSources(deps.agentsDir);
 			if (options.json) {
 				if (!deps.secretApiCall) throw new Error("Source JSON requires the daemon public view");
 				const result = await deps.secretApiCall("GET", "/api/sources");

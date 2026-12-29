@@ -471,10 +471,22 @@ embeddings for it. Source files are not modified.
 |--------|-----------|---------|
 | `200` | `removed` | The source and its data are gone. |
 | `200` | `cleanup_pending` | The daemon is finishing cleanup in the background. |
-| `202` | `pending` | A cleanup step failed. Retry the same `DELETE`, or restart the daemon. |
+| `202` | `pending` | A cleanup step failed. The daemon is finishing cleanup in the background. |
 
-Until the removal finishes, `GET /api/sources` leaves the source out and other
-changes to it can return `409`.
+With both, the running daemon retries until the removal finishes. The wait
+between attempts doubles from 1 second up to 5 minutes, and each failure is
+logged with its reason. A restarted daemon picks the removal up again. Sending
+the same `DELETE` while the daemon waits tries at once; during an attempt it
+returns `409`, and after the removal finishes `404`.
+
+`GET /api/sources` leaves the source out from the start. The same source can be
+added again while the daemon waits to retry, and becomes a new source. During an
+attempt the API returns `409`, and `POST /api/sources/import` reports the file as
+`failed` with the `outcome` `retry`. If the same agent added the source again, the
+old removal stops and the new source takes over any rows it had not purged yet.
+If another agent added it, the old removal still purges the first agent's rows
+and leaves the new source alone. While the settings file cannot be written, the
+old entry stays, and changes to it through the API return `409`.
 
 **Errors**
 
@@ -483,7 +495,7 @@ changes to it can return `409`.
 | `403` | The caller may not change this source. |
 | `404` | Source not found for the caller's agent. |
 | `409` | A deletion or another operation is in progress for the source. |
-| `500` | The deletion could not be recorded. |
+| `500` | The removal could not be recorded and nothing changed. The message names the marker file to repair when it cannot be read. |
 
 ### PATCH /api/sources/:sourceId
 

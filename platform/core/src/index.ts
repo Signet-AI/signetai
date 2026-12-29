@@ -469,7 +469,9 @@ export {
 	DEFAULT_NOTION_MAX_PAGES,
 	MAX_NOTION_MAX_PAGES,
 	getAgentsDir,
+	getSourceRemovalsPath,
 	getSourcesConfigPath,
+	loadSourceRemovals,
 	loadSourcesConfig,
 	markSourceIndexed,
 	parseDiscordSettings,
@@ -483,6 +485,8 @@ export {
 	saveSourcesConfig,
 } from "./sources-config";
 export type {
+	SourceRemoval,
+	SourceRemovalMarker,
 	AddDiscordSourceInput,
 	AddGitHubSourceInput,
 	AddImportedSourceInput,
