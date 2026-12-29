@@ -49,10 +49,12 @@ async function found(body: Readonly<Record<string, string>>): Promise<readonly s
 		body: JSON.stringify({ query: "juniper", ...body }),
 	});
 	const result: unknown = await response.json();
-	return JSON.stringify(result)
-		.match(/"sessionKey":"[^"]+"/g)
-		?.map((entry) => entry.slice('"sessionKey":"'.length, -1))
-		.sort() ?? [];
+	return (
+		JSON.stringify(result)
+			.match(/"sessionKey":"[^"]+"/g)
+			?.map((entry) => entry.slice('"sessionKey":"'.length, -1))
+			.sort() ?? []
+	);
 }
 
 test("currentSessionKey defaults the search to the parent and excludes itself", async () => {
