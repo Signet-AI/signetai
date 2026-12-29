@@ -56,7 +56,9 @@ test.each([null, 42])("two FTS bases return one copy through conversion in compa
 		).run(now, compartment);
 		db.exec(`CREATE VIRTUAL TABLE session_transcript_turns_fts USING fts5(content, content='session_transcript_turns', content_rowid='id');
 			CREATE TRIGGER turn_fts_test_insert AFTER INSERT ON session_transcript_turns BEGIN
-			INSERT INTO session_transcript_turns_fts(rowid,content) VALUES(new.id,new.content); END;`);
+			INSERT INTO session_transcript_turns_fts(rowid,content) VALUES(new.id,new.content); END;
+			CREATE TRIGGER turn_fts_test_delete AFTER DELETE ON session_transcript_turns BEGIN
+			INSERT INTO session_transcript_turns_fts(session_transcript_turns_fts,rowid,content) VALUES('delete',old.id,old.content); END;`);
 		const hits = (audience: number | null) =>
 			db
 				.prepare(`
@@ -76,21 +78,28 @@ test.each([null, 42])("two FTS bases return one copy through conversion in compa
 		};
 		check();
 		db.prepare(
-			"INSERT INTO session_transcript_turns(agent_id,session_key,compartment_id,position,revision,content) VALUES('alice','session',?,x'80',0,'zephyrine transcript')",
+			"INSERT INTO session_transcript_turns(agent_id,session_key,compartment_id,position,revision,content) VALUES('alice','session',?,x'80',1,'zephyrine transcript')",
 		).run(compartment);
 		check();
 		db.exec(
-			"UPDATE session_transcripts SET turn_storage=1,content='' WHERE agent_id='alice' AND session_key='session'",
+			"UPDATE session_transcripts SET turn_storage=1,turn_revision=1,content='' WHERE agent_id='alice' AND session_key='session'",
 		);
 		check("zephyrine transcript");
 		db.prepare(`INSERT INTO session_transcript_turns(agent_id,session_key,compartment_id,position,revision,content)
-			VALUES('alice','session',?,x'81',1,'zephyrine staged')`).run(compartment);
-		db.exec("UPDATE session_transcript_turns SET retired=1 WHERE position=x'80'");
+			VALUES('alice','session',?,x'81',2,'zephyrine staged')`).run(compartment);
+		db.exec("UPDATE session_transcript_turns SET retired=2 WHERE position=x'80'");
 		check("zephyrine transcript");
-		db.exec("UPDATE session_transcripts SET turn_revision=2,turn_canceled=1 WHERE session_key='session'");
+		db.exec("UPDATE session_transcripts SET turn_revision=3,turn_canceled=2 WHERE session_key='session'");
 		check("zephyrine transcript");
-		db.exec("UPDATE session_transcripts SET turn_canceled=0 WHERE session_key='session'");
-		check("zephyrine staged");
+		db.exec(`DELETE FROM session_transcript_turns WHERE position=x'81';
+			UPDATE session_transcript_turns SET retired=NULL WHERE position=x'80';
+			UPDATE session_transcripts SET turn_canceled=0 WHERE session_key='session';`);
+		check("zephyrine transcript");
+		db.prepare(`INSERT INTO session_transcript_turns(agent_id,session_key,compartment_id,position,revision,content)
+			VALUES('alice','session',?,x'82',4,'zephyrine published')`).run(compartment);
+		db.exec(`UPDATE session_transcript_turns SET retired=4 WHERE position=x'80';
+			UPDATE session_transcripts SET turn_revision=4 WHERE session_key='session';`);
+		check("zephyrine published");
 		expect(db.prepare(`SELECT rowid FROM ${legacy} WHERE ${legacy} MATCH 'zephyrine'`).all()).toEqual([]);
 	} finally {
 		handle.close();

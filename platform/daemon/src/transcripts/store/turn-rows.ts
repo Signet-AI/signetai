@@ -46,7 +46,7 @@ function args(scope: TurnScope) {
 }
 
 function visible(head: Head) {
-	return [head.turn_revision, head.turn_canceled || -1, head.turn_revision, head.turn_canceled || -1];
+	return [head.turn_revision, head.turn_canceled, head.turn_revision, head.turn_canceled];
 }
 
 export function readTurnHead(db: TurnDb, scope: TurnScope) {
@@ -95,7 +95,8 @@ export function readTranscriptPage(
 	position?: Uint8Array,
 ) {
 	const head = requireHead(db, scope, revision);
-	if (bytes < 1 || bytes > BATCH_BYTES) throw new RangeError("Invalid transcript page size");
+	if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > BATCH_BYTES)
+		throw new RangeError("Invalid transcript page size");
 	const reverse = direction === "backward";
 	const sort = reverse ? "DESC" : "ASC";
 	const bindings = [...args(scope), ...visible(head)];
@@ -127,6 +128,26 @@ export function readTranscriptPage(
 		bytes: Buffer.concat(reverse ? slices.reverse() : slices),
 		cursor: !bytes || rows.length === PARTS ? next : null,
 	};
+}
+
+export function seekTranscriptByte(db: TurnDb, scope: TurnScope, revision: number, offset: number, after?: PartKey) {
+	const head = requireHead(db, scope, revision);
+	if (!Number.isSafeInteger(offset) || offset < 0) throw new RangeError("Invalid transcript byte offset");
+	if (offset >= head.content_bytes) return { kind: "end" } as const;
+	const parts = prepareTypedStatement<PartKey & { bytes: number }>(
+		db,
+		`SELECT position,part,octet_length(content) AS bytes FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${SCOPE} AND ${VISIBLE}${after ? " AND (position,part)>(?,?)" : ""} ORDER BY position,part LIMIT ${KEY_ROWS}`,
+	).all(...args(scope), ...visible(head), ...(after ? [after.position, after.part] : []));
+	let skip = Number(!after);
+	for (const { position, part, bytes } of parts) {
+		if (offset < bytes - skip) return { kind: "found", cursor: { position, part, offset: offset + skip } } as const;
+		offset -= bytes - skip;
+		skip = 0;
+	}
+	const last = parts.at(-1);
+	return last && parts.length === KEY_ROWS
+		? ({ kind: "more", after: last, remaining: offset } as const)
+		: ({ kind: "end" } as const);
 }
 
 export function readTurnNeighbors(db: TurnDb, scope: TurnScope, revision: number, position: Uint8Array) {
@@ -199,17 +220,13 @@ export function cleanTurnRows(db: TurnDb, scope: TurnScope, stage?: Stage): bool
 		if (head?.turn_storage !== 1 || (stage ? stageProgress(head.turn_staging) !== -1 : head.turn_staging !== null))
 			return false;
 		const { turn_revision: rev, turn_canceled: canceled } = head;
-		for (const [condition, value, action] of [
+		const cleanup: [string, number, "delete" | "reset"][] = [
 			["revision>?", rev, "delete"],
 			["retired>?", rev, "reset"],
-			...(canceled
-				? [
-						["revision=?", canceled, "delete"],
-						["retired=?", canceled, "reset"],
-					]
-				: []),
-			["retired<=?", rev, "delete"],
-		]) {
+		];
+		if (canceled) cleanup.push(["revision=?", canceled, "delete"], ["retired=?", canceled, "reset"]);
+		cleanup.push(["retired<=?", rev, "delete"]);
+		for (const [condition, value, action] of cleanup) {
 			const index = condition.startsWith("revision") ? "revision" : "retired";
 			const target = `id IN (SELECT id FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_${index} WHERE ${SCOPE} AND ${condition} LIMIT ${PARTS})`;
 			const touched = prepareTypedStatement<{ id: number }>(

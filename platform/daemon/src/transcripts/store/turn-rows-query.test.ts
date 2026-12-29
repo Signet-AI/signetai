@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { fixture, now, scope } from "./turn-rows.fixture";
+import { fixture, now, scope } from "./fixtures/turn-rows";
 import {
 	appendTranscriptTurn,
 	beginTurnStage,
@@ -8,6 +8,7 @@ import {
 	publishTurnStage,
 	readTranscriptPage,
 	readTurnNeighbors,
+	seekTranscriptByte,
 	stageTurnBatch,
 } from "./turn-rows";
 
@@ -19,6 +20,22 @@ test("owner queries use indexes before and after ANALYZE", () => {
 		if (!first) throw new Error("Fixture missing a turn");
 		const revision = f.head().turn_revision;
 		f.parts(revision);
+		const offset = Buffer.byteLength(f.render().split("\n").slice(0, 501).join("\n"));
+		const next = seekTranscriptByte(f.owner, scope, revision, offset);
+		if (next.kind !== "more") throw new Error("Seek did not yield at its row budget");
+		const found = seekTranscriptByte(f.owner, scope, revision, next.remaining, next.after);
+		if (found.kind !== "found") throw new Error("Seek did not reach requested byte");
+		const expected = "\nUser: line-501";
+		expect(
+			readTranscriptPage(
+				f.owner,
+				scope,
+				revision,
+				"forward",
+				Buffer.byteLength(expected),
+				found.cursor,
+			).bytes.toString(),
+		).toBe(expected);
 		readTurnNeighbors(f.owner, scope, revision, first.position);
 		for (const dir of ["forward", "backward"] as const) {
 			const page = readTranscriptPage(f.owner, scope, revision, dir, 3, null);

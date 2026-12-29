@@ -1,5 +1,5 @@
 import { open } from "@signet/core-binding";
-import { planTurnSnapshot, snapshotTurns } from "./turn-row-merge";
+import { planTurnSnapshot, snapshotTurns } from "../turn-row-merge";
 import {
 	beginTurnStage,
 	cleanTurnRows,
@@ -13,7 +13,7 @@ import {
 	type TurnDb,
 	type TurnKey,
 	type TurnScope,
-} from "./turn-rows";
+} from "../turn-rows";
 
 export const now = "2026-12-28T00:00:00.000Z";
 export const scope: TurnScope = { agentId: "alice", sessionKey: "same", compartmentId: null };
