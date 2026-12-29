@@ -535,10 +535,6 @@ function insertSessionTranscriptIfMissing(db: WriteDb, commit: CompletedTranscri
 		insertColumns.push("updated_at");
 		values.push(commit.capturedAt);
 	}
-	if (names.has("completed_at")) {
-		insertColumns.push("completed_at");
-		values.push(commit.capturedAt);
-	}
 	if (names.has("content_hash")) {
 		insertColumns.push("content_hash");
 		values.push(commit.contentHash);

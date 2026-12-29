@@ -593,16 +593,20 @@ export async function resumeSessionTranscriptDeletions(accessor: DbAccessor, aft
 		session_key: string;
 		generation: number;
 		hard: number;
-		request: string;
+		request: string | null;
 	}>(
 		owner,
-		`SELECT agent_id,session_key,generation,hard,json_extract(counts,'$.request') AS request
-		 FROM session_transcript_deletions WHERE phase <> 'complete' AND (agent_id,session_key) > (?,?)
-		 AND json_type(counts,'$.request')='object' ORDER BY agent_id,session_key LIMIT 4`,
+		`SELECT agent_id,session_key,generation,hard,
+		 CASE WHEN phase <> 'complete' THEN json_extract(counts,'$.request') END AS request
+		 FROM session_transcript_deletions WHERE (agent_id,session_key) > (?,?)
+		 ORDER BY agent_id,session_key LIMIT 24`,
 		after,
 		{ operation: "transcripts.delete.resume", lane: "read", deadlineMs: 2000, estimatedWorkUnits: 1 },
 	);
+	let resumed = 0;
 	for (const row of rows) {
+		after = [row.agent_id, row.session_key];
+		if (row.request === null) continue;
 		const request: unknown = JSON.parse(row.request);
 		if (
 			typeof request !== "object" ||
@@ -625,9 +629,9 @@ export async function resumeSessionTranscriptDeletions(accessor: DbAccessor, aft
 			const result = await deleteSessionTranscript(input);
 			if (result.status !== "pending" || result.pendingReason) break;
 		}
-		after = [row.agent_id, row.session_key];
+		if (++resumed === 4) return after;
 	}
-	return rows.length < 4 ? null : after;
+	return rows.length < 24 ? null : after;
 }
 
 function deletionCounts(value: string): Record<string, number> {

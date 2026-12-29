@@ -944,7 +944,7 @@ test("deletion maintenance never replays a completed receipt against a new gener
 
 test("paged turn rows and legacy text leave the same replay fence", async () => {
 	const { buildCompletedTranscriptCommit, commitCompletedTranscriptBatchInTx } = await import("../import/commit");
-	const { filterTranscriptMessagesInDb } = await import("./session-transcripts");
+	const { filterTranscriptRecordsInDb } = await import("./session-transcripts");
 	const messages = [
 		{ role: "user", content: "aé".repeat(195_000) },
 		{ role: "assistant", content: "old reply \n" },
@@ -986,7 +986,15 @@ test("paged turn rows and legacy text leave the same replay fence", async () => 
 		expect(receipts[0]).toEqual(receipts[1]);
 		expect(receipts[0]).toMatchObject({ record_count: 2 });
 		for (const sessionKey of [commit.canonicalKey, "legacy-oracle"])
-			expect(filterTranscriptMessagesInDb(db, { agentId: "review", sessionKey }, messages)).toEqual([]);
+			expect(
+				filterTranscriptRecordsInDb(db, {
+					agentId: "review",
+					sessionKey,
+					harness: "claude",
+					transcript: text,
+					rawTranscript: text,
+				}),
+			).toBe("");
 	});
 });
 

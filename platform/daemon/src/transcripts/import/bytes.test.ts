@@ -355,8 +355,8 @@ test("unchanged re-import leaves the revision alone and changed re-import replac
 		[
 			{ sql: "UPDATE source_import_jobs SET state='running', lease_token='lease' WHERE id='job'", result: "run" },
 			...Array.from({ length: 3 }, (_, index) => ({
-				sql: "INSERT INTO source_import_records (id,job_id,file_id,source_id,agent_id,ordinal,line_number,byte_offset,byte_length,raw_hash,status) VALUES (?,'job','file','s','a',?,?,0,1,'hash','pending')",
-				params: [`r${index}`, index + 1, index + 1],
+				sql: "INSERT INTO source_import_records (id,job_id,file_id,source_id,agent_id,ordinal,line_number,byte_offset,byte_length,raw_hash,status) VALUES (?,'job','file','s','a',?,?,?,1,'hash','pending')",
+				params: [`r${index}`, index + 1, index + 1, index],
 				result: "run" as const,
 			})),
 		],
