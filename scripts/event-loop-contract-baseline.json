@@ -3012,35 +3012,21 @@
     },
     {
       "path": "sources/lifecycle/source-removal.ts",
-      "line": 213,
-      "api": "existsSync",
-      "source": "if (!existsSync(path)) return [];",
-      "category": "hot-path"
-    },
-    {
-      "path": "sources/lifecycle/source-removal.ts",
-      "line": 214,
-      "api": "readFileSync",
-      "source": "const parsed = attempt((): unknown => JSON.parse(readFileSync(path, \"utf8\")));",
-      "category": "hot-path"
-    },
-    {
-      "path": "sources/lifecycle/source-removal.ts",
-      "line": 220,
+      "line": 250,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(path), { recursive: true });",
       "category": "hot-path"
     },
     {
       "path": "sources/lifecycle/source-removal.ts",
-      "line": 222,
+      "line": 252,
       "api": "writeFileSync",
       "source": "writeFileSync(tmp, `${JSON.stringify(tombstones, null, 2)}\\n`, \"utf8\");",
       "category": "hot-path"
     },
     {
       "path": "sources/lifecycle/source-removal.ts",
-      "line": 223,
+      "line": 253,
       "api": "renameSync",
       "source": "renameSync(tmp, path);",
       "category": "hot-path"

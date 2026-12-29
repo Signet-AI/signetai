@@ -1,7 +1,7 @@
 import { controlImport, createOwnerTranscriptImportStore } from "../../transcripts/import/store";
 import { dbOwnerQuery, dbOwnerSourcePurge } from "../../db/owner/runtime";
 import { migrateTranscriptImports } from "../../transcripts/import/migration";
-import { resolveWorkspacePath, loadSourcesConfig } from "@signet/core";
+import { resolveWorkspacePath, loadSourcesConfig, type SignetSourceEntry } from "@signet/core";
 import { purgeTranscriptBytes, bindTranscriptSource } from "../../transcripts/import/bytes";
 import type { PurgeSourceOwnedRowsInput } from "./purge-tx";
 import { withTranscriptImportOperationLock } from "../../transcripts/import/operation-lock";
@@ -30,12 +30,15 @@ async function invalidateTranscriptImportSource(input: PurgeSourceOwnedRowsInput
 	}
 }
 
-export async function purgeSourceOwnedRows(input: PurgeSourceOwnedRowsInput): Promise<number> {
+export async function purgeSourceOwnedRows(
+	input: PurgeSourceOwnedRowsInput,
+	removed?: SignetSourceEntry,
+): Promise<number> {
 	return withTranscriptImportOperationLock("transcript-import", async () => {
 		if (!input.sourceId.trim()) return 0;
 		if (input.agentId !== undefined)
 			await migrateTranscriptImports(resolveWorkspacePath().path, input.agentId, () => true);
-		const registered = loadSourcesConfig(resolveWorkspacePath().path).sources.find(
+		const registered = (removed ? [removed] : loadSourcesConfig(resolveWorkspacePath().path).sources).find(
 			(source) =>
 				source.id === input.sourceId &&
 				source.kind === "import" &&

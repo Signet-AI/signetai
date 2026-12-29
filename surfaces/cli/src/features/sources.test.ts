@@ -1,9 +1,9 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addObsidianSource, loadSourcesConfig } from "@signet/core";
+import { addObsidianSource, loadSourcesConfig, removeSource } from "@signet/core";
 import {
 	addDiscordSourceFromCli,
 	addGitHubSourceFromCli,
@@ -11,6 +11,7 @@ import {
 	addObsidianVaultSource,
 	exportConfiguredSourceSnapshot,
 	importConfiguredSourceSnapshot,
+	listSources,
 	removeConfiguredSource,
 } from "./sources";
 
@@ -49,6 +50,23 @@ describe("sources CLI features", () => {
 		if (prevExitCode === undefined) process.exitCode = 0;
 		else process.exitCode = prevExitCode;
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("does not list a source that is being removed, and lists it once added again (#2699)", async () => {
+		const added = addObsidianSource({ root: vault, name: "CLI Vault" }, dir);
+		if (added.ok === false) throw new Error(added.error);
+		mkdirSync(join(dir, ".daemon"), { recursive: true });
+		const marker = { id: "one", source: added.source, agentId: "default", deletedAt: new Date().toISOString() };
+		writeFileSync(join(dir, ".daemon", "source-deletion-tombstones.json"), JSON.stringify([marker]));
+
+		await listSources({ agentsDir: dir });
+		expect(logs.join("\n")).toContain("No external sources configured");
+		expect(logs.join("\n")).not.toContain("CLI Vault");
+
+		expect(removeSource(added.source.id, dir).ok).toBe(true);
+		addObsidianSource({ root: vault, name: "Added again" }, dir);
+		await listSources({ agentsDir: dir });
+		expect(logs.join("\n")).toContain("Added again");
 	});
 
 	it("refuses to remove a source while the daemon is unreachable and keeps its settings (#2553)", async () => {

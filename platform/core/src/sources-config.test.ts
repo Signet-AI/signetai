@@ -870,3 +870,28 @@ it("persists the admitted identity on a new imported source", () => {
 	if (added.ok === false) throw new Error(added.error);
 	expect(loadSourcesConfig(agentsDir).sources[0]?.writeIdentity).toEqual(writeIdentity);
 });
+
+describe("adding a source that is still marked for removal", () => {
+	it("creates a new generation, unless the markers cannot be read (#2699)", () => {
+		const agentsDir = tmp();
+		const add = (name: string) => addWebSource({ url: "https://example.com/page", name }, agentsDir);
+		const first = add("First");
+		if (first.ok === false) throw new Error(first.error);
+		const markers = join(agentsDir, ".daemon", "source-deletion-tombstones.json");
+		mkdirSync(join(agentsDir, ".daemon"), { recursive: true });
+		const marker = { id: "one", source: first.source, agentId: "default", deletedAt: new Date().toISOString() };
+		writeFileSync(markers, JSON.stringify([marker]));
+
+		const second = add("Second");
+		if (second.ok === false) throw new Error(second.error);
+		expect(second.created).toBe(true);
+		expect(second.source.generation).not.toBe(first.source.generation);
+		expect(loadSourcesConfig(agentsDir).sources).toEqual([second.source]);
+
+		writeFileSync(markers, "[{broken");
+		const third = add("Third");
+		if (third.ok === false) throw new Error(third.error);
+		expect(third.created).toBe(false);
+		expect(third.source.generation).toBe(second.source.generation);
+	});
+});

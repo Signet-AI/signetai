@@ -32,6 +32,8 @@ Startup, scheduled, and requested runs of a configured source all start through 
 
 The admission is in-process only. After a restart, startup admission and the deletion tombstones reconstruct what is still owed.
 
+A removal writes its deletion tombstone, takes the source out of `sources.json`, purges, then clears the tombstone. After the second step it never writes `sources.json` again, so a source added by any writer, including the CLI writing the file directly, is a new generation the old removal cannot delete; the add functions skip a marked entry, so this also holds while the second step is still outstanding. A newer entry ends the old removal and clears its tombstone only when it runs under the same agent, because every purge step is limited to the removal's agent. A failed step is retried in-process from the tombstone, the only durable state. Check the tombstone and the configured generation before taking a run hold: a hold cancels the live run, which may belong to the newer source. A tombstone file that cannot be read is an error to writers, never an empty list; listing, lease checks and adding a source treat it as empty so one bad file does not disable every source. A run hold does not cover document uploads: they hold the source lease from before the entry is added until its rows are written, because a document uploaded again reuses the removed source's id.
+
 Owner: `platform/daemon/src/sources/lifecycle/source-runs.ts`, `source-removal.ts`.
 
 ## Only a complete scan proves an item is gone
