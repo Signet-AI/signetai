@@ -6,9 +6,12 @@ import {
 	readPinnedTranscriptPage,
 	readTranscriptMetadata,
 	readTranscriptPages,
+	retryTranscriptRead,
 	seekPinnedTranscriptByte,
 	transcriptPageReader,
 	transcriptPagesHash,
+	transcriptPagesText,
+	TranscriptReadChanged,
 } from "./transcript-reader";
 import { appendTranscriptTurn } from "./turn-rows";
 
@@ -102,3 +105,40 @@ test("rejects another scope and both revisions of a changed transcript", () => {
 		handle.close();
 	}
 });
+
+for (const changes of [1, 3])
+	test(`restarts a read whose transcript changed ${changes} times between pages`, async () => {
+		const { handle, owner, merge, render } = fixture();
+		try {
+			const base = `User: ${"long ".repeat(300_000)}`;
+			merge(base);
+			let attempts = 0;
+			const read = retryTranscriptRead(async () => {
+				const metadata = readTranscriptMetadata(owner, scope.agentId, scope.sessionKey);
+				if (!metadata) throw new Error("Expected a transcript");
+				attempts++;
+				let pages = 0;
+				const page = transcriptPageReader(async (request) => {
+					if (pages++ === 1 && attempts <= changes)
+						appendTranscriptTurn(
+							owner,
+							scope,
+							metadata.pin.revision,
+							{ role: "assistant", content: `new ${attempts}` },
+							now,
+						);
+					return executeTranscriptRead(owner, request);
+				}, metadata.pin);
+				return await transcriptPagesText(readTranscriptPages(page, "forward", metadata.pin.bytes));
+			});
+			if (changes === 3) await expect(read).rejects.toBeInstanceOf(TranscriptReadChanged);
+			else {
+				const text = await read;
+				expect(text === render()).toBe(true);
+				expect(text.endsWith("Assistant: new 1")).toBe(true);
+			}
+			expect(attempts).toBe(changes === 3 ? 3 : 2);
+		} finally {
+			handle.close();
+		}
+	});
