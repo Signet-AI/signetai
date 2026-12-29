@@ -294,7 +294,8 @@ fn synchronize(
     if rows.len() > 100 {
         return Ok(0);
     }
-    let mut updated = 0;
+    let gone = forget_turn_parts(tx, &rows, turn)?;
+    let mut updated = gone.len();
     for i in 0..rows.len() {
         let base = base_name(
             rows.value(i, "base")
@@ -305,6 +306,9 @@ fn synchronize(
             .value(i, "rowid")
             .and_then(Value::as_i64)
             .ok_or_else(|| invalid("invalid_fts_dirty_row"))?;
+        if base == c::TURNS_FTS && gone.contains(&rowid) {
+            continue;
+        }
         if base == c::TURNS_FTS && rowid < 0 {
             updated += synchronize_turn_head(tx, -rowid, turn, repair.is_none())?;
         } else if turn.take() {
@@ -316,6 +320,66 @@ fn synchronize(
         }
     }
     Ok(updated)
+}
+
+fn forget_turn_parts(tx: &mut Tx<'_>, dirty: &Rows, turn: &mut RepairTurn) -> Result<Vec<i64>> {
+    let parts: Vec<i64> = (0..dirty.len())
+        .filter(|i| dirty.value(*i, "base").and_then(Value::as_str) == Some(c::TURNS_FTS))
+        .filter_map(|i| dirty.value(i, "rowid").and_then(Value::as_i64))
+        .filter(|id| *id > 0)
+        .collect();
+    if parts.is_empty() {
+        return Ok(parts);
+    }
+    let error = "invalid_fts_turn_part";
+    let gone = integers(
+        &query(
+            &mut *tx.conn,
+            "SELECT value id FROM json_each(?) WHERE NOT EXISTS(SELECT 1 FROM session_transcript_turns WHERE id=value)",
+            &[serde_json::json!(parts).to_string().into()],
+        )?,
+        "id",
+        error,
+    )?;
+    let gone: Vec<i64> = gone.into_iter().take_while(|_| turn.take()).collect();
+    if gone.is_empty() {
+        return Ok(gone);
+    }
+    let ids: Value = serde_json::json!(gone).to_string().into();
+    let base: Value = c::TURNS_FTS.into();
+    let members = query(
+        &mut *tx.conn,
+        "SELECT partition_id id,COUNT(*) parts FROM fts_shard_members WHERE base=? AND rowid IN (SELECT value FROM json_each(?)) GROUP BY partition_id",
+        &[base.clone(), ids.clone()],
+    )?;
+    for (id, count) in integers(&members, "id", error)?
+        .into_iter()
+        .zip(integers(&members, "parts", error)?)
+    {
+        run(
+            &mut *tx.conn,
+            &format!(
+                "DELETE FROM {} WHERE rowid IN (SELECT rowid FROM fts_shard_members WHERE partition_id=? AND rowid IN (SELECT value FROM json_each(?)))",
+                partition(c::TURNS_FTS, id)?
+            ),
+            &[id.into(), ids.clone()],
+        )?;
+        run(
+            &mut *tx.conn,
+            "UPDATE fts_shard_keys SET row_count=row_count-? WHERE id=?",
+            &[count.into(), id.into()],
+        )?;
+    }
+    for table in ["fts_shard_members", "fts_shard_dirty"] {
+        run(
+            &mut *tx.conn,
+            &format!(
+                "DELETE FROM {table} WHERE base=? AND rowid IN (SELECT value FROM json_each(?))"
+            ),
+            &[base.clone(), ids.clone()],
+        )?;
+    }
+    Ok(gone)
 }
 
 fn turn_parts_after(

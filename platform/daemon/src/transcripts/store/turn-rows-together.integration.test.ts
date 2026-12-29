@@ -8,7 +8,7 @@ import {
 } from "../../db/maintenance/maintenance";
 import { closeDbAccessor, getDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import type { DbOwnerRequest } from "../../db/owner/protocol";
-import { dbOwnerCleanTurnRows, dbOwnerConvertTranscript } from "../../db/owner/runtime";
+import { dbOwnerAgentRemove, dbOwnerCleanTurnRows, dbOwnerConvertTranscript } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
 import { createProviderTracker } from "../../telemetry/diagnostics/diagnostics";
 import { startMaintenanceWorker } from "../../workers/maintenance";
@@ -17,7 +17,10 @@ import { isPublish, rowOwner } from "../capture/fixtures/row-owner";
 import { buildCompletedTranscriptCommit } from "../import/commit";
 import { getTranscriptHealthReport } from "./health";
 import { canonicalSessionText, type TranscriptTurn } from "./jsonl";
+import { countDeletionFailures } from "./deletion-failures";
+import { deleteSessionTranscript } from "./lifecycle";
 import { purgeSessionTranscript } from "./purge";
+import { resumeSessionTranscriptDeletions } from "./session-transcripts";
 import { convertTranscript } from "./turn-conversion";
 import { mergeTranscriptContent } from "./turn-merge";
 
@@ -256,6 +259,129 @@ test.each(["owner", "worker", "revision"])(
 	60_000,
 );
 
+const TURNS_FTS = "session_transcript_turns_fts";
+
+async function indexOf(target: Session) {
+	const [ids] = await rows.all<{ parts: string }>(
+		"SELECT json_group_array(id) AS parts FROM session_transcript_turns WHERE agent_id=? AND session_key=?",
+		target.agentId,
+		target.sessionKey,
+	);
+	const [head] = await rows.all<{ id: number }>(
+		"SELECT rowid AS id FROM session_transcripts WHERE agent_id=? AND session_key=?",
+		target.agentId,
+		target.sessionKey,
+	);
+	if (!ids || !head) throw new Error("Missing transcript rows");
+	return async () => {
+		const tables = await rows.all<{ name: string }>(
+			"SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'session_transcript_turns_fts*_docsize'",
+		);
+		const count = async (table: string, id: string, where = "") =>
+			(
+				await rows.all<{ n: number }>(
+					`SELECT count(*) AS n FROM ${table} WHERE ${where}${id} IN (SELECT value FROM json_each(?) UNION ALL SELECT ?)`,
+					ids.parts,
+					-head.id,
+				)
+			)[0]?.n;
+		const indexed = await Promise.all(tables.map(({ name }) => count(name, "id")));
+		return {
+			index: indexed.reduce<number>((sum, n) => sum + (n ?? 0), 0),
+			members: await count("fts_shard_members", "rowid", `base='${TURNS_FTS}' AND `),
+			journal: await count("fts_shard_dirty", "rowid", `base='${TURNS_FTS}' AND `),
+			pending: await count("fts_shard_pending_rows", "rowid", `base='${TURNS_FTS}' AND `),
+		};
+	};
+}
+
+async function indexed(): Promise<void> {
+	await until(async () => (await rows.all("SELECT 1 FROM fts_shard_dirty LIMIT 1")).length === 0);
+}
+
+const NOTHING = { index: 0, members: 0, journal: 0, pending: 0 };
+const purgeSizes = ["0.0001", ...(process.env.SIGNET_PURGE_TEST_MB ?? "3").split(",")].map(Number);
+
+for (const [size, killed] of [...purgeSizes.map((size) => [size, false] as const), [8, true] as const])
+	test(`a complete purge of ${size} MB leaves nothing in the search index${killed ? " after an owner kill" : ""}`, async () => {
+		const target = session("s");
+		const peer = session("s", "agent-b");
+		const turn = `User: ${filler}\nAssistant: reply\n`;
+		await seed(peer, turn.repeat(50));
+		expect(await convert()).toBe("converted");
+		await seed(target, turn.repeat(Math.ceil((size * 1048576) / turn.length)));
+		expect(await convert()).toBe("converted");
+		await indexed();
+		const [left, kept] = [await indexOf(target), await indexOf(peer)];
+		const [before, peerBefore] = [await left(), await kept()];
+		expect(before.index).toBeGreaterThan(0);
+		expect(before.members).toBe(before.index);
+		expect(peerBefore).toMatchObject({ index: 100, members: 100 });
+		if (killed) {
+			let jobs = 0;
+			rows.intercept(async (request) => {
+				if (request.kind !== "session_transcript_delete" || request.prefixStep || ++jobs !== 3) return;
+				rows.intercept(undefined);
+				setTimeout(rows.killOwner, 40);
+			});
+			await rows.purge(target).catch(() => undefined);
+			expect(jobs).toBe(3);
+		}
+		await rows.purge(target);
+		expect(await left()).toEqual(NOTHING);
+		expect(await kept()).toEqual(peerBefore);
+		expect(await rows.all("SELECT 1 FROM session_transcripts WHERE agent_id='agent-a'")).toEqual([]);
+	}, 300_000);
+
+test("an agent purge removes its index entries and keeps those of another agent with the same key", async () => {
+	const target = session("s");
+	const peer = session("s", "agent-b");
+	for (const agentId of ["agent-a", "agent-b"]) {
+		await rows.run("INSERT INTO agents(id,name,created_at,updated_at) VALUES(?1,?1,'2020','2020')", agentId);
+		await seed(session("s", agentId), `User: ${filler}\nAssistant: reply\n`.repeat(300));
+		expect(await convert()).toBe("converted");
+	}
+	await indexed();
+	const [left, kept] = [await indexOf(target), await indexOf(peer)];
+	const before = await kept();
+	expect(before.index).toBe(600);
+	expect((await left()).index).toBe(600);
+	openAccessor();
+	const removal = { agentId: "agent-a", mode: "purge", changedBy: "test", changedAt: "2020" } as const;
+	expect(
+		await dbOwnerAgentRemove(removal, { operation: "test.agent-purge", lane: "write", deadlineMs: 30_000 }),
+	).toMatchObject({ status: "removed" });
+	expect(await left()).toEqual(NOTHING);
+	expect(await kept()).toEqual(before);
+}, 60_000);
+
+test("an index that cannot be cleaned keeps the purge pending with its reason until it works again", async () => {
+	const target = session("s");
+	await seed(target, "User: one\nAssistant: two");
+	expect(await convert()).toBe("converted");
+	await indexed();
+	const left = await indexOf(target);
+	await rows.run(
+		"CREATE TRIGGER broken_index BEFORE DELETE ON fts_shard_members BEGIN SELECT RAISE(ABORT,'index is broken'); END",
+	);
+	openAccessor();
+	const input = { ...target, hard: false, changedBy: "test" };
+	expect(await deleteSessionTranscript(input)).toMatchObject({
+		status: "pending",
+		pendingReason: expect.stringContaining("index is broken"),
+	});
+	expect((await left()).members).toBe(2);
+	expect(await rows.text(target)).toBeUndefined();
+	expect(await purgeSessionTranscript({ ...target, changedBy: "test" }, Date.now() + 60_000)).toBe(false);
+	await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
+	expect(countDeletionFailures("agent-a")).toBe(1);
+	await rows.run("DROP TRIGGER broken_index");
+	await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
+	expect(countDeletionFailures("agent-a")).toBe(0);
+	expect(await deleteSessionTranscript(input)).toMatchObject({ status: "complete" });
+	expect(await left()).toEqual(NOTHING);
+}, 90_000);
+
 const lease = { jobId: "import", generation: 0, leaseToken: "lease", sourceId: "source", agentId: "agent-a" };
 
 async function importJob(records: number) {
@@ -327,11 +453,15 @@ test("an import into a converted session replaces its text, and the source purge
 		),
 	).toEqual([{ turn_storage: 1, turn_count: 40, n: 40 }]);
 	await rows.run("UPDATE source_import_jobs SET state='completed'");
+	await indexed();
+	const left = await indexOf(target);
+	expect((await left()).index).toBeGreaterThan(40);
 	for (let pending = true; pending; )
 		({ pending } = await rows.owner.submit<{ pending: boolean }>(
 			{ kind: "source_purge", input: { agentId: "agent-a", sourceId: "source" } },
 			{ operation: "test.source-purge", lane: "write", deadlineMs: 10_000 },
 		).result);
+	expect(await left()).toEqual(NOTHING);
 	expect(await rows.all("SELECT 1 FROM session_transcripts UNION ALL SELECT 1 FROM session_transcript_turns")).toEqual(
 		[],
 	);

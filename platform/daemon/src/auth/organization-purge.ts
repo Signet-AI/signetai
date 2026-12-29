@@ -515,7 +515,10 @@ export async function runOffboardPurge(
 					deadlineMs: Math.min(10_000, Math.max(1, deadline - Date.now())),
 				});
 			} while (result.status === "pending" && !result.pendingReason && Date.now() < deadline);
-			if (result.status !== "complete") throw new Error(`Transcript purge did not complete: ${result.status}`);
+			if (result.status !== "complete")
+				throw new Error(
+					`Transcript purge did not complete: ${(result.status === "pending" && result.pendingReason) || result.status}`,
+				);
 			removed.session_transcripts = (removed.session_transcripts ?? 0) + 1;
 			for (const table of ["session_claims", "memory_thread_heads", "session_memories"]) {
 				for (;;) {

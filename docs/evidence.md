@@ -85,6 +85,13 @@ daemon's event loop nor its memory depends on the session. It repeats the turn r
 deleted text back in. Only a line that starts with `{` or `[` is held as a whole, because
 JSON can be parsed only complete.
 
+A purge of stored turns removes a row, its search entry, its member row and its journal row in one
+statement, so "complete" covers the index. This holds only for statements of at most 100 rows
+(`HIDDEN_DELETE.stepRows` in `turn-rows.ts`): `synchronize` in `fts_writer.rs` leaves larger ones to
+the background journal. The terms of removed entries, never the text, can stay in FTS5 segments
+until a merge, and freed pages are not overwritten (`secure_delete` is off). The older index of
+whole-text sessions, `session_transcripts_fts`, keeps its terms in the same way.
+
 ## Dependency history belongs to triggers
 
 SQLite triggers on `entity_dependencies` (insert, update, delete) write `entity_dependency_history`. Application code must not write those rows. Application code removes them in two places: history compaction, which prunes trigger-written delete-and-recreate pairs that changed nothing, and agent purge, which deletes every row of the purged agent (`platform/daemon/src/agents/identity/removal.ts`).

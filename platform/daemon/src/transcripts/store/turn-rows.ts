@@ -46,7 +46,7 @@ export const HIDDEN_DELETE = {
 	rows: 8192,
 	bytes: 64 * BATCH_BYTES,
 	ms: 100,
-	stepRows: 128,
+	stepRows: 100,
 	stepBytes: 4 * BATCH_BYTES,
 };
 type PartBudget = { rows: number; bytes: number };
@@ -598,6 +598,15 @@ export function readDeletingTurnPage(db: TurnDb, scope: TurnScope, cursor: Curso
 	return readPage(db, scope, head, false, BATCH_BYTES / 2, cursor, undefined, HIDDEN_PAGE_ROWS);
 }
 
+export const HIDDEN_DELETE_FAILED = "Transcript rows and their search index could not be removed";
+const hiddenDeleteErrors = new WeakSet<Error>();
+
+export function hiddenDeleteReason(error: unknown): string | undefined {
+	if (!(error instanceof Error) || !hiddenDeleteErrors.has(error)) return undefined;
+	if ("code" in error && error.code === "STALE_EPOCH") return undefined;
+	return `${HIDDEN_DELETE_FAILED}: ${error.message}`;
+}
+
 function deleteHiddenParts(db: TurnDb, scope: TurnScope, budget: TurnDeleteBudget): void {
 	while (budget.until === null || performance.now() < budget.until) {
 		budget.until ??= performance.now() + HIDDEN_DELETE.ms;
@@ -606,7 +615,12 @@ function deleteHiddenParts(db: TurnDb, scope: TurnScope, budget: TurnDeleteBudge
 			bytes: Math.min(budget.bytes, HIDDEN_DELETE.stepBytes),
 		};
 		const { rows, bytes } = step;
-		if (!cleanParts(db, scope, "position", "1", [], false, step)) return;
+		try {
+			if (!cleanParts(db, scope, "position", "1", [], false, step)) return;
+		} catch (error) {
+			if (error instanceof Error) hiddenDeleteErrors.add(error);
+			throw error;
+		}
 		budget.rows -= rows - step.rows;
 		budget.bytes -= bytes - step.bytes;
 	}

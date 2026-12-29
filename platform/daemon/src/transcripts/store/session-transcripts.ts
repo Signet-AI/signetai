@@ -96,6 +96,8 @@ import {
 	beginTurnStage,
 	cleanTurnRows,
 	deleteTurnRows,
+	HIDDEN_DELETE_FAILED,
+	hiddenDeleteReason,
 	hideTurnRowsForDeletion,
 	turnDeleteBudget,
 	type Plan,
@@ -622,6 +624,8 @@ async function resumeSessionTranscriptDeletion(row: ResumableDeletion, stored: s
 	const deadline = Date.now() + 750;
 	for (let step = 0; step < 16 && Date.now() < deadline; step++) {
 		const result = await deleteSessionTranscript(input);
+		if (result.status === "pending" && result.pendingReason?.startsWith(HIDDEN_DELETE_FAILED))
+			throw new Error(result.pendingReason);
 		if (result.status !== "pending" || result.pendingReason) return;
 	}
 }
@@ -1205,8 +1209,18 @@ export async function deleteSessionTranscriptOwned(
 	const keys = sessionKeyForms(request.sessionKey);
 	const input = { ...request, sessionKey: keys[0] };
 	if (prefixStep) return transact(() => deletionPrefixStepInTx(db, input, prefixStep));
-	const admitted = await transact(() => deleteSessionTranscriptInTx(db, input, basePath, deadlineAt));
-	if (admitted.status !== "pending") return admitted;
+	const advance = async (): Promise<TranscriptDeleteResult> => {
+		try {
+			return await transact(() => deleteSessionTranscriptInTx(db, input, basePath, deadlineAt));
+		} catch (error) {
+			const pendingReason = hiddenDeleteReason(error);
+			const row = pendingReason && transcriptDeletion(db, input.agentId, input.sessionKey);
+			if (!row) throw error;
+			return { ...deletionResult(row), pendingReason };
+		}
+	};
+	const admitted = await advance();
+	if (admitted.status !== "pending" || admitted.pendingReason) return admitted;
 	const prefix = transcriptDeletion(db, input.agentId, input.sessionKey);
 	if (prefix?.phase === "prefix") {
 		const rowPrefix = prepareTypedStatement<DeletionPrefixHead>(
@@ -1266,7 +1280,8 @@ export async function deleteSessionTranscriptOwned(
 			if (!pending) throw new Error("Deletion state disappeared");
 			return deletionResult(pending);
 		}
-		await transact(() => deleteSessionTranscriptInTx(db, input, basePath, deadlineAt));
+		const advanced = await advance();
+		if (advanced.status === "pending" && advanced.pendingReason) return advanced;
 	}
 	for (let batch = 0; batch < 4; batch++) {
 		const row = transcriptDeletion(db, input.agentId, input.sessionKey);
