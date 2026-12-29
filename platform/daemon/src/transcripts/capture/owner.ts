@@ -26,7 +26,6 @@ import {
 export interface CaptureEnqueueInput {
 	readonly input: TranscriptCaptureJobInput;
 	readonly source: { readonly path: string; readonly sizeBytes: number; readonly mtimeMs: number } | null;
-	readonly stored: { readonly content: string } | null;
 	readonly sourceIdentity: string;
 	readonly sourceSha256: string | null;
 	readonly id: string;
@@ -83,7 +82,7 @@ export class TranscriptCaptureBacklogFullError extends Error {
 	}
 }
 function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
-	const { input, source, stored, sourceIdentity, sourceSha256, id, createdAt, maxAttempts } = prepared;
+	const { input, source, sourceIdentity, sourceSha256, id, createdAt, maxAttempts } = prepared;
 	const rawTranscript = input.rawTranscript ?? null;
 	let resolvedId: string | null = id;
 	const existing = prepareTypedStatement<{
@@ -109,10 +108,9 @@ function enqueue(db: WriteDb, prepared: CaptureEnqueueInput): string | null {
 			: existing?.source_sha256 === sourceSha256);
 	if (sameGeneration) return resolvedId;
 
-	const canonicalAvailable =
-		!source && input.transcript.trim().length === 0 && !rawTranscript?.trim() && Boolean(stored?.content);
-	const storedTranscript = source || canonicalAvailable ? "" : input.transcript;
-	const storedRaw = source || canonicalAvailable ? null : rawTranscript;
+	const inline = !source && Boolean(input.transcript.trim() || rawTranscript?.trim());
+	const storedTranscript = inline ? input.transcript : "";
+	const storedRaw = inline ? rawTranscript : null;
 	const payloadBytes = inlineBytes(storedTranscript, storedRaw);
 	if (payloadBytes > MAX_INLINE_CAPTURE_BYTES) {
 		throw new Error(`inline transcript capture exceeds ${MAX_INLINE_CAPTURE_BYTES} bytes; provide transcriptPath`);

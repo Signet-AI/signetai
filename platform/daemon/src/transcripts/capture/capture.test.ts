@@ -54,7 +54,6 @@ describe("transcript capture helpers", () => {
 					upload,
 				},
 				source: { path: "signet-upload:upload-a", sizeBytes: 5, mtimeMs: 0 },
-				stored: null,
 				sourceIdentity: "upload-a",
 				sourceSha256: "a".repeat(64),
 				id: "capture-duplicate",

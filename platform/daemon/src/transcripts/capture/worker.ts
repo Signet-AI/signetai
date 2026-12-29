@@ -247,16 +247,12 @@ export async function enqueueTranscriptCaptureJob(
 			});
 		}
 	}
+	const given = input.transcript.trim() ? input.transcript : rawTranscript?.trim() ? rawTranscript : "";
 	const stored =
-		!source && input.sessionKey?.trim()
+		!source && !given && input.sessionKey?.trim()
 			? await getStoredSessionTranscriptInfoAsync(input.sessionKey.trim(), input.agentId, dbAccessor, signal)
 			: undefined;
-	const inlineTranscript =
-		input.transcript.trim().length > 0
-			? input.transcript
-			: rawTranscript?.trim()
-				? rawTranscript
-				: (stored?.content ?? "");
+	const inlineTranscript = given || (stored?.content ?? "");
 	const sourceIdentity = sourceIdentityFor(input, input.upload ? null : (source?.path ?? null));
 	const sourceSha256 = source ? (input.expectedSourceSha256 ?? null) : sha256(inlineTranscript);
 	if (!source && inlineTranscript.trim().length === 0) return null;
@@ -274,7 +270,6 @@ export async function enqueueTranscriptCaptureJob(
 				{
 					input,
 					source,
-					stored: stored ?? null,
 					sourceIdentity,
 					sourceSha256,
 					id,
