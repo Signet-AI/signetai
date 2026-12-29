@@ -11,6 +11,7 @@ import { dbOwnerCleanTurnRows, getDbOwnerForAccessor } from "../../db/owner/runt
 import {
 	ensureCanonicalTranscriptHistory,
 	getStoredSessionTranscriptInfoAsync,
+	upsertSessionTranscript,
 	upsertSessionTranscriptAsync,
 } from "./session-transcripts";
 import { captureTranscriptOwned } from "./lifecycle";
@@ -370,6 +371,10 @@ describe("session transcript live turns", () => {
 			upsertSessionTranscriptAsync(key, text, "codex", null, "agent-a", undefined, accessor, options);
 		const text = async (key: string) => (await getStoredSessionTranscriptInfoAsync(key, "agent-a", accessor))?.content;
 		try {
+			expect(() =>
+				upsertSessionTranscript("sync", turns(5_000, "first"), "codex", null, "agent-a", undefined, accessor),
+			).toThrow("Transcript turns require staging");
+			expect(await text("sync")).toBeUndefined();
 			landed = 1;
 			expect(await write("new", turns(5_000, "first"))).toBe(true);
 			expect(await text("new")).toBe(turns(5_000, "first"));

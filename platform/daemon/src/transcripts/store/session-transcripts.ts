@@ -1878,12 +1878,13 @@ export function upsertSessionTranscript(
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 		return (accessor ?? getDbAccessor()).withWriteTx((db: WriteDb) => {
-			return (
-				writeSessionTranscriptRow(db, { sessionKey, transcript, harness, project, agentId, capturedAt, ...options }) ===
-				"written"
-			);
+			const input = { sessionKey, transcript, harness, project, agentId, capturedAt, ...options };
+			const result = writeSessionTranscriptRow(db, input);
+			if (result === "stage") throw new TurnStageRequired();
+			return result === "written";
 		}, "db:transcript.row.upsert");
 	} catch (error) {
+		if (error instanceof TurnStageRequired) throw error;
 		logger.warn("transcripts", "Transcript upsert failed", {
 			error: error instanceof Error ? error.message : String(error),
 			sessionKey,
