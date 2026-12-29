@@ -112,14 +112,12 @@ pub fn validate_compartment(c: i64) -> Result<i64> {
     Ok(c)
 }
 
-fn whole_text_condition(conn: &mut dyn Connection, base: &str, row: &str) -> Result<String> {
-    let rows =
-        base == WHOLE_TEXT_FTS && columns(conn, "session_transcripts")?.contains("turn_storage");
-    Ok(if rows {
+fn whole_text_condition(base: &str, fields: &BTreeSet<String>, row: &str) -> String {
+    if base == WHOLE_TEXT_FTS && fields.contains("turn_storage") {
         format!(" AND {row}.turn_storage=0")
     } else {
         String::new()
-    })
+    }
 }
 
 pub fn install_compartment_fts(
@@ -141,7 +139,7 @@ pub fn install_compartment_fts(
     if c.is_some() {
         conn.execute_batch(&rename_virtual(&schema, "IF NOT EXISTS ", &name)?)?;
     }
-    let stored = whole_text_condition(conn, base, "")?;
+    let stored = whole_text_condition(base, &columns(conn, table)?, "");
     let storage = if stored.is_empty() {
         ""
     } else {
@@ -212,7 +210,7 @@ pub fn rebuild_base_compartment_fts(conn: &mut dyn Connection) -> Result<()> {
         }
         install_compartment_fts(conn, base, None)?;
         let names = cols.join(",");
-        let stored = whole_text_condition(conn, base, table)?;
+        let stored = whole_text_condition(base, &columns(conn, table)?, table);
         conn.execute_batch(&format!("INSERT INTO {base}({base}) VALUES('delete-all'); INSERT INTO {base}(rowid,{names}) SELECT rowid,{names} FROM {table} WHERE compartment_id IS NULL{stored}"))?;
     }
     if exists(conn, "memories_fts_state")? {
@@ -258,7 +256,7 @@ pub fn rebuild_compartment_fts_shards(conn: &mut dyn Connection) -> Result<()> {
             install_compartment_fts(conn, base, Some(c))?;
             let shard = format!("{base}__c{c}");
             let names = cols.join(",");
-            let stored = whole_text_condition(conn, base, table)?;
+            let stored = whole_text_condition(base, &columns(conn, table)?, table);
             conn.execute_batch(&format!("INSERT INTO {shard}({shard}) VALUES('delete-all');INSERT INTO {shard}(rowid,{names}) SELECT rowid,{names} FROM {table} WHERE compartment_id={}{stored}", validate_compartment(c)?))?;
         }
     }
@@ -483,7 +481,7 @@ pub fn fts_admission_rows_sql(
     let stored = if turns {
         format!(" AND h.turn_storage=1 AND {}", visible_turn_sql("r", "h"))
     } else {
-        whole_text_condition(conn, base, "r")?
+        whole_text_condition(base, &fields, "r")
     };
     let preparation = if job == "NULL" {
         String::new()
@@ -501,13 +499,12 @@ pub fn admission_fingerprint(alias: &str) -> String {
     )
 }
 
-fn turn_heads_journal_sql(conn: &mut dyn Connection, condition: &str) -> Result<String> {
-    let heads = fts_admission_rows_sql(conn, WHOLE_TEXT_FTS, condition, "NULL", false)?
-        .replace(" AND r.turn_storage=0", " AND r.turn_storage=1");
-    Ok(format!(
+fn turn_heads_journal_sql(whole_text_rows: &str, condition: &str) -> String {
+    let heads = whole_text_rows.replace(" AND r.turn_storage=0", " AND r.turn_storage=1");
+    format!(
         "INSERT INTO fts_shard_dirty(base,rowid) SELECT '{TURNS_FTS}',-r.rowid FROM session_transcripts r WHERE r.turn_storage=1 AND ({condition}) ON CONFLICT(base,rowid) DO UPDATE SET rowid=excluded.rowid;INSERT OR IGNORE INTO fts_shard_pending_rows(base,rowid,fingerprint,agent_id,visibility,project,compartment_id,embedding_compartment_id,in_flight_jobs) SELECT '{TURNS_FTS}',-r.rowid,{},r.agent_id,r.visibility,r.project,r.compartment_id,r.embedding_compartment_id,r.in_flight_jobs FROM ({heads}) r WHERE 1 ON CONFLICT(base,rowid,fingerprint) DO NOTHING;",
         admission_fingerprint("r")
-    ))
+    )
 }
 
 pub fn fts_pending_rows_sql(
@@ -559,7 +556,8 @@ pub fn initialize_fts_partition_repairs(conn: &mut dyn Connection) -> Result<()>
             continue;
         }
         if base == TURNS_FTS {
-            let journal = turn_heads_journal_sql(conn, "1")?;
+            let heads = fts_admission_rows_sql(conn, WHOLE_TEXT_FTS, "1", "NULL", false)?;
+            let journal = turn_heads_journal_sql(&heads, "1");
             conn.execute_batch(&format!("UPDATE session_transcripts SET turn_indexed_revision=0,turn_indexed_part=0 WHERE turn_storage=1;{journal}"))?;
         } else {
             conn.execute_batch(&format!("INSERT OR IGNORE INTO fts_shard_dirty SELECT '{base}',rowid FROM {table};INSERT OR IGNORE INTO fts_shard_dirty SELECT base,rowid FROM fts_shard_members WHERE base='{base}';"))?;
@@ -580,7 +578,7 @@ pub fn initialize_fts_partition_repairs(conn: &mut dyn Connection) -> Result<()>
     Ok(())
 }
 
-fn turn_admission_triggers(conn: &mut dyn Connection) -> Result<[(String, String); 3]> {
+fn turn_admission_triggers(journal: &str) -> [(String, String); 3] {
     let changed = |columns: &[&str]| {
         columns
             .iter()
@@ -591,8 +589,7 @@ fn turn_admission_triggers(conn: &mut dyn Connection) -> Result<[(String, String
     let moved = changed(&TURN_HEAD_SCOPE);
     let published = changed(&["turn_storage", "turn_revision"]);
     let scope = TURN_HEAD_SCOPE.join(",");
-    let journal = turn_heads_journal_sql(conn, "r.rowid=new.rowid")?;
-    Ok([
+    [
         (
             "ad",
             format!(
@@ -616,7 +613,7 @@ fn turn_admission_triggers(conn: &mut dyn Connection) -> Result<[(String, String
         let name = format!("fts_admission_{TURNS_FTS}_{suffix}");
         let sql = format!("CREATE TRIGGER {name} {body}");
         (name, sql)
-    }))
+    })
 }
 
 pub fn install_fts_admission_triggers(conn: &mut dyn Connection) -> Result<()> {
@@ -638,11 +635,15 @@ pub fn install_fts_admission_triggers(conn: &mut dyn Connection) -> Result<()> {
             continue;
         }
         if base == TURNS_FTS {
-            expected.extend(turn_admission_triggers(conn)?);
+            let changed = "r.rowid=new.rowid";
+            let heads = fts_admission_rows_sql(conn, WHOLE_TEXT_FTS, changed, "NULL", false)?;
+            expected.extend(turn_admission_triggers(&turn_heads_journal_sql(
+                &heads, changed,
+            )));
             continue;
         }
         let fields = columns(conn, table)?;
-        let whole = !whole_text_condition(conn, base, "r")?.is_empty();
+        let whole = !whole_text_condition(base, &fields, "r").is_empty();
         let mut updates = Vec::new();
         for col in cols.iter().copied().chain([
             "id",
