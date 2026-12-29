@@ -401,6 +401,50 @@ test("an upload that drops a turn keeps the same words said again later", async 
 	expect(await rows.text(session)).toBe("Assistant: ok\nUser: yes\nUser: yes");
 });
 
+for (const [name, ending] of [
+	["CRLF line ends", "\r\n"],
+	["CRLF and blank lines", "\r\n\r\n"],
+	["blank lines", "\n\n\n"],
+	["spaces and blank lines", "  \r\n \n"],
+] as const)
+	for (const flat of [false, true])
+		test(`a converted session with ${name} gets no second copy of a turn from ${flat ? "one-line" : "full"} client turns`, async () => {
+			const lines = flat ? "first line second line" : "first line\nsecond line";
+			const turns: TranscriptTurn[] = [
+				{ role: "user", content: "question" },
+				{ role: "assistant", content: lines },
+			];
+			const old = `User: question${ending}\nAssistant: first line\r\nsecond line${ending}`;
+			await rows.run(
+				"INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,updated_at,content) VALUES ('agent-a','key','test','2020-01-01','2020-01-01',CAST(? AS TEXT))",
+				old,
+			);
+			await rows.convert();
+			expect(await rows.text(session)).toBe(old);
+			const stored = async () =>
+				snapshotTurns((await rows.text(session)) ?? "").map(({ role, content }) => [
+					role,
+					content.replace(/\s+/g, " ").trim(),
+				]);
+			const known = () => turns.map(({ role, content }) => [role, content.replace(/\s+/g, " ")]);
+			const send = async (turn: TranscriptTurn, exact: boolean) =>
+				expect(await rows.live(await rows.addJob(session, "live"), [turn], { exact })).toBe("stored");
+			await send({ role: "assistant", content: "first line\nsecond line" }, false);
+			expect(await stored()).toEqual(known());
+			turns.push({ role: "user", content: "next" });
+			await send({ role: "user", content: "next" }, true);
+			expect(await rows.text(session)).toBe(`${old}\nUser: next`);
+			for (const extra of [[], [], [{ role: "assistant", content: "answer" } as const]]) {
+				turns.push(...extra);
+				const file = canonicalSessionText(turns);
+				expect(await rows.snapshot(await rows.addJob(session, "snapshot"), file)).toBe("stored");
+				expect(await stored()).toEqual(known());
+			}
+			const file = canonicalSessionText(turns);
+			expect(await rows.snapshot(await rows.addJob(session, "snapshot"), file, "replace")).toBe("stored");
+			expect(await rows.text(session)).toBe(file);
+		});
+
 test("random uploads keep every later live turn once, behind their own turns", async () => {
 	let state = Number(process.env.SIGNET_TURN_TEST_SEED) || 0x51ab3;
 	const rand = (n: number) => {

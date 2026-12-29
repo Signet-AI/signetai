@@ -3,10 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient, type DbOwnerClient } from "../../../db/owner/client";
-import { dbOwnerCaptureTransition, dbOwnerReadTranscript, dbOwnerTranscriptOperation } from "../../../db/owner/runtime";
+import { dbOwnerCaptureTransition, dbOwnerConvertTranscript, dbOwnerReadTranscript, dbOwnerTranscriptOperation } from "../../../db/owner/runtime";
 import type { DbOwnerRequest } from "../../../db/owner/protocol";
 import type { TranscriptDeleteResult } from "../../store/lifecycle";
 import { canonicalSessionText, type TranscriptTurn, type TurnRebuild } from "../../store/jsonl";
+import { convertTranscript } from "../../store/turn-conversion";
 import { readTranscriptPages, transcriptPageReader, transcriptPagesText } from "../../store/transcript-reader";
 import { LIVE_CAPTURE_REQUIRES_STAGE } from "../owner";
 import { commitTurnStage, type SnapshotMode } from "../turn-stage";
@@ -259,6 +260,18 @@ export async function rowOwner() {
 			(await all<{ status: string }>("SELECT status FROM transcript_capture_jobs WHERE id=?", job.lease.id))[0]?.status,
 		lifecycle: (session: Session, action: "start" | "end") =>
 			current.submit({ kind: "session_transcript_lifecycle", input: { ...session, action } }, write).result,
+		async convert() {
+			for (let pass = 0; pass < 500; pass++) {
+				const reply = await dbOwnerConvertTranscript(current, { op: "next", later: [] }, {});
+				if (reply.kind === "candidate") {
+					const outcome = await convertTranscript(current, reply.candidate.source, AbortSignal.timeout(30_000));
+					if (outcome !== "converted") throw new Error(`Conversion was ${outcome}`);
+					return;
+				}
+				await Bun.sleep(20);
+			}
+			throw new Error("Conversion did not start");
+		},
 		recover: () =>
 			current.submit({ kind: "transcript_capture_transition", input: { action: "recover", at: tick() } }, write).result,
 		clean: async () => {

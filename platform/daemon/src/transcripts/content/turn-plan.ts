@@ -2,7 +2,7 @@ import { ClientTranscriptRefusedError } from "../capture/client-file";
 import type { TranscriptReadRequest } from "../store/transcript-reader";
 import type { LaterTurn } from "../store/later-turns";
 import { planLiveTurnBatch, planTurnRebuild, planTurnReplacement, planTurnSnapshot } from "../store/turn-row-merge";
-import { BATCH_BYTES, LABEL, normalizeTurn, TRANSCRIPT_BYTES } from "../store/turn-parts";
+import { BATCH_BYTES, comparableLines, LABEL, TRANSCRIPT_BYTES } from "../store/turn-parts";
 import type { Plan, ReadPart, StoredPart, TurnKey } from "../store/turn-rows";
 import type { ContentComputeRequest, TurnPlanExchange, TurnPlanResult } from "./compute";
 
@@ -70,16 +70,17 @@ async function computeLiveTurnPlan(
 	const { key } = await read(-1, false);
 	const longest =
 		exactCapture === undefined && key.role === "assistant"
-			? turns.reduce((n, turn) => Math.max(n, turn.role === "assistant" ? normalizeTurn(turn).content.length : 0), 0)
+			? turns.reduce(
+					(n, { role, content }) => Math.max(n, role === "assistant" ? comparableLines(content).length : 0),
+					0,
+				)
 			: 0;
 	const parts: StoredPart[] = [];
 	const body: string[] = [];
-	let chars = 0;
 	let after = -1;
-	while (longest > 0 && chars <= longest) {
+	while (longest > 0 && comparableLines(body.join("")).length <= longest) {
 		const page = await read(after, true);
 		body.push(page.body);
-		chars += page.body.length;
 		parts.push(...page.parts.map((part) => ({ ...part, position: Buffer.from(part.position, "hex") })));
 		if (page.afterPart === null) break;
 		after = page.afterPart;

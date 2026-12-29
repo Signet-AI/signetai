@@ -63,6 +63,10 @@ export function normalizeTurn({ role, content }: TranscriptTurn): TranscriptTurn
 	return { role, content: content.replace(/\r\n?/g, "\n").replace(/\n+$/, "") };
 }
 
+export function comparableLines(content: string): string {
+	return content.replace(/\r\n?/g, "\n").trimEnd();
+}
+
 export type LiveTurnTail = {
 	role: TranscriptTurn["role"];
 	digest: string;
@@ -81,6 +85,8 @@ export function liveTurnAction(
 	if (tail.digest === digest)
 		return exactCapture === undefined || exactCapture === tail.capturedAt ? "nothing" : "append";
 	if (exactCapture !== undefined || turn.role !== "assistant" || tail.content === undefined) return "append";
-	if (tail.content.startsWith(`${turn.content}\n`)) return "nothing";
-	return turn.content.startsWith(`${tail.content}\n`) ? "replace" : "append";
+	const stored = comparableLines(tail.content);
+	const next = comparableLines(turn.content);
+	if (stored === next || stored.startsWith(`${next}\n`)) return "nothing";
+	return next.startsWith(`${stored}\n`) ? "replace" : "append";
 }
