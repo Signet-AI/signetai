@@ -1039,37 +1039,60 @@ export type OpenedTurnStage = {
 	readonly capturedAt: string;
 };
 
-export type TurnCaptureStageInput = { readonly job: CaptureGeneration } & (
-	| { readonly op: "begin"; readonly at: string }
-	| ({ readonly target: Pick<OpenedTurnStage, "stage" | "scope" | "generation"> } & (
-			| { readonly op: "cleanup" }
-			| { readonly op: "batch"; readonly batch: WireBatch; readonly index: number }
-			| {
-					readonly op: "publish";
-					readonly plan: PlanSummary;
-					readonly at: string;
-					readonly settlement: TurnStageSettlement;
-			  }
-	  ))
-);
+export type TurnWriteLease = {
+	readonly token: string;
+	readonly agentId: string;
+	readonly sessionKey: string;
+	readonly harness: string;
+	readonly project: string | null;
+	readonly capturedAt: string;
+};
+
+export type TurnStageOwner = { readonly job: CaptureGeneration } | { readonly write: TurnWriteLease };
+
+export type TurnCaptureStageInput = TurnStageOwner &
+	(
+		| { readonly op: "begin"; readonly at: string }
+		| ({ readonly target: Pick<OpenedTurnStage, "stage" | "scope" | "generation"> } & (
+				| { readonly op: "cleanup" }
+				| { readonly op: "batch"; readonly batch: WireBatch; readonly index: number }
+				| {
+						readonly op: "publish";
+						readonly plan: PlanSummary;
+						readonly at: string;
+						readonly settlement: TurnStageSettlement;
+				  }
+		  ))
+	);
+
+interface TurnStageLeaseRow {
+	readonly session_key: string | null;
+	readonly captured_at: string;
+	readonly harness: string;
+	readonly project: string | null;
+	readonly raw_transcript: string | null;
+	readonly live: number;
+}
+
+function captureStageLease(db: WriteDb, job: CaptureGeneration, publishes: boolean) {
+	return prepareTypedStatement<TurnStageLeaseRow>(
+		db,
+		`SELECT session_key,captured_at,harness,project,(${LIVE_TURNS_RANGE_SQL}) AS live,${publishes ? "raw_transcript" : "NULL AS raw_transcript"} FROM transcript_capture_jobs ${CAPTURE_LEASE_MATCH}`,
+	).get(...captureLeaseParams(job));
+}
+
+function writeStageLease({ sessionKey, harness, project, capturedAt }: TurnWriteLease): TurnStageLeaseRow {
+	return { session_key: sessionKey, captured_at: capturedAt, harness, project, raw_transcript: null, live: 0 };
+}
 
 export function transitionTurnCaptureStageInTx(
 	db: WriteDb,
 	input: TurnCaptureStageInput,
 ): OpenedTurnStage | "text" | "changed" | "deleted" | boolean {
-	const { job } = input;
-	const params = captureLeaseParams(job);
-	const lease = prepareTypedStatement<{
-		session_key: string | null;
-		captured_at: string;
-		harness: string;
-		project: string | null;
-		raw_transcript: string | null;
-		live: number;
-	}>(
-		db,
-		`SELECT session_key,captured_at,harness,project,(${LIVE_TURNS_RANGE_SQL}) AS live,${input.op === "publish" ? "raw_transcript" : "NULL AS raw_transcript"} FROM transcript_capture_jobs ${CAPTURE_LEASE_MATCH}`,
-	).get(...params);
+	const job =
+		"job" in input ? input.job : { id: "write", lifecycleToken: input.write.token, agentId: input.write.agentId };
+	const lease =
+		"job" in input ? captureStageLease(db, input.job, input.op === "publish") : writeStageLease(input.write);
 	if (!lease?.session_key) throw new Error("Transcript capture lease was lost before its turns were stored");
 	const session = { agentId: job.agentId, sessionKey: lease.session_key };
 	const generation = transcriptGenerationInDb(db, session.agentId, session.sessionKey);
@@ -1118,6 +1141,7 @@ export function transitionTurnCaptureStageInTx(
 			stageTurnBatch(db, scope, stage, batch, input.index, lease.captured_at);
 			return true;
 		}
+		if (!("job" in input)) throw new Error("A staged write is published with its write");
 		const { settlement, plan, at } = input;
 		if (settlement.kind === "live") publishTurnStage(db, scope, stage, plan, at, plan.rebuilt ? null : undefined);
 		else publishTurnStage(db, scope, stage, plan, settlement.capturedAt, settlement.completedAt);
@@ -1131,7 +1155,7 @@ export function transitionTurnCaptureStageInTx(
 		if (settlement.result)
 			transitionTranscriptCaptureInTx(db, {
 				action: "complete",
-				job,
+				job: input.job,
 				at,
 				result: settlement.result,
 				supersedesLiveIndex: true,
@@ -1143,7 +1167,7 @@ export function transitionTurnCaptureStageInTx(
 			...head,
 			author: liveTurnAuthorOf(lease.raw_transcript) ?? settlement.author,
 		});
-	db.prepare(`DELETE FROM transcript_capture_jobs ${CAPTURE_LEASE_MATCH}`).run(...params);
+	db.prepare(`DELETE FROM transcript_capture_jobs ${CAPTURE_LEASE_MATCH}`).run(...captureLeaseParams(input.job));
 	markLiveSessionIndexInTx(db, head, at, settlement.answered);
 	return true;
 }

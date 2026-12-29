@@ -5,7 +5,14 @@ import type { TurnPlanExchange } from "../content/compute";
 import type { TranscriptTurn, TurnRebuild } from "../store/jsonl";
 import { retryTranscriptRead, TranscriptReadChanged } from "../store/transcript-reader";
 import type { PlanSummary } from "../store/turn-rows";
-import type { CaptureGeneration, OpenedTurnStage, TurnCaptureStageInput, TurnStageSettlement } from "./owner";
+import type {
+	CaptureGeneration,
+	OpenedTurnStage,
+	TurnCaptureStageInput,
+	TurnStageOwner,
+	TurnStageSettlement,
+	TurnWriteLease,
+} from "./owner";
 
 const STAGE_DEADLINE_MS = 10 * 60_000;
 
@@ -58,6 +65,46 @@ async function runTurnStage(
 	signal: AbortSignal,
 	requireGeneration: (generation: number) => void,
 ): Promise<void> {
+	const { execute, target, plan } = await stageTurns(owner, { job }, openedAt, staged, signal, requireGeneration);
+	await execute({ op: "publish", job, target, plan, at: new Date().toISOString(), settlement });
+}
+
+export type PreparedTurnStage = Pick<OpenedTurnStage, "stage" | "scope" | "generation"> & {
+	readonly plan: PlanSummary;
+};
+
+export async function prepareTurnWrite(
+	owner: DbOwnerClient,
+	write: TurnWriteLease,
+	text: string,
+	mode: SnapshotMode,
+	parentSignal?: AbortSignal,
+): Promise<PreparedTurnStage | undefined> {
+	const deadline = AbortSignal.timeout(STAGE_DEADLINE_MS);
+	const signal = parentSignal ? AbortSignal.any([parentSignal, deadline]) : deadline;
+	try {
+		const { target, plan } = await stageTurns(
+			owner,
+			{ write },
+			write.capturedAt,
+			{ kind: "snapshot", text, mode },
+			signal,
+		);
+		return { ...target, plan };
+	} catch (error) {
+		if (error instanceof TranscriptReadChanged || error instanceof TranscriptDeleted) return undefined;
+		throw error;
+	}
+}
+
+async function stageTurns(
+	owner: DbOwnerClient,
+	by: TurnStageOwner,
+	openedAt: string,
+	staged: StagedTurns,
+	signal: AbortSignal,
+	requireGeneration?: (generation: number) => void,
+) {
 	const options = { operation: `transcript-capture.stage-${staged.kind}`, signal };
 	const execute = async (input: TurnCaptureStageInput) => {
 		const result = await dbOwnerTurnCaptureStage(owner, input, options);
@@ -66,12 +113,12 @@ async function runTurnStage(
 			throw new TranscriptReadChanged("Transcript changed while its turns were stored");
 		return result;
 	};
-	const opened = await execute({ op: "begin", job, at: openedAt });
+	const opened = await execute({ op: "begin", ...by, at: openedAt });
 	if (typeof opened !== "object") throw new Error("Expected a transcript stage");
 	const { stage, scope, generation } = opened;
-	requireGeneration(generation);
+	requireGeneration?.(generation);
 	const target = { stage, scope, generation };
-	while (await execute({ op: "cleanup", job, target })) signal.throwIfAborted();
+	while (await execute({ op: "cleanup", ...by, target })) signal.throwIfAborted();
 	const plan = await planStagedTurns(opened, staged, signal, async (message) => {
 		if (message.kind === "read") {
 			const result = await dbOwnerReadTranscript(owner, message.request, options);
@@ -86,13 +133,13 @@ async function runTurnStage(
 		const { index, batch } = message;
 		await execute({
 			op: "batch",
-			job,
+			...by,
 			target,
 			index,
 			batch: { retire: batch.retire.map(wire), insert: batch.insert.map(wire) },
 		});
 	});
-	await execute({ op: "publish", job, target, plan, at: new Date().toISOString(), settlement });
+	return { execute, target, plan };
 }
 
 async function planStagedTurns(

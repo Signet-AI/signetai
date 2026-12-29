@@ -926,6 +926,43 @@ describe("scope boundaries around memory routes", () => {
 		expect(raceRows.n).toBe(1);
 	});
 
+	it("stores a long transcript together with its memory or not at all", async () => {
+		const app = await makeApp("local");
+		const transcript = Array.from({ length: 5_000 }, (_, i) => `User: long turn ${i}`).join("\n");
+		const remember = (sourceId: string) =>
+			send(
+				app,
+				"POST",
+				"/api/memory/remember",
+				{},
+				{
+					content: `Summary of ${sourceId}`,
+					agentId: "alpha",
+					sourceType: "session",
+					sourceId,
+					transcript,
+				},
+			);
+		const stored = (sourceId: string) =>
+			getDbAccessor().withReadDb((db) =>
+				db
+					.prepare(
+						`SELECT (SELECT COUNT(*) FROM memories WHERE source_id = ?1) AS memories, (SELECT ${transcriptTextSql("t")} FROM session_transcripts t WHERE session_key = ?1) AS content`,
+					)
+					.get(sourceId),
+			);
+		expect((await remember("long-session")).status).toBe(200);
+		expect(stored("long-session")).toEqual({ memories: 1, content: transcript });
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db.exec(
+				"CREATE TRIGGER refuse_publish BEFORE UPDATE OF turn_revision ON session_transcripts WHEN NEW.session_key = 'long-refused' AND NEW.turn_revision = 1 BEGIN SELECT RAISE(ABORT, 'publish refused'); END",
+			),
+		);
+		expect((await remember("long-refused")).status).toBe(500);
+		await getDbAccessor().withWriteTxAsync((db) => db.exec("DROP TRIGGER refuse_publish"));
+		expect(stored("long-refused")).toEqual({ memories: 0, content: null });
+	});
+
 	it("leaves a newer transcript alone when a remember is replayed", async () => {
 		const app = await makeApp("local");
 		const request = {

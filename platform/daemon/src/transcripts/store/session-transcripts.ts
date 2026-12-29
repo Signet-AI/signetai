@@ -65,7 +65,7 @@ import type {
 	TranscriptLifecycleInput,
 	TranscriptLifecycleResult,
 } from "./lifecycle";
-import { captureTranscriptOwned, type TranscriptCaptureAdmission } from "./lifecycle";
+import { captureTranscriptOwned, type TranscriptCaptureAdmission, writeTranscriptInStages } from "./lifecycle";
 import {
 	derivedPurgeOutcome,
 	purgeColdEvidenceInTx,
@@ -96,6 +96,8 @@ import { decodeEvidenceTurns, evidenceTurns, type EvidenceTurn } from "./evidenc
 import { oversizedTranscript } from "../capture/client-file";
 import type { LaterTurn } from "./later-turns";
 import { mergeTranscriptContent } from "./turn-merge";
+import type { PreparedTurnStage } from "../capture/turn-stage";
+import { BATCH_BYTES } from "./turn-parts";
 import { planTurnSnapshot } from "./turn-row-merge";
 import {
 	appendTranscriptTurn,
@@ -113,7 +115,8 @@ import {
 	readTurnParts,
 	stageTurnBatch,
 	StaleTranscriptWrite,
-	type StoredPart,
+	type ReadPart,
+	type TurnDb,
 	type TurnKey,
 	type TurnScope,
 	TurnStageRequired,
@@ -1439,6 +1442,7 @@ export interface SessionTranscriptUpsertOptions {
 	readonly preserveLongerContent?: boolean;
 	readonly fromStoredContent?: boolean;
 	readonly laterTurns?: readonly LaterTurn[];
+	readonly staged?: PreparedTurnStage;
 	readonly signal?: AbortSignal;
 }
 
@@ -2007,8 +2011,41 @@ export function commitLiveTurnRowsInTx(
 	}
 }
 
-function writeRowTranscriptTextInTx(db: WriteDb, input: SessionTranscriptWriteInput, transcript: string): void {
+const DIRECT_WRITE_BATCHES = 64;
+
+function writeRowsOrStage(db: WriteDb, input: SessionTranscriptWriteInput, transcript: string): "written" | "stage" {
 	if (!isTranscriptReadDb(db)) throw new Error("Transcript rows require an owner transaction");
+	try {
+		db.transaction(() => writeRowTranscriptTextInTx(db, input, transcript))();
+		return "written";
+	} catch (error) {
+		if (error instanceof TurnStageRequired) return "stage";
+		throw error;
+	}
+}
+
+function publishStagedRows(
+	db: WriteDb,
+	input: SessionTranscriptWriteInput,
+	{ stage, scope, generation, plan }: PreparedTurnStage,
+): "written" | "stage" {
+	if (!isTranscriptReadDb(db)) throw new Error("Transcript rows require an owner transaction");
+	if (generation !== transcriptGenerationInDb(db, input.agentId, input.sessionKey)) return "stage";
+	try {
+		publishTurnStage(db, scope, stage, plan, input.capturedAt ?? new Date().toISOString(), input.completedAt);
+	} catch (error) {
+		if (error instanceof StaleTranscriptWrite) return "stage";
+		throw error;
+	}
+	updateRowTranscriptInTx(db, scope, input);
+	return "written";
+}
+
+function writeRowTranscriptTextInTx(
+	db: WriteDb & TurnDb,
+	input: SessionTranscriptWriteInput,
+	transcript: string,
+): void {
 	const at = input.capturedAt ?? new Date().toISOString();
 	const opened = openRowTranscriptInTx(db, input, at);
 	if (!opened) throw new StaleTranscriptWrite("Transcript row writer requires row storage");
@@ -2018,7 +2055,7 @@ function writeRowTranscriptTextInTx(db: WriteDb, input: SessionTranscriptWriteIn
 			db,
 			`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE t.agent_id=? AND t.session_key=?`,
 		).get(input.agentId, input.sessionKey)?.content ?? "";
-	if (input.preserveLongerContent && count > 0 && transcript.length < text().length) return;
+	if (input.preserveLongerContent && Buffer.byteLength(transcript) < bytes) return;
 	let plan: Plan = { count, bytes, batches: [], change: "" };
 	if (!input.fromStoredContent || count === 0) {
 		const keys: TurnKey[] = [];
@@ -2026,7 +2063,7 @@ function writeRowTranscriptTextInTx(db: WriteDb, input: SessionTranscriptWriteIn
 			keys.push(...page);
 			page = readTurnKeys(db, scope, revision, page.at(-1)?.position ?? null);
 		}
-		const parts: StoredPart[] = [];
+		const parts: ReadPart[] = [];
 		const fast = planTurnSnapshot(keys, bytes, transcript);
 		if (fast === "read-text")
 			for (let page = readTurnParts(db, scope, revision, null); page.length; ) {
@@ -2038,10 +2075,14 @@ function writeRowTranscriptTextInTx(db: WriteDb, input: SessionTranscriptWriteIn
 				? planTurnSnapshot(keys, bytes, transcript, { text: input.preserveExistingContent ? text() : null, parts })
 				: fast;
 		if (planned === "read-text") throw new Error("Complete transcript plan was not available");
+		const keepsLater =
+			!input.preserveExistingContent && parts.some((part) => part.capturedAt !== null && part.capturedAt > at);
+		if (keepsLater || planned.batches.length > DIRECT_WRITE_BATCHES) throw new TurnStageRequired();
 		plan = planned;
 	}
 	const stage = beginTurnStage(db, scope, revision);
-	while (cleanTurnRows(db, scope, stage)) {}
+	for (let cleaned = 0; cleanTurnRows(db, scope, stage); cleaned++)
+		if (cleaned === DIRECT_WRITE_BATCHES) throw new TurnStageRequired();
 	for (const [index, batch] of plan.batches.entries()) stageTurnBatch(db, scope, stage, batch, index, at);
 	publishTurnStage(db, scope, stage, plan, at, input.completedAt);
 	updateRowTranscriptInTx(db, scope, input);
@@ -2063,11 +2104,10 @@ function storedLaterText(db: WriteDb, { agentId, sessionKey, laterTurns = [] }: 
 export function writeSessionTranscriptRow(
 	db: WriteDb,
 	input: SessionTranscriptWriteInput,
-): "written" | "skipped" | "conflict" {
+): "written" | "skipped" | "conflict" | "stage" {
 	const { sessionKey, harness, project, agentId, capturedAt } = input;
-	const covered = input.append ? input.transcript : filterTranscriptRecordsInDb(db, input);
-	const transcript = [covered, storedLaterText(db, input)].filter(Boolean).join("\n");
-	if (sessionKey.trim().length === 0 || (transcript.trim().length === 0 && !input.replace)) return "skipped";
+	const isBlank = (text: string) => text.trim().length === 0 && !input.replace;
+	if (sessionKey.trim().length === 0 || isBlank(input.transcript)) return "skipped";
 	if (!tableExistsInDatabase(db, "session_transcripts")) return "skipped";
 	if (!admitSessionTranscriptInDb(db, { ...input, live: input.append === true })) return "skipped";
 	if (input.sameProjectOnly) {
@@ -2078,16 +2118,29 @@ export function writeSessionTranscriptRow(
 			.get(sessionKey, agentId) as { project: string } | null | undefined;
 		if (owner != null && owner.project !== (project ?? "")) return "conflict";
 	}
-	const previous = prepareTypedStatement<{ turn_storage: number; speaker_user_id: string | null; text_bytes: number }>(
+	const previous = prepareTypedStatement<{
+		turn_storage: number;
+		speaker_user_id: string | null;
+		text_bytes: number;
+		content_bytes: number;
+	}>(
 		db,
-		"SELECT turn_storage,speaker_user_id,octet_length(content) AS text_bytes FROM session_transcripts WHERE agent_id=? AND session_key=?",
+		"SELECT turn_storage,speaker_user_id,octet_length(content) AS text_bytes,content_bytes FROM session_transcripts WHERE agent_id=? AND session_key=?",
 	).get(agentId, sessionKey);
 	if (input.author && previous?.speaker_user_id && previous.speaker_user_id !== input.author.userId) return "conflict";
-	if (previous?.turn_storage !== 0 || previous.text_bytes === 0) {
+	const isRows = previous?.turn_storage !== 0 || previous.text_bytes === 0;
+	if (isRows) {
 		if (input.append) throw new StaleTranscriptWrite("Transcript append requires text storage");
-		writeRowTranscriptTextInTx(db, input, transcript);
-		return "written";
+		const bytes = Buffer.byteLength(input.transcript);
+		const storedBytes = previous?.content_bytes ?? 0;
+		if (input.preserveLongerContent && bytes < storedBytes) return "written";
+		if (input.staged) return publishStagedRows(db, input, input.staged);
+		if (Math.max(bytes, storedBytes) > BATCH_BYTES) return "stage";
 	}
+	const covered = input.append ? input.transcript : filterTranscriptRecordsInDb(db, input);
+	const transcript = [covered, storedLaterText(db, input)].filter(Boolean).join("\n");
+	if (isBlank(transcript)) return "skipped";
+	if (isRows) return writeRowsOrStage(db, input, transcript);
 	const stored =
 		input.append || input.preserveExistingContent || input.preserveLongerContent || input.fromStoredContent
 			? readLegacyTranscriptRow(db, agentId, sessionKey)?.content
@@ -2191,12 +2244,14 @@ async function writeSessionTranscriptAsync(
 	accessor: DbAccessor,
 ): Promise<boolean> {
 	const { signal, ...write } = input;
-	return (
-		(await dbOwnerWriteSessionTranscript(await getDbOwnerForAccessor(accessor), write, {
-			operation: "transcripts.upsert",
-			signal,
-		})) === "written"
+	const owner = await getDbOwnerForAccessor(accessor);
+	const result = await writeTranscriptInStages(
+		accessor,
+		write,
+		(next) => dbOwnerWriteSessionTranscript(owner, next, { operation: "transcripts.upsert", signal }),
+		signal,
 	);
+	return result === "written";
 }
 
 export function markSessionTranscriptCompletedInTx(

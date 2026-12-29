@@ -12,7 +12,11 @@ import {
 import { getDbAccessor, type DbAccessor } from "../../db/owner/accessor";
 import { TranscriptCaptureQueue } from "../capture/queue";
 import { requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
-import { canonicalizeTranscriptLookup, upsertSessionTranscriptAsync } from "./session-transcripts";
+import {
+	canonicalizeTranscriptLookup,
+	type SessionTranscriptWriteInput,
+	upsertSessionTranscriptAsync,
+} from "./session-transcripts";
 import { openStoredTranscriptReader, retryTranscriptRead, transcriptEndsWith } from "./transcript-reader";
 import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
 import {
@@ -28,7 +32,8 @@ import {
 	type LiveTurnDropReason,
 	type TurnStageSettlement,
 } from "../capture/owner";
-import { commitTurnStage, type SnapshotMode } from "../capture/turn-stage";
+import { commitTurnStage, prepareTurnWrite, type SnapshotMode } from "../capture/turn-stage";
+import { openTurnWrites } from "./open-turn-writes";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { computeContent } from "../content/client";
 import type { CanonicalSnapshot } from "../content/compute";
@@ -39,6 +44,7 @@ import {
 	appendCanonicalTranscriptTurns,
 	type writeCanonicalTranscriptSnapshot,
 	appendCanonicalTranscriptSnapshotIfMissing,
+	canonicalSessionText,
 	canonicalTranscriptPath,
 	rewriteReplacingLiveOnlySessions,
 	withTranscriptFileLock,
@@ -573,6 +579,57 @@ export async function commitSnapshotRows(
 	if (stored === "changed")
 		throw new TranscriptCapturePendingError("The transcript kept changing while its snapshot was stored");
 	return stored;
+}
+
+const STAGED_WRITE_ATTEMPTS = 3;
+
+export async function writeTranscriptInStages<Result>(
+	accessor: DbAccessor,
+	input: SessionTranscriptWriteInput,
+	write: (next: SessionTranscriptWriteInput) => Promise<Result | "stage">,
+	signal?: AbortSignal,
+): Promise<Result> {
+	const first = await write(input);
+	if (first !== "stage") return first;
+	const { agentId, sessionKey, harness, project, laterTurns = [] } = input;
+	const capturedAt = input.capturedAt ?? new Date().toISOString();
+	const owner = await getDbOwnerForAccessor(accessor);
+	const session = { agentId, sessionKey };
+	openTurnWrites.add(session);
+	try {
+		for (let attempt = 0; attempt < STAGED_WRITE_ATTEMPTS; attempt++) {
+			const { transcript, rawTranscript } = input;
+			const admitted = await admitCapture(
+				{
+					kind: "snapshot",
+					input: {
+						basePath: resolveWorkspacePath().path,
+						...session,
+						harness,
+						capturedAt,
+						sourceFormat: "normalized",
+						transcript,
+						rawTranscript,
+					},
+				},
+				accessor,
+			);
+			const kept =
+				admitted && "capture" in admitted && admitted.capture.kind === "snapshot"
+					? admitted.capture.input.transcript
+					: "";
+			const next = { ...input, transcript: kept, rawTranscript: undefined, capturedAt };
+			const text = [kept, canonicalSessionText(laterTurns)].filter(Boolean).join("\n");
+			const mode = input.fromStoredContent ? "keep" : input.preserveExistingContent ? "merge" : "replace";
+			const lease = { token: randomUUID(), ...session, harness, project, capturedAt };
+			const staged = kept.trim() ? await prepareTurnWrite(owner, lease, text, mode, signal) : undefined;
+			const result = await write({ ...next, staged });
+			if (result !== "stage") return result;
+		}
+	} finally {
+		openTurnWrites.delete(session);
+	}
+	throw new TranscriptCapturePendingError("The transcript kept changing while it was stored");
 }
 
 async function projectCanonicalCapture(

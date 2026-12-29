@@ -212,6 +212,8 @@ A live turn is appended in the transaction that deletes its capture row. If it d
 
 An uploaded snapshot replaces what was stored, because a client may correct or shorten its transcript (compaction does). It decides only about the time up to its declaration. A stored turn captured later stays, behind the turns of the snapshot, both in the rows and in the canonical file. It is dropped only if the snapshot itself has a new turn with the same words, which means the client already had it. What counts as new is measured against the turns captured before the declaration, so words that are said again are kept.
 
+Checkpoint extract, `remember` with a transcript, and other whole-text writes have no capture row. A write of up to 1 MiB onto up to 1 MiB of stored text runs in one transaction. A larger one, or one that touches many turns, answers `stage`: its rows are staged in bounded jobs, and the same transaction that would have written them (for `remember`, the one that saves the memory) publishes the stage. Such a stage has no lease that maintenance could check, so the daemon names its open writes (`open-turn-writes.ts`) on every cleanup. Sessions that are still text are written in one job, as before.
+
 Trap: the artifact row, the audit file, and the skill scan of an end snapshot run before the publish, because the publish completes the capture. If one of them fails, the turns are still published, without completing the capture, and a retry publishes them before it tries the rest again.
 
 Trap: rows left by an abandoned stage carry the next revision. A live append must check for them even when no stage is recorded on the head, because cleanup clears the stage before it has removed all its rows.

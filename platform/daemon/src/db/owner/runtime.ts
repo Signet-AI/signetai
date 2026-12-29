@@ -4,6 +4,7 @@ import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cach
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { expandScopeSlots } from "./statement-scope";
 import { resolveWorkspaceLayout } from "@signet/core";
+import { openTurnWrites } from "../../transcripts/store/open-turn-writes";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
 import {
 	drainAgentTranscriptRows,
@@ -299,7 +300,7 @@ async function executeInlineOwnerRequest(
 		const { isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
 			if (!isTranscriptReadDb(db)) throw new Error("Transcript cleanup requires an owner transaction");
-			return cleanTurnRowsBatch(db, request.after, request.converting);
+			return cleanTurnRowsBatch(db, request.after, request.open);
 		});
 	}
 	if (request.kind === "session_transcript_write") {
@@ -954,7 +955,7 @@ export async function dbOwnerCleanTurnRows(
 ): Promise<ReturnType<typeof import("../../transcripts/store/turn-rows").cleanTurnRowsBatch>> {
 	return submitWithAdmission(
 		owner,
-		{ kind: "transcript_turn_cleanup", after, converting },
+		{ kind: "transcript_turn_cleanup", after, open: [...openTurnWrites, ...(converting ? [converting] : [])] },
 		{
 			operation: "transcripts.turn-cleanup",
 			lane: "maintenance",

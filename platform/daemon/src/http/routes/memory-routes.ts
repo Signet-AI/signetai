@@ -81,7 +81,12 @@ import {
 import { jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
 import { parseFeedback, recordAgentFeedback } from "../../recall/search/session-memories";
-import { writeSessionTranscriptRow } from "../../transcripts/store/session-transcripts";
+import { writeTranscriptInStages } from "../../transcripts/store/lifecycle";
+import {
+	type SessionTranscriptWriteInput,
+	writeSessionTranscriptRow,
+} from "../../transcripts/store/session-transcripts";
+import { TurnStageRequired } from "../../transcripts/store/turn-rows";
 import { getActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { type MemoryTemporalEdgeInput, txInsertMemoryTemporalEdges } from "../../recall/temporal/edges";
 import { normalizeTemporalTimestamp, validateTemporalTimeOptions } from "../../recall/temporal/recall";
@@ -2075,26 +2080,35 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 		let supersededStatus: SupersedeMemoryTxStatus | null = null;
 
 		try {
-			const result = await runWriteTxAsync(getDbAccessor(), (db) => {
-				const saved = saveMemory(db);
-				if (
-					!saved.deduped &&
-					body.transcript &&
-					sourceId &&
-					writeSessionTranscriptRow(db, {
-						author: c.get("author"),
-						sessionKey: sourceId,
-						transcript: body.transcript,
-						harness: sourceType,
-						project,
-						agentId,
-						sameProjectOnly: enforcedProject !== undefined,
-					}) === "conflict"
-				) {
-					throw new Error(TRANSCRIPT_PROJECT_CONFLICT);
-				}
-				return saved;
-			});
+			const save = (transcript?: SessionTranscriptWriteInput) =>
+				runWriteTxAsync(getDbAccessor(), (db) => {
+					const saved = saveMemory(db);
+					const stored = transcript && !saved.deduped ? writeSessionTranscriptRow(db, transcript) : "written";
+					if (stored === "conflict") throw new Error(TRANSCRIPT_PROJECT_CONFLICT);
+					if (stored === "stage") throw new TurnStageRequired();
+					return saved;
+				});
+			const result =
+				body.transcript && sourceId
+					? await writeTranscriptInStages(
+							getDbAccessor(),
+							{
+								author: c.get("author"),
+								sessionKey: sourceId,
+								transcript: body.transcript,
+								harness: sourceType,
+								project,
+								agentId,
+								capturedAt: now,
+								sameProjectOnly: enforcedProject !== undefined,
+							},
+							(transcript) =>
+								save(transcript).catch((error: unknown) => {
+									if (error instanceof TurnStageRequired) return "stage" as const;
+									throw error;
+								}),
+						)
+					: await save();
 			function saveMemory(db: WriteDb) {
 				if (sourceId) {
 					const bySource = getScopedSourceDedupeRow(db, sourceType, sourceId, dedupeScope);
