@@ -1,5 +1,6 @@
 import { compartmentForWrite } from "@signet/core-binding";
-import { readScopeSql } from "../../recall/scope/read-scope";
+import { readScopeSql, requireReadScope } from "../../recall/scope/read-scope";
+import { deleteSessionTranscript } from "./lifecycle";
 import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } from "../capture/owner";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -583,15 +584,56 @@ export async function captureSessionTranscriptOwned(
 	};
 }
 
+export async function resumeSessionTranscriptDeletions(accessor: DbAccessor, after: [string, string]) {
+	const owner = await getDbOwnerForAccessor(accessor);
+	const rows = await ownerReadAll<{
+		agent_id: string;
+		session_key: string;
+		generation: number;
+		hard: number;
+		request: string;
+	}>(
+		owner,
+		`SELECT agent_id,session_key,generation,hard,json_extract(counts,'$.request') AS request
+		 FROM session_transcript_deletions WHERE phase <> 'complete' AND (agent_id,session_key) > (?,?)
+		 AND json_type(counts,'$.request')='object' ORDER BY agent_id,session_key LIMIT 4`,
+		after,
+		{ operation: "transcripts.delete.resume", lane: "read", deadlineMs: 2000, estimatedWorkUnits: 1 },
+	);
+	for (const row of rows) {
+		const request: unknown = JSON.parse(row.request);
+		if (
+			typeof request !== "object" ||
+			request === null ||
+			!("changedBy" in request) ||
+			typeof request.changedBy !== "string"
+		)
+			throw new Error("Invalid durable transcript deletion request");
+		await deleteSessionTranscript({
+			agentId: row.agent_id,
+			sessionKey: row.session_key,
+			generation: row.generation,
+			hard: row.hard === 1,
+			project: "project" in request && typeof request.project === "string" ? request.project : undefined,
+			changedBy: request.changedBy,
+			readScope: "readScope" in request ? requireReadScope(request.readScope) : undefined,
+		});
+		after = [row.agent_id, row.session_key];
+	}
+	return rows.length < 4 ? null : after;
+}
+
 function deletionCounts(value: string): Record<string, number> {
 	const parsed: unknown = JSON.parse(value);
 	if (typeof parsed !== "object" || parsed === null) throw new Error("Invalid deletion counts");
 	return Object.fromEntries(
-		Object.entries(parsed).map(([key, count]) => {
-			if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)
-				throw new Error("Invalid deletion count");
-			return [key, count];
-		}),
+		Object.entries(parsed)
+			.filter(([key]) => key !== "request")
+			.map(([key, count]) => {
+				if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)
+					throw new Error("Invalid deletion count");
+				return [key, count];
+			}),
 	);
 }
 
@@ -691,7 +733,10 @@ export function deleteSessionTranscriptInTx(
 	if (input.generation !== undefined && input.generation !== generation) return { status: "conflict", generation };
 	const scope = [input.agentId, input.sessionKey, generation];
 	if (previous?.receipt_generation !== generation) {
-		const counts = { transcripts: storedRows.length };
+		const counts = {
+			transcripts: storedRows.length,
+			request: { changedBy: input.changedBy, readScope: input.readScope, project: input.project },
+		};
 		db.prepare("DELETE FROM session_extract_cursors WHERE agent_id = ? AND session_key IN (?,?)").run(
 			input.agentId,
 			...keys,
@@ -983,7 +1028,7 @@ export function deleteSessionTranscriptInTx(
 		}
 	}
 	db.prepare(
-		"UPDATE session_transcript_deletions SET counts = ?, phase = ? WHERE agent_id = ? AND session_key = ?",
+		"UPDATE session_transcript_deletions SET counts = json_patch(counts,json(?)), phase = ? WHERE agent_id = ? AND session_key = ?",
 	).run(JSON.stringify(counts), phase, input.agentId, input.sessionKey);
 	return deletionResult({ ...row, counts: JSON.stringify(counts), phase });
 }
@@ -1076,7 +1121,7 @@ export async function deleteSessionTranscriptOwned(
 			if (batch.removed > 0) counts.hookUploadRows = (counts.hookUploadRows ?? 0) + batch.removed;
 			if (!batch.pending) drainSessionTranscriptRowsInTx(db, input, true);
 			db.prepare(
-				"UPDATE session_transcript_deletions SET phase = ?, counts = ? WHERE agent_id = ? AND session_key = ?",
+				"UPDATE session_transcript_deletions SET phase = ?, counts = json_patch(counts,json(?)) WHERE agent_id = ? AND session_key = ?",
 			).run(batch.pending ? "prefix" : "evidence", JSON.stringify(counts), input.agentId, input.sessionKey);
 			return !batch.pending;
 		});
@@ -1192,11 +1237,9 @@ export async function deleteSessionTranscriptOwned(
 					const counts = deletionCounts(row.counts);
 					counts.records = (counts.records ?? 0) + (result.checkpoint?.records ?? 0);
 					counts.filePathsCleaned = (counts.filePathsCleaned ?? 0) + 1;
-					db.prepare("UPDATE session_transcript_deletions SET counts = ? WHERE agent_id = ? AND session_key = ?").run(
-						JSON.stringify(counts),
-						input.agentId,
-						input.sessionKey,
-					);
+					db.prepare(
+						"UPDATE session_transcript_deletions SET counts = json_patch(counts,json(?)) WHERE agent_id = ? AND session_key = ?",
+					).run(JSON.stringify(counts), input.agentId, input.sessionKey);
 				}
 			});
 		} catch (error) {

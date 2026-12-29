@@ -4,6 +4,7 @@ import { resolveDaemonAgentId } from "../agents/identity/agent-id";
 import { getDreamingWorkerAgentIds } from "../dreaming/passes/worker";
 import { ownerQueryAll, ownerQueryOne } from "../db/maintenance/maintenance";
 import { dbOwnerCleanTurnRows } from "../db/owner/runtime";
+import { resumeSessionTranscriptDeletions } from "../transcripts/store/session-transcripts";
 import type { TurnCleanupCursor } from "../transcripts/store/turn-rows";
 import { reclaimIncrementalVacuum } from "../db/maintenance/vacuum-worker";
 import type { DiagnosticsReport, ProviderTracker } from "../telemetry/diagnostics/diagnostics";
@@ -316,6 +317,8 @@ export function startMaintenanceWorker(
 ): MaintenanceHandle {
 	let running = true;
 	let timer: ReturnType<typeof setInterval> | null = null;
+	let transcriptTimer: ReturnType<typeof setInterval> | null = null;
+	let transcriptInFlight: Promise<void> | null = null;
 	let inFlight: Promise<MaintenanceCycleResult> | null = null;
 	const limiter = createRateLimiter();
 	const haltTracker = createHaltTracker();
@@ -518,6 +521,7 @@ export function startMaintenanceWorker(
 	}
 
 	let turnCleanup: TurnCleanupCursor | null = null;
+	let deletionCursor: [string, string] | null = null;
 	async function cleanTranscriptTurns(): Promise<void> {
 		if (!ownerMaintenance || isSystemPressureHigh() || !(await ownerMaintenance.queueIsHealthy())) return;
 		for (let step = 0; running && step < 16; step++) {
@@ -548,6 +552,24 @@ export function startMaintenanceWorker(
 		);
 		return cycle;
 	}
+	if (ownerMaintenance) {
+		const run = () => {
+			if (!running || transcriptInFlight || isSystemPressureHigh()) return;
+			transcriptInFlight = ownerMaintenance
+				.queueIsHealthy()
+				.then(async (healthy) => {
+					if (running && healthy)
+						deletionCursor = await resumeSessionTranscriptDeletions(accessor, deletionCursor ?? ["", ""]);
+				})
+				.catch((error) => logger.warn("maintenance", "Transcript cleanup cycle failed", { error: String(error) }))
+				.finally(() => {
+					transcriptInFlight = null;
+				});
+		};
+		transcriptTimer = setInterval(run, 1000);
+		transcriptTimer.unref();
+		run();
+	}
 	if (cfg.autonomous.enabled && !cfg.autonomous.frozen) {
 		timer = setInterval(() => {
 			if (!running) return;
@@ -573,6 +595,7 @@ export function startMaintenanceWorker(
 		stop() {
 			running = false;
 			if (timer) clearInterval(timer);
+			if (transcriptTimer) clearInterval(transcriptTimer);
 			logger.info("maintenance", "Worker stopped");
 		},
 		tick,
