@@ -1,4 +1,4 @@
-import { openConnection } from "@signet/core-binding";
+import { openConnection, runMigrations } from "@signet/core-binding";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { closeDbOwner, getDbOwner } from "../../db/owner/runtime";
-import { buildEntityGraph } from "../../ontology/graph/community-detection";
+import { buildEntityGraph, clusterEntities } from "../../ontology/graph/community-detection";
 import { knowledgeReadDb } from "../../ontology/graph/hygiene";
 import { walkImpact } from "../../ontology/graph/impact";
 import { constructContextBlocksViaOwner } from "../context/construction";
@@ -261,6 +261,35 @@ describe("followable graph links", () => {
 		expect(groupedEntities).toContain("s1-archived-link");
 		expect(groupedEntities).not.toContain("s1-archived-entity");
 		expect(groupedEntities).not.toContain("retired");
+	});
+
+	test("clustering clears the communities of an agent whose entities are all archived", () => {
+		const db = openConnection(":memory:", { networkFilesystem: false, now: NOW });
+		try {
+			runMigrations(db);
+			db.prepare("INSERT OR IGNORE INTO agents (id, name, created_at, updated_at) VALUES ('a', 'a', ?, ?)").run(
+				NOW,
+				NOW,
+			);
+			db.prepare(
+				`INSERT INTO entities (id, name, canonical_name, entity_type, agent_id, status, community_id, created_at, updated_at)
+				 VALUES ('gone', 'gone', 'gone', 'project', 'a', 'archived', 'old', ?, ?)`,
+			).run(NOW, NOW);
+			db.prepare(
+				`INSERT INTO entity_communities (id, agent_id, name, cohesion, member_count, created_at, updated_at)
+				 VALUES ('old', 'a', 'old', 0, 1, ?, ?)`,
+			).run(NOW, NOW);
+			expect(db.transaction(() => clusterEntities(db, "a"))()).toEqual({
+				communities: 0,
+				modularity: 0,
+				quality: "fragmented",
+				members: [],
+			});
+			expect(db.prepare("SELECT id FROM entity_communities").all()).toEqual([]);
+			expect(db.prepare("SELECT community_id FROM entities").all()).toEqual([{ community_id: null }]);
+		} finally {
+			db.close();
+		}
 	});
 
 	test("scoped community cohesion does not count links to archived entities", async () => {
