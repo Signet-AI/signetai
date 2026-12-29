@@ -136,15 +136,7 @@ pub(super) fn verify(conn: &mut dyn Connection) -> Result<Option<String>> {
         Params::None,
     )?;
     let installed = names(&triggers);
-    let tables = table_names(conn)?;
-    let existing = names(&tables);
-    if !existing.contains("agents") {
-        return Ok(Some(format!("missing roster backing {VIEW}")));
-    }
     for (table, _, _) in conditions() {
-        if !existing.contains(table) {
-            continue;
-        }
         for action in ["insert", "retarget"] {
             let expected = trigger_name(table, action);
             if !installed.contains(expected.as_str()) {
