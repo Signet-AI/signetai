@@ -31,7 +31,7 @@ import time
 import urllib.parse
 from pathlib import Path
 from queue import Empty, Queue
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from agent.memory_provider import MemoryProvider
 
@@ -310,7 +310,8 @@ AGENT_MESSAGE_SEND_SCHEMA = {
     "description": (
         "Send a direct message to another agent session. Direct messages wake an idle recipient on Claude Code, "
         "on Hermes Agent when the host allows message injection, and on pi in interactive or RPC mode "
-        "(Codex sees them when its current turn ends, other sessions at their next hook). "
+        "(a working recipient sees them at its next tool call; Codex when its current turn ends, other sessions "
+        "at their next hook). "
         "Use them for any conversation with a specific session, including proposals, agreements, and replies, "
         "and keep that conversation here rather than reposting it with board_post. Provide exactly one of "
         "to_agent_id, to_session_key, or broadcast." + _PEER_NOTE
@@ -575,34 +576,190 @@ _SESSION_READY_WAIT_SECS = 2.0
 _SUBMIT_DRAIN_SECS = 5.0
 _WAKE_DEFAULT_RETRY_SECS = 15.0
 _WAKE_MAX_RETRY_SECS = 300.0
-_WAKE_INJECT_RETRY_SECS = 5.0
+_WAKE_RATE_LIMITED_RECHECK_SECS = 30.0
 _WAKE_MIN_LOOP_SECS = 1.0
 _WAKE_UNAVAILABLE_RECHECK_SECS = 30.0
-_WAKE_MAX_INJECT_REFUSALS = 3
+_MAX_ATTACHED_RESULT_CHARS = 40_000
+
+
+class _PeerBatch(NamedTuple):
+    """Direct messages one wake response claimed for one session."""
+
+    session_key: str
+    message_ids: Tuple[str, ...]
+    text: str
+
+    def shown_in(self, text: str) -> bool:
+        return all(message_id in text for message_id in self.message_ids)
+
+
+def _message_text(message: Any) -> str:
+    content = message.get("content") if isinstance(message, dict) else message
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    return ""
+
+
+class _PeerMailbox:
+    """Claimed direct messages the model has not been shown yet.
+
+    Hermes holds an injected message until the running turn ends, which can
+    take hours. A message that arrives during a turn therefore goes out on the
+    next tool result, and injection is used only between turns.
+    """
+
+    def __init__(self, inject: Callable[[str], bool]):
+        self._inject = inject
+        self._lock = threading.Lock()
+        self._held: List[_PeerBatch] = []
+        self._sent: List[_PeerBatch] = []
+        self._turn_id = ""
+
+    @property
+    def busy(self) -> bool:
+        return bool(self._turn_id)
+
+    def receive(self, batch: _PeerBatch) -> None:
+        with self._lock:
+            self._held.append(batch)
+        self.flush()
+
+    def flush(self) -> None:
+        """Start a turn with what is held, unless one is already running."""
+        with self._lock:
+            if self._turn_id or not self._held:
+                return
+            batches, self._held = self._held, []
+            self._sent += batches
+        if self._inject("\n\n".join(batch.text for batch in batches)):
+            return
+        with self._lock:
+            refused = [batch for batch in batches if batch in self._sent]
+            self._sent = [batch for batch in self._sent if batch not in refused]
+            self._held = refused + self._held
+
+    def start_turn(self, turn_id: str, prompt: str) -> None:
+        """Take back injected messages when Hermes ran another prompt first."""
+        with self._lock:
+            self._turn_id = turn_id
+            self._held = [batch for batch in self._sent if not batch.shown_in(prompt)] + self._held
+            self._sent = []
+
+    def attach(self, turn_id: str, result: str) -> Optional[str]:
+        """Return the tool result with the held messages added, or None."""
+        with self._lock:
+            if turn_id != self._turn_id or not self._held:
+                return None
+            text = "\n\n".join([result, *(batch.text for batch in self._held)])
+            if len(text) > _MAX_ATTACHED_RESULT_CHARS:
+                return None
+            self._sent += self._held
+            self._held = []
+            return text
+
+    def check_history(self, turn_id: str, messages: Any) -> None:
+        """Take back messages another plugin or a size limit cut from a tool result."""
+        with self._lock:
+            if turn_id != self._turn_id or not self._sent:
+                return
+            history = "\n".join(_message_text(message) for message in messages or [])
+            self._held = [batch for batch in self._sent if not batch.shown_in(history)] + self._held
+            self._sent = []
+
+    def end_turn(self, turn_id: str) -> None:
+        with self._lock:
+            if turn_id != self._turn_id:
+                return
+            self._turn_id = ""
+            self._sent = []
+        self.flush()
+
+    def discard_shown(self, text: str) -> None:
+        with self._lock:
+            self._held = [batch for batch in self._held if not batch.shown_in(text)]
+            self._sent = [batch for batch in self._sent if not batch.shown_in(text)]
+
+    def drain(self) -> List[_PeerBatch]:
+        with self._lock:
+            held, self._held, self._sent = self._held, [], []
+            return held
+
+
+_mailbox_lock = threading.Lock()
+_mailboxes_by_session: Dict[str, _PeerMailbox] = {}
+_mailboxes_by_turn: Dict[str, _PeerMailbox] = {}
+
+
+def _turn_mailbox(turn_id: str) -> Optional[_PeerMailbox]:
+    with _mailbox_lock:
+        return _mailboxes_by_turn.get(turn_id)
+
+
+def _on_pre_llm_call(
+    session_id: str = "", turn_id: str = "", user_message: Any = "", conversation_history: Any = None, **_: Any
+) -> None:
+    with _mailbox_lock:
+        mailbox = _mailboxes_by_session.get(session_id)
+        if not mailbox or not turn_id:
+            return
+        _mailboxes_by_turn[turn_id] = mailbox
+    latest = _message_text(conversation_history[-1]) if conversation_history else ""
+    mailbox.start_turn(turn_id, f"{_message_text(user_message)}\n{latest}")
+
+
+def _on_transform_tool_result(
+    result: Any = None, turn_id: str = "", tool_call_id: str = "", status: str = "", **_: Any
+) -> Optional[str]:
+    """Add held messages to a finished top-level tool call.
+
+    Calls made by an execute_code script have no tool_call_id, and entries of
+    a connector batch have one with a "#": code parses both results.
+    """
+    if not isinstance(result, str) or status == "error" or not tool_call_id or "#" in tool_call_id:
+        return None
+    mailbox = _turn_mailbox(turn_id)
+    return mailbox.attach(turn_id, result) if mailbox else None
+
+
+def _on_post_llm_call(turn_id: str = "", conversation_history: Any = None, **_: Any) -> None:
+    mailbox = _turn_mailbox(turn_id)
+    if mailbox:
+        mailbox.check_history(turn_id, conversation_history)
+
+
+def _on_turn_end(turn_id: str = "", **_: Any) -> None:
+    with _mailbox_lock:
+        mailbox = _mailboxes_by_turn.pop(turn_id, None)
+    if mailbox:
+        mailbox.end_turn(turn_id)
 
 
 class _WakeWaiter:
-    """Background long-poll loop that injects direct messages into one session."""
+    """Background long-poll loop that moves direct messages into one session's mailbox."""
 
     def __init__(
         self,
         client: Any,
-        inject: Any,
+        mailbox: _PeerMailbox,
         session_key: str,
-        host_key: str,
         project: str,
         can_inject: Any = None,
         context_provider: Any = None,
         advertise: Any = None,
+        continues: str = "",
+        on_continued: Any = None,
     ):
         self._context_provider = context_provider
         self._advertise = advertise
         self._client = client
-        self._inject = inject
+        self._mailbox = mailbox
         self._can_inject = can_inject
         self._session_key = session_key
-        self._host_key = host_key
         self._project = project
+        self._continues = continues
+        self._on_continued = on_continued
         self._stop = threading.Event()
         self._conn_lock = threading.Lock()
         self._conn: Any = None
@@ -648,16 +805,6 @@ class _WakeWaiter:
         except Exception:
             return False
 
-    def _release(self, message_ids: Any) -> bool:
-        if not isinstance(message_ids, list) or not message_ids:
-            return True
-        try:
-            result = self._client.release_wake(self._session_key, [str(i) for i in message_ids])
-        except Exception as e:
-            logger.debug("Signet wake release failed: %s", e)
-            return False
-        return isinstance(result, dict) and "error" not in result
-
     @staticmethod
     def _retry_secs(result: Optional[Dict[str, Any]]) -> float:
         raw = result.get("retryAfterMs") if result else None
@@ -665,74 +812,88 @@ class _WakeWaiter:
             return min(raw / 1000.0, _WAKE_MAX_RETRY_SECS)
         return _WAKE_DEFAULT_RETRY_SECS
 
+    def _poll(self, can_inject: bool) -> Optional[Dict[str, Any]]:
+        request: Dict[str, Any] = {"busy": self._mailbox.busy, "persistent": can_inject}
+        context = self._context_provider() if self._context_provider else None
+        if context:
+            request["context"] = context
+        if self._continues:
+            request["continues"] = self._continues
+        try:
+            result = self._client.wake(
+                self._session_key,
+                project=self._project,
+                wait_ms=_WAKE_WAIT_MS,
+                on_connection=self._set_conn,
+                **request,
+            )
+        except Exception as e:
+            logger.debug("Signet wake poll raised: %s", e)
+            return None
+        if self._continues and isinstance(result, dict) and "error" not in result:
+            self._continues = ""
+            if self._on_continued:
+                self._on_continued()
+        return result
+
     def _run(self) -> None:
-        refusals = 0
         if self._advertise is not None:
             try:
                 self._advertise()
             except Exception as e:
                 logger.debug("Signet presence advertise failed: %s", e)
         while not self._stop.is_set():
-            if not self._injection_ready():
+            can_inject = self._injection_ready()
+            if can_inject:
+                self._mailbox.flush()
+            elif not self._mailbox.busy:
                 if self._stop.wait(_WAKE_UNAVAILABLE_RECHECK_SECS):
                     return
                 continue
             started = time.monotonic()
-            try:
-                wake_kwargs: Dict[str, Any] = {}
-                wake_context = self._context_provider() if self._context_provider else None
-                if wake_context:
-                    wake_kwargs["context"] = wake_context
-                result = self._client.wake(
-                    self._session_key,
-                    project=self._project,
-                    wait_ms=_WAKE_WAIT_MS,
-                    on_connection=self._set_conn,
-                    **wake_kwargs,
-                )
-            except Exception as e:
-                logger.debug("Signet wake poll raised: %s", e)
-                result = None
+            result = self._poll(can_inject)
+            batch = self._claimed(result)
             if self._stop.is_set():
-                if isinstance(result, dict) and result.get("wake") is True:
-                    if not self._release(result.get("messageIds")):
-                        logger.warning("Signet wake release failed; the message waits for the next hook")
+                if batch:
+                    _release_batch(self._client, batch)
                 return
             delay = 0.0
             if not isinstance(result, dict) or "error" in result:
                 delay = self._retry_secs(result)
-            elif result.get("wake") is True:
-                text = result.get("inject")
-                if isinstance(text, str) and text:
-                    delivered = False
-                    try:
-                        delivered = bool(self._inject(text, session_key=self._host_key))
-                    except Exception as e:
-                        logger.debug("Signet wake injection raised: %s", e)
-                    if delivered:
-                        refusals = 0
-                    else:
-                        refusals += 1
-                        logger.debug("Signet wake injection was not accepted by the host")
-                        if not self._release(result.get("messageIds")):
-                            logger.warning("Signet wake release failed; the message waits for the next hook")
-                        if refusals >= _WAKE_MAX_INJECT_REFUSALS:
-                            logger.warning(
-                                "Signet wake loop stopped after %d consecutive refused injections", refusals
-                            )
-                            self._stop.set()
-                            return
-                        delay = _WAKE_INJECT_RETRY_SECS
-            else:
+            elif batch:
+                self._mailbox.receive(batch)
+            elif result.get("wake") is not True:
                 reason = result.get("reason")
                 if reason == "superseded":
                     return
-                if reason not in ("timeout", "aborted"):
+                if reason == "rate_limited":
+                    delay = min(self._retry_secs(result), _WAKE_RATE_LIMITED_RECHECK_SECS)
+                elif reason not in ("timeout", "aborted"):
                     delay = self._retry_secs(result)
             if delay <= 0 and time.monotonic() - started < _WAKE_MIN_LOOP_SECS:
                 delay = _WAKE_MIN_LOOP_SECS
             if delay > 0 and self._stop.wait(min(delay, _WAKE_MAX_RETRY_SECS)):
                 return
+
+    def _claimed(self, result: Any) -> Optional[_PeerBatch]:
+        if not isinstance(result, dict) or result.get("wake") is not True:
+            return None
+        text = result.get("inject")
+        ids = result.get("messageIds")
+        if not isinstance(text, str) or not text or not isinstance(ids, list) or not ids:
+            return None
+        return _PeerBatch(self._session_key, tuple(str(i) for i in ids), text)
+
+
+def _release_batch(client: Any, batch: _PeerBatch) -> None:
+    """Let the daemon wake a session with these messages again."""
+    try:
+        result = client.release_wake(batch.session_key, list(batch.message_ids))
+    except Exception as e:
+        logger.debug("Signet wake release raised: %s", e)
+        result = None
+    if not isinstance(result, dict) or "error" in result:
+        logger.warning("Signet wake release failed; the message waits for the next prompt")
 
 
 class SignetMemoryProvider(MemoryProvider):
@@ -777,6 +938,10 @@ class SignetMemoryProvider(MemoryProvider):
         self._message_injector: Optional[Any] = None
         self._can_inject: Optional[Any] = None
         self._host_session_key = ""
+        self._mailbox = _PeerMailbox(self._inject_peer_messages)
+        self._receives_messages = False
+        self._sees_turns = False
+        self._continues_session = ""
         self._wake_waiter: Optional[_WakeWaiter] = None
         self._wake_lock = threading.Lock()
         self._peer_lock = threading.Lock()
@@ -838,6 +1003,38 @@ class SignetMemoryProvider(MemoryProvider):
         self._message_injector = injector if callable(injector) else None
         self._can_inject = can_inject if callable(can_inject) else None
 
+    def set_turn_tracking(self, enabled: bool) -> None:
+        self._sees_turns = enabled
+
+    def _inject_peer_messages(self, text: str) -> bool:
+        injector = self._message_injector
+        try:
+            if not injector or (self._can_inject is not None and not self._can_inject()):
+                return False
+            return bool(injector(text, session_key=self._host_session_key or self._session_key))
+        except Exception as e:
+            logger.debug("Signet message injection raised: %s", e)
+            return False
+
+    def _bind_mailbox(self) -> None:
+        self._unbind_mailbox()
+        if self._receives_messages and self._session_key:
+            with _mailbox_lock:
+                _mailboxes_by_session[self._session_key] = self._mailbox
+
+    def _unbind_mailbox(self) -> None:
+        with _mailbox_lock:
+            for key in [k for k, mailbox in _mailboxes_by_session.items() if mailbox is self._mailbox]:
+                del _mailboxes_by_session[key]
+
+    def _return_messages(self) -> None:
+        """Hand undelivered messages back, for a conversation this provider is leaving."""
+        for batch in self._mailbox.drain():
+            _release_batch(self._client, batch)
+
+    def _session_continued(self) -> None:
+        self._continues_session = ""
+
     def _stop_wake_waiter(self) -> None:
         with self._wake_lock:
             waiter = self._wake_waiter
@@ -849,18 +1046,20 @@ class SignetMemoryProvider(MemoryProvider):
     def _start_wake_waiter(self) -> None:
         self._stop_wake_waiter()
         client = self._client
-        injector = self._message_injector
-        if not client or not injector or not self._session_key:
+        if not client or not self._session_key or not self._receives_messages:
+            return
+        if not self._message_injector and not self._sees_turns:
             return
         waiter = _WakeWaiter(
             client,
-            injector,
+            self._mailbox,
             self._session_key,
-            self._host_session_key or self._session_key,
             self._project,
-            self._can_inject,
+            self._can_inject if self._message_injector else lambda: False,
             context_provider=self._peer_context,
             advertise=self._advertise_presence,
+            continues=self._continues_session,
+            on_continued=self._session_continued,
         )
         with self._wake_lock:
             self._wake_waiter = waiter
@@ -934,6 +1133,7 @@ class SignetMemoryProvider(MemoryProvider):
                 "migrating the database" if daemon_state == "migrating" else "starting",
             )
 
+        self._receives_messages = agent_context in ("", "primary")
         next_session_key = session_id or "hermes-default"
         if self._session_key and self._session_key != next_session_key:
             self._reset_peer_state()
@@ -974,8 +1174,7 @@ class SignetMemoryProvider(MemoryProvider):
                 logger.debug("Signet session-start returned no data")
         finally:
             self._finish_session()
-        if agent_context in ("", "primary"):
-            self._start_wake_waiter()
+        self._start_wake_waiter()
 
     def system_prompt_block(self) -> str:
         """Return the Signet system prompt injection.
@@ -1041,7 +1240,9 @@ class SignetMemoryProvider(MemoryProvider):
             self._notification_result = ""
             self._clock_result = ""
 
-        return "\n".join(part for part in parts if part and part.strip())
+        context = "\n".join(part for part in parts if part and part.strip())
+        self._mailbox.discard_shown(context)
+        return context
 
     def _await_session(self, session_id: str) -> Optional[Dict[str, Any]]:
         """Wait for a pending session switch to the session Hermes named.
@@ -1079,6 +1280,7 @@ class SignetMemoryProvider(MemoryProvider):
         with self._session_changed:
             self._session_key = session_key
             self._session_ready = False
+        self._bind_mailbox()
 
     def _finish_session(self) -> None:
         with self._session_changed:
@@ -1271,14 +1473,20 @@ class SignetMemoryProvider(MemoryProvider):
         if not new_session_id:
             return
         previous_session_id = self._session_key
-        keep_peer_state = not reset and (
-            new_session_id == previous_session_id
-            or (
-                kwargs.get("reason") == "compression"
-                and bool(previous_session_id)
-                and parent_session_id == previous_session_id
-            )
+        renamed = (
+            not reset
+            and kwargs.get("reason") == "compression"
+            and bool(previous_session_id)
+            and parent_session_id == previous_session_id
+            and new_session_id != previous_session_id
         )
+        keep_peer_state = renamed or (not reset and new_session_id == previous_session_id)
+        self._stop_wake_waiter()
+        if renamed:
+            self._continues_session = previous_session_id
+        elif new_session_id != previous_session_id:
+            self._continues_session = ""
+            self._return_messages()
         self._host_session_key = str(kwargs.get("gateway_session_key") or new_session_id)
         self._session_initialized = False
         self._turn_count = 0
@@ -1327,8 +1535,7 @@ class SignetMemoryProvider(MemoryProvider):
         except Exception as e:
             logger.debug("Signet session switch failed: %s", e)
         self._finish_session()
-        if self._message_injector is not None:
-            self._start_wake_waiter()
+        self._start_wake_waiter()
 
     @staticmethod
     def _mirror_tags(raw: Any) -> set[str]:
@@ -1713,6 +1920,8 @@ class SignetMemoryProvider(MemoryProvider):
     def on_session_end(self, messages: List[Dict[str, Any]]) -> None:
         """Call session-end hook to trigger memory extraction from transcript."""
         self._stop_wake_waiter()
+        self._unbind_mailbox()
+        self._return_messages()
         with self._prefetch_lock:
             self._prefetch_generation += 1
             self._session_prefetch_result = ""
@@ -2273,6 +2482,8 @@ class SignetMemoryProvider(MemoryProvider):
     def shutdown(self) -> None:
         """Clean shutdown — wait for background threads."""
         self._stop_wake_waiter()
+        self._unbind_mailbox()
+        self._return_messages()
         with self._mirror_state_lock:
             self._mirror_shutdown = True
             mirror_worker = self._mirror_worker
@@ -2347,4 +2558,12 @@ def register(ctx) -> None:
     """Register Signet as a memory provider plugin."""
     provider = SignetMemoryProvider()
     provider.set_message_injector(_resolve_message_injector(ctx), _resolve_injection_gate(ctx))
+    try:
+        ctx.register_hook("pre_llm_call", _on_pre_llm_call)
+        ctx.register_hook("transform_tool_result", _on_transform_tool_result)
+        ctx.register_hook("post_llm_call", _on_post_llm_call)
+        ctx.register_hook("on_session_end", _on_turn_end)
+        provider.set_turn_tracking(True)
+    except Exception as e:
+        logger.debug("Signet cannot follow Hermes turns: %s", e)
     ctx.register_memory_provider(provider)

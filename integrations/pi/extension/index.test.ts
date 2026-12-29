@@ -644,10 +644,12 @@ describe("SignetPiExtension", () => {
 
 		await handlers.session_start[0]?.({}, ctxFor("tui", "session-tui"));
 		for (let attempt = 0; attempt < 50 && wakeCount < 2; attempt++) await Bun.sleep(20);
-		expect(delivered).toEqual([{ text: "peer says hi", options: { deliverAs: "followUp" } }]);
+		expect(delivered).toEqual([{ text: "peer says hi", options: { deliverAs: "steer" } }]);
 		expect(requests.find((r) => r.path === "/api/cross-agent/wake")?.body).toMatchObject({
 			harness: "pi",
 			sessionKey: "session-tui",
+			persistent: true,
+			busy: false,
 		});
 		await handlers.session_shutdown[0]?.({}, ctxFor("tui", "session-tui"));
 	});

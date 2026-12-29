@@ -306,12 +306,25 @@ class SignetClient:
         wait_ms: int = 25000,
         on_connection: Optional[Any] = None,
         context: Optional[Dict[str, Any]] = None,
+        busy: bool = False,
+        persistent: bool = False,
+        continues: str = "",
     ) -> Optional[Dict[str, Any]]:
         """Long-poll the direct-message wake endpoint; None on transport failure."""
         cancel = threading.Event()
         if on_connection:
             on_connection(SimpleNamespace(close=cancel.set))
-        body = {"harness": self._harness, "sessionKey": session_key, "agentId": self._agent_id, "project": project, "waitMs": wait_ms}
+        body = {
+            "harness": self._harness,
+            "sessionKey": session_key,
+            "agentId": self._agent_id,
+            "project": project,
+            "waitMs": wait_ms,
+            "busy": busy,
+            "persistent": persistent,
+        }
+        if continues:
+            body["continuesSessionKey"] = continues
         if context:
             body["context"] = context
         try:

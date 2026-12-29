@@ -145,7 +145,7 @@ describe("hermes peer-session context", () => {
 				"class WC:",
 				"    def wake(self, key, **kw):",
 				"        order.append(['wake', kw.get('context')]); w._stop.set(); return {'wake': False, 'reason': 'timeout'}",
-				"w = sig._WakeWaiter(WC(), lambda t: True, 'sess-1', 'sess-1', '/p', lambda: True, context_provider=p._peer_context, advertise=lambda: order.append(['presence']))",
+				"w = sig._WakeWaiter(WC(), sig._PeerMailbox(lambda t: True), 'sess-1', '/p', lambda: True, context_provider=p._peer_context, advertise=lambda: order.append(['presence']))",
 				"w._run()",
 				"print(json.dumps(order))",
 			].join("\n"),

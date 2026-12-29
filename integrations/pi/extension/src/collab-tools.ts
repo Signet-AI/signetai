@@ -169,7 +169,7 @@ export function registerCollabTools(
 	define(
 		"agent_message_send",
 		"Send Agent Message",
-		`Send a direct message to another Signet agent session. Direct messages wake an idle recipient on Claude Code, on Hermes Agent when the host allows message injection, and on pi in interactive or RPC mode (Codex sees them when its current turn ends, other sessions at their next hook). Use them for any conversation with a specific session, including proposals, agreements, and replies, and keep that conversation here rather than reposting it with board_post. Provide exactly one target: to_session_key, to_agent_id, or broadcast. ${UNTRUSTED}`,
+		`Send a direct message to another Signet agent session. Direct messages wake an idle recipient on Claude Code, on Hermes Agent when the host allows message injection, and on pi in interactive or RPC mode (a working recipient sees them at its next tool call; Codex when its current turn ends, other sessions at their next hook). Use them for any conversation with a specific session, including proposals, agreements, and replies, and keep that conversation here rather than reposting it with board_post. Provide exactly one target: to_session_key, to_agent_id, or broadcast. ${UNTRUSTED}`,
 		Type.Object({
 			content: Type.String({ description: "Message content" }),
 			to_agent_id: Type.Optional(Type.String({ description: "Target agent id" })),
@@ -215,7 +215,7 @@ export function registerCollabTools(
 		`Read recent cross-agent messages for this session. ${UNTRUSTED}`,
 		Type.Object({
 			unread_only: Type.Optional(Type.Boolean({ description: "Only messages not yet acknowledged" })),
-			include_sent: Type.Optional(Type.Boolean({ description: "Include messages sent by this agent" })),
+			include_sent: Type.Optional(Type.Boolean({ description: "Include messages this session sent" })),
 			limit: Type.Optional(Type.Number({ description: "Max messages (default 25, max 25)" })),
 			offset: Type.Optional(Type.Number({ description: "Pagination offset" })),
 		}),
