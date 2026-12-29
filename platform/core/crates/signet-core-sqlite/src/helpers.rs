@@ -95,6 +95,7 @@ pub fn mutates(op: &str) -> bool {
     matches!(
         op,
         "domain.parent"
+            | "head.contentPassRevision"
             | "compartments.compartment_for"
             | "compartments.compartment_for_write"
             | "compartments.sync_embedding_compartment"
@@ -600,6 +601,19 @@ pub fn call(conn: Option<&mut dyn Connection>, op: &str, p: &Value) -> Result<Va
             value(signet_core::executor::on_connection(conn, true, |tx| {
                 signet_core::domain_parent::invoke(tx, command)
             })?)
+        }
+        "head.inputProblem" => {
+            let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            value(signet_core::memory_heads::head_input_problem(payload)?)
+        }
+        "head.contentPassRevision" => {
+            let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;
+            let write = optional_integer(p, "before")?.is_some();
+            value(signet_core::executor::on_connection(
+                db(conn)?,
+                write,
+                |tx| signet_core::memory_heads::content_pass_revision(tx, payload),
+            )?)
         }
         "head.inspectOwnerProjection" => {
             let payload = rmpv::ext::from_value(p.clone()).map_err(|e| invalid(e.to_string()))?;

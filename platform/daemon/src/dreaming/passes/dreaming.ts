@@ -328,8 +328,9 @@ import {
 	type MemoryHeadCommitter,
 	nativeHeadInput,
 	readCuratedMemoryHead,
+	requestMemoryHead,
 } from "../head/head";
-import { memoryHeadInputError, withContentPassWrites } from "../head/owner";
+import { type MemoryHeadInputProblem, withContentPassWrites } from "../head/owner";
 import type { GraphWriteCaps } from "../../ontology/proposals/proposals";
 import { isPipelineTimeout, recordPipelineError } from "../../runtime/logging/pipeline-error";
 import { normalizePipelineCause, recordPipelineOperation } from "../../runtime/logging/pipeline-operation";
@@ -2040,6 +2041,8 @@ ${JSON.stringify(liveOptions.userRequest)}
 
 		let applyCallbackReported = false;
 		let memoryHeadCommitInput: MemoryHeadCommitInput | null = null;
+		let validatingHead = false;
+		let invalidatedHead = false;
 		let memoryHeadCommitRejection = null as { readonly code: string; readonly error: string } | null;
 		const memoryHeadCommitter: MemoryHeadCommitter = {
 			read: (scopeId) => (liveOptions?.memoryHeadReader ?? readCuratedMemoryHead)(scopeId, passId),
@@ -2051,7 +2054,8 @@ ${JSON.stringify(liveOptions.userRequest)}
 					};
 					return { ok: false, ...memoryHeadCommitRejection };
 				}
-				if (memoryHeadCommitInput !== null) {
+				if (validatingHead || invalidatedHead || memoryHeadCommitInput !== null) {
+					invalidatedHead = true;
 					memoryHeadCommitInput = null;
 					memoryHeadCommitRejection = {
 						code: "MULTIPLE_COMMIT_ATTEMPTS",
@@ -2059,7 +2063,14 @@ ${JSON.stringify(liveOptions.userRequest)}
 					};
 					return { ok: false, ...memoryHeadCommitRejection };
 				}
-				const invalid = memoryHeadInputError(input);
+				validatingHead = true;
+				let invalid: MemoryHeadInputProblem | null;
+				try {
+					invalid = await requestMemoryHead<MemoryHeadInputProblem | null>({ action: "validate", input });
+				} finally {
+					validatingHead = false;
+				}
+				if (invalidatedHead) return { ok: false, ...memoryHeadCommitRejection };
 				if (invalid !== null) {
 					memoryHeadCommitRejection = invalid;
 					return { ok: false, ...invalid };

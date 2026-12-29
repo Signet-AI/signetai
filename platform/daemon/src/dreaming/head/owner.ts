@@ -1,67 +1,20 @@
-import {
-	coreCall,
-	domainCall,
-	dreamingPassPartition,
-	type CoreHandle,
-	type DreamingPartition,
-} from "@signet/core-binding";
+import { coreCall, domainCall, dreamingPassPartition, type CoreHandle } from "@signet/core-binding";
 import { randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeProjection } from "./publication";
-import { prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
-import { MEMORY_HEAD_MAX_TOKENS, nativeHeadInput, type MemoryHeadCommitInput } from "./head";
-import { countTokens } from "../../recall/text/tokenizer";
+import type { WriteDb } from "../../db/owner/accessor";
+import { nativeHeadInput, type MemoryHeadCommitInput } from "./head";
 import { withRetainedDirectory } from "../../transcripts/import/safe-fs";
-type Head = { revision: number; content: string; content_hash: string; revision_id: string | null; is_current: number };
-
-export function renderMemoryHeadBody(entries: MemoryHeadCommitInput["entries"]): string {
-	return entries.map((entry) => `- ${entry.text.trim()}`).join("\n");
-}
-
-export function memoryHeadInputError(input: MemoryHeadCommitInput): {
+export interface MemoryHeadInputProblem {
 	readonly code: "INVALID_HEAD";
 	readonly error: string;
 	readonly tokens?: number;
 	readonly maxTokens?: number;
-} | null {
-	if (
-		input.entries.length > 200 ||
-		Buffer.byteLength(JSON.stringify(input)) > 262144 ||
-		input.entries.some((entry) => entry.support.length > 8)
-	)
-		return { code: "INVALID_HEAD", error: "head input exceeds its bounded budget" };
-	const tokens = countTokens(renderMemoryHeadBody(input.entries));
-	if (tokens <= MEMORY_HEAD_MAX_TOKENS) return null;
-	return {
-		code: "INVALID_HEAD",
-		error: `head is ${tokens} tokens; it must be at most ${MEMORY_HEAD_MAX_TOKENS}. Shorten or drop entries and resubmit.`,
-		tokens,
-		maxTokens: MEMORY_HEAD_MAX_TOKENS,
-	};
 }
 
-function currentHead(db: WriteDb, partition: DreamingPartition): Head | undefined {
-	const head =
-		partition.compartmentId === null
-			? prepareTypedStatement<Head>(
-					db,
-					"SELECT revision, content, content_hash, revision_id, is_current FROM memory_md_heads WHERE agent_id=?",
-				).get(partition.agentId)
-			: prepareTypedStatement<Head>(
-					db,
-					"SELECT revision, content, content_hash, id AS revision_id, is_current FROM memory_head_revisions WHERE agent_id=? AND compartment_id IS ? ORDER BY revision DESC LIMIT 1",
-				).get(partition.agentId, partition.compartmentId);
-	if (
-		head?.revision_id &&
-		db
-			.prepare(
-				"SELECT 1 FROM memory_head_revision_entries WHERE agent_id=? AND revision_id=? AND compartment_id IS NOT ? LIMIT 1",
-			)
-			.get(partition.agentId, head.revision_id, partition.compartmentId)
-	)
-		return { ...head, is_current: 0 };
-	return head ?? undefined;
+export function memoryHeadInputError(db: WriteDb, input: MemoryHeadCommitInput): MemoryHeadInputProblem | null {
+	return coreCall(db, "head.inputProblem", { agentId: input.agentId, input: nativeHeadInput(input) });
 }
 
 export function headTarget(agentId: string, compartmentId: number | null = null) {
@@ -218,16 +171,9 @@ export async function retireMemoryHead(
 
 export function withContentPassWrites<T>(db: WriteDb, passId: string | undefined, write: () => T): T {
 	if (passId === undefined) return write();
-	const partition = dreamingPassPartition(db, passId);
-	const pass = prepareTypedStatement<{ mode: string; head_base_revision: number | null }>(
-		db,
-		"SELECT mode, head_base_revision FROM dreaming_passes WHERE id=?",
-	).get(passId);
-	const before = currentHead(db, partition)?.revision ?? 0;
+	const before = coreCall<number | null>(db, "head.contentPassRevision", { passId, before: null });
 	const result = write();
-	const after = currentHead(db, partition)?.revision ?? 0;
-	if (pass?.mode === "incremental-content" && pass.head_base_revision === before)
-		db.prepare("UPDATE dreaming_passes SET head_base_revision=? WHERE id=?").run(after, passId);
+	if (before !== null) coreCall(db, "head.contentPassRevision", { passId, before });
 	return result;
 }
 

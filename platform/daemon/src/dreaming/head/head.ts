@@ -11,6 +11,7 @@ export type MemoryHeadWriteResult =
 export type MemoryHeadRequest =
 	| { readonly action: "read"; readonly agentId: string; readonly passId?: string }
 	| { readonly action: "publish"; readonly agentId: string }
+	| { readonly action: "validate"; readonly input: MemoryHeadCommitInput }
 	| {
 			readonly action: "inspect";
 			readonly agentId: string;
@@ -37,7 +38,8 @@ export async function requestMemoryHead<Result>(request: MemoryHeadRequest): Pro
 		{ kind: "memory_head", request },
 		{
 			operation: `memory-head.${request.action}`,
-			lane: request.action === "read" || request.action === "inspect" ? "read" : "write",
+			lane:
+				request.action === "read" || request.action === "inspect" || request.action === "validate" ? "read" : "write",
 			deadlineMs: 5000,
 			estimatedWorkUnits: 1000,
 		},

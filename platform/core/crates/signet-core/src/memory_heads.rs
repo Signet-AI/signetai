@@ -4,6 +4,7 @@ mod revisions;
 mod transcript_json;
 
 pub use inspection::{inspect_owner_projection, is_owner_projection};
+pub use revisions::{content_pass_revision, head_input_problem};
 mod retirement;
 pub use retirement::{
     HeadRetirement, admit_head_retirement, admit_head_retirement_owner, erase_head_page_in_tx,

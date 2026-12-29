@@ -1804,6 +1804,7 @@ export function runDbOwnerWorker(): void {
 				nativeHeadCommitCommand,
 			} = await import("../../dreaming/head/owner");
 			const request = job.request.request;
+			if (request.action === "validate") return memoryHeadInputError(db, request.input);
 			if (request.action === "inspect") {
 				requireMemoryHeadAgentId(request.agentId);
 				if (Buffer.byteLength(request.content) > 262144) throw new Error("Memory file exceeds inspection budget");
@@ -1919,7 +1920,7 @@ export function runDbOwnerWorker(): void {
 			const command = nativeHeadCommitCommand(db, request.input, `${authorityInstance}:${job.id}`, now);
 			const committed = domainCall(coreHandle, command.op, command.payload, ownerAdmission(command, job));
 			context.committed = true;
-			if (committed.code === "INVALID_HEAD") return { ...committed, ...memoryHeadInputError(request.input) };
+			if (committed.code === "INVALID_HEAD") return { ...committed, ...memoryHeadInputError(db, request.input) };
 			if (committed.code !== "COMMITTED" || command.payload.target.scope.compartmentId !== null) return committed;
 			const publication = publishMemoryHead(db, coreHandle, root, request.input.agentId, committed.revision);
 			return publication.ok

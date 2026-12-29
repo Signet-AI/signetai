@@ -50,6 +50,96 @@ fn render(entries: &[HeadEntry]) -> String {
         .join("\n")
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InputProblem {
+    code: &'static str,
+    error: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
+}
+
+enum Budget {
+    Valid { body: String, count: u32 },
+    Invalid(InputProblem),
+}
+
+fn budget(agent: &str, input: &HeadCommit) -> Result<Budget> {
+    if input.entries.len() > MAX_ENTRIES
+        || input
+            .entries
+            .iter()
+            .any(|entry| entry.support.len() > MAX_SUPPORT)
+        || encode(&json!({"agentId":agent,"passId":input.pass_id,"entries":input.entries}))?.len()
+            > MAX_INPUT_BYTES
+    {
+        return Ok(Budget::Invalid(InputProblem {
+            code: "INVALID_HEAD",
+            error: "head input exceeds its bounded budget".into(),
+            tokens: None,
+            max_tokens: None,
+        }));
+    }
+    let body = render(&input.entries);
+    let count = tokens(&body)?;
+    if count > MAX_TOKENS {
+        return Ok(Budget::Invalid(InputProblem {
+            code: "INVALID_HEAD",
+            error: format!(
+                "head is {count} tokens; it must be at most {MAX_TOKENS}. Shorten or drop entries and resubmit."
+            ),
+            tokens: Some(count),
+            max_tokens: Some(MAX_TOKENS),
+        }));
+    }
+    Ok(Budget::Valid { body, count })
+}
+
+pub fn head_input_problem(payload: serde_json::Value) -> Result<serde_json::Value> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Input {
+        agent_id: String,
+        input: HeadCommit,
+    }
+    let input: Input = decode(payload)?;
+    match budget(&input.agent_id, &input.input)? {
+        Budget::Valid { .. } => Ok(serde_json::Value::Null),
+        Budget::Invalid(problem) => Ok(json!(problem)),
+    }
+}
+
+pub fn content_pass_revision(tx: &mut Tx<'_>, payload: serde_json::Value) -> Result<Option<i64>> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Input {
+        pass_id: String,
+        before: Option<i64>,
+    }
+    let input: Input = decode(payload)?;
+    let partition: Partition = decode(bridge(
+        tx,
+        "classifications.dreaming_pass_partition",
+        &json!({"passId":input.pass_id}),
+    )?)?;
+    let state = pass_state(tx, &input.pass_id)?;
+    if state.first("mode").and_then(Value::as_str) != Some("incremental-content") {
+        return Ok(None);
+    }
+    let revision = current_head(tx, &partition)?.revision;
+    let base = state.first("head_base_revision").and_then(Value::as_i64);
+    if let Some(before) = input.before {
+        if before >= 0 && (base == Some(before) || base == Some(-1)) && base != Some(revision) {
+            tx.execute("UPDATE dreaming_passes SET head_base_revision=? WHERE id=? AND mode='incremental-content' AND status='running'",
+                Params::Positional(&[revision.into(), input.pass_id.as_str().into()]))?;
+        }
+        return Ok(None);
+    }
+    Ok((base == Some(revision)).then_some(revision))
+}
+
 fn select_text<'a>(rows: &'a Rows, index: usize, field: &str) -> Result<&'a str> {
     rows.value(index, field)
         .and_then(Value::as_str)
@@ -345,32 +435,10 @@ pub(super) fn commit_head(
             )
         });
     }
-    if input.entries.len() > MAX_ENTRIES
-        || input
-            .entries
-            .iter()
-            .any(|entry| entry.support.len() > MAX_SUPPORT)
-        || encode(
-            &json!({"agentId":target.agent_id,"passId":input.pass_id,"entries":input.entries}),
-        )?
-        .len()
-            > MAX_INPUT_BYTES
-    {
-        return Ok(rejected(
-            "INVALID_HEAD",
-            "head input exceeds its bounded budget",
-        ));
-    }
-    let body = render(&input.entries);
-    let token_count = tokens(&body)?;
-    if token_count > MAX_TOKENS {
-        return Ok(rejected(
-            "INVALID_HEAD",
-            format!(
-                "head is {token_count} tokens; it must be at most {MAX_TOKENS}. Shorten or drop entries and resubmit."
-            ),
-        ));
-    }
+    let (body, token_count) = match budget(&target.agent_id, input)? {
+        Budget::Valid { body, count } => (body, count),
+        Budget::Invalid(problem) => return Ok(rejected(problem.code, problem.error)),
+    };
     let scope = partition.scope(tx)?;
     let mut ids = HashSet::new();
     let mut cache = Cache::default();
