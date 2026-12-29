@@ -615,7 +615,8 @@ export async function revertAuthoritySwitched(jobId: string): Promise<boolean> {
 export async function switchRevertAuthority(jobId: string, progress: ConversionProgress): Promise<void> {
 	const claimant = progress.claimantId;
 	const organizationAgent = progress.organizationAgentId;
-	if (!claimant || !organizationAgent) throw new Error("conversion_incomplete");
+	const classification = progress.classificationId;
+	if (!claimant || !organizationAgent || !classification) throw new Error("conversion_incomplete");
 	const now = new Date().toISOString();
 	await organizationWrite(
 		[
@@ -653,8 +654,22 @@ export async function switchRevertAuthority(jobId: string, progress: ConversionP
 			...voidPasswordResetStatements(null, "The organization was reverted before this email was sent", now),
 			statement("UPDATE session_transcripts SET speaker_user_id=NULL WHERE speaker_user_id=?", [claimant]),
 			statement(
-				"UPDATE transcript_capture_jobs SET raw_transcript=json_set(raw_transcript,'$.author',json_object('userId',json('null'),'credential','local')) WHERE source_identity >= 'live-turns:' AND source_identity < 'live-turns;' AND json_valid(raw_transcript) AND json_extract(raw_transcript,'$.author.userId')=?",
-				[claimant],
+				`WITH owned AS MATERIALIZED (
+				   SELECT j.id, j.compartment_id=(SELECT id FROM compartments WHERE key=?1)
+				     AND NOT EXISTS(SELECT 1 FROM session_transcripts s WHERE s.agent_id=j.agent_id
+				       AND s.session_key=j.session_key AND s.compartment_id IS NOT NULL) AS relabel
+				   FROM transcript_capture_jobs j WHERE j.source_identity >= 'live-turns:' AND j.source_identity < 'live-turns;'
+				     AND json_valid(j.raw_transcript) AND json_extract(j.raw_transcript,'$.author.userId')=?2
+				 ) UPDATE transcript_capture_jobs AS j SET
+				 raw_transcript=json_set(j.raw_transcript,'$.author',json_object('userId',json('null'),'credential','local')),
+				 compartment_id=CASE WHEN owned.relabel THEN NULL ELSE j.compartment_id END,
+				 status=CASE WHEN owned.relabel AND j.status='processing' THEN 'pending' ELSE j.status END,
+				 attempts=CASE WHEN owned.relabel AND j.status='processing' THEN MAX(0,j.attempts-1) ELSE j.attempts END,
+				 lease_token=CASE WHEN owned.relabel THEN NULL ELSE j.lease_token END,
+				 lease_expires_at=CASE WHEN owned.relabel THEN NULL ELSE j.lease_expires_at END,
+				 settled_request_id=CASE WHEN owned.relabel THEN NULL ELSE j.settled_request_id END
+				 FROM owned WHERE j.id=owned.id`,
+				[classification, claimant],
 			),
 			auditStatement(null, "conversion.authority_switched", "job", jobId, { claimantId: claimant }),
 		],
