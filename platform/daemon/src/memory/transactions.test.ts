@@ -1,18 +1,16 @@
-import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
-
 import { SYSTEM_AUTHOR } from "../auth/audit-owner";
 import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
 import type { WriteDb } from "../db/owner/accessor";
 import { beginEmbeddingIndexBuild, ensureEmbeddingIndexState } from "../embeddings/index/state";
 import {
-	insertHistoryEvent,
+	memoryFixtureDb,
+	memoryFixtureSession,
 	txForgetMemory,
 	txIngestEnvelope,
 	txModifyMemory,
 	txSupersedeMemory,
-} from "./transactions";
+} from "../../test-support/memory-fixture";
 import { WriteProject } from "./write-project";
 
 function asWriteDb(db: Database): WriteDb {
@@ -60,8 +58,7 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = createMigrationDb(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		db = memoryFixtureDb();
 	});
 
 	afterEach(() => {
@@ -122,6 +119,7 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 		db.prepare("UPDATE memories SET compartment_id=1,memory_kind='episodic' WHERE id='hidden-owner'").run();
 		const ctx = {
 			author: SYSTEM_AUTHOR,
+			principal: memoryFixtureSession(db, "usr_outside", "ses_outside", "member"),
 			readScope: {
 				organizationMode: true,
 				reach: { kind: "own", agentId: "default" },
@@ -141,7 +139,11 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 				force: true,
 				ctx,
 			};
-			expect(Reflect.apply(mutate, undefined, [asWriteDb(db), input])).toEqual({
+			const result =
+				mutate === txModifyMemory
+					? Reflect.apply(mutate, undefined, [db, input])
+					: db.transaction(() => Reflect.apply(mutate, undefined, [db, input]))();
+			expect(result).toEqual({
 				status: "not_found",
 				memoryId: "hidden-owner",
 			});
@@ -161,7 +163,7 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 		);
 		insert.run("existing-vector", new Uint8Array(new Float32Array([1, 0, 0]).buffer), "same-hash-edit");
 		insert.run("other-vector", new Uint8Array(new Float32Array([0, 1, 0]).buffer), "other-parent");
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			memoryId: "same-hash-edit",
 			patch: { content: "Original normalized", contentHash: "same-hash" },
 			reason: "normalize",
@@ -211,13 +213,17 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 	it("audits the modifying credential while preserving the evidence author", () => {
 		insertMemory(db, { id: "authored", content: "Original evidence", contentHash: "authored" });
 		db.prepare("UPDATE memories SET author_user_id = ? WHERE id = ?").run("usr_original", "authored");
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			memoryId: "authored",
 			patch: { importance: 0.2 },
 			reason: "correction",
 			changedBy: "caller",
 			changedAt: new Date().toISOString(),
-			ctx: { readScope: "internal", author: { userId: "usr_editor", credential: "session:ses_editor" } },
+			ctx: {
+				readScope: "internal",
+				principal: memoryFixtureSession(db, "usr_editor", "ses_editor"),
+				author: { userId: "usr_editor", credential: "session:ses_editor" },
+			},
 		});
 		expect(result.status).toBe("updated");
 		expect(db.prepare("SELECT author_user_id FROM memories WHERE id = ?").get("authored")).toEqual({
@@ -232,28 +238,6 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 		).toEqual({ actor_user_id: "usr_editor", actor_credential: "session:ses_editor" });
 	});
 
-	it("requires explicit workspace audit scope and never substitutes it for pass history", () => {
-		const input = {
-			memoryId: "system",
-			event: "none",
-			oldContent: null,
-			newContent: null,
-			changedBy: "daemon",
-			reason: "Repair",
-			metadata: null,
-			createdAt: "now",
-		};
-		expect(() => insertHistoryEvent(asWriteDb(db), input)).toThrow("history_memory_scope_missing");
-		insertHistoryEvent(asWriteDb(db), { ...input, workspaceAudit: true });
-		expect(db.query("SELECT memory_id,agent_id,compartment_id FROM memory_history").all()).toEqual([
-			{ memory_id: "system", agent_id: null, compartment_id: null },
-		]);
-		expect(() =>
-			insertHistoryEvent(asWriteDb(db), { ...input, workspaceAudit: true, passId: "pass", agentId: "default" }),
-		).toThrow("invalid_workspace_audit_scope");
-		expect(db.query("SELECT count(*) AS n FROM memory_history").get()).toEqual({ n: 1 });
-	});
-
 	it("updates content + embedding and writes history in one transaction closure", () => {
 		insertMemory(db, {
 			id: "mem-1",
@@ -264,12 +248,12 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 		const oldVector = Buffer.from(new Float32Array([0.01, 0.02]).buffer.slice(0));
 		db.prepare(
 			`INSERT INTO embeddings
-			 (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at)
-			 VALUES (?, ?, ?, ?, 'memory', ?, ?, ?)`,
+			 (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id)
+			 VALUES (?, ?, ?, ?, 'memory', ?, ?, ?, 'default')`,
 		).run("emb-old", "hash-old-1", oldVector, 2, "mem-1", "User prefers light theme", new Date().toISOString());
 
 		const changedAt = new Date().toISOString();
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "mem-1",
 			patch: {
@@ -392,7 +376,7 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 			 VALUES ('semantic-claim', 'semantic-claim', 'default', 'fact', ?, ?, 0.9, 0.9, 'active')`,
 		).run("Signet is a memory system.", "signet is a memory system.");
 
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "semantic-claim",
 			patch: {
@@ -422,7 +406,7 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 			contentHash: "hash-b",
 		});
 
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "mem-b",
 			patch: {
@@ -453,7 +437,7 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 			contentHash: "hash-version",
 		});
 
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "mem-version",
 			patch: { tags: "new-tags" },
@@ -474,7 +458,7 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 			contentHash: "hash-nochange",
 		});
 
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "mem-nochange",
 			patch: {},
@@ -719,7 +703,7 @@ describe("transactions: txModifyMemory + txForgetMemory", () => {
 
 		insertMemory(db, { id: "mem-race", content: "original content", contentHash: "hash-race-old" });
 
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "mem-race",
 			patch: {
@@ -750,8 +734,7 @@ describe("transactions: autonomous force-delete policy gate", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = createMigrationDb(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+		db = memoryFixtureDb();
 	});
 
 	afterEach(() => {
@@ -847,9 +830,8 @@ describe("transactions: autonomous force-delete policy gate", () => {
 
 describe("transactions: memory write project", () => {
 	it("refuses an envelope whose project was not resolved by the write-project owner", () => {
-		const db = createMigrationDb(":memory:");
+		const db = memoryFixtureDb();
 		try {
-			runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
 			const forged = JSON.parse(
 				JSON.stringify({
 					author: { userId: "alice", credential: "key:test" },

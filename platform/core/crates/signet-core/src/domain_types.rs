@@ -1048,6 +1048,11 @@ pub enum BoardOutcome {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ProposalMemoryEffect {
     #[serde(rename_all = "camelCase")]
+    AttributeAuthor {
+        memory_id: String,
+        proposal_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
     Materialize {
         attribute_id: String,
         insert: MemoryInsert,
@@ -1069,6 +1074,15 @@ pub enum ProposalMemoryEffect {
     Restore {
         attribute_id: String,
         memory: MemoryVersion,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional))]
+        changed_by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional))]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional))]
+        pass_id: Option<String>,
     },
 }
 
@@ -1126,53 +1140,14 @@ pub struct DomainReadHeader {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StructuredMemory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional))]
-    pub entities: Option<Vec<MemoryEntityRelation>>,
+    #[cfg_attr(feature = "typegen", ts(optional, type = "Array<unknown>"))]
+    pub entities: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional))]
-    pub aspects: Option<Vec<MemoryEntityAspect>>,
+    #[cfg_attr(feature = "typegen", ts(optional, type = "Array<unknown>"))]
+    pub aspects: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional))]
     pub hints: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MemoryEntityRelation {
-    pub source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
-    pub source_type: Option<String>,
-    pub relationship: String,
-    pub target: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
-    pub target_type: Option<String>,
-    pub confidence: f64,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MemoryEntityAspect {
-    pub entity_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "typegen", ts(optional = nullable))]
-    pub entity_type: Option<String>,
-    pub aspect: String,
-    pub attributes: Vec<MemoryEntityAttribute>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MemoryEntityAttribute {
-    pub group_key: Option<String>,
-    pub claim_key: Option<String>,
-    pub content: String,
-    pub confidence: Option<f64>,
-    pub importance: Option<f64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

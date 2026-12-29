@@ -245,7 +245,6 @@ describe("MemoryBench Dreaming gate", () => {
 			"platform/daemon/src/recall/text/tokenizer.ts",
 			"platform/daemon/src/ontology/contradictions/state.ts",
 			"platform/daemon/src/ontology/evidence/evidence.ts",
-			"platform/daemon/src/memory/transactions.ts",
 		];
 		const gateDependencies = readGateDependencyPaths();
 		for (const trigger of ["pull_request", "push"] as const) {

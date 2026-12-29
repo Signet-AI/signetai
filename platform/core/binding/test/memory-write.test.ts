@@ -67,6 +67,43 @@ test("remember registers the exact local agent only if its memory write commits"
 	}
 });
 
+test("remember stores raw structured evidence without applying graph mutations", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const structured = {
+			entities: [{ source: "planet", relationship: "orbits", target: "star", note: "context" }],
+			aspects: [
+				{ entity: "planet", aspect: "surface", value: "rocky" },
+				{ entityName: "planet", aspect: "orbit" },
+			],
+		};
+		expect(
+			handle.call(
+				"memory.remember",
+				{
+					...header("structured-evidence"),
+					operation: {
+						op: "memory.remember",
+						input: {
+							maxContentChars: 100,
+							chunkTargetChars: 50,
+							input: { content: "Structured astronomical observation", structured },
+						},
+					},
+				},
+				"structured-evidence",
+			),
+		).toMatchObject({ structured: true });
+		const db = handle.connection();
+		const saved = db.prepare("SELECT evidence_meta FROM memories WHERE agent_id='writer'").get();
+		if (typeof saved?.evidence_meta !== "string") throw new Error("Missing structured evidence");
+		expect(JSON.parse(saved.evidence_meta)).toEqual(structured);
+		expect(db.prepare("SELECT COUNT(*) AS count FROM entities").get()).toEqual({ count: 0 });
+	} finally {
+		handle.close();
+	}
+});
+
 test("legacy agent registration is limited to scheduler-owned agent-only requests", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
@@ -391,9 +428,193 @@ test("semantic archive and restore apply only to the witnessed projection", () =
 			});
 		expect(apply("archive", 2)).toMatchObject({ id: "in-scope", version: 3 });
 		expect(db.prepare("SELECT is_deleted FROM memories WHERE id='in-scope'").get()).toEqual({ is_deleted: 1 });
-		expect(apply("restore", 3)).toMatchObject({ id: "in-scope", version: 4 });
+		expect(
+			db.core("domain.parent", {
+				header: header("semantic"),
+				operation: {
+					op: "memory.applySemanticEffect",
+					input: {
+						kind: "restore",
+						attributeId: "in-scope",
+						memory: { id: "in-scope", version: 3 },
+						changedBy: "proposal reviewer",
+						reason: "Restore authoritative claim",
+					},
+				},
+			}),
+		).toMatchObject({ id: "in-scope", version: 4 });
+		expect(db.prepare("SELECT changed_by, reason FROM memory_history WHERE event='recovered'").get()).toEqual({
+			changed_by: "proposal reviewer",
+			reason: "Restore authoritative claim",
+		});
 		db.exec("ROLLBACK");
 		expect(db.prepare("SELECT version FROM memories WHERE id='in-scope'").get()).toEqual({ version: 2 });
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
+
+test("staging settles only the witnessed source vector under the current staging profile", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		const profileId = JSON.stringify({ model: "test-model", dimensions: 3 });
+		const profile = JSON.stringify({ fingerprint: profileId, model: "test-model", dimensions: 3 });
+		db.exec(
+			"CREATE VIRTUAL TABLE IF NOT EXISTS vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+		);
+		db.prepare(
+			"INSERT INTO embedding_index_state(id,active_profile_json,staging_profile_json,state,created_at,updated_at) VALUES(1,?,?,'building',?,?)",
+		).run(profile, profile, now, now);
+		db.prepare(
+			"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at) VALUES('base','hash',zeroblob(12),3,'source_chunk','source:chunk','text','default',?)",
+		).run(now);
+		const stage = (agentId: string, witness = profileId) =>
+			domainCall(handle, "memory.stageEmbeddings", {
+				...header(`stage-vector-${agentId}-${witness === profileId}`),
+				target: { kind: "workspace" },
+				input: {
+					profileId: witness,
+					model: "test-model",
+					dimensions: 3,
+					slot: "staging",
+					items: [
+						{
+							activeId: "base",
+							agentId,
+							compartmentId: null,
+							sourceType: "source_chunk",
+							sourceId: "source:chunk",
+							contentHash: "hash",
+							chunkText: "text",
+							vector: [0, 1, 0],
+						},
+					],
+				},
+			});
+		expect(stage("other")).toMatchObject({ changed: 0 });
+		expect(stage("default", "{}")).toMatchObject({ changed: 0 });
+		expect(stage("default")).toMatchObject({ changed: 1 });
+		expect(
+			db.prepare("SELECT agent_id,source_type,source_id,hex(vector) vector FROM embeddings_staging").all(),
+		).toEqual([
+			{
+				agent_id: "default",
+				source_type: "source_chunk",
+				source_id: "source:chunk",
+				vector: "000000000000803F00000000",
+			},
+		]);
+		expect(db.prepare("SELECT count(*) n FROM vec_embeddings_staging").get()).toEqual({ n: 1 });
+	} finally {
+		handle.close();
+	}
+});
+
+test("repair vectors use the active profile and cannot cross the selected agent", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		const profile = JSON.stringify({ model: "test-model", dimensions: 3 });
+		db.exec(
+			"DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+		);
+		db.prepare(
+			"INSERT INTO embedding_index_state(id,active_profile_json,state,created_at,updated_at) VALUES(1,?,'ready',?,?)",
+		).run(JSON.stringify({ fingerprint: profile, model: "test-model", dimensions: 3 }), now, now);
+		db.prepare(
+			"INSERT INTO memories(id,type,content,content_hash,agent_id,created_at,updated_at) VALUES('repair-target','fact','legacy content',NULL,'default',?,?)",
+		).run(now, now);
+		db.exec("BEGIN IMMEDIATE");
+		const repair = (agentId: string, profileId: string, leaseId?: string) =>
+			db.core("domain.parent", {
+				header: { ...header("repair-vector"), target: { kind: "workspace" } },
+				operation: {
+					op: "memory.repairEmbeddings",
+					input: {
+						profileId,
+						model: "test-model",
+						dimensions: 3,
+						leaseId,
+						items: [{ id: "repair-target", agentId, content: "legacy content", contentHash: null, vector: [1, 0, 0] }],
+					},
+				},
+			});
+		expect(repair("default", profile, "missing-lease")).toMatchObject({ count: 0, leaseLost: true });
+		expect(repair("default", "{}")).toMatchObject({ count: 0, profileChanged: true });
+		expect(repair("other", profile)).toMatchObject({ count: 0, stale: 1 });
+		expect(db.prepare("SELECT content_hash FROM memories WHERE id='repair-target'").get()).toEqual({
+			content_hash: null,
+		});
+		expect(repair("default", profile)).toMatchObject({
+			count: 1,
+			successful: [{ id: "repair-target", contentHash: expect.any(String) }],
+		});
+		const row = db
+			.prepare(
+				"SELECT e.agent_id,e.content_hash=m.content_hash hash_matches,hex(e.vector) vector FROM embeddings e JOIN memories m ON m.id=e.source_id WHERE m.id='repair-target'",
+			)
+			.get();
+		expect(row).toEqual({ agent_id: "default", hash_matches: 1, vector: "0000803F0000000000000000" });
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
+
+test("workspace repair history cannot be redirected into an agent partition", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		db.exec("BEGIN IMMEDIATE");
+		const request = (target: DomainWriteHeader["target"]) =>
+			db.core("domain.parent", {
+				header: { ...header("repair-audit"), target },
+				operation: {
+					op: "memory.workspaceRepairAudit",
+					input: { repairAction: "resync", audit, affected: 4, message: "Recovered projections" },
+				},
+			});
+		expect(() => request(header("repair-audit").target)).toThrow();
+		expect(request({ kind: "workspace" })).toEqual({ changed: 1 });
+		expect(
+			db
+				.prepare(
+					"SELECT memory_id,agent_id,compartment_id,json_extract(metadata,'$.affected') affected FROM memory_history",
+				)
+				.all(),
+		).toEqual([{ memory_id: "system", agent_id: null, compartment_id: null, affected: 4 }]);
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
+
+test("proposal authorship comes from the exact pending projection, not its applying actor", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		seed(db);
+		db.exec(`BEGIN IMMEDIATE;
+			UPDATE memories SET memory_kind='derived', author_user_id='applicant' WHERE id='in-scope';
+			INSERT INTO ontology_proposals(id,agent_id,operation,payload,author_user_id) VALUES
+			 ('valid','writer','add_claim_value','{}','source-author'),('unrelated','writer','add_claim_value','{}','other-author');
+			INSERT INTO entity_attributes(id,agent_id,kind,content,normalized_content,memory_id,proposal_id)
+			 VALUES('in-scope','writer','fact','claim','claim','in-scope','valid');`);
+		const attribute = (proposalId: string) =>
+			db.core("domain.parent", {
+				header: header("proposal-author"),
+				operation: {
+					op: "memory.applySemanticEffect",
+					input: { kind: "attributeAuthor", memoryId: "in-scope", proposalId },
+				},
+			});
+		const stored = () => db.prepare("SELECT author_user_id FROM memories WHERE id='in-scope'").get();
+		expect(() => attribute("unrelated")).toThrow();
+		expect(stored()).toEqual({ author_user_id: "applicant" });
+		expect(attribute("valid")).toMatchObject({ id: "in-scope", version: 2 });
+		expect(stored()).toEqual({ author_user_id: "source-author" });
 	} finally {
 		if (db.inTransaction) db.exec("ROLLBACK");
 		handle.close();
@@ -746,9 +967,26 @@ test("applies only a current embedding witness to the exact live memory version 
 			}),
 		).toEqual({ written: 0, selected: 1, crossAgentHashConflicts: 0 });
 		expect(db.prepare("SELECT id FROM embeddings").all()).toEqual([]);
-		const saved = write("current");
+		db.exec("UPDATE memories SET visibility='private' WHERE id='in-scope'");
+		const writePrivate = () =>
+			domainCall(handle, "memory.applyEmbedding", {
+				...header("current"),
+				actor: {
+					kind: "principal",
+					principal: {
+						kind: "legacy",
+						credential: { kind: "token", id: "writer-token" },
+						role: "agent",
+						permissions: ["remember"],
+						boundAgentId: "writer",
+						allowedProjects: null,
+					},
+				},
+				input: { items: [base] },
+			});
+		const saved = writePrivate();
 		expect(saved).toEqual({ written: 1, selected: 1, crossAgentHashConflicts: 0 });
-		expect(write("current")).toEqual(saved);
+		expect(writePrivate()).toEqual(saved);
 		expect(db.prepare("SELECT source_id,dimensions,agent_id FROM embeddings").all()).toEqual([
 			{ source_id: "in-scope", dimensions, agent_id: "writer" },
 		]);

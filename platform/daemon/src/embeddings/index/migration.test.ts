@@ -75,16 +75,13 @@ function addScopeColumns(raw: Database): void {
 function testAccessor(raw: Database, db: WriteDb, withClassifications = false): DbAccessor {
 	addScopeColumns(raw);
 	if (withClassifications) {
-		raw.exec("CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY,agent_id TEXT,compartment_id INTEGER)");
 		raw.exec(
-			"INSERT OR IGNORE INTO memories(id,agent_id) SELECT source_id,agent_id FROM embeddings WHERE source_type='memory' AND agent_id IS NOT NULL",
+			"INSERT OR IGNORE INTO memories(id,agent_id,type,content,created_at,updated_at) SELECT source_id,agent_id,'fact',chunk_text,created_at,created_at FROM embeddings WHERE source_type='memory' AND agent_id IS NOT NULL",
 		);
-		classificationSchema(raw);
 	}
 
 	return {
-		withWriteTx: (fn) => fn(db),
-		withWriteTxAsync: async (fn) => fn(db),
+		withWriteTxAsync: async (fn) => raw.transaction(() => fn(db))(),
 		withReadDb: (fn) => fn(raw as unknown as ReadDb),
 		withReadDbAsync: async (fn) => fn(raw as unknown as ReadDb),
 		close: () => undefined,
@@ -211,8 +208,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("prunes obsolete staged rows while active writes and purges continue", async () => {
-		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
-		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
+		const raw = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
 			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (
@@ -290,8 +286,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("fails closed when the target provider returns the wrong vector dimension", async () => {
-		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
-		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
+		const raw = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
 			DROP TABLE IF EXISTS embeddings;
 			DROP TABLE IF EXISTS embeddings;
@@ -326,8 +321,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("quarantines a context-limit row and continues staging later rows", async () => {
-		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
-		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
+		const raw = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
 			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (
@@ -341,7 +335,7 @@ describe("staging embedding coverage", () => {
 			);
 			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE TABLE vec_embeddings_staging (id TEXT PRIMARY KEY, embedding BLOB);
-			CREATE TABLE embedding_index_failures (
+			CREATE TABLE IF NOT EXISTS embedding_index_failures (
 				id INTEGER PRIMARY KEY AUTOINCREMENT, content_hash TEXT NOT NULL,
 				source_type TEXT NOT NULL, source_id TEXT NOT NULL, agent_id TEXT,
 				target_fingerprint TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
@@ -477,6 +471,54 @@ describe("staging promotion", () => {
 				profile: { active_profile_json: JSON.stringify(promoted) },
 				memory: { embedding_model: promoted.model },
 			});
+		} finally {
+			await closeDbAccessor();
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("settles stage rows and their vectors through the running DB owner", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-stage-owner-"));
+		const active = { provider: "ollama", model: "old-model", dimensions: 3, base_url: "http://127.0.0.1:9" } as const;
+		const staged = { ...active, model: "new-model" };
+		try {
+			await initTestDbAccessor(join(root, "memory", "memories.db"), { agentsDir: root });
+			const accessor = getDbAccessor();
+			await accessor.withWriteTxAsync((db) => {
+				const now = new Date().toISOString();
+				ensureEmbeddingIndexState(db, active);
+				beginEmbeddingIndexBuild(db, staged);
+				db.exec(
+					"DROP TABLE IF EXISTS vec_embeddings_staging; CREATE VIRTUAL TABLE vec_embeddings_staging USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+				);
+				db.prepare(
+					"INSERT INTO embeddings(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,agent_id,created_at) VALUES('active-stage','active-hash',zeroblob(12),3,'source_chunk','artifact:one','source evidence','default',?)",
+				).run(now);
+			});
+			const owner = await getDbOwnerForAccessor(accessor);
+			const step = () =>
+				stageEmbeddingBatch({
+					accessor,
+					owner,
+					configured: staged,
+					batchSize: 8,
+					fetchEmbedding: async () => [0, 1, 0],
+				});
+			expect(await step()).toMatchObject({ staged: 1, coverage: { ready: true } });
+			expect(
+				await accessor.withReadDbAsync((db) =>
+					db
+						.prepare(
+							"SELECT s.source_id,s.agent_id,hex(s.vector) AS vector FROM embeddings_staging s JOIN vec_embeddings_staging v ON v.id=s.id",
+						)
+						.all(),
+				),
+			).toEqual([{ source_id: "artifact:one", agent_id: "default", vector: "000000000000803F00000000" }]);
+			await accessor.withWriteTxAsync((db) => db.prepare("DELETE FROM embeddings WHERE id='active-stage'").run());
+			expect(await step()).toMatchObject({ staged: 0, coverage: { active: 0, staged: 0, ready: true } });
+			expect(
+				await accessor.withReadDbAsync((db) => db.prepare("SELECT count(*) AS n FROM vec_embeddings_staging").get()),
+			).toEqual({ n: 0 });
 		} finally {
 			await closeDbAccessor();
 			rmSync(root, { recursive: true, force: true });

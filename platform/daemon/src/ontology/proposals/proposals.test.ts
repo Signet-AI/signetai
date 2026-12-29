@@ -35,7 +35,7 @@ import {
 } from "./proposals";
 import { registerOntologyRoutes } from "../../http/routes/ontology-routes";
 import { resolveTemporalRecall as scopedResolveTemporalRecall } from "../../recall/temporal/recall";
-import { txIngestEnvelope } from "../../memory/transactions";
+import { txIngestEnvelope } from "../../../test-support/memory-fixture";
 import { type LocalScopeHint, withLocalReadScope } from "../../recall/scope/test-support/local-read-scope";
 import type { TemporalRecallParams } from "../../recall/temporal/recall";
 import { WriteProject } from "../../memory/write-project";

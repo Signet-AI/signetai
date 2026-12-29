@@ -1,5 +1,5 @@
 import { SYSTEM_AUTHOR } from "../../auth/audit-owner";
-import { openConnection, type Connection as Database } from "@signet/core-binding";
+import type { Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { runMigrations } from "@signet/core-binding";
 import type { WriteDb } from "../../db/owner/accessor";
@@ -10,7 +10,12 @@ import {
 	readRecentEpisodicSources,
 } from "./episodic-sources";
 import { renderDreamingEvidenceMeta } from "./evidence";
-import { txForgetMemory, txIngestEnvelope, txModifyMemory } from "../../memory/transactions";
+import {
+	memoryFixtureDb,
+	txForgetMemory,
+	txIngestEnvelope,
+	txModifyMemory,
+} from "../../../test-support/memory-fixture";
 import { WriteProject } from "../../memory/write-project";
 
 function asWriteDb(db: Database): WriteDb {
@@ -73,12 +78,7 @@ describe("episodic-evidence cutover: episodic-sources selector", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = openConnection(":memory:", {
-			networkFilesystem: false,
-			repair: true,
-			lock: "file",
-			now: new Date().toISOString(),
-		});
+		db = memoryFixtureDb();
 		runMigrations(db);
 	});
 
@@ -237,7 +237,7 @@ describe("episodic-evidence cutover: episodic-sources selector", () => {
 			kind: first[0].kind,
 			id: first[0].id,
 		};
-		txModifyMemory(asWriteDb(db), {
+		txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "epi-stable",
 			patch: { tags: "re-ranked" },
@@ -254,12 +254,7 @@ describe("episodic-evidence cutover: immutable content protection", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = openConnection(":memory:", {
-			networkFilesystem: false,
-			repair: true,
-			lock: "file",
-			now: new Date().toISOString(),
-		});
+		db = memoryFixtureDb();
 		runMigrations(db);
 	});
 
@@ -270,7 +265,7 @@ describe("episodic-evidence cutover: immutable content protection", () => {
 	it("rejects content changes on episodic memories", () => {
 		insertEpisodicMemory(db, { id: "epi-imm", content: "original evidence", contentHash: "h-imm" });
 
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "epi-imm",
 			patch: { content: "tampered evidence", normalizedContent: "tampered", contentHash: "h-imm-2" },
@@ -286,7 +281,7 @@ describe("episodic-evidence cutover: immutable content protection", () => {
 	it("rejects type changes on episodic memories", () => {
 		insertEpisodicMemory(db, { id: "epi-type", content: "typed evidence", contentHash: "h-type" });
 
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "epi-type",
 			patch: { type: "decision" },
@@ -306,7 +301,7 @@ describe("episodic-evidence cutover: immutable content protection", () => {
 			memoryKind: null,
 		});
 
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "compaction-projection",
 			patch: { content: "rewritten projection", normalizedContent: "rewritten", contentHash: "h-compaction-rewritten" },
@@ -321,7 +316,7 @@ describe("episodic-evidence cutover: immutable content protection", () => {
 	it("allows metadata (tags, importance, pinned) updates on episodic memories", () => {
 		insertEpisodicMemory(db, { id: "epi-meta", content: "metadata evidence", contentHash: "h-meta" });
 
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "epi-meta",
 			patch: { tags: "re-ranked", importance: 0.9, pinned: 1 },
@@ -350,7 +345,7 @@ describe("episodic-evidence cutover: immutable content protection", () => {
 			memoryKind: null,
 		});
 
-		const result = txModifyMemory(asWriteDb(db), {
+		const result = txModifyMemory(db, {
 			ctx: { readScope: "internal", author: SYSTEM_AUTHOR },
 			memoryId: "derived-edit",
 			patch: { content: "updated derived fact", normalizedContent: "updated", contentHash: "h-derived-edit-2" },
@@ -393,12 +388,7 @@ describe("episodic-evidence cutover: structured payload persistence", () => {
 	let db: Database;
 
 	beforeEach(() => {
-		db = openConnection(":memory:", {
-			networkFilesystem: false,
-			repair: true,
-			lock: "file",
-			now: new Date().toISOString(),
-		});
+		db = memoryFixtureDb();
 		runMigrations(db);
 	});
 
@@ -581,12 +571,7 @@ describe("episodic-evidence cutover: live writer classification matches migratio
 	let db: Database;
 
 	beforeEach(() => {
-		db = openConnection(":memory:", {
-			networkFilesystem: false,
-			repair: true,
-			lock: "file",
-			now: new Date().toISOString(),
-		});
+		db = memoryFixtureDb();
 		runMigrations(db);
 	});
 

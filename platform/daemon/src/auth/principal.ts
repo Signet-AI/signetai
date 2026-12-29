@@ -6,6 +6,7 @@ export type PrincipalKind = "local" | "user" | "legacy";
 export interface Principal {
 	readonly kind: PrincipalKind;
 	readonly userId: string | null;
+	readonly legacyAuthorUserId?: string;
 	readonly role: TokenRole;
 	readonly permissions: ReadonlySet<Permission>;
 	readonly compliance: boolean;
@@ -45,6 +46,7 @@ export function legacyPrincipal(claims: TokenClaims): Principal {
 	return {
 		kind: "legacy",
 		userId: null,
+		legacyAuthorUserId: claims.scope.user,
 		role: claims.role,
 		permissions: new Set(
 			[...rolePermissions(claims.role)].filter((p) => !claims.permissions || claims.permissions.includes(p)),
@@ -90,6 +92,9 @@ export function isolationPrincipal(p: Principal): IsolationPrincipal {
 			permissions,
 			boundAgentId: p.boundAgentId,
 			allowedProjects,
+			...(credential.kind === "token" && p.legacyAuthorUserId !== undefined
+				? { authorUserId: p.legacyAuthorUserId }
+				: {}),
 		};
 	}
 	if (p.userId === null || (credential.kind !== "session" && credential.kind !== "api_key"))

@@ -2690,7 +2690,13 @@ describe("reembedModelMigration", () => {
 		db.prepare(
 			`INSERT INTO memories (id, content, content_hash, embedding_model, type, created_at, updated_at, updated_by) VALUES ('model-a', 'old vector', 'hash-a', 'model-a', 'fact', ?, ?, 'test')`,
 		).run(now, now);
-		insertEmbedding(db, { id: "emb-a", sourceId: "model-a", contentHash: "hash-a", vector: [0.1, 0.2, 0.3] });
+		insertEmbedding(db, {
+			id: "emb-a",
+			agentId: "default",
+			sourceId: "model-a",
+			contentHash: "hash-a",
+			vector: [0.1, 0.2, 0.3],
+		});
 		expect((await getEmbeddingGapStats(accessor, "default")).unembedded).toBe(0);
 		const result = await reembedModelMigration(
 			accessor,
@@ -2717,9 +2723,9 @@ describe("reembedModelMigration", () => {
 		expect(db.prepare("SELECT embedding_model FROM memories WHERE id = 'model-a'").get()).toEqual({
 			embedding_model: "model-b",
 		});
-		expect(db.prepare("SELECT vector FROM embeddings WHERE source_id = 'model-a'").get() as { vector: Buffer }).toEqual(
-			{ vector: vectorBlob([0.4, 0.5, 0.6]) },
-		);
+		expect(db.prepare("SELECT id, hex(vector) AS vector FROM embeddings WHERE source_id = 'model-a'").all()).toEqual([
+			{ id: "emb-a", vector: vectorBlob([0.4, 0.5, 0.6]).toString("hex").toUpperCase() },
+		]);
 	});
 
 	it("refuses a live run and leaves vectors untouched when the vec index is pinned to a different dimension", async () => {

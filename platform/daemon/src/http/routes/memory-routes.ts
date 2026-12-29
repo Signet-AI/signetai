@@ -1363,27 +1363,9 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			hints?: string[];
 			transcript?: string;
 			structured?: {
-				entities?: Array<{
-					source: string;
-					sourceType?: string;
-					relationship: string;
-					target: string;
-					targetType?: string;
-					confidence: number;
-				}>;
-				aspects?: Array<{
-					entityName: string;
-					entityType?: string;
-					aspect: string;
-					attributes: Array<{
-						groupKey?: string;
-						claimKey?: string;
-						content: string;
-						confidence?: number;
-						importance?: number;
-					}>;
-				}>;
-				hints?: string[];
+				entities?: unknown[];
+				aspects?: unknown[];
+				hints?: unknown[];
 			};
 		};
 
@@ -1511,16 +1493,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 									structured: structured
 										? {
 												entities: structured.entities ?? [],
-												aspects: (structured.aspects ?? []).map((aspect) => ({
-													...aspect,
-													attributes: aspect.attributes.map((attribute) => ({
-														content: attribute.content,
-														groupKey: attribute.groupKey ?? null,
-														claimKey: attribute.claimKey ?? null,
-														confidence: attribute.confidence ?? null,
-														importance: attribute.importance ?? null,
-													})),
-												})),
+												aspects: structured.aspects ?? [],
 											}
 										: undefined,
 									time: {
@@ -2880,7 +2853,6 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				duplicateMemoryId: txResult.duplicateMemoryId,
 				contentChanged: txResult.contentChanged,
 				embedded: txResult.embedded,
-				error: txResult.status === "not_found" ? "Not found" : undefined,
 			});
 		}
 

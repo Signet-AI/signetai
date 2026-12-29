@@ -45,6 +45,9 @@ export interface DomainParentResponses {
 	readonly "memory.recordAccess": Wire.ChangedRows;
 	readonly "memory.setEmbeddingModel": Wire.ChangedRows;
 	readonly "memory.historyAppend": Wire.ChangedRows;
+	readonly "memory.workspaceRepairAudit": Wire.ChangedRows;
+	readonly "memory.repairEmbeddings": Wire.RepairEmbeddingsResult;
+	readonly "memory.stageEmbeddings": Wire.ChangedRows;
 	readonly "memory.commitCompaction": boolean;
 	readonly "lineage.link": Wire.ChangedRows;
 	readonly "lineage.invalidateProposal": Wire.ChangedRows;

@@ -51,8 +51,6 @@ import {
 } from "../evidence/evidence";
 import { readScopeSql } from "../../recall/scope/read-scope";
 import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS } from "../../db/owner/runtime";
-import { insertHistoryEvent, txForgetMemory, txIngestEnvelope, txSupersedeMemory } from "../../memory/transactions";
-import { WriteProject } from "../../memory/write-project";
 
 type OntologyPartitionRef = string | { readonly compartment_id: number | null };
 
@@ -1180,30 +1178,46 @@ function materializeAttributeMemoryInTx(
 		| { id: string }
 		| undefined;
 	if (!existing) {
-		txIngestEnvelope(db, {
-			author: input.author,
-			id: input.attributeId,
-			content: input.content,
-			normalizedContent: input.normalizedContent,
-			contentHash: `semantic-attribute:${input.attributeId}`,
-			who: input.actor,
-			why: input.proposal.rationale || null,
-			project: WriteProject.fromSource(null),
-			importance: input.importance,
-			type: "semantic",
-			tags: "semantic,attribute",
-			pinned: 0,
-			extractionStatus: "completed",
-			updatedBy: input.actor,
-			memoryKind: "derived",
-			sourceType: input.actor,
-			sourceId: input.proposal.source_id,
-			sourcePath: input.proposal.source_path,
-			agentId: input.agentId,
-			visibility: "global",
-			reviewAfter: input.reviewAfter,
-			createdAt: now(),
-		});
+		const createdAt = now();
+		domainParentCall(
+			db,
+			"memory.insert",
+			{
+				requestId: crypto.randomUUID(),
+				now: createdAt,
+				deadlineMs: 5_000,
+				actor: { kind: "principal", principal: { kind: "local" } },
+				target: {
+					kind: "agent",
+					scope: { agentId: input.agentId, project: null, compartmentId: null, sessionKey: null },
+				},
+			},
+			{
+				author: input.author,
+				id: input.attributeId,
+				evidence: [],
+				normalizedContent: input.normalizedContent,
+				contentHash: `semantic-attribute:${input.attributeId}`,
+				extractionStatus: "completed",
+				updatedBy: input.actor,
+				memoryKind: "derived",
+				input: {
+					content: input.content,
+					who: input.actor,
+					why: input.proposal.rationale || null,
+					importance: input.importance,
+					memoryType: "semantic",
+					tags: "semantic,attribute",
+					pinned: false,
+					sourceType: input.actor,
+					sourceId: input.proposal.source_id,
+					sourcePath: input.proposal.source_path,
+					visibility: "global",
+					reviewAfter: input.reviewAfter,
+					createdAt,
+				},
+			},
+		);
 	}
 	labelProposalRowInTx(db, "entity_attributes", "attribute", input.attributeId, input.proposal);
 	labelProposalRowInTx(db, "memories", "memory", input.attributeId, input.proposal);
@@ -1213,16 +1227,17 @@ function materializeAttributeMemoryInTx(
 		partition: ontologyPartitionInDb(db, input.agentId, input.proposal.dreaming_pass_id ?? input.proposal),
 		evidence: [{ kind: "attribute", id: input.attributeId }],
 	});
-	db.prepare("UPDATE memories SET author_user_id = ? WHERE id = ? AND agent_id = ?").run(
-		input.proposal.author_user_id,
-		input.attributeId,
-		input.agentId,
-	);
 	db.prepare("UPDATE entity_attributes SET memory_id = ? WHERE id = ? AND agent_id = ?").run(
 		input.attributeId,
 		input.attributeId,
 		input.agentId,
 	);
+	const lineage = proposalLineageHeader(db, input.proposal, input.readScope);
+	domainParentCall(db, "memory.applySemanticEffect", lineage, {
+		kind: "attributeAuthor",
+		memoryId: input.attributeId,
+		proposalId: input.proposal.id,
+	});
 	db.prepare(
 		"INSERT OR IGNORE INTO memory_entity_mentions (memory_id, entity_id, agent_id, compartment_id, dreaming_pass_id) VALUES (?, ?, ?, ?, ?)",
 	).run(
@@ -1241,7 +1256,6 @@ function materializeAttributeMemoryInTx(
 		input.agentId,
 		ontologyPartitionInDb(db, input.agentId, input.proposal.dreaming_pass_id ?? input.proposal).compartmentId,
 	);
-	const lineage = proposalLineageHeader(db, input.proposal, input.readScope);
 	const premises = derivedMemorySourcesForProposalInTx(db, input.proposal);
 	if (premises.length > 0) {
 		domainParentCall(db, "lineage.link", lineage, {
@@ -1274,6 +1288,20 @@ function materializeAttributeMemoryInTx(
 	return input.attributeId;
 }
 
+function proposalMemoryMutationHeader(proposal: ProposalRow): DomainWriteHeader {
+	return {
+		requestId: crypto.randomUUID(),
+		now: now(),
+		deadlineMs: 5_000,
+		actor: { kind: "principal", principal: { kind: "local" } },
+		target: { kind: "memory", agentId: proposal.agent_id, project: null },
+	};
+}
+
+function proposalMemoryAudit(proposal: ProposalRow) {
+	return { author: null, actorType: null, passId: proposal.dreaming_pass_id, sessionId: null, requestId: null };
+}
+
 function supersedeAttributeMemoryInTx(
 	db: WriteDb,
 	input: {
@@ -1286,14 +1314,14 @@ function supersedeAttributeMemoryInTx(
 	},
 ): void {
 	if (!input.memoryId || input.memoryId === input.replacementMemoryId) return;
-	const result = txSupersedeMemory(db, {
-		agentId: input.proposal.agent_id,
-		memoryId: input.memoryId,
-		supersededBy: input.replacementMemoryId,
-		ctx: { readScope: "internal", passId: input.proposal.dreaming_pass_id ?? undefined },
-		reason: input.proposal.rationale || null,
-		changedBy: input.actor,
-		changedAt: now(),
+	const result = domainParentCall(db, "memory.supersede", proposalMemoryMutationHeader(input.proposal), {
+		mutation: {
+			memoryId: input.memoryId,
+			supersededBy: input.replacementMemoryId,
+			reason: input.proposal.rationale || null,
+			changedBy: input.actor,
+		},
+		audit: proposalMemoryAudit(input.proposal),
 	});
 	if (result.status === "supersede_narrows_audience") throw new OntologyProposalRejected(result.status);
 	if (result.status !== "superseded" && result.status !== "already_superseded") {
@@ -1314,14 +1342,14 @@ function archiveAttributeMemoryInTx(
 	readScope?: ReadScope,
 ): void {
 	if (!memoryId) return;
-	const result = txForgetMemory(db, {
-		agentId: proposal.agent_id,
-		memoryId,
-		reason: proposal.rationale || "Semantic claim archived",
-		ctx: { readScope: "internal", passId: proposal.dreaming_pass_id ?? undefined },
-		changedBy: actor,
-		changedAt: now(),
-		force,
+	const result = domainParentCall(db, "memory.forget", proposalMemoryMutationHeader(proposal), {
+		mutation: {
+			memory: { id: memoryId },
+			reason: proposal.rationale || "Semantic claim archived",
+			changedBy: actor,
+			force,
+		},
+		audit: proposalMemoryAudit(proposal),
 	});
 	if (result.status === "pinned_requires_force") {
 		throw new OntologyProposalError("Refusing to archive a claim whose semantic memory is pinned", 409);
@@ -1335,32 +1363,39 @@ function archiveAttributeMemoryInTx(
 	});
 }
 
-function restoreAttributeMemoryInTx(db: WriteDb, memoryId: string | null, proposal: ProposalRow, actor: string): void {
+function restoreAttributeMemoryInTx(
+	db: WriteDb,
+	attributeId: string,
+	memoryId: string | null,
+	proposal: ProposalRow,
+	actor: string,
+	readScope?: ReadScope,
+): void {
 	if (!memoryId) return;
-	const memory = db.prepare("SELECT id, content, is_deleted, superseded_by FROM memories WHERE id = ?").get(memoryId) as
-		| { id: string; content: string; is_deleted: number; superseded_by: string | null }
-		| undefined;
+	const header = proposalLineageHeader(db, proposal, readScope);
+	if (header.target.kind !== "agent") throw new Error("Semantic restoration requires a proposal partition");
+	const scope = header.target.scope;
+	const memory = prepareTypedStatement<{ readonly version: number }>(
+		db,
+		"SELECT version FROM memories WHERE id=? AND agent_id=? AND project IS ? AND compartment_id IS ?",
+	).get(memoryId, scope.agentId, scope.project, scope.compartmentId);
 	if (!memory) return;
-	if (memory.is_deleted === 0 && memory.superseded_by === null) return;
-	const changedAt = now();
-	db.prepare(
-		`UPDATE memories
-		 SET is_deleted = 0, deleted_at = NULL, superseded_by = NULL, superseded_at = NULL,
-		     superseded_reason = NULL, updated_at = ?, updated_by = ?, version = version + 1
-		 WHERE id = ?`,
-	).run(changedAt, actor, memoryId);
-	insertHistoryEvent(db, {
-		memoryId,
-		agentId: proposal.agent_id,
-		passId: proposal.dreaming_pass_id ?? undefined,
-		event: "recovered",
-		oldContent: null,
-		newContent: memory.content,
-		changedBy: actor,
-		reason: proposal.rationale || "Semantic claim restored",
-		metadata: JSON.stringify({ previousSupersededBy: memory.superseded_by }),
-		createdAt: changedAt,
-	});
+	domainParentCall(
+		db,
+		"memory.applySemanticEffect",
+		{
+			...header,
+			actor: header.actor.kind === "scheduler" ? { kind: "principal", principal: { kind: "local" } } : header.actor,
+		},
+		{
+			kind: "restore",
+			attributeId,
+			memory: { id: memoryId, version: memory.version },
+			changedBy: actor,
+			reason: proposal.rationale || "Semantic claim restored",
+			passId: proposal.dreaming_pass_id ?? undefined,
+		},
+	);
 }
 
 function applyAddClaimValue(
@@ -2213,7 +2248,7 @@ function applyRestoreClaimVersion(
 		) as Array<{
 		memory_id: string | null;
 	}>;
-	restoreAttributeMemoryInTx(db, row.memory_id, proposal, actor);
+	restoreAttributeMemoryInTx(db, attributeId, row.memory_id, proposal, actor, readScope);
 	for (const active of activeMemories) {
 		supersedeAttributeMemoryInTx(db, {
 			author,

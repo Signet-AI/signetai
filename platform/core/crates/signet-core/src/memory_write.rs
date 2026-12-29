@@ -9,6 +9,8 @@ use crate::executor::Tx;
 use crate::{Error, Params, Value};
 
 const MAX_MEMORY_BATCH: usize = 256;
+const MEMORY_EMBEDDING_KEY: &str = "CASE WHEN m.source_type='document' AND m.type='document_chunk' THEN 'memory:'||m.agent_id||':'||m.id||':'||m.content_hash
+    WHEN m.scope IS NULL OR m.scope='' THEN m.content_hash ELSE m.content_hash||':'||m.scope END";
 
 fn valid_id(id: &str) -> bool {
     !id.trim().is_empty() && id.len() <= 4096
@@ -189,6 +191,364 @@ pub(crate) fn set_embedding_model_in_tx(
     })
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RepairEmbeddingItem {
+    pub id: String,
+    pub agent_id: String,
+    pub content: String,
+    pub content_hash: Option<String>,
+    pub vector: Vec<f32>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RepairEmbeddings {
+    pub profile_id: String,
+    pub model: String,
+    pub dimensions: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub lease_id: Option<String>,
+    pub items: Vec<RepairEmbeddingItem>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RepairedEmbedding {
+    pub id: String,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RepairEmbeddingsResult {
+    pub count: u32,
+    pub stale: u32,
+    pub profile_changed: bool,
+    pub lease_lost: bool,
+    pub cross_agent_hash_conflicts: u32,
+    pub projection_deferred: u32,
+    pub successful: Vec<RepairedEmbedding>,
+}
+
+fn embedding_profile_matches(
+    profile: &serde_json::Value,
+    fingerprint: &str,
+    model: &str,
+    dimensions: usize,
+) -> bool {
+    let read = |value: &str| serde_json::from_str::<serde_json::Value>(value).ok();
+    let fingerprint = read(fingerprint);
+    fingerprint.is_some()
+        && profile
+            .get("fingerprint")
+            .and_then(serde_json::Value::as_str)
+            .and_then(read)
+            == fingerprint
+        && profile.get("model").and_then(serde_json::Value::as_str) == Some(model)
+        && profile
+            .get("dimensions")
+            .and_then(serde_json::Value::as_u64)
+            == Some(dimensions as u64)
+}
+
+pub(crate) fn repair_embeddings(
+    tx: &mut Tx<'_>,
+    header: &DomainWriteHeader,
+    input: &RepairEmbeddings,
+) -> Result<RepairEmbeddingsResult> {
+    validate_ids(input.items.iter().map(|item| item.id.as_str()))?;
+    let dimensions = input.dimensions as usize;
+    if dimensions == 0
+        || dimensions > 4096
+        || input.items.iter().any(|item| {
+            !valid_id(&item.agent_id)
+                || item.vector.len() != dimensions
+                || item.vector.iter().any(|v| !v.is_finite())
+        })
+    {
+        return Err(Error::Invalid("Invalid repair embedding batch".into()));
+    }
+    let mut result = RepairEmbeddingsResult::default();
+    if let Some(lease) = &input.lease_id
+        && tx.query("SELECT 1 FROM embedding_repair_budget WHERE id=1 AND lease_id=?1 AND julianday(lease_expires_at)>julianday(?2)", Params::Positional(&[lease.as_str().into(),header.now.as_str().into()]))?.is_empty()
+    {
+        result.lease_lost = true;
+        return Ok(result);
+    }
+    let state = tx.query("SELECT active_profile_json,state='building' AND COALESCE(json_extract(staging_profile_json,'$.projectionRebuild'),0)=1 AS rebuilding FROM embedding_index_state WHERE id=1", Params::None)?;
+    if !state.is_empty()
+        && (row_int(&state, "rebuilding") == Some(1)
+            || !row_text(&state, "active_profile_json")
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                .is_some_and(|profile| {
+                    embedding_profile_matches(&profile, &input.profile_id, &input.model, dimensions)
+                }))
+    {
+        result.profile_changed = true;
+        return Ok(result);
+    }
+    for item in &input.items {
+        let row = tx.query("SELECT version,project,compartment_id FROM memories WHERE id=?1 AND agent_id=?2 AND content=?3 AND content_hash IS ?4 AND is_deleted=0", Params::Positional(&[
+            item.id.as_str().into(),item.agent_id.as_str().into(),item.content.as_str().into(),text(item.content_hash.as_deref()),
+        ]))?;
+        let Some(version) = row_int(&row, "version").and_then(|v| u64::try_from(v).ok()) else {
+            result.stale += 1;
+            continue;
+        };
+        let scope = DomainScope {
+            agent_id: item.agent_id.clone(),
+            project: row_text(&row, "project").map(str::to_owned),
+            compartment_id: row_int(&row, "compartment_id"),
+            session_key: None,
+        };
+        let permit = crate::domain_authority::authorize_write_in_tx(
+            tx,
+            DomainOperation::ApplyMemoryEmbedding,
+            &DomainWriteHeader {
+                target: DomainTarget::Agent { scope },
+                ..header.clone()
+            },
+        )?;
+        let hash = item.content_hash.clone().unwrap_or_else(|| {
+            crate::normalization::normalize_and_hash_content(item.content.clone()).content_hash
+        });
+        if item.content_hash.is_none() {
+            tx.execute("UPDATE memories SET content_hash=?1 WHERE id=?2 AND agent_id=?3 AND version=?4 AND content_hash IS NULL",Params::Positional(&[hash.as_str().into(),item.id.as_str().into(),item.agent_id.as_str().into(),(version as i64).into()]))?;
+        }
+        let settlement = apply_embedding_with_writer(
+            tx,
+            &permit,
+            &ApplyMemoryEmbeddingPayload {
+                items: vec![EmbeddingUpdate {
+                    memory: MemoryVersion {
+                        id: item.id.clone(),
+                        version,
+                    },
+                    content_hash: hash.clone(),
+                    store_id: "embeddings".into(),
+                    profile_id: input.profile_id.clone(),
+                    model: input.model.clone(),
+                    dimensions: Some(input.dimensions),
+                    vector: item.vector.clone(),
+                }],
+            },
+            EmbeddingWriter {
+                compartment: permit.scope()?.compartment_id,
+                user: None,
+                audience: None,
+                local: true,
+                document: None,
+                defer_projection: Some(&mut result.projection_deferred),
+            },
+        )?;
+        if settlement.written == 1 {
+            prune_replaced_memory_embeddings(tx, &permit, &item.id)?;
+            result.count += 1;
+            result.successful.push(RepairedEmbedding {
+                id: item.id.clone(),
+                content_hash: hash,
+            });
+        } else {
+            if item.content_hash.is_none() {
+                tx.execute("UPDATE memories SET content_hash=NULL WHERE id=?1 AND agent_id=?2 AND version=?3 AND content_hash=?4",Params::Positional(&[item.id.as_str().into(),item.agent_id.as_str().into(),(version as i64).into(),hash.as_str().into()]))?;
+            }
+            result.stale += 1;
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StageEmbeddingItem {
+    pub active_id: String,
+    pub agent_id: String,
+    pub compartment_id: Option<i64>,
+    pub source_type: String,
+    pub source_id: String,
+    pub content_hash: String,
+    pub chunk_text: String,
+    pub vector: Vec<f32>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StageEmbeddings {
+    pub profile_id: String,
+    pub model: String,
+    pub dimensions: u32,
+    pub slot: String,
+    pub items: Vec<StageEmbeddingItem>,
+}
+
+pub(crate) fn authorize_stage_embeddings(
+    _: &mut Tx<'_>,
+    permit: &Permit,
+    input: &StageEmbeddings,
+) -> Result<()> {
+    if permit.scope_or_workspace()?.is_some()
+        || !permit
+            .principal()
+            .is_some_and(|authority| authority.local())
+    {
+        return Err(Error::Isolation(
+            crate::isolation_contract::IsolationErrorCode::Permission,
+        ));
+    }
+    validate_ids(input.items.iter().map(|item| item.active_id.as_str()))?;
+    let dimensions = input.dimensions as usize;
+    if !matches!(input.slot.as_str(), "active" | "staging")
+        || dimensions == 0
+        || dimensions > 4096
+        || input.items.len().saturating_mul(dimensions) > 65_536
+        || input.items.iter().any(|item| {
+            !valid_id(&item.agent_id)
+                || item.vector.len() != dimensions
+                || item.vector.iter().any(|v| !v.is_finite())
+        })
+    {
+        return Err(Error::Invalid("Invalid staged embedding batch".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn stage_embeddings_in_tx(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &StageEmbeddings,
+) -> Result<ChangedRows> {
+    use crate::compartments::EmbeddingProjection;
+    use crate::maintenance_contract::{MaintenanceProjection, MaintenanceVectorStore};
+    let state = tx.query(
+        "SELECT staging_profile_json FROM embedding_index_state WHERE id=1 AND state='building'",
+        Params::None,
+    )?;
+    let Some(profile) = row_text(&state, "staging_profile_json")
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+    else {
+        return Ok(ChangedRows { changed: 0 });
+    };
+    if profile
+        .get("projectionRebuild")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+        || profile
+            .get("projectionSlot")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("staging")
+            != input.slot
+        || !embedding_profile_matches(
+            &profile,
+            &input.profile_id,
+            &input.model,
+            input.dimensions as usize,
+        )
+    {
+        return Ok(ChangedRows { changed: 0 });
+    }
+    let store = "embeddings_staging";
+    let binding = crate::isolation_index_profile::active_index_in_tx(tx)?;
+    let projection = binding.bound_projection(&MaintenanceVectorStore::EmbeddingsStaging);
+    let base = match projection {
+        MaintenanceProjection::Embeddings => "vec_embeddings",
+        MaintenanceProjection::EmbeddingsStaging => "vec_embeddings_staging",
+    };
+    if input.items.is_empty() {
+        let rows = tx.query("SELECT s.id FROM embeddings_staging s WHERE NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.content_hash=s.content_hash AND e.source_type IS s.source_type AND e.source_id IS s.source_id AND e.agent_id IS s.agent_id AND e.compartment_id IS s.compartment_id) ORDER BY s.id LIMIT 128", Params::None)?;
+        let ids = row_ids(&rows)?;
+        crate::isolation_shards::delete_projection_vectors_in_tx(tx, &ids, &projection)?;
+        tx.execute(
+            "DELETE FROM embeddings_staging WHERE id IN (SELECT value FROM json_each(?1))",
+            Params::Positional(&[json_param(&ids)?]),
+        )?;
+        return Ok(ChangedRows {
+            changed: ids.len() as u32,
+        });
+    }
+    let mut changed = 0;
+    for item in &input.items {
+        let scope = DomainScope {
+            agent_id: item.agent_id.clone(),
+            project: None,
+            compartment_id: item.compartment_id,
+            session_key: None,
+        };
+        crate::domain_authority::require_writable_agent_in_tx(tx, &scope)?;
+        let blob = vector_blob(&item.vector);
+        let row = tx.query("INSERT INTO embeddings_staging(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id)
+            SELECT COALESCE((SELECT s.id FROM embeddings_staging s WHERE s.content_hash=e.content_hash AND s.source_type=e.source_type AND s.source_id=e.source_id AND s.agent_id=e.agent_id AND s.compartment_id IS e.compartment_id ORDER BY s.id LIMIT 1),lower(hex(randomblob(16)))),
+            e.content_hash,?9,?10,e.source_type,e.source_id,e.chunk_text,?8,e.agent_id,e.compartment_id FROM embeddings e
+            WHERE e.id=?1 AND e.agent_id=?2 AND e.compartment_id IS ?3 AND e.source_type=?4 AND e.source_id=?5 AND e.content_hash=?6 AND e.chunk_text=?7
+            ON CONFLICT(id) DO UPDATE SET vector=excluded.vector,dimensions=excluded.dimensions,chunk_text=excluded.chunk_text,created_at=excluded.created_at RETURNING id", Params::Positional(&[
+                item.active_id.as_str().into(),item.agent_id.as_str().into(),item.compartment_id.into(),item.source_type.as_str().into(),item.source_id.as_str().into(),item.content_hash.as_str().into(),item.chunk_text.as_str().into(),permit.now().into(),Value::Blob(blob.clone()),i64::from(input.dimensions).into(),
+            ]))?;
+        if let Some(id) = row_text(&row, "id") {
+            tx.sync_portable_embedding(&EmbeddingProjection {
+                store,
+                id,
+                projection: Some(base),
+                vector: Some(&blob),
+                skip_stale_dimensions: false,
+                now: permit.now(),
+                principal_user_id: None,
+            })?;
+            changed += 1;
+        }
+    }
+    Ok(ChangedRows { changed })
+}
+
+fn prune_replaced_memory_embeddings(tx: &mut Tx<'_>, permit: &Permit, id: &str) -> Result<()> {
+    use crate::maintenance_contract::MaintenanceVectorStore;
+    let scope = permit.scope()?;
+    let binding = crate::isolation_index_profile::active_index_in_tx(tx)?;
+    let projection = binding.bound_projection(&MaintenanceVectorStore::Embeddings);
+    let rows = tx.query(&format!("SELECT e.id FROM embeddings e JOIN memories m ON m.id=e.source_id AND m.agent_id=e.agent_id AND m.compartment_id IS e.compartment_id
+        WHERE e.source_type='memory' AND m.id=?1 AND m.agent_id=?2 AND m.compartment_id IS ?3 AND e.content_hash IS NOT ({MEMORY_EMBEDDING_KEY}) ORDER BY e.id LIMIT 129"),
+        Params::Positional(&[id.into(),scope.agent_id.as_str().into(),scope.compartment_id.into()]))?;
+    let ids = row_ids(&rows)?;
+    if ids.len() > 128 {
+        return Err(Error::Invalid(
+            "Replaced memory vector cleanup exceeds repair budget".into(),
+        ));
+    }
+    if !ids.is_empty() {
+        crate::isolation_shards::delete_projection_vectors_in_tx(tx, &ids, &projection)?;
+        tx.execute(
+            "DELETE FROM embeddings WHERE id IN (SELECT value FROM json_each(?1))",
+            Params::Positional(&[json_param(&ids)?]),
+        )?;
+    }
+    Ok(())
+}
+
+fn row_ids(rows: &crate::Rows) -> Result<Vec<String>> {
+    rows.rows
+        .iter()
+        .map(|row| {
+            row.first()
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Invalid("Missing embedding ID".into()))
+        })
+        .collect()
+}
+
+fn vector_blob(vector: &[f32]) -> Vec<u8> {
+    vector
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
 fn authorize_apply_embedding(
     _tx: &mut Tx<'_>,
     permit: &Permit,
@@ -231,6 +591,7 @@ struct EmbeddingWriter<'a> {
     audience: Option<Option<&'a str>>,
     local: bool,
     document: Option<&'a str>,
+    defer_projection: Option<&'a mut u32>,
 }
 
 fn apply_embedding(
@@ -245,10 +606,11 @@ fn apply_embedding(
         input,
         EmbeddingWriter {
             compartment: permit.scope()?.compartment_id,
-            user: authority.user_id(),
+            user: authority.write_author_user_id(),
             audience: authority.audience_user(),
             local: authority.local(),
             document: None,
+            defer_projection: None,
         },
     )
 }
@@ -257,7 +619,7 @@ fn apply_embedding_with_writer(
     tx: &mut Tx<'_>,
     permit: &Permit,
     input: &ApplyMemoryEmbeddingPayload,
-    writer: EmbeddingWriter<'_>,
+    mut writer: EmbeddingWriter<'_>,
 ) -> Result<MemoryEmbeddingResult> {
     use crate::compartments::EmbeddingProjection;
     use crate::maintenance_contract::{MaintenanceProjection, MaintenanceVectorStore};
@@ -296,17 +658,18 @@ fn apply_embedding_with_writer(
         "SELECT active_profile_json,staging_profile_json,state FROM embedding_index_state WHERE id=1",
         Params::None,
     )?;
-    if state.is_empty() {
+    let legacy_repair = state.is_empty() && writer.defer_projection.is_some();
+    if state.is_empty() && !legacy_repair {
         return Ok(result);
     }
     let state_value = |key| state.first(key).and_then(Value::as_str);
-    let index = crate::isolation_index_profile::parse_active_index(Some(
-        &crate::isolation_index_profile::StoredIndexState {
-            active_profile_json: state_value("active_profile_json"),
-            staging_profile_json: state_value("staging_profile_json"),
-            state: state_value("state"),
-        },
-    ))?;
+    let stored = crate::isolation_index_profile::StoredIndexState {
+        active_profile_json: state_value("active_profile_json"),
+        staging_profile_json: state_value("staging_profile_json"),
+        state: state_value("state"),
+    };
+    let index =
+        crate::isolation_index_profile::parse_active_index((!legacy_repair).then_some(&stored))?;
     if !matches!(index.store, MaintenanceVectorStore::Embeddings) {
         return Ok(result);
     }
@@ -322,24 +685,10 @@ fn apply_embedding_with_writer(
         } else {
             (MaintenanceVectorStore::EmbeddingsStaging, staged.as_ref())
         };
-        let Some(profile) = profile else { continue };
-        let same_fingerprint = profile
-            .get("fingerprint")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|fingerprint| {
-                serde_json::from_str::<serde_json::Value>(fingerprint)
-                    .ok()
-                    .is_some_and(|current| {
-                        serde_json::from_str::<serde_json::Value>(&item.profile_id)
-                            .is_ok_and(|witness| current == witness)
-                    })
-            });
-        if !same_fingerprint
-            || profile.get("model").and_then(serde_json::Value::as_str) != Some(item.model.as_str())
-            || profile
-                .get("dimensions")
-                .and_then(serde_json::Value::as_u64)
-                != Some(item.vector.len() as u64)
+        if !(legacy_repair && matches!(store_kind, MaintenanceVectorStore::Embeddings))
+            && !profile.is_some_and(|p| {
+                embedding_profile_matches(p, &item.profile_id, &item.model, item.vector.len())
+            })
         {
             continue;
         }
@@ -348,13 +697,8 @@ fn apply_embedding_with_writer(
             MaintenanceProjection::Embeddings => "vec_embeddings",
             MaintenanceProjection::EmbeddingsStaging => "vec_embeddings_staging",
         };
-        let blob: Vec<u8> = item
-            .vector
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
-        let key = "CASE WHEN m.source_type='document' AND m.type='document_chunk' THEN 'memory:'||m.agent_id||':'||m.id||':'||m.content_hash
-                        WHEN m.scope IS NULL OR m.scope='' THEN m.content_hash ELSE m.content_hash||':'||m.scope END";
+        let blob = vector_blob(&item.vector);
+        let key = MEMORY_EMBEDDING_KEY;
         let row = tx.query(
             &format!("INSERT INTO {store}(id,source_type,source_id,content_hash,vector,dimensions,chunk_text,created_at,agent_id,compartment_id)
               SELECT COALESCE((SELECT e.id FROM {store} e WHERE e.source_type='memory' AND e.source_id=m.id
@@ -364,7 +708,7 @@ fn apply_embedding_with_writer(
                    ?8,?9,m.content,?10,m.agent_id,m.compartment_id
               FROM memories m WHERE m.id=?1 AND m.version=?2 AND m.content_hash=?3 AND m.agent_id=?4 AND m.project IS ?5
                 AND m.compartment_id IS ?6 AND m.is_deleted=0
-                AND ((?12 IS NULL AND (m.visibility='global' OR ?7 OR m.author_user_id=?11))
+                AND ((?12 IS NULL AND (m.visibility='global' OR ?7 OR m.author_user_id IS ?11))
                   OR (?12 IS NOT NULL AND m.source_type='document' AND m.type='document_chunk' AND m.source_id=?12 AND m.author_user_id IS ?11))
               ON CONFLICT(id) DO UPDATE SET vector=excluded.vector,dimensions=excluded.dimensions,
                 chunk_text=excluded.chunk_text,created_at=excluded.created_at RETURNING id"),
@@ -382,7 +726,7 @@ fn apply_embedding_with_writer(
         let Some(id) = row.first("id").and_then(Value::as_str) else {
             continue;
         };
-        tx.sync_portable_embedding(&EmbeddingProjection {
+        let projection = EmbeddingProjection {
             store,
             id,
             projection: Some(base),
@@ -390,7 +734,26 @@ fn apply_embedding_with_writer(
             skip_stale_dimensions: false,
             now: permit.now(),
             principal_user_id: writer.audience,
-        })?;
+        };
+        if let Some(deferred) = writer.defer_projection.as_deref_mut() {
+            let has_text_id = !tx
+                .query(
+                    "SELECT 1 FROM pragma_table_info(?1) WHERE name='id'",
+                    Params::Positional(&[base.into()]),
+                )?
+                .is_empty();
+            if !has_text_id {
+                *deferred += 1;
+            } else {
+                match tx.sync_portable_embedding(&projection) {
+                    Ok(_) => {}
+                    Err(Error::Sqlite { code: 1811, .. }) => *deferred += 1,
+                    Err(error) => return Err(error),
+                }
+            }
+        } else {
+            tx.sync_portable_embedding(&projection)?;
+        }
         if matches!(store_kind, MaintenanceVectorStore::Embeddings) {
             tx.execute(
                 "UPDATE memories SET embedding_model=? WHERE id=?",
@@ -542,7 +905,7 @@ fn tags(input: Option<&RememberTags>) -> Option<String> {
 fn author(permit: &Permit) -> Result<DomainWriteAuthor> {
     let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
     Ok(DomainWriteAuthor {
-        user_id: authority.user_id().map(str::to_owned),
+        user_id: authority.write_author_user_id().map(str::to_owned),
         credential: authority.credential().to_owned(),
     })
 }
@@ -600,7 +963,7 @@ fn evidence_compartment(
                 "id",
                 "source_id",
                 "NULL",
-                " AND is_deleted=0 AND (visibility='global' OR ?4 OR author_user_id=?5)",
+                " AND is_deleted=0 AND (visibility='global' OR ?4 OR author_user_id IS ?5)",
             ),
             DomainEvidenceKind::Transcript => (
                 "session_transcripts",
@@ -638,7 +1001,7 @@ fn evidence_compartment(
             let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
             params.extend([
                 Value::Integer(i64::from(authority.local())),
-                text(authority.user_id()),
+                text(authority.write_author_user_id()),
             ]);
         }
         let found = tx.query(&format!("SELECT compartment_id,{source} AS source_id,{session} AS session_key FROM {table} WHERE {key}=?1 AND agent_id=?2{project}{live}"), Params::Positional(&params))?;
@@ -980,6 +1343,7 @@ pub fn write_document_memory_in_tx(
                     audience: None,
                     local: false,
                     document: Some(document_id),
+                    defer_projection: None,
                 },
             )?
             .written
@@ -1179,28 +1543,29 @@ fn stored_revisions(
         nullable_compartment(partition.compartment),
         partition.visibility.into(),
         text(partition.memory_scope),
-        text(authority.user_id()),
+        text(authority.write_author_user_id()),
         Value::Integer(i64::from(authority.local())),
         partition.source_type.into(),
     ];
     params.extend_from_slice(values);
     let predicate = match kind {
-        "key" => "m.idempotency_key=?9 AND (?6 IS NULL OR m.author_user_id=?6)",
+        "key" => "m.idempotency_key=?9 AND (?6 IS NULL OR m.author_user_id IS ?6)",
         "chunks" => {
-            "m.source_type='chunk' AND substr(m.idempotency_key,1,length(?9)+7)=?9||':chunk:' AND (?6 IS NULL OR m.author_user_id=?6)"
+            "m.source_type='chunk' AND substr(m.idempotency_key,1,length(?9)+7)=?9||':chunk:' AND (?6 IS NULL OR m.author_user_id IS ?6)"
         }
         "source" => "m.source_id=?9 AND m.source_type=?8",
         "hash" => "m.content_hash IN (SELECT value FROM json_each(?9))",
         _ => return Err(Error::Invalid("Invalid remember lookup".into())),
     };
-    let labels = if authority.audience_user().is_some() {
+    let labels = if let Some(audience) = authority.audience_user() {
+        params.push(text(audience));
         let labels = crate::read_scope::in_flight_classification_labels_sql(
             "m",
             &crate::read_scope::ClassificationColumns::default(),
             None,
         )?;
         format!(
-            " AND NOT EXISTS(SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience ca WHERE ca.classification_id=label.value AND ((ca.principal_kind='user' AND ca.principal_id=?6) OR (ca.principal_kind='group' AND ca.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?6)))))"
+            " AND NOT EXISTS(SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience ca WHERE ca.classification_id=label.value AND ((ca.principal_kind='user' AND ca.principal_id=?10) OR (ca.principal_kind='group' AND ca.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?10)))))"
         )
     } else {
         String::new()
@@ -1214,7 +1579,7 @@ fn stored_revisions(
         EXISTS(SELECT 1 FROM {store} e WHERE e.source_type='memory' AND e.source_id=m.id AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id
           AND e.content_hash IN (m.content_hash,m.content_hash||':'||m.scope) AND typeof(e.vector)='blob' AND e.dimensions>0 AND length(e.vector)=4*e.dimensions) AS embedded
         FROM memories m WHERE m.agent_id=?1 AND m.project IS ?2 AND m.compartment_id IS ?3 AND COALESCE(m.visibility,'global')=?4 AND m.scope IS ?5
-          AND (COALESCE(m.visibility,'global')='global' OR ?7 OR m.author_user_id=?6) AND m.is_deleted=0
+          AND (COALESCE(m.visibility,'global')='global' OR ?7 OR m.author_user_id IS ?6) AND m.is_deleted=0
           AND {predicate}{labels} ORDER BY m.id LIMIT {limit}"),Params::Positional(&params))
 }
 
@@ -1229,7 +1594,7 @@ fn opaque_author_replay(
         return Ok(None);
     };
     let prior=tx.query("SELECT id FROM memories WHERE agent_id=?1 AND project IS ?2 AND COALESCE(visibility,'global')=?3 AND scope IS ?4
-        AND idempotency_key=?5 AND author_user_id=?6 AND is_deleted=0 ORDER BY id LIMIT 1",Params::Positional(&[
+        AND idempotency_key=?5 AND author_user_id IS ?6 AND is_deleted=0 ORDER BY id LIMIT 1",Params::Positional(&[
         scope.agent_id.as_str().into(),text(scope.project.as_deref()),partition.visibility.into(),text(partition.memory_scope),key.into(),user.into(),
     ]))?;
     Ok(row_text(&prior, "id").map(|id| MemoryRevision {
@@ -1718,6 +2083,7 @@ fn mutation_rows(
     columns: &str,
 ) -> Result<crate::Rows> {
     let audience = actor.and_then(|actor| actor.audience_user());
+    let author = actor.and_then(|actor| actor.write_author_user_id());
     let local = actor.is_none_or(|actor| actor.local());
     let labels = if audience.is_some() {
         crate::read_scope::in_flight_classification_labels_sql(
@@ -1730,13 +2096,13 @@ fn mutation_rows(
     };
     tx.query(&format!("SELECT {columns} FROM memories m WHERE m.id=?1 AND length(trim(m.agent_id))>0 AND (?2 IS NULL OR m.agent_id=?2)
         AND (NOT ?8 OR m.project IS ?3) AND (NOT ?7 OR m.compartment_id IS ?4)
-        AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?5 OR m.author_user_id=?6)
+        AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?5 OR m.author_user_id IS ?9)
         AND NOT EXISTS (SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS (SELECT 1 FROM classification_audience a
           WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?6)
           OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?6)))))"), Params::Positional(&[
         id.into(),text(filter.agent_id),text(filter.project.flatten()),nullable_compartment(filter.compartment_id.flatten()),
         i64::from(local).into(),text(audience.flatten()),i64::from(filter.compartment_id.is_some()).into(),
-        i64::from(filter.project.is_some()).into(),
+        i64::from(filter.project.is_some()).into(),text(author),
     ]))
 }
 
@@ -1823,6 +2189,41 @@ fn store_history_at(
         &entry.memory_id,
     )?;
     Ok(ChangedRows { changed: 1 })
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceRepairAudit {
+    pub repair_action: String,
+    pub audit: JobRepairAudit,
+    pub affected: u64,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub audit_request_id: Option<String>,
+}
+
+pub(crate) fn workspace_repair_audit(
+    tx: &mut Tx<'_>,
+    now: &str,
+    input: &WorkspaceRepairAudit,
+) -> Result<ChangedRows> {
+    let now = timestamp(now)?;
+    let actor_type = match input.audit.actor_type {
+        JobRepairActor::Operator => "operator",
+        JobRepairActor::Agent => "agent",
+        JobRepairActor::Daemon => "daemon",
+    };
+    let rows = tx.execute("INSERT INTO memory_history(id,memory_id,event,changed_by,reason,metadata,created_at,actor_type,request_id)
+        VALUES(lower(hex(randomblob(16))),'system','none',?1,?2,json_object('repairAction',?3,'affected',?4,'message',?5),?6,?7,?8)",Params::Positional(&[
+        input.audit.actor.as_str().into(),input.audit.reason.as_str().into(),input.repair_action.as_str().into(),
+        i64::try_from(input.affected).map_err(|_| Error::Invalid("Invalid repair count".into()))?.into(),
+        input.message.as_str().into(),now.into(),actor_type.into(),text(input.audit_request_id.as_deref()),
+    ]))?;
+    Ok(ChangedRows {
+        changed: rows.changes as u32,
+    })
 }
 
 fn append_history(tx: &mut Tx<'_>, permit: &Permit, entry: &MemoryHistory) -> Result<ChangedRows> {
@@ -2899,6 +3300,23 @@ fn apply_proposal_effect(
 ) -> Result<MemoryRevision> {
     let changed_by = "dreaming";
     match input {
+        ProposalMemoryEffect::AttributeAuthor {
+            memory_id,
+            proposal_id,
+        } => {
+            let scope = permit.scope()?;
+            let row = tx.query("UPDATE memories AS m SET author_user_id=p.author_user_id
+                FROM ontology_proposals p WHERE m.id=?1 AND p.id=?2 AND m.agent_id=?3 AND p.agent_id=?3
+                 AND m.project IS ?4 AND m.compartment_id IS ?5 AND p.compartment_id IS ?5
+                 AND m.memory_kind='derived' AND m.is_deleted=0 AND p.status='pending'
+                 AND EXISTS (SELECT 1 FROM entity_attributes a WHERE a.id=m.id AND a.memory_id=m.id
+                  AND a.proposal_id=p.id AND a.agent_id=?3 AND a.compartment_id IS ?5)
+                RETURNING id", Params::Positional(&[memory_id.as_str().into(),proposal_id.as_str().into(),scope.agent_id.as_str().into(),text(scope.project.as_deref()),nullable_compartment(scope.compartment_id)]))?;
+            if row.is_empty() {
+                return Err(Error::AuthorityChanged);
+            }
+            revision(&fetch_mutation_row(tx, permit, memory_id, true)?, 0)
+        }
         ProposalMemoryEffect::Materialize {
             attribute_id,
             insert,
@@ -2939,47 +3357,61 @@ fn apply_proposal_effect(
         ProposalMemoryEffect::Archive {
             attribute_id,
             memory,
+        } => {
+            semantic_revision(tx, permit, memory, attribute_id)?;
+            let outcome = forget(
+                tx,
+                permit,
+                &ForgetMemoryPayload {
+                    memory: MemoryCondition {
+                        id: memory.id.clone(),
+                        version: Some(memory.version),
+                    },
+                    changed_by: changed_by.into(),
+                    reason: "Semantic claim archived".into(),
+                    force: None,
+                    preserve_pinned_derived: None,
+                },
+            )?;
+            if !matches!(outcome.status.as_str(), "deleted" | "already_deleted") {
+                return Err(Error::Conflict(outcome.status));
+            }
+            revision(&fetch_mutation_row(tx, permit, &memory.id, true)?, 0)
         }
-        | ProposalMemoryEffect::Restore {
+        ProposalMemoryEffect::Restore {
             attribute_id,
             memory,
+            changed_by,
+            reason,
+            pass_id,
         } => {
             let row = semantic_revision(tx, permit, memory, attribute_id)?;
             let id = &memory.id;
-            if matches!(input, ProposalMemoryEffect::Archive { .. }) {
-                let outcome = forget(
+            let changed_by = changed_by.as_deref().unwrap_or("dreaming");
+            let reason = reason.as_deref().unwrap_or("Semantic claim restored");
+            authorize_condition(permit, id, changed_by, Some(reason))?;
+            if let Some(pass) = pass_id {
+                crate::isolation_classifications::check_memory_pass_in_tx(
                     tx,
-                    permit,
-                    &ForgetMemoryPayload {
-                        memory: MemoryCondition {
-                            id: id.clone(),
-                            version: Some(memory.version),
-                        },
-                        changed_by: changed_by.into(),
-                        reason: "Semantic claim archived".into(),
-                        force: None,
-                        preserve_pinned_derived: None,
-                    },
+                    id,
+                    &permit.scope()?.agent_id,
+                    pass,
                 )?;
-                if !matches!(outcome.status.as_str(), "deleted" | "already_deleted") {
-                    return Err(Error::Conflict(outcome.status));
-                }
-            } else if row_int(&row, "is_deleted") == Some(1)
-                || row_text(&row, "superseded_by").is_some()
-            {
+            }
+            if row_int(&row, "is_deleted") == Some(1) || row_text(&row, "superseded_by").is_some() {
                 tx.execute("UPDATE memories SET is_deleted=0,deleted_at=NULL,superseded_by=NULL,superseded_at=NULL,superseded_reason=NULL,updated_at=?2,updated_by=?3,version=version+1 WHERE id=?1",Params::Positional(&[id.as_str().into(),permit.now().into(),changed_by.into()]))?;
                 let mut entry = history(
                     id,
                     HistoryEvent::Recovered,
                     changed_by,
-                    Some("Semantic claim restored"),
+                    Some(reason),
                     serde_json::json!({"previousSupersededBy":row_text(&row,"superseded_by")}),
                 );
                 entry.new_content = row_text(&row, "content").map(str::to_owned);
+                entry.pass_id.clone_from(pass_id);
                 store_history(tx, permit, &entry, "recovered")?;
             }
-            let updated = fetch_mutation_row(tx, permit, id, true)?;
-            revision(&updated, 0)
+            revision(&fetch_mutation_row(tx, permit, id, true)?, 0)
         }
     }
 }
@@ -3054,6 +3486,15 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         "memory_write",
         authorize_apply_embedding,
         apply_embedding
+    ),
+    domain_registration!(
+        Write,
+        DomainWriteOperation,
+        StageMemoryEmbeddings,
+        ChangedRows,
+        "memory_write",
+        authorize_stage_embeddings,
+        stage_embeddings_in_tx
     ),
     domain_registration!(
         Write,

@@ -92,26 +92,6 @@ export function syncVecDeleteBySourceId(db: WriteDb, sourceType: string, sourceI
 		);
 	} catch {}
 }
-export function syncVecDeleteBySourceExceptHash(
-	db: WriteDb,
-	sourceType: string,
-	sourceId: string,
-	keepContentHash: string,
-): void {
-	invalidateUmapCache(db);
-	const table = activeVecTable(db);
-	if (table === null) return;
-	try {
-		const rows = db
-			.prepare("SELECT id FROM embeddings WHERE source_type = ? AND source_id = ? AND content_hash <> ?")
-			.all(sourceType, sourceId, keepContentHash) as Array<{ id: string }>;
-		if (rows.length === 0) return;
-		deleteCompartmentVectors(
-			db,
-			rows.map((row) => row.id),
-		);
-	} catch {}
-}
 export function resolveWriteCompartmentParameterInTx(
 	db: WriteDb,
 	value: Extract<import("./protocol").DbOwnerParameter, { readonly type: "compartment" }>,

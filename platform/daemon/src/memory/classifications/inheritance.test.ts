@@ -6,7 +6,7 @@ import { executeClassificationJob } from "./classifications";
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import * as shards from "../../../../core/src/compartment-shards";
 import { classificationFixture, currentClassificationFixture } from "./test-support/classification-fixture.test";
-import { txIngestEnvelope, txModifyMemory, txSupersedeMemory } from "../transactions";
+import { txIngestEnvelope, txModifyMemory, txSupersedeMemory } from "../../../test-support/memory-fixture";
 import { commitCompletedTranscriptBatchInTx } from "../../transcripts/import/commit";
 import { upsertMemoryArtifactInTx } from "../../sources/lifecycle/memory-lineage";
 import { writeSessionTranscriptRow } from "../../transcripts/store/session-transcripts";
@@ -145,16 +145,14 @@ test("A14 embedding hashes coexist for separate classified evidence parents", ()
 	]);
 	db.prepare("UPDATE memories SET content_hash='edit-target' WHERE id='m'").run();
 	expect(
-		db.transaction(() =>
-			txModifyMemory(db, {
-				memoryId: "visible",
-				patch: { content: "private secret", contentHash: "edit-target" },
-				reason: "edit",
-				changedBy: "alice",
-				changedAt: "now",
-				ctx: { readScope: "internal", author: { userId: "alice", credential: "session:alice" } },
-			}),
-		)(),
+		txModifyMemory(db, {
+			memoryId: "visible",
+			patch: { content: "private secret", contentHash: "edit-target" },
+			reason: "edit",
+			changedBy: "alice",
+			changedAt: "now",
+			ctx: { readScope: "internal", author: { userId: "alice", credential: "session:alice" } },
+		}),
 	).toMatchObject({ status: "updated" });
 	db.close();
 });
@@ -238,17 +236,15 @@ test("modifying a classified memory labels the replacement embedding before its 
 	const compartment = shards.compartmentForWrite(db, { agentId: "default", memoryId: "m" });
 	db.prepare("UPDATE memories SET compartment_id=? WHERE id='m'").run(compartment);
 	expect(
-		db.transaction(() =>
-			txModifyMemory(db, {
-				ctx: { readScope: "internal", author: { userId: "alice", credential: "session:alice" } },
-				memoryId: "m",
-				patch: { content: "updated secret", contentHash: "updated-hash" },
-				reason: "edit",
-				changedBy: "alice",
-				changedAt: "now",
-				embeddingVector: [1, 0, 0],
-			}),
-		)(),
+		txModifyMemory(db, {
+			ctx: { readScope: "internal", author: { userId: "alice", credential: "session:alice" } },
+			memoryId: "m",
+			patch: { content: "updated secret", contentHash: "updated-hash" },
+			reason: "edit",
+			changedBy: "alice",
+			changedAt: "now",
+			embeddingVector: [1, 0, 0],
+		}),
 	).toMatchObject({ status: "updated" });
 	expect(db.prepare("SELECT agent_id,compartment_id FROM embeddings WHERE source_id='m'").get()).toEqual({
 		agent_id: "default",

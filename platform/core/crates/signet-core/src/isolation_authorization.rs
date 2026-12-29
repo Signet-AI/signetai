@@ -19,6 +19,7 @@ pub enum AuthorityKind {
 pub struct Authority {
     kind: AuthorityKind,
     user_id: Option<String>,
+    legacy_author_user_id: Option<String>,
     credential: String,
     role: IsolationRole,
     permissions: Vec<IsolationPermission>,
@@ -41,6 +42,10 @@ impl Authority {
 
     pub fn user_id(&self) -> Option<&str> {
         self.user_id.as_deref()
+    }
+
+    pub fn write_author_user_id(&self) -> Option<&str> {
+        self.legacy_author_user_id.as_deref().or(self.user_id())
     }
 
     pub fn credential(&self) -> &str {
@@ -323,6 +328,7 @@ fn legacy_authority(
     Ok(Authority {
         kind: AuthorityKind::Legacy,
         user_id: None,
+        legacy_author_user_id: None,
         credential: credential_text(credential, id),
         role,
         permissions: permissions
@@ -853,6 +859,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
     Ok(Authority {
         kind: AuthorityKind::User,
         user_id: Some(user_id.into()),
+        legacy_author_user_id: None,
         credential: credential_text(claims.credential, credential_id),
         role: narrower(claims.role, stored_role),
         permissions: claims
@@ -897,6 +904,7 @@ fn job_authority(tx: &mut Tx<'_>, job_id: &str, agent_id: &str) -> Result<Author
     Ok(Authority {
         kind: AuthorityKind::SystemJob,
         user_id: None,
+        legacy_author_user_id: None,
         credential: format!("job:{job_id}"),
         role: IsolationRole::Agent,
         permissions: Vec::new(),
@@ -918,6 +926,7 @@ fn host_authority(
     Ok(Authority {
         kind,
         user_id: None,
+        legacy_author_user_id: None,
         credential,
         role: IsolationRole::Admin,
         permissions: role_permissions(IsolationRole::Admin, compliance),
@@ -957,19 +966,27 @@ pub fn require_principal_in_tx(
         )),
         IsolationPrincipal::Legacy {
             credential,
+            author_user_id,
             role,
             permissions,
             bound_agent_id,
             allowed_projects,
-        } => legacy_authority(
-            tx,
-            credential,
-            *role,
-            permissions,
-            bound_agent_id.as_deref(),
-            allowed_projects.as_deref(),
-            now,
-        ),
+        } => {
+            if author_user_id.is_some() && credential.kind != IsolationCredentialKind::Token {
+                return Err(unauthorized());
+            }
+            let mut authority = legacy_authority(
+                tx,
+                credential,
+                *role,
+                permissions,
+                bound_agent_id.as_deref(),
+                allowed_projects.as_deref(),
+                now,
+            )?;
+            authority.legacy_author_user_id.clone_from(author_user_id);
+            Ok(authority)
+        }
         IsolationPrincipal::User {
             user_id,
             credential,

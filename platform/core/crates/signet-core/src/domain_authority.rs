@@ -925,6 +925,7 @@ fn authorize_write(
                     op,
                     DomainOperation::RetireLegacyExtraction
                         | DomainOperation::SetMemoryEmbeddingModel
+                        | DomainOperation::StageMemoryEmbeddings
                         | DomainOperation::RequeueQuarantinedCaptures
                 ))
             {
