@@ -1071,10 +1071,9 @@ Apply a batch of cited ontology operations for an external Dreaming agent.
 | `actor` | string | Default: `x-signet-actor` header, then `dreaming-agent` |
 
 Each operation has `operation`, `payload`, `reason` (or `rationale`),
-`evidence`, `provenance`, `confidence` (0–1), and `risk`. Archives and merges
-take `provenance`: `attention:<id>` for a pending flag, or `attention:$<index>`
-for a flag earlier in the same batch. In organization mode, provenance is only
-accepted inside a Dreaming pass. Each operation must match one of the
+`evidence`, `provenance`, `confidence` (0–1), and `risk`. See
+**Provenance by operation** below for which operations take `provenance`.
+Each operation must match one of the
 operation schemas listed under `apply_ontology_ops` in
 [`GET /api/dream/tools`](#get-apidreamtools).
 
@@ -1125,11 +1124,11 @@ response's `items` cover the prefix; an item there with `ok: false` and
 **Provenance by operation.** Content operations (claims, entities, entity
 aliases including `archive_entity_alias`, links) need exact-quote evidence
 from a canonical episodic source. `merge_aspects` and `rename_aspect` need only
-a `reason`. Send other archives and entity merges through the
+a `reason`. Other archives and entity merges need `provenance` set to a hygiene
+attention item: `attention:<uuid>`, or `attention:$<index>` for a flag earlier
+in the same batch. In organization mode, send those through the
 `apply_ontology_ops` capability of
-[`POST /api/dream/tools/:capability`](#post-apidreamtoolscapability), with
-`provenance` set to a hygiene attention item (`attention:$<index>` or
-`attention:<uuid>`). An entity holds at most
+[`POST /api/dream/tools/:capability`](#post-apidreamtoolscapability). An entity holds at most
 `memory.pipelineV2.traversal.maxWriteAspectsPerEntity` aspects (default 20).
 
 **Claim time.** `add_claim_value`, `set_claim_value`, and

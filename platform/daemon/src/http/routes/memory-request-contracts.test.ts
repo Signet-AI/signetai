@@ -96,6 +96,24 @@ test("remember keeps accepting absent, null, and numeric string importance", asy
 	expect(await count("SELECT COUNT(*) AS n FROM memories WHERE importance = 0.25")).toBe(1);
 });
 
+test("both edit routes refuse importance with trailing text and change nothing", async () => {
+	const [id] = await seedMemories(1);
+	const edit = async (importance: string) => {
+		const single = await app.request(`/api/memory/${id}`, {
+			method: "PATCH",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ importance, reason: "correct importance" }),
+		});
+		const batch = await post("/api/memory/modify", { reason: "correct importance", patches: [{ id, importance }] });
+		return { single: single.status, batch: batch.body };
+	};
+	const unchanged = "SELECT COUNT(*) AS n FROM memories WHERE version = 1 AND importance <> 0.25";
+	expect(await edit("0.25garbage")).toMatchObject({ single: 400, batch: { results: [{ status: "invalid_request" }] } });
+	expect(await count(unchanged)).toBe(1);
+	expect(await edit("0.25")).toMatchObject({ single: 200 });
+	expect(await count("SELECT COUNT(*) AS n FROM memories WHERE importance = 0.25")).toBe(1);
+});
+
 test("batch forget deletes every listed id, not only the first 20", async () => {
 	const ids = await seedMemories(30);
 	const preview = await post("/api/memory/forget", { ids });
