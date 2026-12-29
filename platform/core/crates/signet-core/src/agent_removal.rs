@@ -42,8 +42,16 @@ const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
     ("memories", "memories", "agent_id=?1"),
     ("session_transcripts", "session_transcripts", "agent_id=?1"),
     ("agents", "agents", "id=?1"),
-    ("hook_transcript_uploads", "hook_transcript_uploads", "agent_id=?1"),
-    ("hook_transcript_receipts", "hook_transcript_receipts", "agent_id=?1"),
+    (
+        "hook_transcript_uploads",
+        "hook_transcript_uploads",
+        "agent_id=?1",
+    ),
+    (
+        "hook_transcript_receipts",
+        "hook_transcript_receipts",
+        "agent_id=?1",
+    ),
 ];
 
 fn agent_only<'a>(permit: &'a Permit<'_>) -> Result<&'a str> {
@@ -314,7 +322,8 @@ fn authorize_begin(tx: &mut Tx<'_>, permit: &Permit, input: &BeginAgentPurgePayl
         Params::Positional(&[agent.into()]),
     )?;
     if let Some(job) = fenced.first("job_id").and_then(Value::as_str) {
-        if input.remove_roster && job == format!("legacy-archive:{agent}")
+        if input.remove_roster
+            && job == format!("legacy-archive:{agent}")
             && fenced.first("phase").and_then(Value::as_str) == Some("fenced")
         {
             return Ok(());
@@ -1219,7 +1228,15 @@ fn purge_scoped_reference_page(
             Params::Positional(&[agent.into(), i64::from(limit).into()]),
         )?.changes;
         if removed != 0 {
-            return set_progress(tx, permit, status, "references", PurgePhase::References, Some(format!("reference:{table}")), None);
+            return set_progress(
+                tx,
+                permit,
+                status,
+                "references",
+                PurgePhase::References,
+                Some(format!("reference:{table}")),
+                None,
+            );
         }
     }
     if purge_agent_keys(tx, agent, limit)? {
@@ -1436,40 +1453,81 @@ fn require_no_foreign_graph_dependents(
 }
 
 fn purge_board_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&'static str>> {
-    if !tx.query(
-        "SELECT 1 WHERE EXISTS (
-           SELECT 1 FROM board_threads t JOIN board_posts p ON p.thread_id=t.id
-           WHERE (t.author_agent_id=?1 AND p.author_agent_id<>?1) OR (p.author_agent_id=?1 AND t.author_agent_id<>?1)
-         ) OR EXISTS (
-           SELECT 1 FROM board_posts p JOIN board_projection_recipients r ON r.post_id=p.id
-           WHERE p.author_agent_id=?1 AND r.recipient_agent_id<>?1
-         ) OR EXISTS (
-           SELECT 1 FROM board_topics b JOIN board_threads t ON t.topic_slug=b.slug
-           WHERE b.created_by_agent_id=?1 AND t.author_agent_id<>?1
-         )",
-        Params::Positional(&[agent.into()]),
-    )?.is_empty() {
-        return Err(Error::Conflict("Agent has shared board evidence that requires scoped retirement".into()));
-    }
+    let args = [agent.into(), i64::from(limit).into()];
     for (table, owner) in [
         (
             "memory_artifacts",
-            "agent_id=?1 AND source_kind='board_post'",
+            "source_kind='board_post' AND (agent_id=?1 OR EXISTS(SELECT 1 FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE (p.author_agent_id=?1 OR t.author_agent_id=?1) AND memory_artifacts.source_path='signet-board://thread/'||t.id||'/post/'||p.id))",
         ),
-        ("board_projection_recipients", "recipient_agent_id=?1"),
+        (
+            "board_projection_recipients",
+            "recipient_agent_id=?1 OR EXISTS(SELECT 1 FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.id=post_id AND (p.author_agent_id=?1 OR t.author_agent_id=?1))",
+        ),
         ("board_reads", "agent_id=?1"),
         ("board_notices", "agent_id=?1"),
         (
             "board_thread_tags",
             "thread_id IN (SELECT id FROM board_threads WHERE author_agent_id=?1)",
         ),
-        ("board_posts", "author_agent_id=?1"),
-        ("board_threads", "author_agent_id=?1"),
-        ("board_topics", "created_by_agent_id=?1"),
     ] {
         let changed = tx.execute(
             &format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {owner} LIMIT ?2)"),
-            Params::Positional(&[agent.into(), i64::from(limit).into()]),
+            Params::Positional(&args),
+        )?.changes;
+        if changed != 0 {
+            return Ok(Some(table));
+        }
+    }
+    let posts = tx.query(
+        "DELETE FROM board_posts WHERE rowid IN (SELECT rowid FROM board_posts WHERE author_agent_id=?1 LIMIT ?2) RETURNING thread_id",
+        Params::Positional(&args),
+    )?;
+    if !posts.is_empty() {
+        let threads: std::collections::BTreeSet<_> = (0..posts.len())
+            .map(|index| {
+                posts
+                    .value(index, "thread_id")
+                    .and_then(Value::as_str)
+                    .ok_or(Error::AuthorityChanged)
+            })
+            .collect::<Result<_>>()?;
+        for thread in threads {
+            tx.execute(
+                "UPDATE board_threads SET post_count=(SELECT COUNT(*) FROM board_posts WHERE thread_id=?1),last_post_at=COALESCE((SELECT MAX(created_at) FROM board_posts WHERE thread_id=?1),created_at) WHERE id=?1",
+                Params::Positional(&[thread.into()]),
+            )?;
+        }
+        return Ok(Some("board_posts"));
+    }
+    for (table, owner, empty, redact) in [
+        (
+            "board_threads",
+            "author_agent_id=?1",
+            "NOT EXISTS(SELECT 1 FROM board_posts p WHERE p.thread_id=board_threads.id)",
+            "title='[removed]',author_session_key=NULL,author_harness=NULL,source_message_id=NULL,status='archived',pinned=0",
+        ),
+        (
+            "board_topics",
+            "created_by_agent_id=?1",
+            "NOT EXISTS(SELECT 1 FROM board_threads t WHERE t.topic_slug=board_topics.slug)",
+            "title=NULL,description=NULL",
+        ),
+    ] {
+        let changed = tx.execute(
+            &format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {owner} AND {empty} LIMIT ?2)"),
+            Params::Positional(&args),
+        )?.changes;
+        if changed != 0 {
+            return Ok(Some(table));
+        }
+        let retained = if table == "board_threads" {
+            "title IS NOT '[removed]' OR author_session_key IS NOT NULL OR author_harness IS NOT NULL OR source_message_id IS NOT NULL OR status<>'archived' OR pinned<>0"
+        } else {
+            "title IS NOT NULL OR description IS NOT NULL"
+        };
+        let changed = tx.execute(
+            &format!("UPDATE {table} SET {redact} WHERE rowid IN (SELECT rowid FROM {table} WHERE {owner} AND ({retained}) LIMIT ?2)"),
+            Params::Positional(&args),
         )?.changes;
         if changed != 0 {
             return Ok(Some(table));
