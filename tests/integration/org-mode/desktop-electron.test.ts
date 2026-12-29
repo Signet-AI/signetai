@@ -3,8 +3,9 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { LoginStore } from "@signet/sdk/node";
-import { OrgDaemon, repo, reservePort, terminateOwnedGroup } from "./daemon";
+import { OrgDaemon, repo, terminateOwnedGroup } from "./daemon";
 import { browser, id, record, request, success, text, until } from "./http";
+import { reservePort } from "../../support/reserve-port";
 
 class DesktopCdp {
 	private next = 0;

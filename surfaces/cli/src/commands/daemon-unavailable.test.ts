@@ -3,13 +3,12 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { reservePort } from "../../../../tests/support/reserve-port";
 
 const repo = join(import.meta.dir, "../../../..");
 
 test("daemon-backed commands exit 5 when the daemon is unavailable", async () => {
-	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null, { status: 404 }) });
-	const origin = server.url.origin;
-	server.stop(true);
+	const origin = `http://127.0.0.1:${await reservePort()}`;
 	const home = mkdtempSync(join(tmpdir(), "signet-daemon-unavailable-"));
 	try {
 		for (const args of [

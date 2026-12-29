@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { migrate, open, type CoreHandle } from "../../platform/core/binding/index.js";
 import { z } from "zod";
+import { reservePort } from "../support/reserve-port";
 
 const healthSchema = z.object({
 	pid: z.number(),
@@ -29,15 +29,6 @@ function alive(pid: number): boolean {
 		throw error;
 	}
 }
-async function unusedPort(): Promise<number> {
-	const server = createServer();
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("No fixture port");
-	await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
-	return address.port;
-}
-
 test("real daemon permanently retires stale writes while reads remain available", async () => {
 	const root = mkdtempSync(join(tmpdir(), "signet-epoch-"));
 	const workspace = join(root, "workspace");
@@ -51,7 +42,7 @@ test("real daemon permanently retires stale writes while reads remain available"
 		join(workspace, "agent.yaml"),
 		"version: 1\nconfigVersion: 9\nembedding:\n  provider: none\nharnesses: []\nauth:\n  mode: local\nmemory:\n  dreaming:\n    enabled: false\n  pipelineV2:\n    enabled: false\n    reranker:\n      enabled: false\n",
 	);
-	const port = await unusedPort();
+	const port = await reservePort();
 	const endpoint = `http://127.0.0.1:${port}`;
 	const env: NodeJS.ProcessEnv = {
 		...process.env,

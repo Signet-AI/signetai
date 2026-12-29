@@ -8,6 +8,7 @@ import { type Server, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { MIGRATIONS } from "../platform/core/binding/test/migrations/fixture.ts";
+import { reservePort } from "../tests/support/reserve-port";
 
 const root = join(import.meta.dir, "..");
 const enabled = process.env.SIGNET_NATIVE_EMBEDDING_SMOKE === "1";
@@ -52,19 +53,6 @@ function tempDir(): string {
 	const path = mkdtempSync(join(tmpdir(), "signet-native-embedding-smoke-"));
 	tempDirs.push(path);
 	return path;
-}
-
-async function freePort(): Promise<number> {
-	const server = createServer();
-	await new Promise<void>((resolve, reject) => {
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", resolve);
-	});
-	const address = server.address();
-	if (address === null || typeof address === "string") throw new Error("failed to allocate smoke-test port");
-	const port = address.port;
-	await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
-	return port;
 }
 
 async function waitForHealth(origin: string, child: ChildProcessWithoutNullStreams): Promise<void> {
@@ -536,7 +524,7 @@ describe("compiled native embedding runtime", () => {
 				"version: 1\nschema: signet/v1\nagent:\n  name: Native Release Smoke\nharnesses:\n  - hermes-agent\nmemory:\n  database: memory/memories.db\n  pipelineV2:\n    enabled: false\nembedding:\n  provider: none\n",
 			);
 
-			const port = await freePort();
+			const port = await reservePort();
 			const origin = `http://127.0.0.1:${port}`;
 			const daemonEnv: NodeJS.ProcessEnv = {
 				...process.env,
@@ -611,7 +599,7 @@ describe("compiled native embedding runtime", () => {
 				"version: 1\nschema: signet/v1\nagent:\n  name: Native Embedding Smoke\nmemory:\n  database: memory/memories.db\n  pipelineV2:\n    enabled: false\nembedding:\n  provider: native\n  model: nomic-embed-text-v1.5\n  dimensions: 768\n",
 			);
 
-			const port = await freePort();
+			const port = await reservePort();
 			const origin = `http://127.0.0.1:${port}`;
 			const child = spawn(binary, [], {
 				env: {
@@ -686,7 +674,7 @@ describe("compiled native embedding runtime", () => {
 				join(workspace, "agent.yaml"),
 				"version: 1\nschema: signet/v1\nagent:\n  name: Native Embedding Isolation Smoke\nmemory:\n  database: memory/memories.db\n  pipelineV2:\n    enabled: false\nembedding:\n  provider: native\n  model: nomic-embed-text-v1.5\n  dimensions: 768\n",
 			);
-			const [port, blackhole] = await Promise.all([freePort(), blackholeOrigin()]);
+			const [port, blackhole] = await Promise.all([reservePort(), blackholeOrigin()]);
 			const origin = `http://127.0.0.1:${port}`;
 			const child = spawn(binary, [], {
 				env: {
@@ -745,7 +733,7 @@ describe("compiled native OAuth sign-in", () => {
 				join(workspace, "agent.yaml"),
 				"version: 1\nschema: signet/v1\nagent:\n  name: Native OAuth Smoke\nmemory:\n  database: memory/memories.db\n  pipelineV2:\n    enabled: false\nembedding:\n  provider: none\n",
 			);
-			const port = await freePort();
+			const port = await reservePort();
 			const origin = `http://127.0.0.1:${port}`;
 			const child = spawn(binary, [], {
 				env: {

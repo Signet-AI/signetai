@@ -1,31 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomInt } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildHermeticEnvironment } from "../../../scripts/run-hermetic-tests";
 import { CURRENT_CONFIG_VERSION } from "../../../platform/core/src/workspace";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import { record, request, until } from "./http";
+import { reservePort } from "../../support/reserve-port";
 
 export const repo = resolve(import.meta.dir, "../../..");
-const belowEphemeralRange = { min: 20_000, max: 32_768 };
-async function available(port: number): Promise<boolean> {
-	return new Promise((accept) => {
-		const server = createServer();
-		server.once("error", () => accept(false));
-		server.listen(port, "127.0.0.1", () => server.close(() => accept(true)));
-	});
-}
-export async function reservePort(): Promise<number> {
-	for (let attempt = 0; attempt < 100; attempt++) {
-		const port = randomInt(belowEphemeralRange.min, belowEphemeralRange.max);
-		if (await available(port)) return port;
-	}
-	throw new Error("No free port below the ephemeral range");
-}
 interface Proc {
 	pid: number;
 	ppid: number;

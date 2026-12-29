@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { reservePort } from "../../../../tests/support/reserve-port";
 
 const RUNTIME = join(import.meta.dir, "runtime.ts");
 const LAUNCH_SPEC = join(import.meta.dir, "daemon-launch-spec.ts");
@@ -66,18 +66,6 @@ interface Fixture {
 const roots: string[] = [];
 const children: ChildProcess[] = [];
 
-async function freePort(): Promise<number> {
-	return await new Promise((resolve, reject) => {
-		const server = createServer();
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const address = server.address();
-			if (address === null || typeof address === "string") return reject(new Error("no ephemeral port"));
-			server.close((error) => (error ? reject(error) : resolve(address.port)));
-		});
-	});
-}
-
 function launches(workspace: string): { readonly pid: number; readonly port: number }[] {
 	const path = join(workspace, "launches");
 	if (!existsSync(path)) return [];
@@ -115,7 +103,7 @@ async function fixture(manager: "direct" | "systemd-run"): Promise<Fixture> {
 			: `#!/bin/sh\nexec "${process.execPath}" "${root}/systemd-run.mjs" "$@"\n`,
 		{ mode: 0o755 },
 	);
-	const port = await freePort();
+	const port = await reservePort();
 	return {
 		root,
 		workspace,
