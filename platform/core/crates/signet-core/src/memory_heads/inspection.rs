@@ -61,11 +61,13 @@ pub fn is_owner_projection(tx: &mut Tx<'_>, input: Json) -> Result<Json> {
             classify_retirement(tx, &input.agent_id, &input.content)?.into(),
         ));
     }
-    Ok(Json::Bool(is_generated(
-        tx,
-        &input.agent_id,
-        &input.content,
-    )?))
+    let content = trim(&input.content);
+    if revision_marker().is_match(content) {
+        return Ok(Json::Bool(is_generated(tx, &input.agent_id, content)?));
+    }
+    Ok(Json::Bool(
+        classify_retirement(tx, &input.agent_id, content)? == "owned",
+    ))
 }
 
 #[derive(Serialize)]

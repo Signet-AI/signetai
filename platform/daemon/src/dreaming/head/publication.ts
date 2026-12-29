@@ -117,9 +117,7 @@ export function writeProjection(db: WriteDb, root: string, { agentId, revision, 
 				}
 				if (offset !== info.size || before !== stamp(old)) throw new Error("MEMORY.md changed during inspection");
 				const existing = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, offset));
-				if (
-					coreCall<string>(db, "head.isOwnerProjection", { agentId, content: existing, retirement: true }) !== "owned"
-				)
+				if (!coreCall<boolean>(db, "head.isOwnerProjection", { agentId, content: existing }))
 					throw new Error("User-authored MEMORY.md preserved; remove or move it to allow generated projection");
 				if (existing === projection) {
 					fsyncSync(old);
