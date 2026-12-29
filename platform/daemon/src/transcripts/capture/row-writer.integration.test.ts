@@ -459,7 +459,7 @@ test("random live turns, late prompts and snapshots equal the string merge", asy
 	const turn = (role: "user" | "assistant"): TranscriptTurn => ({ role, content: pick() });
 	const sequences = Number(process.env.SIGNET_TURN_SEQUENCES) || 60;
 	let filledInPlace = 0;
-	let changedPlans = 0;
+	let invalidatedPlans = 0;
 	for (let sequence = 0; sequence < sequences; sequence++) {
 		const target = { agentId: "agent-a", sessionKey: `random-${sequence}` };
 		const canonical: (TranscriptTurn | { late: TranscriptTurn })[] = [];
@@ -501,25 +501,23 @@ test("random live turns, late prompts and snapshots equal the string merge", asy
 					...Array.from({ length: 1 + rand(2) }, () => turn(rand(2) ? "user" : "assistant")),
 					...(rand(2) ? own.slice(cut) : []),
 				]);
-				const interruptions = rand(3);
+				const wanted = rand(3);
+				let landed = 0;
 				let publishes = 0;
 				rows.intercept(async (request) => {
-					if (!isPublish(request) || publishes++ >= interruptions) return;
-					const hook = publishes;
-					rows.intercept(undefined);
+					if (!isPublish(request)) return;
+					publishes++;
+					if (landed === wanted) return;
+					landed++;
+					const hook = rows.pause();
 					await append([turn("assistant"), turn("user")]);
-					publishes = hook;
-					if (hook < interruptions) rows.intercept(resume);
+					rows.intercept(hook);
 				});
-				const resume = async (request: Parameters<typeof isPublish>[0]) => {
-					if (!isPublish(request) || publishes++ >= interruptions) return;
-					rows.intercept(undefined);
-					await append([turn("assistant"), turn("user")]);
-				};
 				const job = await rows.addJob(target, "snapshot");
 				expect(await rows.snapshot(job, incoming)).toBe("stored");
 				rows.intercept(undefined);
-				changedPlans += Number(publishes > 0);
+				expect(publishes).toBe(wanted + 1);
+				invalidatedPlans += publishes - 1;
 				text = mergeTranscriptContent(text, incoming);
 			}
 			history.push(text);
@@ -529,5 +527,5 @@ test("random live turns, late prompts and snapshots equal the string merge", asy
 		}
 	}
 	expect(filledInPlace).toBeGreaterThan(0);
-	expect(changedPlans).toBeGreaterThan(0);
+	expect(invalidatedPlans).toBeGreaterThan(0);
 }, 600_000);
