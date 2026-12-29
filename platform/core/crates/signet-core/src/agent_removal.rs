@@ -14,6 +14,8 @@ use crate::memory_heads::{
 use crate::{Error, Params, Result, Value};
 
 const OWNED_RELATIONS: &str = "agent_id=?1 OR (agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))";
+const MANAGED_IMPORT_PROJECTION: &str =
+    "source_id IS NOT NULL AND source_kind GLOB 'source_import_*'";
 
 const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
     ("fts_shard_keys", "fts_shard_keys", "agent_id=?1"),
@@ -1386,6 +1388,12 @@ fn purge_scoped_reference_page(
             None,
         );
     }
+    if tx.execute(
+        &format!("DELETE FROM memory_artifacts WHERE rowid IN (SELECT rowid FROM memory_artifacts WHERE agent_id=?1 AND {MANAGED_IMPORT_PROJECTION} LIMIT ?2)"),
+        Params::Positional(&[agent.into(), i64::from(limit).into()]),
+    )?.changes != 0 {
+        return set_progress(tx, permit, status, "references", PurgePhase::References, Some("reference:memory_artifacts".into()), None);
+    }
     if tx.fts_purge_agent_page(agent, limit)? {
         return set_progress(
             tx,
@@ -1576,7 +1584,7 @@ fn validate_purge_dependencies(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
     let external = crate::memory_lineage::EXTERNAL_SOURCE_FILE_PROJECTION;
     if !tx.query(
         &format!("SELECT 1 FROM memory_artifacts a WHERE a.agent_id=?1 AND a.source_kind<>'board_post'
-         AND NOT (a.source_id IS NOT NULL AND ({external})) AND NOT (
+         AND NOT (a.source_id IS NOT NULL AND ({external})) AND NOT ({MANAGED_IMPORT_PROJECTION}) AND NOT (
            a.source_kind IN ('transcript','summary','compaction','manifest') AND EXISTS(
              SELECT 1 FROM (
                SELECT session_key FROM session_transcripts WHERE agent_id=?1
