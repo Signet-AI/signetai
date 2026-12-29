@@ -257,10 +257,14 @@ fn erase_memory_at_depth(
             Params::Positional(&[id.into(), agent.into()]),
         )?;
         if attributes.len() > 256 {
-            return Err(Error::LimitExceeded("Too many memory attributes to purge".into()));
+            return Err(Error::LimitExceeded(
+                "Too many memory attributes to purge".into(),
+            ));
         }
         for row in &attributes.rows {
-            let attribute = row.first().and_then(Value::as_str)
+            let attribute = row
+                .first()
+                .and_then(Value::as_str)
                 .ok_or_else(|| Error::Invalid("Missing attribute ID".into()))?;
             purge_dependents(tx, permit, "attribute", attribute, depth + 1)?;
         }

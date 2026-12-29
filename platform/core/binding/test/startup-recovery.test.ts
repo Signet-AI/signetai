@@ -355,18 +355,23 @@ test("lease repair audits each nonempty page atomically with running totals", ()
 test("startup ACP recovery leaves fenced deliveries unchanged and recovers a writable peer", () => {
 	const handle = host();
 	const db = handle.connection();
-	const insert = db.prepare(`INSERT INTO cross_agent_messages(id,from_agent_id,to_agent_id,to_session_agent_id,message_type,content,delivery_path,delivery_status,created_at,expires_at,delivery_state,delivery_updated_at)
+	const insert =
+		db.prepare(`INSERT INTO cross_agent_messages(id,from_agent_id,to_agent_id,to_session_agent_id,message_type,content,delivery_path,delivery_status,created_at,expires_at,delivery_state,delivery_updated_at)
 		VALUES(?,?,?,?,'info','message','acp','queued','2026-12-01','2027-01-01','pending','2026-12-01T00:00:00.000Z')`);
 	insert.run("a-fenced-sender", "fenced", "peer", null);
 	insert.run("b-fenced-recipient", "peer", "fenced", null);
 	insert.run("c-fenced-session", "peer", null, "fenced");
 	insert.run("d-peer", "peer", "other", null);
-	db.prepare("INSERT INTO agents(id,name,created_at,updated_at,archived_at) VALUES ('fenced','fenced',?1,?1,?1)").run(now);
+	db.prepare("INSERT INTO agents(id,name,created_at,updated_at,archived_at) VALUES ('fenced','fenced',?1,?1,?1)").run(
+		now,
+	);
 	const read = () => db.prepare("SELECT * FROM cross_agent_messages WHERE id<>'d-peer' ORDER BY id").all();
 	const before = read();
 	const result = step(handle, "acp_deliveries", { cutoff: now, limit: 16 });
 	assert.equal(result.complete, true);
 	assert.equal(result.affected, 1);
 	assert.deepEqual(read(), before);
-	assert.deepEqual(db.prepare("SELECT delivery_state FROM cross_agent_messages WHERE id='d-peer'").get(), { delivery_state: "indeterminate" });
+	assert.deepEqual(db.prepare("SELECT delivery_state FROM cross_agent_messages WHERE id='d-peer'").get(), {
+		delivery_state: "indeterminate",
+	});
 });

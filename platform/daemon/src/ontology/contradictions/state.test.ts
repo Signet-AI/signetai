@@ -200,48 +200,66 @@ describe("persisted ontology contradictions", () => {
 	});
 
 	it("background memory status propagation skips a fenced agent without writing attributes or contradictions", async () => {
-	const attributeId = await seedContradiction();
-	getSyncDbAccessor().withWriteTx((db) => {
-		db.prepare("UPDATE memories SET is_deleted=1 WHERE id=(SELECT memory_id FROM entity_attributes WHERE id=?)").run(attributeId);
+		const attributeId = await seedContradiction();
+		getSyncDbAccessor().withWriteTx((db) => {
+			db.prepare("UPDATE memories SET is_deleted=1 WHERE id=(SELECT memory_id FROM entity_attributes WHERE id=?)").run(
+				attributeId,
+			);
 			db.prepare("DELETE FROM ontology_contradictions WHERE agent_id='owner'").run();
-		db.prepare("INSERT INTO agents(id,name,created_at,updated_at,archived_at) VALUES ('owner','owner',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").run();
+			db.prepare(
+				"INSERT INTO agents(id,name,created_at,updated_at,archived_at) VALUES ('owner','owner',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+			).run();
+		});
+		const snapshot = () =>
+			getSyncDbAccessor().withReadDb((db) => ({
+				attributes: db.prepare("SELECT * FROM entity_attributes WHERE agent_id='owner' ORDER BY id").all(),
+				contradictions: db.prepare("SELECT * FROM ontology_contradictions WHERE agent_id='owner' ORDER BY id").all(),
+			}));
+		const before = snapshot();
+		expect(await propagateMemoryStatus(getDbAccessor(), "owner")).toBe(0);
+		expect(snapshot()).toEqual(before);
 	});
-	const snapshot = () => getSyncDbAccessor().withReadDb((db) => ({
-		attributes: db.prepare("SELECT * FROM entity_attributes WHERE agent_id='owner' ORDER BY id").all(),
-		contradictions: db.prepare("SELECT * FROM ontology_contradictions WHERE agent_id='owner' ORDER BY id").all(),
-	}));
-	const before = snapshot();
-	expect(await propagateMemoryStatus(getDbAccessor(), "owner")).toBe(0);
-	expect(snapshot()).toEqual(before);
-});
 
 	it("fenced ontology weights do not decay or advance with FTS feedback", async () => {
 		const attributeId = await seedContradiction();
 		getSyncDbAccessor().withWriteTx((db) => {
 			db.prepare("UPDATE entity_aspects SET weight=0.8,updated_at='2020-01-01' WHERE agent_id='owner'").run();
 			db.prepare(`INSERT INTO session_memories(id,session_key,agent_id,memory_id,source,final_score,rank,was_injected,fts_hit_count,created_at)
-				SELECT 'fence-feedback','session','owner',memory_id,'fts_only',0,0,0,1,'2020-01-01' FROM entity_attributes WHERE id=?`).run(attributeId);
+				SELECT 'fence-feedback','session','owner',memory_id,'fts_only',0,0,0,1,'2020-01-01' FROM entity_attributes WHERE id=?`).run(
+				attributeId,
+			);
 			db.prepare("DELETE FROM ontology_contradictions WHERE agent_id='owner'").run();
-			db.prepare("INSERT INTO agents(id,name,created_at,updated_at,archived_at) VALUES ('owner','owner',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").run();
+			db.prepare(
+				"INSERT INTO agents(id,name,created_at,updated_at,archived_at) VALUES ('owner','owner',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+			).run();
 		});
-		const snapshot = () => getSyncDbAccessor().withReadDb((db) => db.prepare("SELECT * FROM entity_aspects WHERE agent_id='owner' ORDER BY id").all());
+		const snapshot = () =>
+			getSyncDbAccessor().withReadDb((db) =>
+				db.prepare("SELECT * FROM entity_aspects WHERE agent_id='owner' ORDER BY id").all(),
+			);
 		const before = snapshot();
 		expect(decayAspectWeights(getDbAccessor(), "owner", { decayRate: 0.1, minWeight: 0.1, staleDays: 30 })).toBe(0);
 		expect(snapshot()).toEqual(before);
-		expect(applyFtsOverlapFeedback(getDbAccessor(), "session", "owner", { delta: 0.1, minWeight: 0.1, maxWeight: 1 })).toEqual({
+		expect(
+			applyFtsOverlapFeedback(getDbAccessor(), "session", "owner", { delta: 0.1, minWeight: 0.1, maxWeight: 1 }),
+		).toEqual({
 			aspectsUpdated: 0,
 			totalFtsConfirmations: 0,
 		});
 		expect(snapshot()).toEqual(before);
 		getSyncDbAccessor().withWriteTx((db) => db.prepare("UPDATE agents SET archived_at=NULL WHERE id='owner'").run());
-		expect(decayAspectWeights(getDbAccessor(), "owner", { decayRate: 0.1, minWeight: 0.1, staleDays: 30 })).toBeGreaterThan(0);
-		expect(applyFtsOverlapFeedback(getDbAccessor(), "session", "owner", { delta: 0.1, minWeight: 0.1, maxWeight: 1 })).toEqual({
+		expect(
+			decayAspectWeights(getDbAccessor(), "owner", { decayRate: 0.1, minWeight: 0.1, staleDays: 30 }),
+		).toBeGreaterThan(0);
+		expect(
+			applyFtsOverlapFeedback(getDbAccessor(), "session", "owner", { delta: 0.1, minWeight: 0.1, maxWeight: 1 }),
+		).toEqual({
 			aspectsUpdated: 1,
 			totalFtsConfirmations: 1,
 		});
 	});
 
-it("reconciles when memory status propagation supersedes a competing claim", async () => {
+	it("reconciles when memory status propagation supersedes a competing claim", async () => {
 		const attributeId = await seedContradiction();
 		getDbAccessor().withWriteTx((db) => {
 			db.prepare(

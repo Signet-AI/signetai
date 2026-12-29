@@ -169,8 +169,12 @@ export function registerOrganizationRoutes(
 			return endpoint(async () => {
 				const p = user(c);
 				const id = c.req.param("id") ?? "";
-				const retired = path === "/api/org/agents/:id/purge" && p.permissions.has("admin") &&
-					p.boundAgentId === null && p.allowedProjects === null && (await retiredAgentPurgeTarget(id));
+				const retired =
+					path === "/api/org/agents/:id/purge" &&
+					p.permissions.has("admin") &&
+					p.boundAgentId === null &&
+					p.allowedProjects === null &&
+					(await retiredAgentPurgeTarget(id));
 				if (!retired) await requireVisibleAgent(p, id);
 				await next();
 				return c.res;
