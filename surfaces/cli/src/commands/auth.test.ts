@@ -385,3 +385,158 @@ test("device approval, profile and password commands call the dashboard's daemon
 		process.exitCode = 0;
 	}
 });
+
+const ssoProfile = (status: string, account: { canUnlink?: boolean; passwordSet?: boolean } = {}) => ({
+	identityProvider: { issuer: "https://idp.example" },
+	passwordSet: account.passwordSet ?? true,
+	singleSignOn: { status, canUnlink: account.canUnlink ?? false },
+});
+const ssoLinkCases: readonly { name: string; profiles: readonly unknown[]; says?: string; late?: number }[] = [
+	{
+		name: "waits until the browser linked the identity",
+		profiles: [ssoProfile("unlinked"), ssoProfile("unlinked"), ssoProfile("linked")],
+	},
+	{ name: "reports an identity that is already linked", profiles: [ssoProfile("linked")] },
+	{
+		name: "accepts a link that the last read sees after the deadline",
+		profiles: [ssoProfile("unlinked"), ssoProfile("unlinked"), ssoProfile("linked")],
+		late: 3,
+	},
+	{
+		name: "says after ten minutes that Signet saw no link",
+		profiles: [ssoProfile("unlinked")],
+		late: 3,
+		says: "Signet saw no link within ten minutes. If the browser showed a problem, solve it there and run",
+	},
+	{
+		name: "sends a person with an earlier provider to unlink first",
+		profiles: [ssoProfile("other_provider", { canUnlink: true })],
+		says: "Run `signet auth sso unlink` first",
+	},
+	{
+		name: "names both settings that block the unlink",
+		profiles: [ssoProfile("other_provider")],
+		says: "Ask an administrator to turn password sign-in on and Require single sign-on off",
+	},
+	{
+		name: "tells a person without a password how to join again",
+		profiles: [ssoProfile("other_provider", { passwordSet: false })],
+		says: "clear this account's email address and send you a new invitation",
+	},
+	{
+		name: "stops when the organization has no provider",
+		profiles: [ssoProfile("unavailable")],
+		says: "has no single sign-on provider",
+	},
+	{
+		name: "says that an older server cannot do it",
+		profiles: [{ identityProvider: null }],
+		says: "This Signet server is too old",
+	},
+];
+for (const { name, profiles, says, late } of ssoLinkCases)
+	test(`auth sso link ${name}`, async () => {
+		const calls: string[] = [];
+		let reads = 0;
+		const realNow = Date.now;
+		const clock = spyOn(Date, "now").mockImplementation(
+			() => realNow() + (late !== undefined && reads >= late ? 600_001 : 0),
+		);
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request) {
+				const { pathname } = new URL(request.url);
+				calls.push(`${request.method} ${pathname}`);
+				if (pathname === "/api/auth/handoff")
+					return Response.json({ code: "one-time", expiresAt: new Date(realNow() + 60_000).toISOString() });
+				return Response.json(profiles[Math.min(reads++, profiles.length - 1)]);
+			},
+		});
+		const output: string[] = [];
+		const opened: string[] = [];
+		const errors = spyOn(process.stderr, "write").mockImplementation(() => true);
+		const program = new Command();
+		registerAuthCommands(program, {
+			env: { SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture-bearer" },
+			print: (value) => output.push(value),
+			openBrowser: async (url) => opened.push(url),
+			pollMs: 1,
+		});
+		process.exitCode = 0;
+		try {
+			await program.parseAsync(["auth", "sso", "link", "--json"], { from: "user" });
+			const shown = errors.mock.calls.map(([line]) => String(line)).join("");
+			expect(process.exitCode, shown).toBe(says ? 1 : 0);
+			expect(output.map((line) => JSON.parse(line))).toEqual(
+				says ? [] : [{ linked: true, issuer: "https://idp.example" }],
+			);
+			if (says) expect(shown).toContain(says);
+			if (says?.includes("new invitation")) expect(shown).not.toContain("sso unlink");
+			const address = `${server.url.origin}/#signet-handoff=one-time&view=settings/profile`;
+			const waits = JSON.stringify(profiles[0]) === JSON.stringify(ssoProfile("unlinked"));
+			expect(opened).toEqual(waits ? [address] : []);
+			expect(calls.filter((call) => call === "POST /api/auth/handoff")).toHaveLength(opened.length);
+			if (waits) expect(shown).toContain(`${address}\nThe address works once, for one minute. Choose Continue, then`);
+			expect(shown).not.toContain("fixture-bearer");
+		} finally {
+			clock.mockRestore();
+			errors.mockRestore();
+			server.stop(true);
+			process.exitCode = 0;
+		}
+	});
+
+test("auth sso unlink sends the password from stdin and link refuses without a browser", async () => {
+	const cli = join(import.meta.dir, "../cli.ts");
+	const bodies: unknown[] = [];
+	let outdated = false;
+	const server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		async fetch(request) {
+			const { pathname } = new URL(request.url);
+			if (pathname === "/api/auth/profile")
+				return Response.json(outdated ? { identityProvider: null } : ssoProfile("linked", { canUnlink: true }));
+			if (pathname !== "/api/auth/identity/unlink") return Response.json({});
+			const body = await request.json();
+			bodies.push(body);
+			return body.password === "right password"
+				? Response.json({ singleSignOn: { status: "unlinked", canUnlink: false } })
+				: Response.json(
+						{ error: "The password is wrong", reason: "wrong_password", required: "The password is wrong" },
+						{ status: 403 },
+					);
+		},
+	});
+	const home = await mkdtemp(join(tmpdir(), "signet-sso-unlink-"));
+	homes.push(home);
+	const run = async (args: string[], stdin: string) => {
+		const child = Bun.spawn([process.execPath, cli, ...args], {
+			env: { PATH: process.env.PATH, HOME: home, SIGNET_DAEMON_URL: server.url.origin, SIGNET_API_KEY: "fixture" },
+			stdin: Buffer.from(stdin),
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+		return { code: await child.exited, stdout, stderr };
+	};
+	try {
+		const wrong = await run(["auth", "sso", "unlink", "--password-stdin"], "wrong password\n");
+		expect(wrong).toMatchObject({ code: 4, stderr: "The password is wrong\n" });
+		const right = await run(["auth", "sso", "unlink", "--password-stdin"], "right password\n");
+		expect(right, right.stderr).toMatchObject({ code: 0 });
+		expect(right.stdout).toContain("Unlinked");
+		expect(bodies).toEqual([{ password: "wrong password" }, { password: "right password" }]);
+		outdated = true;
+		const old = await run(["auth", "sso", "unlink", "--password-stdin"], "right password\n");
+		expect(old.code).toBe(1);
+		expect(old.stderr).toContain("This Signet server is too old");
+		expect(bodies).toHaveLength(2);
+		const link = await run(["--non-interactive", "auth", "sso", "link", "--json"], "");
+		expect(link.code).toBe(1);
+		expect(link.stderr).toContain("interactive_required");
+	} finally {
+		server.stop(true);
+	}
+}, 60_000);
