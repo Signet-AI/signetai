@@ -10,26 +10,26 @@ import { logger } from "../../runtime/logging/logger";
 import { resumeAgentPurge } from "./purge-recovery";
 import { agentLifecycleHeader, agentScope } from "./removal";
 
-function purgeError(error: unknown): never {
-	if (isDbOwnerUnavailable(error)) throw new IdentityError(503, "busy");
+function purgeError(error: unknown): unknown {
+	if (isDbOwnerUnavailable(error)) return new IdentityError(503, "busy");
 	if (error instanceof DbOwnerError) {
 		switch (error.code) {
 			case "LIMIT_EXCEEDED":
-				throw new IdentityError(429, "capacity");
+				return new IdentityError(429, "capacity");
 			case "permission":
-				throw new IdentityError(403, "permission");
+				return new IdentityError(403, "permission");
 			case "not_found":
-				throw new IdentityError(404, "not_found");
+				return new IdentityError(404, "not_found");
 			case "AUTHORITY_CHANGED":
-				throw new IdentityError(409, "purge_retry_conflict");
+				return new IdentityError(409, "purge_retry_conflict");
 			case "CONFLICT":
 				for (const reason of ["protected_agent", "purge_requires_archive", "purge_already_admitted"]) {
-					if (error.message.includes(reason)) throw new IdentityError(409, reason);
+					if (error.message.includes(reason)) return new IdentityError(409, reason);
 				}
-				throw new IdentityError(409, "purge_retry_conflict");
+				return new IdentityError(409, "purge_retry_conflict");
 		}
 	}
-	throw error;
+	return error;
 }
 
 async function admitAgentPurge(p: Principal, agentId: string): Promise<PurgeProgress> {
@@ -64,7 +64,7 @@ async function admitAgentPurge(p: Principal, agentId: string): Promise<PurgeProg
 			{ operation: op, lane: "maintenance", deadlineMs: header.deadlineMs },
 		).result;
 	} catch (error) {
-		purgeError(error);
+		throw purgeError(error);
 	}
 }
 
