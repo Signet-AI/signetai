@@ -1362,7 +1362,7 @@ remote agent over ACP.
 | `type` | `info` (default), `assist_request`, `decision_update`, or `question`. Other values return `400`. |
 | `fromAgentId`, `fromSessionKey` | Sender. When auth scope is enforced, `fromSessionKey` must be an active session of the sender. |
 | `toAgentId` | Durable delivery to an agent. |
-| `toSessionKey` | Delivery to an active session. An inactive or unreadable target session returns `400` with `target session is not active; use toAgentId for durable delivery`. |
+| `toSessionKey` | Delivery to an active session. A key its harness has replaced resolves to the current one, which the response returns. An inactive or unreadable target session returns `400` with `target session is not active; use toAgentId for durable delivery`. |
 | `broadcast` | `true` to address every agent. Broadcasts never wake sessions. |
 | `via` | `local` (default) or `acp`. Local delivery needs `toAgentId`, `toSessionKey`, or `broadcast: true` (`400` otherwise). |
 | `acp` | For `via: "acp"`: `baseUrl` (alias `url`) and `targetAgentName` (alias `agentName`) are required; `timeoutMs` and `metadata` are optional. |
@@ -1376,9 +1376,10 @@ could not be stored (the body includes the stored `message`).
 
 ### POST /api/cross-agent/messages/:messageId/ack
 
-Acknowledges a message for the calling agent. Hooks keep delivering a message
-until its recipient acknowledges it or it expires. Acknowledgement is per
-agent, so acknowledging a broadcast does not hide it from other agents.
+Acknowledges a message. Hooks keep delivering a message until its recipient
+acknowledges it or it expires. A message to an active session needs that
+session's `sessionKey`. Any session of an agent can acknowledge a message to
+the agent, and acknowledging a broadcast does not hide it from other agents.
 
 **Request body** (optional)
 
@@ -1424,7 +1425,9 @@ call it in a loop.
   "harness": "claude-code",
   "sessionKey": "session-uuid",
   "agentId": "reviewer",
-  "waitMs": 25000
+  "waitMs": 25000,
+  "busy": false,
+  "persistent": true
 }
 ```
 
@@ -1432,6 +1435,14 @@ call it in a loop.
 25,000; a negative or non-numeric value returns `400`. Optional `context`
 updates the session's presence; `project` is used only when the request
 creates the presence record.
+
+| Optional field | Notes |
+|---|---|
+| `busy` | `true` while a turn is running, for clients that can add a message to a running turn. These claims do not count toward the hourly wake limit. |
+| `persistent` | `true` when the client polls for as long as its session lives. Signet then treats the session as gone after six minutes without a request, instead of four hours. |
+| `continuesSessionKey` | The session's previous key, after its harness replaced it. Unread messages to the old key move to `sessionKey`, and later sends to the old key follow. |
+
+A field of the wrong type returns `400`.
 
 A session-addressed message wakes only that session; an agent-addressed
 message goes to the agent's most recently active waiting session. Each
@@ -1458,7 +1469,7 @@ Otherwise `{ "wake": false, "reason": "timeout" }`, where `reason` is:
 
 - `timeout`: no message arrived within `waitMs`.
 - `superseded`: a newer request for the same session replaced this one.
-- `rate_limited`: the session was woken 30 times in the past hour, or the
+- `rate_limited`: the idle session was woken 30 times in the past hour, or the
   daemon is at capacity. `retryAfterMs` says when to retry. Messages still
   arrive through normal hooks.
 - `aborted`: the client disconnected while waiting.

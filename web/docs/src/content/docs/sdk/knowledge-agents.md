@@ -58,7 +58,7 @@ if (inbox.items[0]) await client.acknowledgeAgentMessage(inbox.items[0].id, { ag
 | `sendAgentMessage({ toAgentId?, toSessionKey?, type, content, broadcast?, via?, acp? })` | `POST /api/cross-agent/messages` |
 | `acknowledgeAgentMessage(messageId, { agentId?, sessionKey? })` | `POST /api/cross-agent/messages/:messageId/ack` |
 | `retryAgentMessage(messageId, { agentId? })` | `POST /api/cross-agent/messages/:messageId/retry` |
-| `waitForAgentWake({ harness, sessionKey, agentId?, project?, waitMs? })` | `POST /api/cross-agent/wake` |
+| `waitForAgentWake({ harness, sessionKey, agentId?, project?, waitMs?, busy?, persistent?, continuesSessionKey? })` | `POST /api/cross-agent/wake` |
 
 `listAgentMessages` returns `{ items, count, total, unreadCount, limit, offset, hasMore }`. `scope: "all"` requires local mode or an admin token; otherwise the daemon returns HTTP 403.
 

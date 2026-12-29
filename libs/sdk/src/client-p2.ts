@@ -604,6 +604,9 @@ export class SignetClientP2 {
 			readonly agentId?: string;
 			readonly project?: string;
 			readonly waitMs?: number;
+			readonly busy?: boolean;
+			readonly persistent?: boolean;
+			readonly continuesSessionKey?: string;
 		},
 		control?: RequestControl,
 	): Promise<AgentWakeResponse> {

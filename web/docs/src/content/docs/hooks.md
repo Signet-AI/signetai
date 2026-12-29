@@ -113,7 +113,13 @@ A connector that targets a remote instance reads the transcript file on your mac
 
 ## Cross-agent notifications
 
-Agent sessions can send each other messages. A message stays unread for a recipient until that agent acknowledges it or it expires. Acknowledgement is per agent, so one agent acknowledging a broadcast does not hide it from others.
+Agent sessions can send each other messages. A message stays unread for a recipient until it is acknowledged or expires.
+
+- A message to a session is shown to that session only, and only that session can acknowledge it. If the session is gone, the agent's other sessions get the message, with the session it was meant for.
+- A message to an agent is shown to all of its sessions until one of them acknowledges it.
+- A broadcast is acknowledged per agent, so one agent acknowledging it does not hide it from others.
+
+When a harness gives a running session a new key, as Hermes Agent does when it compresses a conversation, messages to the old key go to the new one.
 
 Session start and prompt submit append unread messages to their response. A harness can also check at other points, such as before a tool call, through [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications). The [harness table](#harness-capabilities) lists the extra hooks each integration uses.
 
@@ -122,6 +128,8 @@ Delivery is not acknowledgement. An agent must call `agent_message_ack` after it
 ## Direct-message wake
 
 Hooks run only while a session is working, so an idle session would not see a message until its user came back. A direct message, sent to an agent or to a session, can wake the recipient when the harness supports it. Broadcasts never wake a session.
+
+A session that is already working gets the message at its next tool call on Claude Code, Hermes Agent, and Pi. It does not wait for the turn to end.
 
 To support wake in your own integration, see [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake).
 
@@ -160,8 +168,8 @@ The table lists the hooks each integration checks for messages beyond session st
 |---|---|---|
 | [Claude Code](/harnesses/claude-code/) | `PreToolUse` | Wakes an idle session |
 | [Codex](/harnesses/codex/) | `PreToolUse` | Messages arrive when a turn ends; no idle wake |
-| [Hermes Agent](/harnesses/hermes-agent/) | `on_delegation` | Wakes an idle session when Hermes lets plugins inject messages |
-| [pi](/harnesses/pi/) | `context` | Wakes an idle session with a follow-up user message |
+| [Hermes Agent](/harnesses/hermes-agent/) | Tool results, `on_delegation` | Wakes an idle session when Hermes lets plugins inject messages |
+| [pi](/harnesses/pi/) | `context` | Wakes an idle session with a user message; a working one gets it after its current tool calls |
 | [OpenCode](/harnesses/opencode/) | `tool.execute.before`, `experimental.chat.system.transform` | No wake |
 | [OpenClaw](/harnesses/openclaw/) | `message_received`, `before_tool_call`, `before_prompt_build` | No wake |
 | [Oh My Pi](/harnesses/oh-my-pi/) | `before_agent_start` | No wake |

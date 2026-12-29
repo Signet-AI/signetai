@@ -48,6 +48,8 @@ import {
 	AgentMessageNotFoundError,
 	type AgentMessageType,
 	acknowledgeAgentMessage,
+	continueAgentSession,
+	currentSessionKey,
 	claimAcpMessageDelivery,
 	completeAcpMessageDelivery,
 	createAgentMessageAsync,
@@ -844,6 +846,16 @@ function registerDirectMessageWake(app: Hono): void {
 			return c.json({ error: "waitMs must be a non-negative number" }, 400);
 		}
 		const waitMs = Math.min(MAX_WAKE_WAIT_MS, typeof rawWait === "number" ? rawWait : MAX_WAKE_WAIT_MS);
+		for (const field of ["busy", "persistent"] as const) {
+			if (payload[field] !== undefined && typeof payload[field] !== "boolean") {
+				return c.json({ error: `${field} must be a boolean` }, 400);
+			}
+		}
+		if (payload.continuesSessionKey !== undefined && typeof payload.continuesSessionKey !== "string") {
+			return c.json({ error: "continuesSessionKey must be a string" }, 400);
+		}
+		const persistent = payload.persistent === true;
+		const continuesSessionKey = parseOptionalString(payload.continuesSessionKey);
 		const scopedAgent = resolveCrossAgentScope(c, parseOptionalString(payload.agentId), sessionKey);
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
 		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, {
@@ -851,13 +863,19 @@ function registerDirectMessageWake(app: Hono): void {
 			project: parseOptionalString(payload.project),
 		});
 		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
+		if (continuesSessionKey) {
+			const continued = await validateSessionControl(c, continuesSessionKey, scopedAgent.agentId, {
+				context: "continuesSessionKey",
+			});
+			if (!continued.ok) return c.json({ error: continued.error }, 403);
+		}
 		if (isSessionBypassed(sessionKey, scopedAgent.agentId)) {
 			return c.json({ wake: false, reason: "bypassed", retryAfterMs: 300_000 });
 		}
 
 		const wakeContext = await resolveHookContext(c, payload.context, sessionKey, scopedAgent.agentId);
 		if (!wakeContext.ok) return wakeContext.response;
-		const touched = touchAgentPresence(sessionKey, scopedAgent.agentId, { context: wakeContext.patch });
+		const touched = touchAgentPresence(sessionKey, scopedAgent.agentId, { context: wakeContext.patch, persistent });
 		if (!touched) {
 			upsertAgentPresence({
 				sessionKey,
@@ -865,6 +883,7 @@ function registerDirectMessageWake(app: Hono): void {
 				harness,
 				project: sessionError.project,
 				provider: harness,
+				persistent,
 				context: wakeContext.patch,
 				contextDefaults: hookContextDefaults(sessionError.project),
 			});
@@ -872,6 +891,13 @@ function registerDirectMessageWake(app: Hono): void {
 		stampHarness(harness);
 
 		try {
+			if (continuesSessionKey) {
+				await continueAgentSession({
+					agentId: scopedAgent.agentId,
+					fromSessionKey: continuesSessionKey,
+					toSessionKey: sessionKey,
+				});
+			}
 			const held = await watchMessages(await messageReadScope(c), scopedAgent.agentId);
 			if (held.held) return c.json({ wake: false, reason: "timeout", retryAfterMs: 30_000 });
 			const result = await waitForDirectMessageWake({
@@ -879,6 +905,7 @@ function registerDirectMessageWake(app: Hono): void {
 				agentId: scopedAgent.agentId,
 				sessionKey,
 				harness,
+				busy: payload.busy === true,
 				waitMs,
 				signal: c.req.raw.signal,
 			});
@@ -2168,7 +2195,7 @@ function registerCrossAgentMessages(app: Hono): void {
 
 		if (deliveryPath === "local" && toSessionKey && shouldEnforceAuthScope(c)) {
 			const targetAgent = toAgentId ?? scopedSender.agentId;
-			const target = getAgentPresenceForSessionAgent(toSessionKey, targetAgent);
+			const target = getAgentPresenceForSessionAgent(currentSessionKey(toSessionKey, targetAgent), targetAgent);
 			const visible =
 				target !== null &&
 				(await readableSessionPresence(c, [target])).length === 1 &&

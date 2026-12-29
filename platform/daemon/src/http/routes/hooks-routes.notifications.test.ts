@@ -212,6 +212,34 @@ describe("cross-agent notification routes", () => {
 		expect(await second.json()).toEqual({ inject: "" });
 	});
 
+	it("moves a session's pending messages to the key its harness renamed it to", async () => {
+		const send = (toSessionKey: string, content: string) =>
+			post("/api/cross-agent/messages", { fromAgentId: "alpha", toAgentId: "alpha", toSessionKey, content });
+		const wake = (body: Readonly<Record<string, unknown>>) =>
+			post("/api/cross-agent/wake", { harness: "hermes-agent", agentId: "alpha", waitMs: 0, ...body });
+		await dbOwnerBatch(
+			[
+				ownerStatement(
+					"INSERT OR IGNORE INTO agents(id,name,created_at,updated_at) VALUES('alpha','Alpha','now','now')",
+				),
+			],
+			{ operation: "test.agent" },
+		);
+		upsertAgentPresence({ sessionKey: "before", agentId: "alpha", harness: "hermes-agent" });
+		upsertAgentPresence({ sessionKey: "sibling", agentId: "alpha", harness: "hermes-agent" });
+		expect((await send("before", "sent during compression")).status).toBe(200);
+
+		const woken = await (await wake({ sessionKey: "after", continuesSessionKey: "before", persistent: true })).json();
+		expect(woken).toMatchObject({ wake: true, notifications: { items: [{ content: "sent during compression" }] } });
+		const later = await (await send("before", "sent to the old key")).json();
+		expect(later).toMatchObject({ message: { toSessionKey: "after" } });
+		expect(await (await wake({ sessionKey: "sibling" })).json()).toMatchObject({ wake: false });
+
+		for (const invalid of [{ busy: "yes" }, { persistent: 1 }, { continuesSessionKey: 7 }]) {
+			expect((await wake({ sessionKey: "after", ...invalid })).status).toBe(400);
+		}
+	});
+
 	it("rejects unsupported hooks and cross-agent acknowledgements", async () => {
 		upsertAgentPresence({ agentId: "beta", harness: "opencode", sessionKey: "session-beta" });
 		const message = await createAgentMessage({

@@ -622,12 +622,12 @@ coordination data from other sessions.
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
 | `agent_id` | string | no | Recipient agent ID |
-| `session_key` | string | no | Recipient session key |
+| `session_key` | string | no | Your session key. Leaves out messages meant for the agent's other active sessions |
 | `since` | string | no | ISO timestamp lower bound |
 | `limit` | number | no | Max messages, 1–25. Default 25 |
 | `offset` | number | no | Pagination offset |
 | `unread_only` | boolean | no | Only messages this agent has not acknowledged |
-| `include_sent` | boolean | no | Include messages this agent sent |
+| `include_sent` | boolean | no | Include messages you sent |
 | `include_broadcast` | boolean | no | Include broadcasts |
 
 **Returns:** `items`, `count`, `total`, `unreadCount`, `limit`, `offset`, and
@@ -645,7 +645,7 @@ Mark one message as handled after acting on it, so hooks stop repeating it.
 |------|------|----------|-------------|
 | `message_id` | string | yes | Message ID from a notification or the inbox |
 | `agent_id` | string | no | Recipient agent ID |
-| `session_key` | string | no | Recipient session key |
+| `session_key` | string | no | Your session key. Required for a message sent to your session |
 
 **Returns:** `messageId`, `agentId`, `acknowledgedAt`, and
 `alreadyAcknowledged`.

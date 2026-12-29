@@ -52,7 +52,7 @@ Signet rewrites both plugin directories on every install and on `signet sync`, s
 
 See [Turn and final boundaries](/hooks/#turn-and-final-boundaries) for how Signet treats `on_session_end`.
 
-When Hermes lets plugins inject messages, a direct message from another agent also wakes an idle session. See [Direct-message wake](/hooks/#direct-message-wake).
+A direct message from another agent reaches a working session with its next tool result. When Hermes lets plugins inject messages, it also wakes an idle session. See [Direct-message wake](/hooks/#direct-message-wake).
 
 ### Built-in memory
 
