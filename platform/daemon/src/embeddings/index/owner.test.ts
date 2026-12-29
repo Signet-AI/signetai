@@ -210,8 +210,24 @@ describe("embedding index DB-owner routing", () => {
 			workerPath = join(rawDirectory, "staging-worker.ts");
 			writeFileSync(
 				workerPath,
-				`process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_PAUSE_MS = "500";
-process.env.SIGNET_DB_OWNER_TEST_COMMIT_RESULT_GATE = ${JSON.stringify(stagedCommitGate)};
+				`import { mock } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
+const gate = ${JSON.stringify(stagedCommitGate)};
+const bindingPath = ${JSON.stringify(fileURLToPath(import.meta.resolve("@signet/core-binding")))};
+const binding = await import(bindingPath);
+const dispatch = binding.domainCommand;
+mock.module(bindingPath, () => ({
+  ...binding,
+  domainCommand(...params: Parameters<typeof dispatch>) {
+    const result = dispatch(...params);
+    const command = params[1];
+    if (command.op === "memory.stageEmbeddings" && command.payload.input.items.length > 0 && existsSync(gate)) {
+      rmSync(gate);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
+    return result;
+  },
+}));
 const { runDbOwnerWorker } = await import(${JSON.stringify(fileURLToPath(new URL("../../db/owner/db-owner-worker.ts", import.meta.url)))});
 runDbOwnerWorker();
 `,
