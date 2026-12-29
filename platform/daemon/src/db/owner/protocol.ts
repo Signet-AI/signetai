@@ -8,10 +8,7 @@ import type {
 	TranscriptDeleteInput,
 	TranscriptLifecycleInput,
 } from "../../transcripts/store/lifecycle";
-import type {
-	CompactionSummaryOwnerInput,
-	SessionTranscriptWriteInput,
-} from "../../transcripts/store/session-transcripts";
+import type { SessionTranscriptWriteInput } from "../../transcripts/store/session-transcripts";
 import type { InventoryRecord, TranscriptCheckpoint } from "../../transcripts/import/scan";
 
 export type DbOwnerLane = "read" | "write" | "maintenance" | "verify";
@@ -117,7 +114,14 @@ export interface DbOwnerSourceGraphPurge {
 	readonly root: string;
 }
 
+export interface SourcePurgeAdmission {
+	readonly workspace: string;
+	readonly generation: string;
+	readonly principal: unknown;
+}
+
 export interface DbOwnerSourcePurge {
+	readonly admission?: SourcePurgeAdmission;
 	readonly agentId?: string;
 	readonly sourceId: string;
 }
@@ -548,7 +552,14 @@ export type DbOwnerRequest =
 	| { readonly kind: "source_graph_index"; readonly input: DbOwnerSourceGraphIndex }
 	| { readonly kind: "source_graph_file_purge"; readonly input: DbOwnerSourceGraphFilePurge }
 	| { readonly kind: "source_graph_purge"; readonly input: DbOwnerSourceGraphPurge }
-	| { readonly kind: "source_purge"; readonly input: DbOwnerSourcePurge }
+	| {
+			readonly kind: "source_purge";
+			readonly input:
+				| DbOwnerSourcePurge
+				| (import("../../sources/lifecycle/imported-lifecycle").MarkImportedSourceUnsupportedInput & {
+						readonly imported: true;
+				  });
+	  }
 	| { readonly kind: "agent_remove"; readonly input: AgentRemovalInput }
 	| {
 			readonly kind: "reflection_list";
@@ -596,10 +607,8 @@ export type DbOwnerRequest =
 	  }
 	| {
 			readonly kind: "organization_memory_purge";
-			readonly classificationId?: string;
-			readonly scope: import("../../recall/scope/read-scope").ReadScope;
-			readonly userId: string;
-			readonly author: WriteAuthor;
+			readonly header: import("@signet/core-binding").DomainWriteHeader;
+			readonly input: import("@signet/core-binding").PurgeAuthoredMemoryPagePayload;
 	  }
 	| { readonly kind: "source_artifact_index"; readonly input: DbOwnerSourceArtifactIndex }
 	| { readonly kind: "source_native_memory_index"; readonly input: DbOwnerNativeMemoryIndex }
@@ -624,10 +633,6 @@ export type DbOwnerRequest =
 	| {
 			readonly kind: "session_transcript_write";
 			readonly input: SessionTranscriptWriteInput;
-	  }
-	| {
-			readonly kind: "session_compaction_summary";
-			readonly input: CompactionSummaryOwnerInput;
 	  }
 	| { readonly kind: "dreaming_hygiene_attention"; readonly input: DbOwnerDreamingHygieneAttention }
 	| { readonly kind: "dreaming_surprisal_attention"; readonly input: DbOwnerDreamingSurprisalAttention }

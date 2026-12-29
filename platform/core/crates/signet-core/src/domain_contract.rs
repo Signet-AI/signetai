@@ -204,6 +204,9 @@ pub struct InvalidateMemoryLineagePayload {
 pub struct RecordSessionCandidatesPayload {
     pub candidates: Vec<SessionCandidate>,
     pub injected_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub reader: Option<crate::isolation_contract::ReaderInput>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -211,6 +214,9 @@ pub struct RecordSessionCandidatesPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TrackSessionFtsPayload {
     pub memory_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub reader: Option<crate::isolation_contract::ReaderInput>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -218,6 +224,9 @@ pub struct TrackSessionFtsPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordSessionFeedbackPayload {
     pub feedback: std::collections::BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub reader: Option<crate::isolation_contract::ReaderInput>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -251,6 +260,15 @@ pub struct PurgeAuthoredMemoryPagePayload {
     pub author_user_id: Option<String>,
     pub classification_id: Option<String>,
     pub page: DomainPage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub runtime_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub reader: Option<crate::isolation_contract::ReaderInput>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

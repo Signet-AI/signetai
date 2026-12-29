@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compartmentForWrite } from "../../../../core/src/compartment-shards";
-import type { RouteRequest } from "@signet/core";
+import { localAllReadScope, type RouteRequest } from "@signet/core";
+import { ensureEmbeddingIndexState } from "../../embeddings/index/state";
 import {
 	type AggregateInferenceRouter,
 	aggregateRecall as scopedAggregateRecall,
@@ -16,9 +17,9 @@ import { closeDbAccessor, getDbAccessor } from "../../db/owner/accessor";
 import { getOrCreateInferenceRouter, resetInferenceRouterForTests } from "../../inference/router/router";
 import { loadMemoryConfig } from "../../config/memory-config";
 import type { RecallParams, RecallResponse, RecallResult } from "./memory-search";
+import { txIngestEnvelope } from "../../memory/transactions";
 import { WriteProject } from "../../memory/write-project";
 import { type LocalScopeHint, withLocalReadScope } from "../scope/test-support/local-read-scope";
-import { localAllReadScope } from "../scope/read-scope";
 
 type ScopedAggregateRecallDeps = Parameters<typeof scopedAggregateRecall>[2];
 function aggregateRecall(
@@ -234,36 +235,54 @@ describe("aggregateRecall", () => {
 	it("labels aggregate evidence, hints, and embeddings and keeps the initiating author", async () => {
 		await getDbAccessor().withWriteTxAsync((db) => {
 			db.exec(
-				"INSERT INTO users(id,username,display_name,role) VALUES('alice','alice','Alice','member'); INSERT INTO classifications(id,name) VALUES('cls_hr','HR'); INSERT INTO classification_assignments VALUES('memory','mem-1','agent-a','cls_hr','alice','now')",
+				"INSERT INTO users(id,username,display_name,role) VALUES('alice','alice','Alice','member'); INSERT INTO classifications(id,name) VALUES('cls_hr','HR'),('cls_fin','Finance'); INSERT INTO classification_assignments VALUES('memory','mem-1','agent-a','cls_hr','alice','now'),('memory','mem-2','agent-a','cls_fin','alice','now')",
 			);
-			db.prepare("UPDATE memories SET compartment_id=? WHERE id='mem-1'").run(
-				compartmentForWrite(db, { agentId: "agent-a", memoryId: "mem-1" }),
-			);
+			for (const id of ["mem-1", "mem-2"]) {
+				db.prepare("UPDATE memories SET compartment_id=? WHERE id=?").run(
+					compartmentForWrite(db, { agentId: "agent-a", memoryId: id }),
+					id,
+				);
+			}
 		});
 		const cfg = loadMemoryConfig(dir);
+		getDbAccessor().withWriteTx((db) => ensureEmbeddingIndexState(db, cfg.embedding, new Date().toISOString()));
 		const result = await aggregateRecall({ query: "private facts", agentId: "agent-a", aggregate: true }, cfg, {
 			author: { userId: "alice", credential: "session:alice" },
-			router: new StaticRouter(),
+			router: new StaticRouter("The classified synthesis contains secludedsynthesis."),
 			embedFn: async () => Array.from({ length: cfg.embedding.dimensions }, (_, index) => (index === 0 ? 1 : 0)),
 			logger: quietLogger(),
-			hybridRecall: async (params) => response(params.query, [row("mem-1", "Private facts")]),
+			hybridRecall: async (params) =>
+				response(params.query, [row("mem-1", "Private facts"), row("mem-2", "Finance facts")]),
 		});
 		const id = result.aggregate?.savedMemoryId;
 		expect(typeof id).toBe("string");
 		const persisted = await getDbAccessor().withReadDbAsync((db) => ({
-			memory: db.prepare("SELECT compartment_id,author_user_id FROM memories WHERE id=?").get(id),
+			memory: db
+				.prepare(
+					"SELECT m.compartment_id,m.author_user_id,c.key FROM memories m JOIN compartments c ON c.id=m.compartment_id WHERE m.id=?",
+				)
+				.get(id),
 			hint: db.prepare("SELECT compartment_id FROM memory_hints WHERE memory_id=?").get(id),
 			embedding: db.prepare("SELECT compartment_id,agent_id FROM embeddings WHERE source_id=?").get(id),
+			publicFts: db.prepare("SELECT count(*) n FROM memories_fts WHERE memories_fts MATCH 'secludedsynthesis'").get(),
 			citations: db
 				.prepare(
-					"SELECT evidence_kind,evidence_id FROM evidence_citations WHERE derived_kind='memory' AND derived_id=?",
+					"SELECT evidence_kind,evidence_id FROM evidence_citations WHERE derived_kind='memory' AND derived_id=? ORDER BY evidence_id",
 				)
 				.all(id),
 		}));
-		expect(persisted.memory).toEqual({ compartment_id: expect.any(Number), author_user_id: "alice" });
-		expect(persisted.hint).toEqual({ compartment_id: expect.any(Number) });
-		expect(persisted.embedding).toEqual({ compartment_id: expect.any(Number), agent_id: "agent-a" });
-		expect(persisted.citations).toEqual([{ evidence_kind: "memory", evidence_id: "mem-1" }]);
+		expect(persisted.memory).toEqual({
+			compartment_id: expect.any(Number),
+			author_user_id: "alice",
+			key: "cls_fin,cls_hr",
+		});
+		expect(persisted.hint).toEqual({ compartment_id: persisted.memory?.compartment_id });
+		expect(persisted.embedding).toEqual({ compartment_id: persisted.memory?.compartment_id, agent_id: "agent-a" });
+		expect(persisted.publicFts).toEqual({ n: 0 });
+		expect(persisted.citations).toEqual([
+			{ evidence_kind: "memory", evidence_id: "mem-1" },
+			{ evidence_kind: "memory", evidence_id: "mem-2" },
+		]);
 	});
 
 	it("requires a resolved agent for a principal aggregate call", async () => {
@@ -894,6 +913,7 @@ memory:
 	});
 
 	it("saves only into the resolved write project and never beyond the evidence projects", async () => {
+		getDbAccessor().withWriteTx((db) => db.prepare("UPDATE memories SET project='allowed' WHERE id='mem-1'").run());
 		const run = (query: string, writeProject: WriteProject | null, evidence: readonly RecallResult[]) =>
 			aggregateRecall({ query, aggregate: true, agentId: "agent-a", readPolicy: "isolated" }, loadMemoryConfig(dir), {
 				author: { userId: "alice", credential: "key:test" },
@@ -1301,6 +1321,9 @@ memory:
 	});
 
 	it("A18 ignores aggregate hash matches outside the destination project and visibility", async () => {
+		getDbAccessor().withWriteTx((db) =>
+			db.prepare("UPDATE memories SET project='current-project' WHERE id='mem-1'").run(),
+		);
 		const answer = "Aggregate answer from memory evidence.";
 		const normalized = normalizeAndHashContent(answer);
 		const now = "2026-05-20T12:00:00.000Z";
@@ -1360,6 +1383,9 @@ memory:
 	});
 
 	it("does not reuse visible ordinary memories as saved aggregate dedupes", async () => {
+		getDbAccessor().withWriteTx((db) =>
+			db.prepare("UPDATE memories SET project='current-project' WHERE id='mem-1'").run(),
+		);
 		const answer = "Aggregate answer from memory evidence.";
 		const normalized = normalizeAndHashContent(answer);
 		const now = "2026-05-20T12:00:00.000Z";
@@ -1428,6 +1454,9 @@ memory:
 	});
 
 	it("does not reuse ordinary memories with matching aggregate idempotency keys", async () => {
+		getDbAccessor().withWriteTx((db) =>
+			db.prepare("UPDATE memories SET project='current-project' WHERE id='mem-1'").run(),
+		);
 		const content = "Ordinary memory with caller-provided idempotency.";
 		const normalized = normalizeAndHashContent(content);
 		const now = "2026-05-20T12:00:00.000Z";
@@ -1507,6 +1536,9 @@ memory:
 	});
 
 	it("serializes concurrent aggregate retries without unique evidence keys", async () => {
+		getDbAccessor().withWriteTx((db) =>
+			db.prepare("UPDATE memories SET project='current-project' WHERE id='mem-1'").run(),
+		);
 		let nextId = 0;
 		const recall = () =>
 			aggregateRecall(
@@ -1541,7 +1573,7 @@ memory:
 	});
 
 	describe("read scope", () => {
-		const readScope = { ...localAllReadScope({ kind: "own", agentId: "agent-a" }), compartments: [] };
+		const readScope = localAllReadScope({ kind: "own", agentId: "agent-a" });
 		const params: RecallParams = { query: "what happened", aggregate: true, agentId: "agent-a", readScope };
 		const key = aggregateKeyForTest({
 			agentId: "agent-a",

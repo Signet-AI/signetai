@@ -1,12 +1,17 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import {
-	attempt,
+	loadSourceDeletionTombstones,
+	requireSourcePurgeGeneration,
+	tombstonesPath,
+	type SourceDeletionTombstone,
+} from "./source-deletion-receipts";
+import type { IsolationPrincipal } from "@signet/core-binding";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import {
 	loadSourcesConfig,
 	removeSourceIfGeneration,
 	resolveWorkspacePath,
-	resolveWorkspaceLayout,
 	type SignetSourceEntry,
 } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
@@ -28,6 +33,7 @@ export const SOURCE_RUN_DRAIN_MS = 10_000;
 const SOURCE_REMOVAL_PENDING_ERROR = "This source is still being removed; retry the removal";
 
 export interface SourceRemovalInput {
+	readonly principal?: unknown;
 	readonly source: SignetSourceEntry;
 	readonly agentId: string;
 	readonly agentsDir: string;
@@ -39,13 +45,6 @@ export interface SourceRemovalInput {
 export type SourceRemoval =
 	| { readonly status: "busy"; readonly error: string }
 	| { readonly status: "removed" | "cleanup_pending" | "pending"; readonly purged: number };
-
-interface SourceDeletionTombstone {
-	readonly id: string;
-	readonly source: SignetSourceEntry;
-	readonly agentId: string;
-	readonly deletedAt: string;
-}
 
 export async function removeConfiguredSource(input: SourceRemovalInput): Promise<SourceRemoval> {
 	const { source, agentId, agentsDir } = input;
@@ -66,7 +65,7 @@ export async function removeConfiguredSource(input: SourceRemovalInput): Promise
 	};
 	let drained = true;
 	try {
-		recordTombstone(source, agentId, agentsDir);
+		recordTombstone(source, agentId, agentsDir, input.principal);
 		drained = await hold.drained(input.drainMs ?? SOURCE_RUN_DRAIN_MS);
 		const progress = { purged: 0 };
 		const error = await failureOf(() => purgeRemovedSource(input, progress));
@@ -99,15 +98,24 @@ async function finishRemoval(input: SourceRemovalInput, runs: SourceRuns, hold: 
 
 async function purgeRemovedSource(input: SourceRemovalInput, progress: { purged: number }): Promise<void> {
 	const { source, agentId, agentsDir } = input;
+	if (!source.generation) throw new Error("Configured source generation is required");
+	requireSourcePurgeGeneration(agentsDir, agentId, source.id, source.generation);
 	await removeSourceLifecycleState(source, agentId);
-	progress.purged += await purgeSourceOwnedRows({ sourceId: source.id, agentId });
+	const principal: unknown = input.principal ?? ({ kind: "local" } satisfies IsolationPrincipal);
+	progress.purged += await purgeSourceOwnedRows({
+		sourceId: source.id,
+		agentId,
+		admission: { workspace: agentsDir, generation: source.generation, principal },
+	});
 	const provider = getSourceProvider(source.kind);
-	if (provider?.toNativeSource)
+	if (provider?.toNativeSource) {
 		progress.purged += await (input.purgeNativeSource ?? purgeNativeMemorySourceArtifacts)(
 			provider.toNativeSource(source),
 			agentId,
 		);
-	else if (provider) progress.purged += await provider.purge(source, agentId);
+	} else if (provider && source.kind === "import") {
+		progress.purged += await provider.purge(source, agentId, principal);
+	}
 	const removed = removeSourceIfGeneration(source.id, source.generation, agentsDir);
 	if (!removed.ok) throw new Error(removed.error);
 }
@@ -136,14 +144,14 @@ export async function cleanupSourceDeletionTombstones(
 	const processed = new Set<string>();
 	const releases: Array<() => void> = [];
 	try {
-		for (const { id, source, agentId } of tombstones) {
+		for (const { id, source, agentId, principal } of tombstones) {
 			const release = beginSourceDeletion(source.id);
 			if (release === undefined) continue;
 			releases.push(release);
 			const configured = loadSourcesConfig(agentsDir).sources.find((entry) => entry.id === source.id);
 			if (configured !== undefined && configured.generation !== source.generation) continue;
 			const error = await failureOf(() =>
-				purgeRemovedSource({ source, agentId, agentsDir, purgeNativeSource }, { purged: 0 }),
+				purgeRemovedSource({ source, agentId, agentsDir, purgeNativeSource, principal }, { purged: 0 }),
 			);
 			if (error === undefined) processed.add(id);
 			else
@@ -180,11 +188,11 @@ function sourceGenerationKey(source: SignetSourceEntry): string | undefined {
 	return source.generation === undefined ? undefined : `${source.id}\u0000${source.generation}`;
 }
 
-function recordTombstone(source: SignetSourceEntry, agentId: string, agentsDir: string): void {
+function recordTombstone(source: SignetSourceEntry, agentId: string, agentsDir: string, principal: unknown): void {
 	saveTombstones(
 		[
 			...withoutTombstone(source, agentId, agentsDir),
-			{ id: randomUUID(), source, agentId, deletedAt: new Date().toISOString() },
+			{ id: randomUUID(), source, agentId, deletedAt: new Date().toISOString(), principal },
 		],
 		agentsDir,
 	);
@@ -208,34 +216,10 @@ function withoutTombstone(
 	);
 }
 
-function loadSourceDeletionTombstones(agentsDir: string): readonly SourceDeletionTombstone[] {
-	const path = tombstonesPath(agentsDir);
-	if (!existsSync(path)) return [];
-	const parsed = attempt((): unknown => JSON.parse(readFileSync(path, "utf8")));
-	return Array.isArray(parsed) ? parsed.filter(isSourceDeletionTombstone) : [];
-}
-
 function saveTombstones(tombstones: readonly SourceDeletionTombstone[], agentsDir: string): void {
 	const path = tombstonesPath(agentsDir);
 	mkdirSync(dirname(path), { recursive: true });
 	const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
 	writeFileSync(tmp, `${JSON.stringify(tombstones, null, 2)}\n`, "utf8");
 	renameSync(tmp, path);
-}
-
-function tombstonesPath(agentsDir: string): string {
-	return join(resolveWorkspaceLayout(agentsDir).runtime, "source-deletion-tombstones.json");
-}
-
-function isSourceDeletionTombstone(value: unknown): value is SourceDeletionTombstone {
-	if (typeof value !== "object" || value === null) return false;
-	const source: unknown = Reflect.get(value, "source");
-	if (typeof source !== "object" || source === null) return false;
-	return [
-		Reflect.get(value, "id"),
-		Reflect.get(value, "agentId"),
-		Reflect.get(value, "deletedAt"),
-		Reflect.get(source, "id"),
-		Reflect.get(source, "kind"),
-	].every((field) => typeof field === "string");
 }

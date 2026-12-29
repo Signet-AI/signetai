@@ -1,0 +1,716 @@
+import { expect, test } from "bun:test";
+import { type DomainWriteHeader, domainCall, domainParentCall, open } from "@signet/core-binding";
+
+test("compaction persists one scoped summary and replays without rewriting it", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		for (const agent of ["writer", "neighbor"]) {
+			db.prepare(
+				"INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at) VALUES('shared',?,'alpha','test','transcript',?,?)",
+			).run(agent, now, now);
+		}
+		const commit = (agent: string, project = "alpha", summary = "Committed compaction evidence.") =>
+			domainCall(handle, "memory.commitCompaction", {
+				...header(agent, project, "shared"),
+				requestId: `compact-${agent}`,
+				input: {
+					input: {
+						summaryId: `${agent}-summary`,
+						summary,
+						harness: "test",
+						author: { credential: "local", userId: null },
+					},
+				},
+			});
+		expect(() => commit("writer", "beta")).toThrow("scope");
+		expect(commit("writer")).toBe(true);
+		expect(commit("writer")).toBe(true);
+		expect(() => commit("writer", "alpha", "Changed body.")).toThrow("request id");
+		db.exec(
+			"INSERT INTO session_transcript_deletions(agent_id,session_key,project,watermark,hard,phase) VALUES ('writer','shared','alpha','2026-12-27T00:00:00.000Z',1,'memories')",
+		);
+		expect(() => commit("writer")).toThrow("AUTHORITY_CHANGED");
+		db.exec("DELETE FROM session_transcript_deletions WHERE agent_id='writer' AND session_key='shared'");
+		expect(commit("neighbor")).toBe(true);
+		expect(
+			db
+				.prepare(
+					"SELECT action, target_id FROM audit_events WHERE target_id IN ('neighbor-summary','writer-summary') ORDER BY target_id",
+				)
+				.all(),
+		).toEqual([
+			{ action: "summary.created", target_id: "neighbor-summary" },
+			{ action: "summary.created", target_id: "writer-summary" },
+		]);
+		expect(db.prepare("SELECT agent_id,session_key FROM session_summaries ORDER BY agent_id").all()).toEqual([
+			{ agent_id: "neighbor", session_key: "shared" },
+			{ agent_id: "writer", session_key: "shared" },
+		]);
+		expect(db.prepare("SELECT agent_id FROM memory_thread_heads ORDER BY agent_id").all()).toEqual([
+			{ agent_id: "neighbor" },
+			{ agent_id: "writer" },
+		]);
+		expect(db.prepare("SELECT count(*) AS n FROM evidence_citations WHERE evidence_kind='summary'").get()).toEqual({
+			n: 2,
+		});
+		const node = db.prepare("SELECT id FROM session_summaries WHERE agent_id='writer'").get<{ id: string }>();
+		if (!node) throw new Error("Missing summary witness");
+		for (const agent of ["writer", "neighbor"]) {
+			const id = `${agent}-archived-summary`;
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,cold_source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,?,?,?,?,?,?,'fixture','{}',1)",
+			).run(id, id, "archived summary", agent, "alpha", node.id, now, now);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+		}
+		const purge = (agent: string) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.purgeSummary", header(agent, "alpha", "shared"), { summaryId: node.id }),
+				)
+				.immediate();
+		expect(() => purge("neighbor")).toThrow("not_found");
+		expect(purge("writer")).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT agent_id FROM memories_cold").all()).toEqual([{ agent_id: "neighbor" }]);
+		expect(db.prepare("SELECT agent_id FROM memory_history WHERE memory_id LIKE '%-archived-summary'").all()).toEqual([
+			{ agent_id: "neighbor" },
+		]);
+		expect(db.prepare("SELECT agent_id FROM memory_thread_heads").all()).toEqual([{ agent_id: "neighbor" }]);
+		expect(db.prepare("SELECT agent_id FROM memories ORDER BY agent_id").all()).toEqual([
+			{ agent_id: "neighbor" },
+			{ agent_id: "writer" },
+		]);
+		expect(db.prepare("SELECT stale_at FROM memories WHERE id='writer-summary'").get()).toEqual({ stale_at: now });
+	} finally {
+		handle.close();
+	}
+});
+
+const now = "2026-12-27T00:00:00.000Z";
+const header = (agentId: string, project = "alpha", sessionKey: string | null = null): DomainWriteHeader => ({
+	requestId: "lineage-parent",
+	now,
+	deadlineMs: 5000,
+	actor: { kind: "principal", principal: { kind: "local" } },
+	target: { kind: "agent", scope: { agentId, project, compartmentId: null, sessionKey } },
+});
+
+test("lineage invalidation stales only dependents in its exact scope", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const insert = db.prepare(
+			"INSERT INTO memories(id,agent_id,project,content,type,created_at,updated_at) VALUES (?,?,?,?,'fact',?,?)",
+		);
+		for (const [id, agent, project] of [
+			["premise", "writer", "alpha"],
+			["dependent", "writer", "alpha"],
+			["other-project", "writer", "beta"],
+			["neighbor-copy", "neighbor", "alpha"],
+		])
+			insert.run(id, agent, project, id, now, now);
+		for (const [id, agent] of [
+			["dependent", "writer"],
+			["other-project", "writer"],
+			["neighbor-copy", "neighbor"],
+		]) {
+			db.prepare(
+				"INSERT INTO derived_memory_sources(derived_memory_id,source_kind,source_id,agent_id,created_at) VALUES (?,'memory','premise',?,?)",
+			).run(id, agent, now);
+		}
+		const invalidate = (agent: string, project: string, requestId: string) =>
+			domainCall(handle, "lineage.invalidate", {
+				...header(agent, project),
+				requestId,
+				input: { evidence: { kind: "memory", id: "premise" } },
+			});
+		expect(invalidate("writer", "alpha", "invalidate-once")).toEqual({ changed: 1 });
+		expect(invalidate("writer", "alpha", "invalidate-once")).toEqual({ changed: 1 });
+		expect(() => invalidate("writer", "beta", "wrong-project")).toThrow("not_found");
+		expect(() => invalidate("neighbor", "alpha", "wrong-agent")).toThrow("not_found");
+		expect(db.prepare("SELECT id,stale_at FROM memories ORDER BY id").all()).toEqual([
+			{ id: "dependent", stale_at: now },
+			{ id: "neighbor-copy", stale_at: null },
+			{ id: "other-project", stale_at: null },
+			{ id: "premise", stale_at: null },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("aggregate saves link admitted evidence and reject another agent's evidence", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO memories(id,type,content,agent_id,visibility,project,created_at,updated_at) VALUES ('aggregate-evidence','fact','Evidence','writer','global','alpha',?,?)",
+		).run(now, now);
+		const principal = { kind: "local" } as const;
+		const save = (agentId: string, requestId: string, id: string) =>
+			domainCall(handle, "memory.saveAggregate", {
+				...header(agentId, "alpha"),
+				requestId,
+				input: {
+					id,
+					query: "Aggregate evidence query",
+					key: "aggregate-key",
+					contentHash: "aggregate-hash",
+					normalizedContent: "an aggregate from evidence",
+					input: { content: "An aggregate from evidence", memoryType: "semantic", visibility: "global" },
+					sourceUses: [{ sourceKind: "memory", sourceId: "aggregate-evidence", sourcePath: null }],
+					scope: { principal, now, requestedReach: { kind: "own", agentId }, projects: ["alpha"] },
+					author: { userId: null, credential: "local" },
+				},
+			});
+		const saved = save("writer", "aggregate-save", "aggregate-out");
+		expect(saved).toMatchObject({ saved: true, deduplicated: false, memory: { id: "aggregate-out", version: 1 } });
+		expect(save("writer", "aggregate-save", "aggregate-out")).toEqual(saved);
+		expect(save("writer", "aggregate-dedupe", "aggregate-unused")).toMatchObject({
+			saved: true,
+			deduplicated: true,
+			memory: { id: "aggregate-out" },
+		});
+		expect(() => save("neighbor", "aggregate-foreign", "aggregate-foreign")).toThrow("not_found");
+		expect(db.prepare("SELECT agent_id, derived_memory_id, source_id FROM derived_memory_sources").all()).toEqual([
+			{ agent_id: "writer", derived_memory_id: "aggregate-out", source_id: "aggregate-evidence" },
+		]);
+		expect(db.prepare("SELECT memory_id, hint FROM memory_hints").all()).toEqual([
+			{ memory_id: "aggregate-out", hint: "Aggregate evidence query" },
+		]);
+		db.prepare("UPDATE memories SET stale_at=? WHERE id='aggregate-out'").run(now);
+		expect(() => save("writer", "aggregate-save", "aggregate-out")).toThrow("AUTHORITY_CHANGED");
+		expect(save("writer", "aggregate-refresh", "aggregate-unused")).toMatchObject({
+			saved: true,
+			refreshed: true,
+			memory: { id: "aggregate-out", version: 2 },
+		});
+	} finally {
+		handle.close();
+	}
+});
+
+test("session lineage preserves candidate rank and accumulates hits and feedback once per receipt", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at) VALUES ('shared','writer','alpha','codex','evidence',?,?)",
+		).run(now, now);
+		const insert = db.prepare(
+			"INSERT INTO memories(id,agent_id,project,content,type,created_at,updated_at) VALUES (?,?,?,?,'fact',?,?)",
+		);
+		insert.run("hit", "writer", "alpha", "target", now, now);
+		insert.run("peer", "neighbor", "alpha", "peer", now, now);
+		const scope = header("writer", "alpha", "shared");
+		const candidates = {
+			candidates: [
+				{ id: "hit", source: "ka_traversal_pinned", effScore: 0.5, finalScore: 0.75, pathJson: "[]" },
+			] as const,
+			injectedIds: ["hit"],
+		};
+		expect(
+			domainCall(handle, "lineage.recordSessionCandidates", {
+				...scope,
+				requestId: "candidates",
+				input: { ...candidates, candidates: [...candidates.candidates] },
+			}),
+		).toEqual({ changed: 1 });
+		const fts = { ...scope, requestId: "hits", input: { memoryIds: ["hit", "hit", "peer"] } };
+		expect(domainCall(handle, "lineage.trackFts", fts)).toEqual({ changed: 2 });
+		expect(domainCall(handle, "lineage.trackFts", fts)).toEqual({ changed: 2 });
+		const score = { ...scope, requestId: "score-1", input: { feedback: { hit: 0.5 } } };
+		expect(domainCall(handle, "lineage.sessionFeedback", score)).toEqual({ changed: 1 });
+		expect(domainCall(handle, "lineage.sessionFeedback", score)).toEqual({ changed: 1 });
+		expect(
+			domainCall(handle, "lineage.sessionFeedback", {
+				...score,
+				requestId: "score-2",
+				input: { feedback: { hit: -0.5 } },
+			}),
+		).toEqual({ changed: 1 });
+		expect(() =>
+			domainCall(handle, "lineage.trackFts", {
+				...header("writer", "beta", "shared"),
+				requestId: "foreign-project",
+				input: { memoryIds: ["hit"] },
+			}),
+		).toThrow("AUTHORITY_CHANGED");
+		expect(
+			db
+				.prepare(
+					"SELECT agent_id,memory_id,source,rank,was_injected,final_score,fts_hit_count,agent_relevance_score,agent_feedback_count,path_json FROM session_memories",
+				)
+				.all(),
+		).toEqual([
+			{
+				agent_id: "writer",
+				memory_id: "hit",
+				source: "ka_traversal_pinned",
+				rank: 0,
+				was_injected: 1,
+				final_score: 0.75,
+				fts_hit_count: 2,
+				agent_relevance_score: 0,
+				agent_feedback_count: 2,
+				path_json: "[]",
+			},
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("only the matching fenced agent purge can admit transcript erasure", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		for (const agent of ["writer", "neighbor"]) {
+			db.prepare("INSERT INTO agents(id,created_at,updated_at,archived_at) VALUES(?,?,?,?)").run(agent, now, now, now);
+			db.prepare(
+				"INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at) VALUES('shared',?,'alpha','test','transcript',?,?)",
+			).run(agent, now, now);
+		}
+		db.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('job_writer','agent_purge','running',?,?)",
+		).run(JSON.stringify({ agentId: "writer" }), now);
+		db.prepare(
+			"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,cursor,updated_at) VALUES('writer','job_writer',9,'transcripts','session:shared',?)",
+		).run(now);
+		const admit = (agentId: string, generation?: number, sessionKey = "shared", project = "alpha") =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.detachTranscript", header(agentId, project, sessionKey), {
+						sessionKey,
+						generation: 1,
+						admitHard: true,
+						purge: generation === undefined ? undefined : { kind: "agentPurge", jobId: "job_writer", generation },
+						page: { limit: 1, cursor: null },
+					}),
+				)
+				.immediate();
+		expect(() => admit("writer")).toThrow();
+		expect(() => admit("writer", 8)).toThrow();
+		expect(() => admit("neighbor", 9)).toThrow();
+		expect(() => admit("writer", 9, "another")).toThrow();
+		expect(() => admit("writer", 9, "shared", "other")).toThrow();
+		expect(admit("writer", 9)).toEqual({ changed: 0, complete: true, cursor: null });
+		expect(db.prepare("SELECT agent_id FROM session_transcripts ORDER BY agent_id").all()).toEqual([
+			{ agent_id: "neighbor" },
+			{ agent_id: "writer" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("classified compaction keeps content out of the unpartitioned thread projection", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(`INSERT INTO classifications(id,name) VALUES ('cls_compaction','Compaction label');
+			INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id,applied_at)
+			VALUES ('session','hidden-session','writer','cls_compaction','2026-12-27T00:00:00.000Z')`);
+		expect(
+			domainCall(handle, "memory.commitCompaction", {
+				...header("writer", "alpha", "hidden-session"),
+				input: {
+					input: {
+						summaryId: "classified-summary",
+						summary: "Classified compaction sample",
+						harness: "test",
+						author: { userId: null, credential: "local" },
+					},
+				},
+			}),
+		).toBe(true);
+		expect(db.prepare("SELECT compartment_id FROM session_summaries WHERE agent_id='writer'").get()).toEqual({
+			compartment_id: expect.any(Number),
+		});
+		expect(db.prepare("SELECT sample FROM memory_thread_heads WHERE agent_id='writer'").all()).toEqual([]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("premise linking rejects foreign rows and rolls back a mixed batch", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		for (const [id, agent, project] of [
+			["target", "writer", "alpha"],
+			["premise", "writer", "alpha"],
+			["sibling", "neighbor", "alpha"],
+			["other-project", "writer", "beta"],
+		] as const) {
+			db.prepare("INSERT INTO memories(id,content,agent_id,project,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(
+				id,
+				id,
+				agent,
+				project,
+				now,
+				now,
+			);
+		}
+		const link = (...ids: readonly string[]) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.link", header("writer"), {
+						memoryId: "target",
+						premises: ids.map((id) => ({ kind: "memory", id })),
+					}),
+				)
+				.immediate();
+		expect(() => link("premise", "sibling")).toThrow("not_found");
+		expect(() => link("premise", "other-project")).toThrow("not_found");
+		expect(db.prepare("SELECT count(*) AS n FROM derived_memory_sources").get()).toEqual({ n: 0 });
+		expect(link("premise", "premise")).toEqual({ changed: 1 });
+		expect(link("premise")).toEqual({ changed: 0 });
+		expect(db.prepare("SELECT agent_id,evidence_id FROM evidence_citations WHERE derived_id='target'").all()).toEqual([
+			{ agent_id: "writer", evidence_id: "premise" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("transcript detach checks generation and keeps mixed and out-of-scope rows", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(`INSERT INTO session_transcript_deletions(agent_id,session_key,project,watermark,hard,phase) VALUES ('writer','sess','alpha','2026-12-27T00:00:00.000Z',1,'memories');
+        INSERT INTO session_transcript_deleted_sources(agent_id,session_key,generation,kind,id) VALUES ('writer','sess',1,'transcript','sess');
+        INSERT INTO memories(id,agent_id,content,type,project,source_type,source_id,created_at,updated_at) VALUES
+        ('target','writer','target','fact','alpha','transcript','sess','now','now'),
+        ('neighbor','neighbor','neighbor','fact','alpha','transcript','sess','now','now'),
+        ('other-project','writer','other-project','fact','beta','transcript','sess','now','now'),
+        ('mixed','writer','mixed','fact','alpha','transcript','sess','now','now');
+        INSERT INTO derived_memory_sources(derived_memory_id,source_kind,source_id,agent_id,created_at)
+        VALUES ('mixed','transcript','elsewhere','writer','now');`);
+		const run = (generation: number) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.detachTranscript", header("writer", "alpha", "sess"), {
+						sessionKey: "sess",
+						generation,
+						changedBy: "fixture",
+						page: { limit: 2, cursor: null },
+					}),
+				)
+				.immediate();
+		expect(() => run(2)).toThrow();
+		expect(run(1)).toEqual({ changed: 2, complete: false, cursor: null });
+		expect(run(1)).toEqual({ changed: 0, complete: true, cursor: null });
+		expect(db.prepare("SELECT id, source_id, stale_at FROM memories ORDER BY id").all()).toEqual([
+			{ id: "mixed", source_id: null, stale_at: now },
+			{ id: "neighbor", source_id: "sess", stale_at: null },
+			{ id: "other-project", source_id: "sess", stale_at: null },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("transcript cleanup pages cold projections and summaries only inside the receipt scope", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(
+			"INSERT INTO session_transcript_deletions(agent_id,session_key,project,watermark,hard,phase) VALUES ('writer','sess','alpha','2026-12-27T00:00:00.000Z',1,'cleanup')",
+		);
+		for (const [id, agent, project] of [
+			["target", "writer", "alpha"],
+			["peer", "neighbor", "alpha"],
+			["sibling", "writer", "beta"],
+		]) {
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,'archived',?,?,'session:sess',?,?,'fixture','{}',1)",
+			).run(id, id, agent, project, now, now);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+			db.prepare(
+				"INSERT INTO session_summaries(id,project,depth,kind,content,token_count,earliest_at,latest_at,session_key,harness,agent_id,created_at) VALUES(?,?,?,'session','summary',1,?,?,'session:sess','test',?,?)",
+			).run(id, project, id === "sibling" ? 1 : 0, now, now, agent, now);
+		}
+		const cleanup = (generation: number) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.detachTranscript", header("writer", "alpha", "sess"), {
+						sessionKey: "sess",
+						generation,
+						changedBy: "fixture",
+						cleanup: true,
+						page: { limit: 1, cursor: null },
+					}),
+				)
+				.immediate();
+		expect(() => cleanup(2)).toThrow();
+		expect(cleanup(1)).toEqual({ changed: 1, complete: false, cursor: null });
+		expect(cleanup(1)).toEqual({ changed: 1, complete: false, cursor: null });
+		expect(cleanup(1)).toEqual({ changed: 0, complete: true, cursor: null });
+		for (const [table, key] of [
+			["memories_cold", "archive_id"],
+			["memory_history", "id"],
+			["session_summaries", "id"],
+		]) {
+			expect(db.prepare(`SELECT ${key} AS id FROM ${table} ORDER BY id`).all()).toEqual([
+				{ id: "peer" },
+				{ id: "sibling" },
+			]);
+		}
+	} finally {
+		handle.close();
+	}
+});
+
+test("source lineage pages erase only the admitted agent and roll back with the parent", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const add =
+			db.prepare(`INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved)
+			VALUES(?,?,'archived',?,'alpha','shared-source',?,?,'fixture','{}',1)`);
+		for (const [id, agent] of [
+			["a", "writer"],
+			["b", "writer"],
+			["c", "neighbor"],
+		] as const) {
+			add.run(id, id, agent, now, now);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+		}
+		const purge = (generation = "source-generation") =>
+			domainParentCall(
+				db,
+				"lineage.deleteSource",
+				{
+					...header("writer"),
+					target: { kind: "agent", scope: { agentId: "writer", project: null, sessionKey: null, compartmentId: null } },
+				},
+				{ sourceId: "shared-source", generation, page: { limit: 1, cursor: null } },
+			);
+		expect(() => db.transaction(() => purge("")).immediate()).toThrow("generation");
+		expect(() =>
+			db
+				.transaction(() => {
+					purge();
+					throw new Error("parent rollback");
+				})
+				.immediate(),
+		).toThrow("parent rollback");
+		expect(db.prepare("SELECT count(*) AS n FROM memories_cold").get()).toEqual({ n: 3 });
+		expect(db.transaction(() => purge()).immediate()).toEqual({ changed: 1, complete: false, cursor: null });
+		expect(db.transaction(() => purge()).immediate()).toEqual({ changed: 1, complete: false, cursor: null });
+		expect(db.transaction(() => purge()).immediate()).toEqual({ changed: 0, complete: true, cursor: null });
+		for (const table of ["memories_cold", "memory_history"]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+		}
+	} finally {
+		handle.close();
+	}
+});
+
+test("temporal lineage normalizes timestamps and rolls back a rejected range", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO memories(id,content,agent_id,project,created_at,updated_at) VALUES('timed','memory','writer','alpha',?,?)",
+		).run(now, now);
+		const write = (agent: string, validUntil: string) =>
+			db
+				.transaction(() =>
+					domainParentCall(db, "lineage.temporal", header(agent), {
+						memoryId: "timed",
+						time: { observedAt: "2026-12-26T19:00:00-05:00", validFrom: now, validUntil },
+					}),
+				)
+				.immediate();
+		expect(() => write("neighbor", "2026-12-28T00:00:00Z")).toThrow("not_found");
+		expect(() => write("writer", "2026-12-26T00:00:00Z")).toThrow("validUntil");
+		expect(db.prepare("SELECT facet FROM temporal_edges").all()).toEqual([]);
+		expect(write("writer", "2026-12-28T00:00:00Z")).toEqual({ changed: 2 });
+		expect(db.prepare("SELECT facet,start_at,end_at FROM temporal_edges ORDER BY facet").all()).toEqual([
+			{ facet: "observed", start_at: now, end_at: now },
+			{ facet: "valid", start_at: now, end_at: "2026-12-28T00:00:00.000Z" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("authored purge rejects a foreign job target and erases only the admitted agent's projections", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(
+			"DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+		);
+		const vector = new Float32Array([1, 0, 0]);
+		for (const agent of ["writer", "neighbor"]) {
+			const id = `${agent}-authored`;
+			db.prepare("INSERT INTO agents(id,created_at,updated_at) VALUES(?,?,?)").run(agent, now, now);
+			db.prepare("INSERT INTO memories(id,content,agent_id,project,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(
+				id,
+				`${agent} authoredsentinel`,
+				agent,
+				"alpha",
+				now,
+				now,
+			);
+			db.prepare("INSERT INTO memory_hints(id,memory_id,agent_id,hint,created_at) VALUES(?,?,?,'hint',?)").run(
+				id,
+				id,
+				agent,
+				now,
+			);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,agent_id,event,changed_by,created_at) VALUES(?,?,?,'created','fixture',?)",
+			).run(id, id, agent, now);
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,?,?,?,?,?,'fixture','{}',1)",
+			).run(id, id, "cold", agent, "alpha", now, now);
+			db.prepare(
+				"INSERT INTO embeddings(id,source_id,content_hash,agent_id,source_type,dimensions,vector,created_at,chunk_text) VALUES(?,?,?,?,'memory',3,?,?,'')",
+			).run(id, id, id, agent, vector, now);
+			db.prepare("INSERT INTO vec_embeddings VALUES(?,?)").run(id, vector);
+			db.prepare("UPDATE agents SET archived_at=? WHERE id=?").run(now, agent);
+		}
+		db.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('authored-job','agent_purge','running',?,?)",
+		).run(JSON.stringify({ agentId: "writer", runtimeId: "owned-runtime" }), now);
+		const purge = (agentId: string, requestId: string, runtimeId = "owned-runtime") =>
+			domainCall(handle, "memory.purgeAuthoredPage", {
+				...header(agentId),
+				requestId,
+				target: { kind: "agent", scope: { agentId, project: null, compartmentId: null, sessionKey: null } },
+				input: {
+					authorUserId: null,
+					classificationId: null,
+					jobId: "authored-job",
+					runtimeId,
+					page: { limit: 1, cursor: null },
+				},
+			});
+		expect(() => purge("neighbor", "wrong-agent")).toThrow("AUTHORITY_CHANGED");
+		expect(() => purge("writer", "wrong-runtime", "other-runtime")).toThrow("AUTHORITY_CHANGED");
+		for (const table of ["memories", "memories_cold", "memory_hints", "memory_history", "embeddings"]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table} ORDER BY agent_id`).all()).toEqual([
+				{ agent_id: "neighbor" },
+				{ agent_id: "writer" },
+			]);
+		}
+		const page = purge("writer", "first-page");
+		expect(page).toMatchObject({
+			counts: { memories: 1 },
+			progress: { changed: 1, complete: false, cursor: "writer" },
+		});
+		expect(purge("writer", "first-page")).toEqual(page);
+		expect(purge("writer", "next-page")).toMatchObject({ progress: { complete: true, cursor: null } });
+		for (const table of ["memories", "memories_cold", "memory_hints", "memory_history", "embeddings"]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+		}
+		expect(db.prepare("SELECT id FROM vec_embeddings").all()).toEqual([{ id: "neighbor-authored" }]);
+		expect(db.prepare("SELECT content FROM memories_fts WHERE memories_fts MATCH 'authoredsentinel'").all()).toEqual([
+			{ content: "neighbor authoredsentinel" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("cold-only memory purge removes linked projections without touching other agents", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		for (const agent of ["writer", "neighbor"]) {
+			const id = `${agent}-cold`;
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,?,?,?,?,?,'fixture','{}',1)",
+			).run(id, id, "cold", agent, "alpha", now, now);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+		}
+		const remove = (agent: string) =>
+			db
+				.transaction(() => domainParentCall(db, "memory.purgeCold", header(agent), { id: "writer-cold", version: 1 }))
+				.immediate();
+		expect(remove("neighbor")).toEqual({ changed: 0 });
+		expect(remove("writer")).toEqual({ changed: 1 });
+		for (const table of ["memories_cold", "memory_history"]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+		}
+	} finally {
+		handle.close();
+	}
+});
+
+test("hard purge removes only the exact memory and its hot and cold projections", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.core("shards.fts_prepare_writer", {});
+		db.exec(
+			`DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine);
+			CREATE TABLE future_memory_projection(agent_id TEXT NOT NULL, memory_id TEXT NOT NULL REFERENCES memories(id));`,
+		);
+		for (const agent of ["writer", "neighbor"]) {
+			const id = `${agent}-note`;
+			const vector = new Float32Array([1, 0, 0]);
+			db.prepare("INSERT INTO memories(id,content,agent_id,project,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(
+				id,
+				`${agent} sentinel`,
+				agent,
+				"alpha",
+				now,
+				now,
+			);
+			db.prepare(`INSERT INTO embeddings(id,source_id,content_hash,agent_id,source_type,dimensions,vector,created_at,chunk_text)
+			VALUES(?,?,?,?,'memory',3,?,?,'')`).run(id, id, id, agent, vector, now);
+			db.prepare("INSERT INTO vec_embeddings VALUES(?,?)").run(id, vector);
+			db.prepare("INSERT INTO future_memory_projection VALUES(?,?)").run(agent, id);
+			db.prepare("INSERT INTO memory_hints(id,memory_id,agent_id,hint,created_at) VALUES(?,?,?,?,?)").run(
+				id,
+				`${agent}-note`,
+				agent,
+				"purge hint",
+				now,
+			);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,event,created_at,changed_by,agent_id) VALUES(?,?,'created',?,'fixture',?)",
+			).run(id, id, now, agent);
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,?,?,?,?,?,'fixture','{}',1)",
+			).run(agent, id, "cold evidence", agent, "alpha", now, now);
+		}
+		const purge = (agent: string, project = "alpha", version = 1) =>
+			db
+				.transaction(() => domainParentCall(db, "memory.purge", header(agent, project), { id: "writer-note", version }))
+				.immediate();
+		expect(() => purge("neighbor")).toThrow("not_found");
+		expect(() => purge("writer", "beta")).toThrow("not_found");
+		expect(() => purge("writer", "alpha", 2)).toThrow("Memory version changed");
+		expect(purge("writer")).toEqual({ changed: 1 });
+		for (const table of [
+			"memories",
+			"memory_hints",
+			"memory_history",
+			"memories_cold",
+			"embeddings",
+			"future_memory_projection",
+		]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+		}
+		expect(db.prepare("SELECT id FROM vec_embeddings").all()).toEqual([{ id: "neighbor-note" }]);
+		expect(db.prepare("SELECT content FROM memories_fts WHERE memories_fts MATCH 'sentinel'").all()).toEqual([
+			{ content: "neighbor sentinel" },
+		]);
+	} finally {
+		handle.close();
+	}
+});

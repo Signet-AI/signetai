@@ -9,7 +9,8 @@ import { classificationFixture, currentClassificationFixture } from "./test-supp
 import { txIngestEnvelope, txModifyMemory, txSupersedeMemory } from "../transactions";
 import { commitCompletedTranscriptBatchInTx } from "../../transcripts/import/commit";
 import { upsertMemoryArtifactInTx } from "../../sources/lifecycle/memory-lineage";
-import { writeSessionTranscriptRow, commitCompactionSummaryInTx } from "../../transcripts/store/session-transcripts";
+import { writeSessionTranscriptRow } from "../../transcripts/store/session-transcripts";
+import { domainParentCall } from "@signet/core-binding";
 import { WriteProject } from "../write-project";
 
 test("migration upgrades legacy message compartments and installs message guards", () => {
@@ -309,16 +310,28 @@ test("compaction summaries inherit their session classification on insert and re
 	const db = assigned();
 	for (const summaryId of ["summary-one", "summary-two"])
 		db.transaction(() =>
-			commitCompactionSummaryInTx(db, {
-				author: { userId: null, credential: "system" },
-				agentId: "default",
-				sessionKey: "session",
-				harness: "test",
-				project: WriteProject.fromSource(null).toOwnerMessage(),
-				summary: "hidden summary",
-				summaryId,
-				now: "2026-11-25T00:00:00.000Z",
-			}),
+			domainParentCall(
+				db,
+				"memory.commitCompaction",
+				{
+					requestId: summaryId,
+					now: "2026-11-25T00:00:00.000Z",
+					deadlineMs: 5000,
+					actor: { kind: "principal", principal: { kind: "local" } },
+					target: {
+						kind: "agent",
+						scope: { agentId: "default", sessionKey: "session", project: null, compartmentId: null },
+					},
+				},
+				{
+					input: {
+						summaryId,
+						harness: "test",
+						summary: "hidden summary",
+						author: { userId: null, credential: "local" },
+					},
+				},
+			),
 		)();
 	expect(db.prepare("SELECT count(*) n FROM session_summaries WHERE compartment_id IS NOT NULL").get()).toEqual({
 		n: 1,

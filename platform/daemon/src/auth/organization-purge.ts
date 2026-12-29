@@ -1,29 +1,20 @@
-import { readScopeSql, resolveReadScope, type ReadScope } from "../recall/scope/read-scope";
+import {
+	domainParentCall,
+	type AuthoredPurgeProgress,
+	type DomainWriteHeader,
+	type PurgeAuthoredMemoryPagePayload,
+} from "@signet/core-binding";
+import { isolationPrincipal } from "./principal";
+import { readScopeSql, resolveReadScope, scopeReader, type ReadScope } from "../recall/scope/read-scope";
 import { prepareTypedStatement, type WriteDb } from "../db/owner/accessor";
 import { dbOwnerOrganizationPurge, dbOwnerTranscriptOperation, getDbOwner } from "../db/owner/runtime";
 import type { TranscriptDeleteResult } from "../transcripts/store/lifecycle";
-import {
-	derivedPurgeOutcome,
-	purgeArtifactRecordInTx,
-	purgeDocumentRecordInTx,
-	purgeMemoryEmbeddingsInTx,
-	purgeMemoryInTx,
-	purgeSummaryRecordInTx,
-} from "../sources/lifecycle/purge-tx";
-import { auditAuthoredWriteInTx, type WriteAuthor } from "./audit-owner";
+import { derivedPurgeOutcome } from "../sources/lifecycle/purge-tx";
+import { purgeSourceArtifactStructureInTx } from "../sources/lifecycle/artifact-graph";
 import { auditStatement, organizationQuery, organizationWrite, statement } from "./organization-store";
-import { markDerivedMemoriesStaleForSourceInTx } from "../memory/derived-memory-provenance";
-import { enqueueDreamingAttentionInTx } from "../dreaming/passes/attention";
 import type { Principal } from "./principal";
 import { sessionKeyForms } from "../sessions/end-state";
 
-export interface PurgeBatchResult {
-	removed: number;
-	remaining: number;
-	counts: Record<string, number>;
-	blocked: boolean;
-	hiddenMaterialRemains: boolean;
-}
 function purgeReadClause(
 	scope: ReadScope | undefined,
 	kind: "memory" | "artifact" | "document" | "summary" | "transcript" | "cold",
@@ -54,11 +45,9 @@ function planAuthoredMemoryPurgeInTx(
 	db: WriteDb,
 	userId: string,
 	options: {
-		readonly scope?: ReadScope;
-		readonly preview?: boolean;
-		readonly agentId?: string;
+		readonly scope: ReadScope;
 		readonly classificationId?: string;
-	} = {},
+	},
 ) {
 	const memoryScope = purgeReadClause(options.scope, "memory", "m", options.classificationId);
 	const documentScope = purgeReadClause(options.scope, "document", "d", options.classificationId);
@@ -68,36 +57,37 @@ function planAuthoredMemoryPurgeInTx(
 	const coldScope = purgeReadClause(options.scope, "cold", "c", options.classificationId);
 	const cold = prepareTypedStatement<{ archive_id: string }>(
 		db,
-		`SELECT c.archive_id FROM memories_cold c WHERE c.${options.agentId ? "agent_id" : "author_user_id"}=? AND c.provenance_resolved=1${coldScope.sql} LIMIT ?`,
-	).all(options.agentId ?? userId, ...coldScope.args, options.preview ? 1001 : 50);
-	const rootLimit = options.preview ? 1001 : 50;
-	const agentId = options.agentId;
-	const evidenceLimit = options.preview ? 1001 : 1;
+		`SELECT c.archive_id FROM memories_cold c WHERE c.author_user_id=? AND c.provenance_resolved=1${coldScope.sql} LIMIT ?`,
+	).all(userId, ...coldScope.args, 1001);
+	const rootLimit = 1001;
 	const roots = prepareTypedStatement<{ id: string }>(
 		db,
-		`SELECT m.id FROM memories m WHERE ${agentId ? "m.agent_id=?" : `(m.author_user_id=? OR ${authoredPurgedEvidenceMemory("m")} OR EXISTS(SELECT 1 FROM session_transcripts t WHERE t.speaker_user_id=? AND t.agent_id=m.agent_id AND m.source_id IN (t.session_key,'session:'||t.session_key) AND (m.type='session_summary' OR m.source_type IN ('transcript','session','session_summary','checkpoint'))${transcriptScope.sql}))`}${memoryScope.sql} LIMIT ?`,
-	).all(...(agentId ? [agentId] : [userId, userId, userId, ...transcriptScope.args]), ...memoryScope.args, rootLimit);
+		`SELECT m.id FROM memories m WHERE (m.author_user_id=? OR ${authoredPurgedEvidenceMemory("m")} OR EXISTS(SELECT 1 FROM session_transcripts t WHERE t.speaker_user_id=? AND t.agent_id=m.agent_id AND m.source_id IN (t.session_key,'session:'||t.session_key) AND (m.type='session_summary' OR m.source_type IN ('transcript','session','session_summary','checkpoint'))${transcriptScope.sql}))${memoryScope.sql} LIMIT ?`,
+	).all(userId, userId, userId, ...transcriptScope.args, ...memoryScope.args, rootLimit);
 	const transcripts = prepareTypedStatement<{ agent_id: string; session_key: string }>(
 		db,
-		`SELECT t.agent_id,t.session_key FROM session_transcripts t WHERE t.${agentId ? "agent_id" : "speaker_user_id"}=?${transcriptScope.sql} LIMIT ?`,
-	).all(agentId ?? userId, ...transcriptScope.args, rootLimit);
+		`SELECT t.agent_id,t.session_key FROM session_transcripts t WHERE t.speaker_user_id=?${transcriptScope.sql} LIMIT ?`,
+	).all(userId, ...transcriptScope.args, rootLimit);
 	const documents = prepareTypedStatement<{ id: string; agent_id: string }>(
 		db,
-		`SELECT d.id,d.agent_id FROM documents d WHERE d.${agentId ? "agent_id" : "author_user_id"}=?${documentScope.sql} LIMIT ?`,
-	).all(agentId ?? userId, ...documentScope.args, evidenceLimit);
+		`SELECT d.id,d.agent_id FROM documents d WHERE d.author_user_id=?${documentScope.sql} LIMIT ?`,
+	).all(userId, ...documentScope.args, rootLimit);
 	const artifacts = prepareTypedStatement<{ source_path: string; source_id: string | null; agent_id: string }>(
 		db,
-		`SELECT a.source_path,a.source_id,a.agent_id FROM memory_artifacts a WHERE ${agentId ? "a.agent_id=?" : `(a.author_user_id=? OR (a.source_kind IN ('transcript','summary','compaction','manifest') AND EXISTS(SELECT 1 FROM session_transcripts t WHERE t.speaker_user_id=? AND t.agent_id=a.agent_id AND COALESCE(NULLIF(a.session_key,''),a.session_id) IN (t.session_key,'session:'||t.session_key)${transcriptScope.sql})))`}${artifactScope.sql} LIMIT ?`,
-	).all(...(agentId ? [agentId] : [userId, userId, ...transcriptScope.args]), ...artifactScope.args, evidenceLimit);
+		`SELECT a.source_path,a.source_id,a.agent_id FROM memory_artifacts a WHERE (a.author_user_id=? OR (a.source_kind IN ('transcript','summary','compaction','manifest') AND EXISTS(SELECT 1 FROM session_transcripts t WHERE t.speaker_user_id=? AND t.agent_id=a.agent_id AND COALESCE(NULLIF(a.session_key,''),a.session_id) IN (t.session_key,'session:'||t.session_key)${transcriptScope.sql})))${artifactScope.sql} LIMIT ?`,
+	).all(userId, userId, ...transcriptScope.args, ...artifactScope.args, rootLimit);
 	const summaries = prepareTypedStatement<{ id: string; agent_id: string }>(
 		db,
-		`SELECT s.id,s.agent_id FROM session_summaries s WHERE ${agentId ? "s.agent_id=?" : `(s.author_user_id=? OR EXISTS(SELECT 1 FROM session_transcripts t WHERE t.speaker_user_id=? AND t.agent_id=s.agent_id AND s.session_key IN (t.session_key,'session:'||t.session_key)${transcriptScope.sql}))`}${summaryScope.sql} LIMIT ?`,
-	).all(...(agentId ? [agentId] : [userId, userId, ...transcriptScope.args]), ...summaryScope.args, evidenceLimit);
-	const exceeded =
-		options.preview &&
-		[cold.length, roots.length, documents.length, artifacts.length, summaries.length, transcripts.length].some(
-			(n) => n > 1000,
-		);
+		`SELECT s.id,s.agent_id FROM session_summaries s WHERE (s.author_user_id=? OR EXISTS(SELECT 1 FROM session_transcripts t WHERE t.speaker_user_id=? AND t.agent_id=s.agent_id AND s.session_key IN (t.session_key,'session:'||t.session_key)${transcriptScope.sql}))${summaryScope.sql} LIMIT ?`,
+	).all(userId, userId, ...transcriptScope.args, ...summaryScope.args, rootLimit);
+	const exceeded = [
+		cold.length,
+		roots.length,
+		documents.length,
+		artifacts.length,
+		summaries.length,
+		transcripts.length,
+	].some((n) => n > 1000);
 	if (exceeded) throw new Error("plan_limit");
 	for (const doc of documents) {
 		roots.push(
@@ -193,22 +183,12 @@ function planAuthoredMemoryPurgeInTx(
 		if (!changed) break;
 	}
 	const rows = candidates.filter((row) => !mixed.has(row.id));
-	const retainedMixed = candidates
-		.filter((row) => mixed.has(row.id))
-		.map((row) => ({
-			...row,
-			citations: citations.filter(
-				(citation) =>
-					citation.derived_memory_id === row.id && affected.has(`${citation.source_kind}:${citation.source_id}`),
-			),
-		}));
 	const affectedSummaries = prepareTypedStatement<{ id: string; agent_id: string }>(
 		db,
 		"SELECT id,agent_id FROM session_summaries WHERE id IN (SELECT value FROM json_each(?))",
 	).all(JSON.stringify(nodes.filter((n) => n.kind === "summary").map((n) => n.id)));
-	const blocked = nodes.length > 1000 || rows.some((row) => row.pinned === 1);
-	if (options.preview && nodes.length > 1000) throw new Error("plan_limit");
-	return { cold, rows, retainedMixed, documents, artifacts, affectedSummaries, transcripts, blocked };
+	if (nodes.length > 1000) throw new Error("plan_limit");
+	return { cold, rows, documents, artifacts, affectedSummaries, transcripts };
 }
 const PREVIEW_LIMIT = 1000;
 export async function authoredMaterial(userId: string, scope: ReadScope) {
@@ -247,7 +227,7 @@ export function planOffboardPurgeInTx(
 	scope: ReadScope,
 	classificationId?: string,
 ): Record<string, number> {
-	const plan = planAuthoredMemoryPurgeInTx(db, userId, { scope, preview: true, classificationId });
+	const plan = planAuthoredMemoryPurgeInTx(db, userId, { scope, classificationId });
 	return {
 		cold: plan.cold.length,
 		memories: plan.rows.length,
@@ -257,119 +237,14 @@ export function planOffboardPurgeInTx(
 		transcripts: plan.transcripts.length,
 	};
 }
-export function purgeAuthoredMemoryBatchInTx(
+export function purgeAuthoredPageInTx(
 	db: WriteDb,
-	userId: string,
-	author: WriteAuthor,
-	options: { readonly agentId?: string; readonly scope?: ReadScope; readonly classificationId?: string } = {},
-): PurgeBatchResult {
-	const count = (sql: string, ...args: string[]) => prepareTypedStatement<{ n: number }>(db, sql).get(...args)?.n ?? 0;
-	const { cold, rows, retainedMixed, documents, artifacts, affectedSummaries, blocked } = planAuthoredMemoryPurgeInTx(
-		db,
-		userId,
-		options,
-	);
-	const detail = options.agentId ? { purgedAgentId: options.agentId } : { offboardUserId: userId };
-	const counts: Record<string, number> = { memories: 0, documents: 0, memory_artifacts: 0, session_summaries: 0 };
-	if (!blocked) {
-		for (const row of cold) {
-			db.prepare("DELETE FROM memories_cold WHERE archive_id=?").run(row.archive_id);
-			counts.memories_cold = (counts.memories_cold ?? 0) + 1;
-		}
-		for (const memory of retainedMixed) {
-			for (const citation of memory.citations) {
-				markDerivedMemoriesStaleForSourceInTx(db, {
-					agentId: memory.agent_id,
-					sourceKind: citation.source_kind,
-					sourceId: citation.source_id,
-					staleAt: new Date().toISOString(),
-					derivedMemoryId: memory.id,
-				});
-				db.prepare(
-					"DELETE FROM derived_memory_sources WHERE agent_id=? AND derived_memory_id=? AND source_kind=? AND source_id=?",
-				).run(memory.agent_id, memory.id, citation.source_kind, citation.source_id);
-			}
-			enqueueDreamingAttentionInTx(db, {
-				agentId: memory.agent_id,
-				kind: "evidence_requeue",
-				subjectRef: `memory:${memory.id}`,
-				details: { reason: "source_removed" },
-				priority: 60,
-				reopen: true,
-			});
-		}
-		for (const row of rows) {
-			purgeMemoryEmbeddingsInTx(db, row.id, options.scope);
-			purgeMemoryInTx(db, row.id, options.scope);
-			auditAuthoredWriteInTx(db, author, "memory.purged", "memory", row.id, row.agent_id, detail);
-			counts.memories = (counts.memories ?? 0) + 1;
-		}
-		for (const doc of documents)
-			if (!count("SELECT COUNT(*) AS n FROM document_memories WHERE document_id=?", doc.id)) {
-				purgeDocumentRecordInTx(db, doc.id, options.scope);
-				counts.documents = (counts.documents ?? 0) + 1;
-				auditAuthoredWriteInTx(db, author, "document.purged", "document", doc.id, doc.agent_id, detail);
-			}
-		for (const artifact of artifacts)
-			if (
-				!count(
-					"SELECT COUNT(*) AS n FROM derived_memory_sources d JOIN memories m ON m.id=d.derived_memory_id WHERE d.source_kind='artifact' AND d.source_id=? AND d.agent_id=?",
-					artifact.source_path,
-					artifact.agent_id,
-				)
-			) {
-				purgeArtifactRecordInTx(db, artifact, options.scope);
-				counts.memory_artifacts = (counts.memory_artifacts ?? 0) + 1;
-				auditAuthoredWriteInTx(
-					db,
-					author,
-					"artifact.purged",
-					"artifact",
-					artifact.source_path,
-					artifact.agent_id,
-					detail,
-				);
-			}
-		for (const summary of affectedSummaries) {
-			purgeSummaryRecordInTx(db, summary.id, summary.agent_id, options.scope);
-			counts.session_summaries = (counts.session_summaries ?? 0) + 1;
-			auditAuthoredWriteInTx(db, author, "summary.purged", "summary", summary.id, summary.agent_id, detail);
-		}
-	}
-	const pending = planAuthoredMemoryPurgeInTx(db, userId, options);
-	const remaining =
-		pending.cold.length +
-		pending.rows.length +
-		pending.documents.length +
-		pending.artifacts.length +
-		pending.affectedSummaries.length;
-	let hiddenMaterialRemains = false;
-	if (options.scope) {
-		for (const [table, kind, column] of [
-			["memories_cold", "cold", "author_user_id"],
-			["memories", "memory", "author_user_id"],
-			["documents", "document", "author_user_id"],
-			["memory_artifacts", "artifact", "author_user_id"],
-			["session_summaries", "summary", "author_user_id"],
-			["session_transcripts", "transcript", "speaker_user_id"],
-		] as const) {
-			const visible = purgeReadClause(options.scope, kind, "r", options.classificationId);
-			const hidden = prepareTypedStatement<{ compartment_id: number | null; n: number }>(
-				db,
-				`SELECT r.compartment_id,COUNT(*) AS n FROM ${table} r WHERE (r.${column}=?${table === "memories" ? ` OR ${authoredPurgedEvidenceMemory("r")}` : ""}) AND NOT (1=1${visible.sql}) GROUP BY r.compartment_id`,
-			).all(userId, ...(table === "memories" ? [userId] : []), ...visible.args);
-			for (const row of hidden) {
-				hiddenMaterialRemains = true;
-				auditAuthoredWriteInTx(db, author, "purge.hidden_material", "user", userId, null, {
-					ownerOnly: true,
-					compartmentId: row.compartment_id,
-					table,
-					count: row.n,
-				});
-			}
-		}
-	}
-	return { removed: counts.memories ?? 0, remaining, counts, blocked, hiddenMaterialRemains };
+	header: DomainWriteHeader,
+	input: PurgeAuthoredMemoryPagePayload,
+): AuthoredPurgeProgress {
+	const page = domainParentCall(db, "memory.purgeAuthoredPage", header, input);
+	for (const source of page.sourceStructures) purgeSourceArtifactStructureInTx(db, source);
+	return { ...page, sourceStructures: [] };
 }
 async function purgeResidual(
 	userId: string,
@@ -465,20 +340,57 @@ export async function runOffboardPurge(
 	};
 	let blocked = false;
 	let hiddenMaterialRemains = false;
+	const reader = scopeReader(scope);
+	const firstAgent =
+		p.boundAgentId ??
+		(
+			await organizationQuery<{ id: string } | null>(
+				statement("SELECT id FROM agents WHERE archived_at IS NULL ORDER BY id LIMIT 1", [], "get"),
+			)
+		)?.id;
+	if (!firstAgent) throw new Error("No active agent is available for offboarding");
 	const purgeDerived = async () => {
+		let agentId = firstAgent;
+		let cursor: string | null = null;
 		for (;;) {
-			if (Date.now() >= deadline) break;
-			const batch = await dbOwnerOrganizationPurge(userId, author, scope, classificationId);
-			for (const [kind, count] of Object.entries(batch.counts)) removed[kind] = (removed[kind] ?? 0) + count;
+			const budget = deadline - Date.now();
+			if (budget <= 0 || blocked) {
+				blocked = true;
+				break;
+			}
+			const batch = await dbOwnerOrganizationPurge(
+				{
+					requestId: crypto.randomUUID(),
+					now: new Date().toISOString(),
+					deadlineMs: Math.min(30_000, budget),
+					actor: { kind: "principal", principal: reader.principal },
+					target: { kind: "agent", scope: { agentId, project: null, sessionKey: null, compartmentId: null } },
+				},
+				{
+					authorUserId: userId,
+					classificationId: classificationId ?? null,
+					jobId,
+					reader,
+					page: { limit: 16, cursor },
+				},
+			);
+			removed.memories = (removed.memories ?? 0) + batch.counts.memories;
+			removed.memories_cold = (removed.memories_cold ?? 0) + batch.counts.memoriesCold;
+			removed.documents = (removed.documents ?? 0) + batch.counts.documents;
+			removed.memory_artifacts = (removed.memory_artifacts ?? 0) + batch.counts.memoryArtifacts;
+			removed.session_summaries = (removed.session_summaries ?? 0) + batch.counts.sessionSummaries;
 			blocked ||= batch.blocked;
-			hiddenMaterialRemains = batch.hiddenMaterialRemains;
+			hiddenMaterialRemains ||= batch.hiddenMaterialRemains;
 			await organizationWrite([
 				statement("UPDATE org_jobs SET progress_json=? WHERE id=?", [
 					JSON.stringify({ phase: "purging", removed }),
 					jobId,
 				]),
 			]);
-			if (batch.blocked || !Object.values(batch.counts).some((n) => n > 0)) break;
+			if (batch.blocked || batch.progress.complete) break;
+			if (!batch.progress.cursor) throw new Error("Authored purge did not return its next agent");
+			agentId = batch.progress.cursor;
+			cursor = agentId;
 		}
 	};
 	await purgeDerived();
@@ -502,6 +414,8 @@ export async function runOffboardPurge(
 					input: {
 						basePath,
 						readScope: scope,
+						principal: isolationPrincipal(p),
+						purge: { kind: "userOffboard", jobId },
 						agentId: row.agent_id,
 						sessionKey: row.session_key,
 						hard: true,

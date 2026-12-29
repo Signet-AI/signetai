@@ -1,0 +1,253 @@
+use crate::domain_authority::Permit;
+use crate::domain_contract::{
+    RecordSessionCandidatesPayload, RecordSessionFeedbackPayload, TrackSessionFtsPayload,
+};
+use crate::domain_types::ChangedRows;
+use crate::executor::Tx;
+use crate::isolation_contract::ReaderInput;
+use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
+use crate::{Error, Params, Result, Value};
+
+const MAX_ITEMS: usize = 1200;
+
+fn session<'a>(tx: &mut Tx<'_>, permit: &'a Permit<'_>) -> Result<&'a str> {
+    let scope = permit.scope()?;
+    let session = scope
+        .session_key
+        .as_deref()
+        .ok_or(Error::AuthorityChanged)?;
+    let canonical = session.strip_prefix("session:").unwrap_or(session);
+    if canonical.is_empty() || scope.compartment_id.is_some() {
+        return Err(Error::AuthorityChanged);
+    }
+    let rows = tx.query(
+        "SELECT project,compartment_id,0 AS blocked FROM session_transcripts
+            WHERE agent_id=?1 AND session_key IN (?2,'session:'||?2)
+         UNION ALL SELECT project,NULL,blocked<>0 OR phase<>'complete' FROM session_transcript_deletions
+            WHERE agent_id=?1 AND session_key IN (?2,'session:'||?2) LIMIT 5",
+        Params::Positional(&[scope.agent_id.as_str().into(), canonical.into()]),
+    )?;
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+    if authority.allowed_projects().is_some() && (rows.is_empty() || scope.project.is_none()) {
+        return Err(Error::AuthorityChanged);
+    }
+    for row in 0..rows.len() {
+        let project = rows.value(row, "project").and_then(Value::as_str);
+        if project != scope.project.as_deref()
+            || rows.value(row, "blocked").and_then(Value::as_i64) != Some(0)
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        if let Some(compartment) = rows.value(row, "compartment_id").and_then(Value::as_i64) {
+            permit.for_row(tx, project.map(str::to_owned), Some(compartment))?;
+        }
+    }
+    Ok(session)
+}
+
+fn predicate(
+    tx: &mut Tx<'_>,
+    permit: &Permit<'_>,
+    reader: Option<&ReaderInput>,
+) -> Result<ScopePredicate> {
+    if let Some(reader) = reader {
+        let scope = permit.scope()?;
+        if reader
+            .projects
+            .as_ref()
+            .is_some_and(|p| p.len() > MAX_ITEMS)
+            || reader
+                .restrictions
+                .as_ref()
+                .is_some_and(|r| r.compartments.len() > MAX_ITEMS)
+            || reader
+                .session_key
+                .as_ref()
+                .is_some_and(|key| scope.session_key.as_ref() != Some(key))
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+        let scope = crate::isolation_scope::resolve_scope_in_tx(tx, authority, reader)?;
+        read_scope_sql("m", &scope, &ScopeColumns::default())
+    } else {
+        Ok(ScopePredicate {
+            sql: " AND m.agent_id=?2 AND m.compartment_id IS NULL".into(),
+            params: vec![],
+        })
+    }
+}
+
+fn validate_ids<'a>(ids: impl Iterator<Item = &'a str>, len: usize) -> Result<()> {
+    if len > MAX_ITEMS
+        || ids
+            .into_iter()
+            .any(|id| id.trim().is_empty() || id.len() > 4096)
+    {
+        return Err(Error::Invalid("Invalid session memory IDs".into()));
+    }
+    Ok(())
+}
+
+fn encode<T: serde::Serialize>(input: &T) -> Result<String> {
+    let json = serde_json::to_string(input).map_err(|error| Error::Invalid(error.to_string()))?;
+    if json.len() > 1_000_000 {
+        return Err(Error::LimitExceeded(
+            "Session lineage input is too large".into(),
+        ));
+    }
+    Ok(json)
+}
+
+fn write(
+    tx: &mut Tx<'_>,
+    permit: &Permit<'_>,
+    reader: Option<&ReaderInput>,
+    input: String,
+    auxiliary: Value,
+    memory_reference: &str,
+    statement: &str,
+) -> Result<ChangedRows> {
+    let session = permit
+        .scope()?
+        .session_key
+        .as_deref()
+        .ok_or(Error::AuthorityChanged)?;
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let ScopePredicate { sql, params } = predicate(tx, permit, reader)?;
+    let mut args = vec![
+        session.into(),
+        permit.scope()?.agent_id.as_str().into(),
+        permit.scope()?.project.as_deref().into(),
+        permit.now().into(),
+        input.into(),
+        auxiliary,
+        authority.user_id().into(),
+        i64::from(authority.local()).into(),
+    ];
+    args.extend(params);
+    let changed = tx.query(&format!("WITH available AS (
+        SELECT c.key,c.value,m.id FROM json_each(?5) c JOIN memories m ON m.id={memory_reference}
+        WHERE m.is_deleted=0 AND m.stale_at IS NULL AND m.superseded_by IS NULL
+          AND COALESCE(m.visibility,'global')<>'archived' AND (COALESCE(m.visibility,'global')<>'private' OR ?8 OR m.author_user_id=?7)
+          AND (?3 IS NULL OR m.project IS NULL OR m.project=?3){sql}) {statement} RETURNING memory_id"), Params::Positional(&args))?;
+    Ok(ChangedRows {
+        changed: changed.len() as u32,
+    })
+}
+
+pub(super) fn authorize_candidates(
+    tx: &mut Tx<'_>,
+    permit: &Permit<'_>,
+    input: &RecordSessionCandidatesPayload,
+) -> Result<()> {
+    session(tx, permit)?;
+    validate_ids(
+        input.candidates.iter().map(|item| item.id.as_str()),
+        input.candidates.len(),
+    )?;
+    validate_ids(
+        input.injected_ids.iter().map(String::as_str),
+        input.injected_ids.len(),
+    )
+}
+
+pub(super) fn record_candidates(
+    tx: &mut Tx<'_>,
+    permit: &Permit<'_>,
+    input: &RecordSessionCandidatesPayload,
+) -> Result<ChangedRows> {
+    write(tx, permit, input.reader.as_ref(), encode(&input.candidates)?, encode(&input.injected_ids)?.into(), "json_extract(c.value,'$.id')",
+        "INSERT OR IGNORE INTO session_memories(id,session_key,agent_id,memory_id,source,effective_score,final_score,rank,was_injected,fts_hit_count,created_at,entity_slot,aspect_slot,is_constraint,structural_density,path_json)
+         SELECT lower(hex(randomblob(16))),?1,?2,a.id,json_extract(a.value,'$.source'),json_extract(a.value,'$.effScore'),
+           COALESCE(json_extract(a.value,'$.finalScore'),json_extract(a.value,'$.effScore')),a.key,
+           EXISTS(SELECT 1 FROM json_each(?6) WHERE value=a.id),0,?4,json_extract(a.value,'$.entitySlot'),json_extract(a.value,'$.aspectSlot'),
+           COALESCE(json_extract(a.value,'$.isConstraint'),0),json_extract(a.value,'$.structuralDensity'),json_extract(a.value,'$.pathJson')
+         FROM available a ORDER BY a.key")
+}
+
+pub(super) fn authorize_fts(
+    tx: &mut Tx<'_>,
+    permit: &Permit<'_>,
+    input: &TrackSessionFtsPayload,
+) -> Result<()> {
+    session(tx, permit)?;
+    validate_ids(
+        input.memory_ids.iter().map(String::as_str),
+        input.memory_ids.len(),
+    )
+}
+
+pub(super) fn track_fts(
+    tx: &mut Tx<'_>,
+    permit: &Permit<'_>,
+    input: &TrackSessionFtsPayload,
+) -> Result<ChangedRows> {
+    write(tx, permit, input.reader.as_ref(), encode(&input.memory_ids)?, Value::Null, "c.value",
+        "INSERT INTO session_memories(id,session_key,agent_id,memory_id,source,effective_score,final_score,rank,was_injected,fts_hit_count,created_at)
+         SELECT lower(hex(randomblob(16))),?1,?2,id,'fts_only',0,0,0,0,1,?4 FROM available WHERE 1
+         ON CONFLICT(session_key,agent_id,memory_id) DO UPDATE SET fts_hit_count=fts_hit_count+1")
+}
+
+pub(crate) fn authorize_feedback(
+    tx: &mut Tx<'_>,
+    permit: &Permit<'_>,
+    input: &RecordSessionFeedbackPayload,
+) -> Result<()> {
+    session(tx, permit)?;
+    validate_ids(
+        input.feedback.keys().map(String::as_str),
+        input.feedback.len(),
+    )?;
+    if input
+        .feedback
+        .values()
+        .any(|score| !(-1.0..=1.0).contains(score))
+    {
+        return Err(Error::Invalid(
+            "Session feedback scores must be between -1 and 1".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn record_feedback(
+    tx: &mut Tx<'_>,
+    permit: &Permit<'_>,
+    input: &RecordSessionFeedbackPayload,
+) -> Result<ChangedRows> {
+    write(tx, permit, input.reader.as_ref(), encode(&input.feedback)?, Value::Null, "c.key",
+        "UPDATE session_memories AS s SET
+            agent_relevance_score=CASE WHEN s.agent_relevance_score IS NULL THEN a.value
+                ELSE (s.agent_relevance_score * s.agent_feedback_count + a.value)/(s.agent_feedback_count + 1) END,
+            agent_feedback_count=COALESCE(s.agent_feedback_count,0)+1
+         FROM available a WHERE s.session_key=?1 AND s.agent_id=?2 AND s.memory_id=a.id")
+}
+
+pub(crate) fn record_path_feedback(
+    tx: &mut Tx<'_>,
+    permit: &Permit<'_>,
+    input: &RecordSessionFeedbackPayload,
+) -> Result<ChangedRows> {
+    authorize_feedback(tx, permit, input)?;
+    let scope = permit.scope()?;
+    let ids = encode(&input.feedback)?;
+    let rows = tx.query(
+        "SELECT COUNT(*) AS n FROM session_memories WHERE agent_id=?1 AND session_key=?2
+       AND memory_id IN (SELECT key FROM json_each(?3))",
+        Params::Positional(&[
+            scope.agent_id.as_str().into(),
+            scope.session_key.as_deref().into(),
+            ids.into(),
+        ]),
+    )?;
+    let expected = rows
+        .first("n")
+        .and_then(Value::as_i64)
+        .ok_or(Error::AuthorityChanged)?;
+    let written = record_feedback(tx, permit, input)?;
+    if i64::from(written.changed) != expected {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(written)
+}

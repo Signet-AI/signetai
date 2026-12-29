@@ -2,22 +2,20 @@ import { recallAgentId } from "./filters";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	type LlmUsage,
-	type ReadScope,
 	type RouteRequest,
 	type RouterResult,
-	readScopeSql,
 	redactCredentials,
 	requireReadScope,
 	summarizeAccountingProvenance,
 } from "@signet/core";
 import { requireWriteAuthor, type WriteAuthor } from "../../auth/audit-owner";
 import { normalizeAndHashContent } from "../text/content-normalization";
-import { getDbAccessor, prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
-import { syncVecDeleteBySourceId, syncVecInsert, vectorToBlob } from "../../db/owner/helpers";
-import { memoryWriteDedupeSql, evidenceCompartmentInTx } from "../../db/owner/helpers";
-import { citationKind, linkDerivedMemorySourcesInTx } from "../../memory/derived-memory-provenance";
-import { isActiveEmbeddingConfig, resolveActiveEmbeddingConfig } from "../../embeddings/index/state";
-import { settleStoredModel } from "../../embeddings/index/model-owner";
+import type { AggregateSaveResult, DomainWriteHeader, MemoryEmbeddingResult } from "@signet/core-binding";
+import { getDbAccessor } from "../../db/owner/accessor";
+import { getDbOwner } from "../../db/owner/runtime";
+import { scopeReader } from "../scope/read-scope";
+import { embeddingProfileFingerprint } from "../../embeddings/index/profile";
+import { resolveActiveEmbeddingConfig } from "../../embeddings/index/state";
 import { logger } from "../../runtime/logging/logger";
 import type { EmbeddingConfig, ResolvedMemoryConfig } from "../../config/memory-config";
 import {
@@ -30,8 +28,6 @@ import {
 	type RecallResult,
 	type RecallTimings,
 } from "./memory-search";
-import { type IngestEnvelope, insertHistoryEvent, txIngestEnvelope } from "../../memory/transactions";
-import { scopeReader } from "../scope/read-scope";
 import type { WriteProject } from "../../memory/write-project";
 
 export type AggregateRecallBudget = "small" | "medium" | "large";
@@ -72,39 +68,10 @@ interface AggregateRecallDeps {
 	readonly now?: () => Date;
 	readonly idFactory?: () => string;
 	readonly logger?: AggregateRecallLogger;
-	readonly ingestEnvelope?: (db: WriteDb, mem: IngestEnvelope) => string;
 }
 
 interface AggregateRecallLogger {
 	readonly warn: (category: "memory", message: string, data?: Record<string, unknown>) => void;
-}
-
-interface AggregateMemoryRow {
-	readonly id: string;
-	readonly content: string;
-	readonly source_type?: string | null;
-	readonly source_id: string | null;
-	readonly type: string;
-	readonly tags: string | null;
-	readonly pinned: number;
-	readonly importance: number;
-	readonly who: string | null;
-	readonly project: string | null;
-	readonly visibility?: string | null;
-	readonly created_at: string;
-	readonly stale_at?: string | null;
-}
-
-interface ContentHashMatch {
-	readonly row: RecallResult;
-	readonly projectMatches: boolean;
-	readonly aggregateRecallMemory: boolean;
-}
-
-interface AggregateDuplicateResolution {
-	readonly row: RecallResult;
-	readonly saved: boolean;
-	readonly refreshed?: boolean;
 }
 
 const BUDGET_QUERY_LIMITS: Record<AggregateRecallBudget, number> = {
@@ -390,7 +357,7 @@ function linkableSourceMemoryIds(rows: readonly RecallResult[]): string[] {
 }
 
 interface AggregateEvidenceSource {
-	readonly sourceKind: string;
+	readonly sourceKind: "memory" | "ontology_claim";
 	readonly sourceId: string;
 	readonly sourcePath: string | null;
 }
@@ -477,352 +444,56 @@ function sourceProject(params: RecallParams): string | null {
 	return typeof params.project === "string" && params.project.trim().length > 0 ? params.project : null;
 }
 
-function rowToRecallResult(row: AggregateMemoryRow): RecallResult {
-	const content = row.content;
-	return {
-		id: row.id,
-		content,
-		content_length: content.length,
-		truncated: false,
-		score: 1,
-		source: "aggregate-recall",
-		source_id: row.source_id ?? undefined,
-		type: row.type,
-		tags: row.tags,
-		pinned: row.pinned === 1,
-		importance: row.importance,
-		who: row.who ?? "",
-		project: row.project,
-		created_at: row.created_at,
-		visibility: row.visibility ?? null,
-	};
-}
-
-interface AggregateLookup {
-	readonly agentId: string;
-	readonly project: string | null;
-	readonly readScope: ReadScope;
-}
-
-function scopeClause(scope: ReadScope): { readonly sql: string; readonly args: unknown[] } {
-	return readScopeSql("", scope);
-}
-
-function loadAggregateMemory(db: WriteDb, id: string): RecallResult | null {
-	const row = db
-		.prepare(
-			`SELECT id, content, source_id, type, tags, pinned, importance, who, project, visibility, created_at
-			 FROM memories
-			 WHERE id = ? AND is_deleted = 0`,
-		)
-		.get(id) as AggregateMemoryRow | undefined;
-	return row ? rowToRecallResult(row) : null;
-}
-
-function loadAggregateByKey(
-	db: WriteDb,
-	key: string,
-	input: AggregateLookup & { readonly visibility: "global" | "private" },
-	boundary: ReturnType<typeof memoryWriteDedupeSql>,
-): RecallResult | null {
-	const scope = scopeClause(input.readScope);
-	const row = db
-		.prepare(
-			`SELECT id, content, source_id, type, tags, pinned, importance, who, project, visibility, created_at, stale_at
-			 FROM memories
-			 WHERE idempotency_key = ?
-			   AND agent_id = ?
-			   AND project IS ?
-			   AND source_type = 'aggregate-recall'
-			   AND visibility = ?
-			   AND scope IS NULL
-			   AND is_deleted = 0 ${boundary.sql}${scope.sql}
-			 LIMIT 1`,
-		)
-		.get(key, input.agentId, input.project, input.visibility, ...boundary.params, ...scope.args) as
-		| AggregateMemoryRow
-		| undefined;
-	if (!row || row.stale_at !== null) return null;
-	if (input.project !== null && row.project !== input.project) return null;
-	return rowToRecallResult(row);
-}
-
-function loadStaleAggregateByKey(
-	db: WriteDb,
-	key: string,
-	input: AggregateLookup & { readonly visibility: "global" | "private" },
-	boundary: ReturnType<typeof memoryWriteDedupeSql>,
-): AggregateMemoryRow | null {
-	const scope = scopeClause(input.readScope);
-	const row = db
-		.prepare(
-			`SELECT id, content, source_id, type, tags, pinned, importance, who, project, visibility, created_at, stale_at
-			 FROM memories
-			 WHERE idempotency_key = ?
-			   AND agent_id = ?
-			   AND project IS ?
-			   AND source_type = 'aggregate-recall'
-			   AND visibility = ?
-			   AND scope IS NULL
-			   AND is_deleted = 0 ${boundary.sql}${scope.sql}
-			   AND stale_at IS NOT NULL
-			 LIMIT 1`,
-		)
-		.get(key, input.agentId, input.project, input.visibility, ...boundary.params, ...scope.args) as
-		| AggregateMemoryRow
-		| undefined;
-	if (!row) return null;
-	if (input.project !== null && row.project !== input.project) return null;
-	return row;
-}
-
-function loadMemoryByDedupeKey(
-	db: WriteDb,
-	column: "content_hash" | "idempotency_key",
-	value: string,
-	input: AggregateLookup & { readonly visibility: "global" | "private" },
-	boundary: ReturnType<typeof memoryWriteDedupeSql>,
-): ContentHashMatch | null {
-	const scope = scopeClause(input.readScope);
-	const row = db
-		.prepare(
-			`SELECT id, content, source_type, source_id, type, tags, pinned, importance, who, project, visibility, created_at
-			 FROM memories
-			 WHERE ${column} = ?
-			   AND agent_id = ?
-			   AND project IS ? AND visibility=?
-			   AND scope IS NULL
-			   AND is_deleted = 0 ${boundary.sql}${scope.sql}
-			 LIMIT 1`,
-		)
-		.get(value, input.agentId, input.project, input.visibility, ...boundary.params, ...scope.args) as
-		| AggregateMemoryRow
-		| undefined;
-	if (!row) return null;
-	return {
-		row: rowToRecallResult(row),
-		projectMatches: input.project === null || row.project === input.project,
-		aggregateRecallMemory: row.source_type === "aggregate-recall",
-	};
-}
-
-function linkAggregateEvidenceSources(
-	db: WriteDb,
-	aggregateMemoryId: string,
-	evidenceSources: readonly AggregateEvidenceSource[],
-	agentId: string,
-	now: string,
-): void {
-	linkDerivedMemorySourcesInTx(db, {
-		derivedMemoryId: aggregateMemoryId,
-		agentId,
-		sources: evidenceSources,
-		createdAt: now,
-	});
-}
-
-interface AggregateModelTarget {
-	readonly id: string;
-	readonly project: string | null;
-	readonly compartment_id: number | null;
-	readonly version: number;
-}
-
-function refreshStaleAggregateMemory(
-	db: WriteDb,
-	input: {
-		readonly existing: AggregateMemoryRow;
-		readonly agentId: string;
-		readonly content: string;
-		readonly normalizedContent: string;
-		readonly contentHash: string;
-		readonly evidenceSources: readonly AggregateEvidenceSource[];
-		readonly now: string;
-	},
-): RecallResult {
-	const priorSources = db
-		.prepare(
-			`SELECT source_kind, source_id, source_path
-			 FROM derived_memory_sources
-			 WHERE derived_memory_id = ? AND agent_id = ?
-			 ORDER BY source_kind, source_id`,
-		)
-		.all(input.existing.id, input.agentId);
-	const memory = prepareTypedStatement<AggregateModelTarget>(
-		db,
-		`UPDATE memories
-		 SET content = ?, normalized_content = ?, content_hash = ?, stale_at = NULL,
-		     updated_at = ?, updated_by = 'signet',
-		     update_count = COALESCE(update_count, 0) + 1, version = version + 1
-		 WHERE id = ? AND agent_id = ? AND stale_at IS NOT NULL
-		 RETURNING id,project,compartment_id,version`,
-	).get(input.content, input.normalizedContent, input.contentHash, input.now, input.existing.id, input.agentId);
-	if (!memory) throw new Error("Aggregate memory target changed");
-	settleStoredModel(db, input.agentId, memory, null);
-	linkAggregateEvidenceSources(db, input.existing.id, input.evidenceSources, input.agentId, input.now);
-	insertHistoryEvent(db, {
-		memoryId: input.existing.id,
-		event: "rederived",
-		oldContent: input.existing.content,
-		newContent: input.content,
-		changedBy: "signet",
-		reason: "Aggregate evidence changed",
-		metadata: JSON.stringify({ priorSources, sources: input.evidenceSources }),
-		createdAt: input.now,
-	});
-	syncVecDeleteBySourceId(db, "memory", input.existing.id);
-	db.prepare("DELETE FROM embeddings WHERE source_type = 'memory' AND source_id = ?").run(input.existing.id);
-	const refreshed = loadAggregateMemory(db, input.existing.id);
-	if (!refreshed) throw new Error("Unable to reload refreshed aggregate memory");
-	return refreshed;
-}
-
-function linkAggregateQueryHint(
-	db: WriteDb,
-	aggregateMemoryId: string,
-	agentId: string,
-	query: string,
-	now: string,
-): void {
-	const hint = query.trim();
-	if (hint.length === 0) return;
-	db.prepare(
-		`INSERT OR IGNORE INTO memory_hints (id, memory_id, agent_id, hint, created_at, compartment_id)
-		 SELECT ?, id, agent_id, ?, ?, compartment_id FROM memories WHERE id=? AND agent_id=?`,
-	).run(randomUUID(), hint, now, aggregateMemoryId, agentId);
-}
-
-function resolveAggregateDuplicate(
-	db: WriteDb,
-	input: {
-		readonly key: string;
-		readonly author: WriteAuthor;
-		readonly sessionKey?: string;
-		readonly agentId: string;
-		readonly project: string | null;
-		readonly query: string;
-		readonly contentHash: string;
-		readonly normalizedContent: string;
-		readonly storageContent: string;
-		readonly answer: string;
-		readonly evidenceSources: readonly AggregateEvidenceSource[];
-		readonly parentCompartment: number | null;
-		readonly saveVisibility: "global" | "private";
-		readonly now: string;
-		readonly readScope: ReadScope;
-	},
-): AggregateDuplicateResolution | null {
-	const boundary = memoryWriteDedupeSql(db, {
-		author: input.author,
-		writeScope: {
-			agentId: input.agentId,
-			sessionKey: input.sessionKey,
-			sourceId: input.key,
-			parentCompartment: input.parentCompartment,
-		},
-	});
-	const existing = loadAggregateByKey(
-		db,
-		input.key,
-		{
-			agentId: input.agentId,
-			project: input.project,
-			visibility: input.saveVisibility,
-			readScope: input.readScope,
-		},
-		boundary,
-	);
-	if (existing) {
-		linkAggregateEvidenceSources(db, existing.id, input.evidenceSources, input.agentId, input.now);
-		linkAggregateQueryHint(db, existing.id, input.agentId, input.query, input.now);
-		return { row: existing, saved: true };
-	}
-	const stale = loadStaleAggregateByKey(
-		db,
-		input.key,
-		{
-			agentId: input.agentId,
-			project: input.project,
-			visibility: input.saveVisibility,
-			readScope: input.readScope,
-		},
-		boundary,
-	);
-	if (stale) {
-		return {
-			row: refreshStaleAggregateMemory(db, {
-				existing: stale,
-				agentId: input.agentId,
-				content: input.storageContent,
-				normalizedContent: input.normalizedContent,
-				contentHash: input.contentHash,
-				evidenceSources: input.evidenceSources,
-				now: input.now,
-			}),
-			saved: true,
-			refreshed: true,
-		};
-	}
-	const duplicateScope = {
-		agentId: input.agentId,
-		project: input.project,
-		visibility: input.saveVisibility,
-		readScope: input.readScope,
-	};
-	const duplicateContent =
-		loadMemoryByDedupeKey(db, "content_hash", input.contentHash, duplicateScope, boundary) ??
-		loadMemoryByDedupeKey(db, "idempotency_key", input.key, duplicateScope, boundary);
-	if (!duplicateContent) return null;
-	if (
-		duplicateContent.row.visibility !== input.saveVisibility ||
-		!duplicateContent.projectMatches ||
-		!duplicateContent.aggregateRecallMemory
-	) {
-		return { row: unsavedAggregateResult(input.answer, input.key, input.project), saved: false };
-	}
-	linkAggregateEvidenceSources(db, duplicateContent.row.id, input.evidenceSources, input.agentId, input.now);
-	linkAggregateQueryHint(db, duplicateContent.row.id, input.agentId, input.query, input.now);
-	return { row: duplicateContent.row, saved: true };
-}
-
 async function embedAggregateMemory(
-	agentId: string,
-	memoryId: string,
+	header: DomainWriteHeader,
+	result: AggregateSaveResult,
 	content: string,
 	contentHash: string,
-	createdAt: string,
 	cfg: EmbeddingConfig,
 	embedFn: EmbedFn,
 ): Promise<boolean> {
+	if (header.target.kind !== "agent") return false;
 	const activeCfg = await getDbAccessor().withReadDbAsync((db) => resolveActiveEmbeddingConfig(db, cfg), {
 		siteToken: "db:aggregate-recall.site.720",
 		operation: "aggregate-recall.resolve-active-embedding",
 	});
-	const vec = await embedFn(content, activeCfg, "document");
-	if (!vec || vec.length !== activeCfg.dimensions) return false;
-	const written = await getDbAccessor().withWriteTxAsync(
-		(db) => {
-			if (!isActiveEmbeddingConfig(db, activeCfg)) return false;
-			const memory = prepareTypedStatement<AggregateModelTarget>(
-				db,
-				"SELECT id,project,compartment_id,version FROM memories WHERE id=? AND agent_id=? AND content_hash=? AND is_deleted=0 AND stale_at IS NULL",
-			).get(memoryId, agentId, contentHash);
-			if (!memory) return false;
-			const embId = randomUUID();
-			syncVecDeleteBySourceId(db, "memory", memoryId);
-			db.prepare("DELETE FROM embeddings WHERE source_type = 'memory' AND source_id = ?").run(memoryId);
-			db.prepare(`
-			INSERT INTO embeddings
-			  (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id, compartment_id)
-			SELECT ?, ?, ?, ?, 'memory', id, ?, ?, agent_id, compartment_id FROM memories WHERE id=?
-		`).run(embId, contentHash, vectorToBlob(vec), vec.length, content, createdAt, memoryId);
-			syncVecInsert(db, embId, vec);
-			settleStoredModel(db, agentId, memory, activeCfg.model);
-			return true;
+	const embedding = { ...activeCfg, profile: activeCfg.profile ?? "legacy-raw" };
+	const vector = await embedFn(content, embedding, "document");
+	if (!vector || vector.length !== embedding.dimensions) return false;
+	const owner = await getDbOwner();
+	const written = await owner.submit<MemoryEmbeddingResult>(
+		{
+			kind: "domain",
+			ownerKind: "memory_write",
+			command: {
+				op: "memory.applyEmbedding",
+				payload: {
+					...header,
+					requestId: randomUUID(),
+					now: new Date().toISOString(),
+					target: {
+						kind: "agent",
+						scope: { ...header.target.scope, sessionKey: null, compartmentId: result.compartmentId },
+					},
+					input: {
+						items: [
+							{
+								memory: { id: result.memory.id, version: result.memory.version },
+								contentHash,
+								model: embedding.model,
+								profileId: embeddingProfileFingerprint(embedding),
+								storeId: "embeddings",
+								vector,
+								dimensions: vector.length,
+							},
+						],
+					},
+				},
+			},
 		},
-		{ siteToken: "db:aggregate-recall.site.726" },
-	);
-	return written;
+		{ operation: "memory.applyEmbedding", lane: "write", deadlineMs: header.deadlineMs },
+	).result;
+	return written.written === 1;
 }
 
 function unsavedAggregateResult(content: string, key: string, project: string | null): RecallResult {
@@ -932,7 +603,6 @@ export async function aggregateRecall(
 	const recall = deps.hybridRecall ?? hybridRecall;
 	const writeProject = params.saveAggregate !== false && params.save_aggregate !== false ? deps.writeProject : null;
 	const log = deps.logger ?? logger;
-	const ingestEnvelope = deps.ingestEnvelope ?? txIngestEnvelope;
 	const timings = createAggregateTimingCollector();
 	const usageStages: AggregateRecallUsageStage[] = [];
 	const now = (deps.now?.() ?? new Date()).toISOString();
@@ -1071,91 +741,67 @@ export async function aggregateRecall(
 		aggregateAnswerCanBeSaved(answer)
 	) {
 		const normalized = normalizeAndHashContent(answer);
-		row = await timings.timeAsync(
-			"aggregate_save",
-			async () =>
-				await getDbAccessor().withWriteTxAsync(
-					(db) => {
-						const parentCompartment = evidenceCompartmentInTx(
-							db,
-							agentId,
-							evidenceSources.map((source) => ({ kind: citationKind(source.sourceKind), id: source.sourceId })),
-						);
-						const duplicate = resolveAggregateDuplicate(db, {
-							author,
-							sessionKey: params.sessionKey,
-							key,
-							agentId,
-							project,
-							query: params.query,
-							contentHash: normalized.contentHash,
-							normalizedContent: normalized.normalizedContent || normalized.hashBasis,
-							storageContent: normalized.storageContent,
-							answer,
-							evidenceSources,
-							parentCompartment,
-							saveVisibility,
-							now,
-							readScope: params.readScope,
-						});
-						if (duplicate) {
-							deduped = duplicate.refreshed !== true;
-							saved = duplicate.saved;
-							return duplicate.row;
-						}
-						const id = deps.idFactory?.() ?? randomUUID();
-						const envelope: IngestEnvelope = {
-							author,
-							principal: scopeReader(params.readScope).principal,
-							parentCompartment,
-							sessionKey: params.sessionKey,
-							id,
-							content: normalized.storageContent,
-							normalizedContent: normalized.normalizedContent || normalized.hashBasis,
-							contentHash: normalized.contentHash,
-							who: "signet",
-							why: "aggregate recall",
-							project: writeProject,
-							importance: 0.75,
-							type: "semantic",
-							tags: "aggregate,recall",
-							pinned: 0,
-							extractionStatus: "none",
-							embeddingModel: null,
-							extractionModel: null,
-							updatedBy: "signet",
-							sourceType: "aggregate-recall",
-							sourceId: key,
-							idempotencyKey: key,
-							scope: null,
-							agentId,
-							visibility: saveVisibility,
-							createdAt: now,
-						};
-						ingestEnvelope(db, envelope);
-						linkAggregateEvidenceSources(db, id, evidenceSources, agentId, now);
-						linkAggregateQueryHint(db, id, agentId, params.query, now);
-						saved = true;
-						return loadAggregateMemory(db, id);
+		const reader = scopeReader(params.readScope);
+		const header: DomainWriteHeader = {
+			requestId: randomUUID(),
+			now,
+			deadlineMs: 5_000,
+			actor: { kind: "principal", principal: reader.principal },
+			target: {
+				kind: "agent",
+				scope: { agentId, project, sessionKey: params.sessionKey ?? null, compartmentId: null },
+			},
+		};
+		const result = await timings.timeAsync("aggregate_save", async () => {
+			const owner = await getDbOwner();
+			return owner.submit<AggregateSaveResult>(
+				{
+					kind: "domain",
+					ownerKind: "memory_lineage",
+					command: {
+						op: "memory.saveAggregate",
+						payload: {
+							...header,
+							input: {
+								id: deps.idFactory?.() ?? randomUUID(),
+								query: params.query,
+								key,
+								author,
+								scope: reader,
+								input: { content: normalized.storageContent, visibility: saveVisibility },
+								normalizedContent: normalized.normalizedContent || normalized.hashBasis,
+								contentHash: normalized.contentHash,
+								sourceUses: evidenceSources,
+							},
+						},
 					},
-					{ siteToken: "db:aggregate-recall.site.987" },
-				),
-		);
-		if (row && !deduped) {
+				},
+				{ operation: "memory.saveAggregate", lane: "write", deadlineMs: header.deadlineMs },
+			).result;
+		});
+		saved = result.saved;
+		deduped = result.deduplicated;
+		const unsaved = unsavedAggregateResult(answer, key, project);
+		const content = result.memory.content ?? answer;
+		row = saved
+			? {
+					...unsaved,
+					id: result.memory.id,
+					content,
+					content_length: content.length,
+					source_id: result.sourceId ?? key,
+					created_at: result.createdAt ?? now,
+					visibility: saveVisibility,
+				}
+			: unsaved;
+
+		if (saved && !deduped) {
 			const savedRow = row;
 			let embedded = false;
 			let embeddingError: unknown;
 			try {
 				embedded = await timings.timeAsync("aggregate_embedding", () =>
-					embedAggregateMemory(
-						agentId,
-						savedRow.id,
-						savedRow.content,
-						normalized.contentHash,
-						now,
-						cfg.embedding,
-						deps.embedFn,
-					),
+					embedAggregateMemory(header, result, savedRow.content, normalized.contentHash, cfg.embedding, deps.embedFn),
 				);
 			} catch (err) {
 				embeddingError = err;

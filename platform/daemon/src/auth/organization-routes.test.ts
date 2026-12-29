@@ -3137,7 +3137,7 @@ describe("organization HTTP flows", () => {
 			await Bun.sleep(25);
 			status = await (await call(`/api/org/jobs/${purged.jobId}`)).json();
 		}
-		expect(status.status).toBe("incomplete");
+		expect(status).toMatchObject({ status: "incomplete", error: null });
 		expect(JSON.parse(status.progress_json).reason).toBe("hidden_material_remains");
 		expect(JSON.parse(status.progress_json).removed).toMatchObject({
 			memories: 1,
@@ -3148,6 +3148,11 @@ describe("organization HTTP flows", () => {
 		expect(
 			await organizationQuery(statement("SELECT id FROM memories WHERE author_user_id=?", [bob.userId], "all")),
 		).toEqual([{ id: "memory-hr" }]);
+		expect(
+			await organizationQuery(
+				statement("SELECT id FROM memories WHERE agent_id=? ORDER BY id", [hrAgent.agentId], "all"),
+			),
+		).toEqual([{ id: "hr-child" }, { id: "hr-grandchild" }, { id: "memory-hr" }]);
 	});
 	test("agent transfer changes organizational ownership without retaining the old owner", async () => {
 		await claim();

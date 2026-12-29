@@ -84,8 +84,10 @@ import {
 	waitForDirectMessageWake,
 	wasWokenSince,
 } from "../../agents/cross-agent/wake";
-import { getDbAccessor, type ReadDb } from "../../db/owner/accessor";
+import { getDbAccessor } from "../../db/owner/accessor";
 import { DbOwnerError, isDbOwnerUnavailable } from "../../db/owner/client";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { ownerReadOne } from "../../db/owner/sql";
 import { isolationPrincipal } from "../../auth/principal";
 import { z } from "zod";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
@@ -151,10 +153,7 @@ import {
 	renewSession,
 } from "../../sessions/tracker.js";
 import { updateTranscriptLifecycle } from "../../transcripts/store/lifecycle";
-import {
-	commitCompactionSummary,
-	readTranscriptCaptureJobScopeAsync,
-} from "../../transcripts/store/session-transcripts";
+import { readTranscriptCaptureJobScopeAsync } from "../../transcripts/store/session-transcripts";
 import { ensureAgentRegistered } from "../../agents/identity/agent-id";
 import { reportSkillInvocation } from "../../transcripts/capture/skill-invocations";
 import { openBoundedSse } from "../server/sse-stream.js";
@@ -1742,20 +1741,18 @@ function registerCompactionComplete(app: Hono): void {
 			}
 
 			const now = new Date().toISOString();
+			const principal = c.get("principal");
+			if (!principal) return c.json({ error: "Principal required" }, 403);
+			const accessor = getDbAccessor();
+			const owner = await getDbOwnerForAccessor(accessor);
 			const transcriptRow = body.sessionKey
-				? // @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-					getDbAccessor().withReadDb(
-						(db: ReadDb) =>
-							db
-								.prepare(
-									`SELECT project
-									 FROM session_transcripts
-									 WHERE session_key = ? AND agent_id = ?`,
-								)
-								.get(body.sessionKey, agentId) as { project: string | null } | undefined,
-						"db:hooks.session-transcript.project.read",
+				? await ownerReadOne<{ readonly project: string | null }>(
+						owner,
+						"SELECT project FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
+						[body.sessionKey, agentId],
+						{ operation: "hooks.session-transcript.project.read" },
 					)
-				: undefined;
+				: null;
 			const requestedProject = transcriptRow?.project ?? compactionBinding.project;
 			const scopedProject = resolveWriteProject(c, requestedProject ?? undefined);
 			if (scopedProject.error !== undefined) {
@@ -1773,17 +1770,29 @@ function registerCompactionComplete(app: Hono): void {
 			});
 			const summaryId = noise ? null : crypto.randomUUID();
 			if (summaryId) {
-				const admitted = await commitCompactionSummary(getDbAccessor(), {
-					author: c.get("author"),
-					agentId,
-					sessionKey: body.sessionKey ?? null,
-					harness: body.harness,
-					project: scopedProject.project,
-					summary,
-					summaryId,
-					now,
-					capturedAt,
-				});
+				const deadlineMs = 5_000;
+				const operation = "memory.commitCompaction";
+				const admitted = await owner.submit<boolean>(
+					{
+						kind: "domain",
+						ownerKind: "session_compaction_summary",
+						command: {
+							op: operation,
+							payload: {
+								requestId: summaryId,
+								now,
+								deadlineMs,
+								actor: { kind: "principal", principal: isolationPrincipal(principal) },
+								target: {
+									kind: "agent",
+									scope: { agentId, sessionKey: body.sessionKey ?? null, project, compartmentId: null },
+								},
+								input: { input: { author: c.get("author"), harness: body.harness, summary, summaryId, capturedAt } },
+							},
+						},
+					},
+					{ lane: "write", operation, deadlineMs },
+				).result;
 				if (!admitted)
 					return respondOutcome(
 						c,

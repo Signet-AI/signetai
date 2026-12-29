@@ -32,6 +32,12 @@ pub enum DomainParentOperation {
     CommitCompaction(CommitMemoryCompactionPayload),
     #[serde(rename = "lineage.link")]
     LinkPremises(EvidenceLink),
+    #[serde(rename = "lineage.invalidateProposal")]
+    InvalidateProposal(crate::memory_lineage::ProposalInvalidation),
+    #[serde(rename = "lineage.invalidateImportedSource")]
+    InvalidateImportedSource(crate::memory_lineage::ImportedSourceInvalidation),
+    #[serde(rename = "lineage.sessionFeedback")]
+    RecordSessionFeedback(RecordSessionFeedbackPayload),
     #[serde(rename = "lineage.temporal")]
     WriteTemporal(TemporalMemory),
     #[serde(rename = "lineage.deleteSource")]
@@ -40,6 +46,8 @@ pub enum DomainParentOperation {
     DetachTranscript(TranscriptDeletion),
     #[serde(rename = "memory.purge")]
     PurgeMemory(MemoryVersion),
+    #[serde(rename = "memory.purgeAuthoredPage")]
+    PurgeAuthoredPage(PurgeAuthoredMemoryPagePayload),
     #[serde(rename = "memory.purgeCold")]
     PurgeColdMemory(MemoryVersion),
     #[serde(rename = "lineage.purgeSummary")]
@@ -142,7 +150,11 @@ pub fn enabled_kernels() -> impl Iterator<Item = &'static str> {
     ])
 }
 
-fn principal(tx: &mut Tx<'_>, header: &DomainWriteHeader, parent: MixedParent) -> Result<Permit> {
+fn principal(
+    tx: &mut Tx<'_>,
+    header: &DomainWriteHeader,
+    parent: MixedParent,
+) -> Result<Permit<'static>> {
     let DomainActor::Principal { principal } = &header.actor else {
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     };
@@ -150,6 +162,66 @@ fn principal(tx: &mut Tx<'_>, header: &DomainWriteHeader, parent: MixedParent) -
         return Err(Error::Isolation(IsolationErrorCode::AgentRequired));
     };
     authorize_parent_in_tx(tx, parent, principal, scope, &header.now)
+}
+
+fn proposal_lineage_permit(
+    tx: &mut Tx<'_>,
+    header: &DomainWriteHeader,
+    proposal_id: &str,
+    memory_id: &str,
+    invalidating: bool,
+) -> Result<Permit<'static>> {
+    let DomainTarget::Agent { scope } = &header.target else {
+        return Err(Error::AuthorityChanged);
+    };
+    let row = tx.query(
+        "SELECT DISTINCT p.dreaming_pass_id FROM ontology_proposals p
+         JOIN entity_attributes a ON a.agent_id=p.agent_id
+         JOIN memories m ON m.id=a.memory_id AND m.agent_id=a.agent_id
+         WHERE p.id=?1 AND p.agent_id=?2 AND m.id=?3 AND m.project IS ?4 AND m.compartment_id IS ?5
+           AND p.compartment_id IS ?5 AND a.compartment_id IS ?5 AND p.status='pending'
+           AND ((NOT ?6 AND a.proposal_id=p.id AND m.is_deleted=0) OR (?6
+             AND p.operation IN ('archive_entity','archive_aspect','archive_claim_value','set_claim_value','supersede_claim_value','restore_claim_version')
+             AND (m.is_deleted=1 OR m.superseded_by IS NOT NULL)))",
+        crate::Params::Positional(&[
+            proposal_id.into(), scope.agent_id.as_str().into(), memory_id.into(),
+            scope.project.as_deref().into(), scope.compartment_id.into(), i64::from(invalidating).into(),
+        ]),
+    )?;
+    if row.len() != 1 || scope.session_key.is_some() {
+        return Err(Error::AuthorityChanged);
+    }
+    let pass = row.first("dreaming_pass_id").and_then(crate::Value::as_str);
+    if let Some(pass_id) = pass {
+        let partition = crate::isolation_classifications::bridge(
+            tx,
+            "classifications.dreaming_pass_partition",
+            &serde_json::json!({"agentId": scope.agent_id, "passId": pass_id}),
+        )?;
+        if partition
+            .get("compartmentId")
+            .and_then(serde_json::Value::as_i64)
+            != scope.compartment_id
+        {
+            return Err(Error::AuthorityChanged);
+        }
+    }
+    match &header.actor {
+        DomainActor::Principal { .. } => principal(tx, header, MixedParent::Proposal),
+        DomainActor::Scheduler {}
+            if pass.is_some()
+                || crate::isolation_authorization::organization_agent_in_tx(tx)?.is_none() =>
+        {
+            authorize_parent_in_tx(
+                tx,
+                MixedParent::Proposal,
+                &crate::isolation_contract::IsolationPrincipal::Local {},
+                scope,
+                &header.now,
+            )
+        }
+        _ => Err(Error::AuthorityChanged),
+    }
 }
 
 fn result<T: serde::Serialize>(value: Result<T>) -> Result<serde_json::Value> {
@@ -219,26 +291,109 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
             ))
         }
         LinkPremises(input) => {
-            let permit = principal(tx, &header, MixedParent::Proposal)?;
+            let permit = match input.proposal_id.as_deref() {
+                Some(id) => proposal_lineage_permit(tx, &header, id, &input.memory_id, false)?,
+                None => principal(tx, &header, MixedParent::Proposal)?,
+            };
             result(crate::memory_lineage::link_premises_in_tx(
                 tx, &permit, &input,
             ))
         }
+        InvalidateProposal(input) => {
+            let permit =
+                proposal_lineage_permit(tx, &header, &input.proposal_id, &input.memory_id, true)?;
+            result(crate::memory_lineage::invalidate_proposal_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        InvalidateImportedSource(input) => {
+            let permit = principal(tx, &header, MixedParent::ImportedSourceInvalidation)?;
+            result(crate::memory_lineage::invalidate_imported_source_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        RecordSessionFeedback(input) => {
+            let permit =
+                authorize_write_in_tx(tx, DomainOperation::RecordSessionFeedback, &header)?;
+            result(
+                crate::memory_lineage::session_telemetry::record_path_feedback(tx, &permit, &input),
+            )
+        }
         WriteTemporal(input) => {
-            let permit = principal(tx, &header, MixedParent::Proposal)?;
+            let permit = match input.proposal_id.as_deref() {
+                Some(id) => proposal_lineage_permit(tx, &header, id, &input.memory_id, false)?,
+                None if input.claim_edges.is_none() => {
+                    principal(tx, &header, MixedParent::Proposal)?
+                }
+                None => return Err(Error::AuthorityChanged),
+            };
             result(crate::memory_lineage::write_temporal_in_tx(
                 tx, &permit, &input,
             ))
         }
         DeleteSourceLineage(input) => {
             let permit = principal(tx, &header, MixedParent::SourceDeletion)?;
+            let scope = permit.scope()?;
+            let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
+            if scope.project.is_some()
+                || scope.compartment_id.is_some()
+                || scope.session_key.is_some()
+                || authority.allowed_projects().is_some()
+            {
+                return Err(Error::Isolation(IsolationErrorCode::Permission));
+            }
+            if input.generation.trim().is_empty() || input.generation.len() > 4096 {
+                return Err(Error::Invalid(
+                    "Invalid configured source generation".into(),
+                ));
+            }
             result(crate::memory_lineage::delete_source_lineage_in_tx(
                 tx, &permit, &input,
             ))
         }
         DetachTranscript(input) => {
-            let permit = principal(tx, &header, MixedParent::TranscriptDeletion)?;
+            use crate::domain_types::TranscriptPurgeAuthority;
+            let permit = if let Some(purge) = &input.purge {
+                let DomainActor::Principal { principal } = &header.actor else {
+                    return Err(Error::AuthorityChanged);
+                };
+                let DomainTarget::Agent { scope } = &header.target else {
+                    return Err(Error::AuthorityChanged);
+                };
+                match purge {
+                    TranscriptPurgeAuthority::AgentPurge { job_id, generation } => {
+                        crate::domain_authority::authorize_transcript_erasure_in_tx(
+                            tx,
+                            principal,
+                            scope,
+                            job_id,
+                            *generation,
+                            &header.now,
+                        )?
+                    }
+                    TranscriptPurgeAuthority::UserOffboard { job_id } => {
+                        crate::domain_authority::authorize_user_transcript_offboard_in_tx(
+                            tx,
+                            principal,
+                            scope,
+                            job_id,
+                            input.generation,
+                            input.admit_hard == Some(true),
+                            &header.now,
+                        )?
+                    }
+                }
+            } else {
+                principal(tx, &header, MixedParent::TranscriptDetach)?
+            };
             result(crate::memory_lineage::detach_transcript_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        PurgeAuthoredPage(input) => {
+            let permit =
+                authorize_write_in_tx(tx, DomainOperation::PurgeAuthoredMemoryPage, &header)?;
+            result(crate::memory_lineage::purge_authored_page_in_tx(
                 tx, &permit, &input,
             ))
         }

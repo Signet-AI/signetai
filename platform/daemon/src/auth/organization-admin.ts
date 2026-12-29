@@ -976,7 +976,7 @@ export async function jobs(p: Principal, kind?: string) {
 			...(
 				await organizationQuery<readonly import("../runtime/operator/job-contract").OperatorJobRow[]>(
 					statement(
-						"SELECT * FROM org_jobs WHERE kind NOT IN ('operator','organization_upgrade','classification_author_purge') AND (kind<>'offboard' OR created_by=?) AND (kind NOT IN ('restart','agent_purge') OR (? IS NULL AND ? IS NULL)) AND (? IS NULL OR kind = ?) ORDER BY created_at DESC LIMIT 1000",
+						"SELECT id,kind,status,json_remove(params_json,'$.authoredPurge') AS params_json,progress_json,error,created_by,created_at,started_at,finished_at FROM org_jobs WHERE kind NOT IN ('operator','organization_upgrade','classification_author_purge') AND (kind<>'offboard' OR created_by=?) AND (kind NOT IN ('restart','agent_purge') OR (? IS NULL AND ? IS NULL)) AND (? IS NULL OR kind = ?) ORDER BY created_at DESC LIMIT 1000",
 						[p.userId, p.boundAgentId, p.allowedProjects === null ? null : "restricted", kind ?? null, kind ?? null],
 						"all",
 					),
@@ -989,7 +989,11 @@ export async function jobs(p: Principal, kind?: string) {
 }
 export async function job(p: Principal, jobId: string) {
 	const result = await organizationQuery<import("../runtime/operator/job-contract").OperatorJobRow | null>(
-		statement("SELECT * FROM org_jobs WHERE id = ?", [jobId], "get"),
+		statement(
+			"SELECT id,kind,status,json_remove(params_json,'$.authoredPurge') AS params_json,progress_json,error,created_by,created_at,started_at,finished_at FROM org_jobs WHERE id = ?",
+			[jobId],
+			"get",
+		),
 	);
 	if (!result || (["offboard", "classification_author_purge"].includes(result.kind) && result.created_by !== p.userId))
 		throw new IdentityError(404, "not_found");

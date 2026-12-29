@@ -1,3 +1,4 @@
+import { localAllReadScope } from "@signet/core";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 
 import { createMigrationDb } from "../../../../core/binding/test/migrations/fixture.ts";
@@ -124,10 +125,10 @@ describe("recordPathFeedback", () => {
 				"INSERT INTO users(id,username,display_name,role) VALUES('feedback-user','feedback-user','Feedback User','member')",
 			),
 		);
-		const result = recordPathFeedback(getDbAccessor(), {
+		const result = await recordPathFeedback(getDbAccessor(), {
 			author: { userId: "feedback-user", credential: "session:feedback-user" },
 			sessionKey: "sess-a",
-			agentId: "default",
+			scope: { agentId: "default", project: null, readScope: localAllReadScope({ kind: "own", agentId: "default" }) },
 			ratings: { "mem-a": 1 },
 			rewards: { "mem-a": { forward_citation: 1 } },
 		});
@@ -196,10 +197,10 @@ describe("recordPathFeedback", () => {
 	});
 
 	it("skips IDs that do not belong to the rated session", async () => {
-		const result = recordPathFeedback(getDbAccessor(), {
+		const result = await recordPathFeedback(getDbAccessor(), {
 			author: { userId: null, credential: "local" },
 			sessionKey: "sess-a",
-			agentId: "default",
+			scope: { agentId: "default", project: null, readScope: localAllReadScope({ kind: "own", agentId: "default" }) },
 			ratings: { ghost: 1 },
 			paths: {
 				ghost: {
@@ -224,10 +225,10 @@ describe("recordPathFeedback", () => {
 			seedSessionMemory(writeDb, "sess-shared", "mem-a", null, "agent-b"),
 		);
 
-		const result = recordPathFeedback(getDbAccessor(), {
+		const result = await recordPathFeedback(getDbAccessor(), {
 			author: { userId: null, credential: "local" },
 			sessionKey: "sess-shared",
-			agentId: "agent-a",
+			scope: { agentId: "agent-a", project: null, readScope: localAllReadScope({ kind: "own", agentId: "default" }) },
 			ratings: { "mem-a": 1 },
 			paths: {
 				"mem-a": {
@@ -254,10 +255,10 @@ describe("recordPathFeedback", () => {
 				.run(ts, ts),
 		);
 
-		const result = recordPathFeedback(getDbAccessor(), {
+		const result = await recordPathFeedback(getDbAccessor(), {
 			author: { userId: null, credential: "local" },
 			sessionKey: "sess-a",
-			agentId: "default",
+			scope: { agentId: "default", project: null, readScope: localAllReadScope({ kind: "own", agentId: "default" }) },
 			ratings: { "mem-a": 1 },
 			paths: {
 				"mem-a": {
@@ -283,10 +284,10 @@ describe("recordPathFeedback", () => {
 		);
 		for (const key of ["sess-co-1", "sess-co-2", "sess-co-3"]) {
 			await getDbAccessor().withWriteTxAsync((writeDb) => seedSessionMemory(writeDb, key, "mem-a"));
-			recordPathFeedback(getDbAccessor(), {
+			await recordPathFeedback(getDbAccessor(), {
 				author: { userId: null, credential: "local" },
 				sessionKey: key,
-				agentId: "default",
+				scope: { agentId: "default", project: null, readScope: localAllReadScope({ kind: "own", agentId: "default" }) },
 				ratings: { "mem-a": 1 },
 				paths: {
 					"mem-a": {

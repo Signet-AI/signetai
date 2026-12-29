@@ -1,4 +1,4 @@
-import { type Context, type Fixtures, local, page, payload, workspace } from "./ordering-domain-fixtures";
+import { type Context, type Fixtures, local, page, payload, scope, workspace } from "./ordering-domain-fixtures";
 
 export function memoryFixtures({ handle, now }: Context): Fixtures {
 	const memory = "ordering-memory-write-seed";
@@ -8,7 +8,87 @@ export function memoryFixtures({ handle, now }: Context): Fixtures {
 			"INSERT INTO memories(id,type,content,agent_id,visibility,created_at,updated_at,version) VALUES(?,'fact','memory write fixture','fixture','global',?,?,1)",
 		)
 		.run(memory, now, now);
+	const lineageMemory = "ordering-lineage-seed";
+	handle
+		.connection()
+		.prepare(
+			"INSERT INTO memories(id,type,content,agent_id,visibility,created_at,updated_at) VALUES(?,'fact','lineage fixture','fixture','global',?,?)",
+		)
+		.run(lineageMemory, now, now);
+	const sessionTarget = { kind: "agent", scope: { ...scope, sessionKey: "ordering-lineage" } } as const;
+	handle
+		.connection()
+		.prepare(
+			"INSERT INTO session_memories(id,session_key,agent_id,memory_id,source,final_score,rank,was_injected,created_at) VALUES ('ordering-feedback','ordering-lineage','fixture',?,'effective',0.5,0,1,?)",
+		)
+		.run(lineageMemory, now);
 	return {
+		"memory.purgeAuthoredPage": () => {
+			handle
+				.connection()
+				.prepare(
+					"INSERT INTO memories(id,type,content,agent_id,author_user_id,created_at,updated_at) VALUES('ordering-authored','fact','authored fixture','fixture','ordering-author',?,?)",
+				)
+				.run(now, now);
+			return payload({
+				op: "memory.purgeAuthoredPage",
+				input: { authorUserId: "ordering-author", classificationId: null, page },
+			});
+		},
+		"memory.saveAggregate": () =>
+			payload({
+				op: "memory.saveAggregate",
+				input: {
+					id: "ordering-aggregate",
+					query: "Ordering aggregate evidence",
+					key: "ordering-aggregate-key",
+					contentHash: "ordering-aggregate-hash",
+					normalizedContent: "stable aggregate snapshot",
+					input: { content: "Stable aggregate snapshot" },
+					sourceUses: [{ sourceKind: "memory", sourceId: lineageMemory, sourcePath: null }],
+					scope: {
+						principal: local.principal,
+						now,
+						requestedReach: { kind: "own", agentId: scope.agentId },
+						projects: null,
+					},
+					author: { userId: null, credential: "local" },
+				},
+			}),
+		"lineage.invalidate": () =>
+			payload({ op: "lineage.invalidate", input: { evidence: { kind: "memory", id: lineageMemory } } }),
+		"lineage.recordSessionCandidates": () =>
+			payload(
+				{
+					op: "lineage.recordSessionCandidates",
+					input: {
+						candidates: [{ id: lineageMemory, effScore: 0.5, source: "effective" }],
+						injectedIds: [lineageMemory],
+					},
+				},
+				local,
+				{ kind: "agent", scope: { ...scope, sessionKey: "ordering-candidate" } },
+			),
+		"lineage.trackFts": () =>
+			payload({ op: "lineage.trackFts", input: { memoryIds: [lineageMemory] } }, local, sessionTarget),
+		"lineage.sessionFeedback": () =>
+			payload({ op: "lineage.sessionFeedback", input: { feedback: { [lineageMemory]: 0.5 } } }, local, sessionTarget),
+		"memory.commitCompaction": () =>
+			payload(
+				{
+					op: "memory.commitCompaction",
+					input: {
+						input: {
+							summaryId: "ordering-compaction",
+							summary: "Ordering compaction fixture",
+							harness: "test",
+							author: { userId: null, credential: "local" },
+						},
+					},
+				},
+				local,
+				{ kind: "agent", scope: { ...scope, sessionKey: "ordering-compaction" } },
+			),
 		"agent.ensureLegacyRegistration": () =>
 			payload({ op: "agent.ensureLegacyRegistration", input: {} }, { kind: "scheduler" }),
 		"memory.remember": () =>

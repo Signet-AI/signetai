@@ -688,7 +688,7 @@ fn evidence_compartment(
     Ok(compartment)
 }
 
-fn timestamp(value: &str) -> Result<String> {
+pub(crate) fn timestamp(value: &str) -> Result<String> {
     chrono::DateTime::parse_from_rfc3339(value)
         .map(|parsed| {
             parsed
@@ -720,41 +720,8 @@ fn remember_metadata(
     compartment: Option<i64>,
     hints: bool,
 ) -> Result<u32> {
-    let agent = permit.scope()?.agent_id.as_str();
     if let Some(time) = &input.time {
-        static TEMPORAL_ID_SANITIZER: std::sync::LazyLock<regex::Regex> =
-            std::sync::LazyLock::new(|| {
-                regex::Regex::new("[^a-zA-Z0-9:._-]+").expect("valid temporal ID regex")
-            });
-        let end = time.valid_until.as_deref().map(timestamp).transpose()?;
-        for (facet, start, provenance) in [
-            (
-                "source",
-                &time.source_created_at,
-                "remember.sourceCreatedAt",
-            ),
-            ("observed", &time.observed_at, "remember.observedAt"),
-            ("occurred", &time.occurred_at, "remember.occurredAt"),
-            ("valid", &time.valid_from, "remember.validRange"),
-        ] {
-            let Some(start) = start.as_deref().map(timestamp).transpose()? else {
-                continue;
-            };
-            let stop = if facet == "valid" {
-                end.as_deref()
-            } else {
-                Some(start.as_str())
-            };
-            if facet == "valid" && stop.is_some_and(|stop| stop <= start.as_str()) {
-                return Err(Error::Invalid("validUntil must be after validFrom".into()));
-            }
-            let key = format!("temporal:{agent}:memory:{id}:{facet}:{start}");
-            let key = TEMPORAL_ID_SANITIZER.replace_all(&key, "-");
-            tx.execute("INSERT INTO temporal_edges(id,agent_id,subject_type,subject_id,facet,start_at,end_at,confidence,provenance_json,created_at,updated_at,compartment_id)
-                VALUES(?,?,'memory',?,?,?,?,1,json_object('source',?),?,?,?) ON CONFLICT(id) DO UPDATE SET
-                end_at=excluded.end_at,confidence=1,provenance_json=excluded.provenance_json,metadata_json=NULL,updated_at=excluded.updated_at,compartment_id=excluded.compartment_id",
-                Params::Positional(&[key.as_ref().into(),agent.into(),id.into(),facet.into(),start.as_str().into(),text(stop),provenance.into(),permit.now().into(),permit.now().into(),nullable_compartment(compartment)]))?;
-        }
+        crate::memory_lineage::store_temporal(tx, permit, id, compartment, time)?;
     }
     if !hints {
         return Ok(0);
@@ -769,6 +736,16 @@ fn remember_metadata(
         .map(|hint| hint.trim())
         .filter(|hint| (5..=300).contains(&hint.encode_utf16().count()))
         .collect();
+    insert_hints(tx, permit, id, compartment, &hints)
+}
+
+pub(crate) fn insert_hints(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    id: &str,
+    compartment: Option<i64>,
+    hints: &[&str],
+) -> Result<u32> {
     if hints.is_empty() {
         return Ok(0);
     }
@@ -777,7 +754,7 @@ fn remember_metadata(
         SELECT lower(hex(randomblob(16))),?1,?2,value,?3,?4 FROM json_each(?5)",
         Params::Positional(&[
             id.into(),
-            agent.into(),
+            permit.scope()?.agent_id.as_str().into(),
             permit.now().into(),
             nullable_compartment(compartment),
             json_param(&hints)?,
@@ -786,11 +763,12 @@ fn remember_metadata(
     Ok(rows.changes as u32)
 }
 
-fn insert_row(
+pub(crate) fn insert_row(
     tx: &mut Tx<'_>,
     permit: &Permit,
     item: &MemoryInsert,
     compartment: Option<i64>,
+    audit_action: &str,
 ) -> Result<MemoryRevision> {
     let input = &item.input;
     let created_at = input.created_at.as_deref().map(timestamp).transpose()?;
@@ -825,7 +803,7 @@ fn insert_row(
             SELECT 'memory',?1,?2,json_extract(value,'$.kind'),json_extract(value,'$.id') FROM json_each(?3)",
             Params::Positional(&[item.id.as_str().into(),permit.scope()?.agent_id.as_str().into(),json_param(&item.evidence)?]))?;
     }
-    audit_memory(tx, permit, &item.author, "memory.created", &item.id)?;
+    audit_memory(tx, permit, &item.author, audit_action, &item.id)?;
     Ok(MemoryRevision {
         id: item.id.clone(),
         version: 1,
@@ -839,6 +817,23 @@ fn insert_row(
 }
 
 fn insert_memory(tx: &mut Tx<'_>, permit: &Permit, item: &MemoryInsert) -> Result<MemoryRevision> {
+    insert_memory_for_action(tx, permit, item, "memory.created")
+}
+
+pub(crate) fn insert_compaction_memory_in_tx(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    item: &MemoryInsert,
+) -> Result<MemoryRevision> {
+    insert_memory_for_action(tx, permit, item, "summary.created")
+}
+
+fn insert_memory_for_action(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    item: &MemoryInsert,
+    audit_action: &str,
+) -> Result<MemoryRevision> {
     let actual = author(permit)?;
     if !permit
         .principal()
@@ -863,7 +858,7 @@ fn insert_memory(tx: &mut Tx<'_>, permit: &Permit, item: &MemoryInsert) -> Resul
     }
     let parent = evidence_compartment(tx, permit, &item.evidence, permit.scope()?.compartment_id)?;
     let compartment = write_compartment(tx, permit, item.input.source_id.as_deref(), parent)?;
-    let revision = insert_row(tx, permit, item, compartment)?;
+    let revision = insert_row(tx, permit, item, compartment, audit_action)?;
     remember_metadata(tx, permit, &item.input, &item.id, compartment, true)?;
     Ok(revision)
 }
@@ -956,7 +951,7 @@ pub fn write_document_memory_in_tx(
         memory_kind: Some("episodic".into()),
         evidence_meta: None,
     };
-    let mut revision = insert_row(tx, &live, &item, compartment)?;
+    let mut revision = insert_row(tx, &live, &item, compartment, "memory.created")?;
     if let Some(embedding) = &chunk.embedding
         && embedding.store_id == "embeddings"
     {
@@ -1249,7 +1244,7 @@ fn opaque_author_replay(
     }))
 }
 
-fn revision(rows: &crate::Rows, index: usize) -> Result<MemoryRevision> {
+pub(crate) fn revision(rows: &crate::Rows, index: usize) -> Result<MemoryRevision> {
     let col = |key| rows.value(index, key);
     let get = |key| col(key).and_then(Value::as_str).map(str::to_owned);
     Ok(MemoryRevision {
@@ -1579,7 +1574,9 @@ fn remember(
         } else {
             part.normalized_content
         });
-        saved.memories.push(insert_row(tx, permit, &item, comp)?);
+        saved
+            .memories
+            .push(insert_row(tx, permit, &item, comp, "memory.created")?);
         *saved.hints_written.get_or_insert(0) +=
             remember_metadata(tx, permit, &item.input, &item.id, comp, true)?;
     }
@@ -1785,7 +1782,7 @@ fn history_name(event: &HistoryEvent) -> &'static str {
     }
 }
 
-fn store_history(
+pub(crate) fn store_history(
     tx: &mut Tx<'_>,
     permit: &Permit,
     entry: &MemoryHistory,
@@ -1880,7 +1877,7 @@ fn authorize_forget(_: &mut Tx<'_>, permit: &Permit, input: &ForgetMemoryPayload
     )
 }
 
-fn forget(
+pub(crate) fn forget(
     tx: &mut Tx<'_>,
     permit: &Permit,
     input: &ForgetMemoryPayload,
@@ -2067,22 +2064,7 @@ fn authorize_modify(_: &mut Tx<'_>, permit: &Permit, input: &ModifyMemoryPayload
 
 fn delete_old_embeddings(tx: &mut Tx<'_>, permit: &Permit, id: &str) -> Result<()> {
     let scope = permit.scope()?;
-    let params = [
-        id.into(),
-        scope.agent_id.as_str().into(),
-        nullable_compartment(scope.compartment_id),
-    ];
-    let ids = tx.query("SELECT id FROM embeddings WHERE source_type='memory' AND source_id=?1 AND agent_id=?2 AND compartment_id IS ?3
-        UNION SELECT id FROM embeddings_staging WHERE source_type='memory' AND source_id=?1 AND agent_id=?2 AND compartment_id IS ?3",Params::Positional(&params))?;
-    let ids = ids
-        .rows
-        .iter()
-        .filter_map(|r| r.first().and_then(Value::as_str).map(str::to_owned))
-        .collect::<Vec<_>>();
-    crate::isolation_shards::delete_vectors_in_tx(tx, &ids)?;
-    for table in ["embeddings", "embeddings_staging"] {
-        tx.execute(&format!("DELETE FROM {table} WHERE source_type='memory' AND source_id=?1 AND agent_id=?2 AND compartment_id IS ?3"),Params::Positional(&params))?;
-    }
+    crate::memory_lineage::purge_memory_vectors(tx, &scope.agent_id, scope.compartment_id, id)?;
     Ok(())
 }
 

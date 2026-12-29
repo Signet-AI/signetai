@@ -325,7 +325,7 @@ fn lease(
     load_lease(tx, id).map(Some)
 }
 
-fn capture_witness(permit: &Permit) -> Result<&LeaseWitness> {
+fn capture_witness<'a>(permit: &'a Permit<'_>) -> Result<&'a LeaseWitness> {
     match permit.continuation() {
         Some(DomainContinuation::Capture { lease, .. }) => Ok(lease),
         _ => Err(Error::AuthorityChanged),

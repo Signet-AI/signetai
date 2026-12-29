@@ -780,7 +780,10 @@ const compoundCases = [
 		},
 		"write_temporal",
 	],
-	[{ op: "lineage.deleteSource", input: { sourceId: "source", generation: 1, page } }, "delete_source_lineage"],
+	[
+		{ op: "lineage.deleteSource", input: { sourceId: "source", generation: "source-generation", page } },
+		"delete_source_lineage",
+	],
 	[{ op: "lineage.detachTranscript", input: { sessionKey: "session", generation: 1, page } }, "detach_transcript"],
 	[{ op: "memory.purge", input: memory }, "purge_memory"],
 	[{ op: "memory.purgeCold", input: memory }, "purge_cold_memory"],

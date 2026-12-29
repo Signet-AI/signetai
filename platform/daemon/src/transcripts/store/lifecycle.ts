@@ -557,6 +557,8 @@ async function projectCanonicalCapture(
 }
 
 export interface TranscriptDeleteInput {
+	readonly purge?: import("@signet/core-binding").TranscriptDeletion["purge"];
+	readonly principal?: import("@signet/core-binding").IsolationPrincipal;
 	readonly readScope?: import("../../recall/scope/read-scope").ReadScope;
 	readonly generation?: number;
 	readonly basePath: string;

@@ -236,6 +236,19 @@
     "AggregateSaveResult": {
       "additionalProperties": false,
       "properties": {
+        "compartmentId": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "deduplicated": {
           "type": "boolean"
         },
@@ -247,6 +260,12 @@
         },
         "saved": {
           "type": "boolean"
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -824,6 +843,12 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "sourceStructures": {
+          "items": {
+            "$ref": "#/components/schemas/AuthoredPurgeSourceStructure"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -831,9 +856,31 @@
         "remaining",
         "counts",
         "blocked",
-        "hiddenMaterialRemains"
+        "hiddenMaterialRemains",
+        "sourceStructures"
       ],
       "title": "AuthoredPurgeProgress",
+      "type": "object"
+    },
+    "AuthoredPurgeSourceStructure": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "sourcePath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "sourceId",
+        "sourcePath"
+      ],
+      "title": "AuthoredPurgeSourceStructure",
       "type": "object"
     },
     "BackfillHintsBody": {
@@ -2116,6 +2163,70 @@
         "vector"
       ],
       "title": "ChunkEmbedding",
+      "type": "object"
+    },
+    "ClaimTemporalEdge": {
+      "additionalProperties": false,
+      "properties": {
+        "endAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "facet": {
+          "$ref": "#/components/schemas/ClaimTemporalFacet"
+        },
+        "metadata": {
+          "$ref": "#/components/schemas/ClaimTemporalMetadata"
+        },
+        "startAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "facet",
+        "startAt",
+        "metadata"
+      ],
+      "title": "ClaimTemporalEdge",
+      "type": "object"
+    },
+    "ClaimTemporalFacet": {
+      "enum": [
+        "occurred",
+        "valid"
+      ],
+      "title": "ClaimTemporalFacet",
+      "type": "string"
+    },
+    "ClaimTemporalMetadata": {
+      "additionalProperties": false,
+      "properties": {
+        "attributeId": {
+          "type": "string"
+        },
+        "precision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposalId": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "attributeId",
+        "proposalId"
+      ],
+      "title": "ClaimTemporalMetadata",
       "type": "object"
     },
     "ClassificationDefinition": {
@@ -8030,6 +8141,57 @@
           "additionalProperties": false,
           "properties": {
             "input": {
+              "$ref": "#/components/schemas/ProposalInvalidation"
+            },
+            "op": {
+              "const": "lineage.invalidateProposal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/ImportedSourceInvalidation"
+            },
+            "op": {
+              "const": "lineage.invalidateImportedSource",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RecordSessionFeedbackPayload"
+            },
+            "op": {
+              "const": "lineage.sessionFeedback",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
               "$ref": "#/components/schemas/TemporalMemory"
             },
             "op": {
@@ -8085,6 +8247,23 @@
             },
             "op": {
               "const": "memory.purge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/PurgeAuthoredMemoryPagePayload"
+            },
+            "op": {
+              "const": "memory.purgeAuthoredPage",
               "type": "string"
             }
           },
@@ -10288,9 +10467,15 @@
         },
         "premises": {
           "items": {
-            "$ref": "#/components/schemas/EvidenceRef"
+            "$ref": "#/components/schemas/LineagePremise"
           },
           "type": "array"
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -11644,6 +11829,19 @@
         "createdAt"
       ],
       "title": "ImportRecordRow",
+      "type": "object"
+    },
+    "ImportedSourceInvalidation": {
+      "additionalProperties": false,
+      "properties": {
+        "sourceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceId"
+      ],
+      "title": "ImportedSourceInvalidation",
       "type": "object"
     },
     "IndexAdmissionRepairStepRequest": {
@@ -13405,6 +13603,29 @@
         "createdAt"
       ],
       "title": "LegacyImportSource",
+      "type": "object"
+    },
+    "LineagePremise": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/components/schemas/DomainEvidenceKind"
+        },
+        "sourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "LineagePremise",
       "type": "object"
     },
     "LiveCaptureAdmission": {
@@ -17333,6 +17554,23 @@
       "title": "PromoteDeferredCapturesPayload",
       "type": "object"
     },
+    "ProposalInvalidation": {
+      "additionalProperties": false,
+      "properties": {
+        "memoryId": {
+          "type": "string"
+        },
+        "proposalId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposalId",
+        "memoryId"
+      ],
+      "title": "ProposalInvalidation",
+      "type": "object"
+    },
     "ProposalMemoryEffect": {
       "oneOf": [
         {
@@ -17697,8 +17935,30 @@
             "null"
           ]
         },
+        "jobId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
+        },
+        "reader": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReaderInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runtimeId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -18433,6 +18693,16 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "reader": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReaderInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -18451,6 +18721,16 @@
             "type": "number"
           },
           "type": "object"
+        },
+        "reader": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReaderInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -20617,9 +20897,7 @@
       "additionalProperties": false,
       "properties": {
         "generation": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "type": "string"
         },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
@@ -21654,8 +21932,23 @@
     "TemporalMemory": {
       "additionalProperties": false,
       "properties": {
+        "claimEdges": {
+          "items": {
+            "$ref": "#/components/schemas/ClaimTemporalEdge"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "memoryId": {
           "type": "string"
+        },
+        "proposalId": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "time": {
           "$ref": "#/components/schemas/MemoryTime"
@@ -21817,6 +22110,16 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "reader": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReaderInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -21828,6 +22131,24 @@
     "TranscriptDeletion": {
       "additionalProperties": false,
       "properties": {
+        "admitHard": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "changedBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cleanup": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "generation": {
           "format": "uint64",
           "minimum": 0,
@@ -21835,6 +22156,16 @@
         },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
+        },
+        "purge": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/TranscriptPurgeAuthority"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "sessionKey": {
           "type": "string"
@@ -21979,6 +22310,51 @@
       ],
       "title": "TranscriptFtsCandidate",
       "type": "object"
+    },
+    "TranscriptPurgeAuthority": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "generation": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "agentPurge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "jobId",
+            "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "jobId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "userOffboard",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "jobId"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "TranscriptPurgeAuthority"
     },
     "TranscriptRebuild": {
       "additionalProperties": false,

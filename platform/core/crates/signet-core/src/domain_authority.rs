@@ -39,15 +39,22 @@ enum ContinuationUse {
     Removed(i64),
 }
 
-pub struct Permit {
+enum PermitPrincipal<'a> {
+    Owned(Box<Authority>),
+    Borrowed(&'a Authority),
+}
+
+pub struct Permit<'a> {
     target: DomainTarget,
     memory_objects: Option<MemoryObjects>,
-    principal: Option<Authority>,
+    principal: Option<PermitPrincipal<'a>>,
     continuation: Option<DomainContinuation>,
     now: String,
     reader: Option<ReadScope>,
     request_id: Option<String>,
     continuation_use: ContinuationUse,
+    transcript_purge: bool,
+    authored_purge_plan: bool,
 }
 
 #[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -62,7 +69,17 @@ struct MemoryObjectReceipt {
     reply: serde_json::Value,
 }
 
-impl Permit {
+impl Permit<'_> {
+    pub(crate) fn uses_authored_purge_plan(&self) -> bool {
+        self.authored_purge_plan
+    }
+    pub(crate) fn authored_purge_row(mut self) -> Self {
+        self.authored_purge_plan = true;
+        self
+    }
+    pub(crate) fn transcript_purge(&self) -> bool {
+        self.transcript_purge
+    }
     pub fn require_fresh(&self) -> Result<()> {
         if self.replay_only() {
             return Err(Error::AuthorityChanged);
@@ -90,7 +107,10 @@ impl Permit {
         &self.target
     }
     pub fn principal(&self) -> Option<&Authority> {
-        self.principal.as_ref()
+        self.principal.as_ref().map(|principal| match principal {
+            PermitPrincipal::Owned(authority) => authority.as_ref(),
+            PermitPrincipal::Borrowed(authority) => *authority,
+        })
     }
     pub(crate) fn for_inventory_memory(&self, tx: &mut Tx<'_>, id: &str) -> Result<Option<Self>> {
         let authority = self.principal().ok_or(Error::AuthorityChanged)?;
@@ -125,11 +145,72 @@ impl Permit {
     pub fn continuation(&self) -> Option<&DomainContinuation> {
         self.continuation.as_ref()
     }
+    pub(crate) fn for_row(
+        &self,
+        tx: &mut Tx<'_>,
+        project: Option<String>,
+        compartment_id: Option<i64>,
+    ) -> Result<Permit<'_>> {
+        self.admit_row(tx, project, compartment_id, false)
+    }
+    pub(crate) fn for_transcript_memory(
+        &self,
+        tx: &mut Tx<'_>,
+        project: Option<String>,
+        compartment_id: Option<i64>,
+    ) -> Result<Permit<'_>> {
+        let unresolved_project = self.scope()?.session_key.is_some()
+            && project.is_none()
+            && self
+                .principal()
+                .is_some_and(|actor| actor.allowed_projects().is_none());
+        self.admit_row(tx, project, compartment_id, unresolved_project)
+    }
+    fn admit_row(
+        &self,
+        tx: &mut Tx<'_>,
+        project: Option<String>,
+        compartment_id: Option<i64>,
+        unresolved_project: bool,
+    ) -> Result<Permit<'_>> {
+        let current = self.scope()?;
+        let authority = self.principal().ok_or(Error::AuthorityChanged)?;
+        if (!unresolved_project
+            && current
+                .project
+                .as_ref()
+                .is_some_and(|p| Some(p) != project.as_ref()))
+            || current
+                .compartment_id
+                .is_some_and(|c| Some(c) != compartment_id)
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        require_project(authority, project.as_deref())?;
+        let scope = DomainScope {
+            agent_id: current.agent_id.clone(),
+            project,
+            compartment_id,
+            session_key: None,
+        };
+        require_audience_in_tx(tx, authority, &scope)?;
+        Ok(scoped_permit(
+            &DomainTarget::Agent { scope },
+            self.now(),
+            Some(PermitPrincipal::Borrowed(authority)),
+            None,
+        ))
+    }
     pub fn reader(&self) -> Option<&ReadScope> {
         self.reader.as_ref()
     }
     pub fn request_id(&self) -> Option<&str> {
         self.request_id.as_deref()
+    }
+    pub(crate) fn with_mutation_time(mut self, now: &str) -> Result<Self> {
+        checked_time(now)?;
+        self.now = now.to_owned();
+        Ok(self)
     }
     pub fn now(&self) -> &str {
         &self.now
@@ -166,7 +247,21 @@ fn permit(
     now: &str,
     principal: Option<Authority>,
     continuation: Option<DomainContinuation>,
-) -> Permit {
+) -> Permit<'static> {
+    scoped_permit(
+        target,
+        now,
+        principal.map(|authority| PermitPrincipal::Owned(Box::new(authority))),
+        continuation,
+    )
+}
+
+fn scoped_permit<'a>(
+    target: &DomainTarget,
+    now: &str,
+    principal: Option<PermitPrincipal<'a>>,
+    continuation: Option<DomainContinuation>,
+) -> Permit<'a> {
     Permit {
         target: target.clone(),
         memory_objects: None,
@@ -176,6 +271,8 @@ fn permit(
         reader: None,
         request_id: None,
         continuation_use: ContinuationUse::Live,
+        transcript_purge: false,
+        authored_purge_plan: false,
     }
 }
 
@@ -523,6 +620,9 @@ pub fn replay_domain_reply_in_tx(
         }
         return Ok(result.reply.into());
     }
+    if op == DomainOperation::SaveAggregateMemory {
+        crate::memory_lineage::aggregate::authorize_replay(tx, permit, &receipt)?;
+    }
     let Some(policy) = lease_policy(op).filter(|_| !receipt.is_null()) else {
         return Ok(receipt);
     };
@@ -552,7 +652,7 @@ pub fn authorize_write_in_tx(
     tx: &mut Tx<'_>,
     op: DomainOperation,
     header: &DomainWriteHeader,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     authorize_write(tx, op, header, None)
 }
 
@@ -560,7 +660,7 @@ pub fn authorize_dispatch_in_tx(
     tx: &mut Tx<'_>,
     operation: &DomainWriteOperation,
     header: &DomainWriteHeader,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     let objects = match operation {
         DomainWriteOperation::ModifyMemory(input) => Some((input.memory.id.as_str(), None)),
         DomainWriteOperation::ForgetMemory(input) => Some((input.memory.id.as_str(), None)),
@@ -578,7 +678,7 @@ fn authorize_write(
     op: DomainOperation,
     header: &DomainWriteHeader,
     objects: Option<(&str, Option<&str>)>,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     let now = checked_time(&header.now)?;
     if !identifier(&header.request_id)
         || header.deadline_ms == 0
@@ -658,7 +758,9 @@ fn authorize_write(
                 DomainPolicy::Local if authority.local() => IsolationPermission::Admin,
                 _ => return Err(Error::Isolation(IsolationErrorCode::Permission)),
             };
-            require_permission(&authority, permission)?;
+            if op != DomainOperation::PurgeAuthoredMemoryPage {
+                require_permission(&authority, permission)?;
+            }
             if let DomainTarget::Memory { agent_id, project } = &header.target {
                 let (id, successor) =
                     objects.ok_or_else(|| invalid("Operation does not accept a memory target"))?;
@@ -711,8 +813,9 @@ fn authorize_write(
                     require_agent_in_tx(tx, &authority, &scope.agent_id)?;
                     require_writable_agent_in_tx(tx, scope)?;
                     require_audience_in_tx(tx, &authority, scope)?;
-                } else if authority.bound_agent_id().is_some()
-                    || authority.allowed_projects().is_some()
+                } else if op != DomainOperation::PurgeAuthoredMemoryPage
+                    && (authority.bound_agent_id().is_some()
+                        || authority.allowed_projects().is_some())
                 {
                     return Err(Error::Isolation(IsolationErrorCode::Permission));
                 }
@@ -811,7 +914,7 @@ fn require_audience_in_tx(
 pub(crate) fn authorize_capture_repair_parent_in_tx(
     tx: &mut Tx<'_>,
     header: &DomainWriteHeader,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     if !matches!(&header.target, DomainTarget::Workspace) {
         return authorize_write_in_tx(tx, DomainOperation::RequeueQuarantinedCaptures, header);
     }
@@ -835,7 +938,155 @@ pub enum MixedParent {
     Dreaming,
     BoardDeletion,
     SourceDeletion,
+    ImportedSourceInvalidation,
     TranscriptDeletion,
+    TranscriptDetach,
+}
+
+fn transcript_purge_permit(
+    scope: &DomainScope,
+    now: &str,
+    authority: Authority,
+) -> Permit<'static> {
+    let mut permit = permit(
+        &DomainTarget::Agent {
+            scope: scope.clone(),
+        },
+        now,
+        Some(authority),
+        None,
+    );
+    permit.transcript_purge = true;
+    permit
+}
+
+pub(crate) fn authorize_transcript_erasure_in_tx(
+    tx: &mut Tx<'_>,
+    principal: &IsolationPrincipal,
+    scope: &DomainScope,
+    job_id: &str,
+    generation: u64,
+    now: &str,
+) -> Result<Permit<'static>> {
+    checked_time(now)?;
+    scope_shape(scope)?;
+    let session = scope
+        .session_key
+        .as_deref()
+        .ok_or(Error::AuthorityChanged)?;
+    let authority = principal_in_tx(tx, principal, now)?;
+    require_permission(&authority, IsolationPermission::Admin)?;
+    if authority.bound_agent_id().is_some()
+        || authority.allowed_projects().is_some()
+        || !identifier(job_id)
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    let generation = i64::try_from(generation).map_err(|_| Error::AuthorityChanged)?;
+    if tx.query("SELECT 1 FROM agent_purge_progress p JOIN org_jobs j ON j.id=p.job_id JOIN agents a ON a.id=p.agent_id
+        WHERE p.agent_id=?1 AND p.job_id=?2 AND p.generation=?3 AND p.phase='transcripts'
+          AND a.archived_at IS NOT NULL AND a.kind<>'organization'
+          AND p.cursor IN (?4,'session:'||?4) AND j.kind='agent_purge' AND j.status='running'
+          AND j.created_by IS ?5 AND json_extract(j.params_json,'$.agentId')=p.agent_id
+          AND (EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id=?1 AND t.session_key IN (?4,'session:'||?4) AND t.project IS ?6)
+            OR EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=?1 AND d.session_key=?4 AND d.project IS ?6))",
+        Params::Positional(&[scope.agent_id.as_str().into(),job_id.into(),generation.into(),session.into(),authority.user_id().into(),scope.project.as_deref().into()]))?.is_empty() {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(transcript_purge_permit(scope, now, authority))
+}
+
+pub(crate) fn authorize_user_transcript_offboard_in_tx(
+    tx: &mut Tx<'_>,
+    principal: &IsolationPrincipal,
+    scope: &DomainScope,
+    job_id: &str,
+    generation: u64,
+    admitting: bool,
+    now: &str,
+) -> Result<Permit<'static>> {
+    checked_time(now)?;
+    scope_shape(scope)?;
+    let session = scope
+        .session_key
+        .as_deref()
+        .ok_or(Error::AuthorityChanged)?;
+    let authority = principal_in_tx(tx, principal, now)?;
+    if authority
+        .bound_agent_id()
+        .is_some_and(|agent| agent != scope.agent_id)
+        || !identifier(job_id)
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    require_project(&authority, scope.project.as_deref())?;
+    require_writable_agent_in_tx(tx, scope)?;
+    require_audience_in_tx(tx, &authority, scope)?;
+    let reader = crate::isolation_scope::resolve_reader_in_tx(
+        tx,
+        &crate::isolation_contract::ReaderInput {
+            principal: principal.clone(),
+            requested_reach: authority
+                .bound_agent_id()
+                .map_or(RequestedReach::All, |agent| RequestedReach::Own {
+                    agent_id: agent.into(),
+                }),
+            projects: authority.allowed_projects().map(<[String]>::to_vec),
+            now: now.into(),
+            session_key: None,
+            restrictions: None,
+        },
+    )?;
+    let visibility = crate::read_scope::read_scope_sql(
+        "t",
+        &reader,
+        &crate::read_scope::ScopeColumns {
+            visibility: Some(None),
+            memory: Some(None),
+            session: Some(Some("session_key")),
+            source: Some(Some("source_id")),
+            ..Default::default()
+        },
+    )?;
+    let generation = i64::try_from(generation).map_err(|_| Error::AuthorityChanged)?;
+    let mut args = vec![
+        scope.agent_id.as_str().into(),
+        session.into(),
+        generation.into(),
+        job_id.into(),
+        authority.user_id().into(),
+        scope.project.as_deref().into(),
+        i64::from(admitting).into(),
+    ];
+    args.extend(visibility.params);
+    let allowed = tx.query(&format!("SELECT j.kind FROM org_jobs j JOIN users u ON u.id=json_extract(j.params_json,'$.userId')
+        WHERE j.id=?4 AND j.status='running' AND j.created_by=?5 AND u.status='deactivated'
+          AND ((j.kind='offboard' AND json_extract(j.params_json,'$.mode')='purge')
+            OR (j.kind='classification_author_purge' AND EXISTS(SELECT 1 FROM classification_audience a
+                WHERE a.classification_id=json_extract(j.params_json,'$.classificationId')
+                  AND ((a.principal_kind='user' AND a.principal_id=?5) OR (a.principal_kind='group'
+                    AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?5))))))
+          AND (EXISTS(SELECT 1 FROM session_transcript_deleted_sources s JOIN session_transcript_deletions d
+              ON d.agent_id=s.agent_id AND d.session_key=s.session_key AND d.generation=s.generation
+              WHERE s.agent_id=?1 AND s.session_key=?2 AND s.generation=?3 AND s.kind='offboardAuthority' AND s.id=?4 AND d.project IS ?6)
+            OR (?7 AND ?3=COALESCE((SELECT generation FROM session_transcript_deletions WHERE agent_id=?1 AND session_key=?2),1)
+              AND EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id=?1 AND t.session_key IN (?2,'session:'||?2) AND t.project IS ?6)
+              AND NOT EXISTS(SELECT 1 FROM session_transcripts t WHERE t.agent_id=?1 AND t.session_key IN (?2,'session:'||?2)
+                AND (NOT (1 {}) OR t.speaker_user_id IS NOT u.id OR (j.kind='classification_author_purge' AND NOT EXISTS(SELECT 1 FROM compartment_members m
+                  WHERE m.compartment_id=t.compartment_id AND m.classification_id=json_extract(j.params_json,'$.classificationId')))))))", visibility.sql),
+        Params::Positional(&args))?;
+    match allowed.first("kind").and_then(Value::as_str) {
+        Some("offboard") => require_permission(&authority, IsolationPermission::Admin)?,
+        Some("classification_author_purge") if authority.compliance() => {
+            require_permission(&authority, IsolationPermission::Classify)?
+        }
+        _ => return Err(Error::AuthorityChanged),
+    }
+    if admitting {
+        tx.execute("INSERT OR IGNORE INTO session_transcript_deleted_sources(agent_id,session_key,generation,kind,id,outcome)
+            VALUES(?1,?2,?3,'offboardAuthority',?4,'admitted')",Params::Positional(&args[..4]))?;
+    }
+    Ok(transcript_purge_permit(scope, now, authority))
 }
 
 pub fn authorize_parent_in_tx(
@@ -844,19 +1095,25 @@ pub fn authorize_parent_in_tx(
     principal: &IsolationPrincipal,
     scope: &DomainScope,
     now: &str,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     checked_time(now)?;
     scope_shape(scope)?;
     let authority = principal_in_tx(tx, principal, now)?;
     require_permission(
         &authority,
         match parent {
-            MixedParent::Proposal => IsolationPermission::Modify,
+            MixedParent::Proposal | MixedParent::ImportedSourceInvalidation => {
+                IsolationPermission::Modify
+            }
             MixedParent::Reflection | MixedParent::Compaction => IsolationPermission::Remember,
             MixedParent::Dreaming => IsolationPermission::Admin,
             MixedParent::BoardDeletion => IsolationPermission::Forget,
             MixedParent::SourceDeletion => IsolationPermission::Connectors,
             MixedParent::TranscriptDeletion => IsolationPermission::Forget,
+            MixedParent::TranscriptDetach if authority.has(IsolationPermission::Admin) => {
+                IsolationPermission::Admin
+            }
+            MixedParent::TranscriptDetach => IsolationPermission::Forget,
         },
     )?;
     require_agent_in_tx(tx, &authority, &scope.agent_id)?;
@@ -877,7 +1134,7 @@ pub fn authorize_read_in_tx(
     tx: &mut Tx<'_>,
     op: DomainOperation,
     header: &DomainReadHeader,
-) -> Result<Permit> {
+) -> Result<Permit<'static>> {
     let now = &header.reader.now;
     checked_time(now)?;
     scope_shape(&header.target)?;

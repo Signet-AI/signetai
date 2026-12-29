@@ -1,5 +1,8 @@
 import {
 	assertDreamingAgent,
+	domainParentCall,
+	type DomainWriteHeader,
+	type ClaimTemporalEdge,
 	assertDreamingMutationLabel,
 	dreamingEvidenceRecord,
 	dreamingPassPartition,
@@ -32,10 +35,6 @@ import { auditAuthoredWriteInTx, requireWriteAuthor, type WriteAuthor } from "..
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import { prepareTypedStatement, runWriteTxAsync } from "../../db/owner/accessor";
 import { requireDependencyReason } from "../history/history";
-import {
-	linkDerivedMemorySourcesInTx,
-	markDerivedMemoriesStaleForSourceInTx,
-} from "../../memory/derived-memory-provenance";
 import { renderDreamingEvidence } from "../../dreaming/evidence/evidence";
 import { classifyEntityQuality } from "../graph/entity-quality";
 import { readEpisodicSource, resolveStrictEpisodicSourceRef } from "../../dreaming/evidence/episodic-sources";
@@ -52,7 +51,6 @@ import {
 } from "../evidence/evidence";
 import { readScopeSql } from "../../recall/scope/read-scope";
 import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS } from "../../db/owner/runtime";
-import { type MemoryTemporalEdgeInput, txInsertMemoryTemporalEdges } from "../../recall/temporal/edges";
 import { insertHistoryEvent, txForgetMemory, txIngestEnvelope, txSupersedeMemory } from "../../memory/transactions";
 import { WriteProject } from "../../memory/write-project";
 
@@ -350,7 +348,7 @@ export function applyOntologyOperationBatchInTx(
 		);
 		const row = getProposalInTx(db, inserted.id, params.agentId);
 		if (row === null) throw new OntologyProposalError("Proposal not found", 404);
-		const result = applyOperation(db, row, params.actor, params.author, params.writeCaps);
+		const result = applyOperation(db, row, params.actor, params.author, params.writeCaps, params.readScope);
 		items.push({
 			proposal: markAppliedInTx(db, row, params.actor, result),
 			result,
@@ -570,15 +568,14 @@ function precisionSpanEnd(start: string, precision: ClaimTimePrecision | null): 
 	return new Date(end.getTime() - 1).toISOString();
 }
 
-function claimTemporalEdges(time: ClaimTime, attributeId: string, proposal: ProposalRow): MemoryTemporalEdgeInput[] {
+function claimTemporalEdges(time: ClaimTime, attributeId: string, proposal: ProposalRow): ClaimTemporalEdge[] {
 	const metadata = { attributeId, precision: time.precision, proposalId: proposal.id, sourceId: proposal.source_id };
-	const edges: MemoryTemporalEdgeInput[] = [];
+	const edges: ClaimTemporalEdge[] = [];
 	if (time.occurredStart !== null) {
 		edges.push({
 			facet: "occurred",
 			startAt: time.occurredStart,
 			endAt: time.occurredEnd ?? precisionSpanEnd(time.occurredStart, time.precision),
-			provenance: "dreaming.claim.occurred",
 			metadata,
 		});
 	}
@@ -587,7 +584,6 @@ function claimTemporalEdges(time: ClaimTime, attributeId: string, proposal: Prop
 			facet: "valid",
 			startAt: time.validFrom,
 			endAt: time.validUntil,
-			provenance: "dreaming.claim.valid",
 			metadata,
 		});
 	}
@@ -813,11 +809,15 @@ function derivedMemorySourcesForProposalInTx(
 	db: WriteDb,
 	proposal: ProposalRow,
 ): readonly {
-	readonly sourceKind: string;
+	readonly sourceKind: import("../../dreaming/evidence/episodic-sources").EpisodicSourceKind;
 	readonly sourceId: string;
 	readonly sourcePath: string | null;
 }[] {
-	const sources: Array<{ sourceKind: string; sourceId: string; sourcePath: string | null }> = [];
+	const sources: Array<{
+		sourceKind: import("../../dreaming/evidence/episodic-sources").EpisodicSourceKind;
+		sourceId: string;
+		sourcePath: string | null;
+	}> = [];
 	for (const ref of proposalEvidenceRefs(toProposal(proposal))) {
 		if (typeof ref.reference !== "object" || ref.reference === null || Array.isArray(ref.reference)) continue;
 		const evidence = ref.reference as Readonly<Record<string, unknown>>;
@@ -1071,6 +1071,7 @@ function applyCreatePolicy(
 	payload: Readonly<Record<string, unknown>>,
 	actor: string,
 	author: WriteAuthor,
+	readScope?: ReadScope,
 ): Readonly<Record<string, unknown>> {
 	const target = readPayloadSelector(payload, "target_entity", "entity", "entity_id");
 	const policyKind = readString(payload, "kind");
@@ -1095,6 +1096,8 @@ function applyCreatePolicy(
 		},
 		actor,
 		author,
+		undefined,
+		readScope,
 	);
 	return { ...result, policyKind, policy: content };
 }
@@ -1140,6 +1143,22 @@ function applyAttachInterface(
 		confidence: readNumber(payload, "confidence") ?? proposal.confidence,
 	});
 }
+function proposalLineageHeader(db: WriteDb, proposal: ProposalRow, readScope?: ReadScope): DomainWriteHeader {
+	const source = readScope === undefined ? undefined : scopeSource(readScope);
+	const partition = ontologyPartitionInDb(db, proposal.agent_id, proposal.dreaming_pass_id ?? proposal);
+	return {
+		requestId: crypto.randomUUID(),
+		now: now(),
+		deadlineMs: 5_000,
+		actor:
+			source && "reader" in source ? { kind: "principal", principal: source.reader.principal } : { kind: "scheduler" },
+		target: {
+			kind: "agent",
+			scope: { agentId: partition.agentId, compartmentId: partition.compartmentId, project: null, sessionKey: null },
+		},
+	};
+}
+
 function materializeAttributeMemoryInTx(
 	db: WriteDb,
 	input: {
@@ -1154,6 +1173,7 @@ function materializeAttributeMemoryInTx(
 		readonly proposal: ProposalRow;
 		readonly actor: string;
 		readonly author: WriteAuthor;
+		readonly readScope?: ReadScope;
 	},
 ): string {
 	const existing = db.prepare("SELECT id FROM memories WHERE id = ?").get(input.attributeId) as
@@ -1221,20 +1241,24 @@ function materializeAttributeMemoryInTx(
 		input.agentId,
 		ontologyPartitionInDb(db, input.agentId, input.proposal.dreaming_pass_id ?? input.proposal).compartmentId,
 	);
-	linkDerivedMemorySourcesInTx(db, {
-		derivedMemoryId: input.attributeId,
-		agentId: input.agentId,
-		passId: input.proposal.dreaming_pass_id ?? undefined,
-		sources: derivedMemorySourcesForProposalInTx(db, input.proposal),
-		createdAt: now(),
-	});
-	txInsertMemoryTemporalEdges({
-		db,
-		memoryId: input.attributeId,
-		agentId: input.agentId,
-		inputs: claimTemporalEdges(input.time, input.attributeId, input.proposal),
-		now: now(),
-	});
+	const lineage = proposalLineageHeader(db, input.proposal, input.readScope);
+	const premises = derivedMemorySourcesForProposalInTx(db, input.proposal);
+	if (premises.length > 0) {
+		domainParentCall(db, "lineage.link", lineage, {
+			memoryId: input.attributeId,
+			proposalId: input.proposal.id,
+			premises: premises.map(({ sourceKind: kind, sourceId: id, sourcePath }) => ({ kind, id, sourcePath })),
+		});
+	}
+	const claimEdges = claimTemporalEdges(input.time, input.attributeId, input.proposal);
+	if (claimEdges.length > 0) {
+		domainParentCall(db, "lineage.temporal", lineage, {
+			memoryId: input.attributeId,
+			proposalId: input.proposal.id,
+			time: {},
+			claimEdges,
+		});
+	}
 	for (const edge of prepareTypedStatement<{ id: string }>(
 		db,
 		"SELECT id FROM temporal_edges WHERE subject_type = 'memory' AND subject_id = ? AND agent_id = ?",
@@ -1258,6 +1282,7 @@ function supersedeAttributeMemoryInTx(
 		readonly proposal: ProposalRow;
 		readonly actor: string;
 		readonly author: WriteAuthor;
+		readonly readScope?: ReadScope;
 	},
 ): void {
 	if (!input.memoryId || input.memoryId === input.replacementMemoryId) return;
@@ -1274,12 +1299,9 @@ function supersedeAttributeMemoryInTx(
 	if (result.status !== "superseded" && result.status !== "already_superseded") {
 		throw new OntologyProposalError(`Unable to supersede semantic memory: ${result.status}`, 409);
 	}
-	markDerivedMemoriesStaleForSourceInTx(db, {
-		sourceKind: "ontology_claim",
-		sourceId: input.memoryId,
-		agentId: input.proposal.agent_id,
-		staleAt: now(),
-		partition: ontologyPartitionInDb(db, input.proposal.agent_id, input.proposal.dreaming_pass_id ?? input.proposal),
+	domainParentCall(db, "lineage.invalidateProposal", proposalLineageHeader(db, input.proposal, input.readScope), {
+		proposalId: input.proposal.id,
+		memoryId: input.memoryId,
 	});
 }
 
@@ -1289,6 +1311,7 @@ function archiveAttributeMemoryInTx(
 	proposal: ProposalRow,
 	actor: string,
 	force: boolean,
+	readScope?: ReadScope,
 ): void {
 	if (!memoryId) return;
 	const result = txForgetMemory(db, {
@@ -1306,12 +1329,9 @@ function archiveAttributeMemoryInTx(
 	if (result.status !== "deleted" && result.status !== "already_deleted") {
 		throw new OntologyProposalError(`Unable to archive semantic memory: ${result.status}`, 409);
 	}
-	markDerivedMemoriesStaleForSourceInTx(db, {
-		sourceKind: "ontology_claim",
-		sourceId: memoryId,
-		agentId: proposal.agent_id,
-		staleAt: now(),
-		partition: ontologyPartitionInDb(db, proposal.agent_id, proposal.dreaming_pass_id ?? proposal),
+	domainParentCall(db, "lineage.invalidateProposal", proposalLineageHeader(db, proposal, readScope), {
+		proposalId: proposal.id,
+		memoryId: memoryId,
 	});
 }
 
@@ -1351,6 +1371,7 @@ function applyAddClaimValue(
 	actor: string,
 	author: WriteAuthor,
 	writeCaps?: GraphWriteCaps,
+	readScope?: ReadScope,
 ): Readonly<Record<string, unknown>> {
 	const entity = readString(payload, "entity");
 	const aspect = readString(payload, "aspect");
@@ -1469,6 +1490,7 @@ function applyAddClaimValue(
 	);
 	const memoryId = materializeAttributeMemoryInTx(db, {
 		author,
+		readScope,
 		attributeId: id,
 		entityId,
 		agentId,
@@ -1502,6 +1524,7 @@ function applySetClaimValue(
 	actor: string,
 	author: WriteAuthor,
 	writeCaps?: GraphWriteCaps,
+	readScope?: ReadScope,
 ): Readonly<Record<string, unknown>> {
 	const entity = readString(payload, "entity");
 	const aspect = readString(payload, "aspect");
@@ -1652,6 +1675,7 @@ function applySetClaimValue(
 	);
 	const memoryId = materializeAttributeMemoryInTx(db, {
 		author,
+		readScope,
 		attributeId: id,
 		entityId,
 		agentId,
@@ -1670,6 +1694,7 @@ function applySetClaimValue(
 			replacementMemoryId: newerActive.memory_id ?? newerActive.id,
 			proposal,
 			actor,
+			readScope,
 		});
 		return {
 			entityId,
@@ -1710,6 +1735,7 @@ function applySetClaimValue(
 				replacementMemoryId: memoryId,
 				proposal,
 				actor,
+				readScope,
 			});
 		}
 	}
@@ -1735,6 +1761,7 @@ function applySupersedeClaimValue(
 	payload: Readonly<Record<string, unknown>>,
 	actor: string,
 	author: WriteAuthor,
+	readScope?: ReadScope,
 ): Readonly<Record<string, unknown>> {
 	const entity = readString(payload, "entity");
 	const aspect = readString(payload, "aspect");
@@ -1804,6 +1831,8 @@ function applySupersedeClaimValue(
 			},
 			actor,
 			author,
+			undefined,
+			readScope,
 		);
 		replacementId = typeof replacement.attributeId === "string" ? replacement.attributeId : null;
 		if (typeof replacement.supersededByNewerEvidence === "string") {
@@ -1839,10 +1868,17 @@ function applySupersedeClaimValue(
 		 WHERE agent_id = ? AND id IN (${ids.map(() => "?").join(", ")})`,
 	).run(supersededBy, agentId, ...ids);
 	if (replacementMemoryId === null) {
-		for (const row of rows) archiveAttributeMemoryInTx(db, row.memory_id, proposal, actor, false);
+		for (const row of rows) archiveAttributeMemoryInTx(db, row.memory_id, proposal, actor, false, readScope);
 	} else {
 		for (const row of rows) {
-			supersedeAttributeMemoryInTx(db, { author, memoryId: row.memory_id, replacementMemoryId, proposal, actor });
+			supersedeAttributeMemoryInTx(db, {
+				author,
+				memoryId: row.memory_id,
+				replacementMemoryId,
+				proposal,
+				actor,
+				readScope,
+			});
 		}
 	}
 
@@ -1897,6 +1933,7 @@ function applyArchiveEntity(
 	proposal: ProposalRow,
 	payload: Readonly<Record<string, unknown>>,
 	actor: string,
+	readScope?: ReadScope,
 ): Readonly<Record<string, unknown>> {
 	const selector = readPayloadSelector(payload, "selector", "entity", "entity_id", "name");
 	if (selector === null) throw new OntologyProposalError("payload.selector is required", 400);
@@ -1916,7 +1953,7 @@ function applyArchiveEntity(
 		)
 		.all(entity.id, agentId) as Array<{ memory_id: string | null }>;
 	for (const attribute of attributeMemories)
-		archiveAttributeMemoryInTx(db, attribute.memory_id, proposal, actor, truthy(payload.force));
+		archiveAttributeMemoryInTx(db, attribute.memory_id, proposal, actor, truthy(payload.force), readScope);
 	db.prepare(
 		`UPDATE entities
 		 SET status = 'archived', archived_at = datetime('now'), archived_by = ?,
@@ -2049,6 +2086,7 @@ function applyArchiveAspect(
 	proposal: ProposalRow,
 	payload: Readonly<Record<string, unknown>>,
 	actor: string,
+	readScope?: ReadScope,
 ): Readonly<Record<string, unknown>> {
 	const entitySelector = readPayloadSelector(payload, "entity", "entity_id");
 	const aspectSelector = readPayloadSelector(payload, "selector", "aspect", "aspect_id", "name");
@@ -2070,7 +2108,7 @@ function applyArchiveAspect(
 		.prepare("SELECT memory_id FROM entity_attributes WHERE aspect_id = ? AND agent_id = ? AND status = 'active'")
 		.all(aspect.id, agentId) as Array<{ memory_id: string | null }>;
 	for (const attribute of attributeMemories)
-		archiveAttributeMemoryInTx(db, attribute.memory_id, proposal, actor, truthy(payload.force));
+		archiveAttributeMemoryInTx(db, attribute.memory_id, proposal, actor, truthy(payload.force), readScope);
 	db.prepare(
 		`UPDATE entity_aspects
 		 SET status = 'archived', archived_at = datetime('now'), archived_by = ?,
@@ -2100,6 +2138,7 @@ function applyArchiveClaimValue(
 	payload: Readonly<Record<string, unknown>>,
 	actor: string,
 	_author: WriteAuthor,
+	readScope?: ReadScope,
 ): Readonly<Record<string, unknown>> {
 	const attributeId = readString(payload, "attribute_id");
 	if (attributeId === null) throw new OntologyProposalError("payload.attribute_id is required", 400);
@@ -2110,7 +2149,7 @@ function applyArchiveClaimValue(
 	if (row.kind === "constraint" && !truthy(payload.force)) {
 		throw new OntologyProposalError("Refusing to archive constraint attribute without force", 409);
 	}
-	archiveAttributeMemoryInTx(db, row.memory_id, proposal, actor, truthy(payload.force));
+	archiveAttributeMemoryInTx(db, row.memory_id, proposal, actor, truthy(payload.force), readScope);
 	db.prepare(
 		`UPDATE entity_attributes
 		 SET status = 'deleted', archived_at = datetime('now'), archived_by = ?,
@@ -2134,6 +2173,7 @@ function applyRestoreClaimVersion(
 	payload: Readonly<Record<string, unknown>>,
 	actor: string,
 	author: WriteAuthor,
+	readScope?: ReadScope,
 ): Readonly<Record<string, unknown>> {
 	const attributeId = readString(payload, "attribute_id");
 	if (attributeId === null) throw new OntologyProposalError("payload.attribute_id is required", 400);
@@ -2181,6 +2221,7 @@ function applyRestoreClaimVersion(
 			replacementMemoryId: attributeId,
 			proposal,
 			actor,
+			readScope,
 		});
 	}
 	db.prepare(
@@ -3376,6 +3417,7 @@ function applyOperation(
 	actor: string,
 	author: WriteAuthor,
 	writeCaps?: GraphWriteCaps,
+	readScope?: ReadScope,
 ): Readonly<Record<string, unknown>> {
 	const partition: DreamingPartition = ontologyPartitionInDb(
 		db,
@@ -3393,7 +3435,7 @@ function applyOperation(
 			evidence: proposalAuditEvidence(proposal),
 		}),
 	];
-	const result = dispatchOperation(db, proposal, actor, author, writeCaps);
+	const result = dispatchOperation(db, proposal, actor, author, writeCaps, readScope);
 	const kinds = {
 		entities: "entity",
 		entity_aspects: "aspect",
@@ -3462,36 +3504,37 @@ function dispatchOperation(
 	actor: string,
 	author: WriteAuthor,
 	writeCaps?: GraphWriteCaps,
+	readScope?: ReadScope,
 ): Readonly<Record<string, unknown>> {
 	const payload = parseJsonRecord(proposal.payload);
 	if (proposal.operation === "create_entity") return applyCreateEntity(db, proposal.agent_id, proposal, payload);
 	if (proposal.operation === "rename_entity") return applyRenameEntity(db, proposal.agent_id, proposal, payload);
 	if (proposal.operation === "archive_entity")
-		return applyArchiveEntity(db, proposal.agent_id, proposal, payload, actor);
+		return applyArchiveEntity(db, proposal.agent_id, proposal, payload, actor, readScope);
 	if (proposal.operation === "create_aspect")
 		return applyCreateAspect(db, proposal.agent_id, proposal, payload, writeCaps);
 	if (proposal.operation === "rename_aspect") return applyRenameAspect(db, proposal.agent_id, proposal, payload);
 	if (proposal.operation === "archive_aspect")
-		return applyArchiveAspect(db, proposal.agent_id, proposal, payload, actor);
+		return applyArchiveAspect(db, proposal.agent_id, proposal, payload, actor, readScope);
 	if (proposal.operation === "add_claim_value")
-		return applyAddClaimValue(db, proposal.agent_id, proposal, payload, actor, author, writeCaps);
+		return applyAddClaimValue(db, proposal.agent_id, proposal, payload, actor, author, writeCaps, readScope);
 	if (proposal.operation === "set_claim_value")
-		return applySetClaimValue(db, proposal.agent_id, proposal, payload, actor, author, writeCaps);
+		return applySetClaimValue(db, proposal.agent_id, proposal, payload, actor, author, writeCaps, readScope);
 	if (proposal.operation === "merge_entities") return applyMergeEntities(db, proposal.agent_id, proposal, payload);
 	if (proposal.operation === "merge_aspects") return applyMergeAspects(db, proposal.agent_id, proposal, payload);
 	if (proposal.operation === "supersede_claim_value") {
-		return applySupersedeClaimValue(db, proposal.agent_id, proposal, payload, actor, author);
+		return applySupersedeClaimValue(db, proposal.agent_id, proposal, payload, actor, author, readScope);
 	}
 	if (proposal.operation === "archive_claim_value")
-		return applyArchiveClaimValue(db, proposal.agent_id, proposal, payload, actor, author);
+		return applyArchiveClaimValue(db, proposal.agent_id, proposal, payload, actor, author, readScope);
 	if (proposal.operation === "restore_claim_version") {
-		return applyRestoreClaimVersion(db, proposal.agent_id, proposal, payload, actor, author);
+		return applyRestoreClaimVersion(db, proposal.agent_id, proposal, payload, actor, author, readScope);
 	}
 	if (proposal.operation === "create_link") return applyCreateLink(db, proposal.agent_id, proposal, payload);
 	if (proposal.operation === "update_link") return applyUpdateLink(db, proposal.agent_id, proposal, payload);
 	if (proposal.operation === "archive_link") return applyArchiveLink(db, proposal.agent_id, proposal, payload, actor);
 	if (proposal.operation === "create_policy")
-		return applyCreatePolicy(db, proposal.agent_id, proposal, payload, actor, author);
+		return applyCreatePolicy(db, proposal.agent_id, proposal, payload, actor, author, readScope);
 	if (proposal.operation === "create_action_type")
 		return applyCreateActionType(db, proposal.agent_id, proposal, payload);
 	if (proposal.operation === "create_interface") return applyCreateInterface(db, proposal.agent_id, proposal, payload);
@@ -4305,9 +4348,12 @@ export async function applyOntologyProposal(
 			if (params.passId !== undefined) {
 				const partition: DreamingPartition = ontologyPartitionInDb(db, params.agentId, params.passId);
 				assertDreamingMutationLabel(db, "ontology_proposals", proposal.id, partition);
+				db.prepare(
+					"UPDATE ontology_proposals SET dreaming_pass_id = ? WHERE id = ? AND agent_id = ? AND status = 'pending'",
+				).run(params.passId, proposal.id, params.agentId);
 				proposal = { ...proposal, dreaming_pass_id: params.passId };
 			}
-			const result = applyOperation(db, proposal, params.actor, params.author, params.writeCaps);
+			const result = applyOperation(db, proposal, params.actor, params.author, params.writeCaps, params.readScope);
 			const ts = now();
 			db.prepare(
 				`UPDATE ontology_proposals
@@ -4401,7 +4447,7 @@ export async function applyOntologyOperation(
 			const inserted = insertProposalInTx(db, operationToProposalInput(params), now());
 			const row = getProposalInTx(db, inserted.id, params.agentId);
 			if (row === null) throw new OntologyProposalError("Proposal not found", 404);
-			const operationResult = applyOperation(db, row, params.actor, params.author, params.writeCaps);
+			const operationResult = applyOperation(db, row, params.actor, params.author, params.writeCaps, params.readScope);
 			const proposal = markAppliedInTx(db, row, params.actor, operationResult);
 			const item = { proposal, result: operationResult, dryRun: params.dryRun === true, proposed: false };
 			if (params.dryRun) {
@@ -4489,7 +4535,14 @@ export async function applyOntologyOperationBatch(
 					);
 					const row = getProposalInTx(db, inserted.id, params.agentId);
 					if (row === null) throw new OntologyProposalError("Proposal not found", 404);
-					const operationResult = applyOperation(db, row, params.actor, params.author, params.writeCaps);
+					const operationResult = applyOperation(
+						db,
+						row,
+						params.actor,
+						params.author,
+						params.writeCaps,
+						params.readScope,
+					);
 					const proposal = markAppliedInTx(db, row, params.actor, operationResult);
 					items.push({ proposal, result: operationResult, dryRun: params.dryRun === true, proposed: false });
 				} catch (err) {
