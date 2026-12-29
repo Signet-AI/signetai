@@ -101,6 +101,14 @@ export function jobFixtures({ handle, now }: Context): Fixtures {
 		return grant;
 	};
 	return {
+		"memory.retentionPage": () => {
+			const id = "ordering-retention";
+			hints(id);
+			db.prepare("UPDATE memory_jobs SET status='completed',completed_at='2025-01-01T00:00:00Z' WHERE memory_id=?").run(
+				`ordering-hint-memory-${id}`,
+			);
+			return payload({ op: "memory.retentionPage", input: { cutoff: now, phase: "completed_jobs", page } }, scheduler);
+		},
 		"job.admitDocument": () => payload({ op: "job.admitDocument", input: admit("ordering-doc") }),
 		"job.leaseDocument": () => {
 			doc("ordering-lease-doc");
