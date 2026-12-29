@@ -1462,13 +1462,14 @@ test("inline transcript deletion uses the write handle rather than the read faca
 		if (prior === undefined) delete process.env.SIGNET_DB_OWNER_WORKER;
 		else process.env.SIGNET_DB_OWNER_WORKER = prior;
 	}
-	const result = await owner.submit(
+	const result = await runtime.dbOwnerTranscriptOperation(
+		owner,
 		{
 			kind: "session_transcript_delete",
 			input: { basePath: root, agentId: "review", sessionKey: "inline-write", hard: false, changedBy: "test" },
 		},
 		{ operation: "test.inline-delete", lane: "write", deadlineMs: 2000 },
-	).result;
+	);
 	expect(result).toMatchObject({ status: "complete" });
 	expect(await getStoredSessionTranscriptInfoAsync("inline-write", "review")).toBeUndefined();
 });
