@@ -139,15 +139,26 @@ export interface CompactionCompleteResponse {
 }
 
 export interface SynthesisConfigResponse {
-	readonly enabled: boolean;
-	readonly model?: string;
-	readonly interval?: string;
-	readonly lastRun?: string;
+	readonly timeout: number;
+	readonly maxTokens: number;
+	readonly idleGapMinutes: number;
 }
 
 export interface SynthesisRequestResponse {
-	readonly message: string;
-	readonly triggered: boolean;
+	readonly harness: string;
+	readonly model: string;
+	readonly prompt: string;
+	readonly fileCount: number;
+	readonly indexBlock?: string;
+}
+
+export interface EntityHealth {
+	readonly entityId: string;
+	readonly entityName: string;
+	readonly comparisonCount: number;
+	readonly winRate: number;
+	readonly avgMargin: number;
+	readonly trend: "improving" | "stable" | "declining";
 }
 
 export interface UsageCountersResponse {
