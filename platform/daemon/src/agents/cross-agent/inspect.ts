@@ -2,7 +2,12 @@ import { redactCredentials } from "@signet/core";
 import { boardAuthorAudience, resolveBoardViewer } from "../board/board";
 import { sanitizeContextText } from "./context";
 import { isReasoningRecord, isToolCallRecord, isToolResultRecord } from "../../dreaming/evidence/evidence";
-import { dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
+import { getDbOwner } from "../../db/owner/runtime";
+import {
+	openStoredTranscriptReader,
+	readTranscriptPages,
+	retryTranscriptRead,
+} from "../../transcripts/store/transcript-reader";
 
 export const INSPECT_DEFAULT_MESSAGES = 3;
 export const INSPECT_MAX_MESSAGES = 5;
@@ -22,12 +27,6 @@ export interface TranscriptTailResult {
 	readonly transcriptBytes: number;
 	readonly bytesRead: number;
 	readonly transcriptUpdatedAt: string | null;
-}
-
-interface TailRow {
-	readonly total_bytes: number;
-	readonly tail: string | null;
-	readonly seen_at: string | null;
 }
 
 interface RawTurn {
@@ -221,39 +220,35 @@ export async function readTranscriptTail(
 	sessionKey: string,
 	maxMessages: number,
 ): Promise<TranscriptTailResult> {
-	const row = await dbOwnerQuery<TailRow | null>(
-		ownerStatement(
-			`SELECT length(CAST(content AS BLOB)) AS total_bytes,
-			        CAST(substr(CAST(content AS BLOB), ?) AS TEXT) AS tail,
-			        COALESCE(updated_at, created_at) AS seen_at
-			 FROM session_transcripts
-			 WHERE agent_id = ? AND session_key = ?
-			 LIMIT 1`,
-			[-INSPECT_TAIL_BYTES, agentId, sessionKey],
-			"get",
-		),
-		{ operation: "cross-agent.session-context-tail", lane: "read", deadlineMs: 5_000, estimatedWorkUnits: 2 },
-	);
-	if (!row?.tail) {
+	const owner = await getDbOwner();
+	const stored = await retryTranscriptRead(async () => {
+		const reader = await openStoredTranscriptReader(owner, agentId, sessionKey);
+		if (!reader) return undefined;
+		const pages: Uint8Array[] = [];
+		const wanted = Math.min(reader.metadata.pin.bytes, INSPECT_TAIL_BYTES);
+		for await (const page of readTranscriptPages(reader.page, "backward", wanted)) pages.unshift(page);
+		return { ...reader.metadata, bytes: reader.metadata.pin.bytes, tail: Buffer.concat(pages).toString("utf8") };
+	});
+	if (!stored?.tail) {
 		return {
 			recentMessages: [],
 			truncated: false,
-			available: row !== null && row !== undefined,
-			transcriptBytes: row?.total_bytes ?? 0,
+			available: stored !== undefined,
+			transcriptBytes: stored?.bytes ?? 0,
 			bytesRead: 0,
-			transcriptUpdatedAt: row?.seen_at ?? null,
+			transcriptUpdatedAt: stored ? (stored.updatedAt ?? stored.createdAt) : null,
 		};
 	}
-	const cutOff = row.total_bytes > INSPECT_TAIL_BYTES;
-	const turns = parseTurns(row.tail, cutOff);
+	const cutOff = stored.bytes > INSPECT_TAIL_BYTES;
+	const turns = parseTurns(stored.tail, cutOff);
 	const selected = selectRecentMessages(turns, maxMessages, INSPECT_TOTAL_CHARS);
 	return {
 		recentMessages: selected.messages,
 		truncated: selected.truncated || cutOff,
 		available: true,
-		transcriptBytes: row.total_bytes,
-		bytesRead: Math.min(row.total_bytes, INSPECT_TAIL_BYTES),
-		transcriptUpdatedAt: row.seen_at,
+		transcriptBytes: stored.bytes,
+		bytesRead: Math.min(stored.bytes, INSPECT_TAIL_BYTES),
+		transcriptUpdatedAt: stored.updatedAt ?? stored.createdAt,
 	};
 }
 

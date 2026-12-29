@@ -2491,12 +2491,20 @@ export async function handleCheckpointExtract(
 				});
 			}
 		}
-		if (!transcript) {
-			transcript = (await getStoredSessionTranscriptInfoAsync(req.sessionKey, agentId))?.content ?? "";
+		let available = transcript.length > 0;
+		if (!available) {
+			const stored = await getStoredSessionTranscriptInfoAsync(
+				req.sessionKey,
+				agentId,
+				getDbAccessor(),
+				undefined,
+				false,
+			);
+			available = (stored?.contentBytes ?? 0) > 0;
 			fromStore = true;
 		}
 
-		if (!transcript) {
+		if (!available) {
 			logger.info("hooks", "Checkpoint extract skipped — no transcript available", {
 				sessionKey: req.sessionKey,
 			});

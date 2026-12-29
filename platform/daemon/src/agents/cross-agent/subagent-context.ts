@@ -2,9 +2,17 @@ import { type ReadScope, redactCredentials } from "@signet/core";
 import type { ReadDb } from "../../db/owner/accessor";
 import { tableExists } from "../../db/owner/helpers";
 import { formatRecoveryDigest } from "../../sessions/checkpoints";
+import {
+	transcriptBytesSql,
+	transcriptReadableSql,
+	transcriptTailSql,
+} from "../../transcripts/store/transcript-reader";
 import { derivedScopeSql, evidenceScopeSql } from "../../recall/scope/tables";
 
 const INHERITED_DIGEST_CHARS = 2_000;
+const REDACTION_CONTEXT_BYTES = 4096;
+const PRIVATE_KEY_END = /-----END (?:[A-Z]+ )*PRIVATE KEY-----/;
+const CUT_CREDENTIAL_ENDED = /\s\S+\s+\S+\s/;
 const transcriptColumns = { memory: null, session: "session_key", source: "source_id" } as const;
 
 export interface SubagentContextRequest {
@@ -92,6 +100,7 @@ export function resolveParentSession(
 			 WHERE st.agent_id = ?
 			   AND st.harness = ?
 			   AND st.project = ?
+			   AND ${transcriptReadableSql("st")}
 			   AND st.session_key != ?${readable.sql}
 			 ORDER BY ${seen} DESC, st.created_at DESC, st.rowid DESC
 			 LIMIT 1`,
@@ -145,15 +154,25 @@ function latestCheckpoint(
 function transcriptTail(db: ReadDb, parent: ParentSessionRef, tailChars: number, scope: ReadScope): string {
 	if (tailChars <= 0 || !tableExists(db, "session_transcripts")) return "";
 	const readable = evidenceScopeSql("st", scope, transcriptColumns);
-	const row = db
-		.prepare(
-			`SELECT st.content FROM session_transcripts st WHERE st.agent_id = ? AND st.session_key = ?${readable.sql} LIMIT 1`,
-		)
-		.get(parent.agentId, parent.sessionKey, ...readable.args) as { readonly content: string } | undefined;
-	const trimmed = row?.content?.trim();
-	if (!trimmed) return "";
-	const content = redactCredentials(trimmed);
-	return content.length <= tailChars ? content : content.slice(content.length - tailChars);
+	const read = db.prepare(
+		`SELECT ${transcriptBytesSql("st")} AS bytes, ${transcriptTailSql("st", "wanted.bytes")} AS tail
+		 FROM session_transcripts st CROSS JOIN (SELECT ? AS bytes) wanted
+		 WHERE st.agent_id = ? AND st.session_key = ? AND ${transcriptReadableSql("st")}${readable.sql} LIMIT 1`,
+	);
+	for (let bytes = tailChars * 3 + REDACTION_CONTEXT_BYTES; ; bytes *= 4) {
+		const row = read.get(bytes, parent.agentId, parent.sessionKey, ...readable.args) as
+			| { readonly bytes: number; readonly tail: Uint8Array }
+			| undefined;
+		if (!row) return "";
+		const complete = row.bytes <= bytes;
+		let start = 0;
+		while (!complete && ((row.tail[start] ?? 0) & 0xc0) === 0x80) start++;
+		const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(row.tail.subarray(start));
+		const content = redactCredentials(complete ? text.trim() : text.trimEnd());
+		const cut = Math.max(0, content.length - tailChars);
+		if (complete || (!PRIVATE_KEY_END.test(text) && CUT_CREDENTIAL_ENDED.test(content.slice(0, cut))))
+			return content.slice(cut);
+	}
 }
 
 function activeConstraints(
