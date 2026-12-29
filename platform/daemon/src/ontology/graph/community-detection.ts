@@ -175,15 +175,6 @@ function computeCohesion(graph: UndirectedGraph, nodeIds: ReadonlyArray<string>)
 export function clusterEntities(db: WriteDb, agentId: string, resolution = 1.0): ClusterResult {
 	const graph = buildEntityGraph(db, agentId);
 
-	if (graph.order === 0) {
-		return {
-			communities: 0,
-			modularity: 0,
-			quality: "fragmented",
-			members: [],
-		};
-	}
-
 	const { mapping, modularity } = detectCommunities(graph, resolution);
 	const members = persistCommunities(db, agentId, mapping, graph);
 
