@@ -844,6 +844,7 @@ describe("Rust integrity operation owner", () => {
 		afterStep?: (step: IntegrityStepResponse) => void,
 		stopAt?: string,
 		objectCursor = "",
+		beforeStep?: () => void,
 	): {
 		readonly last: IntegrityStepResponse | undefined;
 		readonly failures: readonly string[];
@@ -859,6 +860,7 @@ describe("Rust integrity operation owner", () => {
 		const failures: string[] = [];
 		const messages: string[] = [];
 		for (let i = 0; i < 400 && last?.hasMore !== false; i++) {
+			beforeStep?.();
 			try {
 				last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, {
 					checkpointKey: key,
@@ -1748,8 +1750,13 @@ describe("Rust integrity operation owner", () => {
 			}),
 		);
 		const deadlineMs = Math.max(1, Math.floor(unboundedCpuMs / 2));
-		const slices: number[] = [];
-		let started = process.cpuUsage();
+		const attempts: number[] = [];
+		let started: NodeJS.CpuUsage | undefined;
+		const measure = (): void => {
+			if (started) attempts.push(cpuMs(started));
+			started = process.cpuUsage();
+		};
+		let slices = 0;
 		const cursor = `${table}:table`;
 		const { last, failures } = sweepFrom(
 			handle,
@@ -1757,16 +1764,18 @@ describe("Rust integrity operation owner", () => {
 			"zzzz_fts_config:table",
 			{ limits: { ...budget, deadlineMs } },
 			() => {
-				slices.push(cpuMs(started));
-				started = process.cpuUsage();
+				slices++;
 			},
 			cursor,
+			"",
+			measure,
 		);
+		measure();
 		expect(failures.filter((failure) => !failure.includes("Core operation deadline exceeded"))).toEqual([]);
 		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
 		expect(last?.checkpoint).toMatchObject({ checkedTables: 1, scannedTables: 1, skippedTables: 0 });
-		expect(slices.length).toBeGreaterThan(2);
-		expect(Math.max(...slices)).toBeLessThan(deadlineMs + unboundedCpuMs / 4);
+		expect(slices).toBeGreaterThan(2);
+		expect(Math.max(...attempts)).toBeLessThan(deadlineMs + unboundedCpuMs / 4);
 	});
 
 	it("records a row it can never read within a slice and finishes the table", () => {
