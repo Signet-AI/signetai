@@ -1964,7 +1964,7 @@ describe("transcript capture worker", () => {
 		expect(row).toEqual({ status: "dead", attempts: 3, error: "boom" });
 	});
 
-	it("recovers only dead captures with a recorded pre-processing failure at startup", async () => {
+	it("keeps terminal captures dead at startup", async () => {
 		const at = new Date().toISOString();
 		getSyncDbAccessor().withWriteTx((db) => {
 			const insert = db.prepare(`INSERT INTO transcript_capture_jobs (
@@ -1972,7 +1972,6 @@ describe("transcript capture worker", () => {
 				attempts, max_attempts, error, failure_phase, captured_at, created_at, updated_at
 			) VALUES (?, 'agent-a', 'codex', ?, ?, 'evidence', ?, 'dead', 3, 3, 'lock error', ?, ?, ?, ?)`);
 			for (const [id, phase] of [
-				["proved", "pre_processing"],
 				["ambiguous", null],
 				["started", "processing"],
 			]) {
@@ -1981,7 +1980,6 @@ describe("transcript capture worker", () => {
 		});
 		const worker = await startTranscriptCaptureWorker(getDbAccessor(), dir, () => [dir]);
 		try {
-			expect(capturedJob("proved")).toMatchObject({ status: "pending", attempts: 2 });
 			expect(capturedJob("ambiguous")).toEqual({ status: "dead", attempts: 3, error: "lock error" });
 			expect(capturedJob("started")).toEqual({ status: "dead", attempts: 3, error: "lock error" });
 		} finally {

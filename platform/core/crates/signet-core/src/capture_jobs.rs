@@ -186,8 +186,8 @@ fn recover(
 ) -> Result<DomainProgress> {
     let params = page_params(permit, &input.page)?;
     let rows = tx.query(
-        "SELECT id, agent_id, status, attempts, max_attempts, error FROM transcript_capture_jobs j
-         WHERE (status='processing' OR (status='dead' AND failure_phase='pre_processing'))
+        "SELECT id, attempts, max_attempts, error FROM transcript_capture_jobs j
+         WHERE status='processing'
            AND agent_id<>'' AND (?1 IS NULL OR (agent_id=?1 AND project IS ?2 AND compartment_id IS ?3 AND session_key IS ?4))
            AND (?5 IS NULL OR id>?5)
            AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=j.agent_id)
@@ -200,42 +200,28 @@ fn recover(
     for idx in 0..rows.len().min(limit) {
         let text = |key| rows.value(idx, key).and_then(Value::as_str);
         let id = text("id").ok_or(Error::AuthorityChanged)?;
-        if text("status") == Some("dead") {
-            let retry_at = chrono::DateTime::parse_from_rfc3339(permit.now())
-                .map_err(|_| Error::Invalid("Invalid capture recovery time".into()))?
-                .checked_add_signed(chrono::TimeDelta::seconds(5))
-                .ok_or_else(|| Error::Invalid("Invalid capture recovery time".into()))?
-                .to_utc()
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            tx.execute(
-                "UPDATE transcript_capture_jobs SET status='pending', attempts=MAX(0, MIN(attempts-1,max_attempts-1)), updated_at=?, next_attempt_at=?, lease_token=NULL, lease_expires_at=NULL, settled_request_id=NULL WHERE id=?",
-                Params::Positional(&[permit.now().into(), retry_at.into(), id.into()]),
-            )?;
-            restore_upload_receipts(tx, text("agent_id").ok_or(Error::AuthorityChanged)?, id)?;
+        let crashes = text("error")
+            .and_then(|error| error.strip_prefix("crashed_daemon ("))
+            .and_then(|error| error.split_once('/'))
+            .and_then(|(count, _)| count.parse::<u32>().ok())
+            .unwrap_or(0)
+            .saturating_add(1);
+        let quarantined = crashes >= 2
+            || rows.value(idx, "attempts").and_then(Value::as_i64)
+                >= rows.value(idx, "max_attempts").and_then(Value::as_i64);
+        let status = if quarantined { "quarantined" } else { "failed" };
+        let suffix = if quarantined {
+            "; quarantined until an operator retries it"
         } else {
-            let crashes = text("error")
-                .and_then(|error| error.strip_prefix("crashed_daemon ("))
-                .and_then(|error| error.split_once('/'))
-                .and_then(|(count, _)| count.parse::<u32>().ok())
-                .unwrap_or(0)
-                .saturating_add(1);
-            let quarantined = crashes >= 2
-                || rows.value(idx, "attempts").and_then(Value::as_i64)
-                    >= rows.value(idx, "max_attempts").and_then(Value::as_i64);
-            let status = if quarantined { "quarantined" } else { "failed" };
-            let suffix = if quarantined {
-                "; quarantined until an operator retries it"
-            } else {
-                ""
-            };
-            let reason = format!(
-                "crashed_daemon ({crashes}/2): the daemon exited while this capture was processing{suffix}"
-            );
-            tx.execute(
-                "UPDATE transcript_capture_jobs SET status=?, error=?, updated_at=?, next_attempt_at=NULL, lease_token=NULL, lease_expires_at=NULL, settled_request_id=NULL WHERE id=?",
-                Params::Positional(&[status.into(), reason.into(), permit.now().into(), id.into()]),
-            )?;
-        }
+            ""
+        };
+        let reason = format!(
+            "crashed_daemon ({crashes}/2): the daemon exited while this capture was processing{suffix}"
+        );
+        tx.execute(
+            "UPDATE transcript_capture_jobs SET status=?, error=?, updated_at=?, next_attempt_at=NULL, lease_token=NULL, lease_expires_at=NULL, settled_request_id=NULL WHERE id=?",
+            Params::Positional(&[status.into(), reason.into(), permit.now().into(), id.into()]),
+        )?;
         last = Some(id);
     }
     Ok(maintenance_progress(&rows, input.page.limit, last))
