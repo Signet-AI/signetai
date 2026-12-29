@@ -289,7 +289,14 @@ test.each([
 				() => {
 					const result = deleteSessionTranscriptInTx(
 						db,
-						{ agentId: "default", sessionKey: "session", basePath, hard: true, changedBy: "operator" },
+						{
+							agentId: "default",
+							sessionKey: "session",
+							basePath,
+							hard: true,
+							changedBy: "operator",
+							principal: { kind: "local" },
+						},
 						basePath,
 						Date.now() + 1000,
 					);
