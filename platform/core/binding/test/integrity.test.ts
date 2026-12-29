@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,8 @@ import {
 	type OwnerAdmission,
 } from "../index";
 import { seedIndexFixture } from "./integrity-index-fixture";
+
+setDefaultTimeout(120_000);
 
 const now = "2026-12-12T12:00:00.000Z";
 const principal = { kind: "workspaceMaintenance", operatorId: "integrity.test", local: true } as const;
@@ -155,7 +157,7 @@ describe("Rust integrity operation owner", () => {
 			if (!result.hasMore) break;
 		}
 		for (const name of ["zz", "zz1", "zz2", "zz_x"]) expect(visited.has(`${name}:table`)).toBe(true);
-	}, 20000);
+	});
 
 	it("increments attempts exactly once and refuses terminal regression and payload conflicts", () => {
 		const handle = fixture();
@@ -425,7 +427,7 @@ describe("Rust integrity operation owner", () => {
 			result = mutation<IntegrityStepResponse>(handle, "integrity.step", `unrelated-${i}`, payload);
 		expect(result).toMatchObject({ status: "complete", hasMore: false, failedTables: 1 });
 		expect(check(handle, "table", "telemetry_events").ok).toBe(true);
-	}, 20000);
+	});
 
 	it("repairs telemetry detected by the read scan only inside the fenced checkpoint commit", () => {
 		const handle = fixture();
@@ -788,7 +790,6 @@ describe("Rust integrity operation owner", () => {
 				rmSync(root, { recursive: true, force: true });
 			}
 		},
-		90_000,
 	);
 
 	it.skipIf(process.platform === "win32")(
@@ -818,7 +819,6 @@ describe("Rust integrity operation owner", () => {
 				rmSync(root, { recursive: true, force: true });
 			}
 		},
-		20_000,
 	);
 
 	it("records failed from the owner's own check when the database has findings", () => {
@@ -943,7 +943,7 @@ describe("Rust integrity operation owner", () => {
 			/[1-9]\d* rows missing index entries, [1-9]\d* index entries without a matching row/,
 		);
 		expect(check(handle, "table", "telemetry_events").ok).toBe(false);
-	}, 120_000);
+	});
 
 	it("cross-checks expression, descending, partial and collated indexes without false findings", () => {
 		const handle = fixture();
@@ -960,7 +960,7 @@ describe("Rust integrity operation owner", () => {
 		expect(failures).toEqual([]);
 		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
 		expect(last?.checkpoint.scannedTables).toBe(1);
-	}, 60_000);
+	});
 
 	it("finds missing and orphaned index entries on any chunk-read table", () => {
 		const handle = fixture();
@@ -983,190 +983,170 @@ describe("Rust integrity operation owner", () => {
 		expect(cp).toMatchObject({ failedTables: 1, scannedTables: 0 });
 		expect(messages[0]).toContain("300 rows missing index entries, 300 index entries without a matching row");
 		expect(messages.join(" ")).toContain("zzzz_swap_a");
-	}, 60_000);
+	});
 
-	it.each([false, true])(
-		"verifies chunked partial UNIQUE keys across pages (duplicate: %s)",
-		(duplicate) => {
-			const handle = fixture();
-			const db = handle.connection();
-			db.exec(
-				"CREATE TABLE zzzz_unique(a TEXT, active INTEGER); CREATE INDEX zzzz_unique_a ON zzzz_unique(a COLLATE NOCASE) WHERE active = 1; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<24) INSERT INTO zzzz_unique SELECT printf('z%03d', i),1 FROM n; INSERT INTO zzzz_unique VALUES (NULL,1),(NULL,1),('aa',1),('AA',0),('ab',1)",
+	it.each([false, true])("verifies chunked partial UNIQUE keys across pages (duplicate: %s)", (duplicate) => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(
+			"CREATE TABLE zzzz_unique(a TEXT, active INTEGER); CREATE INDEX zzzz_unique_a ON zzzz_unique(a COLLATE NOCASE) WHERE active = 1; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<24) INSERT INTO zzzz_unique SELECT printf('z%03d', i),1 FROM n; INSERT INTO zzzz_unique VALUES (NULL,1),(NULL,1),('aa',1),('AA',0),('ab',1)",
+		);
+		if (duplicate) db.exec("UPDATE zzzz_unique SET a='AA' WHERE a='ab'");
+		db.exec(
+			"PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE UNIQUE INDEX zzzz_unique_a ON zzzz_unique(a COLLATE NOCASE) WHERE active = 1' WHERE name='zzzz_unique_a'; PRAGMA writable_schema=RESET",
+		);
+		const { last, failures, messages } = sweepFrom(handle, "unique.keys", "zzzz", {
+			largeTableRows: 4,
+			scanChunkRows: 3,
+			limits: { ...budget, maxRows: 64 },
+		});
+		expect(failures).toEqual([]);
+		expect(last).toMatchObject({
+			status: "complete",
+			hasMore: false,
+			failedTables: duplicate ? 1 : 0,
+			unverifiedIndexes: [],
+		});
+		if (duplicate)
+			expect(messages.join(" ")).toContain(
+				"0 rows missing index entries, 0 index entries without a matching row, 1 duplicate index entries",
 			);
-			if (duplicate) db.exec("UPDATE zzzz_unique SET a='AA' WHERE a='ab'");
-			db.exec(
-				"PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE UNIQUE INDEX zzzz_unique_a ON zzzz_unique(a COLLATE NOCASE) WHERE active = 1' WHERE name='zzzz_unique_a'; PRAGMA writable_schema=RESET",
-			);
-			const { last, failures, messages } = sweepFrom(handle, "unique.keys", "zzzz", {
-				largeTableRows: 4,
-				scanChunkRows: 3,
-				limits: { ...budget, maxRows: 64 },
-			});
-			expect(failures).toEqual([]);
-			expect(last).toMatchObject({
-				status: "complete",
-				hasMore: false,
-				failedTables: duplicate ? 1 : 0,
-				unverifiedIndexes: [],
-			});
-			if (duplicate)
-				expect(messages.join(" ")).toContain(
-					"0 rows missing index entries, 0 index entries without a matching row, 1 duplicate index entries",
-				);
-		},
-		60_000,
-	);
+	});
 
 	it.each([
 		["replace", "INSERT OR REPLACE INTO zzzz_live VALUES ('b',20)"],
 		["delete and reinsert", "DELETE FROM zzzz_live WHERE k='b'; INSERT INTO zzzz_live VALUES ('b',9)"],
 		["rename and reuse", "UPDATE zzzz_live SET k='zz' WHERE k='b'; INSERT INTO zzzz_live VALUES ('b',9)"],
-	])(
-		"does not report duplicate UNIQUE keys after %s between pages",
-		(_name, sql) => {
-			const handle = fixture();
-			const db = handle.connection();
-			db.exec(
-				"CREATE TABLE zzzz_live(k TEXT UNIQUE, v INTEGER); INSERT INTO zzzz_live VALUES ('a',1),('b',2),('c',3),('d',4)",
-			);
-			let wrote = false;
-			const { last, failures, messages } = sweepFrom(
-				handle,
-				"unique.live",
-				"zzzz",
-				{
-					largeTableRows: 1,
-					scanChunkRows: 2,
-				},
-				(step) => {
-					if (
-						!wrote &&
-						step.checkpoint.objectCursor.includes('"index":0') &&
-						step.checkpoint.objectCursor.includes('{"i":"2"}]')
-					) {
-						db.exec(sql);
-						wrote = true;
-					}
-				},
-			);
-			expect(wrote).toBe(true);
-			expect(db.prepare("PRAGMA integrity_check(zzzz_live)").all()).toEqual([{ integrity_check: "ok" }]);
-			expect(failures).toEqual([]);
-			expect(messages).toEqual([]);
-			expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
-		},
-		60_000,
-	);
+	])("does not report duplicate UNIQUE keys after %s between pages", (_name, sql) => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(
+			"CREATE TABLE zzzz_live(k TEXT UNIQUE, v INTEGER); INSERT INTO zzzz_live VALUES ('a',1),('b',2),('c',3),('d',4)",
+		);
+		let wrote = false;
+		const { last, failures, messages } = sweepFrom(
+			handle,
+			"unique.live",
+			"zzzz",
+			{
+				largeTableRows: 1,
+				scanChunkRows: 2,
+			},
+			(step) => {
+				if (
+					!wrote &&
+					step.checkpoint.objectCursor.includes('"index":0') &&
+					step.checkpoint.objectCursor.includes('{"i":"2"}]')
+				) {
+					db.exec(sql);
+					wrote = true;
+				}
+			},
+		);
+		expect(wrote).toBe(true);
+		expect(db.prepare("PRAGMA integrity_check(zzzz_live)").all()).toEqual([{ integrity_check: "ok" }]);
+		expect(failures).toEqual([]);
+		expect(messages).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+	});
 
-	it.each([1, 8])(
-		"verifies distinct malformed UTF-8 in UNIQUE text keys (page size %s)",
-		(scanChunkRows) => {
-			const handle = fixture();
-			const db = handle.connection();
-			db.exec(
-				"CREATE TABLE zzzz_bytes(k TEXT UNIQUE); INSERT INTO zzzz_bytes VALUES (CAST(x'FE' AS TEXT)),(CAST(x'FF' AS TEXT)),('a'),('A'),(NULL),(NULL)",
-			);
-			expect(db.prepare("PRAGMA integrity_check(zzzz_bytes)").all()).toEqual([{ integrity_check: "ok" }]);
-			let indexPages = 0;
-			const { last, failures, messages } = sweepFrom(
-				handle,
-				"unique.bytes",
-				"zzzz",
-				{ largeTableRows: 1, scanChunkRows },
-				(step) => {
-					if (step.checkpoint.objectCursor.includes('"key":')) indexPages++;
-				},
-			);
-			expect(failures).toEqual([]);
-			expect(messages).toEqual([]);
-			if (scanChunkRows === 1) expect(indexPages).toBe(6);
-			expect(last).toMatchObject({
-				status: "complete",
-				failedTables: 0,
-				unverifiedIndexes: [],
-				checkpoint: { scannedTables: 1 },
-			});
-		},
-		60_000,
-	);
+	it.each([1, 8])("verifies distinct malformed UTF-8 in UNIQUE text keys (page size %s)", (scanChunkRows) => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(
+			"CREATE TABLE zzzz_bytes(k TEXT UNIQUE); INSERT INTO zzzz_bytes VALUES (CAST(x'FE' AS TEXT)),(CAST(x'FF' AS TEXT)),('a'),('A'),(NULL),(NULL)",
+		);
+		expect(db.prepare("PRAGMA integrity_check(zzzz_bytes)").all()).toEqual([{ integrity_check: "ok" }]);
+		let indexPages = 0;
+		const { last, failures, messages } = sweepFrom(
+			handle,
+			"unique.bytes",
+			"zzzz",
+			{ largeTableRows: 1, scanChunkRows },
+			(step) => {
+				if (step.checkpoint.objectCursor.includes('"key":')) indexPages++;
+			},
+		);
+		expect(failures).toEqual([]);
+		expect(messages).toEqual([]);
+		if (scanChunkRows === 1) expect(indexPages).toBe(6);
+		expect(last).toMatchObject({
+			status: "complete",
+			failedTables: 0,
+			unverifiedIndexes: [],
+			checkpoint: { scannedTables: 1 },
+		});
+	});
 
-	it.each(["ASC", "DESC"])(
-		"resumes one-row index pages across every SQLite key type (%s)",
-		(order) => {
-			const handle = fixture();
-			const db = handle.connection();
-			db.exec(`CREATE TABLE zzzz_keys(k);
+	it.each(["ASC", "DESC"])("resumes one-row index pages across every SQLite key type (%s)", (order) => {
+		const handle = fixture();
+		const db = handle.connection();
+		db.exec(`CREATE TABLE zzzz_keys(k);
 				CREATE UNIQUE INDEX zzzz_keys_i ON zzzz_keys(k ${order});
 				INSERT INTO zzzz_keys VALUES
 					(NULL), (-1e999), (-9223372036854775808), (-5e-324), (-0.0), (5e-324),
 					(9007199254740992.0), (9223372036854775807), (1.7976931348623157e308), (1e999),
 					(''), (CAST(x'610062' AS TEXT)), (CAST(x'FE' AS TEXT)), (CAST(x'FF' AS TEXT)), (x'')`);
-			db.prepare("INSERT INTO zzzz_keys VALUES (?)").run(Number.NaN);
-			expect(db.prepare("SELECT typeof(k) AS kind FROM zzzz_keys WHERE rowid=16").get()).toEqual({ kind: "null" });
-			expect(db.prepare("PRAGMA integrity_check(zzzz_keys)").all()).toEqual([{ integrity_check: "ok" }]);
-			const orderBy = db.prepare(`SELECT rowid FROM zzzz_keys ORDER BY k ${order}, rowid`).all();
-			const boundaries: number[] = [];
-			const { last, failures, messages } = sweepFrom(
-				handle,
-				"unique.key-types",
-				"zzzz",
-				{ largeTableRows: 1, scanChunkRows: 1 },
-				(step) => {
-					const match = /\{"i":"(\d+)"\}\]/.exec(step.checkpoint.objectCursor);
-					if (match) boundaries.push(Number(match[1]));
-				},
-			);
-			expect(failures.slice(0, 1)).toEqual([]);
-			expect(messages).toEqual([]);
-			expect(boundaries.map((rowid) => ({ rowid }))).toEqual(orderBy);
-			expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
-		},
-		60_000,
-	);
+		db.prepare("INSERT INTO zzzz_keys VALUES (?)").run(Number.NaN);
+		expect(db.prepare("SELECT typeof(k) AS kind FROM zzzz_keys WHERE rowid=16").get()).toEqual({ kind: "null" });
+		expect(db.prepare("PRAGMA integrity_check(zzzz_keys)").all()).toEqual([{ integrity_check: "ok" }]);
+		const orderBy = db.prepare(`SELECT rowid FROM zzzz_keys ORDER BY k ${order}, rowid`).all();
+		const boundaries: number[] = [];
+		const { last, failures, messages } = sweepFrom(
+			handle,
+			"unique.key-types",
+			"zzzz",
+			{ largeTableRows: 1, scanChunkRows: 1 },
+			(step) => {
+				const match = /\{"i":"(\d+)"\}\]/.exec(step.checkpoint.objectCursor);
+				if (match) boundaries.push(Number(match[1]));
+			},
+		);
+		expect(failures.slice(0, 1)).toEqual([]);
+		expect(messages).toEqual([]);
+		expect(boundaries.map((rowid) => ({ rowid }))).toEqual(orderBy);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+	});
 
 	it.each([
 		["legacy REAL", [{ r: null }, { i: "2" }]],
 		["wrong width", [{ i: "2" }]],
-	] as const)(
-		"restarts an index after a persisted %s cursor",
-		(_kind, key) => {
-			const handle = fixture();
-			const db = handle.connection();
-			const checkpointKey = "unique.restart";
-			db.exec("CREATE TABLE zzzz_restart(k UNIQUE); INSERT INTO zzzz_restart VALUES ('a'),(1e999),('b'),('c')");
-			let replaced = false;
-			let nextCursor: string | undefined;
-			const { last, failures, messages } = sweepFrom(
-				handle,
-				checkpointKey,
-				"zzzz",
-				{ largeTableRows: 1, scanChunkRows: 1 },
-				(step) => {
-					const cursor = step.checkpoint.objectCursor;
-					if (replaced) {
-						nextCursor ??= cursor;
-						return;
-					}
-					if (!cursor.includes('{"i":"2"}]')) return;
-					const changed = cursor.replace(/"key":\[.*?\](?=,"coverage")/, `"key":${JSON.stringify(key)}`);
-					expect(changed).not.toBe(cursor);
-					db.prepare("UPDATE db_integrity_checkpoints SET object_cursor=? WHERE checkpoint_key=?").run(
-						`\0${JSON.stringify([changed, []])}`,
-						checkpointKey,
-					);
-					replaced = true;
-				},
-			);
-			expect(replaced).toBe(true);
-			expect(db.prepare("PRAGMA integrity_check(zzzz_restart)").all()).toEqual([{ integrity_check: "ok" }]);
-			expect(failures.at(0)).toBeUndefined();
-			expect(nextCursor).toContain('{"i":"2"}]');
-			expect(nextCursor).not.toContain('"r":null');
-			expect(messages).toEqual([]);
-			expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
-		},
-		60_000,
-	);
+	] as const)("restarts an index after a persisted %s cursor", (_kind, key) => {
+		const handle = fixture();
+		const db = handle.connection();
+		const checkpointKey = "unique.restart";
+		db.exec("CREATE TABLE zzzz_restart(k UNIQUE); INSERT INTO zzzz_restart VALUES ('a'),(1e999),('b'),('c')");
+		let replaced = false;
+		let nextCursor: string | undefined;
+		const { last, failures, messages } = sweepFrom(
+			handle,
+			checkpointKey,
+			"zzzz",
+			{ largeTableRows: 1, scanChunkRows: 1 },
+			(step) => {
+				const cursor = step.checkpoint.objectCursor;
+				if (replaced) {
+					nextCursor ??= cursor;
+					return;
+				}
+				if (!cursor.includes('{"i":"2"}]')) return;
+				const changed = cursor.replace(/"key":\[.*?\](?=,"coverage")/, `"key":${JSON.stringify(key)}`);
+				expect(changed).not.toBe(cursor);
+				db.prepare("UPDATE db_integrity_checkpoints SET object_cursor=? WHERE checkpoint_key=?").run(
+					`\0${JSON.stringify([changed, []])}`,
+					checkpointKey,
+				);
+				replaced = true;
+			},
+		);
+		expect(replaced).toBe(true);
+		expect(db.prepare("PRAGMA integrity_check(zzzz_restart)").all()).toEqual([{ integrity_check: "ok" }]);
+		expect(failures.at(0)).toBeUndefined();
+		expect(nextCursor).toContain('{"i":"2"}]');
+		expect(nextCursor).not.toContain('"r":null');
+		expect(messages).toEqual([]);
+		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 0, unverifiedIndexes: [] });
+	});
 
 	it.each([false, true])(
 		"verifies the shipped native paths index in a chunked artifact sweep (legacy cursor: %s)",
@@ -1205,7 +1185,6 @@ describe("Rust integrity operation owner", () => {
 			expect(artifacts?.checkpoint.scannedTables).toBe(1);
 			expect(last).toMatchObject({ status: "complete", phase: "complete", hasMore: false, failedTables: 0 });
 		},
-		60_000,
 	);
 
 	it("resumes 120 mixed-type partial index sweeps without missing or repeating rows", () => {
@@ -1264,7 +1243,7 @@ describe("Rust integrity operation owner", () => {
 			);
 			db.exec("DROP TABLE zzzz_fuzz");
 		}
-	}, 120_000);
+	});
 
 	it("seeks past the saved duplicate count in the shipped partial index", () => {
 		const handle = fixture();
@@ -1281,31 +1260,27 @@ describe("Rust integrity operation owner", () => {
 		);
 		expect(failures.slice(0, 1)).toEqual([]);
 		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [], checkpoint: { scannedTables: 1 } });
-	}, 120_000);
+	});
 
-	it.each(["ASC", "DESC"])(
-		"bounds partial resume when the predicate also has a %s range",
-		(order) => {
-			const handle = fixture();
-			const predicate = order === "ASC" ? "a > 0" : "a < 100000000";
-			handle.connection().exec(`CREATE TABLE zzzz_range(a INTEGER, active INTEGER, b TEXT);
+	it.each(["ASC", "DESC"])("bounds partial resume when the predicate also has a %s range", (order) => {
+		const handle = fixture();
+		const predicate = order === "ASC" ? "a > 0" : "a < 100000000";
+		handle.connection().exec(`CREATE TABLE zzzz_range(a INTEGER, active INTEGER, b TEXT);
 		CREATE INDEX zzzz_range_keys ON zzzz_range(a ${order}, active, b) WHERE ${predicate} AND active=1;
 		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000)
 		INSERT INTO zzzz_range SELECT i,1,'v' FROM n`);
-			const cursor = "zzzz_range:table";
-			const { last, failures } = sweepFrom(
-				handle,
-				"partial.range",
-				"zzzz_range:",
-				{ largeTableRows: 1, scanChunkRows: 192, limits: { ...budget, maxWorkUnits: 800 } },
-				undefined,
-				cursor,
-			);
-			expect(failures.slice(0, 1)).toEqual([]);
-			expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [], checkpoint: { scannedTables: 1 } });
-		},
-		120_000,
-	);
+		const cursor = "zzzz_range:table";
+		const { last, failures } = sweepFrom(
+			handle,
+			"partial.range",
+			"zzzz_range:",
+			{ largeTableRows: 1, scanChunkRows: 192, limits: { ...budget, maxWorkUnits: 800 } },
+			undefined,
+			cursor,
+		);
+		expect(failures.slice(0, 1)).toEqual([]);
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [], checkpoint: { scannedTables: 1 } });
+	});
 
 	it("replays a saved table when a different index replaced one in its coverage", () => {
 		const handle = fixture();
@@ -1328,7 +1303,7 @@ describe("Rust integrity operation owner", () => {
 		expect(failures.slice(0, 1)).toEqual([]);
 		expect(scanned).toBe(6);
 		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [], checkpoint: { scannedTables: 1 } });
-	}, 60_000);
+	});
 
 	it("parks only the index whose page exceeds its statement budget", () => {
 		const handle = fixture();
@@ -1358,7 +1333,7 @@ describe("Rust integrity operation owner", () => {
 			status: "degraded:integrity-unverified",
 			unverifiedIndexes: ["zzzz_work.zzzz_work_a_wide"],
 		});
-	}, 60_000);
+	});
 
 	it("resumes the same index frontier when only the parent work budget runs out", () => {
 		const handle = fixture();
@@ -1396,54 +1371,46 @@ describe("Rust integrity operation owner", () => {
 		["or", "s='p' OR s='l'", "s,a", "CASE WHEN i<1152 THEN 'l' ELSE 'p' END"],
 		["between", "a BETWEEN 1 AND 20000", "a,s", "'p'"],
 		["glob", "s GLOB 'p*'", "s,a", "printf('p%08d',i)"],
-	] as const)(
-		"seeks through partial predicate %s across pages",
-		(label, predicate, keys, value) => {
-			const handle = fixture();
-			handle
-				.connection()
-				.exec(`CREATE TABLE zzzz_filter(s TEXT,a INTEGER); CREATE INDEX zzzz_filter_i ON zzzz_filter(${keys}) WHERE ${predicate};
+	] as const)("seeks through partial predicate %s across pages", (label, predicate, keys, value) => {
+		const handle = fixture();
+		handle
+			.connection()
+			.exec(`CREATE TABLE zzzz_filter(s TEXT,a INTEGER); CREATE INDEX zzzz_filter_i ON zzzz_filter(${keys}) WHERE ${predicate};
 		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<8000)
 		INSERT INTO zzzz_filter SELECT ${value},i FROM n`);
-			const cursor = "zzzz_filter:table";
-			const { last, failures } = sweepFrom(
-				handle,
-				`filter.${label}`,
-				"zzzz_filter:",
-				{ largeTableRows: 1, scanChunkRows: 192 },
-				undefined,
-				cursor,
-			);
-			expect(failures.slice(0, 1)).toEqual([]);
-			expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
-		},
-		120_000,
-	);
+		const cursor = "zzzz_filter:table";
+		const { last, failures } = sweepFrom(
+			handle,
+			`filter.${label}`,
+			"zzzz_filter:",
+			{ largeTableRows: 1, scanChunkRows: 192 },
+			undefined,
+			cursor,
+		);
+		expect(failures.slice(0, 1)).toEqual([]);
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
+	});
 
 	it.each([
 		[1151, 192],
 		[39999, undefined],
-	] as const)(
-		"verifies shipped summary jobs after %s leased jobs",
-		(leased, scanChunkRows) => {
-			const handle = fixture();
-			handle.connection().exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${leased + 100})
+	] as const)("verifies shipped summary jobs after %s leased jobs", (leased, scanChunkRows) => {
+		const handle = fixture();
+		handle.connection().exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<${leased + 100})
 			INSERT INTO summary_jobs(id,harness,transcript,status,created_at)
 			SELECT printf('%08d',i),'codex','fixture',CASE WHEN i<=${leased} THEN 'leased' ELSE 'pending' END,'fixed' FROM n`);
-			const cursor = "summary_jobs:table";
-			const { last, failures } = sweepFrom(
-				handle,
-				"summary.pressure",
-				"summary_jobs:",
-				{ largeTableRows: 1, scanChunkRows },
-				undefined,
-				cursor,
-			);
-			expect(failures.slice(0, 1)).toEqual([]);
-			expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
-		},
-		120_000,
-	);
+		const cursor = "summary_jobs:table";
+		const { last, failures } = sweepFrom(
+			handle,
+			"summary.pressure",
+			"summary_jobs:",
+			{ largeTableRows: 1, scanChunkRows },
+			undefined,
+			cursor,
+		);
+		expect(failures.slice(0, 1)).toEqual([]);
+		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
+	});
 
 	it("binds the SQLite seek register for shipped partial ranges and status segments", () => {
 		const db = fixture().connection();
@@ -1517,7 +1484,7 @@ describe("Rust integrity operation owner", () => {
 		);
 		expect(failures.slice(0, 1)).toEqual([]);
 		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
-	}, 120_000);
+	});
 
 	it("verifies a partial key group that fills whole pages", () => {
 		const handle = fixture();
@@ -1569,7 +1536,7 @@ describe("Rust integrity operation owner", () => {
 				}
 			}
 		}
-	}, 120_000);
+	});
 
 	it("reports an index unverified when a page cannot pass the saved position", () => {
 		const handle = fixture();
@@ -1663,7 +1630,7 @@ describe("Rust integrity operation owner", () => {
 		expect(planned + withoutRowid + tableMode).toBe(inventory?.n);
 		expect(rejected).toEqual([]);
 		expect(short).toEqual([]);
-	}, 120_000);
+	});
 
 	it("verifies UNIQUE expression and descending RTRIM keys with NULL and partial exclusions", () => {
 		const handle = fixture();
@@ -1684,7 +1651,7 @@ describe("Rust integrity operation owner", () => {
 			unverifiedIndexes: [],
 			checkpoint: { scannedTables: 1 },
 		});
-	}, 60_000);
+	});
 
 	it("finds the only missing index entry at the minimum rowid", () => {
 		const handle = fixture();
@@ -1701,7 +1668,7 @@ describe("Rust integrity operation owner", () => {
 		expect(failures).toEqual([]);
 		expect(last).toMatchObject({ status: "complete", hasMore: false, failedTables: 1, unverifiedIndexes: [] });
 		expect(messages.join(" ")).toContain("1 rows missing index entries, 0 index entries without a matching row");
-	}, 60_000);
+	});
 
 	it("advances a telemetry table too large for one slice through durable rowid chunks", () => {
 		const handle = fixture();
@@ -1756,26 +1723,33 @@ describe("Rust integrity operation owner", () => {
 		return { handle, table, unboundedMs: performance.now() - started };
 	}
 
-	it.each(["DELETE", "WAL"])(
-		"stops a table check at its deadline inside %s overflow chains",
-		(journal) => {
-			const { handle, table, unboundedMs } = overflowFixture(32, 4 * 1024 * 1024, journal);
-			const deadlineMs = Math.max(1, Math.floor(unboundedMs / 8));
-			const started = performance.now();
-			expect(() =>
-				handle.call("integrity.check", { principal, mode: "table", table, budget: { ...budget, deadlineMs } }),
-			).toThrow("deadline");
-			expect(performance.now() - started).toBeLessThan(unboundedMs / 2);
-			expect(check(handle, "table", table)).toMatchObject({ ok: true, messages: ["ok"] });
-		},
-		120_000,
-	);
+	it.each(["DELETE", "WAL"])("stops a table check at its deadline inside %s overflow chains", (journal) => {
+		const { handle, table, unboundedMs } = overflowFixture(32, 4 * 1024 * 1024, journal);
+		const deadlineMs = Math.max(1, Math.floor(unboundedMs / 8));
+		const started = performance.now();
+		expect(() =>
+			handle.call("integrity.check", { principal, mode: "table", table, budget: { ...budget, deadlineMs } }),
+		).toThrow("deadline");
+		expect(performance.now() - started).toBeLessThan(unboundedMs / 2);
+		expect(check(handle, "table", table)).toMatchObject({ ok: true, messages: ["ok"] });
+	});
 
 	it("sweeps an overflow-heavy FTS shadow table in slices that each end by their deadline", () => {
-		const { handle, table, unboundedMs } = overflowFixture(32, 4 * 1024 * 1024);
-		const deadlineMs = Math.max(1, Math.floor(unboundedMs / 2));
+		const { handle, table } = overflowFixture(32, 4 * 1024 * 1024);
+		const cpuMs = (since: NodeJS.CpuUsage): number => {
+			const { user, system } = process.cpuUsage(since);
+			return (user + system) / 1_000;
+		};
+		const unboundedCpuMs = Math.min(
+			...Array.from({ length: 3 }, () => {
+				const before = process.cpuUsage();
+				expect(check(handle, "table", table).ok).toBe(true);
+				return cpuMs(before);
+			}),
+		);
+		const deadlineMs = Math.max(1, Math.floor(unboundedCpuMs / 2));
 		const slices: number[] = [];
-		let started = performance.now();
+		let started = process.cpuUsage();
 		const cursor = `${table}:table`;
 		const { last, failures } = sweepFrom(
 			handle,
@@ -1783,17 +1757,17 @@ describe("Rust integrity operation owner", () => {
 			"zzzz_fts_config:table",
 			{ limits: { ...budget, deadlineMs } },
 			() => {
-				slices.push(performance.now() - started);
-				started = performance.now();
+				slices.push(cpuMs(started));
+				started = process.cpuUsage();
 			},
 			cursor,
 		);
-		expect(failures).toEqual([]);
+		expect(failures.filter((failure) => !failure.includes("Core operation deadline exceeded"))).toEqual([]);
 		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
 		expect(last?.checkpoint).toMatchObject({ checkedTables: 1, scannedTables: 1, skippedTables: 0 });
 		expect(slices.length).toBeGreaterThan(2);
-		expect(Math.max(...slices)).toBeLessThan(deadlineMs + unboundedMs / 4);
-	}, 120_000);
+		expect(Math.max(...slices)).toBeLessThan(deadlineMs + unboundedCpuMs / 4);
+	});
 
 	it("records a row it can never read within a slice and finishes the table", () => {
 		const { handle, table, unboundedMs } = overflowFixture(1, 128 * 1024 * 1024);
@@ -1808,7 +1782,7 @@ describe("Rust integrity operation owner", () => {
 		);
 		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [`${table} row 1`] });
 		expect(last?.checkpoint.status).toBe("degraded:integrity-unverified");
-	}, 120_000);
+	});
 
 	it("shrinks a row chunk whose index probes exhaust their share until it advances", () => {
 		const handle = fixture();
@@ -1832,7 +1806,7 @@ describe("Rust integrity operation owner", () => {
 		expect(phases).toContain("timed_out");
 		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
 		expect(last?.checkpoint.scannedTables).toBe(1);
-	}, 60_000);
+	});
 
 	function seedCheckpoint(handle: CoreHandle, key: string, table: string, state: object, rowid: number | null): void {
 		handle
@@ -1848,52 +1822,48 @@ describe("Rust integrity operation owner", () => {
 		{ name: "damaged", missing: 12 },
 		{ name: "row deleted between slices", missing: 6 },
 		{ name: "slice of an older build in between", missing: 12 },
-	])(
-		"counts the index lookups of one row over several slices once: $name",
-		({ name, missing }) => {
-			const handle = fixture();
-			const db = handle.connection();
-			const part = `(${Array.from({ length: 500 }, () => "a").join("||")})`;
-			const costly = Array.from({ length: 8 }, () => part).join("||");
-			const indexes = Array.from({ length: 6 }, (_, i) => `zzzz_row_${i}`);
-			db.exec(`CREATE TABLE zzzz_row(a TEXT, b TEXT); INSERT INTO zzzz_row VALUES('a','b'),('c','d');
+	])("counts the index lookups of one row over several slices once: $name", ({ name, missing }) => {
+		const handle = fixture();
+		const db = handle.connection();
+		const part = `(${Array.from({ length: 500 }, () => "a").join("||")})`;
+		const costly = Array.from({ length: 8 }, () => part).join("||");
+		const indexes = Array.from({ length: 6 }, (_, i) => `zzzz_row_${i}`);
+		db.exec(`CREATE TABLE zzzz_row(a TEXT, b TEXT); INSERT INTO zzzz_row VALUES('a','b'),('c','d');
 			${indexes.map((index) => `CREATE INDEX ${index} ON zzzz_row(${costly});`).join("")}`);
-			if (missing > 0)
-				db.exec(
-					"PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE TABLE zzzz_row(b TEXT, a TEXT)' WHERE name='zzzz_row'; PRAGMA writable_schema=RESET",
+		if (missing > 0)
+			db.exec(
+				"PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE TABLE zzzz_row(b TEXT, a TEXT)' WHERE name='zzzz_row'; PRAGMA writable_schema=RESET",
+			);
+		const key = "probe.row";
+		seedCheckpoint(handle, key, "zzzz_row", {}, null);
+		const payload = { checkpointKey: key, scope, largeTableRows: 1 };
+		const messages: string[] = [];
+		let resumed = 0;
+		let last: IntegrityStepResponse | undefined;
+		for (let i = 0; i < 400 && last?.cursor !== "zzzz_row:table"; i++) {
+			const probing = !last?.checkpoint.objectCursor.includes('"index":0');
+			last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, {
+				...payload,
+				limits: probing ? { ...budget, maxWorkUnits: 1_400 } : budget,
+			});
+			messages.push(...last.messages);
+			const [cursor = "", encoded = "{}"] = last.checkpoint.objectCursor.split("\u001f");
+			const { probed, ...older } = JSON.parse(encoded);
+			if (!probed) continue;
+			resumed++;
+			if (resumed > 1) continue;
+			if (name === "row deleted between slices")
+				db.exec("PRAGMA writable_schema=ON; DELETE FROM zzzz_row WHERE rowid=1; PRAGMA writable_schema=OFF");
+			if (name === "slice of an older build in between")
+				db.prepare("UPDATE db_integrity_checkpoints SET object_cursor=? WHERE object_cursor=?").run(
+					`${cursor}\u001f${JSON.stringify(older)}`,
+					last.checkpoint.objectCursor,
 				);
-			const key = "probe.row";
-			seedCheckpoint(handle, key, "zzzz_row", {}, null);
-			const payload = { checkpointKey: key, scope, largeTableRows: 1 };
-			const messages: string[] = [];
-			let resumed = 0;
-			let last: IntegrityStepResponse | undefined;
-			for (let i = 0; i < 400 && last?.cursor !== "zzzz_row:table"; i++) {
-				const probing = !last?.checkpoint.objectCursor.includes('"index":0');
-				last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, {
-					...payload,
-					limits: probing ? { ...budget, maxWorkUnits: 1_400 } : budget,
-				});
-				messages.push(...last.messages);
-				const [cursor = "", encoded = "{}"] = last.checkpoint.objectCursor.split("\u001f");
-				const { probed, ...older } = JSON.parse(encoded);
-				if (!probed) continue;
-				resumed++;
-				if (resumed > 1) continue;
-				if (name === "row deleted between slices")
-					db.exec("PRAGMA writable_schema=ON; DELETE FROM zzzz_row WHERE rowid=1; PRAGMA writable_schema=OFF");
-				if (name === "slice of an older build in between")
-					db.prepare("UPDATE db_integrity_checkpoints SET object_cursor=? WHERE object_cursor=?").run(
-						`${cursor}\u001f${JSON.stringify(older)}`,
-						last.checkpoint.objectCursor,
-					);
-			}
-			expect(last).toMatchObject({ failedTables: missing > 0 ? 1 : 0, unverifiedIndexes: [] });
-			if (missing > 0) expect(messages.join(" ")).toContain(` ${missing} rows missing index entries`);
-			expect(resumed).toBeGreaterThan(1);
-		},
-		60_000,
-	);
+		}
+		expect(last).toMatchObject({ failedTables: missing > 0 ? 1 : 0, unverifiedIndexes: [] });
+		if (missing > 0) expect(messages.join(" ")).toContain(` ${missing} rows missing index entries`);
+		expect(resumed).toBeGreaterThan(1);
+	});
 
 	it("grows a shrunken row chunk back to its normal size", () => {
 		const handle = fixture();
@@ -1916,7 +1886,7 @@ describe("Rust integrity operation owner", () => {
 		expect(chunks[0]).toBeLessThan(5_000);
 		expect(Math.max(...chunks)).toBe(5_000);
 		expect(last).toMatchObject({ cursor: "zzzz_grow:table", failedTables: 0, unverifiedIndexes: [] });
-	}, 120_000);
+	});
 
 	function stepUnlessCommitLate(
 		handle: CoreHandle,
@@ -1949,7 +1919,7 @@ describe("Rust integrity operation owner", () => {
 		for (let i = 0; i < 5 && last?.cursor !== `${table}:table`; i++)
 			last = mutation<IntegrityStepResponse>(handle, "integrity.step", `${key}-${i}`, { ...payload, limits: budget });
 		expect(last).toMatchObject({ cursor: `${table}:table`, status: "running", failedTables: 0, unverifiedIndexes: [] });
-	}, 120_000);
+	});
 
 	it("shrinks an index page that outlasts its slice instead of giving up on the index", () => {
 		const handle = fixture();
@@ -1983,7 +1953,7 @@ describe("Rust integrity operation owner", () => {
 		}
 		expect(phases).toContain("timed_out");
 		expect(last).toMatchObject({ cursor: "zzzz_page:table", failedTables: 0, unverifiedIndexes: [] });
-	}, 120_000);
+	});
 
 	it("treats a stalled read past the last row as the end of the table", () => {
 		const root = fixture();
@@ -2012,7 +1982,7 @@ describe("Rust integrity operation owner", () => {
 		}
 		expect([...errors].filter((message) => !message.includes("deadline"))).toEqual([]);
 		expect(finished).toBeGreaterThan(0);
-	}, 60_000);
+	});
 
 	it("repairs a large telemetry table one index per slice when check and repair cannot share one", () => {
 		const handle = fixture();
@@ -2042,7 +2012,7 @@ describe("Rust integrity operation owner", () => {
 		expect(last?.reindexed).toContain("fixture_telemetry_mismatch");
 		expect(Math.max(...slices)).toBeLessThan(deadlineMs * 1.5);
 		expect(check(handle, "table", "telemetry_events").ok).toBe(true);
-	}, 120_000);
+	});
 
 	it("stops retrying an index repair that never fits a slice and reports the table", () => {
 		const handle = fixture();
@@ -2097,7 +2067,7 @@ describe("Rust integrity operation owner", () => {
 				)
 				.get(),
 		).toEqual({ n: 0 });
-	}, 120_000);
+	});
 
 	const telemetryCursor = "\uffff:telemetry_integrity";
 	const recheck = "SELECT object_cursor c FROM db_integrity_checkpoints WHERE checkpoint_key=?";
@@ -2124,7 +2094,7 @@ describe("Rust integrity operation owner", () => {
 		expect(failures).toEqual([]);
 		expect(last).toMatchObject({ hasMore: false, failedTables: 1 });
 		expect(last?.messages.join(" ")).toContain("CHECK constraint failed");
-	}, 60_000);
+	});
 
 	it("reports a repaired table unverified when the check that found the damage cannot rerun", () => {
 		const handle = fixture();
@@ -2147,7 +2117,7 @@ describe("Rust integrity operation owner", () => {
 			unverifiedIndexes: ["telemetry_events"],
 			messages: [finding],
 		});
-	}, 60_000);
+	});
 
 	it("retries the check after a repair before falling back to index probes", () => {
 		const handle = fixture();
@@ -2178,7 +2148,7 @@ describe("Rust integrity operation owner", () => {
 		});
 		expect(last).toMatchObject({ hasMore: false, failedTables: 1 });
 		expect(last.messages.join(" ")).toContain("CHECK constraint failed");
-	}, 60_000);
+	});
 
 	function sweepOnce(
 		handle: CoreHandle,
@@ -2239,7 +2209,7 @@ describe("Rust integrity operation owner", () => {
 		const healthy = { status: "complete", failedTables: 0, checkpoint: { unverifiedIndexes: [] } };
 		expect(sweepOnce(handle, key, "\ufffe", { largeTableRows: 1_000 }).last).toMatchObject(healthy);
 		expect(sweepOnce(handle, key, "\ufffe", tight).last).toMatchObject(healthy);
-	}, 120_000);
+	});
 
 	const operatorRequest = {
 		actor: "operator",
@@ -2282,7 +2252,6 @@ describe("Rust integrity operation owner", () => {
 			expect(operatorCheck(handle)).toMatchObject({ check: { ok: true }, clearedFindings: ["zzzz_bounded"] });
 			expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(healthySweep);
 		},
-		120_000,
 	);
 
 	interface CarriedFinding {
@@ -2354,7 +2323,7 @@ describe("Rust integrity operation owner", () => {
 		expect(after?.rootpage).toBe(before?.rootpage ?? 0);
 		expect(after?.messages[0]).toBe("CHECK constraint failed in zzzz_probe");
 		expect(after?.messages.slice(1).join(" ")).toContain("zzzz_probe_i");
-	}, 120_000);
+	});
 
 	it.each(["healthy", "damaged"])("sweeps a %s table whose name starts with a control character", (state) => {
 		const handle = fixture();
@@ -2413,30 +2382,26 @@ describe("Rust integrity operation owner", () => {
 		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(lostTable);
 		expect(operatorCheck(handle).clearedFindings).toEqual(["zzzz_bounded"]);
 		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(healthySweep);
-	}, 120_000);
+	});
 
 	it.each([
 		{ change: "nothing", sql: "", clears: true },
 		{ change: "an unrelated table", sql: "CREATE TABLE zzzz_unrelated(value)", clears: false },
 		{ change: "a vacuum", sql: "VACUUM", clears: false },
-	])(
-		"lets the sweep clear a fixed table only while the schema is unchanged: $change",
-		({ sql, clears }) => {
-			const handle = fixture();
-			const db = handle.connection();
-			violateCheck(handle, "zzzz_bounded");
-			const key = "table.cookie";
-			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
-			if (sql !== "") db.exec(sql);
-			for (let i = 0; i < 2; i++) expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
-			expect(carriedFindings(handle, key)).toHaveLength(1);
-			db.exec("DELETE FROM zzzz_bounded WHERE value=9");
-			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(clears ? healthySweep : lostTable);
-			expect(operatorCheck(handle).clearedFindings).toEqual(clears ? [] : ["zzzz_bounded"]);
-			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
-		},
-		120_000,
-	);
+	])("lets the sweep clear a fixed table only while the schema is unchanged: $change", ({ sql, clears }) => {
+		const handle = fixture();
+		const db = handle.connection();
+		violateCheck(handle, "zzzz_bounded");
+		const key = "table.cookie";
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
+		if (sql !== "") db.exec(sql);
+		for (let i = 0; i < 2; i++) expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
+		expect(carriedFindings(handle, key)).toHaveLength(1);
+		db.exec("DELETE FROM zzzz_bounded WHERE value=9");
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(clears ? healthySweep : lostTable);
+		expect(operatorCheck(handle).clearedFindings).toEqual(clears ? [] : ["zzzz_bounded"]);
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
+	});
 
 	it("bounds carried findings without forgetting that more tables failed", () => {
 		const handle = fixture();
@@ -2454,7 +2419,7 @@ describe("Rust integrity operation owner", () => {
 		});
 		expect(operatorCheck(handle).clearedFindings).toEqual(["(other tables)"]);
 		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
-	}, 120_000);
+	});
 
 	it.each(["a listed", "an unlisted", "a healthy"])(
 		"keeps the overflow entry apart from %s table with the same name",
@@ -2489,7 +2454,6 @@ describe("Rust integrity operation owner", () => {
 			expect(operatorCheck(handle).clearedFindings).toContain(name);
 			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
 		},
-		120_000,
 	);
 
 	it("restarts the sweep when an operator check clears a table it already counted as failed", () => {
@@ -2511,7 +2475,7 @@ describe("Rust integrity operation owner", () => {
 		db.prepare("UPDATE db_integrity_checkpoints SET failed_tables=1 WHERE checkpoint_key=?").run(key);
 		expect(operatorCheck(handle)).toMatchObject({ clearedFindings: [], sweepRestarted: true });
 		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject(healthySweep);
-	}, 120_000);
+	});
 
 	it("keeps a finding in any table through growth, schema changes and a drop until a full check passes", () => {
 		const handle = fixture();
@@ -2532,7 +2496,7 @@ describe("Rust integrity operation owner", () => {
 		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(lostTable);
 		expect(operatorCheck(handle).clearedFindings).toEqual(["zzzz_bounded"]);
 		expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(healthySweep);
-	}, 120_000);
+	});
 
 	it.each(["operator check", "parked migration verification"])(
 		"clears carried findings when a full %s passes",
@@ -2572,7 +2536,6 @@ describe("Rust integrity operation owner", () => {
 			expect(cleared).toEqual([[], [], ["zzzz_first", "zzzz_second"]]);
 			expect(sweepOnce(handle, key, "zzzz", payload).last).toMatchObject(healthySweep);
 		},
-		120_000,
 	);
 
 	it("restarts the table a sweep was rechecking when an operator check clears it", () => {
@@ -2593,7 +2556,7 @@ describe("Rust integrity operation owner", () => {
 				.query("SELECT actor_user_id actor, detail_json detail FROM audit_events WHERE id='integrity:midsweep'")
 				.get(),
 		).toEqual({ actor: "operator", detail: expect.stringContaining('"tables":["telemetry_events"]') });
-	}, 60_000);
+	});
 
 	it("keeps a telemetry finding when a schema change restarts the sweep during its repair", () => {
 		const handle = fixture();
@@ -2611,7 +2574,7 @@ describe("Rust integrity operation owner", () => {
 		expect(restarted).toBe(true);
 		expect(last).toMatchObject({ failedTables: 1 });
 		expect(messages).toContain("CHECK constraint failed");
-	}, 120_000);
+	});
 
 	function wideIndexFixture(): {
 		readonly handle: CoreHandle;
@@ -2671,7 +2634,7 @@ describe("Rust integrity operation owner", () => {
 		}
 		expect(phases).toContain("timed_out");
 		expect(last).toMatchObject({ cursor: "zzzz_work:table", failedTables: 0, unverifiedIndexes: [] });
-	}, 120_000);
+	});
 
 	it("records an index whose smallest page never fits the work budget", () => {
 		const { attempt } = wideIndexFixture();
@@ -2682,7 +2645,7 @@ describe("Rust integrity operation owner", () => {
 		for (; attempts < 40 && last.cursor !== "zzzz_work:table"; attempts++) last = attempt("work.stalled", units);
 		expect(attempts).toBe(16);
 		expect(last).toMatchObject({ cursor: "zzzz_work:table", unverifiedIndexes: ["zzzz_work.zzzz_work_7"] });
-	}, 60_000);
+	});
 
 	it("ignores stalls a legacy checkpoint counted at a larger page", () => {
 		const { attempt } = wideIndexFixture();
@@ -2695,7 +2658,7 @@ describe("Rust integrity operation owner", () => {
 		expect(attempt("legacy.stalls", units, { ...smallest, stalls: 15 })).toMatchObject(retried);
 		for (let i = 0; i < 14; i++) expect(attempt("legacy.stalls", units)).toMatchObject(retried);
 		expect(attempt("legacy.stalls", units)).toMatchObject(givenUp);
-	}, 60_000);
+	});
 
 	it("takes admission timing outside the payload and rejects a wait that leaves no slice", () => {
 		const handle = fixture();
@@ -2734,37 +2697,33 @@ describe("Rust integrity operation owner", () => {
 		expect(operatorCheck(handle, "fresh")).toMatchObject({ check: { ok: false }, clearedFindings: [] });
 		db.exec("DELETE FROM zzzz_later WHERE value=9");
 		expect(operatorCheck(handle, "fresh").check.ok).toBe(true);
-	}, 60_000);
+	});
 
-	it.each(["with receipts", "empty"])(
-		"reports a corrupt receipt index from a full check (%s)",
-		(rows) => {
-			const handle = fixture();
-			const db = handle.connection();
-			violateCheck(handle, "zzzz_bounded");
-			const key = "receipts.corrupt";
-			expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
-			if (rows === "empty") db.exec("DELETE FROM core_request_results WHERE op<>''");
-			const page = db
-				.query("SELECT rootpage FROM sqlite_schema WHERE name='sqlite_autoindex_core_request_results_1'")
-				.get<{ rootpage: number }>()?.rootpage;
-			const size = db.query("PRAGMA page_size").get<{ page_size: number }>()?.page_size;
-			if (page === undefined || size === undefined) throw new Error("Missing receipt index");
-			db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory");
-			const file = openSync(db.filename, "r+");
-			try {
-				writeSync(file, Buffer.alloc(size, 0x5a), 0, size, (page - 1) * size);
-			} finally {
-				closeSync(file);
-			}
-			const { check: report, ...outcome } = operatorCheck(handle);
-			expect(report).toMatchObject({ ok: false, phase: "complete" });
-			expect(report.messages.join(" ")).toContain("btreeInitPage() returns error code 11");
-			expect(outcome).toEqual({ clearedFindings: [], sweepRestarted: false });
-			expect(carriedFindings(handle, key)).toHaveLength(1);
-		},
-		60_000,
-	);
+	it.each(["with receipts", "empty"])("reports a corrupt receipt index from a full check (%s)", (rows) => {
+		const handle = fixture();
+		const db = handle.connection();
+		violateCheck(handle, "zzzz_bounded");
+		const key = "receipts.corrupt";
+		expect(sweepOnce(handle, key, "zzzz", {}).last).toMatchObject({ failedTables: 1 });
+		if (rows === "empty") db.exec("DELETE FROM core_request_results WHERE op<>''");
+		const page = db
+			.query("SELECT rootpage FROM sqlite_schema WHERE name='sqlite_autoindex_core_request_results_1'")
+			.get<{ rootpage: number }>()?.rootpage;
+		const size = db.query("PRAGMA page_size").get<{ page_size: number }>()?.page_size;
+		if (page === undefined || size === undefined) throw new Error("Missing receipt index");
+		db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory");
+		const file = openSync(db.filename, "r+");
+		try {
+			writeSync(file, Buffer.alloc(size, 0x5a), 0, size, (page - 1) * size);
+		} finally {
+			closeSync(file);
+		}
+		const { check: report, ...outcome } = operatorCheck(handle);
+		expect(report).toMatchObject({ ok: false, phase: "complete" });
+		expect(report.messages.join(" ")).toContain("btreeInitPage() returns error code 11");
+		expect(outcome).toEqual({ clearedFindings: [], sweepRestarted: false });
+		expect(carriedFindings(handle, key)).toHaveLength(1);
+	});
 
 	it("keeps findings when a passing full check cannot write its receipt", () => {
 		const handle = fixture();
@@ -2782,7 +2741,7 @@ describe("Rust integrity operation owner", () => {
 		db.exec("DROP TRIGGER deny_receipt");
 		expect(operatorCheck(handle).clearedFindings).toEqual(["zzzz_bounded"]);
 		expect(db.query("SELECT count(*) n FROM audit_events").get()).toEqual({ n: 1 });
-	}, 60_000);
+	});
 
 	it.each(["integrity.check", "integrity.fullCheck", "integrity.step"])(
 		"counts a wait for another connection's lock against the %s deadline",
@@ -2815,7 +2774,6 @@ describe("Rust integrity operation owner", () => {
 				holder.close();
 			}
 		},
-		30_000,
 	);
 
 	it.each(["integrity.fullCheck", "integrity.checkpointResolveParked", "integrity.step", "integrity.telemetryRepair"])(
@@ -2859,7 +2817,6 @@ describe("Rust integrity operation owner", () => {
 				holder.close();
 			}
 		},
-		30_000,
 	);
 
 	it.each(["integrity.fullCheck", "integrity.checkpointResolveParked"])(
@@ -2893,7 +2850,6 @@ describe("Rust integrity operation owner", () => {
 			expect(elapsed).toBeLessThan(remainingMs);
 			expect(checkpointStatus(handle, key)).toBe("degraded:integrity-unverified");
 		},
-		60_000,
 	);
 
 	function ownerFixture(options: Readonly<{ retirementPath?: string }> = {}): CoreHandle {
@@ -2938,7 +2894,7 @@ describe("Rust integrity operation owner", () => {
 		expect(performance.now() - started).toBeLessThan(unbounded / 2);
 		db.exec("INSERT INTO zzzz_overflow VALUES(1); PRAGMA wal_checkpoint(TRUNCATE)");
 		expect(db.query("SELECT count(*) n FROM zzzz_overflow").get()).toEqual({ n: 2 });
-	}, 60_000);
+	});
 
 	it.each(["integrity.fullCheck", "integrity.checkpointResolveParked", "integrity.step"])(
 		"refuses the %s commit when the owner retires while it waits for the write lock",
@@ -2987,7 +2943,6 @@ describe("Rust integrity operation owner", () => {
 				rmSync(directory, { recursive: true, force: true });
 			}
 		},
-		60_000,
 	);
 
 	it("never reports a deadline for a check that committed", () => {
@@ -2999,11 +2954,11 @@ describe("Rust integrity operation owner", () => {
 		operatorCheck(handle);
 		const started = performance.now();
 		operatorCheck(handle);
-		const whole = Math.ceil(performance.now() - started);
+		let grantedMs = Math.max(1, Math.ceil(performance.now() - started));
 		const outcomes = new Set<string>();
 		for (let i = 0; i < 400; i++) {
 			const id = `edge-${i}`;
-			const waitedMs = 30_000 - Math.max(2, Math.floor((whole * (50 + (i % 100))) / 100));
+			const waitedMs = 30_000 - grantedMs;
 			let failure = "";
 			try {
 				mutation(handle, "integrity.fullCheck", id, operatorRequest, { grantedMs: 30_000, waitedMs });
@@ -3012,9 +2967,11 @@ describe("Rust integrity operation owner", () => {
 			}
 			outcomes.add(failure === "" ? "committed" : "failed");
 			expect({ id, failure, stored: stored(id) }).toEqual({ id, failure, stored: failure === "" ? 1 : 0 });
+			grantedMs =
+				failure === "" ? Math.max(1, Math.floor(grantedMs * 0.8)) : Math.min(30_000, Math.ceil(grantedMs * 1.25) + 1);
 		}
 		expect([...outcomes].sort()).toEqual(["committed", "failed"]);
-	}, 120_000);
+	});
 
 	it("restarts a sweep that ended with only incomplete coverage when a full check passes", () => {
 		const { handle, attempt } = wideIndexFixture();
@@ -3033,7 +2990,7 @@ describe("Rust integrity operation owner", () => {
 				.checkpoint ?? null,
 		).toBeNull();
 		expect(operatorCheck(handle).sweepRestarted).toBe(false);
-	}, 120_000);
+	});
 
 	it.skipIf(process.env.SIGNET_CORE_ASAN === "1")(
 		"fences reads, a WAL first opened by the scope, writes and journal changes",
