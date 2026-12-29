@@ -663,11 +663,11 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 					},
 					(error: unknown) => {
 						if (recovery === replacement) recovery = null;
-						if (!closed) {
-							state = "failed";
-							initialization = "failed";
-							lastError = error instanceof Error ? error.message : String(error);
-						}
+						if (closed) return;
+						lastError = error instanceof Error ? error.message : String(error);
+						if (child !== null) return;
+						state = "failed";
+						initialization = "failed";
 					},
 				);
 			},
@@ -791,8 +791,10 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		}
 		abandonedWorkloadClasses.delete(event.jobId);
 		if (pendingJob?.job.request.kind === "initialize") {
-			initialization = event.outcome === "completed" ? "ready" : "failed";
-			if (initialization === "ready") everInitialized = true;
+			if (event.outcome === "completed") {
+				initialization = "ready";
+				everInitialized = true;
+			} else initialization = event.outcome === "cancelled" ? "not_started" : "failed";
 		}
 		settle(event.jobId, (job) => {
 			if (job.settled) return;
@@ -888,6 +890,11 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			}
 			await new Promise<void>((resolve) => setTimeout(resolve, 0));
 			if (child !== owner || state !== "ready") return await start();
+			if (everInitialized && initialization === "not_started" && startPromise === null) {
+				startPromise = reinitialize();
+				recovery = startPromise;
+				await finishStart(startPromise);
+			}
 			return;
 		}
 		if (staleEpoch) throw new DbOwnerEpochRetiredError();
@@ -906,8 +913,8 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			return await start();
 		}
 		const timeoutMs = resolveStartupTimeoutMs(options);
-		const reinitialize = everInitialized && initialization !== "running" && initialization !== "migrating";
-		if (reinitialize) initialization = "not_started";
+		const mustReinitialize = everInitialized && initialization !== "running" && initialization !== "migrating";
+		if (mustReinitialize) initialization = "not_started";
 		state = "starting";
 		coreEpoch = undefined;
 		relabelState = null;
@@ -965,24 +972,29 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 				rejectStartup?.(error);
 			};
 		});
-		if (reinitialize) {
-			startPromise = startPromise.then(async () => {
-				const owner = child;
-				try {
-					await initialize(initializationAgentsDir);
-				} catch (error) {
-					if (error instanceof DbOwnerDeadlineError && owner !== null) retireOwner(error, owner, "failed", true);
-					throw error;
-				}
-			});
+		if (mustReinitialize) {
+			startPromise = startPromise.then(reinitialize);
 			recovery = startPromise;
 		}
-		const currentStartPromise = startPromise;
+		await finishStart(startPromise);
+	}
+
+	async function reinitialize(): Promise<void> {
+		const owner = child;
 		try {
-			await currentStartPromise;
+			await initialize(initializationAgentsDir);
+		} catch (error) {
+			if (error instanceof DbOwnerDeadlineError && owner !== null) retireOwner(error, owner, "failed", true);
+			throw error;
+		}
+	}
+
+	async function finishStart(current: Promise<void>): Promise<void> {
+		try {
+			await current;
 		} finally {
-			if (startPromise === currentStartPromise) startPromise = null;
-			if (recovery === currentStartPromise) recovery = null;
+			if (startPromise === current) startPromise = null;
+			if (recovery === current) recovery = null;
 		}
 	}
 
@@ -1357,7 +1369,12 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			{ kind: "initialize", agentsDir },
 			{ operation: "db.initialize", lane: "maintenance", deadlineMs: 60_000, estimatedWorkUnits: 10_000 },
 		);
-		return await handle.result;
+		try {
+			return await handle.result;
+		} catch (error) {
+			if (error instanceof DbOwnerCancelledError && initialization === "running") initialization = "not_started";
+			throw error;
+		}
 	}
 
 	return {
