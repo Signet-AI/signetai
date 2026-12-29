@@ -16,7 +16,13 @@ import {
 	createDbOwnerMaintenance,
 	registerDbOwnerMaintenance,
 } from "../../db/maintenance/maintenance";
-import { dbOwnerQuery, dbOwnerTransaction, dbOwnerTranscriptBulkCommit } from "../../db/owner/runtime";
+import {
+	dbOwnerCleanTurnRows,
+	dbOwnerQuery,
+	dbOwnerReadTranscript,
+	dbOwnerTransaction,
+	dbOwnerTranscriptBulkCommit,
+} from "../../db/owner/runtime";
 import { prepareTranscriptRetry, createJob, createOwnerTranscriptImportStore } from "./store";
 import { startTranscriptImportWorker } from "./worker";
 import {
@@ -327,8 +333,21 @@ test.each([1, 4, 120])(
 		expect(await state()).toEqual(
 			turnCount === 1
 				? { status: "imported", turn_storage: 1, turn_count: 1, content: "", staged: 0, turns: 1 }
-				: { status: "pending", turn_storage: 1, turn_count: 0, content: "", staged: 1, turns: 0 },
+				: { status: "pending", turn_storage: 2, turn_count: 0, content: "", staged: 1, turns: 0 },
 		);
+		const metadata = async () => {
+			const request = { action: "metadata", agentId: "a", sessionKey: commit.canonicalKey } as const;
+			const reply = await dbOwnerReadTranscript(owner, request, { operation: "test.head" });
+			return reply.action === "metadata" ? reply.metadata : undefined;
+		};
+		expect((await metadata())?.pin.bytes).toBe(turnCount === 1 ? Buffer.byteLength(`User: 0:${body}`) : undefined);
+		const clean = async () => {
+			while (!(await dbOwnerCleanTurnRows(owner, null)).done) {}
+		};
+		if (turnCount === 4) {
+			await clean();
+			expect(await read("SELECT count(*) AS n FROM session_transcripts")).toEqual({ n: 0 });
+		}
 		const startedAt = performance.now();
 		expect(await dbOwnerTranscriptBulkCommit(input, { ...options, deadlineMs: 30_000 })).toMatchObject([
 			{ outcome: "imported" },
@@ -349,6 +368,69 @@ test.each([1, 4, 120])(
 	},
 	60_000,
 );
+
+test("maintenance waits for a staged import instead of clearing its stage", async () => {
+	await dbOwnerTransaction(
+		[
+			{ sql: "UPDATE source_import_jobs SET state='running', lease_token='lease' WHERE id='job'", result: "run" },
+			{
+				sql: "INSERT INTO source_import_records (id,job_id,file_id,source_id,agent_id,ordinal,line_number,byte_offset,byte_length,raw_hash,status) VALUES ('r','job','file','s','a',1,1,0,1,'hash','pending')",
+				result: "run",
+			},
+		],
+		options,
+	);
+	const commit = buildCompletedTranscriptCommit(
+		{
+			source: "signet",
+			id: "staged",
+			harness: "claude",
+			agent_id: "a",
+			session_key: "staged",
+			project: null,
+			timestamp: "2024-01-01T00:00:00Z",
+			message_count: 60,
+			messages: Array.from({ length: 60 }, (_, index) => ({ role: "user", content: `${index}${"x".repeat(200_000)}` })),
+		},
+		{ author: LOCAL_AUTHOR, agentId: "a", sourceId: "s", sourceRecordId: "r" },
+	);
+	const input = {
+		author: LOCAL_AUTHOR,
+		agentId: "a",
+		jobId: "job",
+		generation: 0,
+		leaseToken: "lease",
+		sourceId: "s",
+		harness: "claude",
+		commits: [commit],
+	};
+	const imported = owner.submit({ kind: "transcript_bulk_commit", input }, { ...options, deadlineMs: 30_000 });
+	const cleanups = Array.from({ length: 8 }, () =>
+		owner.submit<{ done: boolean }>(
+			{ kind: "transcript_turn_cleanup", after: null },
+			{ operation: "test.cleanup", lane: "maintenance", deadlineMs: 30_000 },
+		),
+	);
+	expect(await imported.result).toMatchObject([{ outcome: "imported" }]);
+	const whole = await imported.metrics;
+	if (!whole) throw new Error("Import metrics missing");
+	for (const cleanup of cleanups) {
+		expect((await cleanup.result).done).toBe(true);
+		const step = await cleanup.metrics;
+		if (!step) throw new Error("Cleanup metrics missing");
+		expect({ whole, step, apart: step.finishedAt <= whole.startedAt || step.startedAt >= whole.finishedAt }).toEqual({
+			whole,
+			step,
+			apart: true,
+		});
+	}
+	expect(
+		await dbOwnerQuery(
+			{ sql: "SELECT turn_storage,turn_count,turn_staging FROM session_transcripts", result: "get", readonly: true },
+			{ ...options, lane: "read" },
+		),
+	).toEqual({ turn_storage: 1, turn_count: 60, turn_staging: null });
+}, 60_000);
 
 test("unchanged re-import leaves the revision alone and changed re-import replaces its turn", async () => {
 	await dbOwnerTransaction(

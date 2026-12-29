@@ -80,7 +80,7 @@ export function readTurnHead(db: TurnDb, scope: TurnScope) {
 	);
 }
 
-function isUnpublished(head: Pick<Head, "turn_storage" | "turn_revision">) {
+export function isUnpublished(head: Pick<Head, "turn_storage" | "turn_revision">) {
 	return head.turn_storage === 2 && head.turn_revision === 0;
 }
 

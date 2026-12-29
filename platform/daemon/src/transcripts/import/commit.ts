@@ -16,6 +16,7 @@ import {
 	beginTurnStage,
 	cleanTurnRows,
 	deleteTurnRows,
+	isUnpublished,
 	publishTurnStage,
 	readTurnHead,
 	readTurnKeys,
@@ -269,7 +270,7 @@ export async function commitTranscriptImportOwned(
 					return operation(db);
 				});
 			const stage = await transact((db) => {
-				insertSessionTranscriptIfMissing(db, commit);
+				insertSessionTranscriptIfMissing(db, commit, "hidden");
 				const item = input.commits[0];
 				if (!item) throw new Error("Missing staged transcript import record");
 				db.prepare(`INSERT INTO transcript_import_conversations
@@ -463,10 +464,10 @@ function writeImportedTurns(db: WriteDb, commit: CompletedTranscriptCommit, stag
 		}),
 	};
 	const head = readTurnHead(db, scope);
-	if (head?.turn_storage !== 1) throw new Error("Transcript import row scope changed");
+	if (!head || head.turn_storage === 0) throw new Error("Transcript import row scope changed");
 	const revision = head.turn_revision;
 	const keys: TurnKey[] = [];
-	for (;;) {
+	while (head.turn_storage === 1) {
 		const next = readTurnKeys(db, scope, revision, keys.at(-1)?.position ?? null);
 		if (!next.length) break;
 		keys.push(...next);
@@ -499,7 +500,11 @@ function writeImportedTurns(db: WriteDb, commit: CompletedTranscriptCommit, stag
 	publishTurnStage(db, scope, stage, plan, at);
 }
 
-function insertSessionTranscriptIfMissing(db: WriteDb, commit: CompletedTranscriptCommit): void {
+function insertSessionTranscriptIfMissing(
+	db: WriteDb,
+	commit: CompletedTranscriptCommit,
+	head: "published" | "hidden" = "published",
+): void {
 	const existing = db
 		.prepare("SELECT 1 FROM session_transcripts WHERE session_key = ? AND agent_id = ? LIMIT 1")
 		.get(commit.canonicalKey, commit.agentId);
@@ -518,7 +523,7 @@ function insertSessionTranscriptIfMissing(db: WriteDb, commit: CompletedTranscri
 	];
 	if (names.has("turn_storage")) {
 		insertColumns.push("turn_storage");
-		values.push(1);
+		values.push(head === "hidden" ? 2 : 1);
 	}
 	if (names.has("compartment_id")) {
 		insertColumns.push("compartment_id");
@@ -567,19 +572,20 @@ function updateSessionTranscriptOwnership(db: WriteDb, commit: CompletedTranscri
 		values.push(value);
 	};
 	const row = names.has("turn_storage")
-		? prepareTypedStatement<{ turn_storage: number }>(
+		? prepareTypedStatement<{ turn_storage: number; turn_revision: number }>(
 				db,
-				"SELECT turn_storage FROM session_transcripts WHERE agent_id=? AND session_key=?",
+				"SELECT turn_storage,turn_revision FROM session_transcripts WHERE agent_id=? AND session_key=?",
 			).get(commit.agentId, commit.canonicalKey)
 		: undefined;
-	if (row?.turn_storage === 2) throw new Error("Transcript import target is being deleted");
-	if (row?.turn_storage === 1) writeImportedTurns(db, commit, staged);
+	if (row?.turn_storage === 2 && !isUnpublished(row)) throw new Error("Transcript import target is being deleted");
+	const stored = row !== undefined && row.turn_storage !== 0;
+	if (stored) writeImportedTurns(db, commit, staged);
 	else add("content", serializeCompletedTranscriptMessages(commit.messages));
 	add("harness", commit.harness);
 	add("project", commit.project);
 	add("updated_at", commit.capturedAt);
 	add("completed_at", commit.capturedAt);
-	if (row?.turn_storage !== 1) add("content_hash", commit.contentHash);
+	if (!stored) add("content_hash", commit.contentHash);
 	add("source_id", commit.sourceId);
 	if (names.has("compartment_id"))
 		add(
