@@ -849,6 +849,12 @@ export async function acceptInvite(input: unknown) {
 	const invite = await readInvite(data.token);
 	const org = await readOrganization();
 	if (org.require_sso || !data.password) return { ssoStartPath: invitationContinuation(data.token) };
+	if (!org.password_login)
+		throw new IdentityError(
+			403,
+			"password_login_disabled",
+			"Password sign-in is off in this organization, so you could not sign in again. Join with single sign-on instead, or ask an administrator to turn on password sign-in",
+		);
 	const userId = id("usr"),
 		agentId = `personal-${userId.slice(4)}`,
 		now = new Date().toISOString();
