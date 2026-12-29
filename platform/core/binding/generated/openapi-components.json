@@ -373,6 +373,9 @@
               "format": "int64",
               "type": "integer"
             },
+            "exportRevision": {
+              "type": "string"
+            },
             "harness": {
               "type": [
                 "string",
@@ -404,7 +407,8 @@
             "sessionKey",
             "agentId",
             "createdAt",
-            "exportCursor"
+            "exportCursor",
+            "exportRevision"
           ],
           "type": "object"
         },
@@ -2930,6 +2934,12 @@
               "minimum": 0,
               "type": "integer"
             },
+            "expectedRevision": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "expectedScopeFingerprint": {
               "$ref": "#/components/schemas/ScopeFingerprint"
             },
@@ -4056,11 +4066,6 @@
             "agentId": {
               "type": "string"
             },
-            "bytes": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
             "createdAt": {
               "type": "string"
             },
@@ -4073,6 +4078,9 @@
               "const": "sources.import.export.content",
               "type": "string"
             },
+            "revision": {
+              "type": "string"
+            },
             "sessionKey": {
               "type": "string"
             }
@@ -4082,7 +4090,7 @@
             "agentId",
             "sessionKey",
             "createdAt",
-            "bytes",
+            "revision",
             "offset"
           ],
           "type": "object"
@@ -13938,6 +13946,9 @@
             "null"
           ]
         },
+        "revision": {
+          "type": "string"
+        },
         "sessionKey": {
           "type": "string"
         },
@@ -13951,6 +13962,7 @@
       "required": [
         "sessionKey",
         "bytes",
+        "revision",
         "agentId",
         "createdAt"
       ],

@@ -1,0 +1,91 @@
+use super::query;
+use crate::executor::Tx;
+use crate::{Error, Result, Value};
+
+pub(super) struct TranscriptHead {
+    pub rowid: i64,
+    pub bytes: u64,
+    revision: String,
+}
+
+pub(super) fn readable(head: &str) -> String {
+    format!("{head}.turn_storage IN (0,1)")
+}
+
+pub(super) fn bytes(head: &str) -> String {
+    format!(
+        "CASE {head}.turn_storage WHEN 0 THEN octet_length({head}.content) WHEN 1 THEN {head}.content_bytes END"
+    )
+}
+
+pub(super) fn revision(head: &str) -> String {
+    format!(
+        "json_array({head}.turn_storage,{head}.turn_revision,{head}.content_hash,{head}.updated_at,{})",
+        bytes(head)
+    )
+}
+
+pub(super) fn head(tx: &mut Tx<'_>, rowid: i64) -> Result<Option<TranscriptHead>> {
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT {} AS bytes,{} AS revision FROM session_transcripts t WHERE t.rowid=? AND {}",
+            bytes("t"),
+            revision("t"),
+            readable("t")
+        ),
+        &[rowid.into()],
+    )?;
+    Ok(rows
+        .first("revision")
+        .and_then(Value::as_str)
+        .map(|revision| TranscriptHead {
+            rowid,
+            bytes: super::count(&rows, "bytes"),
+            revision: revision.to_owned(),
+        }))
+}
+
+pub(super) fn page(
+    tx: &mut Tx<'_>,
+    head: &TranscriptHead,
+    offset: u64,
+    length: u64,
+) -> Result<Vec<u8>> {
+    let whole = |value: u64| {
+        i64::try_from(value).map_err(|_| Error::Invalid("Invalid transcript byte range".into()))
+    };
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT CASE t.turn_storage WHEN 0 THEN substr(CAST(t.content AS BLOB),wanted.start+1,wanted.length) ELSE COALESCE((SELECT substr(CAST(group_concat(body.content,'' ORDER BY size.first) AS BLOB),wanted.start+2-MIN(size.first),wanted.length) FROM (SELECT part.id,octet_length(part.content) AS bytes,SUM(octet_length(part.content)) OVER (ORDER BY part.position,part.part)-octet_length(part.content) AS first FROM session_transcript_turns part WHERE part.agent_id=t.agent_id AND part.session_key=t.session_key AND part.revision<=t.turn_revision AND part.revision<>t.turn_canceled AND (part.retired IS NULL OR part.retired>t.turn_revision OR part.retired=t.turn_canceled)) size JOIN session_transcript_turns body ON body.id=size.id WHERE size.first<wanted.start+1+wanted.length AND size.first+size.bytes>wanted.start+1),x'') END AS body FROM session_transcripts t CROSS JOIN (SELECT ? AS start,? AS length) wanted WHERE t.rowid=? AND {} AND {}=?",
+            readable("t"),
+            revision("t")
+        ),
+        &[
+            whole(offset)?.into(),
+            whole(length)?.into(),
+            head.rowid.into(),
+            head.revision.as_str().into(),
+        ],
+    )?;
+    match rows.first("body") {
+        Some(Value::Blob(body))
+            if body.len() as u64 == length.min(head.bytes.saturating_sub(offset)) =>
+        {
+            Ok(body.clone())
+        }
+        _ => Err(Error::Invalid("Transcript changed while reading".into())),
+    }
+}
+
+pub(super) fn text(tx: &mut Tx<'_>, head: &TranscriptHead) -> Result<String> {
+    let body = page(tx, head, 0, head.bytes)?;
+    Ok(String::from_utf8(body)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+}
+
+pub(super) fn start(tx: &mut Tx<'_>, head: &TranscriptHead, chars: usize) -> Result<String> {
+    let body = page(tx, head, 0, (chars as u64 * 4).min(head.bytes))?;
+    Ok(String::from_utf8_lossy(&body).chars().take(chars).collect())
+}

@@ -382,7 +382,7 @@ export function registerTranscriptImportRoutes(parent: Hono): void {
 									agentId: row.agent_id,
 									sessionKey: row.session_key,
 									createdAt: row.created_at,
-									bytes: row.bytes,
+									revision: exported.revision,
 									offset,
 								});
 								if (part === null) throw new Error("Transcript changed during export; retry the export");

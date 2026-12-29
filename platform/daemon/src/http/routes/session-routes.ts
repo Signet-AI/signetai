@@ -96,10 +96,21 @@ export interface SessionRoutesDeps {
 	gitSync: () => Promise<Record<string, unknown>>;
 }
 
-async function transcriptList(scope: ReadScope, signal: AbortSignal): Promise<readonly TranscriptRow[]> {
+async function transcriptList(
+	scope: ReadScope,
+	signal: AbortSignal,
+	sessionKey: string | null = null,
+): Promise<readonly TranscriptRow[]> {
 	const { result } = await contentRead(
 		scopeReader(scope),
-		{ op: "transcripts", mode: "list", sessionKey: null, query: null, excludeSessionKey: null, limit: 500 },
+		{
+			op: "transcripts",
+			mode: "list",
+			sessionKey,
+			query: null,
+			excludeSessionKey: null,
+			limit: sessionKey === null ? 500 : 1,
+		},
 		signal,
 	);
 	if (result.mode !== "list") throw new Error("transcripts answered the wrong mode");
@@ -302,15 +313,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		const key = normalizeSessionKey(c.req.param("key"));
 		const resolved = await resolveRouteReadScope(c, { allowAllAgents: true });
 		if (resolved instanceof Response) return resolved;
-		const stored = await transcriptDetail(resolved.scope, key, c.req.raw.signal);
+		const [stored] = await transcriptList(resolved.scope, c.req.raw.signal, key);
 		if (!c.get("organization") && (resolved.scope.projects === null || stored)) {
 			const live = listLiveSessions(resolved.agentId).find((row) => row.key === key);
 			if (live) return c.json(live);
 		}
 		if (!stored) return c.json({ error: "Session not found" }, 404);
-		const { content: _content, ...row } = stored;
 		return c.json({
-			...row,
+			...stored,
 			key: `session:${stored.sessionKey}`,
 			runtimePath: "transcript",
 			provider: "session_transcripts",

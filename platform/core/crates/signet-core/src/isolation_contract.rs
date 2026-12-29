@@ -735,6 +735,7 @@ pub enum ContentRead {
         length: u32,
         expected_bytes: u64,
         expected_updated_at: Option<String>,
+        expected_revision: Option<String>,
         expected_scope_fingerprint: ScopeFingerprint,
     },
     #[serde(rename = "readable_pointers", rename_all = "camelCase")]
@@ -931,7 +932,7 @@ pub enum ContentRead {
         agent_id: String,
         session_key: String,
         created_at: String,
-        bytes: u64,
+        revision: String,
         offset: u64,
     },
     #[serde(rename = "sources.import.status", rename_all = "camelCase")]
@@ -1793,6 +1794,7 @@ pub enum AuthoredExportRow {
         updated_at: Option<String>,
         author_user_id: Option<String>,
         export_cursor: i64,
+        export_revision: String,
         content: Option<String>,
         export_content_bytes: Option<u64>,
     },
@@ -1955,6 +1957,7 @@ pub struct TranscriptExportRow {
     pub speaker_user_id: Option<String>,
     pub session_key: String,
     pub bytes: u64,
+    pub revision: String,
     pub harness: Option<String>,
     pub project: Option<String>,
     pub agent_id: String,

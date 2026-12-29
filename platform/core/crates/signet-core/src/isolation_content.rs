@@ -4,6 +4,7 @@ mod memory;
 mod named;
 mod pointers;
 mod telemetry;
+mod transcript;
 
 use serde::de::DeserializeOwned;
 

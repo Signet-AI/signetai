@@ -328,7 +328,7 @@ function exportRows(value: unknown): unknown {
 	if (!Array.isArray(value)) return value;
 	return value.map((row) => {
 		if (typeof row !== "object" || row === null) return row;
-		const { table: _table, ...rest } = row;
+		const { table: _table, exportRevision: _revision, ...rest } = row;
 		return rest;
 	});
 }

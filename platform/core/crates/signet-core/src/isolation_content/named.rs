@@ -1,4 +1,6 @@
-use super::{Reader, count, decode, decode_one, limited, marks, object, predicate, query, texts};
+use super::{
+    Reader, count, decode, decode_one, limited, marks, object, predicate, query, texts, transcript,
+};
 use crate::executor::Tx;
 use crate::isolation_contract::{
     ContentRead, ContentReadResponse, CountResponse, ImportFileRow, ImportJobRow, ImportRecordRow,
@@ -31,6 +33,7 @@ const IMPORT_TABLES: [&str; 3] = [
     "source_import_jobs",
 ];
 const HEALTH_PAGE: u32 = 500;
+const EXPORT_CONTENT_BYTES: u64 = 1024 * 1024;
 
 pub(crate) struct Views {
     pub sql: String,
@@ -613,33 +616,37 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             agent_id,
             session_key,
             created_at,
-            bytes,
+            revision,
             offset,
         } => {
-            let start = i64::try_from(*offset)
-                .ok()
-                .and_then(|o| o.checked_add(1))
-                .ok_or_else(|| Error::Invalid("Invalid export offset".into()))?;
-            let size =
-                i64::try_from(*bytes).map_err(|_| Error::Invalid("Invalid export size".into()))?;
             let rows = scoped(
                 tx,
                 reader,
                 &["session_transcripts"],
-                "SELECT hex(substr(CAST(content AS BLOB),?,1048576)) AS content FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND created_at = ? AND length(CAST(content AS BLOB)) = ?",
+                &format!(
+                    "SELECT rowid AS rowid FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND created_at = ? AND {} = ?",
+                    transcript::revision("session_transcripts")
+                ),
                 &[
-                    start.into(),
                     agent_id.as_str().into(),
                     session_key.as_str().into(),
                     created_at.as_str().into(),
-                    size.into(),
+                    revision.as_str().into(),
                 ],
             )?;
-            O::SourcesImportExportContent(
-                rows.first("content")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            )
+            let head = match rows.first("rowid").and_then(Value::as_i64) {
+                Some(rowid) => transcript::head(tx, rowid)?,
+                None => None,
+            };
+            O::SourcesImportExportContent(match head {
+                Some(head) => Some(super::hex(&transcript::page(
+                    tx,
+                    &head,
+                    *offset,
+                    EXPORT_CONTENT_BYTES,
+                )?)),
+                None => None,
+            })
         }
         R::SourcesImportStatus { agent_id, job_id } => {
             let (agent, mut args) = import_agent(reader, agent_id.as_deref())?;
@@ -828,7 +835,10 @@ fn import_export(
             reader,
             &["session_transcripts"],
             &format!(
-                "SELECT speaker_user_id,session_key,length(CAST(content AS BLOB)) AS bytes,harness,project,agent_id,created_at FROM session_transcripts WHERE {} ORDER BY created_at,session_key,agent_id LIMIT 1 OFFSET ?",
+                "SELECT speaker_user_id,session_key,{} AS bytes,{} AS revision,harness,project,agent_id,created_at FROM session_transcripts WHERE {} AND {} ORDER BY created_at,session_key,agent_id LIMIT 1 OFFSET ?",
+                transcript::bytes("session_transcripts"),
+                transcript::revision("session_transcripts"),
+                transcript::readable("session_transcripts"),
                 clauses.join(" AND ")
             ),
             &args,

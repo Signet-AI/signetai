@@ -181,9 +181,13 @@ function documentRecord(row: DocumentRow): Record<string, unknown> {
 }
 
 function exportRecord(row: AuthoredExportRow): Record<string, unknown> {
-	const { table: _table, exportCursor: _cursor, exportContentBytes: _bytes, content: _content, ...fields } = row;
-	if (!("pinned" in fields)) return fields;
-	return { ...fields, pinned: fields.pinned === null ? null : Number(fields.pinned) };
+	const { table: _table, exportCursor: _cursor, exportContentBytes: _bytes, content: _content, ...record } = row;
+	if ("exportRevision" in record) {
+		const { exportRevision: _revision, ...fields } = record;
+		return fields;
+	}
+	if (!("pinned" in record)) return record;
+	return { ...record, pinned: record.pinned === null ? null : Number(record.pinned) };
 }
 
 function parseOptionalIsoTimestamp(value: unknown): string | null {
@@ -1220,6 +1224,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 									length: Math.min(1024 * 1024, exported.exportContentBytes - offset),
 									expectedBytes: exported.exportContentBytes,
 									expectedUpdatedAt: exported.updatedAt,
+									expectedRevision: exported.table === "session_transcripts" ? exported.exportRevision : null,
 									expectedScopeFingerprint: page.result.scopeFingerprint,
 								},
 								exportSignal,
