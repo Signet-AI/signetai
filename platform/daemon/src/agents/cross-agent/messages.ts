@@ -811,6 +811,15 @@ function buildAcpAttempt(row: CrossAgentMessageRow): AcpDeliveryAttempt {
 	};
 }
 
+const ACP_FENCED = `EXISTS (SELECT 1 FROM agent_write_fence f
+ WHERE f.agent_id IN (m.from_agent_id,m.to_agent_id,m.to_session_agent_id))`;
+
+function assertWritableDelivery(db: WriteDb, messageId: string): void {
+	if (db.prepare(`SELECT 1 FROM cross_agent_messages m WHERE m.id=? AND ${ACP_FENCED}`).get(messageId)) {
+		throw new Error("agent_write_fenced");
+	}
+}
+
 export function claimAcpMessageDelivery(input: {
 	readonly readScope: ReadScope;
 	readonly messageId: string;
@@ -832,6 +841,11 @@ export function claimAcpMessageDelivery(input: {
 
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	getDbAccessor().withWriteTx((db: WriteDb) => {
+		const candidate = readMessageRow(db, messageId, input.readScope);
+		if (candidate === null || (agentId && candidate.from_agent_id !== agentId)) {
+			throw new AgentMessageNotFoundError(messageId);
+		}
+		assertWritableDelivery(db, messageId);
 		const result = db
 			.prepare(
 				`UPDATE cross_agent_messages AS m
@@ -887,6 +901,7 @@ export function completeAcpMessageDelivery(
 	let updated: AgentMessage | null = null;
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	getDbAccessor().withWriteTx((db: WriteDb) => {
+		assertWritableDelivery(db, normalizedId);
 		const result = db
 			.prepare(
 				`UPDATE cross_agent_messages
@@ -930,6 +945,7 @@ export function updateAgentMessageDelivery(
 	const now = new Date().toISOString();
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	getDbAccessor().withWriteTx((db: WriteDb) => {
+		assertWritableDelivery(db, normalizedId);
 		db.prepare(
 			`UPDATE cross_agent_messages
 			 SET delivery_status = ?, delivery_state = ?, delivery_error = ?,
@@ -962,7 +978,7 @@ export async function reconcileAcpDeliveries(
 	const owner = await getDbOwnerForAccessor(accessor);
 	const result = await ownerRun(
 		owner,
-		`UPDATE cross_agent_messages
+		`UPDATE cross_agent_messages AS m
 		 SET delivery_state = 'indeterminate', delivery_status = 'queued',
 		     delivery_error = CASE
 		       WHEN delivery_state = 'in_flight' THEN 'ACP relay interrupted; remote outcome is unknown'
@@ -971,6 +987,7 @@ export async function reconcileAcpDeliveries(
 		     delivery_lease_token = NULL, delivery_lease_expires_at = NULL,
 		     delivery_updated_at = ?
 		 WHERE delivery_path = 'acp'
+		   AND NOT ${ACP_FENCED}
 		   AND ((delivery_state = 'in_flight' AND delivery_lease_expires_at <= ?)
 		     OR (delivery_state = 'pending' AND delivery_updated_at <= ?))`,
 		[now, now, pendingCutoff],

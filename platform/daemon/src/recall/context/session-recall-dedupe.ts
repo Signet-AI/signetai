@@ -1,3 +1,4 @@
+import { isAgentWriteFenceError } from "../../agents/identity/removal";
 import { compartmentFor, compartmentForWrite } from "@signet/core-binding";
 import { type ReadScope, readScopeSql, requireReadScope } from "@signet/core";
 import { resolveAgentId } from "../../agents/identity/agent-id";
@@ -596,6 +597,7 @@ export async function advanceRecallContextEpochAsync(input: {
 			{ siteToken: "db:recall.ledger.apply.async" },
 		);
 	} catch (error) {
+		if (isAgentWriteFenceError(error)) throw error;
 		logger.warn("memory", "Failed to advance recall context epoch", {
 			error: error instanceof Error ? error.message : String(error),
 			sessionKey,
@@ -633,6 +635,7 @@ export function advanceRecallContextEpoch(input: {
 			return advanceEpochInTx(db, sessionKey, agentId, input);
 		}, "db:recall.ledger.apply.sync");
 	} catch (error) {
+		if (isAgentWriteFenceError(error)) throw error;
 		logger.warn("memory", "Failed to advance recall context epoch", {
 			error: error instanceof Error ? error.message : String(error),
 			sessionKey,

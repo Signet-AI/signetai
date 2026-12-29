@@ -1,3 +1,4 @@
+import { isAgentWriteFenceError, isAgentWriteFenced } from "../../agents/identity/removal";
 import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { readPendingResponse } from "../../db/integrity/read-pending";
@@ -535,6 +536,7 @@ function registerSessionStart(app: Hono): void {
 			});
 			const scopedAgent = resolveScopedAgentId(c, requestedAgentId, "default");
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+			if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			body.agentId = scopedAgent.agentId;
 
 			const startContext = await resolveHookContext(
@@ -677,6 +679,7 @@ function registerUserPromptSubmit(app: Hono): void {
 			const requestedAgentId = resolveAgentId({ agentId: parseOptionalString(body.agentId), sessionKey });
 			const scopedAgent = resolveScopedAgentId(c, requestedAgentId, "default");
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+			if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			const agentId = scopedAgent.agentId;
 			const bindingDenial = captureAgentBindingDenial(c, agentId);
 			if (bindingDenial) return bindingDenial;
@@ -802,6 +805,7 @@ function registerNotifications(app: Hono): void {
 			const requestedAgentId = resolveAgentId({ agentId: parseOptionalString(payload.agentId), sessionKey });
 			const scopedAgent = resolveScopedAgentId(c, requestedAgentId, "default");
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+			if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, {
 				context: "sessionKey",
 				project: parseOptionalString(payload.project),
@@ -868,6 +872,7 @@ function registerDirectMessageWake(app: Hono): void {
 			return c.json({ wake: false, reason: "bypassed", retryAfterMs: 300_000 });
 		}
 
+		if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 		const wakeContext = await resolveHookContext(c, payload.context, sessionKey, scopedAgent.agentId);
 		if (!wakeContext.ok) return wakeContext.response;
 		const touched = touchAgentPresence(sessionKey, scopedAgent.agentId, { context: wakeContext.patch });
@@ -940,6 +945,7 @@ function registerDirectMessageWakeRelease(app: Hono): void {
 		const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, { context: "sessionKey" });
 		if (!sessionError.ok) return c.json({ error: sessionError.error }, 403);
 		try {
+			if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			const released = await releaseDirectMessageWakes({ agentId: scopedAgent.agentId, sessionKey, messageIds });
 			return c.json({ released });
 		} catch (error) {
@@ -1157,6 +1163,7 @@ function registerSessionEnd(app: Hono): void {
 					code: isDbOwnerUnavailable(e) ? String(e.code) : undefined,
 				});
 			}
+			if (isAgentWriteFenceError(e)) return c.json({ error: "agent_write_fenced" }, 409);
 			if (isHookUploadCallerError(e)) return hookUploadErrorResponse(c, e);
 			if (e instanceof RangeError || e instanceof HookUploadBadRequest) return c.json({ error: e.message }, 400);
 			logger.error("hooks", "Session end hook failed", e as Error);
@@ -1263,6 +1270,7 @@ function registerSkillInvocation(app: Hono): void {
 			if (denied) return denied;
 			const scopedAgent = resolveScopedAgentId(c, requestedAgentId);
 			if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+			if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			const sessionError = await validateSessionControl(c, sessionKey, scopedAgent.agentId, {
 				context: "sessionKey",
 				project: parseOptionalString(body.cwd),
@@ -1715,6 +1723,7 @@ function registerCompactionComplete(app: Hono): void {
 				return c.json({ error: scopedAgent.error }, 403);
 			}
 			const agentId = scopedAgent.agentId;
+			if (await isAgentWriteFenced(agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			const compactionBinding = await validateSessionControl(c, body.sessionKey, agentId, {
 				context: "sessionKey",
 				project: parseOptionalString(body.project),
@@ -1847,6 +1856,7 @@ function registerCompactionComplete(app: Hono): void {
 				dedupeDegraded: epoch.failedOpen === true,
 			});
 		} catch (e) {
+			if (isAgentWriteFenceError(e)) return c.json({ error: "agent_write_fenced" }, 409);
 			logger.error("hooks", "Compaction complete failed", e as Error);
 			return c.json({ error: "Failed to save summary" }, 500);
 		}
@@ -1954,6 +1964,7 @@ function registerCrossAgentPresence(app: Hono): void {
 			runtimePathRaw === "plugin" || runtimePathRaw === "legacy" ? runtimePathRaw : owned?.runtimePath;
 
 		const project = sessionError.project ?? owned?.project;
+		if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 		const presence = upsertAgentPresence({
 			sessionKey,
 			agentId: scopedAgent.agentId,
@@ -2197,6 +2208,7 @@ function registerCrossAgentMessages(app: Hono): void {
 			const message = await relayClaimedAcpMessage(attempt);
 			return c.json({ message });
 		} catch (error) {
+			if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
 			rethrowCoreIsolationError(error);
 			if (error instanceof AgentMessageNotFoundError) return c.json({ error: error.message }, 404);
 			const message = error instanceof Error ? error.message : String(error);
@@ -2307,6 +2319,7 @@ function registerCrossAgentMessages(app: Hono): void {
 				acpMetadata: acpRequest?.metadata,
 			});
 		} catch (error) {
+			if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
 			if (error instanceof AgentMessageCapacityError) {
 				return c.json({ error: error.message }, 429);
 			}
@@ -2323,6 +2336,7 @@ function registerCrossAgentMessages(app: Hono): void {
 				});
 				message = await relayClaimedAcpMessage(attempt);
 			} catch (error) {
+				if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
 				rethrowCoreIsolationError(error);
 				logger.error(
 					"hooks",

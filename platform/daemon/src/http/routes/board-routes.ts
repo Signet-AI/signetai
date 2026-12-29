@@ -1,3 +1,4 @@
+import { isAgentWriteFenceError } from "../../agents/identity/removal";
 import type { Context, Hono } from "hono";
 import { resolveAgentId } from "../../agents/identity/agent-id";
 import { requirePermission, requireRateLimit } from "../../auth";
@@ -129,6 +130,7 @@ async function relabelWrite(c: Context, messageId?: string) {
 }
 
 function boardErrorResponse(c: Context, error: unknown, action: string): Response {
+	if (isAgentWriteFenceError(error)) return c.json({ error: "agent_write_fenced" }, 409);
 	const pending = error instanceof BoardHeldError && readPendingResponse(error, c);
 	if (pending) return pending;
 	if (isBoardError(error)) return c.json({ error: error.message }, error.status);

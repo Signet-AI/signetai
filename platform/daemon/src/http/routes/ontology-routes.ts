@@ -1,3 +1,4 @@
+import { isAgentWriteFenceError } from "../../agents/identity/removal";
 import { rethrowCoreIsolationError } from "../../auth/write-destination";
 import { registerPublicReadResponse } from "../../recall/scope/public-response";
 import { resolveKnowledgeReadScope } from "./read-scope";
@@ -108,6 +109,7 @@ async function readJsonRecord(c: Context): Promise<Record<string, unknown>> {
 }
 
 function statusForError(err: unknown): 400 | 403 | 404 | 409 | 500 {
+	if (isAgentWriteFenceError(err)) return 409;
 	if (err instanceof OntologyProposalError) return err.status;
 	if (err instanceof OntologyClaimEvidenceError) return err.status;
 	if (err instanceof OntologyClaimTraceError) return err.status;

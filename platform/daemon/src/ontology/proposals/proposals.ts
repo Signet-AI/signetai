@@ -3180,6 +3180,11 @@ interface OntologyMutationTarget {
 	readonly id: string;
 }
 
+function assertWritableOntologyAgentInTx(db: WriteDb, agentId: string): void {
+	if (!agentId || db.prepare("SELECT 1 FROM agent_write_fence WHERE agent_id=?").get(agentId))
+		throw new OntologyProposalError("agent_write_fenced", 409);
+}
+
 export function assertOntologyOperationPartitionInTx(
 	db: WriteDb,
 	input: {
@@ -3192,6 +3197,7 @@ export function assertOntologyOperationPartitionInTx(
 		readonly readScope?: ReadScope;
 	},
 ): readonly OntologyMutationTarget[] {
+	assertWritableOntologyAgentInTx(db, input.agentId);
 	const inherited =
 		input.passId === undefined && input.readScope !== undefined
 			? semanticWritePartition(
@@ -3592,6 +3598,7 @@ async function markFailed(
 ): Promise<void> {
 	const message = err instanceof Error ? err.message : String(err);
 	await runWriteTxAsync(accessor, (db) => {
+		assertWritableOntologyAgentInTx(db, agentId);
 		const proposal = getProposalInTx(db, id, agentId);
 		if (proposal === null) throw new OntologyProposalError("Proposal not found", 404);
 		assertDreamingMutationLabel(
@@ -3616,6 +3623,7 @@ async function markRejected(
 	passId?: string,
 ): Promise<void> {
 	await runWriteTxAsync(accessor, (db) => {
+		assertWritableOntologyAgentInTx(db, agentId);
 		const proposal = getProposalInTx(db, id, agentId);
 		if (proposal === null) throw new OntologyProposalError("Proposal not found", 404);
 		assertDreamingMutationLabel(
@@ -4374,6 +4382,7 @@ export async function applyOntologyProposal(
 ): Promise<OntologyProposal> {
 	try {
 		return await runWriteTxAsync(accessor, (db) => {
+			assertWritableOntologyAgentInTx(db, params.agentId);
 			let proposal = getProposalInTx(db, params.id, params.agentId, params.readScope);
 			if (proposal === null) throw new OntologyProposalError("Proposal not found", 404);
 			if (proposal.status !== "pending") {
@@ -4616,6 +4625,7 @@ export async function rejectOntologyProposal(
 	params: RejectOntologyProposalParams,
 ): Promise<OntologyProposal> {
 	return await runWriteTxAsync(accessor, (db) => {
+		assertWritableOntologyAgentInTx(db, params.agentId);
 		const proposal = getProposalInTx(db, params.id, params.agentId, params.readScope);
 		if (proposal === null) throw new OntologyProposalError("Proposal not found", 404);
 		if (proposal.status !== "pending") {

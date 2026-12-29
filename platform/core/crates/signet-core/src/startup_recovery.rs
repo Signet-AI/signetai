@@ -291,7 +291,7 @@ pub fn startup_step(
             vec![Value::from(request.cutoff.as_deref())],
         ),
         RecoveryPhase::AcpDeliveries => (
-            "delivery_path='acp' AND delivery_state IN ('in_flight','pending') AND ((delivery_state='in_flight' AND delivery_lease_expires_at<=?) OR (delivery_state='pending' AND delivery_updated_at<=?))",
+            "delivery_path='acp' AND delivery_state IN ('in_flight','pending') AND NOT EXISTS (SELECT 1 FROM agent_write_fence f WHERE f.agent_id IN (cross_agent_messages.from_agent_id,cross_agent_messages.to_agent_id,cross_agent_messages.to_session_agent_id)) AND ((delivery_state='in_flight' AND delivery_lease_expires_at<=?) OR (delivery_state='pending' AND delivery_updated_at<=?))",
             vec![
                 Value::from(request.now.as_str()),
                 Value::from(request.cutoff.as_deref()),

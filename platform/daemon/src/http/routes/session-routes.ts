@@ -1,3 +1,4 @@
+import { isAgentWriteFenced } from "../../agents/identity/removal";
 import { isolationPrincipal } from "../../auth/principal";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
 import type { Hono } from "hono";
@@ -360,6 +361,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 	app.post("/api/sessions/:key{(?!summaries$)[^/]+}/renew", async (c) => {
 		const scopedAgent = resolveScopedAgentId(c, c.req.query("agent_id"), "default");
 		if (scopedAgent.error) return c.json({ error: scopedAgent.error }, 403);
+		if (await isAgentWriteFenced(scopedAgent.agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 		const key = normalizeSessionKey(c.req.param("key"));
 		const session = listLiveSessions(scopedAgent.agentId).find((s) => s.key === key);
 		if (!session) {
