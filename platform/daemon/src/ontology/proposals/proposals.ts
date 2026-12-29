@@ -1227,16 +1227,17 @@ function materializeAttributeMemoryInTx(
 		partition: ontologyPartitionInDb(db, input.agentId, input.proposal.dreaming_pass_id ?? input.proposal),
 		evidence: [{ kind: "attribute", id: input.attributeId }],
 	});
-	db.prepare("UPDATE memories SET author_user_id = ? WHERE id = ? AND agent_id = ?").run(
-		input.proposal.author_user_id,
-		input.attributeId,
-		input.agentId,
-	);
 	db.prepare("UPDATE entity_attributes SET memory_id = ? WHERE id = ? AND agent_id = ?").run(
 		input.attributeId,
 		input.attributeId,
 		input.agentId,
 	);
+	const lineage = proposalLineageHeader(db, input.proposal, input.readScope);
+	domainParentCall(db, "memory.applySemanticEffect", lineage, {
+		kind: "attributeAuthor",
+		memoryId: input.attributeId,
+		proposalId: input.proposal.id,
+	});
 	db.prepare(
 		"INSERT OR IGNORE INTO memory_entity_mentions (memory_id, entity_id, agent_id, compartment_id, dreaming_pass_id) VALUES (?, ?, ?, ?, ?)",
 	).run(
@@ -1255,7 +1256,6 @@ function materializeAttributeMemoryInTx(
 		input.agentId,
 		ontologyPartitionInDb(db, input.agentId, input.proposal.dreaming_pass_id ?? input.proposal).compartmentId,
 	);
-	const lineage = proposalLineageHeader(db, input.proposal, input.readScope);
 	const premises = derivedMemorySourcesForProposalInTx(db, input.proposal);
 	if (premises.length > 0) {
 		domainParentCall(db, "lineage.link", lineage, {

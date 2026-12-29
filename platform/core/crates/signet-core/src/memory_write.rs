@@ -2901,6 +2901,23 @@ fn apply_proposal_effect(
 ) -> Result<MemoryRevision> {
     let changed_by = "dreaming";
     match input {
+        ProposalMemoryEffect::AttributeAuthor {
+            memory_id,
+            proposal_id,
+        } => {
+            let scope = permit.scope()?;
+            let row = tx.query("UPDATE memories AS m SET author_user_id=p.author_user_id
+                FROM ontology_proposals p WHERE m.id=?1 AND p.id=?2 AND m.agent_id=?3 AND p.agent_id=?3
+                 AND m.project IS ?4 AND m.compartment_id IS ?5 AND p.compartment_id IS ?5
+                 AND m.memory_kind='derived' AND m.is_deleted=0 AND p.status='pending'
+                 AND EXISTS (SELECT 1 FROM entity_attributes a WHERE a.id=m.id AND a.memory_id=m.id
+                  AND a.proposal_id=p.id AND a.agent_id=?3 AND a.compartment_id IS ?5)
+                RETURNING id", Params::Positional(&[memory_id.as_str().into(),proposal_id.as_str().into(),scope.agent_id.as_str().into(),text(scope.project.as_deref()),nullable_compartment(scope.compartment_id)]))?;
+            if row.is_empty() {
+                return Err(Error::AuthorityChanged);
+            }
+            revision(&fetch_mutation_row(tx, permit, memory_id, true)?, 0)
+        }
         ProposalMemoryEffect::Materialize {
             attribute_id,
             insert,

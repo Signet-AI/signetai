@@ -1048,6 +1048,11 @@ pub enum BoardOutcome {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ProposalMemoryEffect {
     #[serde(rename_all = "camelCase")]
+    AttributeAuthor {
+        memory_id: String,
+        proposal_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
     Materialize {
         attribute_id: String,
         insert: MemoryInsert,

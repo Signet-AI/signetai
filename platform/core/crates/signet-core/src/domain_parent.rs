@@ -233,7 +233,13 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
     let header = command.header;
     match command.operation {
         ProposalEffect(input) => {
-            let permit = principal(tx, &header, MixedParent::Proposal)?;
+            let permit = match &input {
+                ProposalMemoryEffect::AttributeAuthor {
+                    memory_id,
+                    proposal_id,
+                } => proposal_lineage_permit(tx, &header, proposal_id, memory_id, false)?,
+                _ => principal(tx, &header, MixedParent::Proposal)?,
+            };
             result(crate::memory_write::apply_proposal_effect_in_tx(
                 tx, &permit, &input,
             ))

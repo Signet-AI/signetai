@@ -455,6 +455,36 @@ test("semantic archive and restore apply only to the witnessed projection", () =
 	}
 });
 
+test("proposal authorship comes from the exact pending projection, not its applying actor", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	const db = handle.connection();
+	try {
+		seed(db);
+		db.exec(`BEGIN IMMEDIATE;
+			UPDATE memories SET memory_kind='derived', author_user_id='applicant' WHERE id='in-scope';
+			INSERT INTO ontology_proposals(id,agent_id,operation,payload,author_user_id) VALUES
+			 ('valid','writer','add_claim_value','{}','source-author'),('unrelated','writer','add_claim_value','{}','other-author');
+			INSERT INTO entity_attributes(id,agent_id,kind,content,normalized_content,memory_id,proposal_id)
+			 VALUES('in-scope','writer','fact','claim','claim','in-scope','valid');`);
+		const attribute = (proposalId: string) =>
+			db.core("domain.parent", {
+				header: header("proposal-author"),
+				operation: {
+					op: "memory.applySemanticEffect",
+					input: { kind: "attributeAuthor", memoryId: "in-scope", proposalId },
+				},
+			});
+		const stored = () => db.prepare("SELECT author_user_id FROM memories WHERE id='in-scope'").get();
+		expect(() => attribute("unrelated")).toThrow();
+		expect(stored()).toEqual({ author_user_id: "applicant" });
+		expect(attribute("valid")).toMatchObject({ id: "in-scope", version: 2 });
+		expect(stored()).toEqual({ author_user_id: "source-author" });
+	} finally {
+		if (db.inTransaction) db.exec("ROLLBACK");
+		handle.close();
+	}
+});
+
 test("native remember does not reuse a sibling project's memory", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

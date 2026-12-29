@@ -17557,6 +17557,27 @@
         {
           "additionalProperties": false,
           "properties": {
+            "kind": {
+              "const": "attributeAuthor",
+              "type": "string"
+            },
+            "memoryId": {
+              "type": "string"
+            },
+            "proposalId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "memoryId",
+            "proposalId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "attributeId": {
               "type": "string"
             },
