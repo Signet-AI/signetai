@@ -30,12 +30,16 @@ function handlerMap(): {
 	on(name: string, handler: Handler): void;
 	fire: (name: string, event: object, ctx: object) => Promise<unknown>;
 } {
-	const handlers = new Map<string, Handler>();
+	const handlers = new Map<string, Handler[]>();
 	return {
 		on: (name, handler) => {
-			handlers.set(name, handler);
+			handlers.set(name, [...(handlers.get(name) ?? []), handler]);
 		},
-		fire: async (name, event, ctx) => handlers.get(name)?.(event, ctx),
+		fire: async (name, event, ctx) => {
+			let result: unknown;
+			for (const handler of handlers.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
+			return result;
+		},
 	};
 }
 
