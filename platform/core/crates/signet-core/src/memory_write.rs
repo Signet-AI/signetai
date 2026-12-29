@@ -484,10 +484,13 @@ pub(crate) fn stage_embeddings_in_tx(
         crate::domain_authority::require_writable_agent_in_tx(tx, &scope)?;
         let blob = vector_blob(&item.vector);
         let row = tx.query("INSERT INTO embeddings_staging(id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id,compartment_id)
-            SELECT COALESCE((SELECT s.id FROM embeddings_staging s WHERE s.content_hash=e.content_hash AND s.source_type=e.source_type AND s.source_id=e.source_id AND s.agent_id=e.agent_id AND s.compartment_id IS e.compartment_id ORDER BY s.id LIMIT 1),lower(hex(randomblob(16)))),
+            SELECT COALESCE((SELECT s.id FROM embeddings_staging s WHERE s.content_hash=e.content_hash AND s.source_type=e.source_type AND s.source_id=e.source_id AND s.agent_id=e.agent_id AND s.compartment_id IS e.compartment_id ORDER BY s.id LIMIT 1),e.id),
             e.content_hash,?9,?10,e.source_type,e.source_id,e.chunk_text,?8,e.agent_id,e.compartment_id FROM embeddings e
             WHERE e.id=?1 AND e.agent_id=?2 AND e.compartment_id IS ?3 AND e.source_type=?4 AND e.source_id=?5 AND e.content_hash=?6 AND e.chunk_text=?7
-            ON CONFLICT(id) DO UPDATE SET vector=excluded.vector,dimensions=excluded.dimensions,chunk_text=excluded.chunk_text,created_at=excluded.created_at RETURNING id", Params::Positional(&[
+            ON CONFLICT(id) DO UPDATE SET vector=excluded.vector,dimensions=excluded.dimensions,chunk_text=excluded.chunk_text,created_at=excluded.created_at
+            WHERE embeddings_staging.agent_id IS excluded.agent_id AND embeddings_staging.compartment_id IS excluded.compartment_id
+              AND embeddings_staging.source_id IS excluded.source_id AND embeddings_staging.source_type IS excluded.source_type
+              AND embeddings_staging.content_hash=excluded.content_hash RETURNING id", Params::Positional(&[
                 item.active_id.as_str().into(),item.agent_id.as_str().into(),item.compartment_id.into(),item.source_type.as_str().into(),item.source_id.as_str().into(),item.content_hash.as_str().into(),item.chunk_text.as_str().into(),permit.now().into(),Value::Blob(blob.clone()),i64::from(input.dimensions).into(),
             ]))?;
         if let Some(id) = row_text(&row, "id") {
