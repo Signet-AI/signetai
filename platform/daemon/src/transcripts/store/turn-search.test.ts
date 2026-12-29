@@ -18,6 +18,7 @@ import {
 	beginTurnStage,
 	cleanTurnRows,
 	deleteTurnRows,
+	turnDeleteBudget,
 	publishTurnStage,
 	readTurnHead,
 	stageTurnBatch,
@@ -305,7 +306,7 @@ describe("scope", () => {
 			storeRows(f, at("classified", "alice", 41), secret, "/q");
 			storeRows(f, at("purging"), Array.from({ length: 30 }, () => secret).join("\n"), "/p");
 			drain(f.db);
-			expect(deleteTurnRows(f.owner, at("purging"))).toBe(true);
+			expect(deleteTurnRows(f.owner, at("purging"), { ...turnDeleteBudget(), rows: 24 })).toBe(true);
 			expect(answers()).toEqual(before);
 			drain(f.db);
 			expect(answers()).toEqual(before);
@@ -562,7 +563,8 @@ describe("life cycle", () => {
 			expectIndexEqualsRebuild(f);
 			expect(found(...words, "fourthword")).toEqual([0, 0, 1, 0, 1]);
 
-			while (deleteTurnRows(f.owner, scope)) expect(found("thirdword", "fourthword")).toEqual([0, 0]);
+			while (deleteTurnRows(f.owner, scope, { ...turnDeleteBudget(), rows: 24 }))
+				expect(found("thirdword", "fourthword")).toEqual([0, 0]);
 			expect(readTurnHead(f.owner, scope)).toBeUndefined();
 			drain(f.db);
 			expect(indexContents(f.db)).toEqual([]);

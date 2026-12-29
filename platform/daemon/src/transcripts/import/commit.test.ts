@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { openConnection } from "@signet/core-binding";
 import {
@@ -9,7 +9,8 @@ import {
 	serializeCompletedTranscriptMessages,
 } from "./commit";
 import { signetExportV1Adapter } from "./adapter";
-import { BATCH_BYTES, BATCH_ROWS, PART_BYTES } from "../store/turn-parts";
+import { PART_BYTES } from "../store/turn-parts";
+import { HIDDEN_DELETE } from "../store/turn-rows";
 import { z } from "zod";
 
 function uploadTables(db: Database): void {
@@ -45,6 +46,16 @@ function addParts(db: ReturnType<typeof openConnection>, sessionKey: string, cou
 	).run(count, sessionKey, bytes);
 }
 
+let clock: ReturnType<typeof spyOn> | undefined;
+function stopClock(tick: number): void {
+	let now = 1;
+	clock = spyOn(performance, "now").mockImplementation(() => (now += tick));
+}
+afterEach(() => {
+	clock?.mockRestore();
+	clock = undefined;
+});
+
 describe("transcript import invariants", () => {
 	test("pending upload journal cleanup does not inflate the source purge count", () => {
 		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
@@ -59,11 +70,12 @@ describe("transcript import invariants", () => {
 			db.prepare(
 				"INSERT INTO session_transcript_deleted_sources (agent_id,session_key,generation,kind,id) VALUES ('agent-a',?,0,'hook-upload','detached-upload')",
 			).run(commit.canonicalKey);
-			addParts(db, commit.canonicalKey, 30, 1);
+			stopClock(0);
+			addParts(db, commit.canonicalKey, HIDDEN_DELETE.rows, 1);
 			const first = db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
 			expect(first).toBe(0);
 			expect(db.prepare("SELECT turn_storage FROM session_transcripts").all()).toEqual([{ turn_storage: 2 }]);
-			expect(db.prepare("SELECT COUNT(*) AS n FROM session_transcript_turns").get()).toEqual({ n: 33 - BATCH_ROWS });
+			expect(db.prepare("SELECT COUNT(*) AS n FROM session_transcript_turns").get()).toEqual({ n: 3 });
 			expect(db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))()).toBe(1);
 			expect(db.prepare("SELECT COUNT(*) AS n FROM session_transcript_turns").get()).toEqual({ n: 0 });
 			expect(db.prepare("SELECT session_key FROM session_transcripts").all()).toEqual([]);
@@ -75,44 +87,55 @@ describe("transcript import invariants", () => {
 		}
 	});
 	test.each([
-		["rows", 20, 1],
-		["bytes", 15, PART_BYTES - 1],
-	] as const)("one source purge step stays inside one batch of %s across sessions", (_name, parts, bytes) => {
-		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
-		try {
-			for (let i = 0; i < 5; i++) {
-				const commit = buildCompletedTranscriptCommit(record("agent-a"), {
-					author: { userId: null, credential: "local" },
-					agentId: "agent-a",
-					sourceId: "source-a",
-					sourceRecordId: `record-${i}`,
-				});
-				commitCompletedTranscriptBatchInTx(db, [{ ...commit, canonicalKey: `s${i}`, externalIdentity: `e${i}` }]);
-				addParts(db, `s${i}`, parts, bytes);
+		["rows", 2000, 1, 0, HIDDEN_DELETE.rows, 0],
+		["bytes", 220, PART_BYTES - 1, 0, 0, HIDDEN_DELETE.bytes],
+		["time", 300, 1, 0.6 * HIDDEN_DELETE.ms, 2 * HIDDEN_DELETE.stepRows, 0],
+	] as const)(
+		"one source purge job shares one budget of %s across sessions",
+		(_name, parts, bytes, tick, rowsMost, bytesMost) => {
+			stopClock(tick);
+			const most = { rows: 0, bytes: 0 };
+			const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
+			try {
+				for (let i = 0; i < 5; i++) {
+					const commit = buildCompletedTranscriptCommit(record("agent-a"), {
+						author: { userId: null, credential: "local" },
+						agentId: "agent-a",
+						sourceId: "source-a",
+						sourceRecordId: `record-${i}`,
+					});
+					commitCompletedTranscriptBatchInTx(db, [{ ...commit, canonicalKey: `s${i}`, externalIdentity: `e${i}` }]);
+					addParts(db, `s${i}`, parts, bytes);
+				}
+				const stored = () =>
+					z
+						.object({ rows: z.number(), bytes: z.number() })
+						.parse(
+							db
+								.prepare(
+									"SELECT COUNT(*) AS rows,COALESCE(SUM(octet_length(content)),0) AS bytes FROM session_transcript_turns",
+								)
+								.get(),
+						);
+				for (let before = stored(); before.rows; ) {
+					db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
+					const after = stored();
+					expect(after.rows).toBeLessThan(before.rows);
+					most.rows = Math.max(most.rows, before.rows - after.rows);
+					most.bytes = Math.max(most.bytes, before.bytes - after.bytes);
+					before = after;
+				}
+				if (rowsMost) expect(most.rows).toBe(rowsMost);
+				if (bytesMost) {
+					expect(most.bytes).toBeLessThanOrEqual(bytesMost);
+					expect(most.bytes).toBeGreaterThan(bytesMost - PART_BYTES);
+				}
+				expect(db.prepare("SELECT session_key FROM session_transcripts").all()).toEqual([]);
+			} finally {
+				db.close();
 			}
-			const stored = () =>
-				z
-					.object({ rows: z.number(), bytes: z.number() })
-					.parse(
-						db
-							.prepare(
-								"SELECT COUNT(*) AS rows,COALESCE(SUM(octet_length(content)),0) AS bytes FROM session_transcript_turns",
-							)
-							.get(),
-					);
-			for (let before = stored(); before.rows; ) {
-				db.transaction(() => purgeTranscriptImportSourceInTx(db, "agent-a", "source-a"))();
-				const after = stored();
-				expect(after.rows).toBeLessThan(before.rows);
-				expect(before.rows - after.rows).toBeLessThanOrEqual(BATCH_ROWS);
-				expect(before.bytes - after.bytes).toBeLessThanOrEqual(BATCH_BYTES);
-				before = after;
-			}
-			expect(db.prepare("SELECT session_key FROM session_transcripts").all()).toEqual([]);
-		} finally {
-			db.close();
-		}
-	});
+		},
+	);
 	test("source disconnect purges only uploads of the source-owned deleted sessions", () => {
 		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		try {

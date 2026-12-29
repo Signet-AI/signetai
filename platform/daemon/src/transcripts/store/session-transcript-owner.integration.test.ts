@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { createDbOwnerClient } from "../../db/owner/client";
 import { dbOwnerTranscriptOperation } from "../../db/owner/runtime";
 import type { TranscriptDeleteResult } from "./lifecycle";
+import { HIDDEN_DELETE } from "./turn-rows";
+import { z } from "zod";
 import { canonicalTranscriptPath, withTranscriptFileLock } from "./jsonl";
 
 test("capture admission does not put canonical file I/O in the serial owner queue", async () => {
@@ -192,7 +194,7 @@ for (const target of ["session", "source"] as const)
 					kind: "batch",
 					statements: [
 						{
-							sql: `INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,content,turn_storage,turn_revision,turn_count,content_bytes) VALUES ('agent-a','shared','budget','2020-01-01','',1,1,80,1199),('agent-b','shared','budget','2020-01-01','',1,1,1,10)`,
+							sql: `INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,content,turn_storage,turn_revision,turn_count,content_bytes) VALUES ('agent-a','shared','budget','2020-01-01','',1,1,20000,299999),('agent-b','shared','budget','2020-01-01','',1,1,1,10)`,
 							result: "run",
 						},
 						{
@@ -204,9 +206,9 @@ for (const target of ["session", "source"] as const)
 							result: "run",
 						},
 						{
-							sql: `WITH RECURSIVE turns(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM turns WHERE n<80)
+							sql: `WITH RECURSIVE turns(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM turns WHERE n<20000)
 						INSERT INTO session_transcript_turns(agent_id,session_key,position,part,revision,role,turn_hash,content)
-						SELECT 'agent-a','shared',CAST(printf('%03d',n) AS BLOB),0,1,'user',zeroblob(32),char(10)||'User: evidence' FROM turns
+						SELECT 'agent-a','shared',CAST(printf('%05d',n) AS BLOB),0,1,'user',zeroblob(32),char(10)||'User: evidence' FROM turns
 						UNION ALL SELECT 'agent-b','shared',x'80',0,1,'user',zeroblob(32),char(10)||'User: peer'`,
 							result: "run",
 						},
@@ -222,16 +224,17 @@ for (const target of ["session", "source"] as const)
 			expect(await purge()).toEqual({ pending: true, purged: 0 });
 			const rows =
 				"SELECT agent_id,count(*) AS parts FROM session_transcript_turns GROUP BY agent_id ORDER BY agent_id";
-			expect(await read(rows)).toEqual([
-				{ agent_id: "agent-a", parts: 32 },
-				{ agent_id: "agent-b", parts: 1 },
-			]);
+			const [own, peer] = z.array(z.object({ agent_id: z.string(), parts: z.number() })).parse(await read(rows));
+			expect(own?.agent_id).toBe("agent-a");
+			expect(own?.parts).toBeLessThan(20_000);
+			expect(own?.parts).toBeGreaterThanOrEqual(20_000 - 2 * HIDDEN_DELETE.rows);
+			expect(peer).toEqual({ agent_id: "agent-b", parts: 1 });
 			await owner.close();
 			owner = createDbOwnerClient({ dbPath });
 			await owner.start();
 			await owner.initialize(root);
 			let result = await purge();
-			for (let i = 0; i < 8 && result.pending; i++) result = await purge();
+			for (let i = 0; i < 200 && result.pending; i++) result = await purge();
 			expect(result).toEqual({ pending: false, purged: target === "session" ? 1 : 2 });
 			expect(await read(rows)).toEqual([{ agent_id: "agent-b", parts: 1 }]);
 			expect(await read("SELECT agent_id FROM session_transcripts")).toEqual([{ agent_id: "agent-b" }]);

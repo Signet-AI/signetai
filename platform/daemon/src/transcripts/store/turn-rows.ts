@@ -42,8 +42,20 @@ export type Batch = { retire: readonly PartKey[]; insert: readonly TurnPart[] };
 export type Stage = { revision: number; token: string };
 export type TurnCleanupCursor = { agentId: string; sessionKey: string };
 const HIDDEN_PAGE_ROWS = 512;
-export type TurnDeleteBudget = { rows: number; bytes: number };
-export const turnDeleteBudget = (): TurnDeleteBudget => ({ rows: BATCH_ROWS, bytes: BATCH_BYTES });
+export const HIDDEN_DELETE = {
+	rows: 8192,
+	bytes: 64 * BATCH_BYTES,
+	ms: 100,
+	stepRows: 128,
+	stepBytes: 4 * BATCH_BYTES,
+};
+type PartBudget = { rows: number; bytes: number };
+export type TurnDeleteBudget = PartBudget & { until: number | null };
+export const turnDeleteBudget = (): TurnDeleteBudget => ({
+	rows: HIDDEN_DELETE.rows,
+	bytes: HIDDEN_DELETE.bytes,
+	until: null,
+});
 const stageProgress = (value: string | null) => Number(value?.split(":")[1]);
 const KEY = "agent_id=? AND session_key=?";
 const SCOPE = `${KEY} AND compartment_id IS ?`;
@@ -293,7 +305,7 @@ export function cleanParts(
 	condition: string,
 	values: readonly number[],
 	reset = false,
-	budget = turnDeleteBudget(),
+	budget: PartBudget = { rows: BATCH_ROWS, bytes: BATCH_BYTES },
 ) {
 	const rows = prepareTypedStatement<{ id: number; bytes: number }>(
 		db,
@@ -586,6 +598,20 @@ export function readDeletingTurnPage(db: TurnDb, scope: TurnScope, cursor: Curso
 	return readPage(db, scope, head, false, BATCH_BYTES / 2, cursor, undefined, HIDDEN_PAGE_ROWS);
 }
 
+function deleteHiddenParts(db: TurnDb, scope: TurnScope, budget: TurnDeleteBudget): void {
+	while (budget.until === null || performance.now() < budget.until) {
+		budget.until ??= performance.now() + HIDDEN_DELETE.ms;
+		const step = {
+			rows: Math.min(budget.rows, HIDDEN_DELETE.stepRows),
+			bytes: Math.min(budget.bytes, HIDDEN_DELETE.stepBytes),
+		};
+		const { rows, bytes } = step;
+		if (!cleanParts(db, scope, "position", "1", [], false, step)) return;
+		budget.rows -= rows - step.rows;
+		budget.bytes -= bytes - step.bytes;
+	}
+}
+
 export function deleteTurnRows(db: TurnDb, scope: TurnScope, budget = turnDeleteBudget()): boolean {
 	return db.transaction(() => {
 		const head = readCleanupHead(db, scope);
@@ -594,7 +620,7 @@ export function deleteTurnRows(db: TurnDb, scope: TurnScope, budget = turnDelete
 			db.prepare(
 				`UPDATE session_transcripts SET turn_storage=2,turn_revision=turn_revision+1,turn_staging=NULL,turn_count=0,content_bytes=0 WHERE ${SCOPE}`,
 			).run(...args(scope));
-		cleanParts(db, scope, "position", "1", [], false, budget);
+		deleteHiddenParts(db, scope, budget);
 		if (db.prepare(`SELECT 1 FROM session_transcript_turns WHERE ${KEY} LIMIT 1`).get(...key(scope))) return true;
 		db.prepare(`DELETE FROM session_transcripts WHERE ${SCOPE}`).run(...args(scope));
 		return false;

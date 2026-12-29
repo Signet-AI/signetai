@@ -364,6 +364,9 @@ async function until(done: () => Promise<boolean>) {
 test("a purge finishes a converted session that needs more steps than it may be blocked", async () => {
 	const target = session("many");
 	await seed(target, Array.from({ length: 2400 }, (_, i) => `User: q${i}`).join("\n"));
+	await rows.run(
+		"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000) INSERT INTO session_summaries(id,depth,kind,content,earliest_at,latest_at,created_at,agent_id,session_key) SELECT 'summary-'||i,i,'session','x','2020','2020','2020','agent-a','many' FROM n",
+	);
 	expect(await convert()).toBe("converted");
 	openAccessor();
 	expect(await purgeSessionTranscript({ ...target, changedBy: "test" }, Date.now() + 30_000)).toBe(true);
