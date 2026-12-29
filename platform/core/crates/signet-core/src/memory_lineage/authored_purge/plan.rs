@@ -368,8 +368,8 @@ pub(super) fn build(
                 .entry
                 .premises
                 .iter()
-                .cloned()
                 .filter(|key| affected.contains(&identity(key)))
+                .cloned()
                 .collect();
             if !candidate.entry.unlink.is_empty() {
                 entries.push(candidate.entry);
