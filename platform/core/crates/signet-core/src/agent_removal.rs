@@ -397,6 +397,7 @@ fn begin_purge(
     if running.len() >= 2 {
         return Err(Error::LimitExceeded("capacity".into()));
     }
+    validate_purge_dependencies(tx, agent)?;
     if let Some(status) = purge_status(tx, permit, &ReadAgentPurgePayload { job_id: job.into() })? {
         return retry_purge(tx, permit, status, input.remove_roster);
     }
@@ -1515,30 +1516,100 @@ fn purge_graph_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&
     Ok(None)
 }
 
+const GRAPH_DEPENDENCIES: &[(&str, &str, &str)] = &[
+    (
+        "epistemic_assertions",
+        "epistemic_assertions",
+        "supersedes_assertion_id",
+    ),
+    (
+        "entity_attributes",
+        "epistemic_assertions",
+        "claim_attribute_id",
+    ),
+    ("entity_aspects", "entity_attributes", "aspect_id"),
+    ("entity_aspects", "entity_dependencies", "aspect_id"),
+    ("entities", "entity_aliases", "entity_id"),
+    ("entities", "entity_aspects", "entity_id"),
+    ("entities", "epistemic_assertions", "subject_entity_id"),
+    ("entities", "entity_dependencies", "source_entity_id"),
+    ("entities", "entity_dependencies", "target_entity_id"),
+    ("entities", "task_meta", "entity_id"),
+];
+
+fn validate_purge_dependencies(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
+    let args = [agent.into()];
+    for (query, reason) in [
+        (
+            "SELECT 1 FROM api_keys p JOIN api_keys c ON c.parent_key_id=p.id WHERE p.agent_id=?1 AND c.agent_id IS NOT ?1 LIMIT 1",
+            "another agent's credential depends on this agent",
+        ),
+        (
+            "WITH RECURSIVE rooted(id) AS (SELECT k.id FROM api_keys k WHERE k.agent_id=?1 AND NOT EXISTS (SELECT 1 FROM api_keys p WHERE p.id=k.parent_key_id AND p.agent_id=?1) UNION SELECT k.id FROM api_keys k JOIN rooted p ON p.id=k.parent_key_id WHERE k.agent_id=?1) SELECT 1 FROM api_keys k WHERE k.agent_id=?1 AND k.id NOT IN (SELECT id FROM rooted) LIMIT 1",
+            "credential ancestry contains a cycle",
+        ),
+        (
+            "SELECT 1 FROM import_admission_ledger l JOIN import_admission_ledger p ON (p.key=l.key OR p.original_path=l.original_path) WHERE l.agent_id=?1 AND p.agent_id IS NOT ?1 LIMIT 1",
+            "a managed import original is shared with another agent",
+        ),
+        (
+            "SELECT 1 FROM source_import_files f JOIN source_import_files p ON p.managed_path=f.managed_path WHERE f.agent_id=?1 AND f.managed_path<>'' AND p.agent_id IS NOT ?1 LIMIT 1",
+            "a managed import file is shared with another agent",
+        ),
+        (
+            "SELECT 1 FROM source_import_files f JOIN source_import_chunks c ON c.file_id=f.id WHERE f.agent_id=?1 AND c.agent_id IS NOT ?1 UNION ALL SELECT 1 FROM source_import_files f JOIN source_import_records r ON r.file_id=f.id WHERE f.agent_id=?1 AND r.agent_id IS NOT ?1 UNION ALL SELECT 1 FROM source_import_jobs j JOIN source_import_files f ON f.job_id=j.id WHERE j.agent_id=?1 AND f.agent_id IS NOT ?1 UNION ALL SELECT 1 FROM source_import_jobs j JOIN source_import_records r ON r.job_id=j.id WHERE j.agent_id=?1 AND r.agent_id IS NOT ?1 LIMIT 1",
+            "an import has a dependency owned by another agent",
+        ),
+        (
+            "SELECT 1 FROM dreaming_passes p JOIN dreaming_pass_classification_epochs e ON e.pass_id=p.id WHERE (p.agent_id=?1 AND e.agent_id IS NOT ?1) OR (e.agent_id=?1 AND p.agent_id IS NOT ?1) LIMIT 1",
+            "a Dreaming pass is shared with another agent",
+        ),
+        (
+            "WITH captures AS (SELECT COALESCE(NULLIF(trim(session_key),''),trim(session_id)) AS key FROM transcript_capture_jobs WHERE agent_id=?1), canonical AS (SELECT CASE WHEN key GLOB 'session:*' THEN substr(key,9) ELSE key END AS key FROM captures) SELECT 1 FROM canonical WHERE key IS NULL OR key='' OR key GLOB 'session:*' OR length(CAST(key AS BLOB))>4096 LIMIT 1",
+            "a transcript capture has no canonical session",
+        ),
+    ] {
+        if !tx.query(query, Params::Positional(&args))?.is_empty() {
+            return Err(Error::Conflict(format!("Agent purge blocked: {reason}")));
+        }
+    }
+    let external = crate::memory_lineage::EXTERNAL_SOURCE_FILE_PROJECTION;
+    if !tx.query(
+        &format!("SELECT 1 FROM memory_artifacts a WHERE a.agent_id=?1 AND a.source_kind<>'board_post'
+         AND NOT (a.source_id IS NOT NULL AND ({external})) AND NOT (
+           a.source_kind IN ('transcript','summary','compaction','manifest') AND EXISTS(
+             SELECT 1 FROM (
+               SELECT session_key FROM session_transcripts WHERE agent_id=?1
+               UNION ALL SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete'
+             ) s WHERE (s.session_key=COALESCE(NULLIF(a.session_key,''),a.session_id)
+              OR s.session_key='session:'||COALESCE(NULLIF(a.session_key,''),a.session_id)
+              OR 'session:'||s.session_key=COALESCE(NULLIF(a.session_key,''),a.session_id))
+           )) LIMIT 1"),
+        Params::Positional(&args),
+    )?.is_empty() {
+        return Err(Error::Conflict("Agent purge blocked: a memory artifact has no source or transcript owner".into()));
+    }
+    for &(parent, child, column) in GRAPH_DEPENDENCIES {
+        if !tx.query(
+            &format!("SELECT 1 FROM {parent} p JOIN {child} c ON c.{column}=p.id WHERE p.agent_id=?1 AND c.agent_id IS NOT ?1 LIMIT 1"),
+            Params::Positional(&args),
+        )?.is_empty() {
+            return Err(Error::Conflict("Agent purge blocked: another agent's graph depends on this agent".into()));
+        }
+    }
+    Ok(())
+}
+
 fn require_no_foreign_graph_dependents(
     tx: &mut Tx<'_>,
     parent: &str,
     agent: &str,
     id: &str,
 ) -> Result<()> {
-    let edges: &[(&str, &str)] = match parent {
-        "epistemic_assertions" => &[("epistemic_assertions", "supersedes_assertion_id")],
-        "entity_attributes" => &[("epistemic_assertions", "claim_attribute_id")],
-        "entity_aspects" => &[
-            ("entity_attributes", "aspect_id"),
-            ("entity_dependencies", "aspect_id"),
-        ],
-        "entities" => &[
-            ("entity_aliases", "entity_id"),
-            ("entity_aspects", "entity_id"),
-            ("epistemic_assertions", "subject_entity_id"),
-            ("entity_dependencies", "source_entity_id"),
-            ("entity_dependencies", "target_entity_id"),
-            ("task_meta", "entity_id"),
-        ],
-        _ => return Err(Error::AuthorityChanged),
-    };
-    for (table, column) in edges {
+    for &(_, table, column) in GRAPH_DEPENDENCIES
+        .iter()
+        .filter(|(name, _, _)| *name == parent)
+    {
         if !tx
             .query(
                 &format!("SELECT 1 FROM {table} WHERE {column}=?1 AND agent_id IS NOT ?2 LIMIT 1"),

@@ -22,6 +22,8 @@ function purgeError(error: unknown): unknown {
 			case "AUTHORITY_CHANGED":
 				return new IdentityError(409, "purge_retry_conflict");
 			case "CONFLICT":
+				if (error.message.startsWith("Agent purge blocked:"))
+					return new IdentityError(409, "purge_precondition", error.message);
 				for (const reason of ["protected_agent", "purge_requires_archive", "purge_already_admitted"]) {
 					if (error.message.includes(reason)) return new IdentityError(409, reason);
 				}
