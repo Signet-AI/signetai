@@ -55,7 +55,7 @@ import type {
 	writeSessionTranscriptRow,
 } from "../../transcripts/store/session-transcripts";
 import { purgeSourceBatchInTx } from "../../sources/lifecycle/purge-tx";
-import { commitTranscriptImportBatchInTx } from "../../transcripts/import/commit";
+import { commitTranscriptImportOwned } from "../../transcripts/import/commit";
 import { applyVectorRepairBatch } from "../../embeddings/vectors/repair-owner";
 import { MigrationControlBoundary } from "../maintenance/workspace-writer-barrier";
 import { requireWriteProject } from "../../memory/write-project";
@@ -310,9 +310,12 @@ async function executeInlineOwnerRequest(
 		});
 	}
 	if (request.kind === "transcript_bulk_commit") {
-		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			return commitTranscriptImportBatchInTx(db as never, request.input);
-		});
+		return await commitTranscriptImportOwned(request.input, (operation) =>
+			invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
+				if (!("exec" in db)) throw new Error("Transcript import requires owner write access");
+				return operation(db);
+			}),
+		);
 	}
 	if (request.kind === "source_purge")
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {

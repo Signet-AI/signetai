@@ -99,7 +99,7 @@ import {
 } from "../../sources/lifecycle/artifact-graph";
 import { purgeSourceBatchInTx } from "../../sources/lifecycle/purge-tx";
 import { applySourceSnapshotImportInTx } from "../../sources/lifecycle/snapshots";
-import { commitTranscriptImportBatchInTx } from "../../transcripts/import/commit";
+import { commitTranscriptImportOwned } from "../../transcripts/import/commit";
 import { applyVectorRepairBatch, VectorRepairAbortError } from "../../embeddings/vectors/repair-owner";
 
 interface SqliteRunResult {
@@ -770,15 +770,9 @@ export function runDbOwnerWorker(): void {
 		request: Extract<DbOwnerJob["request"], { readonly kind: "transcript_bulk_commit" }>,
 		context: JobExecutionContext,
 	): unknown {
-		db.exec("BEGIN IMMEDIATE");
-		try {
-			const result = commitTranscriptImportBatchInTx(db as never, request.input);
-			commit(context);
-			return result;
-		} catch (error) {
-			rollbackActiveTransaction(db, error);
-			throw error;
-		}
+		return commitTranscriptImportOwned(request.input, (operation) =>
+			withBusyRetry(() => operation(db as never), context),
+		);
 	}
 
 	function executeSourceSnapshotImport(

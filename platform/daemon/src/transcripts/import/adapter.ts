@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 export const TRANSCRIPT_IMPORT_LIMITS = {
 	maxRecordsPerBatch: 25,
 	maxCanonicalBatchBytes: 8 * 1024 * 1024,
-	maxRecordBytes: 16 * 1024 * 1024,
+	maxRecordBytes: 80 * 1024 * 1024,
 	maxMessageBytes: 4 * 1024 * 1024,
 	maxMessages: 50_000,
 } as const;
