@@ -463,6 +463,35 @@ describe("DELETE /api/agents/:name", () => {
 		});
 	});
 
+	it("purges 8,500 memories in one admitted job", async () => {
+		await write((db) => {
+			db.prepare("INSERT INTO agents (id,name,created_at,updated_at) VALUES ('large-purge','large-purge',?1,?1)").run(
+				NOW,
+			);
+			db.prepare(`WITH RECURSIVE batch(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM batch WHERE i<8500)
+				INSERT INTO memories (id,agent_id,content,created_at,updated_at)
+				SELECT 'large-'||i,'large-purge','purge fixture '||i,?1,?1 FROM batch`).run(NOW);
+			db.prepare(`INSERT INTO memory_hints (id,memory_id,agent_id,hint,created_at)
+				SELECT 'hint-'||id,id,agent_id,'purge fixture',?1 FROM memories WHERE agent_id='large-purge'`).run(NOW);
+			db.prepare(`INSERT INTO embeddings (id,content_hash,vector,dimensions,source_type,source_id,chunk_text,created_at,agent_id)
+				SELECT 'emb-'||id,id,zeroblob(4),1,'memory',id,'purge fixture',?1,agent_id FROM memories WHERE agent_id='large-purge'`).run(
+				NOW,
+			);
+		});
+		const response = await app.request("/api/agents/large-purge?purge=true", { method: "DELETE" });
+		const body: unknown = await response.json();
+		expect(response.status, JSON.stringify(body)).toBe(200);
+		expect(body).toMatchObject({ purged: true, rows: { memories: 8500 } });
+		expect(
+			await write((db) => db.prepare("SELECT COUNT(*) AS count FROM memories WHERE agent_id='large-purge'").get()),
+		).toEqual({ count: 0 });
+		expect(
+			await write((db) =>
+				db.prepare("SELECT generation,phase FROM agent_purge_progress WHERE agent_id='large-purge'").get(),
+			),
+		).toEqual({ generation: 1, phase: "complete" });
+	}, 240_000);
+
 	it("returns 404 for an unknown agent and refuses the default agent", async () => {
 		expect((await app.request("/api/agents/missing?purge=true", { method: "DELETE" })).status).toBe(404);
 		expect((await app.request("/api/agents/default?purge=true", { method: "DELETE" })).status).toBe(400);

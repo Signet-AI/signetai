@@ -1,7 +1,34 @@
 import { randomUUID } from "node:crypto";
 import type { AgentRemovalResult as NativeRemovalResult, DomainWriteHeader } from "@signet/core-binding";
 import { isolationPrincipal, type Principal } from "../../auth/principal";
-import { getDbOwner } from "../../db/owner/runtime";
+import { dbOwnerQuery, getDbOwner } from "../../db/owner/runtime";
+
+export async function retiredAgentPurgeTarget(agentId: string): Promise<boolean> {
+	const row = await dbOwnerQuery<{ readonly id: string } | null>(
+		{
+			sql: `SELECT p.agent_id AS id FROM agent_purge_progress p LEFT JOIN org_jobs j ON j.id=p.job_id
+			 WHERE p.agent_id=?1 AND p.phase<>'complete' AND (p.job_id='legacy-archive:'||?1
+			 OR (j.kind='agent_purge' AND json_extract(j.params_json,'$.agentId')=?1 AND json_extract(j.params_json,'$.rosterAlreadyRemoved')=1))`,
+			params: [agentId],
+			result: "get",
+		},
+		{ operation: "agent.retiredPurgeTarget", lane: "read", deadlineMs: 5_000 },
+	);
+	return Boolean(row);
+}
+
+export async function isAgentWriteFenced(agentId: string): Promise<boolean> {
+	if (!agentId) return true;
+	const row = await dbOwnerQuery<{ readonly agent_id: string } | null>(
+		{ sql: "SELECT agent_id FROM agent_write_fence WHERE agent_id=? LIMIT 1", params: [agentId], result: "get" },
+		{ operation: "agent.writeFence", lane: "read", deadlineMs: 5_000 },
+	);
+	return Boolean(row);
+}
+
+export function isAgentWriteFenceError(error: unknown): boolean {
+	return error instanceof Error && error.message.includes("agent_write_fenced");
+}
 
 export function agentScope(agentId: string) {
 	return { agentId, project: null, compartmentId: null, sessionKey: null };

@@ -77,6 +77,47 @@ test("an unsupervised daemon converts and reverts in process without a restart",
 	expect(daemon.child).toBeUndefined();
 }, 600_000);
 
+test("conversion preserves evidence for a legacy-removed agent without recreating it", async () => {
+	const daemon = await personalDaemon();
+	try {
+		const retired = ["retired-conversion-fixture", "organization"];
+		for (const agentId of retired) {
+			success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create agent");
+			success(
+				await request(daemon.origin, "/api/memory/remember", {}, "POST", {
+					agentId,
+					content: `Archived conversion fixture for ${agentId}.`,
+				}),
+				"remember",
+			);
+			success(await request(daemon.origin, `/api/agents/${agentId}`, {}, "DELETE"), "archive agent");
+		}
+		const snapshot = await manualSnapshot(daemon);
+		const preparation = await socketRequest(daemon, "/api/org/convert/prepare", "POST", { snapshot });
+		expect(preparation.status, bodyText(preparation)).toBe(200);
+		const prepared = record(preparation.body);
+		const committed = await socketRequest(daemon, `/api/org/convert/${String(prepared.jobId)}/commit`, "POST", {
+			setupToken: prepared.setupToken,
+			organizationName: "Retired Agent Fixture",
+			admin: { username: "alice", displayName: "Alice", password },
+		});
+		expect(committed.status, bodyText(committed)).toBe(200);
+		const db = new Database(resolveWorkspaceLayout(daemon.workspace).database, { readonly: true });
+		try {
+			for (const agentId of retired) {
+				expect(db.query("SELECT id FROM agents WHERE id=?").get(agentId)).toBeNull();
+				expect(db.query("SELECT visibility FROM memories WHERE agent_id=?").all(agentId)).toEqual([
+					{ visibility: "archived" },
+				]);
+			}
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 120_000);
+
 function cookies(reply: Reply): string {
 	return reply.headers
 		.getSetCookie()

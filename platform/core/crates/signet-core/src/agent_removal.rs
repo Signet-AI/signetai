@@ -14,6 +14,8 @@ use crate::memory_heads::{
 use crate::{Error, Params, Result, Value};
 
 const OWNED_RELATIONS: &str = "agent_id=?1 OR (agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))";
+const MANAGED_IMPORT_PROJECTION: &str =
+    "source_id IS NOT NULL AND source_kind GLOB 'source_import_*'";
 
 const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
     ("fts_shard_keys", "fts_shard_keys", "agent_id=?1"),
@@ -42,6 +44,46 @@ const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
     ("memories", "memories", "agent_id=?1"),
     ("session_transcripts", "session_transcripts", "agent_id=?1"),
     ("agents", "agents", "id=?1"),
+    (
+        "hook_transcript_uploads",
+        "hook_transcript_uploads",
+        "agent_id=?1",
+    ),
+    (
+        "hook_transcript_receipts",
+        "hook_transcript_receipts",
+        "agent_id=?1",
+    ),
+    (
+        "memory_jobs",
+        "memory_jobs",
+        "memory_id IN (SELECT id FROM memories WHERE agent_id=?1)",
+    ),
+    (
+        "memory_entity_mentions",
+        "memory_entity_mentions",
+        "agent_id=?1 OR memory_id IN (SELECT id FROM memories WHERE agent_id=?1) OR entity_id IN (SELECT id FROM entities WHERE agent_id=?1)",
+    ),
+    (
+        "session_summary_children",
+        "session_summary_children",
+        "parent_id IN (SELECT id FROM session_summaries WHERE agent_id=?1) OR child_id IN (SELECT id FROM session_summaries WHERE agent_id=?1)",
+    ),
+    (
+        "session_summary_memories",
+        "session_summary_memories",
+        "summary_id IN (SELECT id FROM session_summaries WHERE agent_id=?1) OR memory_id IN (SELECT id FROM memories WHERE agent_id=?1)",
+    ),
+    (
+        "document_memories",
+        "document_memories",
+        "document_id IN (SELECT id FROM documents WHERE agent_id=?1) OR memory_id IN (SELECT id FROM memories WHERE agent_id=?1)",
+    ),
+    (
+        "legacy_markdown_chunks",
+        "legacy_markdown_chunks",
+        "memory_id IN (SELECT id FROM memories WHERE agent_id=?1)",
+    ),
 ];
 
 fn agent_only<'a>(permit: &'a Permit<'_>) -> Result<&'a str> {
@@ -308,10 +350,16 @@ fn authorize_begin(tx: &mut Tx<'_>, permit: &Permit, input: &BeginAgentPurgePayl
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
     let fenced = tx.query(
-        "SELECT job_id FROM agent_purge_progress WHERE agent_id=?",
+        "SELECT job_id,phase FROM agent_purge_progress WHERE agent_id=?",
         Params::Positional(&[agent.into()]),
     )?;
     if let Some(job) = fenced.first("job_id").and_then(Value::as_str) {
+        if input.remove_roster
+            && job == format!("legacy-archive:{agent}")
+            && fenced.first("phase").and_then(Value::as_str) == Some("fenced")
+        {
+            return Ok(());
+        }
         if job != input.job_id {
             return Err(Error::Conflict("purge_already_admitted".into()));
         }
@@ -351,12 +399,18 @@ fn begin_purge(
     if running.len() >= 2 {
         return Err(Error::LimitExceeded("capacity".into()));
     }
+    validate_purge_dependencies(tx, agent)?;
     if let Some(status) = purge_status(tx, permit, &ReadAgentPurgePayload { job_id: job.into() })? {
         return retry_purge(tx, permit, status, input.remove_roster);
     }
-    install_fence(tx, agent, job, now)?;
-    let plan =
-        serde_json::json!({ "agentId": agent, "removeRoster": input.remove_roster }).to_string();
+    let legacy = tx.execute(
+        "UPDATE agent_purge_progress SET job_id=?2,updated_at=?3 WHERE agent_id=?1 AND job_id='legacy-archive:'||?1 AND phase='fenced'",
+        Params::Positional(&[agent.into(), job.into(), now.into()]),
+    )?.changes == 1;
+    if !legacy {
+        install_fence(tx, agent, job, now)?;
+    }
+    let plan = serde_json::json!({ "agentId": agent, "removeRoster": input.remove_roster, "rosterAlreadyRemoved": legacy }).to_string();
     tx.execute(
         "INSERT INTO org_jobs(id,kind,status,created_by,params_json,progress_json,created_at,started_at)
          VALUES (?1,'agent_purge','running',?2,?3,'{}',?4,?4)",
@@ -387,14 +441,13 @@ fn retry_purge(
         return Err(Error::Conflict("purge_already_admitted".into()));
     }
     let agent = agent_only(permit)?;
-    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
     let job = status.job_id.as_str();
     let plan = tx.query(
-        "UPDATE org_jobs SET status='running',error=NULL,finished_at=NULL,started_at=?5
-         WHERE id=?1 AND kind='agent_purge' AND status='incomplete' AND created_by IS ?2
-           AND json_extract(params_json,'$.agentId')=?3 AND json_extract(params_json,'$.removeRoster')=?4
+        "UPDATE org_jobs SET status='running',error=NULL,finished_at=NULL,started_at=?4
+         WHERE id=?1 AND kind='agent_purge' AND status='incomplete'
+           AND json_extract(params_json,'$.agentId')=?2 AND json_extract(params_json,'$.removeRoster')=?3
          RETURNING json_extract(progress_json,'$.resumePhase') AS phase",
-        Params::Positional(&[job.into(), actor.user_id().into(), agent.into(), i64::from(remove_roster).into(), permit.now().into()]),
+        Params::Positional(&[job.into(), agent.into(), i64::from(remove_roster).into(), permit.now().into()]),
     )?;
     let saved_phase = plan
         .first("phase")
@@ -537,46 +590,98 @@ fn count_legacy_purge_page(
         Params::Positional(&[job.into()]),
     )?;
     if !captures_counts.is_empty() {
+        let inventory = agent_scoped_inventory(tx)?;
+        let mut tables: Vec<_> = LEGACY_PURGE_COUNTS
+            .iter()
+            .map(|&(name, table, filter)| (name, table, filter, None))
+            .collect();
+        for index in 0..inventory.len() {
+            let table = inventory
+                .value(index, "name")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)?;
+            if !LEGACY_PURGE_COUNTS
+                .iter()
+                .any(|&(name, _, _)| name == table)
+            {
+                tables.push((
+                    table,
+                    table,
+                    "agent_id=?1",
+                    inventory.value(index, "pk").and_then(Value::as_str),
+                ));
+            }
+        }
         let (start, mut after) = match status.cursor.as_deref() {
             None => (0, None),
             Some(cursor) => {
-                let (index, rowid) = cursor
+                let (index, key) = cursor
                     .strip_prefix("legacy-count:")
                     .and_then(|value| value.split_once(':'))
                     .ok_or(Error::AuthorityChanged)?;
                 let index = index
                     .parse::<usize>()
                     .ok()
-                    .filter(|index| *index < LEGACY_PURGE_COUNTS.len())
+                    .filter(|index| *index < tables.len())
                     .ok_or(Error::AuthorityChanged)?;
-                (
-                    index,
-                    Some(rowid.parse::<i64>().map_err(|_| Error::AuthorityChanged)?),
-                )
+                (index, Some(key))
             }
         };
-        for (index, &(name, table, filter)) in LEGACY_PURGE_COUNTS.iter().enumerate().skip(start) {
-            let resume = if after.is_some() {
-                "rowid>?2 AND"
+        for (index, &(name, table, filter, pk)) in tables.iter().enumerate().skip(start) {
+            let quoted = quote_identifier(table);
+            if tx
+                .query(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1",
+                    Params::Positional(&[table.into()]),
+                )?
+                .is_empty()
+            {
+                continue;
+            }
+            let bound = after.take();
+            let (select, order, resume, bound) = if let Some(pk) = pk {
+                let values = (0..pk.split(',').count())
+                    .map(|i| format!("json_extract(?2,'$[{i}]')"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                (
+                    format!("json_array({pk})"),
+                    pk,
+                    format!("({pk})>({values})"),
+                    bound.into(),
+                )
             } else {
-                "?2 IS NULL AND"
+                let value = bound
+                    .map(str::parse::<i64>)
+                    .transpose()
+                    .map_err(|_| Error::AuthorityChanged)?;
+                (
+                    "CAST(_rowid_ AS TEXT)".into(),
+                    "_rowid_",
+                    "_rowid_>?2".into(),
+                    value.into(),
+                )
+            };
+            let resume = if bound == Value::Null {
+                "?2 IS NULL"
+            } else {
+                &resume
             };
             let page = tx.query(
-                &format!("SELECT rowid AS cursor FROM {table} WHERE {resume} ({filter}) ORDER BY rowid LIMIT ?3"),
-                Params::Positional(&[agent.into(), after.take().into(), (i64::from(limit) + 1).into()]),
+                &format!("SELECT {select} AS cursor FROM {quoted} WHERE {resume} AND ({filter}) ORDER BY {order} LIMIT ?3"),
+                Params::Positional(&[agent.into(), bound, (i64::from(limit) + 1).into()]),
             )?;
             let count = page.len().min(limit as usize);
             if count > 0 {
-                let key = format!("$.rows.\"{name}\"");
-                tx.execute(
-                    "UPDATE org_jobs SET progress_json=json_set(COALESCE(progress_json,'{}'),?2,COALESCE(json_extract(progress_json,?2),0)+?3) WHERE id=?1",
-                    Params::Positional(&[job.into(), key.into(), (count as i64).into()]),
-                )?;
+                increment_legacy_count(tx, job, name, count)?;
+                if name == "entity_dependencies" {
+                    increment_legacy_count(tx, job, "entity_dependency_history", count)?;
+                }
             }
             if page.len() > count {
                 let rowid = page
                     .value(count - 1, "cursor")
-                    .and_then(Value::as_i64)
+                    .and_then(Value::as_str)
                     .ok_or(Error::AuthorityChanged)?;
                 return set_progress(
                     tx,
@@ -599,6 +704,16 @@ fn count_legacy_purge_page(
         None,
         None,
     )
+}
+
+fn increment_legacy_count(tx: &mut Tx<'_>, job: &str, name: &str, count: usize) -> Result<()> {
+    tx.execute(
+        "UPDATE org_jobs SET progress_json=json_set(COALESCE(progress_json,'{}'),'$.rows',json_patch(
+           COALESCE(json_extract(progress_json,'$.rows'),'{}'),json_object(?2,
+             COALESCE((SELECT value FROM json_each(progress_json,'$.rows') WHERE key=?2),0)+?3))) WHERE id=?1",
+        Params::Positional(&[job.into(), name.into(), (count as i64).into()]),
+    )?;
+    Ok(())
 }
 
 fn journal_capture_only_erasure(
@@ -757,7 +872,7 @@ fn complete_purge(tx: &mut Tx<'_>, permit: &Permit, status: PurgeStatus) -> Resu
     let agent = agent_only(permit)?;
     require_no_unplanned_artifacts(tx, agent)?;
     let job = tx.query(
-        "UPDATE org_jobs SET status='complete',error=NULL,finished_at=?3 WHERE id=?1 AND status='running' AND kind='agent_purge' AND json_extract(params_json,'$.agentId')=?2 RETURNING json_extract(params_json,'$.removeRoster') AS remove_roster",
+        "UPDATE org_jobs SET status='complete',error=NULL,finished_at=?3 WHERE id=?1 AND status='running' AND kind='agent_purge' AND json_extract(params_json,'$.agentId')=?2 RETURNING json_extract(params_json,'$.removeRoster') AS remove_roster, COALESCE(json_extract(params_json,'$.rosterAlreadyRemoved'),0) AS already_removed",
         Params::Positional(&[status.job_id.as_str().into(), agent.into(), permit.now().into()]),
     )?;
     match job.first("remove_roster").and_then(Value::as_i64) {
@@ -770,7 +885,7 @@ fn complete_purge(tx: &mut Tx<'_>, permit: &Permit, status: PurgeStatus) -> Resu
                     Params::Positional(&[agent.into()]),
                 )?
                 .changes
-                != 1
+                != u64::from(job.first("already_removed").and_then(Value::as_i64) == Some(0))
             {
                 return Err(Error::AuthorityChanged);
             }
@@ -790,22 +905,33 @@ fn complete_purge(tx: &mut Tx<'_>, permit: &Permit, status: PurgeStatus) -> Resu
     )
 }
 
-fn require_only_agent_fence_and_audit(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
+fn quote_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn agent_scoped_inventory(tx: &mut Tx<'_>) -> Result<crate::Rows> {
     let tables = tx.query(
-        "SELECT t.name FROM pragma_table_list t WHERE t.schema='main' AND t.type='table'
-         AND t.name NOT IN ('agent_purge_progress','audit_events')
-         AND EXISTS(SELECT 1 FROM pragma_table_info(t.name) c WHERE c.name='agent_id') LIMIT 513",
+        "SELECT t.name,CASE WHEN t.wr=1 THEN (SELECT group_concat(printf('\"%w\"',name),',') FROM (
+           SELECT name FROM pragma_table_info(t.name) WHERE pk>0 ORDER BY pk
+         )) END AS pk FROM pragma_table_list t WHERE t.schema='main' AND t.type='table'
+         AND t.name NOT IN ('agent_purge_progress','audit_events') AND t.name NOT GLOB 'sqlite_*'
+         AND EXISTS(SELECT 1 FROM pragma_table_info(t.name) c WHERE c.name='agent_id') ORDER BY t.name LIMIT 513",
         Params::None,
     )?;
     if tables.len() > 512 {
         return Err(Error::LimitExceeded("Agent purge scoped inventory".into()));
     }
+    Ok(tables)
+}
+
+fn require_only_agent_fence_and_audit(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
+    let tables = agent_scoped_inventory(tx)?;
     for index in 0..tables.len() {
         let table = tables
             .value(index, "name")
             .and_then(Value::as_str)
             .ok_or(Error::AuthorityChanged)?;
-        let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+        let quoted = quote_identifier(table);
         if !tx
             .query(
                 &format!("SELECT 1 FROM {quoted} WHERE agent_id=? LIMIT 1"),
@@ -1196,6 +1322,28 @@ fn purge_scoped_reference_page(
             );
         }
     }
+    for (table, key) in [
+        ("hook_transcript_chunks", "file_id,generation,byte_offset"),
+        ("hook_transcript_heads", "session_key"),
+        ("hook_transcript_receipts", "id"),
+        ("hook_transcript_uploads", "id"),
+    ] {
+        let removed = tx.execute(
+            &format!("DELETE FROM {table} WHERE agent_id=?1 AND ({key}) IN (SELECT {key} FROM {table} WHERE agent_id=?1 LIMIT ?2)"),
+            Params::Positional(&[agent.into(), i64::from(limit).into()]),
+        )?.changes;
+        if removed != 0 {
+            return set_progress(
+                tx,
+                permit,
+                status,
+                "references",
+                PurgePhase::References,
+                Some(format!("reference:{table}")),
+                None,
+            );
+        }
+    }
     if purge_agent_keys(tx, agent, limit)? {
         return set_progress(
             tx,
@@ -1239,6 +1387,12 @@ fn purge_scoped_reference_page(
             Some(format!("reference:{table}")),
             None,
         );
+    }
+    if tx.execute(
+        &format!("DELETE FROM memory_artifacts WHERE rowid IN (SELECT rowid FROM memory_artifacts WHERE agent_id=?1 AND {MANAGED_IMPORT_PROJECTION} LIMIT ?2)"),
+        Params::Positional(&[agent.into(), i64::from(limit).into()]),
+    )?.changes != 0 {
+        return set_progress(tx, permit, status, "references", PurgePhase::References, Some("reference:memory_artifacts".into()), None);
     }
     if tx.fts_purge_agent_page(agent, limit)? {
         return set_progress(
@@ -1370,30 +1524,100 @@ fn purge_graph_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&
     Ok(None)
 }
 
+const GRAPH_DEPENDENCIES: &[(&str, &str, &str)] = &[
+    (
+        "epistemic_assertions",
+        "epistemic_assertions",
+        "supersedes_assertion_id",
+    ),
+    (
+        "entity_attributes",
+        "epistemic_assertions",
+        "claim_attribute_id",
+    ),
+    ("entity_aspects", "entity_attributes", "aspect_id"),
+    ("entity_aspects", "entity_dependencies", "aspect_id"),
+    ("entities", "entity_aliases", "entity_id"),
+    ("entities", "entity_aspects", "entity_id"),
+    ("entities", "epistemic_assertions", "subject_entity_id"),
+    ("entities", "entity_dependencies", "source_entity_id"),
+    ("entities", "entity_dependencies", "target_entity_id"),
+    ("entities", "task_meta", "entity_id"),
+];
+
+fn validate_purge_dependencies(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
+    let args = [agent.into()];
+    for (query, reason) in [
+        (
+            "SELECT 1 FROM api_keys p JOIN api_keys c ON c.parent_key_id=p.id WHERE p.agent_id=?1 AND c.agent_id IS NOT ?1 LIMIT 1",
+            "another agent's credential depends on this agent",
+        ),
+        (
+            "WITH RECURSIVE rooted(id) AS (SELECT k.id FROM api_keys k WHERE k.agent_id=?1 AND NOT EXISTS (SELECT 1 FROM api_keys p WHERE p.id=k.parent_key_id AND p.agent_id=?1) UNION SELECT k.id FROM api_keys k JOIN rooted p ON p.id=k.parent_key_id WHERE k.agent_id=?1) SELECT 1 FROM api_keys k WHERE k.agent_id=?1 AND k.id NOT IN (SELECT id FROM rooted) LIMIT 1",
+            "credential ancestry contains a cycle",
+        ),
+        (
+            "SELECT 1 FROM import_admission_ledger l JOIN import_admission_ledger p ON (p.key=l.key OR p.original_path=l.original_path) WHERE l.agent_id=?1 AND p.agent_id IS NOT ?1 LIMIT 1",
+            "a managed import original is shared with another agent",
+        ),
+        (
+            "SELECT 1 FROM source_import_files f JOIN source_import_files p ON p.managed_path=f.managed_path WHERE f.agent_id=?1 AND f.managed_path<>'' AND p.agent_id IS NOT ?1 LIMIT 1",
+            "a managed import file is shared with another agent",
+        ),
+        (
+            "SELECT 1 FROM source_import_files f JOIN source_import_chunks c ON c.file_id=f.id WHERE f.agent_id=?1 AND c.agent_id IS NOT ?1 UNION ALL SELECT 1 FROM source_import_files f JOIN source_import_records r ON r.file_id=f.id WHERE f.agent_id=?1 AND r.agent_id IS NOT ?1 UNION ALL SELECT 1 FROM source_import_jobs j JOIN source_import_files f ON f.job_id=j.id WHERE j.agent_id=?1 AND f.agent_id IS NOT ?1 UNION ALL SELECT 1 FROM source_import_jobs j JOIN source_import_records r ON r.job_id=j.id WHERE j.agent_id=?1 AND r.agent_id IS NOT ?1 LIMIT 1",
+            "an import has a dependency owned by another agent",
+        ),
+        (
+            "SELECT 1 FROM dreaming_passes p JOIN dreaming_pass_classification_epochs e ON e.pass_id=p.id WHERE (p.agent_id=?1 AND e.agent_id IS NOT ?1) OR (e.agent_id=?1 AND p.agent_id IS NOT ?1) LIMIT 1",
+            "a Dreaming pass is shared with another agent",
+        ),
+        (
+            "WITH captures AS (SELECT COALESCE(NULLIF(trim(session_key),''),trim(session_id)) AS key FROM transcript_capture_jobs WHERE agent_id=?1), canonical AS (SELECT CASE WHEN key GLOB 'session:*' THEN substr(key,9) ELSE key END AS key FROM captures) SELECT 1 FROM canonical WHERE key IS NULL OR key='' OR key GLOB 'session:*' OR length(CAST(key AS BLOB))>4096 LIMIT 1",
+            "a transcript capture has no canonical session",
+        ),
+    ] {
+        if !tx.query(query, Params::Positional(&args))?.is_empty() {
+            return Err(Error::Conflict(format!("Agent purge blocked: {reason}")));
+        }
+    }
+    let external = crate::memory_lineage::EXTERNAL_SOURCE_FILE_PROJECTION;
+    if !tx.query(
+        &format!("SELECT 1 FROM memory_artifacts a WHERE a.agent_id=?1 AND a.source_kind<>'board_post'
+         AND NOT (a.source_id IS NOT NULL AND ({external})) AND NOT ({MANAGED_IMPORT_PROJECTION}) AND NOT (
+           a.source_kind IN ('transcript','summary','compaction','manifest') AND EXISTS(
+             SELECT 1 FROM (
+               SELECT session_key FROM session_transcripts WHERE agent_id=?1
+               UNION ALL SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete'
+             ) s WHERE (s.session_key=COALESCE(NULLIF(a.session_key,''),a.session_id)
+              OR s.session_key='session:'||COALESCE(NULLIF(a.session_key,''),a.session_id)
+              OR 'session:'||s.session_key=COALESCE(NULLIF(a.session_key,''),a.session_id))
+           )) LIMIT 1"),
+        Params::Positional(&args),
+    )?.is_empty() {
+        return Err(Error::Conflict("Agent purge blocked: a memory artifact has no source or transcript owner".into()));
+    }
+    for &(parent, child, column) in GRAPH_DEPENDENCIES {
+        if !tx.query(
+            &format!("SELECT 1 FROM {parent} p JOIN {child} c ON c.{column}=p.id WHERE p.agent_id=?1 AND c.agent_id IS NOT ?1 LIMIT 1"),
+            Params::Positional(&args),
+        )?.is_empty() {
+            return Err(Error::Conflict("Agent purge blocked: another agent's graph depends on this agent".into()));
+        }
+    }
+    Ok(())
+}
+
 fn require_no_foreign_graph_dependents(
     tx: &mut Tx<'_>,
     parent: &str,
     agent: &str,
     id: &str,
 ) -> Result<()> {
-    let edges: &[(&str, &str)] = match parent {
-        "epistemic_assertions" => &[("epistemic_assertions", "supersedes_assertion_id")],
-        "entity_attributes" => &[("epistemic_assertions", "claim_attribute_id")],
-        "entity_aspects" => &[
-            ("entity_attributes", "aspect_id"),
-            ("entity_dependencies", "aspect_id"),
-        ],
-        "entities" => &[
-            ("entity_aliases", "entity_id"),
-            ("entity_aspects", "entity_id"),
-            ("epistemic_assertions", "subject_entity_id"),
-            ("entity_dependencies", "source_entity_id"),
-            ("entity_dependencies", "target_entity_id"),
-            ("task_meta", "entity_id"),
-        ],
-        _ => return Err(Error::AuthorityChanged),
-    };
-    for (table, column) in edges {
+    for &(_, table, column) in GRAPH_DEPENDENCIES
+        .iter()
+        .filter(|(name, _, _)| *name == parent)
+    {
         if !tx
             .query(
                 &format!("SELECT 1 FROM {table} WHERE {column}=?1 AND agent_id IS NOT ?2 LIMIT 1"),
@@ -1410,40 +1634,81 @@ fn require_no_foreign_graph_dependents(
 }
 
 fn purge_board_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&'static str>> {
-    if !tx.query(
-        "SELECT 1 WHERE EXISTS (
-           SELECT 1 FROM board_threads t JOIN board_posts p ON p.thread_id=t.id
-           WHERE (t.author_agent_id=?1 AND p.author_agent_id<>?1) OR (p.author_agent_id=?1 AND t.author_agent_id<>?1)
-         ) OR EXISTS (
-           SELECT 1 FROM board_posts p JOIN board_projection_recipients r ON r.post_id=p.id
-           WHERE p.author_agent_id=?1 AND r.recipient_agent_id<>?1
-         ) OR EXISTS (
-           SELECT 1 FROM board_topics b JOIN board_threads t ON t.topic_slug=b.slug
-           WHERE b.created_by_agent_id=?1 AND t.author_agent_id<>?1
-         )",
-        Params::Positional(&[agent.into()]),
-    )?.is_empty() {
-        return Err(Error::Conflict("Agent has shared board evidence that requires scoped retirement".into()));
-    }
+    let args = [agent.into(), i64::from(limit).into()];
     for (table, owner) in [
         (
             "memory_artifacts",
-            "agent_id=?1 AND source_kind='board_post'",
+            "source_kind='board_post' AND (agent_id=?1 OR EXISTS(SELECT 1 FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE (p.author_agent_id=?1 OR t.author_agent_id=?1) AND memory_artifacts.source_path='signet-board://thread/'||t.id||'/post/'||p.id))",
         ),
-        ("board_projection_recipients", "recipient_agent_id=?1"),
+        (
+            "board_projection_recipients",
+            "recipient_agent_id=?1 OR EXISTS(SELECT 1 FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.id=post_id AND (p.author_agent_id=?1 OR t.author_agent_id=?1))",
+        ),
         ("board_reads", "agent_id=?1"),
         ("board_notices", "agent_id=?1"),
         (
             "board_thread_tags",
             "thread_id IN (SELECT id FROM board_threads WHERE author_agent_id=?1)",
         ),
-        ("board_posts", "author_agent_id=?1"),
-        ("board_threads", "author_agent_id=?1"),
-        ("board_topics", "created_by_agent_id=?1"),
     ] {
         let changed = tx.execute(
             &format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {owner} LIMIT ?2)"),
-            Params::Positional(&[agent.into(), i64::from(limit).into()]),
+            Params::Positional(&args),
+        )?.changes;
+        if changed != 0 {
+            return Ok(Some(table));
+        }
+    }
+    let posts = tx.query(
+        "DELETE FROM board_posts WHERE rowid IN (SELECT rowid FROM board_posts WHERE author_agent_id=?1 LIMIT ?2) RETURNING thread_id",
+        Params::Positional(&args),
+    )?;
+    if !posts.is_empty() {
+        let threads: std::collections::BTreeSet<_> = (0..posts.len())
+            .map(|index| {
+                posts
+                    .value(index, "thread_id")
+                    .and_then(Value::as_str)
+                    .ok_or(Error::AuthorityChanged)
+            })
+            .collect::<Result<_>>()?;
+        for thread in threads {
+            tx.execute(
+                "UPDATE board_threads SET post_count=(SELECT COUNT(*) FROM board_posts WHERE thread_id=?1),last_post_at=COALESCE((SELECT MAX(created_at) FROM board_posts WHERE thread_id=?1),created_at) WHERE id=?1",
+                Params::Positional(&[thread.into()]),
+            )?;
+        }
+        return Ok(Some("board_posts"));
+    }
+    for (table, owner, empty, redact) in [
+        (
+            "board_threads",
+            "author_agent_id=?1",
+            "NOT EXISTS(SELECT 1 FROM board_posts p WHERE p.thread_id=board_threads.id)",
+            "title='[removed]',author_session_key=NULL,author_harness=NULL,source_message_id=NULL,status='archived',pinned=0",
+        ),
+        (
+            "board_topics",
+            "created_by_agent_id=?1",
+            "NOT EXISTS(SELECT 1 FROM board_threads t WHERE t.topic_slug=board_topics.slug)",
+            "title=NULL,description=NULL",
+        ),
+    ] {
+        let changed = tx.execute(
+            &format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {owner} AND {empty} LIMIT ?2)"),
+            Params::Positional(&args),
+        )?.changes;
+        if changed != 0 {
+            return Ok(Some(table));
+        }
+        let retained = if table == "board_threads" {
+            "title IS NOT '[removed]' OR author_session_key IS NOT NULL OR author_harness IS NOT NULL OR source_message_id IS NOT NULL OR status<>'archived' OR pinned<>0"
+        } else {
+            "title IS NOT NULL OR description IS NOT NULL"
+        };
+        let changed = tx.execute(
+            &format!("UPDATE {table} SET {redact} WHERE rowid IN (SELECT rowid FROM {table} WHERE {owner} AND ({retained}) LIMIT ?2)"),
+            Params::Positional(&args),
         )?.changes;
         if changed != 0 {
             return Ok(Some(table));
@@ -1759,16 +2024,13 @@ pub fn retry_plan(
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
     let rows = tx.query(
-        "SELECT p.job_id,p.phase,j.created_by,json_extract(j.params_json,'$.removeRoster') AS remove_roster
+        "SELECT p.job_id,p.phase,json_extract(j.params_json,'$.removeRoster') AS remove_roster
          FROM agent_purge_progress p JOIN org_jobs j ON j.id=p.job_id
          WHERE p.agent_id=?1 AND j.kind='agent_purge' AND json_extract(j.params_json,'$.agentId')=p.agent_id",
         Params::Positional(&[input.agent_id.as_str().into()]),
     )?;
     if rows.is_empty() {
         return Ok(None);
-    }
-    if rows.first("created_by").and_then(Value::as_str) != actor.user_id() {
-        return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
     Ok(Some(AgentPurgeRetryPlan {
         job_id: rows

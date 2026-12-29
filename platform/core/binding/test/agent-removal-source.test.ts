@@ -78,26 +78,29 @@ test("agent purge drains shared-source projections by page without deleting a pe
 			requestId: "begin",
 			input: { jobId, removeRoster: true },
 		});
-		const next = (stage: number, cursor: string | null) =>
+		let stage = 0;
+		const next = (cursor: string | null) =>
 			domainCall(core, "agent.purgeNext", {
 				...header,
 				actor: { kind: "scheduler" },
-				requestId: `page-${stage}`,
+				requestId: `page-${++stage}`,
 				input: { jobId, generation: 1, page: { limit: 1, cursor } },
 			});
-		expect(next(1, null).phase).toBe("transcripts");
+		let counted = next(null);
+		while (counted.phase === "fenced" && stage < 20) counted = next(counted.cursor);
+		expect(counted.phase).toBe("transcripts");
 		const recovery = "recovery.agentPurgeCheckpoints";
 		const principal = { kind: "workspaceMaintenance", operatorId: "test-recovery", local: true };
 		expect(core.call(recovery, { principal })).toEqual([{ agentId: "victim", jobId, generation: 1, cursor: null }]);
 		expect(() => core.call(recovery, { principal: { ...principal, local: false } })).toThrow();
-		expect(next(2, null).phase).toBe("authoredEvidence");
-		expect(next(3, null).phase).toBe("sources");
+		expect(next(null).phase).toBe("authoredEvidence");
+		expect(next(null).phase).toBe("sources");
 		const rows = () =>
 			db.prepare("SELECT agent_id,source_path FROM memory_artifacts ORDER BY agent_id,source_path").all();
-		const first = next(4, null);
+		const first = next(null);
 		expect(first.cursor).toBe("source:shared-source");
 		expect(rows()).toHaveLength(4);
-		const second = next(5, first.cursor);
+		const second = next(first.cursor);
 		expect(second.cursor).toBe("source:shared-source");
 		expect(rows()).toEqual([
 			{ agent_id: "peer", source_path: "path-a" },
@@ -105,44 +108,60 @@ test("agent purge drains shared-source projections by page without deleting a pe
 			{ agent_id: "victim", source_path: "managed-copy" },
 		]);
 		expect(db.prepare("SELECT id FROM document_import_jobs").all()).toEqual([{ id: "peer-import" }]);
-		expect(next(6, second.cursor)).toMatchObject({ phase: "sources", cursor: null });
-		expect(next(7, null).phase).toBe("references");
-		const firstReference = next(8, null);
+		expect(next(second.cursor)).toMatchObject({ phase: "sources", cursor: null });
+		expect(next(null).phase).toBe("references");
+		const firstReference = next(null);
 		expect(firstReference).toMatchObject({ phase: "references", cursor: "reference:session_extract_cursors" });
 		const readReferences = () =>
 			db.prepare("SELECT agent_id,session_key FROM session_extract_cursors ORDER BY agent_id,session_key").all();
 		expect(readReferences()).toHaveLength(3);
-		const secondReference = next(9, firstReference.cursor);
+		const secondReference = next(firstReference.cursor);
 		expect(readReferences()).toEqual([
 			{ agent_id: "peer", session_key: "path-a" },
 			{ agent_id: "peer", session_key: "path-b" },
 		]);
-		const sourceReference = next(10, secondReference.cursor);
+		const sourceReference = next(secondReference.cursor);
 		expect(sourceReference).toMatchObject({ phase: "references", cursor: "reference:source_lifecycle_state" });
 		expect(db.prepare("SELECT agent_id FROM source_lifecycle_state").all()).toEqual([{ agent_id: "peer" }]);
-		const importReference = next(11, sourceReference.cursor);
+		const importReference = next(sourceReference.cursor);
 		expect(importReference).toMatchObject({ phase: "references", cursor: "reference:imported_source_lifecycle" });
 		expect(db.prepare("SELECT agent_id FROM imported_source_lifecycle").all()).toEqual([{ agent_id: "peer" }]);
-		let stage = 12;
 		let cursor = importReference.cursor;
 		for (const table of Object.keys(checkpoints)) {
 			const peer = db.prepare(`SELECT * FROM ${table} WHERE agent_id='peer'`).all();
-			const checkpoint = next(stage++, cursor);
+			const checkpoint = next(cursor);
 			cursor = checkpoint.cursor;
 			expect(checkpoint).toMatchObject({ phase: "references", cursor: `reference:${table}` });
 			expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual(peer);
 		}
-		const vectorReference = next(stage++, cursor);
+		const vectorReference = next(cursor);
 		expect(vectorReference).toMatchObject({
 			phase: "references",
 			cursor: "reference:embeddings_staging",
 		});
 		expect(db.prepare("SELECT id FROM embeddings_staging").all()).toEqual([{ id: "peer-projection" }]);
-		const boardPost = next(stage++, vectorReference.cursor);
+		const boardPost = next(vectorReference.cursor);
 		expect(boardPost).toMatchObject({ phase: "references", cursor: "reference:board_posts" });
-		expect(next(stage, boardPost.cursor)).toMatchObject({ phase: "references", cursor: "reference:board_threads" });
+		let progress = next(boardPost.cursor);
+		expect(progress).toMatchObject({ phase: "references", cursor: "reference:board_threads" });
 		for (const table of ["board_posts", "board_threads"])
 			expect(db.prepare(`SELECT author_agent_id FROM ${table}`).all()).toEqual([{ author_agent_id: "peer" }]);
+		for (let page = 0; page < 20 && progress.phase !== "complete"; page++) {
+			progress = next(progress.cursor);
+			if (progress.artifacts.length) {
+				domainCall(core, "agent.purgeFinish", {
+					...header,
+					actor: { kind: "scheduler" },
+					requestId: "finish-head",
+					input: { jobId, generation: 1, removedArtifacts: progress.artifacts.map(({ key }) => key) },
+				});
+			}
+		}
+		expect(progress.phase).toBe("complete");
+		expect(rows()).toEqual([
+			{ agent_id: "peer", source_path: "path-a" },
+			{ agent_id: "peer", source_path: "path-b" },
+		]);
 	} finally {
 		core.close();
 	}

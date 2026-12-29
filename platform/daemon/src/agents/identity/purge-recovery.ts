@@ -78,13 +78,10 @@ export function resumeAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: 
 async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () => boolean): Promise<void> {
 	const { agentId, jobId, generation } = checkpoint;
 	let { cursor } = checkpoint;
-	const deadline = Date.now() + 60_000;
 	try {
 		while (!shouldStop()) {
-			const remaining = deadline - Date.now();
-			if (remaining <= 0) throw new Error("Agent purge worker deadline exceeded");
 			const op = "agent.purgeNext";
-			const header = purgeWorkerHeader(agentId, Math.min(5_000, remaining));
+			const header = purgeWorkerHeader(agentId, 5_000);
 			const {
 				phase,
 				cursor: advanced,
@@ -103,6 +100,7 @@ async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () =
 			}
 			if (phase === "failed" || shouldStop()) return;
 			cursor = advanced;
+			const deadline = Date.now() + 60_000;
 			if (phase === "transcripts" && cursor !== null) {
 				const removed = await purgeSessionTranscript(
 					{
