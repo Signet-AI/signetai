@@ -13,6 +13,7 @@ mod v201_artifact_head_freshness;
 mod v202_authority_version;
 mod v203_projection_cursor_generation;
 mod v204_relabel_admission;
+mod v205_transcript_turn_rows;
 
 pub(crate) use v202_authority_version::{
     TRIGGERS_SQL as AUTHORITY_TRIGGERS_SQL, missing_trigger as missing_authority_trigger,
@@ -99,6 +100,7 @@ pub fn schema_constants() -> SchemaConstants {
             "derived_memory_sources",
             "memory_history",
             "relations",
+            "session_transcript_turns",
         ]
         .iter()
         .map(|s| (*s).to_owned())

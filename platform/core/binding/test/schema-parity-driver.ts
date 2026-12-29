@@ -21,7 +21,7 @@ function catalogue(db: Connection): ParityConnection {
 	};
 }
 const inspector = open(":memory:", OPTIONS);
-const addedVersions = [197, 198, 199, 200, 201, 202, 203, 204] as const;
+const addedVersions = [197, 198, 199, 200, 201, 202, 203, 204, 205] as const;
 const artifacts = addedVersions.flatMap((version) => {
 	const migration = inspector.call<{ readonly tables: readonly string[]; readonly indexes: readonly string[] }>(
 		"schema.migration_artifacts",
@@ -33,8 +33,17 @@ inspector.close();
 const owned = new Set([...artifacts, "idx_recovery_embeddings_duplicate"]);
 const addedVersionValues = new Set<string>(addedVersions.map(String));
 const addedColumns = new Map([
-	["transcript_capture_jobs", { column: "lifecycle_token", sql: ", lifecycle_token TEXT NOT NULL DEFAULT ''" }],
-	["embedding_index_state", { column: "projection_cursor_generation", sql: ", projection_cursor_generation INTEGER" }],
+	["transcript_capture_jobs", [", lifecycle_token TEXT NOT NULL DEFAULT ''"]],
+	["embedding_index_state", [", projection_cursor_generation INTEGER"]],
+	[
+		"session_transcripts",
+		[
+			...["turn_storage", "turn_revision", "turn_canceled", "turn_count", "content_bytes"].map(
+				(column) => `, ${column} INTEGER NOT NULL DEFAULT 0`,
+			),
+			", turn_staging TEXT",
+		],
+	],
 ]);
 const artifactFreshness = {
 	current:
@@ -51,12 +60,12 @@ export function referenceCatalog(actual: Catalog): Catalog {
 						.map(([name, table]) => {
 							const added = addedColumns.get(name);
 							if (added) {
-								const index = table.columns.indexOf(added.column);
+								const positions = new Set(added.map((sql) => table.columns.indexOf(sql.split(" ")[1] ?? "")));
 								return [
 									name,
 									{
-										columns: table.columns.filter((_, position) => position !== index),
-										rows: table.rows.map((row) => row.filter((_, position) => position !== index)),
+										columns: table.columns.filter((_, position) => !positions.has(position)),
+										rows: table.rows.map((row) => row.filter((_, position) => !positions.has(position))),
 									},
 								];
 							}
@@ -75,7 +84,10 @@ export function referenceCatalog(actual: Catalog): Catalog {
 				(object) =>
 					!owned.has(object.name) &&
 					!owned.has(object.tbl_name) &&
-					!(object.type === "trigger" && /^(authority_version|org_job_events)_/.test(object.name)),
+					!(
+						object.type === "trigger" &&
+						/^(authority_version|org_job_events|session_transcript_turns_restrict)_/.test(object.name)
+					),
 			)
 			.map((object) => {
 				if (object.name === "memory_artifacts_head_freshness_au")
@@ -84,7 +96,9 @@ export function referenceCatalog(actual: Catalog): Catalog {
 						sql: object.sql?.replace(artifactFreshness.current, artifactFreshness.reference) ?? null,
 					};
 				const added = object.type === "table" ? addedColumns.get(object.name) : undefined;
-				return added ? { ...object, sql: object.sql?.replace(added.sql, "") ?? null } : object;
+				return added
+					? { ...object, sql: added.reduce((sql, declaration) => sql?.replace(declaration, "") ?? null, object.sql) }
+					: object;
 			}),
 		...(data === undefined ? {} : { data }),
 	};

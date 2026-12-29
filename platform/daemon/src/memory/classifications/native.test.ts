@@ -223,6 +223,30 @@ function count(db: Db, sql: string, ...args: string[]): number {
 const memory = (id: string, agentId: string): ClassificationTarget => ({ kind: "memory", id, agentId });
 
 describe("classification transitions", () => {
+	test("session classification moves only that agent's turn parts", () => {
+		const { handle, db } = workspace();
+		const id = create(handle);
+		db.exec(`
+			INSERT INTO session_transcripts(agent_id,session_key,content,created_at,turn_storage)
+			VALUES ('agent-a','shared','','now',1),('agent-b','shared','','now',1);
+			INSERT INTO session_transcript_turns(id,agent_id,session_key,position,part,revision,content)
+			VALUES (1,'agent-a','shared',x'80',0,0,'one'),(2,'agent-a','shared',x'80',1,0,'two'),
+			       (3,'agent-b','shared',x'80',0,0,'other');
+		`);
+		const target = { kind: "session", id: "shared", agentId: "agent-a" } as const;
+		expect(drive(handle, enqueue(handle, carol, id, target), target.agentId)).toBe("complete");
+		expect(labels(db, "session_transcript_turns", "1")).toEqual([id]);
+		expect(labels(db, "session_transcript_turns", "2")).toEqual([id]);
+		expect(labels(db, "session_transcript_turns", "3")).toEqual([]);
+		expect(() => db.exec("UPDATE session_transcript_turns SET compartment_id=NULL WHERE id=1")).toThrow();
+		expect(() =>
+			db.exec("DELETE FROM session_transcripts WHERE agent_id='agent-a' AND session_key='shared'"),
+		).toThrow();
+		db.exec(
+			"DELETE FROM session_transcript_turns WHERE agent_id='agent-a' AND session_key='shared'; DELETE FROM session_transcripts WHERE agent_id='agent-a' AND session_key='shared'",
+		);
+		expect(db.prepare("SELECT id FROM session_transcript_turns ORDER BY id").all()).toEqual([{ id: 3 }]);
+	});
 	test("a costly classification fence yields before its row cap and resumes from committed progress", () => {
 		const { handle, db } = workspace();
 		const rowCount = 300;
