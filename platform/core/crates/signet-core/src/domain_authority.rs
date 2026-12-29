@@ -53,6 +53,7 @@ pub struct Permit<'a> {
     request_id: Option<String>,
     continuation_use: ContinuationUse,
     transcript_purge: bool,
+    authored_purge_plan: bool,
 }
 
 #[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -68,6 +69,13 @@ struct MemoryObjectReceipt {
 }
 
 impl Permit<'_> {
+    pub(crate) fn uses_authored_purge_plan(&self) -> bool {
+        self.authored_purge_plan
+    }
+    pub(crate) fn authored_purge_row(mut self) -> Self {
+        self.authored_purge_plan = true;
+        self
+    }
     pub(crate) fn transcript_purge(&self) -> bool {
         self.transcript_purge
     }
@@ -233,6 +241,7 @@ fn scoped_permit<'a>(
         request_id: None,
         continuation_use: ContinuationUse::Live,
         transcript_purge: false,
+        authored_purge_plan: false,
     }
 }
 
@@ -718,7 +727,9 @@ fn authorize_write(
                 DomainPolicy::Local if authority.local() => IsolationPermission::Admin,
                 _ => return Err(Error::Isolation(IsolationErrorCode::Permission)),
             };
-            require_permission(&authority, permission)?;
+            if op != DomainOperation::PurgeAuthoredMemoryPage {
+                require_permission(&authority, permission)?;
+            }
             if let DomainTarget::Memory { agent_id, project } = &header.target {
                 let (id, successor) =
                     objects.ok_or_else(|| invalid("Operation does not accept a memory target"))?;
@@ -771,8 +782,9 @@ fn authorize_write(
                     require_agent_in_tx(tx, &authority, &scope.agent_id)?;
                     require_writable_agent_in_tx(tx, scope)?;
                     require_audience_in_tx(tx, &authority, scope)?;
-                } else if authority.bound_agent_id().is_some()
-                    || authority.allowed_projects().is_some()
+                } else if op != DomainOperation::PurgeAuthoredMemoryPage
+                    && (authority.bound_agent_id().is_some()
+                        || authority.allowed_projects().is_some())
                 {
                     return Err(Error::Isolation(IsolationErrorCode::Permission));
                 }

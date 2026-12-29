@@ -50,6 +50,7 @@ export interface DomainParentResponses {
 	readonly "lineage.deleteSource": Wire.DomainProgress;
 	readonly "lineage.detachTranscript": Wire.DomainProgress;
 	readonly "memory.purge": Wire.ChangedRows;
+	readonly "memory.purgeAuthoredPage": Wire.AuthoredPurgeProgress;
 	readonly "memory.purgeCold": Wire.ChangedRows;
 	readonly "lineage.purgeSummary": Wire.ChangedRows;
 	readonly "head.finalizeDreaming": Wire.HeadRevision | null;

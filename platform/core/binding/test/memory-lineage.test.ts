@@ -543,6 +543,86 @@ test("temporal lineage normalizes timestamps and rolls back a rejected range", (
 	}
 });
 
+test("authored purge rejects a foreign job target and erases only the admitted agent's projections", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(
+			"DROP TABLE vec_embeddings; CREATE VIRTUAL TABLE vec_embeddings USING vec0(id TEXT PRIMARY KEY,embedding FLOAT[3] distance_metric=cosine)",
+		);
+		const vector = new Float32Array([1, 0, 0]);
+		for (const agent of ["writer", "neighbor"]) {
+			const id = `${agent}-authored`;
+			db.prepare("INSERT INTO agents(id,created_at,updated_at) VALUES(?,?,?)").run(agent, now, now);
+			db.prepare("INSERT INTO memories(id,content,agent_id,project,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(
+				id,
+				`${agent} authoredsentinel`,
+				agent,
+				"alpha",
+				now,
+				now,
+			);
+			db.prepare("INSERT INTO memory_hints(id,memory_id,agent_id,hint,created_at) VALUES(?,?,?,'hint',?)").run(
+				id,
+				id,
+				agent,
+				now,
+			);
+			db.prepare(
+				"INSERT INTO memory_history(id,memory_id,agent_id,event,changed_by,created_at) VALUES(?,?,?,'created','fixture',?)",
+			).run(id, id, agent, now);
+			db.prepare(
+				"INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved) VALUES(?,?,?,?,?,?,?,'fixture','{}',1)",
+			).run(id, id, "cold", agent, "alpha", now, now);
+			db.prepare(
+				"INSERT INTO embeddings(id,source_id,content_hash,agent_id,source_type,dimensions,vector,created_at,chunk_text) VALUES(?,?,?,?,'memory',3,?,?,'')",
+			).run(id, id, id, agent, vector, now);
+			db.prepare("INSERT INTO vec_embeddings VALUES(?,?)").run(id, vector);
+			db.prepare("UPDATE agents SET archived_at=? WHERE id=?").run(now, agent);
+		}
+		db.prepare(
+			"INSERT INTO org_jobs(id,kind,status,params_json,created_at) VALUES('authored-job','agent_purge','running',?,?)",
+		).run(JSON.stringify({ agentId: "writer", runtimeId: "owned-runtime" }), now);
+		const purge = (agentId: string, requestId: string, runtimeId = "owned-runtime") =>
+			domainCall(handle, "memory.purgeAuthoredPage", {
+				...header(agentId),
+				requestId,
+				target: { kind: "agent", scope: { agentId, project: null, compartmentId: null, sessionKey: null } },
+				input: {
+					authorUserId: null,
+					classificationId: null,
+					jobId: "authored-job",
+					runtimeId,
+					page: { limit: 1, cursor: null },
+				},
+			});
+		expect(() => purge("neighbor", "wrong-agent")).toThrow("AUTHORITY_CHANGED");
+		expect(() => purge("writer", "wrong-runtime", "other-runtime")).toThrow("AUTHORITY_CHANGED");
+		for (const table of ["memories", "memories_cold", "memory_hints", "memory_history", "embeddings"]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table} ORDER BY agent_id`).all()).toEqual([
+				{ agent_id: "neighbor" },
+				{ agent_id: "writer" },
+			]);
+		}
+		const page = purge("writer", "first-page");
+		expect(page).toMatchObject({
+			counts: { memories: 1 },
+			progress: { changed: 1, complete: false, cursor: "writer" },
+		});
+		expect(purge("writer", "first-page")).toEqual(page);
+		expect(purge("writer", "next-page")).toMatchObject({ progress: { complete: true, cursor: null } });
+		for (const table of ["memories", "memories_cold", "memory_hints", "memory_history", "embeddings"]) {
+			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+		}
+		expect(db.prepare("SELECT id FROM vec_embeddings").all()).toEqual([{ id: "neighbor-authored" }]);
+		expect(db.prepare("SELECT content FROM memories_fts WHERE memories_fts MATCH 'authoredsentinel'").all()).toEqual([
+			{ content: "neighbor authoredsentinel" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("cold-only memory purge removes linked projections without touching other agents", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

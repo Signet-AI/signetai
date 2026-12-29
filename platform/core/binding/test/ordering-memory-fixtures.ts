@@ -23,6 +23,18 @@ export function memoryFixtures({ handle, now }: Context): Fixtures {
 		)
 		.run(lineageMemory, now);
 	return {
+		"memory.purgeAuthoredPage": () => {
+			handle
+				.connection()
+				.prepare(
+					"INSERT INTO memories(id,type,content,agent_id,author_user_id,created_at,updated_at) VALUES('ordering-authored','fact','authored fixture','fixture','ordering-author',?,?)",
+				)
+				.run(now, now);
+			return payload({
+				op: "memory.purgeAuthoredPage",
+				input: { authorUserId: "ordering-author", classificationId: null, page },
+			});
+		},
 		"memory.saveAggregate": () =>
 			payload({
 				op: "memory.saveAggregate",

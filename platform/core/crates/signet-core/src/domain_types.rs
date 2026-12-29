@@ -1235,6 +1235,16 @@ pub struct AuthoredPurgeProgress {
     pub counts: AuthoredPurgeCounts,
     pub blocked: bool,
     pub hidden_material_remains: bool,
+    pub source_structures: Vec<AuthoredPurgeSourceStructure>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthoredPurgeSourceStructure {
+    pub agent_id: String,
+    pub source_id: String,
+    pub source_path: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

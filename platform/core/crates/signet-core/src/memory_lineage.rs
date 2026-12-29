@@ -8,6 +8,7 @@ use crate::isolation_contract::IsolationErrorCode;
 use crate::{Error, Params, Value};
 
 pub(crate) mod aggregate;
+mod authored_purge;
 pub(crate) mod session_telemetry;
 
 fn not_found() -> Error {
@@ -168,6 +169,19 @@ fn erase_cold(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> Result
     purge_orphaned_memory(tx, permit, &input.id)?;
     crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
     Ok(removed)
+}
+
+fn purge_cold_archive(tx: &mut Tx<'_>, permit: &Permit, archive_id: &str) -> Result<ChangedRows> {
+    let scope = permit.scope()?;
+    let removed = tx.query("DELETE FROM memories_cold WHERE archive_id=? AND agent_id=? AND project IS ? AND compartment_id IS ? AND provenance_resolved=1 RETURNING memory_id",
+        Params::Positional(&[archive_id.into(),scope.agent_id.as_str().into(),scope.project.as_deref().into(),scope.compartment_id.into()]))?;
+    if let Some(id) = removed.first("memory_id").and_then(Value::as_str) {
+        purge_orphaned_memory(tx, permit, id)?;
+        crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
+    }
+    Ok(ChangedRows {
+        changed: removed.len() as u32,
+    })
 }
 
 fn purge_orphaned_memory(tx: &mut Tx<'_>, permit: &Permit, id: &str) -> Result<()> {
@@ -374,6 +388,9 @@ fn purge_dependents(
     id: &str,
     depth: usize,
 ) -> Result<()> {
+    if permit.uses_authored_purge_plan() {
+        return Ok(());
+    }
     let agent = permit.scope()?.agent_id.as_str();
     let params = [agent.into(), kind.into(), id.into()];
     let rows = tx.query("SELECT m.id,m.version,m.pinned,EXISTS(SELECT 1 FROM evidence_citations kept
@@ -1746,6 +1763,7 @@ fn write_temporal(tx: &mut Tx<'_>, permit: &Permit, input: &TemporalMemory) -> R
 }
 
 parent_kernels! {
+    "memory.purgeAuthoredPage", purge_authored_page_in_tx, PurgeAuthoredMemoryPagePayload, AuthoredPurgeProgress, "memory.purgeAuthoredPage", authored_purge::mixed;
     "memory.commitCompaction", commit_memory_compaction_in_tx, CommitMemoryCompactionPayload, bool, "memory.commitCompaction", commit_compaction;
     "lineage.link", link_premises_in_tx, EvidenceLink, ChangedRows, "link_premises", link_premises;
     "lineage.invalidateProposal", invalidate_proposal_in_tx, ProposalInvalidation, ChangedRows, "lineage.invalidateProposal", invalidate_proposal;
@@ -1814,8 +1832,12 @@ pub(crate) const REGISTRATIONS: &[DomainRegistration] = &[
         commit_compaction
     ),
     domain_registration!(
+        Write,
+        DomainWriteOperation,
         PurgeAuthoredMemoryPage,
         AuthoredPurgeProgress,
-        "organization_memory_purge"
+        "organization_memory_purge",
+        authored_purge::authorize,
+        authored_purge::standalone
     ),
 ];

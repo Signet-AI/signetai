@@ -38,6 +38,8 @@ pub enum DomainParentOperation {
     DetachTranscript(TranscriptDeletion),
     #[serde(rename = "memory.purge")]
     PurgeMemory(MemoryVersion),
+    #[serde(rename = "memory.purgeAuthoredPage")]
+    PurgeAuthoredPage(PurgeAuthoredMemoryPagePayload),
     #[serde(rename = "memory.purgeCold")]
     PurgeColdMemory(MemoryVersion),
     #[serde(rename = "lineage.purgeSummary")]
@@ -316,6 +318,13 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
                 principal(tx, &header, MixedParent::TranscriptDetach)?
             };
             result(crate::memory_lineage::detach_transcript_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        PurgeAuthoredPage(input) => {
+            let permit =
+                authorize_write_in_tx(tx, DomainOperation::PurgeAuthoredMemoryPage, &header)?;
+            result(crate::memory_lineage::purge_authored_page_in_tx(
                 tx, &permit, &input,
             ))
         }

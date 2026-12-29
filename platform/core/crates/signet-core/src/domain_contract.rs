@@ -243,6 +243,15 @@ pub struct PurgeAuthoredMemoryPagePayload {
     pub author_user_id: Option<String>,
     pub classification_id: Option<String>,
     pub page: DomainPage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub runtime_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub reader: Option<crate::isolation_contract::ReaderInput>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

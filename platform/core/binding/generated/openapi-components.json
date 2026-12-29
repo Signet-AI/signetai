@@ -843,6 +843,12 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "sourceStructures": {
+          "items": {
+            "$ref": "#/components/schemas/AuthoredPurgeSourceStructure"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -850,9 +856,31 @@
         "remaining",
         "counts",
         "blocked",
-        "hiddenMaterialRemains"
+        "hiddenMaterialRemains",
+        "sourceStructures"
       ],
       "title": "AuthoredPurgeProgress",
+      "type": "object"
+    },
+    "AuthoredPurgeSourceStructure": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "sourcePath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "sourceId",
+        "sourcePath"
+      ],
+      "title": "AuthoredPurgeSourceStructure",
       "type": "object"
     },
     "BackfillHintsBody": {
@@ -8151,6 +8179,23 @@
             },
             "op": {
               "const": "memory.purge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/PurgeAuthoredMemoryPagePayload"
+            },
+            "op": {
+              "const": "memory.purgeAuthoredPage",
               "type": "string"
             }
           },
@@ -17724,8 +17769,30 @@
             "null"
           ]
         },
+        "jobId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "page": {
           "$ref": "#/components/schemas/DomainPage"
+        },
+        "reader": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/ReaderInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runtimeId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
