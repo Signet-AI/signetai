@@ -1,0 +1,89 @@
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { resolveWorkspaceLayout } from "@signet/core";
+import { Hono } from "hono";
+import { initTestDbAccessor } from "../../../test-support/joined-accessor";
+import { localPrincipal } from "../../auth/principal";
+import { closeDbAccessor } from "../../db/owner/accessor";
+import { dbOwnerBatch, dbOwnerQuery, ownerStatement } from "../../db/owner/runtime";
+
+const previousPath = process.env.SIGNET_PATH;
+const suiteDir = mkdtempSync(join(tmpdir(), "signet-memory-requests-"));
+writeFileSync(join(suiteDir, "agent.yaml"), "embedding:\n  provider: none\nauth:\n  mode: local\n");
+process.env.SIGNET_PATH = suiteDir;
+const { registerMemoryRoutes } = await import("./memory-routes");
+
+let dir = "";
+let app: Hono;
+
+beforeEach(async () => {
+	dir = mkdtempSync(join(suiteDir, "case-"));
+	process.env.SIGNET_PATH = dir;
+	const database = resolveWorkspaceLayout(dir).database;
+	mkdirSync(dirname(database), { recursive: true });
+	await initTestDbAccessor(database, { agentsDir: dir });
+	app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("principal", localPrincipal());
+		c.set("author", { userId: null, credential: "local" });
+		await next();
+	});
+	registerMemoryRoutes(app, { fetchEmbedding: async () => null });
+});
+
+afterEach(async () => {
+	await closeDbAccessor();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+afterAll(() => {
+	if (previousPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
+	else process.env.SIGNET_PATH = previousPath;
+	rmSync(suiteDir, { recursive: true, force: true });
+});
+
+async function post(path: string, body: unknown): Promise<{ readonly status: number; readonly body: unknown }> {
+	const response = await app.request(path, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+	});
+	return { status: response.status, body: await response.json() };
+}
+
+async function run(sql: string): Promise<void> {
+	await dbOwnerBatch([ownerStatement(sql, [])], { operation: "test.requests", lane: "write" });
+}
+
+async function count(sql: string): Promise<number> {
+	const row = await dbOwnerQuery<{ readonly n: number }>(
+		{ sql, params: [], result: "get" },
+		{ operation: "test.requests.count", lane: "read", deadlineMs: 5_000 },
+	);
+	return row.n;
+}
+
+const rate = () => post("/api/memory/feedback", { sessionKey: "rated", feedback: { seen: 1, unseen: 1 } });
+
+async function injectMemory(): Promise<void> {
+	await run(
+		"INSERT INTO session_memories (id, session_key, agent_id, memory_id, source, effective_score, final_score, rank, was_injected, created_at) VALUES ('row','rated','default','seen','effective',1,1,0,1,'2026-01-01')",
+	);
+}
+
+test("fallback feedback reports the ratings it wrote", async () => {
+	await injectMemory();
+	await run("DROP TABLE path_feedback_sessions");
+	expect(await rate()).toEqual({ status: 200, body: { ok: true, recorded: 1, fallback: true } });
+	expect(await count("SELECT COUNT(*) AS n FROM session_memories WHERE agent_feedback_count = 1")).toBe(1);
+});
+
+test("feedback that cannot be stored is unavailable, not ok", async () => {
+	await run("DROP TABLE session_memories");
+	expect(await rate()).toEqual({
+		status: 503,
+		body: { error: "Feedback could not be stored", code: "unavailable" },
+	});
+});

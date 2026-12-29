@@ -3217,12 +3217,13 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				acceptanceRule: "accepted means the memory id was recorded for this session and agent",
 			});
 		} catch (error) {
-			recordAgentFeedback(sessionKey, parsed, agentId);
+			const written = recordAgentFeedback(sessionKey, parsed, agentId);
 			logger.warn("daemon", "Path feedback failed; fell back to legacy feedback", {
 				error: error instanceof Error ? error.message : String(error),
 				sessionKey,
 			});
-			return c.json({ ok: true, recorded: Object.keys(parsed).length, fallback: true });
+			if (written === null) return c.json({ error: "Feedback could not be stored", code: "unavailable" }, 503);
+			return c.json({ ok: true, recorded: written, fallback: true });
 		}
 	});
 	app.post("/api/memory/forget", async (c) => {
