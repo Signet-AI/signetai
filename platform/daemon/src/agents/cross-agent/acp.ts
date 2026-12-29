@@ -19,9 +19,15 @@ export interface AcpRelayResult {
 	readonly indeterminate?: boolean;
 }
 
-const ACP_TIMEOUT_MS = 20_000;
+export const ACP_TIMEOUT_MS = 20_000;
 const ACP_ALLOWED_ORIGINS_ENV = "SIGNET_ACP_ALLOWED_ORIGINS";
-const MAX_ACP_TIMEOUT_MS = 120_000;
+export const MAX_ACP_TIMEOUT_MS = 120_000;
+
+export function acpRelayTimeoutMs(requested: number | undefined): number {
+	return requested !== undefined && Number.isInteger(requested) && requested > 0
+		? Math.min(MAX_ACP_TIMEOUT_MS, requested)
+		: ACP_TIMEOUT_MS;
+}
 
 function normalizeText(value: unknown): string | undefined {
 	if (typeof value !== "string") return undefined;
@@ -171,10 +177,7 @@ export async function relayMessageViaAcp(request: AcpRelayRequest): Promise<AcpR
 	const content = normalizeText(request.content);
 	if (!content) return { ok: false, status: 0, error: "content is required" };
 
-	const timeoutMs =
-		typeof request.timeoutMs === "number" && request.timeoutMs > 0
-			? Math.min(MAX_ACP_TIMEOUT_MS, request.timeoutMs)
-			: ACP_TIMEOUT_MS;
+	const timeoutMs = acpRelayTimeoutMs(request.timeoutMs);
 	const runsUrl = resolveAcpRunsUrl(baseUrl);
 	if (!runsUrl.ok) return { ok: false, status: 0, error: runsUrl.error };
 
