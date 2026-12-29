@@ -3,6 +3,7 @@ import type { DbOwnerClient } from "../../db/owner/client";
 import { ownerReadAll } from "../../db/owner/sql";
 import { type ReadScope, requireReadScope } from "../scope/read-scope";
 import { derivedScopeSql } from "../scope/tables";
+import { followableLinksSql } from "../graph/traversal";
 import { memoryOriginEligibilitySql, type MemorySearchFilterClause } from "../search/filters";
 
 export interface ConstructedProvenance {
@@ -137,7 +138,8 @@ export async function constructContextBlocksViaOwner(
 	const entityScope = clause("e");
 	const aspectScope = clause("asp");
 	const attributeScope = clause("ea");
-	const dependencyScope = clause("ed");
+	const dependencyScope = clause("d");
+	const targetScope = clause("t");
 	const entityIds = [...new Set(focalEntityIds)];
 	const entities: EntityRow[] = [];
 	for (let offset = 0; offset < entityIds.length; offset += 100) {
@@ -222,9 +224,9 @@ export async function constructContextBlocksViaOwner(
 
 	const dependencyEligibility =
 		filter && !allowUnlinked
-			? `AND ed.aspect_id IS NOT NULL AND EXISTS (
+			? `AND d.aspect_id IS NOT NULL AND EXISTS (
 			SELECT 1 FROM entity_attributes ea
-			WHERE ea.aspect_id = ed.aspect_id AND ea.agent_id = ed.agent_id${attributeScope.sql}
+			WHERE ea.aspect_id = d.aspect_id AND ea.agent_id = d.agent_id${attributeScope.sql}
 			  AND ea.kind != 'constraint' AND ea.status = 'active'
 			  AND ${originEligibility}
 		)`
@@ -236,19 +238,19 @@ export async function constructContextBlocksViaOwner(
 			const placeholders = batch.map(() => "?").join(", ");
 			dependencies.push(
 				...(await query<DependencyRow & { readonly source_entity_id: string }>(
-					`SELECT source_entity_id, target_entity_id, name, compartment_id, target_compartment_id FROM (
-				 SELECT ed.compartment_id, e.compartment_id AS target_compartment_id, ed.source_entity_id, ed.target_entity_id, e.name,
-				        row_number() OVER (PARTITION BY ed.source_entity_id ORDER BY ed.strength DESC) AS dependency_rank
-				 FROM entity_dependencies ed
-				 JOIN entities e ON e.id = ed.target_entity_id AND e.agent_id = ed.agent_id
-				 WHERE ed.source_entity_id IN (${placeholders})${dependencyScope.sql}${entityScope.sql} AND ed.strength >= 0.3
-				   ${dependencyEligibility}
-				) WHERE dependency_rank <= 8 ORDER BY source_entity_id, dependency_rank`,
+					followableLinksSql({
+						columns:
+							"d.compartment_id, t.compartment_id AS target_compartment_id, d.source_entity_id, d.target_entity_id, t.name",
+						where: `d.source_entity_id IN (${placeholders})${dependencyScope.sql}${targetScope.sql} AND d.strength >= 0.3
+							${dependencyEligibility}`,
+						perSource: { rank: "d.strength DESC", order: "source_entity_id, link_rank" },
+					}),
 					[
 						...batch,
 						...dependencyScope.args,
-						...entityScope.args,
+						...targetScope.args,
 						...(filter && !allowUnlinked ? [...attributeScope.args, ...filter.args] : []),
+						8,
 					],
 					"memory-search.constructed.dependencies",
 					batch.length * 8,
