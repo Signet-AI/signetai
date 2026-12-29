@@ -1,0 +1,40 @@
+{
+	"scoped": {
+		"daily_reflections": "(id,agent_id,date) VALUES (?1||'-day',?1,substr(?2,1,10))",
+		"dreaming_attention": "(id,agent_id,kind,subject_ref) VALUES (?1||'-attention',?1,'review_due',substr(?2,1,10))",
+		"dreaming_classification_epoch": "(agent_id) VALUES (?1||substr(?2,1,0))",
+		"dreaming_passes": "(id,agent_id) VALUES (?1||'-pass',?1||substr(?2,1,0))",
+		"dreaming_evidence_consumption": "(agent_id,source_kind,source_id,source_captured_at,source_revision,delivered_offset,source_length,pass_id,updated_at) VALUES (?1,'memory','fixture',?2,'rev',1,1,?1||'-pass',?2)",
+		"dreaming_evidence_exclusions": "(agent_id,source_kind,source_id,reason,pass_id) VALUES (?1,'memory','fixture',?2,?1||'-pass')",
+		"dreaming_evidence_leases": "(agent_id,source_kind,source_id,pass_id,leased_at,expires_at) VALUES (?1,'memory',?1||'-memory',?1||'-pass',?2,?2)",
+		"dreaming_evidence_reviews": "(agent_id,source_kind,source_id,source_captured_at,source_revision,reason,pass_id) VALUES (?1,'memory','fixture',?2,'rev','fixture',?1||'-pass')",
+		"dreaming_history_nodes": "(agent_id,scope_key,level,idx,text) VALUES (?1,'fixture',0,0,?2)",
+		"dreaming_state": "(agent_id) VALUES (?1||substr(?2,1,0))",
+		"dreaming_tool_calls": "(id,agent_id,pass_id,sequence,tool_name,input_json,output_json,success,latency_ms) VALUES (?1||'-tool',?1,?1||'-pass',0,?2,'{}','{}',1,1)",
+		"session_claims": "(agent_id,session_key,claimed_at,expires_at) VALUES (?1,'fixture',?2,?2)",
+		"skill_invocations": "(id,agent_id,skill_name,source,latency_ms) VALUES (?1||'-skill',?1,?2,'agent',1)",
+		"summary_jobs": "(id,agent_id,harness,transcript,created_at) VALUES (?1||'-summary',?1,'codex','fixture',?2)",
+		"memory_artifact_tombstones": "(agent_id,session_token,removed_at,reason,removed_paths) VALUES (?1,'session',?2,'fixture','[]')",
+		"transcript_recovery_files": "(agent_id,source_path,harness,size_bytes,mtime_ms,content_sha256,session_id,last_scanned_at) VALUES (?1,'fixture','codex',0,0,'digest','session',?2)",
+		"transcript_recovery_frontiers": "(agent_id,harness,root_path,updated_at) VALUES (?1,'codex','fixture',?2)",
+		"vector_repair_checkpoints": "(agent_id,operation,checkpoint_id,phase,created_at,updated_at) VALUES (?1,'resync',?1||'-checkpoint','complete',?2,?2)",
+		"evidence_citations": "(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES ('entity',?1||'-entity',?1,'transcript',?2)",
+		"temporal_edges": "(id,agent_id,subject_type,subject_id,facet,start_at,created_at,updated_at) VALUES (?1||'-edge',?1,'memory',?1||'-orphan','observed',?2,?2,?2)",
+		"native_source_sync_state": "(agent_id,source_key,source_root,status,updated_at) VALUES (?1,'shared','/fixture','paused',?2)",
+		"source_sync_checkpoints": "(agent_id,source_key,phase,updated_at) VALUES (?1,'shared','scan',?2)",
+		"source_sync_failures": "(agent_id,source_key,phase,item_path,fingerprint,failure_code,diagnostic,first_observed_at,last_observed_at) VALUES (?1,'shared','scan','fixture','fp','invalid','fixture',?2,?2)",
+		"embedding_index_failures": "(agent_id,content_hash,source_type,source_id,target_fingerprint,provider,model,failure_class,first_failed_at,last_failed_at) VALUES (?1,'hash','memory','fixture','fp','none','fixture','invalid_input',?2,?2)",
+		"embedding_repair_checkpoints": "(checkpoint_id,agent_id,model,created_at,updated_at) VALUES (?1||'-check',?1,'fixture',?2,?2)",
+		"embedding_repair_progress": "(agent_id,updated_at) VALUES (?1,?2)",
+		"embedding_usage": "(agent_id,day,source_kind,provider) VALUES (?1,?2,'memory','none')"
+	},
+	"graph": [
+		"INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at) VALUES (?1||'-a','A','concept',?1,?2,?2),(?1||'-b','B','concept',?1,?2,?2)",
+		"INSERT INTO entity_aliases(id,entity_id,agent_id,alias,canonical_alias,created_at,updated_at) VALUES (?1||'-alias',?1||'-a',?1,'alias','alias',?2,?2)",
+		"INSERT INTO entity_aspects(id,entity_id,agent_id,name,canonical_name,status,created_at,updated_at) VALUES (?1||'-aspect',?1||'-a',?1,'traits','traits','active',?2,?2)",
+		"INSERT INTO entity_attributes(id,aspect_id,agent_id,kind,content,normalized_content,status,created_at,updated_at) VALUES (?1||'-attribute',?1||'-aspect',?1,'attribute','sample','sample','active',?2,?2)",
+		"INSERT INTO entity_dependencies(id,source_entity_id,target_entity_id,agent_id,dependency_type,reason,status,created_at,updated_at) VALUES (?1||'-edge',?1||'-a',?1||'-b',?1,'related_to','fixture','active',?2,?2)",
+		"INSERT INTO epistemic_assertions(id,subject_entity_id,claim_attribute_id,agent_id,predicate,content,normalized_content,asserted_at,created_at,updated_at) VALUES (?1||'-assertion',?1||'-a',?1||'-attribute',?1,'claims','sample','sample',?2,?2,?2)",
+		"INSERT INTO relations(id,source_entity_id,target_entity_id,relation_type,agent_id,created_at) VALUES (?1||'-rel',?1||'-a',?1||'-b','knows',NULL,?2)"
+	]
+}
