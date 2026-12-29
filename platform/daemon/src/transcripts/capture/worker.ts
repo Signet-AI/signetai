@@ -732,6 +732,7 @@ async function processTranscriptCaptureJob(
 			transcriptPath: job.transcriptPath ?? undefined,
 			preserveExistingSession: source.sessionCompleted || job.previouslyCompleted,
 			replaceSourceSnapshot: uploadedSnapshot,
+			captureJobId: job.id,
 			projection: noise
 				? undefined
 				: {

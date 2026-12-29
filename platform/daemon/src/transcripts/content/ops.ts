@@ -59,12 +59,22 @@ function parseSkills(content: string): TranscriptSkillScan {
 }
 
 async function writeSnapshot(input: CanonicalSnapshotInput): Promise<CanonicalSnapshot | null> {
-	const records = await writeCanonicalTranscriptSnapshot(input, { lockHeld: true });
+	let held: readonly string[] = [];
+	const records = await writeCanonicalTranscriptSnapshot(
+		{
+			...input,
+			onWaitingTurnsHeld(ids) {
+				held = ids;
+			},
+		},
+		{ lockHeld: true },
+	);
 	if (!records) return null;
 	const text = canonicalSessionText(records);
-	const kept = records.filter((record) => isLaterLiveTurn(input, record));
-	if (!kept.length) return { text, covered: text, later: [] };
+	const kept = input.preserveExistingSession ? [] : records.filter((record) => isLaterLiveTurn(input, record));
+	if (!kept.length) return { text, covered: text, later: [], held };
 	return {
+		held,
 		text,
 		covered: canonicalSessionText(records.slice(0, -kept.length)),
 		later: kept.map(({ role, content, captured_at: capturedAt }) => ({ role, content, capturedAt })),

@@ -1,5 +1,6 @@
 import type { TranscriptTurn } from "./jsonl";
 
+export type WaitingTurns = { readonly id: string; readonly turns: readonly TranscriptTurn[] };
 export type LaterTurn = TranscriptTurn & { readonly capturedAt: string };
 
 function longestCommonOrder(pairs: Iterable<readonly [left: number, right: number]>): Map<number, number> {

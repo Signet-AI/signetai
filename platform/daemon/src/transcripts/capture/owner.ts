@@ -844,8 +844,13 @@ export interface LiveTurnGap {
 	readonly marker: string;
 	readonly turns: readonly LiveTurn[];
 }
+export interface WaitingLiveTurns {
+	readonly id: string;
+	readonly turns: readonly LiveTurn[];
+}
 export interface LiveTurnPlan {
 	readonly waiting: boolean;
+	readonly inSnapshot: boolean;
 	readonly gaps: readonly LiveTurnGap[];
 	readonly marker: string;
 	readonly dropped: LiveTurnDropReason | null;
@@ -906,6 +911,17 @@ function liveTurnsOf(raw: string | null): readonly LiveTurn[] {
 	);
 	return turns.length > 0 ? turns : [{ role: "user", content: "" }];
 }
+function waitingLiveTurnsInDb(
+	db: WriteDb,
+	{ agentId, sessionKey, after }: { readonly agentId: string; readonly sessionKey: string; readonly after: string },
+): readonly WaitingLiveTurns[] {
+	return prepareTypedStatement<{ id: string; raw_transcript: string | null }>(
+		db,
+		`SELECT id, raw_transcript FROM transcript_capture_jobs WHERE agent_id = ? AND session_key = ? AND captured_at > ? AND ${LIVE_TURNS_RANGE_SQL} AND ${UNFINISHED_LIVE_TURN_SQL} ORDER BY created_at, id`,
+	)
+		.all(agentId, sessionKey, after)
+		.map(({ id, raw_transcript }) => ({ id, turns: liveTurnsOf(raw_transcript) }));
+}
 function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
 	const self = prepareTypedStatement<{
 		session_key: string | null;
@@ -913,9 +929,12 @@ function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
 		captured_at: string;
 		raw_transcript: string | null;
 		dropped: string | null;
+		snapshot: string | null;
 	}>(
 		db,
-		"SELECT session_key, created_at, captured_at, raw_transcript, CASE WHEN json_valid(raw_transcript) THEN json_extract(raw_transcript, '$.dropped') END AS dropped FROM transcript_capture_jobs WHERE id = ? AND agent_id = ?",
+		`SELECT session_key, created_at, captured_at, raw_transcript, CASE WHEN json_valid(raw_transcript) THEN json_extract(raw_transcript, '$.dropped') END AS dropped,
+		 (SELECT CASE WHEN s.status = 'completed' THEN 'stored' WHEN s.status IN ('pending','processing','failed') THEN 'waiting' END FROM transcript_capture_jobs s WHERE s.id = CASE WHEN json_valid(self.raw_transcript) THEN json_extract(self.raw_transcript, '$.inSnapshot') END AND s.agent_id = self.agent_id) AS snapshot
+		 FROM transcript_capture_jobs self WHERE id = ? AND agent_id = ?`,
 	).get(input.jobId, input.agentId);
 	if (!self) throw new Error("Transcript capture lease was lost before its turn committed");
 	const dropped = liveTurnDropReason(self.dropped) ?? dropConflictingLiveTurnInDb(db, input, self);
@@ -938,7 +957,8 @@ function planLiveTurnInDb(db: WriteDb, input: LiveTurnPlanInput): LiveTurnPlan {
 		row.status === "deferred" ||
 		((row.status === "pending" || row.status === "failed") && row.attempts < row.max_attempts);
 	return {
-		waiting: earlier.some(progressing),
+		waiting: earlier.some(progressing) || self.snapshot === "waiting",
+		inSnapshot: self.snapshot !== null,
 		gaps: earlier
 			.filter((row) => !progressing(row))
 			.map((row) => {
@@ -1172,6 +1192,13 @@ export function transitionTurnCaptureStageInTx(
 	return true;
 }
 
+export interface WaitingLiveTurnsInput {
+	readonly action: "waiting-turns";
+	readonly agentId: string;
+	readonly sessionKey: string;
+	readonly after: string;
+}
+
 export type CaptureTransitionInput =
 	| {
 			readonly action: "skill-scan-generation";
@@ -1191,6 +1218,13 @@ export type CaptureTransitionInput =
 	| { readonly action: "promote"; readonly at: string }
 	| ({ readonly action: "waiting"; readonly olderThan: string } & CaptureCountInput)
 	| { readonly action: "abandon-turn"; readonly job: CaptureGeneration }
+	| {
+			readonly action: "mark-in-snapshot";
+			readonly agentId: string;
+			readonly snapshotId: string;
+			readonly ids: readonly string[];
+	  }
+	| WaitingLiveTurnsInput
 	| { readonly action: "defer-turn"; readonly job: CaptureGeneration; readonly at: string }
 	| {
 			readonly action: "session-pending";
@@ -1513,16 +1547,16 @@ export function transitionTranscriptCaptureInTx(db: WriteDb, input: LiveTurnPlan
 export function transitionTranscriptCaptureInTx(db: WriteDb, input: LiveTurnRecordInput): LiveTurnRecordOutcome;
 export function transitionTranscriptCaptureInTx(
 	db: WriteDb,
-	input: Exclude<CaptureTransitionInput, LiveTurnPlanInput | LiveTurnRecordInput>,
+	input: Exclude<CaptureTransitionInput, LiveTurnPlanInput | LiveTurnRecordInput | WaitingLiveTurnsInput>,
 ): number;
 export function transitionTranscriptCaptureInTx(
 	db: WriteDb,
 	input: CaptureTransitionInput,
-): number | LiveTurnPlan | LiveTurnRecordOutcome;
+): number | LiveTurnPlan | LiveTurnRecordOutcome | readonly WaitingLiveTurns[];
 export function transitionTranscriptCaptureInTx(
 	db: WriteDb,
 	input: CaptureTransitionInput,
-): number | LiveTurnPlan | LiveTurnRecordOutcome {
+): number | LiveTurnPlan | LiveTurnRecordOutcome | readonly WaitingLiveTurns[] {
 	if (input.action === "skill-scan-generation") {
 		if (
 			input.startedAt !== undefined &&
@@ -1578,6 +1612,13 @@ export function transitionTranscriptCaptureInTx(
 			: 0;
 	}
 	if (input.action === "plan-turn") return planLiveTurnInDb(db, input);
+	if (input.action === "waiting-turns") return waitingLiveTurnsInDb(db, input);
+	if (input.action === "mark-in-snapshot") {
+		db.prepare(
+			`UPDATE transcript_capture_jobs SET raw_transcript = json_set(raw_transcript, '$.inSnapshot', ?) WHERE agent_id = ? AND id IN (SELECT value FROM json_each(?)) AND ${LIVE_TURNS_RANGE_SQL} AND json_valid(raw_transcript)`,
+		).run(input.snapshotId, input.agentId, JSON.stringify(input.ids));
+		return input.ids.length;
+	}
 	const job = input.job;
 	const params = captureLeaseParams(job);
 	const match = CAPTURE_LEASE_MATCH;

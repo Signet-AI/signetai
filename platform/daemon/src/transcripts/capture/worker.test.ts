@@ -4088,6 +4088,73 @@ describe("transcript capture worker", () => {
 			expect(file()).toEqual(["compacted"]);
 		});
 
+	for (const storage of ["text", "rows"] as const)
+		it.each([
+			{ name: "in the upload", said: "queued", status: "completed", copies: 1, left: 0 },
+			{ name: "in an upload that is not stored yet", said: "queued", status: "failed", copies: 1, left: 1 },
+			{ name: "in an upload that failed for good", said: "queued", status: "dead", copies: 2, left: 0 },
+			{ name: "that repeats earlier words", said: "start", status: "completed", copies: 2, left: 0 },
+		])(`a ${storage} session stores a queued live turn $name $copies times`, async ({ said, status, copies, left }) => {
+			const key = "late-commit";
+			const exec = (sql: string) => getDbAccessor().withWriteTxAsync((db) => db.exec(sql));
+			const live = (userMessage: string) =>
+				enqueueLivePromptCapture({
+					author: { userId: null, credential: "local" },
+					basePath: dir,
+					agentId: "agent-a",
+					harness: "codex",
+					sessionKey: key,
+					project: null,
+					userMessage,
+				});
+			if (storage === "text")
+				await exec(
+					`INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,updated_at,content) VALUES ('agent-a','${key}','codex','2020-01-01','2020-01-01','Assistant: hello')`,
+				);
+			await live("start");
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+			const capturedAt = new Date().toISOString();
+			await Bun.sleep(2);
+			await live(said);
+			const text = said === "queued" ? "User: start\nUser: queued\nAssistant: done" : "User: start\nAssistant: done";
+			await exec(
+				`INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,transcript,source_identity,captured_at,created_at,updated_at,status,attempts,max_attempts) VALUES ('upload','agent-a','${key}','${key}','codex','','upload:test','${capturedAt}','${capturedAt}','${capturedAt}','failed',5,5)`,
+			);
+			for (let attempt = 0; attempt < 2; attempt++) {
+				const written = await writeCanonicalTranscriptFromSnapshot({
+					basePath: dir,
+					agentId: "agent-a",
+					harness: "codex",
+					sessionKey: key,
+					sessionId: key,
+					transcript: text,
+					capturedAt,
+					transcriptPath: "signet-upload:test",
+					replaceSourceSnapshot: true,
+					captureJobId: "upload",
+				});
+				expect(
+					await upsertSessionTranscriptAsync(key, written?.covered ?? "", "codex", null, "agent-a", capturedAt),
+				).toBe(true);
+			}
+			await exec(`UPDATE transcript_capture_jobs SET status = '${status}' WHERE id = 'upload'`);
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+			const count = (content: string) => content.split(said).length - 1;
+			const [stored] = await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content, turn_storage, (SELECT COUNT(*) FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%') AS waiting FROM session_transcripts t WHERE session_key = ?`,
+					)
+					.all<{ content: string; turn_storage: number; waiting: number }>(key),
+			);
+			expect(stored?.turn_storage).toBe(storage === "text" ? 0 : 1);
+			expect({ stored: count(stored?.content ?? ""), waiting: stored?.waiting }).toEqual({
+				stored: copies,
+				waiting: left,
+			});
+			expect(count(readFileSync(canonicalTranscriptPath(dir, "codex"), "utf8"))).toBe(copies);
+		});
+
 	it("stores a snapshot before its copies once an attempt has failed", async () => {
 		const key = "copies-fail";
 		const path = join(sources, `${key}.jsonl`);

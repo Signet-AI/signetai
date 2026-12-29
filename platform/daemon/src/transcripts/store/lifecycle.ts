@@ -22,6 +22,7 @@ import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-li
 import {
 	dbOwnerCaptureTransition,
 	dbOwnerPlanLiveTurn,
+	dbOwnerWaitingLiveTurns,
 	dbOwnerRecordLiveTurn,
 	dbOwnerTranscriptOperation,
 	getDbOwnerForAccessor,
@@ -66,6 +67,7 @@ export type TranscriptCaptureInput = (
 				readonly rawTranscript?: string;
 				readonly toolOutput?: boolean;
 				readonly sourceEvidence?: string | null;
+				readonly captureJobId?: string;
 				readonly projection?: {
 					readonly completedAt?: string;
 					readonly endedAt: string | null;
@@ -354,8 +356,24 @@ async function performCanonicalCapture(
 					throw new Error("Transcript capture workspace changed under its lock");
 				if (capture.kind === "turns") return await commitLiveTurns(capture, accessor, signal);
 				if (capture.kind === "snapshot") {
-					const { rawTranscript: _raw, sourceEvidence: _evidence, ...snapshot } = capture.input;
-					const written = await computeContent({ op: "write-snapshot", input: snapshot }, signal);
+					const { rawTranscript: _raw, sourceEvidence: _evidence, captureJobId, ...snapshot } = capture.input;
+					const { agentId, sessionKey, capturedAt: after } = snapshot;
+					const owner = await getDbOwnerForAccessor(accessor);
+					const waitingTurns =
+						snapshot.replaceSourceSnapshot && captureJobId && sessionKey && after
+							? await dbOwnerWaitingLiveTurns(
+									owner,
+									{ action: "waiting-turns", agentId, sessionKey, after },
+									{ operation: "transcript-capture.waiting-turns", signal },
+								)
+							: [];
+					const written = await computeContent({ op: "write-snapshot", input: { ...snapshot, waitingTurns } }, signal);
+					if (written?.held.length && captureJobId)
+						await dbOwnerCaptureTransition(
+							owner,
+							{ action: "mark-in-snapshot", agentId, snapshotId: captureJobId, ids: written.held },
+							{ operation: "transcript-capture.mark-in-snapshot" },
+						);
 					if (written) await projectCanonicalCapture(capture, written, accessor, signal);
 					return written;
 				}
@@ -441,16 +459,21 @@ async function commitLiveTurns(
 		if (plan.waiting && projection.commit)
 			throw new TranscriptCapturePendingError("An earlier live turn of this session is still queued");
 		dropped = plan.dropped;
-		const { outcome, rebuild } = await appendCanonicalLiveTurns(
-			{
-				...capture.input,
-				...(dropped ? { turns: [] } : {}),
-				replay: projection.commit !== undefined,
-				gaps: plan.gaps,
-				gapMarker: plan.marker,
-			},
-			{ lockHeld: true },
-		);
+		appended = plan.inSnapshot;
+		if (plan.waiting && plan.inSnapshot)
+			throw new TranscriptCapturePendingError("The snapshot that holds this live turn is not stored yet");
+		const { outcome, rebuild } = plan.inSnapshot
+			? { outcome: "superseded" as const }
+			: await appendCanonicalLiveTurns(
+					{
+						...capture.input,
+						...(dropped ? { turns: [] } : {}),
+						replay: projection.commit !== undefined,
+						gaps: plan.gaps,
+						gapMarker: plan.marker,
+					},
+					{ lockHeld: true },
+				);
 		appended = true;
 		const superseded = outcome === "superseded";
 		const present =

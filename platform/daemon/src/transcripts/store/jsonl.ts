@@ -20,7 +20,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { resolveWorkspacePath, resolveWorkspaceLayout } from "@signet/core";
-import { laterTurnsInSnapshot } from "./later-turns";
+import { laterTurnsInSnapshot, type WaitingTurns } from "./later-turns";
 import { mayBeJsonValue } from "./normalization";
 
 export type TranscriptRole = "user" | "assistant" | "unknown";
@@ -107,6 +107,7 @@ export interface TranscriptIdentity {
 	readonly sourcePath?: string;
 	readonly preserveExistingSession?: boolean;
 	readonly replaceSourceSnapshot?: boolean;
+	readonly waitingTurns?: readonly WaitingTurns[];
 }
 
 const LOCK_DEAD_OWNER_STALE_MS = 30_000;
@@ -913,23 +914,25 @@ async function partitionSessionLines(
 const SNAPSHOT_WRITE_CHUNK_CHARS = 1 << 20;
 
 export function isLaterLiveTurn(
-	input: Pick<TranscriptIdentity, "capturedAt" | "replaceSourceSnapshot" | "preserveExistingSession">,
+	input: Pick<TranscriptIdentity, "capturedAt" | "replaceSourceSnapshot">,
 	record: Pick<CanonicalTranscriptRecord, "captured_at" | "source_format">,
 ): boolean {
 	return (
 		input.replaceSourceSnapshot === true &&
-		!input.preserveExistingSession &&
 		input.capturedAt !== undefined &&
 		record.source_format === "live" &&
 		record.captured_at > input.capturedAt
 	);
 }
 
-function replaceKeepingLaterTurns(
+function placeUploadedSnapshot(
 	input: TranscriptIdentity,
 	existing: readonly ExistingSessionTurn[],
 	next: readonly CanonicalTranscriptRecord[],
-): readonly MergedSessionTurn[] {
+): { readonly merged: readonly MergedSessionTurn[]; readonly held: readonly string[] } {
+	const retried =
+		input.preserveExistingSession && existing.some((turn) => !turn.live && turn.capturedAt === input.capturedAt);
+	const waiting = retried ? [] : (input.waitingTurns ?? []);
 	const later: ExistingSessionTurn[] = [];
 	const before: ExistingSessionTurn[] = [];
 	const idOf = ({ role, content }: TranscriptTurn) => `${role}\0${content}`;
@@ -941,10 +944,16 @@ function replaceKeepingLaterTurns(
 	const { contained, explained } = laterTurnsInSnapshot(
 		before.map(idOf),
 		next.map((turn) => ({ id: idOf(turn), turn })),
-		later,
+		[...later, ...waiting.flatMap(({ turns }) => turns)],
 	);
+	let offset = later.length;
+	const held = waiting.flatMap(({ id, turns }) => {
+		const start = offset;
+		offset += turns.length;
+		return turns.every((_, i) => contained.has(start + i)) ? [id] : [];
+	});
 	const kept = later.filter((_, i) => !contained.has(i));
-	return [
+	const merged = [
 		...next.map((turn, i) => {
 			const capturedAt = before[explained.get(i) ?? -1]?.capturedAt;
 			const dated = capturedAt ? makeRecord({ ...input, capturedAt }, turn, turn.seq) : null;
@@ -952,12 +961,14 @@ function replaceKeepingLaterTurns(
 		}),
 		...kept.map((turn) => ({ kind: "live", turn }) as const),
 	];
+	return { merged, held };
 }
 
 export function writeCanonicalTranscriptSnapshot(
 	input: TranscriptIdentity & {
 		readonly transcript: string;
 		readonly onLegacySessionReplaced?: (legacyTurns: number, sourceTurns: number) => void;
+		readonly onWaitingTurnsHeld?: (ids: readonly string[]) => void;
 	},
 	options?: { readonly timeoutMs?: number; readonly lockHeld?: boolean },
 ): Promise<readonly CanonicalTranscriptRecord[] | null> {
@@ -972,7 +983,13 @@ export function writeCanonicalTranscriptSnapshot(
 
 		const tmpPath = `${path}.snapshot-tmp`;
 		const entries = await loadSessionSeqIndex(path);
+		const place = (existing: readonly ExistingSessionTurn[]) => {
+			const placed = placeUploadedSnapshot(input, existing, next);
+			if (placed.held.length) input.onWaitingTurnsHeld?.(placed.held);
+			return placed.merged;
+		};
 		if (lastSessionSeq(entries, input) === 0) {
+			if (input.replaceSourceSnapshot) place([]);
 			await rm(tmpPath, { force: true });
 			await appendIndexedRecords(path, entries, next);
 			await syncPath(path);
@@ -1002,11 +1019,12 @@ export function writeCanonicalTranscriptSnapshot(
 				!incomingExtendsExisting &&
 				legacySessionPrefixesTranscript(existingSessionTurns, input.transcript);
 			const replaceSource = input.replaceSourceSnapshot === true && !input.preserveExistingSession;
+			const placed = input.replaceSourceSnapshot ? place(existingSessionTurns) : null;
 			const merged =
 				unchangedSession || incomingReplacesLegacy || !input.sourcePath
 					? null
 					: replaceSource
-						? replaceKeepingLaterTurns(input, existingSessionTurns, next)
+						? placed
 						: incomingExtendsExisting
 							? null
 							: await mergeSourceWithLiveTurns(existingSessionTurns, next);

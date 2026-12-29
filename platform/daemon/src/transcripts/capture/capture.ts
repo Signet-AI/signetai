@@ -33,6 +33,7 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 	readonly transcriptPath?: string;
 	readonly preserveExistingSession?: boolean;
 	readonly replaceSourceSnapshot?: boolean;
+	readonly captureJobId?: string;
 	readonly projection?: Extract<TranscriptCaptureInput, { kind: "snapshot" }>["input"]["projection"];
 }): Promise<CanonicalSnapshot | null> {
 	const capturedAt = params.capturedAt;
@@ -58,6 +59,7 @@ export async function writeCanonicalTranscriptFromSnapshot(params: {
 				sourcePath: params.transcriptPath,
 				preserveExistingSession: params.preserveExistingSession,
 				replaceSourceSnapshot: params.replaceSourceSnapshot,
+				captureJobId: params.captureJobId,
 				projection: params.projection,
 				transcript: snapshot,
 				rawTranscript: params.rawTranscript,

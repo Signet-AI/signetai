@@ -24,6 +24,7 @@ export type CanonicalSnapshot = {
 	readonly text: string;
 	readonly covered: string;
 	readonly later: readonly LaterTurn[];
+	readonly held: readonly string[];
 };
 
 export type TurnPlanMessage =
