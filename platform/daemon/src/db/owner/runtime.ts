@@ -10,7 +10,6 @@ import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { expandScopeSlots } from "./statement-scope";
 import { resolveWorkspaceLayout } from "@signet/core";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
-import { type AgentRemovalInput, type AgentRemovalResult, removeAgentInTx } from "../../agents/identity/removal";
 import { purgeAuthoredPageInTx } from "../../auth/organization-purge";
 import type { AuthoredPurgeProgress, DomainWriteHeader, PurgeAuthoredMemoryPagePayload } from "@signet/core-binding";
 import type { DbAccessor, ReadDb, WriteDb } from "./accessor";
@@ -389,8 +388,6 @@ async function executeInlineOwnerRequest(
 			if (!("exec" in db)) throw new Error("Purge requires writer");
 			return purgeAuthoredPageInTx(db, request.header, request.input);
 		});
-	if (request.kind === "agent_remove")
-		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => removeAgentInTx(db as never, request.input));
 	switch (request.kind) {
 		case "session_start_candidates":
 		case "transcript_capture_transition":
@@ -1122,18 +1119,6 @@ export async function dbOwnerOrganizationPurge(
 		{ operation: "organization.purge-memory", lane: "write", deadlineMs: header.deadlineMs },
 	);
 }
-export async function dbOwnerAgentRemove(
-	input: AgentRemovalInput,
-	options: DbOwnerSqlOptions,
-): Promise<AgentRemovalResult> {
-	const owner = await getDbOwner();
-	return await submitWithAdmission<AgentRemovalResult>(
-		owner,
-		{ kind: "agent_remove", input },
-		{ ...options, lane: options.lane ?? "write" },
-	);
-}
-
 export async function dbOwnerSourceArtifactUpsert(
 	input: DbOwnerSourceArtifactUpsert,
 	options: DbOwnerSqlOptions,

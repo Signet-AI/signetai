@@ -53,7 +53,6 @@ import {
 	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,
 } from "@signet/core";
-import { removeAgentInTx } from "../../agents/identity/removal";
 import type { ReadDb, WriteDb } from "./accessor";
 import { vectorToBlob } from "./helpers";
 import type {
@@ -2262,17 +2261,6 @@ export function runDbOwnerWorker(): void {
 			const { purgeAuthoredPageInTx } = await import("../../auth/organization-purge");
 			const { header, input } = job.request;
 			return withBusyRetry(() => purgeAuthoredPageInTx(db, header, input), context);
-		}
-		if (job.request.kind === "agent_remove") {
-			db.exec("BEGIN IMMEDIATE");
-			try {
-				const result = removeAgentInTx(db as never, job.request.input);
-				commit(context);
-				return result;
-			} catch (error) {
-				rollbackActiveTransaction(db, error);
-				throw error;
-			}
 		}
 		if (job.request.kind === "source_evidence_eligibility") return executeSourceEvidenceEligibility(job.request);
 		if (job.request.kind === "dreaming_evidence_coverage") return await executeDreamingEvidenceCoverage(job.request);

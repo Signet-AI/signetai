@@ -1,6 +1,5 @@
 import type { ReadScope } from "@signet/core";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
-import type { AgentRemovalInput } from "../../agents/identity/removal";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import type { MemoryHeadCommitInput, MemoryHeadRequest } from "../../dreaming/head/head";
 import type {
@@ -560,7 +559,6 @@ export type DbOwnerRequest =
 						readonly imported: true;
 				  });
 	  }
-	| { readonly kind: "agent_remove"; readonly input: AgentRemovalInput }
 	| {
 			readonly kind: "agent_purge_head";
 			readonly workspace: string;

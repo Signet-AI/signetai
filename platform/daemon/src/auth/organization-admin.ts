@@ -1032,9 +1032,11 @@ export async function job(p: Principal, jobId: string) {
 				"get",
 			),
 		);
-		if (!checkpoint) return operatorRequest({ op: "agent-purge", stage: "read", actor, jobId, runtimeId: "" });
 		await operatorRequest({ op: "authorize-global", actor });
-		return { ...result, params_json: checkpoint.paramsJson };
+		const plan = checkpoint ?? {
+			paramsJson: JSON.stringify(z.object({ agentId: z.string() }).parse(JSON.parse(result.params_json))),
+		};
+		return { ...result, params_json: plan.paramsJson };
 	}
 	if (result.kind === "operator") return operatorRequest({ op: "get", actor: operatorActor(p), jobId });
 	if (result.created_by !== p.userId) requireAdmin(p);
