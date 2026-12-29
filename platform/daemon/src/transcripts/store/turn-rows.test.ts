@@ -51,7 +51,7 @@ test("250 pairs and 250 histories match the unchanged string merge", async () =>
 		const expected = P(mergeTranscriptContent(previous, snapshot));
 		f.merge(snapshot);
 		const text = f.render();
-		expect(P(text)).toEqual(expected);
+		expect(text).toBe(mergeTranscriptContent(previous, snapshot));
 		expect(f.head().turn_count).toBe(expected.length);
 		expect(f.head().content_bytes).toBe(Buffer.byteLength(text));
 		f.sql.length = 0;

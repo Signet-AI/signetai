@@ -1917,6 +1917,15 @@ export function runDbOwnerWorker(): void {
 			const { input } = job.request;
 			return withBusyRetry(() => transitionTurnCaptureStageInTx(db, input), context);
 		}
+		if (job.request.kind === "transcript_conversion") {
+			if (job.lane !== "maintenance") throw new Error("Transcript conversion requires the maintenance lane");
+			const { executeTranscriptConversion } = await import("../../transcripts/store/turn-conversion-owner");
+			const { isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
+			if (!isTranscriptReadDb(db)) throw new Error("Transcript conversion requires an owner transaction");
+			const { input } = job.request;
+			const turns = db;
+			return withBusyRetry(() => executeTranscriptConversion(turns, input), context);
+		}
 		if (job.request.kind === "transcript_turn_cleanup") {
 			if (job.lane !== "maintenance") throw new Error("Transcript cleanup requires the maintenance lane");
 			const { cleanTurnRowsBatch } = await import("../../transcripts/store/turn-rows");

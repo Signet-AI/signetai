@@ -247,13 +247,13 @@ export type TranscriptReadRequest =
 	| { action: "tail"; pin: TranscriptReadPin; after: number; materialize: boolean }
 	| { action: "page"; pin: TranscriptReadPin; direction: Direction; limit: number; cursor: WireCursor | null };
 
-function encodeCursor(cursor: PageCursor | null): WireCursor | null {
+export function encodeCursor(cursor: PageCursor | null): WireCursor | null {
 	return typeof cursor === "object" && cursor !== null
 		? { ...cursor, position: Buffer.from(cursor.position).toString("hex") }
 		: cursor;
 }
 
-function decodeCursor(cursor: WireCursor | null): PageCursor | null {
+export function decodeCursor(cursor: WireCursor | null): PageCursor | null {
 	return typeof cursor === "object" && cursor !== null
 		? { ...cursor, position: Buffer.from(cursor.position, "hex") }
 		: cursor;

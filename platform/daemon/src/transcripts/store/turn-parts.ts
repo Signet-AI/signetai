@@ -41,6 +41,22 @@ export function turnParts({ role, digest, parts }: ReturnType<typeof encodeTurn>
 	return parts.map((content, part) => ({ position, part, role, digest, content }));
 }
 
+export function* partBatches<T>(parts: Iterable<T>, sizeOf: (part: T) => number): Generator<T[]> {
+	let batch: T[] = [];
+	let bytes = 0;
+	for (const part of parts) {
+		const size = sizeOf(part);
+		if (batch.length === BATCH_ROWS || bytes + size > BATCH_BYTES) {
+			yield batch;
+			batch = [];
+			bytes = 0;
+		}
+		batch.push(part);
+		bytes += size;
+	}
+	if (batch.length) yield batch;
+}
+
 export type TurnPart = ReturnType<typeof turnParts>[number];
 
 export function normalizeTurn({ role, content }: TranscriptTurn): TranscriptTurn {

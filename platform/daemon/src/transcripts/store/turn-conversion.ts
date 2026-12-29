@@ -1,0 +1,185 @@
+import { statfs } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { DbOwnerMaintenance } from "../../db/maintenance/maintenance";
+import type { DbOwnerClient } from "../../db/owner/client";
+import { dbOwnerConvertTranscript, dbOwnerReadTranscript } from "../../db/owner/runtime";
+import { logger } from "../../runtime/logging/logger";
+import { isSystemPressureHigh } from "../../telemetry/pressure/system-pressure";
+import { createContentComputeClient } from "../content/client";
+import {
+	CONTENT_COMPUTE_INLINE_CHARS,
+	type TurnConversionResult,
+	type TurnPlanExchange,
+	type TurnPlanMessage,
+} from "../content/compute";
+import { computeTurnConversion } from "../content/turn-conversion";
+import type { ConversionReply, ConversionRequest, ConversionSource, ConversionStage } from "./turn-conversion-owner";
+import { TRANSCRIPT_BYTES } from "./turn-parts";
+
+const GIBIBYTE = 1024 ** 3;
+const STEP_DEADLINE_MS = 60_000;
+export const PUBLISH_DEADLINE_MS = 60_000;
+const INDEX_POLL_MS = 250;
+const IDLE_MS = 60_000;
+const START_MS = 1_000;
+const WAITING_ROUNDS = 10;
+
+class SourceChanged extends Error {}
+
+export type ConversionOutcome = "converted" | "refused" | "changed";
+
+export function conversionDiskBytes(textBytes: number): number {
+	return textBytes * 4 + GIBIBYTE;
+}
+
+export async function freeDiskBytes(databasePath: string): Promise<number> {
+	const disk = await statfs(dirname(databasePath));
+	return disk.bavail * disk.bsize;
+}
+
+async function rest(ms: number, signal: AbortSignal): Promise<void> {
+	if (signal.aborted) return;
+	await new Promise<void>((resolve) => {
+		const finish = () => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", finish);
+			resolve();
+		};
+		const timer = setTimeout(finish, ms);
+		timer.unref();
+		signal.addEventListener("abort", finish, { once: true });
+	});
+}
+
+async function splitInWorker(
+	source: ConversionSource,
+	exchange: TurnPlanExchange,
+	signal: AbortSignal,
+): Promise<TurnConversionResult> {
+	const request = { op: "convert-turns", pin: source.pin } as const;
+	if (source.pin.bytes <= CONTENT_COMPUTE_INLINE_CHARS) return computeTurnConversion(request, exchange, signal);
+	const worker = createContentComputeClient({ memoryLimitBytes: 3 * GIBIBYTE });
+	try {
+		return await worker.compute(request, signal, exchange);
+	} finally {
+		await worker.stop();
+	}
+}
+
+export async function convertTranscript(
+	owner: DbOwnerClient,
+	source: ConversionSource,
+	signal: AbortSignal,
+): Promise<ConversionOutcome> {
+	const run = async (request: ConversionRequest, deadlineMs = STEP_DEADLINE_MS): Promise<ConversionReply> => {
+		while (isSystemPressureHigh() && !signal.aborted) await rest(INDEX_POLL_MS, signal);
+		signal.throwIfAborted();
+		const reply = await dbOwnerConvertTranscript(owner, request, { deadlineMs, signal });
+		if (reply.kind === "changed") throw new SourceChanged("Transcript changed during its conversion");
+		return reply;
+	};
+	let stage: ConversionStage = { parts: 0, lastId: 0 };
+	const exchange = async (message: TurnPlanMessage) => {
+		if (message.kind === "read" && message.request.pin.revision !== source.pin.revision) {
+			const cursor = message.request.action === "page" ? message.request.cursor : null;
+			const reply = await run({ op: "page", source, cursor });
+			if (reply.kind !== "page") throw new Error("Expected a staged transcript page");
+			return reply.page;
+		}
+		if (message.kind === "read") {
+			const operation = "maintenance.transcript-conversion.read";
+			const page = await dbOwnerReadTranscript(owner, message.request, {
+				operation,
+				deadlineMs: STEP_DEADLINE_MS,
+				signal,
+			});
+			if (page.action === "changed") throw new SourceChanged("Transcript changed during its conversion");
+			return page;
+		}
+		const parts = message.batch.insert.map((part) => ({
+			...part,
+			position: Buffer.from(part.position).toString("hex"),
+		}));
+		const reply = await run({ op: "stage", source, parts });
+		if (reply.kind !== "staged") throw new Error("Expected staged transcript parts");
+		stage = { parts: stage.parts + parts.length, lastId: reply.lastId };
+		return undefined;
+	};
+	try {
+		if (source.pin.bytes > TRANSCRIPT_BYTES) {
+			await run({ op: "refuse", source, stage: null, reason: "text is over 256 MiB" });
+			return "refused";
+		}
+		while ((await run({ op: "clear", source })).kind === "more") {}
+		const { turns, refusal } = await splitInWorker(source, exchange, signal);
+		if (refusal !== null) {
+			await run({ op: "refuse", source, stage, reason: refusal });
+			return "refused";
+		}
+		await run({ op: "publish", source, stage, turns }, PUBLISH_DEADLINE_MS);
+		return "converted";
+	} catch (error) {
+		if (error instanceof SourceChanged) return "changed";
+		throw error;
+	}
+}
+
+export function startTranscriptConversion(
+	maintenance: Pick<DbOwnerMaintenance, "owner" | "queueIsHealthy">,
+	{ idleMs = IDLE_MS, freeBytes = freeDiskBytes } = {},
+): { stop(): Promise<void> } {
+	const { owner } = maintenance;
+	const stopping = new AbortController();
+	const { signal } = stopping;
+	const later = new Set<number>();
+	let waited = 0;
+	let paused = false;
+
+	async function step(): Promise<number> {
+		if (isSystemPressureHigh() || !(await maintenance.queueIsHealthy())) return idleMs;
+		const reply = await dbOwnerConvertTranscript(
+			owner,
+			{ op: "next", later: [...later] },
+			{ deadlineMs: STEP_DEADLINE_MS, signal },
+		);
+		if (reply.kind === "indexing") return INDEX_POLL_MS;
+		if (reply.kind !== "candidate") return idleMs;
+		const { source, rowid, waits, databasePath } = reply.candidate;
+		if (waits && ++waited < WAITING_ROUNDS) return idleMs;
+		waited = 0;
+		const requiredBytes = conversionDiskBytes(source.pin.bytes);
+		const available = await freeBytes(databasePath);
+		if (available < requiredBytes) {
+			if (!paused)
+				logger.warn("maintenance", "Transcript conversion paused for disk space", { requiredBytes, available });
+			paused = true;
+			return idleMs;
+		}
+		paused = false;
+		later.add(rowid);
+		const outcome = await convertTranscript(owner, source, signal);
+		if (outcome !== "changed") later.delete(rowid);
+		if (outcome === "refused")
+			logger.warn("maintenance", "Transcript kept as text", { sessionKey: source.pin.scope.sessionKey });
+		return 0;
+	}
+
+	const finished = (async () => {
+		await rest(Math.min(START_MS, idleMs), signal);
+		while (!signal.aborted) {
+			let delay = idleMs;
+			try {
+				delay = await step();
+			} catch (error) {
+				if (!signal.aborted) logger.warn("maintenance", "Transcript conversion failed", { error: String(error) });
+			}
+			await rest(delay, signal);
+		}
+	})();
+	return {
+		stop() {
+			stopping.abort();
+			return finished;
+		},
+	};
+}

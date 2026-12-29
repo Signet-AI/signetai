@@ -14,6 +14,7 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
         "idx_session_transcript_turns_keys",
         "idx_session_transcript_turns_revision",
         "idx_session_transcript_turns_retired",
+        "idx_session_transcripts_text",
     ],
     verify: None,
     columns: &[
@@ -97,11 +98,14 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &super::Context) -> Result<()>
         CREATE INDEX IF NOT EXISTS idx_session_transcript_turns_keys ON session_transcript_turns(agent_id,session_key,position,revision,retired,turn_hash) WHERE part=0;
         CREATE INDEX IF NOT EXISTS idx_session_transcript_turns_revision ON session_transcript_turns(agent_id,session_key,revision);
         CREATE INDEX IF NOT EXISTS idx_session_transcript_turns_retired ON session_transcript_turns(agent_id,session_key,retired) WHERE retired IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_session_transcripts_text ON session_transcripts(agent_id,session_key,updated_at,created_at,content_hash) WHERE turn_storage=0;
         DROP TRIGGER IF EXISTS session_transcript_turns_restrict_delete;
         DROP TRIGGER IF EXISTS session_transcript_turns_restrict_key;
         CREATE TRIGGER session_transcript_turns_restrict_delete BEFORE DELETE ON session_transcripts
-        WHEN OLD.turn_storage=1 OR EXISTS(SELECT 1 FROM session_transcript_turns t WHERE t.agent_id=OLD.agent_id AND t.session_key=OLD.session_key)
+        WHEN OLD.turn_storage=1 OR (OLD.turn_storage<>0 AND EXISTS(SELECT 1 FROM session_transcript_turns t WHERE t.agent_id=OLD.agent_id AND t.session_key=OLD.session_key))
         BEGIN SELECT RAISE(ABORT,'{error}'); END;
+        CREATE TRIGGER IF NOT EXISTS session_transcript_turns_discard_stage BEFORE DELETE ON session_transcripts WHEN OLD.turn_storage=0
+        BEGIN DELETE FROM session_transcript_turns WHERE agent_id=OLD.agent_id AND session_key=OLD.session_key; END;
         CREATE TRIGGER session_transcript_turns_restrict_key BEFORE UPDATE ON session_transcripts
         WHEN (OLD.agent_id IS NOT NEW.agent_id OR OLD.session_key IS NOT NEW.session_key OR OLD.rowid IS NOT NEW.rowid)
             AND EXISTS(SELECT 1 FROM session_transcripts h

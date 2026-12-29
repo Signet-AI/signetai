@@ -13,6 +13,7 @@ export type TurnPlanMessage =
 	| { readonly kind: "batch"; readonly batch: Batch; readonly index: number };
 export type TurnPlanExchange = (message: TurnPlanMessage) => Promise<TranscriptReadResult | undefined>;
 export type TurnPlanResult = PlanSummary;
+export type TurnConversionResult = { readonly turns: number; readonly refusal: string | null };
 
 export const CONTENT_COMPUTE_INLINE_CHARS = 1 << 20;
 const DETACHED_STRING_CHARS = 64 * 1024;
@@ -71,6 +72,7 @@ export type ContentComputeRequest =
 			readonly snapshot: string;
 			readonly replace: boolean;
 	  }
+	| { readonly op: "convert-turns"; readonly pin: TranscriptReadPin }
 	| {
 			readonly op: "plan-live-turns";
 			readonly pin: TranscriptReadPin;
@@ -102,6 +104,7 @@ export interface ContentComputeResults {
 	readonly "write-snapshot": { readonly text: string | null };
 	readonly "plan-turn-snapshot": TurnPlanResult;
 	readonly "plan-live-turns": TurnPlanResult;
+	readonly "convert-turns": TurnConversionResult;
 	readonly artifact: { readonly content: string; readonly contentSha256: string; readonly memorySentence: string };
 	readonly skills: TranscriptSkillScan;
 	readonly "skills-content": TranscriptSkillScan;
@@ -149,7 +152,7 @@ export function plainValueChars(value: unknown, limit: number): number | null {
 }
 
 export function needsTurnPlanExchange(request: ContentComputeRequest) {
-	return request.op === "plan-turn-snapshot" || request.op === "plan-live-turns";
+	return request.op === "plan-turn-snapshot" || request.op === "plan-live-turns" || request.op === "convert-turns";
 }
 
 export function contentComputeChars(request: ContentComputeRequest): number {
@@ -157,6 +160,7 @@ export function contentComputeChars(request: ContentComputeRequest): number {
 		case "source":
 		case "plan-turn-snapshot":
 		case "plan-live-turns":
+		case "convert-turns":
 			return Number.POSITIVE_INFINITY;
 		case "normalize":
 			return request.raw.length + (request.transcript?.length ?? 0);

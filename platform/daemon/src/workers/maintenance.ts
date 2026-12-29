@@ -5,6 +5,7 @@ import { getDreamingWorkerAgentIds } from "../dreaming/passes/worker";
 import { ownerQueryAll, ownerQueryOne } from "../db/maintenance/maintenance";
 import { dbOwnerCleanTurnRows } from "../db/owner/runtime";
 import { resumeSessionTranscriptDeletions } from "../transcripts/store/session-transcripts";
+import { startTranscriptConversion } from "../transcripts/store/turn-conversion";
 import type { TurnCleanupCursor } from "../transcripts/store/turn-rows";
 import { reclaimIncrementalVacuum } from "../db/maintenance/vacuum-worker";
 import type { DiagnosticsReport, ProviderTracker } from "../telemetry/diagnostics/diagnostics";
@@ -492,25 +493,6 @@ export function startMaintenanceWorker(
 				});
 			}
 		} catch {}
-		try {
-			const owner = deps.ownerMaintenance;
-			if (owner) {
-				const freelist = await ownerQueryOne<{ freelist_count: number }>(
-					owner.owner,
-					"pipeline/maintenance-worker.freelist-count",
-					"PRAGMA freelist_count",
-				);
-				const pages = await ownerQueryOne<{ page_count: number }>(
-					owner.owner,
-					"pipeline/maintenance-worker.page-count",
-					"PRAGMA page_count",
-				);
-				const free = freelist?.freelist_count ?? 0;
-				const total = pages?.page_count ?? 0;
-				if (total > 0 && free / total >= 0.2) await reclaimIncrementalVacuum(owner.owner);
-			}
-		} catch {}
-
 		return {
 			report,
 			recommendations,
@@ -535,6 +517,17 @@ export function startMaintenanceWorker(
 		}
 	}
 
+	async function reclaimFreePages(): Promise<void> {
+		if (!ownerMaintenance || isSystemPressureHigh() || !(await ownerMaintenance.queueIsHealthy())) return;
+		const { owner } = ownerMaintenance;
+		const pages = await ownerQueryOne<{ free: number; total: number }>(
+			owner,
+			"pipeline/maintenance-worker.free-pages",
+			"SELECT f.freelist_count AS free,p.page_count AS total FROM pragma_freelist_count f,pragma_page_count p",
+		);
+		if (pages && pages.total > 0 && pages.free / pages.total >= 0.2) await reclaimIncrementalVacuum(owner);
+	}
+
 	function tick(): Promise<MaintenanceCycleResult> {
 		if (inFlight) {
 			logger.info("maintenance", "Cycle skipped; previous cycle still running");
@@ -543,6 +536,7 @@ export function startMaintenanceWorker(
 
 		const cycle = doTick().then(async (result) => {
 			if (!startupTurnCleanup) await cleanTranscriptTurns();
+			await reclaimFreePages();
 			return result;
 		});
 		inFlight = cycle;
@@ -594,6 +588,8 @@ export function startMaintenanceWorker(
 		logger.info("maintenance", "Worker skipped (disabled or frozen)");
 	}
 
+	const conversion = ownerMaintenance ? startTranscriptConversion(ownerMaintenance) : null;
+
 	return {
 		get running() {
 			return running;
@@ -602,6 +598,7 @@ export function startMaintenanceWorker(
 			running = false;
 			if (timer) clearInterval(timer);
 			if (transcriptTimer) clearInterval(transcriptTimer);
+			void conversion?.stop();
 			logger.info("maintenance", "Worker stopped");
 		},
 		tick,

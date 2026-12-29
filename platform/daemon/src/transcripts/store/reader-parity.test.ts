@@ -94,14 +94,7 @@ function seed(sessionKey: string, text: string, state: { compartmentId?: number;
 		insert.run(ROWS, sessionKey, "", null, now, 1, target.compartmentId, project, source);
 		merge(text);
 		const rendered = render();
-		if (!text.includes("\r"))
-			expect(
-				rendered ===
-					text
-						.replace(/\n+$/, "")
-						.replace("human: lower", "User: lower")
-						.replace("Assistant : spaced", "Assistant: spaced"),
-			).toBe(sessionKey !== "blank");
+		expect(rendered === text).toBe(true);
 		const hash = createHash("sha256").update(rendered).digest("hex");
 		insert.run(TEXT, sessionKey, rendered, hash, now, 0, target.compartmentId, project, source);
 		const { stage, plan } = prepare(`${rendered}\nUser: unpublished response`);

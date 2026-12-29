@@ -115,7 +115,14 @@ test("empty row heads cannot be replaced, and an empty deleting head can be remo
 	}
 });
 
-test("a staging head remains writable but cannot be removed while children exist", () => {
+test.each([
+	["delete", "DELETE FROM session_transcripts WHERE session_key='staging'", []],
+	[
+		"replace",
+		"REPLACE INTO session_transcripts(agent_id,session_key,content,created_at) VALUES('alice','staging','replaced','now')",
+		[{ content: "replaced" }],
+	],
+])("a text head with staged parts remains writable, and %s takes the parts along", (_name, sql, heads) => {
 	const db = createMigrationDb();
 	try {
 		db.migrate({ now });
@@ -125,18 +132,13 @@ test("a staging head remains writable but cannot be removed while children exist
 		db.exec(
 			"INSERT INTO session_transcripts(agent_id,session_key,content,created_at) VALUES('alice','staging','legacy changed','now') ON CONFLICT(agent_id,session_key) DO UPDATE SET content=excluded.content",
 		);
-		expect(() => db.exec("DELETE FROM session_transcripts WHERE session_key='staging'")).toThrow(newer);
-		expect(() =>
-			db.exec(
-				"REPLACE INTO session_transcripts(agent_id,session_key,content,created_at) VALUES('alice','staging','legacy changed','now')",
-			),
-		).toThrow(newer);
-		expect(db.prepare("SELECT content FROM session_transcripts WHERE session_key='staging'").get()).toEqual({
-			content: "legacy changed",
-		});
-		expect(db.prepare("SELECT content FROM session_transcript_turns WHERE session_key='staging'").get()).toEqual({
-			content: "staged",
-		});
+		const texts = () => db.prepare("SELECT content FROM session_transcripts").all();
+		const parts = () => db.prepare("SELECT content FROM session_transcript_turns").all();
+		expect(texts()).toEqual([{ content: "legacy changed" }]);
+		expect(parts()).toEqual([{ content: "staged" }]);
+		db.exec(sql);
+		expect(texts()).toEqual([...heads]);
+		expect(parts()).toEqual([]);
 	} finally {
 		db.close();
 	}

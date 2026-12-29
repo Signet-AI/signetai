@@ -400,6 +400,7 @@ async function executeInlineOwnerRequest(
 		case "session_start_candidates":
 		case "transcript_capture_transition":
 		case "transcript_capture_enqueue":
+		case "transcript_conversion":
 		case "fts_partition":
 		case "connector_errors":
 		case "organization_purge_plan":
@@ -969,6 +970,18 @@ export async function dbOwnerCleanTurnRows(
 			operation: "transcripts.turn-cleanup",
 			lane: "maintenance",
 		},
+	);
+}
+
+export async function dbOwnerConvertTranscript(
+	owner: DbOwnerClient,
+	input: import("../../transcripts/store/turn-conversion-owner").ConversionRequest,
+	options: Pick<DbOwnerSqlOptions, "deadlineMs" | "signal">,
+): Promise<import("../../transcripts/store/turn-conversion-owner").ConversionReply> {
+	return submitWithAdmission(
+		owner,
+		{ kind: "transcript_conversion", input },
+		{ ...options, operation: `maintenance.transcript-conversion.${input.op}`, lane: "maintenance" },
 	);
 }
 

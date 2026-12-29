@@ -139,7 +139,7 @@ export function readTurnParts(db: TurnDb, scope: TurnScope, revision: number, af
 	return db.transaction(() => partSizes(db, scope, requireHead(db, scope, revision), false, after ?? undefined))();
 }
 
-function readPage(
+export function readPage(
 	db: TurnDb,
 	scope: TurnScope,
 	head: Head,
@@ -216,7 +216,13 @@ export function seekTranscriptByte(db: TurnDb, scope: TurnScope, revision: numbe
 	})();
 }
 
-function insert(db: TurnDb, scope: TurnScope, revision: number, parts: readonly TurnPart[], at: string) {
+export function insertTurnParts(
+	db: TurnDb,
+	scope: TurnScope,
+	revision: number,
+	parts: readonly TurnPart[],
+	at: string | null,
+) {
 	const statement = db.prepare(
 		`INSERT INTO session_transcript_turns(agent_id,session_key,position,part,revision,role,captured_at,turn_hash,content) VALUES(?,?,?,?,?,?,?,?,?)`,
 	);
@@ -277,7 +283,7 @@ export function beginTurnStage(db: TurnDb, scope: TurnScope, revision: number, l
 	})();
 }
 
-function cleanParts(
+export function cleanParts(
 	db: TurnDb,
 	scope: TurnScope,
 	index: "position" | "retired" | "revision",
@@ -344,6 +350,8 @@ export function cleanTurnRowsBatch(
 		const budget = turnDeleteBudget();
 		for (const head of heads) {
 			const { agentId, sessionKey } = head;
+			if (head.turn_storage === 0 && cleanParts(db, head, "position", "role IS NOT NULL", []))
+				return { done: false, next };
 			const unpublished = isUnpublished(head);
 			if (
 				head.turn_storage === 2 &&
@@ -404,7 +412,7 @@ export function stageTurnBatch(db: TurnDb, scope: TurnScope, stage: Stage, batch
 			const row = retire.get(revision, ...key(scope), position, part, ...visible(head));
 			if (row && (bytes += row.bytes) > BATCH_BYTES) throw new RangeError("Transcript batch exceeds byte budget");
 		}
-		insert(db, scope, revision, batch.insert, at);
+		insertTurnParts(db, scope, revision, batch.insert, at);
 		db.prepare(`UPDATE session_transcripts SET turn_staging=? WHERE ${SCOPE}`).run(
 			`${stage.token}:${index + 1}`,
 			...args(scope),
@@ -545,7 +553,7 @@ export function appendTranscriptTurn(
 			db.prepare(
 				`UPDATE session_transcript_turns INDEXED BY idx_session_transcript_turns_position SET retired=? WHERE ${KEY} AND position=? AND ${VISIBLE}`,
 			).run(now, ...key(scope), tail.position, ...visible(head));
-		insert(db, scope, now, parts, capturedAt);
+		insertTurnParts(db, scope, now, parts, capturedAt);
 		advance(
 			db,
 			scope,

@@ -610,6 +610,10 @@ export type DbOwnerRequest =
 			readonly input: import("../../transcripts/capture/owner").TurnCaptureStageInput;
 	  }
 	| {
+			readonly kind: "transcript_conversion";
+			readonly input: import("../../transcripts/store/turn-conversion-owner").ConversionRequest;
+	  }
+	| {
 			readonly kind: "transcript_turn_cleanup";
 			readonly after: import("../../transcripts/store/turn-rows").TurnCleanupCursor | null;
 	  }

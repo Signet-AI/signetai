@@ -176,7 +176,7 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 		target.on("message", job.onMessage);
 		watchMemory(
 			target,
-			job.request.op === "plan-turn-snapshot"
+			job.request.op === "plan-turn-snapshot" || job.request.op === "convert-turns"
 				? Math.min(memoryLimitBytes, TURN_PLAN_MEMORY_LIMIT_BYTES)
 				: memoryLimitBytes,
 		);

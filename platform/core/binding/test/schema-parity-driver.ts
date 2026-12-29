@@ -103,7 +103,7 @@ export function referenceCatalog(actual: Catalog): Catalog {
 					!object.name.startsWith(turnIndex) &&
 					!(
 						object.type === "trigger" &&
-						/^(authority_version|org_job_events|session_transcript_turns_restrict|fts_admission_session_transcript_turns_fts)_/.test(
+						/^(authority_version|org_job_events|session_transcript_turns_restrict|session_transcript_turns_discard|fts_admission_session_transcript_turns_fts)_/.test(
 							object.name,
 						)
 					),

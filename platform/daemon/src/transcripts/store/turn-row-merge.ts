@@ -1,27 +1,25 @@
 import { createHash } from "node:crypto";
-import { type TranscriptTurn, type TurnRebuild, transcriptTextToTurns } from "./jsonl";
+import type { TranscriptTurn, TurnRebuild } from "./jsonl";
 import { mergeTranscriptContent } from "./turn-merge";
 import {
-	BATCH_BYTES,
-	BATCH_ROWS,
 	encodeTurn,
 	LABEL,
 	liveTurnAction,
 	type LiveTurnTail,
 	normalizeTurn,
+	partBatches,
 	turnDigest,
 	turnParts,
 } from "./turn-parts";
 import { positionsBetween } from "./turn-positions";
+import { splitTranscriptText } from "./turn-split";
 import type { Batch, Plan, StoredPart, TurnKey } from "./turn-rows";
 
 const LIMIT = 256 * 1024 * 1024;
 
 export function snapshotTurns(text: string): TranscriptTurn[] {
 	if (Buffer.byteLength(text) > LIMIT) throw new RangeError("Transcript exceeds conversation limit");
-	const turns = transcriptTextToTurns(text);
-	for (const [i, turn] of turns.entries()) if (turn.content.endsWith("\n")) turns[i] = normalizeTurn(turn);
-	return turns;
+	return splitTranscriptText(text);
 }
 
 function patience(
@@ -78,21 +76,7 @@ function isCanonicalPrefix(keys: readonly TurnKey[], turns: readonly TranscriptT
 }
 
 function batchParts<T>(parts: Iterable<T>, sizeOf: (part: T) => number): T[][] {
-	const batches: T[][] = [];
-	let batch: T[] = [];
-	let bytes = 0;
-	for (const part of parts) {
-		const size = sizeOf(part);
-		if (batch.length === BATCH_ROWS || bytes + size > BATCH_BYTES) {
-			batches.push(batch);
-			batch = [];
-			bytes = 0;
-		}
-		batch.push(part);
-		bytes += size;
-	}
-	if (batch.length) batches.push(batch);
-	return batches;
+	return [...partBatches(parts, sizeOf)];
 }
 
 function* retiredParts(
