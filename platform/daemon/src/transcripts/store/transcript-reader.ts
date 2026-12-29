@@ -8,6 +8,7 @@ import {
 	readTranscriptPage,
 	readTurnKeys,
 	readTurnParts,
+	readTurnTail,
 	seekTranscriptByte,
 	StaleTranscriptWrite,
 	type StoredPart,
@@ -31,6 +32,7 @@ type Head = {
 	content_hash: string | null;
 	turn_storage: 0 | 1 | 2;
 	turn_revision: number;
+	turn_count: number;
 	bytes: number;
 	generation: number;
 	blocked: number;
@@ -39,6 +41,7 @@ type Head = {
 export type TranscriptReadPin = {
 	readonly scope: TurnScope;
 	readonly revision: number;
+	readonly generation: number;
 	readonly mode: 0 | 1;
 	readonly bytes: number;
 	readonly stamp: string;
@@ -53,6 +56,7 @@ export type TranscriptMetadata = {
 	readonly updatedAt: string | null;
 	readonly completedAt: string | null;
 	readonly changeMarker: string | null;
+	readonly turnCount: number;
 };
 
 type RowCursor = NonNullable<ReturnType<typeof readTranscriptPage>["cursor"]>;
@@ -124,7 +128,7 @@ export function readTranscriptMetadata(
 	const row = prepareTypedStatement<Head>(
 		db,
 		`SELECT t.rowid,t.agent_id,t.session_key,t.compartment_id,t.project,t.source_id,t.harness,t.created_at,
-		 t.updated_at,t.completed_at,t.content_hash,t.turn_storage,t.turn_revision,
+		 t.updated_at,t.completed_at,t.content_hash,t.turn_storage,t.turn_revision,t.turn_count,
 		 ${transcriptBytesSql("t")} AS bytes,
 		 COALESCE(d.generation,0) AS generation,COALESCE(d.blocked,0) AS blocked
 		 FROM session_transcripts t LEFT JOIN session_transcript_deletions d USING (agent_id,session_key)
@@ -135,6 +139,7 @@ export function readTranscriptMetadata(
 		pin: {
 			scope: { agentId, sessionKey: row.session_key, compartmentId: row.compartment_id },
 			revision: row.turn_revision,
+			generation: row.generation,
 			mode: row.turn_storage,
 			bytes: row.bytes,
 			stamp: JSON.stringify([
@@ -160,6 +165,7 @@ export function readTranscriptMetadata(
 		updatedAt: row.updated_at,
 		completedAt: row.completed_at,
 		changeMarker: row.content_hash,
+		turnCount: row.turn_count,
 	};
 }
 
@@ -170,6 +176,7 @@ function requirePin(db: TurnDb, pin: TranscriptReadPin): void {
 		current.mode !== pin.mode ||
 		current.bytes !== pin.bytes ||
 		current.revision !== pin.revision ||
+		current.generation !== pin.generation ||
 		current.scope.compartmentId !== pin.scope.compartmentId ||
 		current.stamp !== pin.stamp
 	)
@@ -206,6 +213,13 @@ export function readPinnedTranscriptPage(
 	})();
 }
 
+export function readLegacyTranscriptRow(db: Pick<TurnDb, "prepare">, agentId: string, sessionKey: string) {
+	return prepareTypedStatement<{ content: string; completed_at: string | null }>(
+		db,
+		"SELECT content, completed_at FROM session_transcripts WHERE agent_id=? AND session_key=? AND turn_storage=0",
+	).get(agentId, sessionKey);
+}
+
 export function readHashlessLegacyText(db: Pick<TurnDb, "prepare">, pin: TranscriptReadPin): string | undefined {
 	if (pin.mode !== 0) throw new TypeError("Expected legacy transcript");
 	return prepareTypedStatement<{ content: string }>(
@@ -230,6 +244,7 @@ export type TranscriptReadRequest =
 	| { action: "metadata"; agentId: string; sessionKey: string; alias?: string }
 	| { action: "keys"; pin: TranscriptReadPin; after: string | null }
 	| { action: "parts"; pin: TranscriptReadPin; after: WirePosition<PartKey> | null }
+	| { action: "tail"; pin: TranscriptReadPin; after: number; materialize: boolean }
 	| { action: "page"; pin: TranscriptReadPin; direction: Direction; limit: number; cursor: WireCursor | null };
 
 function encodeCursor(cursor: PageCursor | null): WireCursor | null {
@@ -244,7 +259,11 @@ function decodeCursor(cursor: WireCursor | null): PageCursor | null {
 		: cursor;
 }
 
+type Tail = NonNullable<ReturnType<typeof readTurnTail>>;
+type WireTail = Omit<Tail, "key" | "parts"> & { key: WirePosition<Tail["key"]>; parts: WirePosition<StoredPart>[] };
+
 export type TranscriptReadResult =
+	| { action: "tail"; tail: WireTail | undefined }
 	| { action: "metadata"; metadata: TranscriptMetadata | undefined }
 	| { action: "keys"; keys: WirePosition<TurnKey>[] }
 	| { action: "parts"; parts: WirePosition<StoredPart>[] }
@@ -262,22 +281,27 @@ export function executeTranscriptRead(db: TurnDb, request: TranscriptReadRequest
 			metadata: readTranscriptMetadata(db, request.agentId, request.sessionKey, request.alias),
 		};
 	try {
-		if (request.action === "keys" || request.action === "parts") {
+		if (request.action !== "page") {
 			return db.transaction(() => {
-				const { pin, after } = request;
+				const { pin } = request;
 				requirePin(db, pin);
 				if (pin.mode !== 1) throw new TypeError("Expected row-backed transcript");
+				if (request.action === "tail") {
+					const tail = readTurnTail(db, pin.scope, pin.revision, request.after, request.materialize);
+					return {
+						action: "tail" as const,
+						tail: tail && { ...tail, key: encodePosition(tail.key), parts: tail.parts.map(encodePosition) },
+					};
+				}
 				if (request.action === "keys") {
-					const cursor = typeof after === "string" ? Buffer.from(after, "hex") : null;
+					const cursor = request.after === null ? null : Buffer.from(request.after, "hex");
 					return {
 						action: "keys" as const,
 						keys: readTurnKeys(db, pin.scope, pin.revision, cursor).map(encodePosition),
 					};
 				}
-				const cursor =
-					after !== null && typeof after !== "string"
-						? { ...after, position: Buffer.from(after.position, "hex") }
-						: null;
+				const after = request.after;
+				const cursor = after === null ? null : { ...after, position: Buffer.from(after.position, "hex") };
 				return {
 					action: "parts" as const,
 					parts: readTurnParts(db, pin.scope, pin.revision, cursor).map(encodePosition),

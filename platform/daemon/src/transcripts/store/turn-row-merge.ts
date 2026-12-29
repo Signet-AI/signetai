@@ -175,6 +175,54 @@ export function planTurnSnapshot(
 	};
 }
 
+export type StagedLiveTail = LiveTurnTail & { position: Uint8Array; parts: readonly StoredPart[] };
+
+export function planLiveTurnBatch(
+	storedCount: number,
+	storedBytes: number,
+	raw: readonly TranscriptTurn[],
+	tail?: StagedLiveTail,
+	exactCapture?: string,
+): Plan {
+	let previous: LiveTurnTail | undefined = tail;
+	let retired: readonly StoredPart[] = [];
+	const kept: ReturnType<typeof encodeTurn>[] = [];
+	for (const rawTurn of raw) {
+		const turn = normalizeTurn(rawTurn);
+		const next = encodeTurn(turn);
+		const action = liveTurnAction(turn, next.digest, previous, exactCapture);
+		if (action === "nothing") continue;
+		if (action === "replace") {
+			if (kept.length) kept.pop();
+			else retired = tail?.parts ?? [];
+		}
+		kept.push(next);
+		previous = { ...turn, digest: next.digest, capturedAt: null };
+	}
+	const bytes =
+		storedBytes +
+		kept.reduce((n, next) => n + next.bytes, 0) -
+		retired.reduce((n, part) => n + part.bytes, Number(!tail && kept.length > 0));
+	if (bytes > LIMIT) throw new RangeError("Live transcript exceeds conversation limit");
+	const positions = positionsBetween(tail?.position ?? null, null, kept.length);
+	function* inserts() {
+		for (const [i, position] of positions.entries()) {
+			const turn = kept[i];
+			if (!turn) throw new Error("Missing planned live turn");
+			yield* turnParts(turn, position);
+		}
+	}
+	const batches: Batch[] = batchParts(retired, ({ bytes }) => bytes).map((retire) => ({ retire, insert: [] }));
+	for (const insert of batchParts(inserts(), (row) => Buffer.byteLength(row.content)))
+		batches.push({ retire: [], insert });
+	return {
+		count: storedCount + kept.length - Number(retired.length > 0),
+		bytes,
+		batches,
+		change: kept.map(({ digest }) => digest).join(""),
+	};
+}
+
 export function planLargeLiveTurn(
 	keys: readonly TurnKey[],
 	storedBytes: number,
@@ -182,19 +230,13 @@ export function planLargeLiveTurn(
 	tail?: LiveTurnTail & { parts: readonly StoredPart[] },
 	exactCapture?: string,
 ): Plan {
-	const turn = normalizeTurn(raw);
-	const next = encodeTurn(turn);
 	const last = keys.at(-1);
 	if (last && last.digest !== tail?.digest) throw new Error("Missing staged live turn tail metadata");
-	const action = liveTurnAction(turn, next.digest, tail, exactCapture);
-	if (action === "nothing") return { count: keys.length, bytes: storedBytes, batches: [], change: next.digest };
-	const [position] = positionsBetween(last?.position ?? null, null, 1);
-	if (!position) throw new Error("Missing append position");
-	const retired = action === "replace" && tail ? tail.parts : [];
-	const batches: Batch[] = batchParts(retired, ({ bytes }) => bytes).map((retire) => ({ retire, insert: [] }));
-	for (const insert of batchParts(turnParts(next, position), (row) => Buffer.byteLength(row.content)))
-		batches.push({ retire: [], insert });
-	const bytes = storedBytes + next.bytes - retired.reduce((n, part) => n + part.bytes, Number(!last));
-	if (bytes > LIMIT) throw new RangeError("Live transcript exceeds conversation limit");
-	return { count: keys.length + Number(action === "append"), bytes, batches, change: next.digest };
+	return planLiveTurnBatch(
+		keys.length,
+		storedBytes,
+		[raw],
+		last && tail ? { ...tail, position: last.position } : undefined,
+		exactCapture,
+	);
 }

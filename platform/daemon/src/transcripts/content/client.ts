@@ -6,6 +6,7 @@ import {
 	attachLargeStrings,
 	contentComputeChars,
 	detachLargeStrings,
+	needsTurnPlanExchange,
 	runContentCompute,
 	stringFields,
 	stringFrame,
@@ -209,7 +210,7 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 			exchange?: TurnPlanExchange,
 		): Promise<ContentComputeResult<Request>> {
 			if (signal?.aborted) return Promise.reject(signal.reason);
-			if ((request.op === "plan-turn-snapshot") !== (exchange !== undefined))
+			if (needsTurnPlanExchange(request) !== (exchange !== undefined))
 				return Promise.reject(new TypeError("Turn snapshot planning requires an owner exchange"));
 			if (contentComputeChars(request) <= CONTENT_COMPUTE_INLINE_CHARS) return runContentCompute(request);
 			return new Promise<ContentComputeResult<Request>>((resolve, reject) => {

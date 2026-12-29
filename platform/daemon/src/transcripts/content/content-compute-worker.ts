@@ -4,6 +4,7 @@ import { ClientTranscriptRefusedError } from "../capture/client-file";
 import {
 	attachLargeStrings,
 	detachLargeStrings,
+	needsTurnPlanExchange,
 	runContentCompute,
 	stringFields,
 	stringFrame,
@@ -41,15 +42,13 @@ async function run(id: number, token: string, holder: { request: ContentComputeR
 		attachLargeStrings(holder, token, received.get(id) ?? []);
 		received.delete(id);
 		const request = holder.request;
-		const value =
-			request.op === "plan-turn-snapshot"
-				? await (await import("./turn-plan")).computeTurnSnapshotPlan(
-						request.pin,
-						request.snapshot,
-						(message) => exchange(id, message),
-						cancelled.signal,
-					)
-				: await runContentCompute(request, cancelled.signal);
+		const value = needsTurnPlanExchange(request)
+			? await (await import("./turn-plan")).computeTurnPlan(
+					request,
+					(message) => exchange(id, message),
+					cancelled.signal,
+				)
+			: await runContentCompute(request, cancelled.signal);
 		const strings: string[] = [];
 		const replyToken = `\u0000content-compute:${randomUUID()}:`;
 		const result = detachLargeStrings({ result: value }, replyToken, strings);

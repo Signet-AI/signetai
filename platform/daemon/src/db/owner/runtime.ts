@@ -281,6 +281,13 @@ async function executeInlineOwnerRequest(
 			return executeTranscriptRead(db, request.input);
 		});
 	}
+	if (request.kind === "transcript_turn_stage") {
+		const { transitionTurnCaptureStageInTx } = await import("../../transcripts/capture/owner");
+		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
+			if (!("exec" in db)) throw new Error("Transcript staging requires owner write access");
+			return transitionTurnCaptureStageInTx(db, request.input);
+		});
+	}
 	if (request.kind === "transcript_turn_cleanup") {
 		const { cleanTurnRowsBatch } = await import("../../transcripts/store/turn-rows");
 		const { isTranscriptReadDb } = await import("../../transcripts/store/transcript-reader");
@@ -898,6 +905,14 @@ export async function dbOwnerReadTranscript(
 	options: DbOwnerSqlOptions,
 ): Promise<ReturnType<typeof import("../../transcripts/store/transcript-reader").executeTranscriptRead>> {
 	return await submitWithAdmission(owner, { kind: "transcript_read", input }, { ...options, lane: "read" });
+}
+
+export async function dbOwnerTurnCaptureStage(
+	owner: DbOwnerClient,
+	input: import("../../transcripts/capture/owner").TurnCaptureStageInput,
+	options: DbOwnerSqlOptions,
+): Promise<ReturnType<typeof import("../../transcripts/capture/owner").transitionTurnCaptureStageInTx>> {
+	return submitWithAdmission(owner, { kind: "transcript_turn_stage", input }, { ...options, lane: "write" });
 }
 
 export async function dbOwnerCleanTurnRows(

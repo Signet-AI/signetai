@@ -34,7 +34,9 @@ type Head = {
 	content_bytes: number;
 	content_hash: string | null;
 };
-export type Plan = { count: number; bytes: number; batches: readonly Batch[]; change: string };
+export type PlanHead = { count: number; bytes: number; change: string };
+export type Plan = PlanHead & { batches: readonly Batch[] };
+export type PlanSummary = PlanHead & { batchCount: number };
 export type Batch = { retire: readonly PartKey[]; insert: readonly TurnPart[] };
 export type Stage = { revision: number; token: string };
 export type TurnCleanupCursor = { agentId: string; sessionKey: string };
@@ -371,12 +373,13 @@ export function stageTurnBatch(db: TurnDb, scope: TurnScope, stage: Stage, batch
 	})();
 }
 
-export function publishTurnStage(db: TurnDb, scope: TurnScope, stage: Stage, plan: Plan, at: string) {
+export function publishTurnStage(db: TurnDb, scope: TurnScope, stage: Stage, plan: Plan | PlanSummary, at: string) {
 	db.transaction(() => {
 		const head = requireHead(db, scope, stage.revision, stage.token);
-		if (stageProgress(head.turn_staging) !== plan.batches.length)
+		const batchCount = "batches" in plan ? plan.batches.length : plan.batchCount;
+		if (stageProgress(head.turn_staging) !== batchCount)
 			throw new StaleTranscriptWrite("Transcript staging is incomplete");
-		if (plan.batches.length) advance(db, scope, head, stage.revision + 1, plan.count, plan.bytes, plan.change, at);
+		if (batchCount) advance(db, scope, head, stage.revision + 1, plan.count, plan.bytes, plan.change, at);
 		else db.prepare(`UPDATE session_transcripts SET turn_staging=NULL WHERE ${SCOPE}`).run(...args(scope));
 	})();
 }
@@ -388,12 +391,13 @@ function tailKey(db: TurnDb, scope: TurnScope, head: Head) {
 	).get(...key(scope), ...visible(head));
 }
 
-export function readTurnTail(db: TurnDb, scope: TurnScope, revision: number, afterPart = -1) {
+export function readTurnTail(db: TurnDb, scope: TurnScope, revision: number, afterPart = -1, materialize = true) {
 	if (!Number.isSafeInteger(afterPart) || afterPart < -1) throw new RangeError("Invalid tail part cursor");
 	return db.transaction(() => {
 		const head = requireHead(db, scope, revision);
 		const tail = tailKey(db, scope, head);
 		if (!tail) return undefined;
+		if (!materialize) return { key: tail, parts: [], body: "", afterPart: null };
 		const limit = BATCH_BYTES / PART_BYTES;
 		const rows = prepareTypedStatement<{ part: number; content: string }>(
 			db,
@@ -417,6 +421,7 @@ export function appendTranscriptTurn(
 	raw: TranscriptTurn | readonly TranscriptTurn[],
 	at: string,
 	exact = false,
+	capturedAt = at,
 ) {
 	return db.transaction(() => {
 		const head = requireHead(db, scope, revision);
@@ -452,7 +457,7 @@ export function appendTranscriptTurn(
 				storedPage ??= readPage(db, scope, head, false, BATCH_BYTES, null, tail.position);
 				previous = { ...tail, content: storedPage.bytes.toString().slice(LABEL.assistant.length) };
 			}
-			const action = liveTurnAction(turn, next.digest, previous, exact ? at : undefined);
+			const action = liveTurnAction(turn, next.digest, previous, exact ? capturedAt : undefined);
 			if (action === "nothing") continue;
 			if (action === "replace") {
 				if (pending.length) pending.pop();
@@ -492,7 +497,7 @@ export function appendTranscriptTurn(
 			db.prepare(
 				`UPDATE session_transcript_turns INDEXED BY idx_session_transcript_turns_position SET retired=? WHERE ${KEY} AND position=? AND ${VISIBLE}`,
 			).run(now, ...key(scope), tail.position, ...visible(head));
-		insert(db, scope, now, parts, at);
+		insert(db, scope, now, parts, capturedAt);
 		advance(
 			db,
 			scope,

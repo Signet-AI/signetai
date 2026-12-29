@@ -1,13 +1,13 @@
 import type { ParsedSkillInvocation } from "@signet/core";
-import type { TranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
+import type { TranscriptSourceFormat, TranscriptTurn, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
 import type { TranscriptReadPin, TranscriptReadRequest, TranscriptReadResult } from "../store/transcript-reader";
-import type { Batch, Plan } from "../store/turn-rows";
+import type { Batch, PlanSummary } from "../store/turn-rows";
 
 export type TurnPlanMessage =
 	| { readonly kind: "read"; readonly request: Exclude<TranscriptReadRequest, { action: "metadata" }> }
 	| { readonly kind: "batch"; readonly batch: Batch; readonly index: number };
 export type TurnPlanExchange = (message: TurnPlanMessage) => Promise<TranscriptReadResult | undefined>;
-export type TurnPlanResult = Omit<Plan, "batches"> & { readonly batchCount: number };
+export type TurnPlanResult = PlanSummary;
 
 export const CONTENT_COMPUTE_INLINE_CHARS = 1 << 20;
 const DETACHED_STRING_CHARS = 64 * 1024;
@@ -61,6 +61,13 @@ export type ContentComputeRequest =
 	| { readonly op: "write-snapshot"; readonly input: CanonicalSnapshotInput }
 	| { readonly op: "plan-turn-snapshot"; readonly pin: TranscriptReadPin; readonly snapshot: string }
 	| {
+			readonly op: "plan-live-turns";
+			readonly pin: TranscriptReadPin;
+			readonly turnCount: number;
+			readonly turns: readonly TranscriptTurn[];
+			readonly exactCapture?: string;
+	  }
+	| {
 			readonly op: "artifact";
 			readonly transcript: string;
 			readonly project: string | null;
@@ -82,6 +89,7 @@ export interface ContentComputeResults {
 	readonly snapshot: { readonly snapshot: string; readonly sourceFormat: TranscriptSourceFormat };
 	readonly "write-snapshot": { readonly text: string | null };
 	readonly "plan-turn-snapshot": TurnPlanResult;
+	readonly "plan-live-turns": TurnPlanResult;
 	readonly artifact: { readonly content: string; readonly contentSha256: string; readonly memorySentence: string };
 	readonly skills: TranscriptSkillScan;
 	readonly "skills-content": TranscriptSkillScan;
@@ -128,10 +136,15 @@ export function plainValueChars(value: unknown, limit: number): number | null {
 	return chars;
 }
 
+export function needsTurnPlanExchange(request: ContentComputeRequest) {
+	return request.op === "plan-turn-snapshot" || request.op === "plan-live-turns";
+}
+
 export function contentComputeChars(request: ContentComputeRequest): number {
 	switch (request.op) {
 		case "source":
 		case "plan-turn-snapshot":
+		case "plan-live-turns":
 			return Number.POSITIVE_INFINITY;
 		case "normalize":
 			return request.raw.length + (request.transcript?.length ?? 0);

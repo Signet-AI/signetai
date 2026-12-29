@@ -22,7 +22,13 @@ import {
 	dbOwnerTranscriptOperation,
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
-import type { CaptureGeneration, LiveTurnDropReason } from "../capture/owner";
+import {
+	LIVE_CAPTURE_REQUIRES_STAGE,
+	type CaptureGeneration,
+	type CaptureTransitionInput,
+	type LiveTurnDropReason,
+} from "../capture/owner";
+import { commitStagedLiveTurns } from "../capture/turn-stage";
 import { computeContent } from "../content/client";
 import { bypassSession, unbypassSession } from "../../sessions/tracker";
 import type { writeTranscriptAudit } from "./audit";
@@ -338,7 +344,7 @@ async function performCanonicalCapture(
 				const capture = admitted.capture;
 				if (capture.input.basePath !== input.input.basePath)
 					throw new Error("Transcript capture workspace changed under its lock");
-				if (capture.kind === "turns") return await commitLiveTurns(capture, accessor);
+				if (capture.kind === "turns") return await commitLiveTurns(capture, accessor, signal);
 				if (capture.kind === "snapshot") {
 					const { rawTranscript: _raw, sourceEvidence: _evidence, ...snapshot } = capture.input;
 					const { text } = await computeContent({ op: "write-snapshot", input: snapshot }, signal);
@@ -409,6 +415,7 @@ async function openLiveTurn(
 async function commitLiveTurns(
 	capture: Extract<CanonicalCapture, { readonly kind: "turns" }>,
 	accessor: DbAccessor,
+	signal?: AbortSignal,
 ): Promise<boolean> {
 	const projection = capture.input.projection;
 	const commit = await openLiveTurn(capture, accessor);
@@ -459,25 +466,28 @@ async function commitLiveTurns(
 			harness: capture.input.harness,
 			project: capture.input.project ?? null,
 		};
-		await dbOwnerCaptureTransition(
-			owner,
-			{
-				action: "commit-turn",
-				job: commit,
-				at,
-				index: { ...target, answered: capture.input.turns.at(-1)?.role === "assistant" },
-				projection: {
-					...target,
-					author: requireWriteAuthor(projection.author),
-					transcript: projection.transcript,
-					capturedAt: at,
-				},
-				present,
-				superseded,
-				rebuild: outcome === "filled" ? (rebuild ?? null) : null,
+		const input: Extract<CaptureTransitionInput, { action: "commit-turn" }> = {
+			action: "commit-turn",
+			job: commit,
+			at,
+			index: { ...target, answered: capture.input.turns.at(-1)?.role === "assistant" },
+			projection: {
+				...target,
+				author: requireWriteAuthor(projection.author),
+				transcript: projection.transcript,
+				capturedAt: at,
 			},
-			{ operation: "transcript-capture.commit-turn" },
-		);
+			turns: capture.input.turns,
+			exact: capture.input.exact === true,
+			present,
+			superseded,
+			rebuild: outcome === "filled" ? (rebuild ?? null) : null,
+		};
+		const result = await dbOwnerCaptureTransition(owner, input, {
+			operation: "transcript-capture.commit-turn",
+			signal,
+		});
+		if (result === LIVE_CAPTURE_REQUIRES_STAGE) await commitStagedLiveTurns(owner, input, signal);
 	} catch (error) {
 		if (projection.commit) throw error;
 		if (!appended) {

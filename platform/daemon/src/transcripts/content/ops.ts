@@ -76,7 +76,8 @@ export async function runContentOperation(
 		case "write-snapshot":
 			return writeSnapshot(request.input);
 		case "plan-turn-snapshot":
-			throw new Error("Turn snapshot planning requires an owner exchange");
+		case "plan-live-turns":
+			throw new Error("Turn planning requires an owner exchange");
 		case "artifact": {
 			const content = normalizeMarkdownBody(request.transcript);
 			return {
