@@ -551,7 +551,14 @@ export type DbOwnerRequest =
 	| { readonly kind: "source_graph_index"; readonly input: DbOwnerSourceGraphIndex }
 	| { readonly kind: "source_graph_file_purge"; readonly input: DbOwnerSourceGraphFilePurge }
 	| { readonly kind: "source_graph_purge"; readonly input: DbOwnerSourceGraphPurge }
-	| { readonly kind: "source_purge"; readonly input: DbOwnerSourcePurge }
+	| {
+			readonly kind: "source_purge";
+			readonly input:
+				| DbOwnerSourcePurge
+				| (import("../../sources/lifecycle/imported-lifecycle").MarkImportedSourceUnsupportedInput & {
+						readonly imported: true;
+				  });
+	  }
 	| { readonly kind: "agent_remove"; readonly input: AgentRemovalInput }
 	| {
 			readonly kind: "reflection_list";

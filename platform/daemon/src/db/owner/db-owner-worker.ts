@@ -2127,6 +2127,10 @@ export function runDbOwnerWorker(): void {
 			return executeSourceArtifactUpsert(job.request, context);
 		if (job.request.kind === "source_purge") {
 			const input = job.request.input;
+			if ("imported" in input) {
+				const { markImportedSourceUnsupportedInTx } = await import("../../sources/lifecycle/imported-lifecycle");
+				return withBusyRetry(() => markImportedSourceUnsupportedInTx(db, input), context);
+			}
 			const admission = input.admission;
 			if (admission) {
 				if (!input.agentId) throw new Error("Source deletion requires a resolved agent");

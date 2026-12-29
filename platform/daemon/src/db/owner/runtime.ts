@@ -1,4 +1,8 @@
 import { requireSourcePurgeGeneration } from "../../sources/lifecycle/source-deletion-receipts";
+import type {
+	MarkImportedSourceUnsupportedInput,
+	MarkImportedSourceUnsupportedResult,
+} from "../../sources/lifecycle/imported-lifecycle";
 import { stat } from "node:fs/promises";
 import { coreCall, coreOperationMutates, type IsolationCommand } from "@signet/core-binding";
 import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cache";
@@ -285,13 +289,18 @@ async function executeInlineOwnerRequest(
 	}
 	if (request.kind === "source_purge") {
 		const input = request.input;
-		const admission = input.admission;
+		const admission = "admission" in input ? input.admission : undefined;
+		const markUnsupported =
+			"imported" in input
+				? (await import("../../sources/lifecycle/imported-lifecycle")).markImportedSourceUnsupportedInTx
+				: null;
 		if (admission) {
 			if (!input.agentId) throw new Error("Source deletion requires a resolved agent");
 			requireSourcePurgeGeneration(admission.workspace, input.agentId, input.sourceId, admission.generation);
 		}
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
 			if (!("exec" in db)) throw new Error("Source purge requires owner write access");
+			if ("imported" in input && markUnsupported) return markUnsupported(db, input);
 			const lineage =
 				admission && input.agentId
 					? purgeAdmittedSourceLineageInTx(db, input.sourceId, input.agentId, admission)
@@ -984,6 +993,16 @@ export async function dbOwnerSourcePurge(
 		owner,
 		{ kind: "source_purge", input },
 		{ ...options, lane: options.lane ?? "write" },
+	);
+}
+
+export async function dbOwnerMarkImportedSourceUnsupported(
+	input: MarkImportedSourceUnsupportedInput,
+): Promise<MarkImportedSourceUnsupportedResult> {
+	return await submitWithAdmission(
+		await getDbOwner(),
+		{ kind: "source_purge", input: { ...input, imported: true } },
+		{ operation: "sources.import.markUnsupported", lane: "write" },
 	);
 }
 
