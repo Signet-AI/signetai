@@ -82,7 +82,7 @@ Classification is part of the schema. New evidence inherits its agent, session, 
 - **`memories_cold`**: memories moved out by retention before they are hard-deleted.
 - **`memory_history`**: the append-only audit trail of memory lifecycle events.
 - **`session_transcripts`**: the per-agent index of canonical transcripts.
-- **`memory_artifacts`** and **`memory_artifact_tombstones`**: the index of Markdown artifacts, and the tombstones that stop removed sessions from coming back on reindex.
+- **`memory_artifacts`** and **`memory_artifact_tombstones`**: the index of Markdown artifacts and captured sessions, and the tombstones that stop removed sessions from coming back on reindex. The row of a captured session has no text; the text is in the session's transcript.
 - **`source_sync_checkpoints`** and **`source_sync_failures`**: sync cursors and per-item failures for native memory sources.
 
 ### Retrieval projections

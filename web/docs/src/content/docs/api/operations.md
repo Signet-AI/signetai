@@ -298,7 +298,7 @@ Transcript capture and artifact diagnostics for one agent.
 | `agentId` | Resolved agent. |
 | `capture` | Capture queue counts (`pending`, `processing`, `completed`, `failed`, `dead`, `oldestPendingAt`, `lastError`) plus `quarantined`, `stuckSessions`, `waiting`, and `dropped` (defined in [`GET /api/status`](/api/health-status/#get-apistatus)). |
 | `sessionStore` | `{ rows, oldestUpdatedAt, newestUpdatedAt }` for stored session transcripts. |
-| `conversion` | Older sessions the daemon still has to move to its current storage format: `remaining`, `refused` (reason to count; these stay readable and searchable as they are), and `waitingForDisk` with `requiredBytes` and `freeBytes`, or `null`. |
+| `conversion` | Older sessions the daemon still has to move to its current storage format: `remaining`, `refused` (reason to count; these stay readable and searchable as they are), `copies` (second copies of a session's text that older versions stored: `remaining`, and `kept` with reason to count for copies that hold something the session does not), and `waitingForDisk` with `requiredBytes` and `freeBytes`, or `null`. |
 | `deletions` | `cannotResume`: started transcript deletions that failed again when the daemon last tried to finish them. Each one is logged once per daemon start. |
 | `artifacts` | `manifests`, `transcriptArtifacts`, `summaryArtifacts`, `pendingSummaries`, `failedSummaries`, `missingTranscriptArtifacts`, `missingSummaryArtifacts`. |
 | `audit` | `{ latestLogs, finalLogs, newestAuditAt }`. `omittedReason` is set when the counts are not available for the agent. |

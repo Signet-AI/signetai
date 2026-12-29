@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DreamingConfig } from "@signet/core";
 import { runMigrations } from "@signet/core-binding";
+import { copyText } from "../../transcripts/store/transcript-copy";
+import { copyTextSql } from "../../transcripts/store/transcript-reader";
 import type { DbAccessor, ReadDb, WriteDb } from "../../db/owner/accessor";
 import type { DbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import { runDbOwnerDomainOperation } from "../../db/owner/runtime";
@@ -1108,13 +1110,19 @@ describe("Dreaming", () => {
 
 		const nodes = db
 			.prepare(
-				"SELECT id, source_type, content, meta_json FROM session_summaries WHERE agent_id = ? AND session_key = ? AND depth = 0 ORDER BY id",
+				`SELECT id, source_type, content, ${copyTextSql("summary", "session_summaries")} AS text, meta_json FROM session_summaries WHERE agent_id = ? AND session_key = ? AND depth = 0 ORDER BY id`,
 			)
-			.all(AGENT, "legacy-session") as Array<{ id: string; source_type: string; content: string; meta_json: string }>;
+			.all(AGENT, "legacy-session") as Array<{
+			id: string;
+			source_type: string;
+			content: string;
+			text: string;
+			meta_json: string;
+		}>;
 		const node = nodes.find((candidate) => candidate.id === "legacy-summary-node");
 		expect(node).toMatchObject({ id: "legacy-summary-node", source_type: "transcript" });
-		expect(node?.content).toContain("[tool call: git]");
-		expect(node?.content).not.toContain("secret");
+		expect(node?.content).toBe("");
+		expect(copyText("summary", node?.text ?? "")).toBe("User: inspect it\nAssistant: [tool call: git]");
 		expect(JSON.parse(node?.meta_json ?? "{}")).toMatchObject({ source: "dreaming-content-pass" });
 		expect(nodes.find((candidate) => candidate.id === "compaction-node")).toMatchObject({
 			source_type: "compaction",

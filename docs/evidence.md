@@ -210,11 +210,26 @@ New sessions keep their text in `session_transcript_turns`; `session_transcripts
 
 A live turn is appended in the transaction that deletes its capture row. If it does not fit one bounded write, or a filled gap moves it into the middle, its rows are staged at the next revision, and the publish transaction deletes the capture row. An end snapshot is always planned in the content worker, staged, and published in the transaction that completes its capture row. A stage belongs to one capture lease and one deletion generation. A live turn that commits meanwhile wins: the snapshot is planned again, three times at most, and then waits like a contended capture.
 
-Trap: the search copy, the audit file, and the skill scan of an end snapshot run before the publish, because the publish completes the capture. If one of them fails, the turns are still published, without completing the capture, and a retry publishes them before it tries the copies again. A search copy of a very large session can cost the database owner its deadline; it must not take the evidence with it.
+Trap: the artifact row, the audit file, and the skill scan of an end snapshot run before the publish, because the publish completes the capture. If one of them fails, the turns are still published, without completing the capture, and a retry publishes them before it tries the rest again.
 
 Trap: rows left by an abandoned stage carry the next revision. A live append must check for them even when no stage is recorded on the head, because cleanup clears the stage before it has removed all its rows.
 
 Owner: `platform/daemon/src/transcripts/store/turn-rows.ts`, `platform/daemon/src/transcripts/store/session-transcripts.ts` (`openRowTranscriptInTx`, `commitLiveTurnRowsInTx`), `platform/daemon/src/transcripts/capture/turn-stage.ts`, `platform/daemon/src/transcripts/capture/owner.ts` (`transitionTurnCaptureStageInTx`).
+
+## A session's text is stored once
+
+Two tables used to hold the whole text of a session again: `memory_artifacts` (`source_kind` `transcript`) and `session_summaries` (`source_type` `transcript`). Their rows stay, because citations, `MEMORY.md`, purges, and the temporal index refer to them, with their hash, times, scope, and short sentence. Their `content` is empty, and `source_sha256` is still the hash of the normalized text.
+
+- **An empty copy is not an empty document.** A reader that needs its text uses `copyTextSql`, `readKnowledgeCopy`, or `readCopiedNode`, which read the session under the reader's own scope and apply the form the copy had (`copyText`). It has no full-text document. Recall finds the session in the transcript index and takes path, time, and project from the artifact row, so a session without that row is not recall evidence.
+- **Text is written only when there is no session to read it from:** a capture without a session key, or a Dreaming manifest whose session is gone.
+- **Older copies are emptied by the conversion job, one row at a time.** Only a copy that equals its session's text in the same form, or is the start of it up to a line end, is emptied, and only when agent, compartment, and project match. `copy_kept` marks a copy that was compared and holds other text, so that it is not read again. It is a column of its own because changing it does not rewrite a large row. Every other copy keeps its text, stays searchable, and is counted with a reason in the capture diagnostics.
+- **Emptying is not a change of evidence.** The freshness triggers ignore it, and they ignore the switch of a session to rows, or every conversion would mark `MEMORY.md` stale and stop a running Dreaming pass. For a session stored as rows they compare `content_hash`.
+
+Trap: a Markdown transcript from an older version is still on disk and is read again on every reindex. The upsert keeps an emptied row empty while the file's hash is the same.
+
+Trap: a released older build reads a session stored as rows as empty and would then store the hash of an empty text. The trigger `memory_artifacts_keep_transcript_hash` skips that update.
+
+Owner: `platform/daemon/src/transcripts/store/transcript-copy.ts` (the form and the comparison), `transcript-reader.ts` (reading), `turn-conversion.ts` (emptying), `platform/core/crates/signet-core/src/isolation_content/evidence.rs` (`transcript_fts_candidates`).
 
 ## A stored session is never merged with itself
 
@@ -232,7 +247,7 @@ Owner: `platform/daemon/src/transcripts/store/turn-merge.ts`, `platform/daemon/s
 
 ## Live sessions are indexed when they go idle, not per prompt
 
-A live turn's `commit-turn` transaction upserts the session's live-index row (`live-index:<sessionKey>`), the durable record that the stored transcript has turns the search index does not. The worker leases it once the session has been quiet (`LIVE_INDEX_IDLE_MS`, or `LIVE_INDEX_UNANSWERED_MS` while the last turn is unanswered), or once the row is `LIVE_INDEX_MAX_WAIT_MS` old even if the session is still active, and indexes all covered turns once. The session barrier never waits for an index.
+A live turn's `commit-turn` transaction upserts the session's live-index row (`live-index:<sessionKey>`), the durable record that the stored transcript has turns its artifact row does not cover. The worker leases it once the session has been quiet (`LIVE_INDEX_IDLE_MS`, or `LIVE_INDEX_UNANSWERED_MS` while the last turn is unanswered), or once the row is `LIVE_INDEX_MAX_WAIT_MS` old even if the session is still active, and refreshes the session's artifact row once for all covered turns. Search does not wait for it: the turns are indexed when they are stored. The session barrier never waits for an index.
 
 Trap: a turn can commit while the row is being indexed. The upsert therefore moves a `processing` row back to `pending`, so the running pass's completion no longer matches and a second pass indexes the newer turn.
 

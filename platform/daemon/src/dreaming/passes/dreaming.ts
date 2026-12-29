@@ -2443,28 +2443,27 @@ function writeDreamingTranscriptManifestInTx(
 			db,
 			"SELECT speaker_user_id FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
 		).get(entry.scope, entry.source.id);
-		if (!existing)
-			statement.run(
-				nodeId,
-				entry.source.project,
-				session ? "" : content,
-				countTokens(content),
-				entry.source.capturedAt,
-				entry.source.capturedAt,
-				entry.source.id,
-				entry.source.harness,
-				entry.scope,
-				entry.source.id,
-				JSON.stringify({
-					source: "dreaming-content-pass",
-					passId: params.passId,
-					sourceRef: `transcript:${entry.source.id}`,
-					contentHash,
-				}),
-				now,
-				compartmentId,
-				session?.speaker_user_id ?? null,
-			);
+		statement.run(
+			nodeId,
+			entry.source.project,
+			session ? "" : content,
+			countTokens(content),
+			entry.source.capturedAt,
+			entry.source.capturedAt,
+			entry.source.id,
+			entry.source.harness,
+			entry.scope,
+			entry.source.id,
+			JSON.stringify({
+				source: "dreaming-content-pass",
+				passId: params.passId,
+				sourceRef: `transcript:${entry.source.id}`,
+				contentHash,
+			}),
+			now,
+			compartmentId,
+			session?.speaker_user_id ?? null,
+		);
 		if (compartmentId !== null) continue;
 		upsertThreadHead(db as unknown as Database, {
 			agentId: entry.scope,
