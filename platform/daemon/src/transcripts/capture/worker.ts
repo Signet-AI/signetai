@@ -774,26 +774,26 @@ async function processTranscriptCaptureJob(
 		await scanCaptureSkills(job, resolved, signal);
 		return captureResult(auditPath, resolved);
 	};
-	const derived = await deriveFromSnapshot().catch((error: unknown) => {
-		if (interruptedBy(signal, error)) throw error;
-		return { error };
+	const store = async (result: TranscriptCaptureResult | null): Promise<"stored" | "deleted" | "skipped"> => {
+		if (!storesRows || !writesSession(resolved)) return "skipped";
+		return await commitSnapshotRows(
+			dbAccessor,
+			{
+				job: captureGeneration(job),
+				identity: { ...identity, sourceFormat: resolved.sourceFormat },
+				text,
+				mode: resolved.fromStoredContent ? "keep" : uploadedSnapshot ? "replace" : "merge",
+				settlement: { kind: "snapshot", capturedAt: job.endedAt ?? job.capturedAt, completedAt, result },
+			},
+			signal,
+		);
+	};
+	if (job.attempts > 1) await store(null);
+	const derived = await deriveFromSnapshot().catch(async (error: unknown) => {
+		if (!interruptedBy(signal, error)) await store(null);
+		throw error;
 	});
-	const result = "error" in derived ? null : derived;
-	const stored =
-		storesRows && writesSession(resolved)
-			? await commitSnapshotRows(
-					dbAccessor,
-					{
-						job: captureGeneration(job),
-						identity: { ...identity, sourceFormat: resolved.sourceFormat },
-						text,
-						mode: resolved.fromStoredContent ? "keep" : uploadedSnapshot ? "replace" : "merge",
-						settlement: { kind: "snapshot", capturedAt: job.endedAt ?? job.capturedAt, completedAt, result },
-					},
-					signal,
-				)
-			: undefined;
-	if ("error" in derived) throw derived.error;
+	const stored = await store(derived);
 	if (noise) return derived;
 	logger.debug("transcripts", "Transcript capture job completed", {
 		jobId: job.id,

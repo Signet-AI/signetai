@@ -3961,6 +3961,58 @@ describe("transcript capture worker", () => {
 		expect(rows).toEqual([]);
 	});
 
+	it("stores a snapshot before its copies once an attempt has failed", async () => {
+		const key = "copies-fail";
+		const path = join(sources, `${key}.jsonl`);
+		writeFileSync(path, jsonlTranscript([["user", "Keep this evidence."]]));
+		const at = new Date().toISOString();
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: key,
+			sessionId: key,
+			project: null,
+			transcript: "",
+			transcriptPath: path,
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt: at,
+			endedAt: at,
+		});
+		const exec = (sql: string) => getDbAccessor().withWriteTxAsync((db) => db.exec(sql));
+		const stored = () =>
+			getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE turn_storage = 1 AND session_key = ?`,
+					)
+					.all(key),
+			);
+		const seen: unknown[] = [];
+		const scan = spyOn(skillScans, "recordSkillsFromContent").mockImplementation(async () => {
+			seen.push(await stored());
+			throw new Error("copy failed");
+		});
+		try {
+			await exec(
+				"CREATE TRIGGER refuse_turns BEFORE INSERT ON session_transcript_turns BEGIN SELECT RAISE(ABORT, 'owner lost'); END",
+			);
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+			expect(await stored()).toEqual([]);
+			await exec("DROP TRIGGER refuse_turns");
+			await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01'");
+			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		} finally {
+			scan.mockRestore();
+		}
+		expect(seen).toEqual([[], [{ content: "User: Keep this evidence." }]]);
+		expect(capturedJob(id ?? "")).toMatchObject({ status: "failed", attempts: 2 });
+		await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01'");
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		expect(capturedJob(id ?? "")).toMatchObject({ status: "completed", attempts: 3 });
+		expect(await stored()).toEqual([{ content: "User: Keep this evidence." }]);
+	});
+
 	it("completes a job when deletion is admitted between canonical commit and skill scan", async () => {
 		const key = "deleted-before-skill-scan";
 		const path = join(sources, `${key}.jsonl`);
