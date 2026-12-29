@@ -123,6 +123,7 @@ import {
 	parseOptionalBoundedInt,
 	parseOptionalInt,
 	parseOptionalString,
+	parseOptionalNumber,
 	parsePrefixes,
 	parseTagsField,
 	parseTagsMutation,
@@ -1666,6 +1667,14 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const raw = body.content?.trim();
 		if (!raw) return c.json({ error: "content is required" }, 400);
+		const requestedImportance = parseOptionalNumber(body.importance);
+		if (
+			body.importance !== undefined &&
+			body.importance !== null &&
+			(requestedImportance === undefined || requestedImportance < 0 || requestedImportance > 1)
+		) {
+			return c.json({ error: "importance must be a finite number between 0 and 1" }, 400);
+		}
 		const requestedCreatedAt = parseOptionalIsoTimestamp(body.createdAt);
 		if (body.createdAt !== undefined && !requestedCreatedAt) {
 			return c.json({ error: "createdAt must be a valid ISO timestamp" }, 400);
@@ -1781,7 +1790,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const sourceType = body.sourceType?.trim() || "manual";
 			const sourceId = body.sourceId?.trim() || null;
 			const parsedPrefixes = parsePrefixes(raw);
-			const importance = body.importance ?? parsedPrefixes.importance;
+			const importance = requestedImportance ?? parsedPrefixes.importance;
 			const pinned = (body.pinned ?? parsedPrefixes.pinned) ? 1 : 0;
 			const tags = hasBodyTags ? bodyTags : parsedPrefixes.tags;
 
@@ -2040,7 +2049,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const parsed = parsePrefixes(raw);
 
-		const importance = body.importance ?? parsed.importance;
+		const importance = requestedImportance ?? parsed.importance;
 		const pinned = (body.pinned ?? parsed.pinned) ? 1 : 0;
 		const tags = hasBodyTags ? bodyTags : parsed.tags;
 		const memType = bodyType ?? inferType(parsed.content);

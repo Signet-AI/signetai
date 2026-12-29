@@ -73,6 +73,29 @@ async function injectMemory(): Promise<void> {
 	);
 }
 
+const remember = (importance: unknown, content = "juniper importance probe") =>
+	post("/api/memory/remember", { content, importance });
+
+test("remember refuses importance outside 0 to 1 and writes nothing", async () => {
+	const chunked = "A sentence about juniper trunk ports. ".repeat(60);
+	for (const content of ["juniper importance probe", chunked]) {
+		for (const importance of [7, -0.1, "high", true]) {
+			expect(await remember(importance, content)).toEqual({
+				status: 400,
+				body: { error: "importance must be a finite number between 0 and 1" },
+			});
+		}
+	}
+	expect(await count("SELECT COUNT(*) AS n FROM memories")).toBe(0);
+});
+
+test("remember keeps accepting absent, null, and numeric string importance", async () => {
+	expect((await remember(undefined, "first juniper note")).status).toBe(200);
+	expect((await remember(null, "second juniper note")).status).toBe(200);
+	expect((await remember("0.25", "third juniper note")).status).toBe(200);
+	expect(await count("SELECT COUNT(*) AS n FROM memories WHERE importance = 0.25")).toBe(1);
+});
+
 test("batch forget deletes every listed id, not only the first 20", async () => {
 	const ids = await seedMemories(30);
 	const preview = await post("/api/memory/forget", { ids });
