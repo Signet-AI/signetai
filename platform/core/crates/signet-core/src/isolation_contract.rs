@@ -851,7 +851,8 @@ pub enum ContentRead {
     Shards { base: FtsBase },
     #[serde(rename = "transcript_fts_candidates", rename_all = "camelCase")]
     TranscriptFtsCandidates {
-        r#match: String,
+        words: Vec<String>,
+        every_word: bool,
         limit: u32,
         project: Option<String>,
         since: Option<String>,
@@ -1733,6 +1734,7 @@ pub struct SummariesResponse {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptFtsCandidate {
+    pub transcript_key: Option<String>,
     pub session_id: Option<String>,
     pub source_id: Option<String>,
     pub source_path: String,

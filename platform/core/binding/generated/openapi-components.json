@@ -3576,13 +3576,13 @@
         {
           "additionalProperties": false,
           "properties": {
+            "everyWord": {
+              "type": "boolean"
+            },
             "limit": {
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
-            },
-            "match": {
-              "type": "string"
             },
             "op": {
               "const": "transcript_fts_candidates",
@@ -3605,11 +3605,18 @@
                 "string",
                 "null"
               ]
+            },
+            "words": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [
             "op",
-            "match",
+            "words",
+            "everyWord",
             "limit"
           ],
           "type": "object"
@@ -14019,6 +14026,12 @@
         },
         "sourceSha256": {
           "type": "string"
+        },
+        "transcriptKey": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "updatedAt": {
           "type": "string"

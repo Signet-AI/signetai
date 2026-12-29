@@ -1011,6 +1011,30 @@ pub(in crate::migrations) fn install_head_freshness_trigger(
     table: &str,
     operation: &str,
 ) -> Result<()> {
+    let fields = columns(conn, table)?;
+    let content_changed = match table {
+        "memories" => {
+            "OLD.content IS NOT NEW.content OR OLD.superseded_by IS NOT NEW.superseded_by OR OLD.stale_at IS NOT NEW.stale_at OR OLD.is_deleted IS NOT NEW.is_deleted OR OLD.visibility IS NOT NEW.visibility OR OLD.scope IS NOT NEW.scope OR OLD.memory_kind IS NOT NEW.memory_kind"
+        }
+        "memory_artifacts" if fields.contains("copy_kept") => {
+            "OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND ((OLD.content IS NOT NEW.content AND NOT (OLD.source_kind='transcript' AND NEW.source_kind='transcript' AND NEW.content='')) OR NEW.ended_at IS NULL))"
+        }
+        "memory_artifacts" => {
+            "OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.ended_at IS NULL))"
+        }
+        "session_transcripts" if fields.contains("turn_storage") => {
+            "(OLD.completed_at IS NOT NULL AND (NEW.completed_at IS NULL OR CASE WHEN OLD.turn_storage=0 AND NEW.turn_storage=0 THEN OLD.content IS NOT NEW.content ELSE NEW.turn_storage=1 AND OLD.content_hash IS NOT NEW.content_hash END))"
+        }
+        "session_transcripts" => {
+            "(OLD.completed_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.completed_at IS NULL))"
+        }
+        _ if fields.contains("copy_kept") => {
+            "((OLD.content IS NOT NEW.content AND NOT (OLD.source_type IS 'transcript' AND NEW.source_type IS 'transcript' AND NEW.content='')) OR OLD.source_ref IS NOT NEW.source_ref OR OLD.source_type IS NOT NEW.source_type OR OLD.depth IS NOT NEW.depth)"
+        }
+        _ => {
+            "(OLD.content IS NOT NEW.content OR OLD.source_ref IS NOT NEW.source_ref OR OLD.source_type IS NOT NEW.source_type OR OLD.depth IS NOT NEW.depth)"
+        }
+    };
     let subset = |row: &str, label: &str| {
         format!(
             "({row}.compartment_id IS NULL OR ({label} IS NOT NULL AND NOT EXISTS (\n SELECT 1 FROM compartment_members evidence WHERE evidence.compartment_id={row}.compartment_id AND NOT EXISTS (\n SELECT 1 FROM compartment_members audience WHERE audience.compartment_id={label} AND audience.classification_id=evidence.classification_id))))"
@@ -1049,20 +1073,6 @@ pub(in crate::migrations) fn install_head_freshness_trigger(
     };
     let revision_visible = visibility("memory_head_revisions.compartment_id");
     let pass_visible = visibility("dreaming_passes.compartment_id");
-    let content_changed = match table {
-        "memories" => {
-            "OLD.content IS NOT NEW.content OR OLD.superseded_by IS NOT NEW.superseded_by OR OLD.stale_at IS NOT NEW.stale_at OR OLD.is_deleted IS NOT NEW.is_deleted OR OLD.visibility IS NOT NEW.visibility OR OLD.scope IS NOT NEW.scope OR OLD.memory_kind IS NOT NEW.memory_kind"
-        }
-        "memory_artifacts" => {
-            "OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.ended_at IS NULL))"
-        }
-        "session_transcripts" => {
-            "(OLD.completed_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.completed_at IS NULL))"
-        }
-        _ => {
-            "(OLD.content IS NOT NEW.content OR OLD.source_ref IS NOT NEW.source_ref OR OLD.source_type IS NOT NEW.source_type OR OLD.depth IS NOT NEW.depth)"
-        }
-    };
     let changed = if update {
         format!(
             " WHEN {} (OLD.agent_id IS NOT NEW.agent_id OR OLD.compartment_id IS NOT NEW.compartment_id OR {content_changed})",

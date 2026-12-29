@@ -309,7 +309,7 @@ const every: readonly ContentRead[] = [
 	{ op: "summaries", depth: 0, sessionKey: "s-x", limit: 5, offset: 0 },
 	{ op: "checkpoints", sessionKey: "s-x", project: "p", limit: 5 },
 	{ op: "shards", base: "memories_fts" },
-	{ op: "transcript_fts_candidates", match: "alpha", limit: 5, project: "p", since: null, until: null },
+	{ op: "transcript_fts_candidates", words: ["alpha"], everyWord: true, limit: 5, project: "p", since: null, until: null },
 	{ op: "export", table: "memories", author: null, cursor: 0, limit: 5, expectedScopeFingerprint: null },
 	{ op: "export", table: "session_transcripts", author: "u1", cursor: 0, limit: 5, expectedScopeFingerprint: null },
 	{ op: "export", table: "memory_artifacts", author: null, cursor: 0, limit: 5, expectedScopeFingerprint: null },
@@ -808,7 +808,8 @@ describe("transcript evidence candidates", () => {
 			answer(
 				read(handle, own(local), {
 					op: "transcript_fts_candidates",
-					match: '"harbor"',
+					words: ["harbor"],
+					everyWord: true,
 					limit: 10,
 					project: "p",
 					since,

@@ -112,12 +112,25 @@ pub fn validate_compartment(c: i64) -> Result<i64> {
     Ok(c)
 }
 
-fn whole_text_condition(base: &str, fields: &BTreeSet<String>, row: &str) -> String {
-    if base == WHOLE_TEXT_FTS && fields.contains("turn_storage") {
-        format!(" AND {row}.turn_storage=0")
-    } else {
-        String::new()
+const COPIES_FTS: &str = "memory_artifacts_fts";
+
+type IndexedText = (&'static str, fn(&str) -> String);
+
+fn indexed_text(base: &str, fields: &BTreeSet<String>) -> Option<IndexedText> {
+    match base {
+        WHOLE_TEXT_FTS if fields.contains("turn_storage") => {
+            Some(("turn_storage", |row| format!("{row}.turn_storage=0")))
+        }
+        COPIES_FTS if fields.contains("copy_kept") => Some(("source_kind", |row| {
+            format!("({row}.source_kind<>'transcript' OR {row}.content<>'')")
+        })),
+        _ => None,
     }
+}
+
+fn whole_text_condition(base: &str, fields: &BTreeSet<String>, row: &str) -> String {
+    indexed_text(base, fields)
+        .map_or_else(String::new, |(_, stored)| format!(" AND {}", stored(row)))
 }
 
 pub fn install_compartment_fts(
@@ -139,17 +152,14 @@ pub fn install_compartment_fts(
     if c.is_some() {
         conn.execute_batch(&rename_virtual(&schema, "IF NOT EXISTS ", &name)?)?;
     }
-    let stored = whole_text_condition(base, &columns(conn, table)?, "");
-    let storage = if stored.is_empty() {
-        ""
-    } else {
-        ",turn_storage"
-    };
+    let fields = columns(conn, table)?;
+    let storage =
+        indexed_text(base, &fields).map_or_else(String::new, |(column, _)| format!(",{column}"));
     let condition = |row: &str| {
         format!(
             "{row}.compartment_id IS {}{}",
             c.map_or_else(|| "NULL".into(), |c| c.to_string()),
-            stored.replace(" .", &format!(" {row}."))
+            whole_text_condition(base, &fields, row)
         )
     };
     let names = cols.join(", ");
@@ -643,7 +653,7 @@ pub fn install_fts_admission_triggers(conn: &mut dyn Connection) -> Result<()> {
             continue;
         }
         let fields = columns(conn, table)?;
-        let whole = !whole_text_condition(base, &fields, "r").is_empty();
+        let stored = indexed_text(base, &fields);
         let mut updates = Vec::new();
         for col in cols.iter().copied().chain([
             "id",
@@ -659,8 +669,8 @@ pub fn install_fts_admission_triggers(conn: &mut dyn Connection) -> Result<()> {
                 updates.push(col);
             }
         }
-        if whole {
-            updates.push("turn_storage");
+        if let Some((column, _)) = stored {
+            updates.push(column);
         }
         for (suffix, event, rows) in [
             ("ai", "INSERT".into(), vec!["new"]),
@@ -682,13 +692,10 @@ pub fn install_fts_admission_triggers(conn: &mut dyn Connection) -> Result<()> {
                 .map(|r| dirty(format!("VALUES('{base}',{r}.rowid)")))
                 .collect::<String>();
             let pending = fts_pending_rows_sql(conn, base, &format!("r.rowid IN ({changed})"))?;
-            let when = if whole {
-                let rows: Vec<String> =
-                    rows.iter().map(|r| format!("{r}.turn_storage=0")).collect();
+            let when = stored.map_or_else(String::new, |(_, stored)| {
+                let rows: Vec<String> = rows.iter().map(|r| stored(r)).collect();
                 format!(" WHEN {}", rows.join(" OR "))
-            } else {
-                String::new()
-            };
+            });
             expected.push((
                 name.clone(),
                 format!(

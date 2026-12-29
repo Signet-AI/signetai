@@ -46,16 +46,43 @@ const addedColumns = new Map([
 			", turn_indexed_part INTEGER NOT NULL DEFAULT 0",
 		],
 	],
+	["memory_artifacts", [", copy_kept INTEGER NOT NULL DEFAULT 0"]],
+	["session_summaries", [", copy_kept INTEGER NOT NULL DEFAULT 0"]],
 ]);
 const turnIndex = "session_transcript_turns_fts";
 const wholeTextTrigger = /^(?:fts_admission_)?session_transcripts_fts(?:__c\d+)?_a[iud]$/;
 const wholeTextOnly =
 	/ WHEN (?:(?:old|new)\.turn_storage=0(?: OR )?)+(?= BEGIN)| AND (?:old|new|r)\.turn_storage=0|,turn_storage(?= ON session_transcripts)/g;
-const artifactFreshness = {
-	current:
-		"OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.ended_at IS NULL))",
-	reference: "OLD.content IS NOT NEW.content OR OLD.is_deleted IS NOT NEW.is_deleted",
-} as const;
+const copiesTrigger = /^(?:fts_admission_)?memory_artifacts_fts(?:__c\d+)?_a[iud]$/;
+const copiesOnly =
+	/ WHEN (?:\((?:old|new)\.source_kind<>'transcript' OR (?:old|new)\.content<>''\)(?: OR )?)+(?= BEGIN)| AND \((?:old|new|r)\.source_kind<>'transcript' OR (?:old|new|r)\.content<>''\)|,source_kind(?= ON memory_artifacts)/g;
+const freshness = new Map([
+	[
+		"memory_artifacts_head_freshness_au",
+		{
+			current:
+				"OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND ((OLD.content IS NOT NEW.content AND NOT (OLD.source_kind='transcript' AND NEW.source_kind='transcript' AND NEW.content='')) OR NEW.ended_at IS NULL))",
+			reference: "OLD.content IS NOT NEW.content OR OLD.is_deleted IS NOT NEW.is_deleted",
+		},
+	],
+	[
+		"session_summaries_head_freshness_au",
+		{
+			current:
+				"((OLD.content IS NOT NEW.content AND NOT (OLD.source_type IS 'transcript' AND NEW.source_type IS 'transcript' AND NEW.content='')) OR ",
+			reference: "(OLD.content IS NOT NEW.content OR ",
+		},
+	],
+	[
+		"session_transcripts_head_freshness_au",
+		{
+			current:
+				"(OLD.completed_at IS NOT NULL AND (NEW.completed_at IS NULL OR CASE WHEN OLD.turn_storage=0 AND NEW.turn_storage=0 THEN OLD.content IS NOT NEW.content ELSE NEW.turn_storage=1 AND OLD.content_hash IS NOT NEW.content_hash END))",
+			reference:
+				"(OLD.completed_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.completed_at IS NULL))",
+		},
+	],
+]);
 export function referenceCatalog(actual: Catalog): Catalog {
 	const data =
 		actual.data === undefined
@@ -103,7 +130,7 @@ export function referenceCatalog(actual: Catalog): Catalog {
 					!object.name.startsWith(turnIndex) &&
 					!(
 						object.type === "trigger" &&
-						/^(authority_version|org_job_events|session_transcript_turns_restrict|session_transcript_turns_discard|fts_admission_session_transcript_turns_fts)_/.test(
+						/^(authority_version|org_job_events|session_transcript_turns_restrict|session_transcript_turns_discard|memory_artifacts_keep_transcript|fts_admission_session_transcript_turns_fts)_/.test(
 							object.name,
 						)
 					),
@@ -111,11 +138,10 @@ export function referenceCatalog(actual: Catalog): Catalog {
 			.map((object) => {
 				if (wholeTextTrigger.test(object.name))
 					return { ...object, sql: object.sql?.replaceAll(wholeTextOnly, "") ?? null };
-				if (object.name === "memory_artifacts_head_freshness_au")
-					return {
-						...object,
-						sql: object.sql?.replace(artifactFreshness.current, artifactFreshness.reference) ?? null,
-					};
+				if (copiesTrigger.test(object.name))
+					return { ...object, sql: object.sql?.replaceAll(copiesOnly, "") ?? null };
+				const changed = freshness.get(object.name);
+				if (changed) return { ...object, sql: object.sql?.replace(changed.current, changed.reference) ?? null };
 				const added = object.type === "table" ? addedColumns.get(object.name) : undefined;
 				return added
 					? { ...object, sql: added.reduce((sql, declaration) => sql?.replace(declaration, "") ?? null, object.sql) }

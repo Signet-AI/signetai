@@ -1,6 +1,7 @@
-use super::query;
+use super::{Reader, predicate, query};
 use crate::compartments::visible_turn_sql;
 use crate::executor::Tx;
+use crate::read_scope::{ScopeColumns, ScopePredicate};
 use crate::{Error, Result, Value};
 
 pub(super) struct TranscriptHead {
@@ -24,6 +25,43 @@ pub(super) fn revision(head: &str) -> String {
         "json_array({head}.turn_storage,{head}.turn_revision,{head}.content_hash,{head}.updated_at,{})",
         bytes(head)
     )
+}
+
+pub(super) fn access(reader: &Reader) -> Result<ScopePredicate> {
+    predicate(
+        "t",
+        &reader.scope,
+        &ScopeColumns {
+            visibility: Some(None),
+            memory: Some(None),
+            session: Some(Some("session_key")),
+            source: Some(Some("source_id")),
+            ..ScopeColumns::default()
+        },
+    )
+}
+
+pub(super) fn readable_head(
+    tx: &mut Tx<'_>,
+    reader: &Reader,
+    agent: &str,
+    session_key: &str,
+) -> Result<Option<TranscriptHead>> {
+    let access = access(reader)?;
+    let mut args = vec![agent.into(), session_key.into()];
+    args.extend(access.params);
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT t.rowid AS rowid FROM session_transcripts t WHERE t.agent_id=? AND t.session_key=?{}",
+            access.sql
+        ),
+        &args,
+    )?;
+    match rows.first("rowid").and_then(Value::as_i64) {
+        Some(rowid) => head(tx, rowid),
+        None => Ok(None),
+    }
 }
 
 pub(super) fn head(tx: &mut Tx<'_>, rowid: i64) -> Result<Option<TranscriptHead>> {

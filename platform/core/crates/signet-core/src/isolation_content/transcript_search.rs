@@ -44,16 +44,19 @@ pub(super) struct Found {
     pub head: i64,
     pub part: Option<i64>,
     pub rank: f64,
+    pub words: Vec<usize>,
 }
 
 struct Search<'a> {
     filter: &'a ScopePredicate,
+    copies: Option<&'a ScopePredicate>,
     average_bytes: f64,
 }
 
 #[derive(Default)]
 struct Session {
     score: f64,
+    words: Vec<usize>,
     parts: HashMap<i64, f64>,
 }
 
@@ -107,9 +110,9 @@ impl Search<'_> {
         times / (times + damping(session_bytes as f64, self.average_bytes))
     }
 
-    fn arguments(&self, tables: usize, phrase: &str) -> Vec<Value> {
+    fn arguments(filter: &ScopePredicate, tables: usize, phrase: &str) -> Vec<Value> {
         (0..tables)
-            .flat_map(|_| std::iter::once(phrase.into()).chain(self.filter.params.iter().cloned()))
+            .flat_map(|_| std::iter::once(phrase.into()).chain(filter.params.iter().cloned()))
             .collect()
     }
 
@@ -120,19 +123,48 @@ impl Search<'_> {
         phrase: &str,
         shares: &mut Shares,
     ) -> Result<()> {
+        let source = |table: &str| {
+            format!(
+                "SELECT t.rowid,bm25({table})/bm25({table},1e100) FROM {table} CROSS JOIN session_transcripts t ON t.rowid={table}.rowid WHERE {table} MATCH ? AND t.turn_storage=0{}",
+                self.filter.sql
+            )
+        };
+        Self::texts(tx, tables, self.filter, phrase, &source, shares)
+    }
+
+    fn copied_texts(
+        &self,
+        tx: &mut Tx<'_>,
+        tables: &[String],
+        phrase: &str,
+        shares: &mut Shares,
+    ) -> Result<()> {
+        let Some(filter) = self.copies else {
+            return Ok(());
+        };
+        let source = |table: &str| {
+            format!(
+                "SELECT -ma.rowid,bm25({table},1,0)/bm25({table},1e100,0) FROM {table} CROSS JOIN memory_artifacts ma ON ma.rowid={table}.rowid WHERE {table} MATCH ?{}",
+                filter.sql
+            )
+        };
+        let phrase = format!("content : {phrase}");
+        Self::texts(tx, tables, filter, &phrase, &source, shares)
+    }
+
+    fn texts(
+        tx: &mut Tx<'_>,
+        tables: &[String],
+        filter: &ScopePredicate,
+        phrase: &str,
+        source: &dyn Fn(&str) -> String,
+        shares: &mut Shares,
+    ) -> Result<()> {
         for tables in tables.chunks(TABLES_PER_QUERY) {
-            let branches: Vec<String> = tables
-                .iter()
-                .map(|table| {
-                    format!(
-                        "SELECT t.rowid,bm25({table})/bm25({table},1e100) FROM {table} CROSS JOIN session_transcripts t ON t.rowid={table}.rowid WHERE {table} MATCH ? AND t.turn_storage=0{}",
-                        self.filter.sql
-                    )
-                })
-                .collect();
+            let branches: Vec<String> = tables.iter().map(|table| source(table)).collect();
             tx.query_each(
                 &branches.join(" UNION ALL "),
-                Params::Positional(&self.arguments(tables.len(), phrase)),
+                Params::Positional(&Self::arguments(filter, tables.len(), phrase)),
                 &mut |_, row| {
                     let Some(Value::Real(share)) = row.get(1) else {
                         return Err(invalid());
@@ -166,7 +198,7 @@ impl Search<'_> {
                 .collect();
             tx.query_each(
                 &branches.join(" UNION ALL "),
-                Params::Positional(&self.arguments(tables.len(), phrase)),
+                Params::Positional(&Self::arguments(self.filter, tables.len(), phrase)),
                 &mut |_, row| {
                     let average = usize::try_from(integer(row, 3)?)
                         .ok()
@@ -254,7 +286,7 @@ fn plain(letter: char) -> char {
         .map_or(letter, |(plain, _)| *plain)
 }
 
-fn tokens(text: &str) -> Result<Vec<String>> {
+pub(super) fn tokens(text: &str) -> Result<Vec<String>> {
     Ok(super::evidence::words()?
         .find_iter(text)
         .map(|word| {
@@ -271,6 +303,7 @@ pub(super) fn rank(
     tx: &mut Tx<'_>,
     scope: &ReadScope,
     filter: &ScopePredicate,
+    copies: Option<&ScopePredicate>,
     words: &[&str],
 ) -> Result<Vec<Found>> {
     let mut terms: Vec<(&str, f64)> = Vec::new();
@@ -295,17 +328,37 @@ pub(super) fn rank(
         ),
         &filter.params,
     )?;
-    let sessions = count(&readable, "sessions") as f64;
+    let stored = count(&readable, "sessions") as f64;
+    let (copied, texts_copied) = match copies {
+        Some(copies) => (
+            fts_tables(tx, FtsBase::MemoryArtifactsFts, scope)?,
+            count(
+                &query(
+                    tx,
+                    &format!(
+                        "SELECT count(*) texts FROM memory_artifacts ma WHERE 1=1{}",
+                        copies.sql
+                    ),
+                    &copies.params,
+                )?,
+                "texts",
+            ) as f64,
+        ),
+        None => (Vec::new(), 0.0),
+    };
+    let sessions = stored + texts_copied;
     let search = Search {
         filter,
-        average_bytes: (count(&readable, "bytes") as f64 / sessions.max(1.0)).max(1.0),
+        copies,
+        average_bytes: (count(&readable, "bytes") as f64 / stored.max(1.0)).max(1.0),
     };
     let mut matches = search.unindexed(tx, &terms)?;
     let mut found: HashMap<i64, Session> = HashMap::new();
-    for ((word, times), shares) in terms.iter().zip(&mut matches) {
+    for (term, ((word, times), shares)) in terms.iter().zip(&mut matches).enumerate() {
         let phrase = format!("\"{}\"", word.replace('"', "\"\""));
         search.whole_texts(tx, &texts, &phrase, shares)?;
         search.turn_parts(tx, &turns, &phrase, shares)?;
+        search.copied_texts(tx, &copied, &phrase, shares)?;
         let mut best: HashMap<i64, f64> = HashMap::new();
         for ((head, _), share) in shares.iter() {
             let known = best.entry(*head).or_insert(*share);
@@ -317,7 +370,9 @@ pub(super) fn rank(
             .max(MINIMUM_IDF);
         let weight = times * idf * (TERM_SATURATION + 1.0);
         for (head, share) in best {
-            found.entry(head).or_default().score += weight * share;
+            let session = found.entry(head).or_default();
+            session.score += weight * share;
+            session.words.push(term);
         }
         for ((head, part), share) in shares.drain() {
             let parts = &mut found.entry(head).or_default().parts;
@@ -329,6 +384,7 @@ pub(super) fn rank(
         .map(|(head, session)| Found {
             head,
             rank: -session.score,
+            words: session.words,
             part: session
                 .parts
                 .into_iter()
