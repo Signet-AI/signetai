@@ -1,5 +1,5 @@
 import type { SQLQueryBindings } from "bun:sqlite";
-import { domainCall, open, type CoreHandle, type Connection as Database } from "@signet/core-binding";
+import { domainCall, open, pure, type CoreHandle, type Connection as Database } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import type { DbOwnerMaintenance } from "../../db/maintenance/maintenance";
 import type { DreamingAgentExecutor } from "./dreaming";
 import { DEFAULT_DREAMING_POLICIES } from "./policies";
 import { headReader, headTarget } from "../head/owner";
+import { nativeHeadInput } from "../head/head";
 import { type TelemetryCollector, type TelemetryEvent, setActiveTelemetry } from "../../telemetry/usage/telemetry";
 import { countTokens, resetTokenizerStats, tokenizerStats } from "../../recall/text/tokenizer";
 import {
@@ -410,12 +411,16 @@ describe("Dreaming", () => {
 			writeCaps,
 			{
 				...liveOptions,
-				memoryHeadReader: async (scopeId, passId) =>
-					domainCall(handle, "head.read", {
-						reader: headReader(scopeId, new Date().toISOString()),
-						target: headTarget(scopeId),
-						input: { passId: passId ?? null },
-					}),
+				memoryHead: {
+					read: async (scopeId, passId) =>
+						domainCall(handle, "head.read", {
+							reader: headReader(scopeId, new Date().toISOString()),
+							target: headTarget(scopeId),
+							input: { passId: passId ?? null },
+						}),
+					validate: async (input) =>
+						pure("head.inputProblem", { agentId: input.agentId, input: nativeHeadInput(input) }),
+				},
 			},
 			maintenance,
 		);

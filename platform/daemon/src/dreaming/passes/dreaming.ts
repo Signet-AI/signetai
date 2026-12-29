@@ -1424,7 +1424,10 @@ export interface DreamingPassLiveOptions {
 	readonly compartmentId?: number | null;
 	readonly sharedScope?: { readonly evidenceLeaseMs: number; readonly attentionScopes: readonly string[] };
 	readonly userRequest?: { readonly sourceRef: string; readonly content: string };
-	readonly memoryHeadReader?: (agentId: string, passId?: string) => Promise<Record<string, unknown>>;
+	readonly memoryHead?: {
+		readonly read: typeof readCuratedMemoryHead;
+		readonly validate: (input: MemoryHeadCommitInput) => Promise<MemoryHeadInputProblem | null>;
+	};
 }
 export function recordDreamingPassTelemetry(input: {
 	readonly mode: string;
@@ -2045,7 +2048,7 @@ ${JSON.stringify(liveOptions.userRequest)}
 		let invalidatedHead = false;
 		let memoryHeadCommitRejection = null as { readonly code: string; readonly error: string } | null;
 		const memoryHeadCommitter: MemoryHeadCommitter = {
-			read: (scopeId) => (liveOptions?.memoryHeadReader ?? readCuratedMemoryHead)(scopeId, passId),
+			read: (scopeId) => (liveOptions?.memoryHead?.read ?? readCuratedMemoryHead)(scopeId, passId),
 			async commit(input) {
 				if (mode !== "incremental-content" || input.agentId !== agentId || input.passId !== passId) {
 					memoryHeadCommitRejection = {
@@ -2066,7 +2069,9 @@ ${JSON.stringify(liveOptions.userRequest)}
 				validatingHead = true;
 				let invalid: MemoryHeadInputProblem | null;
 				try {
-					invalid = await requestMemoryHead<MemoryHeadInputProblem | null>({ action: "validate", input });
+					invalid = liveOptions?.memoryHead
+						? await liveOptions.memoryHead.validate(input)
+						: await requestMemoryHead<MemoryHeadInputProblem | null>({ action: "validate", input });
 				} finally {
 					validatingHead = false;
 				}
@@ -2291,7 +2296,7 @@ ${JSON.stringify(liveOptions.userRequest)}
 				});
 				if (mode === "incremental-content" && compartmentId === null) {
 					try {
-						const projection = await (liveOptions?.memoryHeadReader ?? readCuratedMemoryHead)(agentId);
+						const projection = await (liveOptions?.memoryHead?.read ?? readCuratedMemoryHead)(agentId);
 						if (projection.publication === "pending") {
 							logger.warn("dreaming", "Content pass completed with a pending MEMORY.md projection", {
 								passId,
