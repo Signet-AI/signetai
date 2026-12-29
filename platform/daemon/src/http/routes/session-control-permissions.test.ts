@@ -117,6 +117,46 @@ function readAll(sql: string, ...params: readonly unknown[]): Promise<readonly R
 	return getDbAccessor().withReadDbAsync((db) => db.prepare(sql).all(...params));
 }
 
+it("denies project-bound retry of a projectless capture", async () => {
+	const jobId = "projectless-retry";
+	const now = new Date().toISOString();
+	await getDbAccessor().withWriteTxAsync((db) => {
+		db.prepare(`INSERT INTO transcript_capture_jobs (
+			id,agent_id,harness,session_id,session_key,transcript,status,attempts,max_attempts,error,captured_at,created_at,updated_at
+		) VALUES (?, 'agent-a','codex','projectless','projectless','evidence','dead',3,3,'processor refused',?,?,?)`).run(
+			jobId,
+			now,
+			now,
+			now,
+		);
+	});
+	const app = teamApp();
+	const retry = (scope: TokenScope, project?: null) =>
+		hook(
+			app,
+			`transcript-capture/${jobId}/retry-dead`,
+			{
+				agentId: "agent-a",
+				sessionKey: "projectless",
+				expectedReason: "processor refused",
+				project,
+			},
+			bearer("admin", { scope }),
+		);
+	for (const project of [undefined, null]) {
+		expect((await retry({ project: "proj-a" }, project)).status).toBe(403);
+		expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id=?", jobId)).toEqual({
+			status: "dead",
+			attempts: 3,
+		});
+	}
+	expect((await retry({ agent: "agent-a" })).status).toBe(200);
+	expect(await readOne("SELECT status, attempts FROM transcript_capture_jobs WHERE id=?", jobId)).toEqual({
+		status: "pending",
+		attempts: 0,
+	});
+});
+
 it("retries only a dead capture in the requested scope and with the exact reason", async () => {
 	const jobId = "operator-retry";
 	const now = new Date().toISOString();

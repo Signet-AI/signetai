@@ -17,6 +17,19 @@ parent_kernels! {
     "job.cancelBoardProjection", cancel_board_projection_in_tx, BoardProjectionDeletion, ChangedRows, "cancel_board_projection", board::cancel;
 }
 
+pub(crate) fn require_job_project(permit: &Permit, project: Option<&str>) -> Result<()> {
+    if project.is_none()
+        && permit
+            .principal()
+            .is_some_and(|actor| actor.allowed_projects().is_some())
+    {
+        return Err(Error::Isolation(
+            crate::isolation_contract::IsolationErrorCode::ProjectNotPermitted,
+        ));
+    }
+    Ok(())
+}
+
 fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
 }
@@ -51,6 +64,7 @@ fn admission_labels(
     input: &DocumentAdmissionInput,
 ) -> Result<Vec<String>> {
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     let auth = permit.principal().ok_or(Error::AuthorityChanged)?;
     let read = require_principal_in_tx(tx, &input.scope.principal, Some(permit.now()))?;
     if input.write_scope.agent_id != scope.agent_id
@@ -540,6 +554,7 @@ fn authorize_delete_document(
     payload: &DeleteDocumentJobPayload,
 ) -> Result<()> {
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     if scope.session_key.is_some()
         || payload.reason.trim().is_empty()
         || payload.reason.len() > 4096
@@ -693,6 +708,7 @@ pub(crate) fn authorize_enqueue_hints(
     payload: &EnqueueHintJobPayload,
 ) -> Result<()> {
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     if scope.session_key.is_some() || !(1..=25).contains(&payload.attempt_cap) {
         return Err(invalid("Invalid hint admission scope or cap"));
     }
@@ -1149,6 +1165,7 @@ fn repair_scope(
     args: &mut Vec<Value>,
 ) -> Result<()> {
     if let Ok(scope) = permit.scope() {
+        require_job_project(permit, scope.project.as_deref())?;
         where_sql.push_str(" AND ((j.job_type='document_ingest' AND d.agent_id=? AND d.project IS ? AND d.compartment_id IS ?) OR (j.job_type<>'document_ingest' AND m.agent_id=? AND m.project IS ? AND m.compartment_id IS ?))");
         for _ in 0..2 {
             args.extend([

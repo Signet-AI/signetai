@@ -4,6 +4,7 @@ use crate::domain_parent::parent_kernels;
 use crate::domain_types::*;
 use crate::executor::Tx;
 use crate::isolation_contract::{IsolationErrorCode, RequestedReach};
+use crate::jobs::require_job_project;
 use crate::{Error, Params, Result, Value};
 use sha2::{Digest, Sha256};
 
@@ -24,6 +25,7 @@ fn authorize_retry_dead(
         return Err(Error::Invalid("Invalid capture retry input".into()));
     }
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     let row = tx.query(
         "SELECT EXISTS(SELECT 1 FROM session_transcript_deletions d
                      WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0) AS blocked
@@ -671,6 +673,7 @@ fn authorize_enqueue(
     payload: &EnqueueCaptureJobPayload,
 ) -> Result<()> {
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     let p = &payload.prepared;
     let input = &p.input;
     if input.agent_id != scope.agent_id
@@ -732,6 +735,7 @@ fn authorize_hook_enqueue(
     payload: &EnqueueHookCapturePayload,
 ) -> Result<()> {
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     let p = &payload.prepared;
     let input = &p.input;
     let upload = input.upload.as_ref().ok_or(Error::AuthorityChanged)?;
@@ -1134,6 +1138,7 @@ fn authorize_live_capture(
     bytes: usize,
 ) -> Result<()> {
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     let session = live_session(scope)?;
     let author = permit.principal().ok_or(Error::AuthorityChanged)?;
     if author.user_id() != evidence_author.user_id.as_deref()
@@ -1391,7 +1396,9 @@ fn authorize_index(
     permit: &Permit,
     input: &ScheduleLiveCaptureIndexPayload,
 ) -> Result<()> {
-    live_session(permit.scope()?)?;
+    let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
+    live_session(scope)?;
     parse_time(&input.activity_at)?;
     if input.harness.trim().is_empty() || input.harness.len() > 256 {
         return Err(Error::Invalid("Invalid live index harness".into()));
@@ -1636,6 +1643,7 @@ fn authorize_conflict(
         return Err(Error::AuthorityChanged);
     }
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     let session = live_session(scope)?;
     let row = tx.query(
         "SELECT 1 FROM transcript_capture_jobs WHERE id=? AND agent_id=? AND session_key=? AND project IS ? AND compartment_id IS ?
@@ -1778,6 +1786,7 @@ fn requeue_quarantined(
         "NOT EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0)".into()];
     let mut params = Vec::new();
     if let DomainTarget::Agent { scope } = permit.target() {
+        require_job_project(permit, scope.project.as_deref())?;
         clauses.push(
             "j.agent_id=? AND j.project IS ? AND j.compartment_id IS ? AND j.session_key IS ?"
                 .into(),
@@ -1801,6 +1810,10 @@ fn requeue_quarantined(
         let mut reader = reader.clone();
         reader.now = permit.now().to_owned();
         let scope = resolve_reader_in_tx(tx, &reader)?;
+        if let Some(projects) = scope.projects() {
+            clauses.push("j.project IN (SELECT value FROM json_each(?))".into());
+            params.push(serde_json::json!(projects).to_string().into());
+        }
         let columns = ScopeColumns {
             visibility: Some(None),
             memory: Some(None),
