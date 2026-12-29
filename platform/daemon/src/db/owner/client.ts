@@ -338,6 +338,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	let livenessTimer: ReturnType<typeof setInterval> | null = null;
 	let livenessPending = false;
 	let initialization: DbOwnerInitializationState = "not_started";
+	let everInitialized = false;
 	let migration: import("@signet/core").MigrationProgress | null = null;
 	let initializationAgentsDir: string | undefined;
 	let recovery: Promise<void> | null = null;
@@ -652,13 +653,9 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		const timer = setTimeout(
 			() => {
 				if (closed || child !== owner || !hardDeadlineTimers.has(jobId)) return;
-				const reinitialize = initialization === "ready";
 				retireOwner(new DbOwnerRetiredError(entry.job, entry.startedAt), owner, "failed", true);
 				initialization = "not_started";
-				const replacement = (async () => {
-					await start();
-					if (reinitialize && !closed) await initialize(initializationAgentsDir);
-				})();
+				const replacement = start();
 				recovery = replacement;
 				void replacement.then(
 					() => {
@@ -795,6 +792,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		abandonedWorkloadClasses.delete(event.jobId);
 		if (pendingJob?.job.request.kind === "initialize") {
 			initialization = event.outcome === "completed" ? "ready" : "failed";
+			if (initialization === "ready") everInitialized = true;
 		}
 		settle(event.jobId, (job) => {
 			if (job.settled) return;
@@ -908,7 +906,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 			return await start();
 		}
 		const timeoutMs = resolveStartupTimeoutMs(options);
-		const reinitialize = initialization === "ready";
+		const reinitialize = everInitialized && initialization !== "running" && initialization !== "migrating";
 		if (reinitialize) initialization = "not_started";
 		state = "starting";
 		coreEpoch = undefined;
@@ -969,7 +967,13 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		});
 		if (reinitialize) {
 			startPromise = startPromise.then(async () => {
-				await initialize(initializationAgentsDir);
+				const owner = child;
+				try {
+					await initialize(initializationAgentsDir);
+				} catch (error) {
+					if (error instanceof DbOwnerDeadlineError && owner !== null) retireOwner(error, owner, "failed", true);
+					throw error;
+				}
 			});
 			recovery = startPromise;
 		}
