@@ -2011,7 +2011,7 @@ export function commitLiveTurnRowsInTx(
 	}
 }
 
-const DIRECT_WRITE_BATCHES = 64;
+const DIRECT_WRITE_BATCHES = 2;
 
 function writeRowsOrStage(db: WriteDb, input: SessionTranscriptWriteInput, transcript: string): "written" | "stage" {
 	if (!isTranscriptReadDb(db)) throw new Error("Transcript rows require an owner transaction");

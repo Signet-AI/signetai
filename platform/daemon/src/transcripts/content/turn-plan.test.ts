@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient } from "../../db/owner/client";
 import { dbOwnerReadTranscript } from "../../db/owner/runtime";
-import { BATCH_BYTES, BATCH_ROWS, turnDigest } from "../store/turn-parts";
+import { BATCH_BYTES, STAGE_ROWS, turnDigest } from "../store/turn-parts";
 import type { Batch } from "../store/turn-rows";
 import { createContentComputeClient } from "./client";
 import type { TurnPlanExchange } from "./compute";
@@ -51,7 +51,7 @@ test("the content worker plans against pinned owner pages and streams one bounde
 				return dbOwnerReadTranscript(owner, message.request, options);
 			}
 			expect(message.index).toBe(batches.length);
-			expect(message.batch.retire.length + message.batch.insert.length).toBeLessThanOrEqual(BATCH_ROWS);
+			expect(message.batch.retire.length + message.batch.insert.length).toBeLessThanOrEqual(STAGE_ROWS);
 			expect(message.batch.insert.reduce((n, part) => n + Buffer.byteLength(part.content), 0)).toBeLessThanOrEqual(
 				BATCH_BYTES,
 			);

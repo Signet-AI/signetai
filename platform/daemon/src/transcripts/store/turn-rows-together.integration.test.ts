@@ -508,7 +508,8 @@ test("a purge finishes a converted session that needs more steps than it may be 
 }, 60_000);
 
 test("cleanup leaves the stage of the running conversion alone and discards any other", async () => {
-	await seed(session("s"), long);
+	const text = `${"User: q\nAssistant: a\n".repeat(5_000)}${long}`;
+	await seed(session("s"), text);
 	const source = await next();
 	if (!source) throw new Error("Missing conversion candidate");
 	let steps = 0;
@@ -525,7 +526,7 @@ test("cleanup leaves the stage of the running conversion alone and discards any 
 	expect(await attempt(session("s", "agent-b"))).toBe("changed");
 	expect(await attempt(source.pin.scope)).toBe("converted");
 	expect(steps).toBeGreaterThan(20);
-	expect((await rows.text(session("s"))) === long).toBe(true);
+	expect((await rows.text(session("s"))) === text).toBe(true);
 }, 60_000);
 
 test("maintenance cycles do not restart the conversion they run beside", async () => {

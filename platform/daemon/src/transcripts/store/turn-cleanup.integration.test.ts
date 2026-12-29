@@ -37,9 +37,9 @@ test("maintenance cleans abandoned revisions in bounded owner jobs and protects 
 						result: "run",
 					},
 					{
-						sql: `WITH RECURSIVE turns(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM turns WHERE n<31)
+						sql: `WITH RECURSIVE turns(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM turns WHERE n<1031)
 					INSERT INTO session_transcript_turns(agent_id,session_key,position,part,revision,role,turn_hash,content,retired)
-					SELECT 'a','key',CAST(printf('%03d',n) AS BLOB),0,2,'user',zeroblob(32),char(10)||'User: staged',NULL FROM turns
+					SELECT 'a','key',CAST(printf('%04d',n) AS BLOB),0,2,'user',zeroblob(32),char(10)||'User: staged',NULL FROM turns
 					UNION ALL SELECT 'a','key',x'80',0,1,'user',zeroblob(32),char(10)||'User: live',2`,
 						result: "run",
 					},
@@ -48,7 +48,7 @@ test("maintenance cleans abandoned revisions in bounded owner jobs and protects 
 			options,
 		).result;
 		expect(await dbOwnerCleanTurnRows(owner, null)).toEqual({ done: true, next: null });
-		expect(await state()).toEqual({ turn_staging: "capture.lease.token:2", staged: 31, live: 1 });
+		expect(await state()).toEqual({ turn_staging: "capture.lease.token:2", staged: 1031, live: 1 });
 		await owner.submit(
 			{ kind: "transcript_capture_transition", input: { action: "recover", at: "2020-01-02" } },
 			options,

@@ -18,6 +18,7 @@ import { appendCanonicalLiveAssistantTurn } from "../capture/capture";
 import { TRANSCRIPT_CAPTURE_SESSION_LIMIT } from "../capture/queue";
 import { canonicalTranscriptPath } from "./jsonl";
 import { isTranscriptReadDb, transcriptTextSql } from "./transcript-reader";
+import { STAGE_ROWS } from "./turn-parts";
 import { appendTranscriptTurn } from "./turn-rows";
 
 let dir = "";
@@ -382,8 +383,8 @@ describe("session transcript live turns", () => {
 		}
 		expect(unstaged).toEqual(["stage", "stage", "written"]);
 		expect(landed).toBeGreaterThan(1);
-		expect(batches.length).toBeGreaterThan(300);
-		expect(Math.max(...batches)).toBeLessThanOrEqual(24);
+		expect(batches.length).toBeGreaterThan(10);
+		expect(Math.max(...batches)).toBeLessThanOrEqual(STAGE_ROWS);
 	}, 60_000);
 
 	const answer = code.slice(code.indexOf("Here:"));

@@ -11,6 +11,7 @@ import {
 	type LiveTurnTail,
 	normalizeTurn,
 	PART_BYTES,
+	STAGE_ROWS,
 	TRANSCRIPT_BYTES,
 	type TurnPart,
 	turnParts,
@@ -122,7 +123,7 @@ export function readTurnKeys(db: TurnDb, scope: TurnScope, revision: number, aft
 		const head = requireHead(db, scope, revision);
 		return prepareTypedStatement<TurnKey>(
 			db,
-			`SELECT position,lower(hex(turn_hash)) AS digest FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_keys WHERE ${KEY} AND part=0 AND ${VISIBLE}${after ? " AND position>?" : ""} ORDER BY position LIMIT ${BATCH_ROWS}`,
+			`SELECT position,lower(hex(turn_hash)) AS digest FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_keys WHERE ${KEY} AND part=0 AND ${VISIBLE}${after ? " AND position>?" : ""} ORDER BY position LIMIT ${STAGE_ROWS}`,
 		).all(...key(scope), ...visible(head), ...(after ? [after] : []));
 	})();
 }
@@ -135,7 +136,7 @@ function partSizes(
 	cursor?: PartKey,
 	position?: Uint8Array,
 	inclusive = false,
-	limit = BATCH_ROWS,
+	limit = STAGE_ROWS,
 ) {
 	const op = `${reverse ? "<" : ">"}${inclusive ? "=" : ""}`;
 	const sort = reverse ? "DESC" : "ASC";
@@ -162,7 +163,7 @@ export function readPage(
 	bytes: number,
 	cursor: Cursor | null,
 	position?: Uint8Array,
-	limit = BATCH_ROWS,
+	limit = STAGE_ROWS,
 ) {
 	const bindings = [...key(scope), ...visible(head)];
 	const rows = partSizes(db, scope, head, reverse, cursor ?? undefined, position, true, limit);
@@ -226,11 +227,13 @@ export function seekTranscriptByte(db: TurnDb, scope: TurnScope, revision: numbe
 			skip = 0;
 		}
 		const last = parts.at(-1);
-		return last && parts.length === BATCH_ROWS
+		return last && parts.length === STAGE_ROWS
 			? ({ kind: "more", after: last, remaining: offset } as const)
 			: ({ kind: "end" } as const);
 	})();
 }
+
+const INSERT_ROWS = 64;
 
 export function insertTurnParts(
 	db: TurnDb,
@@ -239,20 +242,25 @@ export function insertTurnParts(
 	parts: readonly TurnPart[],
 	at: string | null,
 ) {
-	const statement = db.prepare(
-		`INSERT INTO session_transcript_turns(agent_id,session_key,position,part,revision,role,captured_at,turn_hash,content) VALUES(?,?,?,?,?,?,?,?,?)`,
-	);
-	for (const row of parts)
-		statement.run(
+	for (let start = 0; start < parts.length; ) {
+		const count = parts.length - start >= INSERT_ROWS ? INSERT_ROWS : 1;
+		const rows = parts.slice(start, start + count);
+		start += count;
+		db.prepare(
+			`INSERT INTO session_transcript_turns(agent_id,session_key,revision,position,part,role,captured_at,turn_hash,content) VALUES ${rows.map(() => "(?1,?2,?3,?,?,?,?,?,?)").join(",")}`,
+		).run(
 			...key(scope),
-			row.position,
-			row.part,
 			revision,
-			row.role,
-			row.capturedAt ?? at,
-			row.part === 0 ? Buffer.from(row.digest, "hex") : null,
-			row.content,
+			...rows.flatMap((row) => [
+				row.position,
+				row.part,
+				row.role,
+				row.capturedAt ?? at,
+				row.part === 0 ? Buffer.from(row.digest, "hex") : null,
+				row.content,
+			]),
 		);
+	}
 }
 
 function advance(
@@ -335,13 +343,14 @@ export function cleanTurnRows(db: TurnDb, scope: TurnScope, stage?: Stage): bool
 		)
 			return false;
 		const { turn_revision: rev, turn_canceled: canceled } = head;
+		const budget = { rows: STAGE_ROWS, bytes: BATCH_BYTES };
 		if (
-			cleanParts(db, scope, "revision", "revision>?", [rev]) ||
-			cleanParts(db, scope, "retired", "retired>?", [rev], true) ||
+			cleanParts(db, scope, "revision", "revision>?", [rev], false, budget) ||
+			cleanParts(db, scope, "retired", "retired>?", [rev], true, budget) ||
 			(canceled !== 0 &&
-				(cleanParts(db, scope, "revision", "revision=?", [canceled]) ||
-					cleanParts(db, scope, "retired", "retired=?", [canceled], true))) ||
-			cleanParts(db, scope, "retired", "retired<=? AND retired<>?", [rev, canceled])
+				(cleanParts(db, scope, "revision", "revision=?", [canceled], false, budget) ||
+					cleanParts(db, scope, "retired", "retired=?", [canceled], true, budget))) ||
+			cleanParts(db, scope, "retired", "retired<=? AND retired<>?", [rev, canceled], false, budget)
 		)
 			return true;
 		if (canceled || stage)
@@ -413,7 +422,7 @@ export function stageTurnBatch(db: TurnDb, scope: TurnScope, stage: Stage, batch
 		const head = requireHead(db, scope, stage.revision, stage.token);
 		if (index < 0 || stageProgress(head.turn_staging) !== index)
 			throw new StaleTranscriptWrite("Unexpected stage batch");
-		if (batch.insert.length + batch.retire.length > BATCH_ROWS)
+		if (batch.insert.length + batch.retire.length > STAGE_ROWS)
 			throw new RangeError("Transcript batch exceeds row budget");
 		let bytes = 0;
 		for (const { content } of batch.insert) {

@@ -16,7 +16,7 @@ import {
 	type TranscriptReadResult,
 	type WirePosition,
 } from "./transcript-reader";
-import { BATCH_BYTES, BATCH_ROWS, type TurnPart } from "./turn-parts";
+import { BATCH_BYTES, STAGE_ROWS, type TurnPart } from "./turn-parts";
 import {
 	cleanParts,
 	insertTurnParts,
@@ -202,7 +202,7 @@ function databasePath(db: Parameters<typeof prepareTypedStatement>[0]): string {
 
 function stageParts(db: TurnDb, scope: TurnScope, revision: number, wire: readonly WirePosition<TurnPart>[]): number {
 	const bytes = wire.reduce((n, { content }) => n + Buffer.byteLength(content), 0);
-	if (wire.length > BATCH_ROWS || bytes > BATCH_BYTES) throw new RangeError("Transcript batch exceeds its budget");
+	if (wire.length > STAGE_ROWS || bytes > BATCH_BYTES) throw new RangeError("Transcript batch exceeds its budget");
 	const parts = wire.map((part) => ({ ...part, position: Buffer.from(part.position, "hex") }));
 	insertTurnParts(db, scope, revision, parts, null);
 	return (
@@ -235,7 +235,11 @@ export function executeTranscriptConversion(db: ConversionDb, request: Conversio
 			switch (request.op) {
 				case "clear":
 					removeRefusal(db, scope);
-					return { kind: cleanParts(db, scope, "position", "1", []) ? "more" : "done" };
+					return {
+						kind: cleanParts(db, scope, "position", "1", [], false, { rows: STAGE_ROWS, bytes: BATCH_BYTES })
+							? "more"
+							: "done",
+					};
 				case "stage":
 					return { kind: "staged", lastId: stageParts(db, scope, revision, request.parts) };
 				case "page": {

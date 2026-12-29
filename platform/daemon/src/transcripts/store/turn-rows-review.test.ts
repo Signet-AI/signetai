@@ -173,7 +173,7 @@ for (const name of ["cleanup", "purge"] as const) {
 			const head = readTurnHead(f.owner, classified);
 			if (!head) throw new Error("Missing relabeled head");
 			expect(readTranscriptPage(f.owner, classified, head.turn_revision, "forward", 1024, null).bytes.toString()).toBe(
-				text.split("\n").slice(0, BATCH_ROWS).join("\n"),
+				text,
 			);
 			expect(deleteTurnRows(f.owner, classified, { ...turnDeleteBudget(), rows: BATCH_ROWS })).toBe(true);
 			expect(readTurnHead(f.owner, classified)?.turn_revision).toBe(head.turn_revision + 1);

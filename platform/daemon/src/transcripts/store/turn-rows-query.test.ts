@@ -15,17 +15,17 @@ import {
 test("owner queries use indexes before and after ANALYZE", () => {
 	const f = fixture();
 	try {
-		f.merge(Array.from({ length: 510 }, (_, i) => `User: line-${i}`).join("\n"));
+		f.merge(Array.from({ length: 1510 }, (_, i) => `User: line-${i}`).join("\n"));
 		const first = f.keys(f.head().turn_revision)[0];
 		if (!first) throw new Error("Fixture missing a turn");
 		const revision = f.head().turn_revision;
 		f.parts(revision);
-		const offset = Buffer.byteLength(f.render().split("\n").slice(0, 501).join("\n"));
+		const offset = Buffer.byteLength(f.render().split("\n").slice(0, 1501).join("\n"));
 		let found = seekTranscriptByte(f.owner, scope, revision, offset);
 		expect(found.kind).toBe("more");
 		while (found.kind === "more") found = seekTranscriptByte(f.owner, scope, revision, found.remaining, found.after);
 		if (found.kind !== "found") throw new Error("Seek did not reach requested byte");
-		const expected = "\nUser: line-501";
+		const expected = "\nUser: line-1501";
 		expect(
 			readTranscriptPage(
 				f.owner,
@@ -59,7 +59,7 @@ test("owner queries use indexes before and after ANALYZE", () => {
 				f.db.exec(
 					"INSERT INTO session_transcripts(agent_id,session_key,content,created_at,turn_storage) VALUES('alice','same','','now',1)",
 				);
-				f.merge(Array.from({ length: 510 }, (_, i) => `User: stats-${i}`).join("\n"));
+				f.merge(Array.from({ length: 1510 }, (_, i) => `User: stats-${i}`).join("\n"));
 				f.db.exec("ANALYZE");
 			}
 			let retirePlans = 0;

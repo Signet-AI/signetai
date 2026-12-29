@@ -55,7 +55,7 @@ for (const [name, text] of Object.entries({
 		f.handle.close();
 	}, 1_800_000);
 
-const text = conversation(200_000);
+const text = `${"User: q\nAssistant: a\n".repeat(1_100)}${conversation(200_000)}`;
 const steps = [
 	["clear", 1],
 	["read", 1],

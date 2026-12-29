@@ -1,5 +1,5 @@
 import { open } from "@signet/core-binding";
-import { BATCH_ROWS } from "../turn-parts";
+import { STAGE_ROWS } from "../turn-parts";
 import { planTurnSnapshot, snapshotTurns } from "../turn-row-merge";
 import {
 	beginTurnStage,
@@ -79,7 +79,7 @@ export function fixture(path = ":memory:", seed = true, target = scope) {
 			const page = readTurnKeys(owner, target, revision, after);
 			rows.push(...page);
 			const last = page.at(-1);
-			if (!last || page.length < BATCH_ROWS) return rows;
+			if (!last || page.length < STAGE_ROWS) return rows;
 			after = last.position;
 		}
 	}
@@ -90,7 +90,7 @@ export function fixture(path = ":memory:", seed = true, target = scope) {
 			const page = readTurnParts(owner, target, revision, after);
 			rows.push(...page);
 			const last = page.at(-1);
-			if (!last || page.length < BATCH_ROWS) return rows;
+			if (!last || page.length < STAGE_ROWS) return rows;
 			after = last;
 		}
 	}
