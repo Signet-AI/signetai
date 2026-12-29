@@ -49,6 +49,7 @@ import type {
 	UserPromptSubmitResponse,
 	VectorRepairResponse,
 	PinnedEntity,
+	EntityHealth,
 	VectorRepairOptions,
 } from "./types-p2.js";
 
@@ -327,8 +328,8 @@ export class SignetClientP2 {
 			readonly minComparisons?: number;
 		},
 		control?: RequestControl,
-	): Promise<{ readonly entities: readonly unknown[] }> {
-		return this.transport.get<{ readonly entities: readonly unknown[] }>(
+	): Promise<readonly EntityHealth[]> {
+		return this.transport.get<readonly EntityHealth[]>(
 			"/api/knowledge/entities/health",
 			{ agent_id: opts?.agentId, since: opts?.since, min_comparisons: opts?.minComparisons },
 			control,
