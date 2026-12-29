@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
-import { act, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactNode, useState } from "react";
 import { installDashboardDomGlobals } from "@/test/dom-globals";
 
 if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
@@ -18,6 +18,8 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 	const originalFetch = globalThis.fetch;
 	const posts: FormData[] = [];
 	const writes: { path: string; method: string; body: unknown }[] = [];
+	const authorizeUrl = (origin: string) =>
+		`https://idp.example/authorize?redirect_uri=${encodeURIComponent(`${origin}/api/auth/sso/callback`)}`;
 	let createRoot: typeof import("react-dom/client").createRoot;
 	let mounted: { unmount: () => void; element: HTMLElement } | null = null;
 	let restore = () => {};
@@ -34,6 +36,10 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 			if (init?.method && init.method !== "GET" && typeof init.body === "string") {
 				writes.push({ path, method: init.method, body: JSON.parse(init.body) });
 				if (path === "/api/agents") return Response.json({ agentId: "agent-new" }, { status: 201 });
+				if (path === "/api/auth/identity/link")
+					return Response.json({
+						url: authorizeUrl(init.body.includes("elsewhere") ? "https://signet.example" : "http://localhost"),
+					});
 				return Response.json({ ok: true });
 			}
 			if (path.startsWith("/api/agents")) return Response.json({ agents: [] });
@@ -98,6 +104,74 @@ if (!process.env.SIGNET_SETTINGS_ORG_TEST_CHILD) {
 		);
 		expect(options).toEqual(["Read only", "Read and write memories"]);
 		expect(document.body.querySelector('input[type="checkbox"]')).toBeNull();
+	});
+
+	test("a person links their identity after confirming the password, and sees how it ended", async () => {
+		const { SingleSignOnGroup } = await import("./single-sign-on");
+		const Group = (props: Omit<ComponentProps<typeof SingleSignOnGroup>, "error" | "onError">) => {
+			const [error, setError] = useState<string | null>(null);
+			return <SingleSignOnGroup {...props} error={error} onError={setError} />;
+		};
+		const visited: string[] = [];
+		const profile = (status: "unavailable" | "unlinked" | "linked" | "other_provider", canUnlink = false) => ({
+			identityProvider: status === "unlinked" ? null : { kind: "oidc", issuer: "https://idp.example" },
+			passwordSet: true,
+			singleSignOn: { status, canUnlink },
+		});
+		const show = async (input: ReturnType<typeof profile>, outcome: string | null = null) => {
+			if (mounted) await act(async () => mounted?.unmount());
+			mounted?.element.remove();
+			mounted = null;
+			return render(
+				<Group
+					profile={input}
+					outcome={outcome}
+					onStart={() => {}}
+					onChanged={() => {}}
+					navigate={(url) => visited.push(url)}
+				/>,
+			);
+		};
+		const submit = async (password: string) => {
+			const field = document.body.querySelector<HTMLInputElement>("#identity-password");
+			if (!field) throw new Error("Missing password field");
+			await act(async () => {
+				Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")?.set?.call(field, password);
+				field.dispatchEvent(new Event("input", { bubbles: true }));
+			});
+			await act(async () => field.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+			await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+		};
+
+		await show(profile("unlinked"));
+		await act(async () => button("Link…")?.click());
+		await submit("elsewhere");
+		expect(page()).toContain("Your identity provider returns to https://signet.example.");
+		expect(visited).toEqual([]);
+		await submit("test password");
+		expect(writes.at(-1)).toEqual({
+			path: "/api/auth/identity/link",
+			method: "POST",
+			body: { password: "test password" },
+		});
+		expect(visited).toEqual([authorizeUrl("http://localhost")]);
+
+		await show(profile("unlinked"), "identity_in_use");
+		expect(page()).toContain(
+			"belongs to another account, so nothing was linked. Link a different identity. If the other",
+		);
+		await show(profile("unlinked"), "anything-else");
+		expect(page()).toContain("nothing was linked");
+		expect(page()).not.toContain("anything-else");
+		await show(profile("linked", true), "linked");
+		expect(page()).toContain("Your identity is linked");
+		expect(button("Unlink…")).toBeDefined();
+		await show(profile("linked"));
+		expect(button("Unlink…")).toBeUndefined();
+		await show(profile("other_provider", true));
+		expect(page()).toContain("no longer uses");
+		expect((await show(profile("unavailable"))).textContent).toBe("");
+		expect((await show({ ...profile("linked"), passwordSet: false })).textContent).toBe("");
 	});
 
 	test("an empty team directory explains the team-owner path", async () => {
