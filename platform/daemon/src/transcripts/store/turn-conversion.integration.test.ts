@@ -2,8 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { dbOwnerCleanTurnRows } from "../../db/owner/runtime";
 import { at, conversionWorkspace } from "./fixtures/conversion";
 import { fixture } from "./fixtures/turn-rows";
-import { startTranscriptConversion } from "./turn-conversion";
-import { readConversionBacklog } from "./turn-conversion-owner";
+import { readConversionStatus, startTranscriptConversion } from "./turn-conversion";
 import { mergeTranscriptContent } from "./turn-merge";
 
 type Workspace = Awaited<ReturnType<typeof conversionWorkspace>>;
@@ -38,6 +37,7 @@ for (const [name, text] of Object.entries({
 	test(`${name}: the rows are byte-equal and the metadata stays`, async () => {
 		await w.seed("s", text);
 		const before = await w.all(METADATA);
+		await w.indexed();
 		const found = await w.search("quokkaend");
 		expect(await w.convert()).toBe("converted");
 		expect(await w.all(METADATA)).toEqual(before);
@@ -47,6 +47,7 @@ for (const [name, text] of Object.entries({
 		expect(head).toEqual({ content: "", bytes: Buffer.byteLength(text), turn_storage: 1, turn_staging: null });
 		if (text.length < 1 << 20) same(await w.text("s"), text);
 		expect(await w.next()).toBeUndefined();
+		await w.indexed();
 		expect(await w.search("quokkaend")).toEqual(found);
 		await w.owner.close();
 		const f = fixture(w.path, false, { agentId: "alice", sessionKey: "s", compartmentId: null });
@@ -198,15 +199,12 @@ test("text that is not UTF-8 stays as it is and is counted", async () => {
 		[{ hex: "557365723A20FF", turn_storage: 0 }],
 	);
 	await w.seed("rest", "User: rest");
-	await w.owner.close();
-	const f = fixture(w.path, false);
-	expect(readConversionBacklog(f.db, null)).toMatchObject({
+	expect(await readConversionStatus(w.owner, null)).toEqual({
 		remaining: 1,
 		refused: { "text is not valid UTF-8": 1 },
-		next: { bytes: 10, databasePath: w.path },
+		waitingForDisk: null,
 	});
-	expect(readConversionBacklog(f.db, "bob")).toMatchObject({ remaining: 0, refused: {}, next: null });
-	f.handle.close();
+	expect(await readConversionStatus(w.owner, "bob")).toEqual({ remaining: 0, refused: {}, waitingForDisk: null });
 });
 
 test("two agents, a classified session and a relabel during staging keep their scopes", async () => {

@@ -1,5 +1,5 @@
 import { hasPendingFtsAdmissionRepair } from "@signet/core";
-import { prepareTypedStatement, type ReadDb } from "../../db/owner/accessor";
+import { prepareTypedStatement } from "../../db/owner/accessor";
 import { sessionKeyForms } from "../../sessions/end-state";
 import { UNFINISHED_LIVE_TURN_SQL } from "../capture/owner";
 import {
@@ -42,6 +42,7 @@ export type ConversionCandidate = {
 };
 
 export type ConversionRequest =
+	| { readonly op: "backlog"; readonly agentId: string | null }
 	| { readonly op: "next"; readonly later: readonly number[] }
 	| { readonly op: "clear"; readonly source: ConversionSource }
 	| { readonly op: "stage"; readonly source: ConversionSource; readonly parts: readonly WirePosition<TurnPart>[] }
@@ -61,6 +62,7 @@ export type ConversionRequest =
 
 export type ConversionReply =
 	| { readonly kind: "idle" }
+	| { readonly kind: "backlog"; readonly backlog: ConversionBacklog }
 	| { readonly kind: "indexing" }
 	| { readonly kind: "candidate"; readonly candidate: ConversionCandidate }
 	| { readonly kind: "changed" }
@@ -169,6 +171,7 @@ function stageParts(db: TurnDb, scope: TurnScope, revision: number, wire: readon
 export function executeTranscriptConversion(db: ConversionDb, request: ConversionRequest): ConversionReply {
 	try {
 		return db.transaction((): ConversionReply => {
+			if (request.op === "backlog") return { kind: "backlog", backlog: readConversionBacklog(db, request.agentId) };
 			if (request.op === "next") return nextCandidate(db, request.later);
 			const { source } = request;
 			const scope = requireSource(db, source);
@@ -227,7 +230,7 @@ export type ConversionBacklog = {
 	readonly next: { readonly bytes: number; readonly databasePath: string } | null;
 };
 
-export function readConversionBacklog(db: ReadDb, agentId: string | null): ConversionBacklog {
+function readConversionBacklog(db: TurnDb, agentId: string | null): ConversionBacklog {
 	const agent = agentId === null ? "" : " AND t.agent_id=?";
 	const args = agentId === null ? [] : [agentId];
 	const rows = prepareTypedStatement<{ reason: string | null; sessions: number }>(

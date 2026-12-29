@@ -20,6 +20,7 @@ const GIBIBYTE = 1024 ** 3;
 const STEP_DEADLINE_MS = 60_000;
 export const PUBLISH_DEADLINE_MS = 30_000;
 const INDEX_POLL_MS = 250;
+const PRESSURE_MS = 5_000;
 const IDLE_MS = 60_000;
 const START_MS = 1_000;
 const WAITING_ROUNDS = 10;
@@ -35,6 +36,16 @@ export function conversionDiskBytes(textBytes: number): number {
 export async function freeDiskBytes(databasePath: string): Promise<number> {
 	const disk = await statfs(dirname(databasePath));
 	return disk.bavail * disk.bsize;
+}
+
+export async function readConversionStatus(owner: DbOwnerClient, agentId: string | null) {
+	const reply = await dbOwnerConvertTranscript(owner, { op: "backlog", agentId }, {});
+	if (reply.kind !== "backlog") throw new Error("Expected the transcript conversion backlog");
+	const { next, ...backlog } = reply.backlog;
+	const requiredBytes = next && conversionDiskBytes(next.bytes);
+	const freeBytes = next && (await freeDiskBytes(next.databasePath));
+	const short = requiredBytes !== null && freeBytes !== null && freeBytes < requiredBytes;
+	return { ...backlog, waitingForDisk: short ? { requiredBytes, freeBytes } : null };
 }
 
 async function rest(ms: number, signal: AbortSignal): Promise<void> {
@@ -136,7 +147,8 @@ export function startTranscriptConversion(
 	let paused = false;
 
 	async function step(): Promise<number> {
-		if (isSystemPressureHigh() || !(await maintenance.queueIsHealthy())) return idleMs;
+		if (isSystemPressureHigh()) return Math.min(PRESSURE_MS, idleMs);
+		if (!(await maintenance.queueIsHealthy())) return idleMs;
 		const reply = await dbOwnerConvertTranscript(
 			owner,
 			{ op: "next", later: [...later] },

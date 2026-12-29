@@ -233,3 +233,30 @@ A Stop's live turns are admitted inside the canonical transcript lock (`performC
 A single admission is enough only because live admission is monotone: once a live turn with a given `capturedAt` is refused, no later lifecycle transition admits it. Every transition that clears `blocked` or `ended` sets `opened_at` to the current time, which is after any `capturedAt` stamped earlier. A new transition that reopens a session without moving `opened_at`, or a `capturedAt` taken after admission, breaks that property. `platform/daemon/src/transcripts/store/session-transcript-review.test.ts` enumerates start, end, and delete sequences to hold it.
 
 Owner: `platform/daemon/src/transcripts/store/lifecycle.ts`, `platform/daemon/src/transcripts/store/session-transcripts.ts` (`admitSessionTranscriptInDb`).
+
+## Older sessions become rows once, and only byte for byte
+
+The maintenance worker converts sessions stored as one text
+(`session_transcripts.turn_storage` 0) into turn rows, one session at a time.
+
+- **The split loses nothing.** `splitTranscriptText` keeps line endings, blank lines and
+  other label spellings in the turn they belong to. The snapshot planner uses the same
+  split, because a stored row must read back as the text the string merge would have
+  written. Do not use `transcriptTextToTurns` for stored text: it normalizes.
+- **Nothing is written to the head while a session is staged.** SQLite rewrites the whole
+  record on every update, so a progress marker on the head of a 250 MB session costs
+  seconds and its size in WAL each time. The fence is instead the number of staged parts
+  and their highest id, which `AUTOINCREMENT` never reuses.
+- **`content_hash` and `updated_at` do not change.** Dreaming compares them with what it
+  consumed. A conversion that touched either would make every session look new.
+- **Staged parts belong to the text head.** Every deletion path deletes that head, and a
+  trigger removes the staged parts with it. A newer write leaves them behind; they are
+  discarded because the text is checked again before the switch.
+- **A refused session keeps its text.** The reason is a part without a role, tied to the
+  hash and time of the text, so it is tried again only after the text changed. Text over
+  the 256 MiB limit is refused, because the row writers accept no turn above it and the
+  text writer does.
+
+Owners: `platform/daemon/src/transcripts/store/turn-conversion.ts` (the job),
+`turn-conversion-owner.ts` (its owner operations),
+`platform/daemon/src/transcripts/content/turn-conversion.ts` (split and comparison).

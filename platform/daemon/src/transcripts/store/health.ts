@@ -2,8 +2,8 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type WorkspaceLayoutVersion, currentArtifactRelativePath, resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor } from "../../db/owner/accessor";
-import { conversionDiskBytes, freeDiskBytes } from "./turn-conversion";
-import { readConversionBacklog } from "./turn-conversion-owner";
+import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import { readConversionStatus } from "./turn-conversion";
 import {
 	type TranscriptCaptureHealth,
 	type TranscriptCaptureStatusSummary,
@@ -20,11 +20,7 @@ export interface TranscriptHealthReport {
 		readonly oldestUpdatedAt: string | null;
 		readonly newestUpdatedAt: string | null;
 	};
-	readonly conversion: {
-		readonly remaining: number;
-		readonly refused: Readonly<Record<string, number>>;
-		readonly waitingForDisk: { readonly requiredBytes: number; readonly freeBytes: number } | null;
-	};
+	readonly conversion: Awaited<ReturnType<typeof readConversionStatus>>;
 	readonly artifacts: {
 		readonly manifests: number;
 		readonly transcriptArtifacts: number;
@@ -127,16 +123,7 @@ export async function getTranscriptHealthReport(
 		},
 		{ siteToken: "db:transcript.health.session-store" },
 	);
-	const { next, ...backlog } = await dbAccessor.withReadDbAsync(
-		async (db) => readConversionBacklog(db, agentId ?? null),
-		{
-			siteToken: "db:transcript.health.conversion",
-		},
-	);
-	const disk = next && {
-		requiredBytes: conversionDiskBytes(next.bytes),
-		freeBytes: await freeDiskBytes(next.databasePath),
-	};
+	const conversion = await readConversionStatus(await getDbOwnerForAccessor(dbAccessor), agentId ?? null);
 	const artifacts = await dbAccessor.withReadDbAsync(
 		async (db) => {
 			const andAgent = agentId ? "AND agent_id = ?" : "";
@@ -195,7 +182,7 @@ export async function getTranscriptHealthReport(
 		agentId: agentId ?? null,
 		capture,
 		sessionStore,
-		conversion: { ...backlog, waitingForDisk: disk && disk.freeBytes < disk.requiredBytes ? disk : null },
+		conversion,
 		artifacts,
 		audit: agentId
 			? {

@@ -981,7 +981,9 @@ export async function dbOwnerConvertTranscript(
 	return submitWithAdmission(
 		owner,
 		{ kind: "transcript_conversion", input },
-		{ ...options, operation: `maintenance.transcript-conversion.${input.op}`, lane: "maintenance" },
+		input.op === "backlog"
+			? { ...options, operation: "diagnostics.transcript-conversion", lane: "read" }
+			: { ...options, operation: `maintenance.transcript-conversion.${input.op}`, lane: "maintenance" },
 	);
 }
 

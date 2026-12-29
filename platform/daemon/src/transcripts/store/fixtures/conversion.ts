@@ -112,6 +112,10 @@ export async function conversionWorkspace() {
 			if (status !== "pending") return status;
 		}
 	}
+	async function indexed() {
+		const pending = () => all("SELECT 1 FROM fts_shard_dirty WHERE base GLOB 'session_transcript*' LIMIT 1");
+		while ((await pending()).length) await Bun.sleep(50);
+	}
 	async function search(query: string, agentId = "alice", limit = 20) {
 		const compartments: number[] = [];
 		const reader = {
@@ -143,6 +147,7 @@ export async function conversionWorkspace() {
 		interrupted,
 		write,
 		purge,
+		indexed,
 		search,
 		async close() {
 			await owner.close();
