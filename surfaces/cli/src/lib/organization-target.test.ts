@@ -195,6 +195,7 @@ test("every registered command is explicitly remote-capable or refuses before it
 		"embed audit",
 		"embed backfill",
 		"repair queue requeue",
+		"repair queue retry-dead-capture",
 		"repair queue cancel",
 		"repair queue prune",
 		"agent use",
