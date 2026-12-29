@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { LoginStore } from "@signet/sdk/node";
 import { OrgDaemon, repo, terminateOwnedGroup } from "./daemon";
 import { browser, id, record, request, success, text, until } from "./http";
-import { reservePort } from "../../support/reserve-port";
+import { reserveClosedPort, reservePort } from "../../support/reserve-port";
 
 class DesktopCdp {
 	private next = 0;
@@ -199,7 +199,7 @@ test.skipIf(process.platform !== "linux" || !process.env.SIGNET_ELECTRON_TEST_EX
 						XDG_CONFIG_HOME: join(home, ".config"),
 						SIGNET_PATH: local,
 						SIGNET_WORKSPACE: local,
-						SIGNET_PORT: String(await reservePort()),
+						SIGNET_PORT: String(await reserveClosedPort()),
 						DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(runtime, "no-keyring")}`,
 						SIGNET_DESKTOP_DISABLE_GPU: "1",
 					},

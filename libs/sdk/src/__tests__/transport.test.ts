@@ -234,7 +234,7 @@ describe("SignetTransport", () => {
 		const port = await reserveClosedPort();
 
 		const transport = new SignetTransport({
-			baseUrl: `http://localhost:${port}`,
+			baseUrl: `http://127.0.0.1:${port}`,
 			retries: 2,
 			retryDelayMs: 10,
 		});
@@ -252,7 +252,7 @@ describe("SignetTransport", () => {
 		const port = await reserveClosedPort();
 
 		const transport = new SignetTransport({
-			baseUrl: `http://localhost:${port}`,
+			baseUrl: `http://127.0.0.1:${port}`,
 			retries: 2,
 			retryDelayMs: 10,
 			timeoutMs: 1000,
