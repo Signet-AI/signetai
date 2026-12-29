@@ -101,6 +101,7 @@ pub fn schema_constants() -> SchemaConstants {
             "derived_memory_sources",
             "memory_history",
             "relations",
+            "transcript_capture_jobs",
         ]
         .iter()
         .map(|s| (*s).to_owned())
