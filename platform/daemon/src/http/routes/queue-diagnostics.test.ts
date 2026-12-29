@@ -13,6 +13,11 @@ import { createIdentityMiddleware } from "../../auth/identity-middleware";
 import { localPrincipal } from "../../auth/principal";
 import { closeDbAccessor, getDbAccessor, type DbAccessor, type ReadDb, type WriteDb } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
+import {
+	closeRegisteredDbOwnerMaintenance,
+	createDbOwnerMaintenance,
+	registerDbOwnerMaintenance,
+} from "../../db/maintenance/maintenance";
 import { createRateLimiter } from "../../db/maintenance/repair-actions";
 import { registerPipelineRoutes } from "./pipeline-routes";
 import { registerQueueDiagnosticsRoutes } from "./queue-diagnostics";
@@ -298,6 +303,85 @@ describe("POST /api/diagnostics/queue/repair", () => {
 			expect(await state()).toEqual(expected);
 		});
 	}
+
+	it.each([{ agent: "default" }, { project: "/fx" }, { agent: "default", project: "/fx" }])(
+		"denies workspace queue repair to an admin bound to %j",
+		async (scope) => {
+			const secret = generateSecret();
+			const config = { ...parseAuthConfig(undefined, root), mode: "team" } as const;
+			const routes = new Hono();
+			routes.use("*", createIdentityMiddleware(config, secret));
+			registerQueueDiagnosticsRoutes(routes, { accessor, limiter: createRateLimiter(), authConfig: config });
+			const token = createToken(secret, { sub: "bound-admin", role: "admin", scope }, 60);
+			const request = (path: string, body?: object) =>
+				routes.request(path, {
+					method: "POST",
+					headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+					body: JSON.stringify(body),
+				});
+			for (const tables of [["memory"], ["capture"]]) {
+				for (const dryRun of [true, false]) {
+					const response = await request("/api/diagnostics/queue/repair", { action: "requeue", tables, dryRun });
+					expect(response.status).toBe(403);
+				}
+			}
+			expect(
+				await accessor.withReadDbAsync((db) =>
+					db.prepare("SELECT status FROM memory_jobs WHERE id='dead-mem-1'").get(),
+				),
+			).toEqual({ status: "dead" });
+		},
+	);
+
+	it("refuses workspace stale-lease repair for a bound admin without releasing a foreign lease", async () => {
+		const dbPath = join(root, "memory", "memories.db");
+		const owner = await getDbOwnerForAccessor(accessor);
+		registerDbOwnerMaintenance(createDbOwnerMaintenance({ dbPath, owner }));
+		try {
+			const stale = "2020-01-01T00:00:00.000Z";
+			await accessor.withWriteTxAsync((db) => {
+				db.prepare(
+					"INSERT INTO documents (id,source_type,agent_id,project,created_at,updated_at) VALUES ('other-doc','text','other','/fx',?,?)",
+				).run(stale, stale);
+				db.prepare(
+					"UPDATE memory_jobs SET document_id='other-doc', status='leased', attempts=1, leased_at=? WHERE id='dead-mem-1'",
+				).run(stale);
+			});
+			const secret = generateSecret();
+			const config = { ...parseAuthConfig(undefined, root), mode: "team" } as const;
+			const routes = new Hono();
+			routes.use("*", createIdentityMiddleware(config, secret));
+			registerRepairRoutes(routes, { getDbAccessor: () => accessor, authConfig: config });
+			const state = () =>
+				accessor.withReadDbAsync((db) => db.prepare("SELECT status FROM memory_jobs WHERE id='dead-mem-1'").get());
+			for (const scope of [{ agent: "default", project: "/fx" }, { agent: "default" }, { project: "/fx" }, {}]) {
+				const token = createToken(secret, { sub: "lease-admin", role: "admin", scope }, 60);
+				const response = await routes.request("/api/repair/release-leases", {
+					method: "POST",
+					headers: { authorization: `Bearer ${token}` },
+				});
+				const bound = "agent" in scope || "project" in scope;
+				expect(response.status).toBe(bound ? 403 : 200);
+				expect(await state()).toEqual({ status: bound ? "leased" : "pending" });
+			}
+		} finally {
+			await closeRegisteredDbOwnerMaintenance();
+		}
+	});
+
+	it("refuses a workspace retention sweep to a project-bound admin", async () => {
+		const secret = generateSecret();
+		const config = { ...parseAuthConfig(undefined, root), mode: "team" } as const;
+		const routes = new Hono();
+		routes.use("*", createIdentityMiddleware(config, secret));
+		registerRepairRoutes(routes, { getDbAccessor: () => accessor, authConfig: config });
+		const token = createToken(secret, { sub: "retention-admin", role: "admin", scope: { project: "/fx" } }, 60);
+		const response = await routes.request("/api/repair/retention-sweep", {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}` },
+		});
+		expect(response.status).toBe(403);
+	});
 
 	it("rejects invalid action with 400", async () => {
 		const res = await app.request("/api/diagnostics/queue/repair", {

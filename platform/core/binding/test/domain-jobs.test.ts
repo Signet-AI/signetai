@@ -3,7 +3,14 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { domainCall, domainParentCall, maintenanceCall, open, type DomainScope } from "@signet/core-binding";
+import {
+	domainCall,
+	domainParentCall,
+	maintenanceCall,
+	open,
+	type DomainScope,
+	type IsolationPrincipal,
+} from "@signet/core-binding";
 
 const now = "2026-12-27T00:00:00.000Z";
 const expiresAt = "2026-12-27T00:01:00.000Z";
@@ -11,6 +18,69 @@ const scope: DomainScope = { agentId: "worker-agent", project: "project-a", comp
 const principal = { kind: "local" } as const;
 const target = { kind: "agent", scope } as const;
 const head = { now, deadlineMs: 1_000 };
+
+test("native retention pages prune only expired terminal jobs in the requested agent scope", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const old = "2020-01-01T00:00:00.000Z";
+		const parent = db.prepare(
+			"INSERT INTO documents(id,source_type,agent_id,status,created_at,updated_at) VALUES (?,'text',?,'done',?,?)",
+		);
+		parent.run("owned", scope.agentId, old, old);
+		parent.run("foreign-doc", "other", old, old);
+		const memory = db.prepare(`INSERT INTO memory_jobs
+			(id,document_id,job_type,status,created_at,updated_at,completed_at,failed_at)
+			VALUES (?,?,'document_ingest',?,?,?,?,?)`);
+		memory.run("a", "owned", "completed", old, old, old, null);
+		memory.run("b", "owned", "completed", old, old, old, null);
+		memory.run("c", "owned", "dead", old, old, null, old);
+		memory.run("fresh", "owned", "completed", now, now, now, null);
+		memory.run("foreign", "foreign-doc", "completed", old, old, old, null);
+		const capture = db.prepare(`INSERT INTO transcript_capture_jobs
+			(id,agent_id,harness,session_key,session_id,transcript,captured_at,created_at,updated_at,status,completed_at)
+			VALUES (?,?,'codex','s','s','',?,?,?,?,?)`);
+		capture.run("completed", scope.agentId, old, old, old, "completed", old);
+		capture.run("dead", scope.agentId, old, old, old, "dead", null);
+		capture.run("dropped", scope.agentId, old, old, old, "dropped", null);
+		capture.run("pending", scope.agentId, old, old, old, "pending", null);
+		capture.run("foreign", "other", old, old, old, "dead", null);
+		const run = (
+			requestId: string,
+			phase: "completed_jobs" | "dead_jobs" | "completed_captures" | "dead_captures",
+			cursor: string | null = null,
+		) =>
+			domainCall(handle, "memory.retentionPage", {
+				...head,
+				requestId,
+				actor: { kind: "scheduler" },
+				target: {
+					kind: "agent",
+					scope: { ...scope, project: null, sessionKey: phase.endsWith("_captures") ? "s" : null },
+				},
+				input: { cutoff: now, phase, page: { limit: 1, cursor } },
+			});
+		const first = run("retention-1", "completed_jobs");
+		expect(first).toEqual({ progress: { changed: 1, cursor: "a", complete: false }, completedJobsPurged: 1 });
+		expect(run("retention-1", "completed_jobs")).toEqual(first);
+		expect(run("retention-2", "completed_jobs", first.progress.cursor)).toMatchObject({
+			progress: { changed: 1, cursor: null, complete: true },
+		});
+		expect(run("retention-3", "dead_jobs").deadJobsPurged).toBe(1);
+		expect(run("retention-4", "completed_captures").completedTranscriptCaptureJobsPurged).toBe(1);
+		const dead = run("retention-5", "dead_captures");
+		expect(dead.completedTranscriptCaptureJobsPurged).toBeUndefined();
+		expect(dead.deadTranscriptCaptureJobsPurged).toBe(1);
+		expect(run("retention-6", "dead_captures", dead.progress.cursor).deadTranscriptCaptureJobsPurged).toBe(1);
+		expect(db.prepare("SELECT id FROM memory_jobs ORDER BY id").all()).toEqual([{ id: "foreign" }, { id: "fresh" }]);
+		expect(db.prepare("SELECT id FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
+			{ id: "foreign" },
+			{ id: "pending" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
 
 test("native document deletion tombstones only its last scoped reference and revokes the lease", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
@@ -88,6 +158,57 @@ test("native document deletion tombstones only its last scoped reference and rev
 				input: { stage: { kind: "extracting" } },
 			}),
 		).toThrow();
+	} finally {
+		handle.close();
+	}
+});
+
+test("project-bound authority cannot purge a projectless document and its job", () => {
+	const now = "2026-12-27T00:00:00.000Z";
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(
+			"INSERT INTO agents(id,name,read_policy,created_at,updated_at) VALUES ('worker-agent','Worker','isolated',?,?)",
+		).run(now, now);
+		db.prepare(
+			"INSERT INTO documents(id,source_type,agent_id,status,created_at,updated_at) VALUES ('doc','text','worker-agent','queued',?,?)",
+		).run(now, now);
+		db.prepare(
+			"INSERT INTO memory_jobs(id,document_id,job_type,status,created_at,updated_at) VALUES ('job','doc','document_ingest','pending',?,?)",
+		).run(now, now);
+		const run = (principal: IsolationPrincipal) =>
+			db
+				.transaction(() =>
+					domainParentCall(
+						db,
+						"job.purgeDocument",
+						{
+							requestId: "purge-projectless",
+							now,
+							deadlineMs: 1000,
+							actor: { kind: "principal", principal },
+							target: {
+								kind: "agent",
+								scope: { agentId: "worker-agent", project: null, compartmentId: null, sessionKey: null },
+							},
+						},
+						{ documentId: "doc", generation: 0, page: { limit: 10, cursor: null } },
+					),
+				)
+				.immediate();
+		expect(() =>
+			run({
+				kind: "legacy",
+				credential: { kind: "token", id: "bound-admin" },
+				role: "admin",
+				permissions: ["connectors"],
+				boundAgentId: "worker-agent",
+				allowedProjects: ["project-a"],
+			}),
+		).toThrow(expect.objectContaining({ code: "project_not_permitted" }));
+		expect(db.prepare("SELECT id FROM memory_jobs").all()).toEqual([{ id: "job" }]);
+		expect(run({ kind: "local" })).toEqual({ changed: 1, cursor: null, complete: true });
 	} finally {
 		handle.close();
 	}

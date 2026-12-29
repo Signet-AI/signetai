@@ -1,3 +1,4 @@
+import type { RetentionPageResult } from "@signet/core-binding";
 import { z } from "zod";
 import { classificationCall, continuation, mutation } from "../memory/classifications/classifications";
 import { pruneSessionRecallEventsInTx } from "../db/owner/helpers";
@@ -37,9 +38,9 @@ interface MemoryRow {
 }
 import { countChanges, syncVecDeleteByEmbeddingIds } from "../db/owner/helpers";
 import { logger } from "../runtime/logging/logger";
-import { isSystemPressureHigh } from "../telemetry/pressure/system-pressure";
+import { awaitPressureClear, isSystemPressureHigh } from "../telemetry/pressure/system-pressure";
 import { txDecrementEntityMentions } from "../ontology/graph/transactions";
-import { runWriteBatches } from "../db/maintenance/yielding-writes";
+import { getDbOwnerForAccessor } from "../db/owner/runtime";
 import { txDeleteMemoryTemporalEdges } from "../recall/temporal/edges";
 
 export interface RetentionConfig {
@@ -251,29 +252,6 @@ function purgeTombstones(db: WriteDb, cutoff: string, limit: number): number {
 
 	return expiredIds.length;
 }
-function purgeExpiredRows(
-	db: WriteDb,
-	table: string,
-	where: string,
-	cutoff: string,
-	limit: number,
-	allowMissingTable = false,
-): number {
-	try {
-		const deleted = db
-			.prepare(
-				`DELETE FROM ${table}
-				 WHERE id IN (SELECT id FROM ${table} WHERE ${where} LIMIT ?)
-				 RETURNING id`,
-			)
-			.all(cutoff, limit) as Array<{ id: string }>;
-		return deleted.length;
-	} catch (error) {
-		if (allowMissingTable && error instanceof Error && error.message.includes("no such table")) return 0;
-		throw error;
-	}
-}
-
 function clampNumber(value: number, fallback: number, min: number, max: number): number {
 	if (!Number.isFinite(value)) return fallback;
 	return Math.max(min, Math.min(max, Math.trunc(value)));
@@ -364,53 +342,47 @@ async function executeRetentionSweep(
 	const sessionRecallEventsPurged = await writeTx(accessor, (db) =>
 		pruneSessionRecallEventsInTx(db, telemetryCutoff, normalizedCfg.batchLimit),
 	);
-	const steps = [
-		{
-			table: "memory_history",
-			where: "created_at < ? AND event NOT IN ('supersede_detached','supersede_restored')",
-			cutoff: historyCutoff,
-			allowMissingTable: false,
-		},
-		{
-			table: "memory_jobs",
-			where: "status = 'completed' AND completed_at IS NOT NULL AND completed_at < ?",
-			cutoff: completedJobCutoff,
-			allowMissingTable: false,
-		},
-		{
-			table: "memory_jobs",
-			where: "status = 'dead' AND failed_at IS NOT NULL AND failed_at < ?",
-			cutoff: deadJobCutoff,
-			allowMissingTable: false,
-		},
-		{
-			table: "transcript_capture_jobs",
-			where: "status = 'completed' AND completed_at IS NOT NULL AND completed_at < ?",
-			cutoff: completedJobCutoff,
-			allowMissingTable: true,
-		},
-		{
-			table: "transcript_capture_jobs",
-			where: "status IN ('dead', 'dropped') AND updated_at IS NOT NULL AND updated_at < ?",
-			cutoff: deadJobCutoff,
-			allowMissingTable: true,
-		},
-	] as const;
-	const postRetention = await runWriteBatches(
+	await awaitPressureClear();
+	const limit = normalizedCfg.batchLimit;
+	const historyPurged = await writeTx(
 		accessor,
-		steps,
-		(db, step) =>
-			purgeExpiredRows(db, step.table, step.where, step.cutoff, normalizedCfg.batchLimit, step.allowMissingTable),
-		{ label: "retention sweep", maxPerTx: 1 },
+		(db) =>
+			db
+				.prepare(`DELETE FROM memory_history WHERE id IN (SELECT id FROM memory_history
+		 WHERE created_at < ? AND event NOT IN ('supersede_detached','supersede_restored') LIMIT ?) RETURNING id`)
+				.all(historyCutoff, limit).length,
 	);
-	if (postRetention.error) throw new Error(postRetention.error);
-	const [
-		historyPurged,
-		completedJobsPurged,
-		deadJobsPurged,
-		completedTranscriptCaptureJobsPurged,
-		deadTranscriptCaptureJobsPurged,
-	] = postRetention.items;
+	const owner = ownerMaintenance?.owner ?? (await getDbOwnerForAccessor(accessor));
+	const retain = async (
+		phase: "completed_jobs" | "dead_jobs" | "completed_captures" | "dead_captures",
+		cutoff: string,
+	): Promise<number> => {
+		await awaitPressureClear();
+		const deadlineMs = 5000;
+		const result = await owner.submit<RetentionPageResult>(
+			{
+				kind: "domain",
+				ownerKind: "agent_remove",
+				command: {
+					op: "memory.retentionPage",
+					payload: {
+						requestId: crypto.randomUUID(),
+						now: new Date(now).toISOString(),
+						deadlineMs,
+						actor: { kind: "scheduler" },
+						target: { kind: "workspace" },
+						input: { phase, cutoff, page: { limit, cursor: null } },
+					},
+				},
+			},
+			{ operation: "memory.retentionPage", lane: "maintenance", deadlineMs, estimatedWorkUnits: limit },
+		).result;
+		return result.progress.changed;
+	};
+	const completedJobsPurged = await retain("completed_jobs", completedJobCutoff);
+	const deadJobsPurged = await retain("dead_jobs", deadJobCutoff);
+	const completedTranscriptCaptureJobsPurged = await retain("completed_captures", completedJobCutoff);
+	const deadTranscriptCaptureJobsPurged = await retain("dead_captures", deadJobCutoff);
 	if (ownerMaintenance) {
 		try {
 			await refreshQueryPlannerStatisticsThroughOwner(ownerMaintenance.owner);

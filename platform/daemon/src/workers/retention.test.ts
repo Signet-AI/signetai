@@ -1,9 +1,16 @@
-import { createMigrationDb } from "../../../core/binding/test/migrations/fixture.ts";
-
-import type { Connection as Database } from "@signet/core-binding";
+import { type Connection as Database, openConnection } from "@signet/core-binding";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { runMigrations } from "../../../core/binding/test/migrations/fixture.ts";
-import type { DbAccessor, ReadDb, SqliteStatement, WriteDb } from "../db/owner/accessor";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { initTestDbAccessor } from "../../test-support/joined-accessor";
+import {
+	closeDbAccessor,
+	type DbAccessor,
+	type ReadDb,
+	type SqliteStatement,
+	type WriteDb,
+} from "../db/owner/accessor";
 import { vectorToBlob } from "../db/owner/helpers";
 import { type RetentionConfig, type RetentionSweepResult, retentionPurged, startRetentionWorker } from "./retention";
 
@@ -67,14 +74,20 @@ describe("retention worker", () => {
 	let db: Database;
 	let accessor: DbAccessor;
 
-	beforeEach(() => {
-		db = createMigrationDb(":memory:");
-		runMigrations(db as unknown as Parameters<typeof runMigrations>[0]);
+	let dir: string;
+
+	beforeEach(async () => {
+		dir = mkdtempSync(join(tmpdir(), "retention-owner-"));
+		const path = join(dir, "memories.db");
+		const joinEpoch = await initTestDbAccessor(path, { agentsDir: dir });
+		db = openConnection(path, { networkFilesystem: false, now: new Date().toISOString(), lock: "external", joinEpoch });
 		accessor = makeAccessor(db);
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
 		db.close();
+		await closeDbAccessor();
+		rmSync(dir, { recursive: true, force: true });
 	});
 
 	it("expires session recall telemetry and citations with the configured telemetry retention", async () => {

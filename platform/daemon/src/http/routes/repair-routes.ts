@@ -69,6 +69,17 @@ function resolveRepairContext(c: Context): RepairContext {
 	return { reason, actor, actorType, requestId, principal: resolved ? isolationPrincipal(resolved) : undefined };
 }
 
+function workspaceRepairRefusal(c: Context, action: string): Response | undefined {
+	const principal = c.get("principal");
+	if (principal && principal.boundAgentId === null && principal.allowedProjects === null) return undefined;
+	return respondRepair(c, {
+		action,
+		affected: 0,
+		message: "Repair requires workspace-wide authority",
+		outcome: { status: "refused", kind: "policy", reason: "permission" },
+	});
+}
+
 const INCOMPLETE_CHECK_CODES: ReadonlySet<string> = new Set(["DB_OWNER_DEADLINE", "DEADLINE", "LIMIT_EXCEEDED"]);
 
 function manualVerificationFailure(c: Context, error: unknown): Response {
@@ -195,6 +206,8 @@ export function registerRepairRoutes(
 	});
 
 	app.post("/api/repair/release-leases", async (c) => {
+		const denied = workspaceRepairRefusal(c, "releaseStaleLeases");
+		if (denied) return denied;
 		const cfg = resolveMemoryConfig(AGENTS_DIR);
 		return respondRepair(
 			c,
@@ -218,6 +231,8 @@ export function registerRepairRoutes(
 	});
 
 	app.post("/api/repair/retention-sweep", async (c) => {
+		const denied = workspaceRepairRefusal(c, "retention_sweep");
+		if (denied) return denied;
 		const worker = getRetentionWorker();
 		if (!worker) return c.json({ error: "retention worker unavailable" }, 503);
 		const details = await worker.sweep();

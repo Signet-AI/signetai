@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type DomainWriteHeader, domainCall, open } from "@signet/core-binding";
+import { type DomainWriteHeader, domainCall, domainParentCall, open } from "@signet/core-binding";
 
 const now = "2026-12-27T00:00:00.000Z";
 const header = {
@@ -12,6 +12,51 @@ const header = {
 		scope: { agentId: "capture-agent", project: "/repo", compartmentId: null, sessionKey: "session" },
 	},
 } satisfies DomainWriteHeader;
+
+test("capture purge pages delete both session aliases and journal audit files inside the parent transaction", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,project,phase)
+			VALUES ('capture-agent','session',?,'/repo','cleanup')`).run(now);
+		const insert = db.prepare(`INSERT INTO transcript_capture_jobs
+			(id,agent_id,harness,project,session_key,session_id,transcript,source_identity,captured_at,created_at,updated_at,audit_path)
+			VALUES (?,?,'codex',?,?,?,'evidence',?,?,?,?,?)`);
+		for (const [id, agent, project, session] of [
+			["a", "capture-agent", "/repo", "session"],
+			["b", "capture-agent", "/repo", "session:session"],
+			["other-agent", "other", "/repo", "session"],
+			["other-project", "capture-agent", "/other", "session"],
+			["other-session", "capture-agent", "/repo", "different"],
+		])
+			insert.run(id, agent, project, session, session, id, now, now, now, `/audit/${id}`);
+		const purge = (generation: number) =>
+			domainParentCall(db, "capture.purgeSession", header, {
+				sessionKey: "session",
+				generation,
+				page: { limit: 1, cursor: null },
+			});
+		const audit = () => db.prepare("SELECT path FROM session_transcript_delete_files ORDER BY path").all();
+		db.exec("BEGIN IMMEDIATE");
+		expect(() => purge(2)).toThrow(/authority.changed/i);
+		expect(purge(1)).toEqual({ changed: 1, cursor: null, complete: false });
+		expect(audit()).toEqual([{ path: "/audit/a" }]);
+		db.exec("ROLLBACK");
+		expect(audit()).toEqual([]);
+		db.exec("BEGIN IMMEDIATE");
+		expect(purge(1)).toEqual({ changed: 1, cursor: null, complete: false });
+		expect(purge(1)).toEqual({ changed: 1, cursor: null, complete: true });
+		db.exec("COMMIT");
+		expect(audit()).toEqual([{ path: "/audit/a" }, { path: "/audit/b" }]);
+		expect(db.prepare("SELECT id FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
+			{ id: "other-agent" },
+			{ id: "other-project" },
+			{ id: "other-session" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
 
 test("native quarantine repair previews and requeues only its exact scope", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
@@ -705,7 +750,7 @@ test("capture recovery pages do not reopen unproved dead jobs or touch other sco
 			id, agent_id, harness, project, session_id, session_key, transcript, source_identity,
 			status, attempts, max_attempts, error, failure_phase, captured_at, created_at, updated_at
 		) VALUES (?, ?, 'codex', '/repo', 'session', 'session', 'evidence', ?, ?, ?, 3, 'same error', ?, ?, ?, ?)`);
-		insert.run("first", "capture-agent", "first", "dead", 3, "pre_processing", now, now, now);
+		insert.run("first", "capture-agent", "first", "processing", 2, null, now, now, now);
 		insert.run("later", "capture-agent", "later", "processing", 1, null, now, now, now);
 		insert.run("unproved", "capture-agent", "unproved", "dead", 3, null, now, now, now);
 		insert.run("wrong", "another-agent", "wrong", "processing", 1, null, now, now, now);
@@ -721,7 +766,7 @@ test("capture recovery pages do not reopen unproved dead jobs or touch other sco
 		expect(run("recover-1", null)).toEqual(first);
 		expect(run("recover-2", first.cursor)).toEqual({ changed: 1, cursor: null, complete: true });
 		expect(db.prepare("SELECT id, status, attempts FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
-			{ id: "first", status: "pending", attempts: 2 },
+			{ id: "first", status: "failed", attempts: 2 },
 			{ id: "later", status: "failed", attempts: 1 },
 			{ id: "unproved", status: "dead", attempts: 3 },
 			{ id: "wrong", status: "processing", attempts: 1 },

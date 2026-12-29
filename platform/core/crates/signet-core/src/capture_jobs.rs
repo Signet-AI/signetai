@@ -4,12 +4,98 @@ use crate::domain_parent::parent_kernels;
 use crate::domain_types::*;
 use crate::executor::Tx;
 use crate::isolation_contract::{IsolationErrorCode, RequestedReach};
+use crate::jobs::require_job_project;
 use crate::{Error, Params, Result, Value};
 use sha2::{Digest, Sha256};
 
 parent_kernels! {
-    "capture.purgeSession", purge_capture_session_in_tx, TranscriptDeletion, DomainProgress, "purge_capture_session";
+    "capture.purgeSession", purge_capture_session_in_tx, TranscriptDeletion, DomainProgress, "purge_capture_session", purge_session;
     "capture.requeueQuarantined", requeue_quarantined_in_tx, RequeueQuarantinedCapturesPayload, JobRepairResult, "requeue_quarantined", requeue_quarantined_parent;
+}
+
+fn purge_session(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &TranscriptDeletion,
+) -> Result<DomainProgress> {
+    validate_page(&input.page)?;
+    let scope = permit.scope()?;
+    let session = scope
+        .session_key
+        .as_deref()
+        .ok_or(Error::AuthorityChanged)?;
+    if session != input.session_key
+        || session.starts_with("session:")
+        || input.page.cursor.is_some()
+        || input.admit_hard.is_some()
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    require_job_project(permit, scope.project.as_deref())?;
+    let generation = i64::try_from(input.generation).map_err(|_| Error::AuthorityChanged)?;
+    let agent = scope.agent_id.as_str();
+    let project = scope.project.as_deref();
+    let receipt = tx.query(
+        "SELECT hard FROM session_transcript_deletions WHERE agent_id=?1 AND session_key=?2
+         AND generation=?3 AND receipt_generation=?3 AND project IS ?4 AND blocked=1 AND phase='cleanup'",
+        Params::Positional(&[agent.into(), session.into(), generation.into(), project.into()]),
+    )?;
+    let hard = receipt
+        .first("hard")
+        .and_then(Value::as_i64)
+        .ok_or(Error::AuthorityChanged)?
+        == 1;
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    if !permit.transcript_purge() {
+        use crate::isolation_contract::IsolationPermission::{Admin, Forget};
+        crate::isolation_authorization::require_permission(
+            actor,
+            if hard { Admin } else { Forget },
+        )?;
+    }
+    let rows = tx.query(
+        "SELECT id,audit_path,project,compartment_id FROM transcript_capture_jobs
+         WHERE agent_id=?1 AND session_key IN (?2,'session:'||?2)
+           AND (project IS ?3 OR (?4 AND project IS NULL)) AND (?5 IS NULL OR compartment_id IS ?5)
+         ORDER BY id LIMIT ?6",
+        Params::Positional(&[
+            agent.into(),
+            session.into(),
+            project.into(),
+            i64::from(actor.allowed_projects().is_none()).into(),
+            scope.compartment_id.into(),
+            i64::from(input.page.limit + 1).into(),
+        ]),
+    )?;
+    let limit = input.page.limit as usize;
+    for index in 0..rows.len().min(limit) {
+        let id = rows
+            .value(index, "id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        permit.for_transcript_memory(
+            tx,
+            rows.value(index, "project")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            rows.value(index, "compartment_id").and_then(Value::as_i64),
+        )?;
+        if let Some(path) = rows
+            .value(index, "audit_path")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO session_transcript_delete_files(agent_id,session_key,generation,path) VALUES (?,?,?,?)",
+                Params::Positional(&[agent.into(), session.into(), generation.into(), path.into()]),
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM transcript_capture_jobs WHERE id=? AND agent_id=?",
+            Params::Positional(&[id.into(), agent.into()]),
+        )?;
+    }
+    Ok(maintenance_progress(&rows, input.page.limit, None))
 }
 
 fn authorize_retry_dead(
@@ -24,6 +110,7 @@ fn authorize_retry_dead(
         return Err(Error::Invalid("Invalid capture retry input".into()));
     }
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     let row = tx.query(
         "SELECT EXISTS(SELECT 1 FROM session_transcript_deletions d
                      WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0) AS blocked
@@ -184,8 +271,8 @@ fn recover(
 ) -> Result<DomainProgress> {
     let params = page_params(permit, &input.page)?;
     let rows = tx.query(
-        "SELECT id, agent_id, status, attempts, max_attempts, error FROM transcript_capture_jobs j
-         WHERE (status='processing' OR (status='dead' AND failure_phase='pre_processing'))
+        "SELECT id, attempts, max_attempts, error FROM transcript_capture_jobs j
+         WHERE status='processing'
            AND agent_id<>'' AND (?1 IS NULL OR (agent_id=?1 AND project IS ?2 AND compartment_id IS ?3 AND session_key IS ?4))
            AND (?5 IS NULL OR id>?5)
            AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=j.agent_id)
@@ -198,42 +285,28 @@ fn recover(
     for idx in 0..rows.len().min(limit) {
         let text = |key| rows.value(idx, key).and_then(Value::as_str);
         let id = text("id").ok_or(Error::AuthorityChanged)?;
-        if text("status") == Some("dead") {
-            let retry_at = chrono::DateTime::parse_from_rfc3339(permit.now())
-                .map_err(|_| Error::Invalid("Invalid capture recovery time".into()))?
-                .checked_add_signed(chrono::TimeDelta::seconds(5))
-                .ok_or_else(|| Error::Invalid("Invalid capture recovery time".into()))?
-                .to_utc()
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            tx.execute(
-                "UPDATE transcript_capture_jobs SET status='pending', attempts=MAX(0, MIN(attempts-1,max_attempts-1)), updated_at=?, next_attempt_at=?, lease_token=NULL, lease_expires_at=NULL, settled_request_id=NULL WHERE id=?",
-                Params::Positional(&[permit.now().into(), retry_at.into(), id.into()]),
-            )?;
-            restore_upload_receipts(tx, text("agent_id").ok_or(Error::AuthorityChanged)?, id)?;
+        let crashes = text("error")
+            .and_then(|error| error.strip_prefix("crashed_daemon ("))
+            .and_then(|error| error.split_once('/'))
+            .and_then(|(count, _)| count.parse::<u32>().ok())
+            .unwrap_or(0)
+            .saturating_add(1);
+        let quarantined = crashes >= 2
+            || rows.value(idx, "attempts").and_then(Value::as_i64)
+                >= rows.value(idx, "max_attempts").and_then(Value::as_i64);
+        let status = if quarantined { "quarantined" } else { "failed" };
+        let suffix = if quarantined {
+            "; quarantined until an operator retries it"
         } else {
-            let crashes = text("error")
-                .and_then(|error| error.strip_prefix("crashed_daemon ("))
-                .and_then(|error| error.split_once('/'))
-                .and_then(|(count, _)| count.parse::<u32>().ok())
-                .unwrap_or(0)
-                .saturating_add(1);
-            let quarantined = crashes >= 2
-                || rows.value(idx, "attempts").and_then(Value::as_i64)
-                    >= rows.value(idx, "max_attempts").and_then(Value::as_i64);
-            let status = if quarantined { "quarantined" } else { "failed" };
-            let suffix = if quarantined {
-                "; quarantined until an operator retries it"
-            } else {
-                ""
-            };
-            let reason = format!(
-                "crashed_daemon ({crashes}/2): the daemon exited while this capture was processing{suffix}"
-            );
-            tx.execute(
-                "UPDATE transcript_capture_jobs SET status=?, error=?, updated_at=?, next_attempt_at=NULL, lease_token=NULL, lease_expires_at=NULL, settled_request_id=NULL WHERE id=?",
-                Params::Positional(&[status.into(), reason.into(), permit.now().into(), id.into()]),
-            )?;
-        }
+            ""
+        };
+        let reason = format!(
+            "crashed_daemon ({crashes}/2): the daemon exited while this capture was processing{suffix}"
+        );
+        tx.execute(
+            "UPDATE transcript_capture_jobs SET status=?, error=?, updated_at=?, next_attempt_at=NULL, lease_token=NULL, lease_expires_at=NULL, settled_request_id=NULL WHERE id=?",
+            Params::Positional(&[status.into(), reason.into(), permit.now().into(), id.into()]),
+        )?;
         last = Some(id);
     }
     Ok(maintenance_progress(&rows, input.page.limit, last))
@@ -671,6 +744,7 @@ fn authorize_enqueue(
     payload: &EnqueueCaptureJobPayload,
 ) -> Result<()> {
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     let p = &payload.prepared;
     let input = &p.input;
     if input.agent_id != scope.agent_id
@@ -732,6 +806,7 @@ fn authorize_hook_enqueue(
     payload: &EnqueueHookCapturePayload,
 ) -> Result<()> {
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     let p = &payload.prepared;
     let input = &p.input;
     let upload = input.upload.as_ref().ok_or(Error::AuthorityChanged)?;
@@ -1134,6 +1209,7 @@ fn authorize_live_capture(
     bytes: usize,
 ) -> Result<()> {
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     let session = live_session(scope)?;
     let author = permit.principal().ok_or(Error::AuthorityChanged)?;
     if author.user_id() != evidence_author.user_id.as_deref()
@@ -1391,7 +1467,9 @@ fn authorize_index(
     permit: &Permit,
     input: &ScheduleLiveCaptureIndexPayload,
 ) -> Result<()> {
-    live_session(permit.scope()?)?;
+    let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
+    live_session(scope)?;
     parse_time(&input.activity_at)?;
     if input.harness.trim().is_empty() || input.harness.len() > 256 {
         return Err(Error::Invalid("Invalid live index harness".into()));
@@ -1636,6 +1714,7 @@ fn authorize_conflict(
         return Err(Error::AuthorityChanged);
     }
     let scope = permit.scope()?;
+    require_job_project(permit, scope.project.as_deref())?;
     let session = live_session(scope)?;
     let row = tx.query(
         "SELECT 1 FROM transcript_capture_jobs WHERE id=? AND agent_id=? AND session_key=? AND project IS ? AND compartment_id IS ?
@@ -1778,6 +1857,7 @@ fn requeue_quarantined(
         "NOT EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0)".into()];
     let mut params = Vec::new();
     if let DomainTarget::Agent { scope } = permit.target() {
+        require_job_project(permit, scope.project.as_deref())?;
         clauses.push(
             "j.agent_id=? AND j.project IS ? AND j.compartment_id IS ? AND j.session_key IS ?"
                 .into(),
@@ -1801,6 +1881,10 @@ fn requeue_quarantined(
         let mut reader = reader.clone();
         reader.now = permit.now().to_owned();
         let scope = resolve_reader_in_tx(tx, &reader)?;
+        if let Some(projects) = scope.projects() {
+            clauses.push("j.project IN (SELECT value FROM json_each(?))".into());
+            params.push(serde_json::json!(projects).to_string().into());
+        }
         let columns = ScopeColumns {
             visibility: Some(None),
             memory: Some(None),
