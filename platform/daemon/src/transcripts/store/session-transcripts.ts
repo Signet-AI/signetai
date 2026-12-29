@@ -83,8 +83,24 @@ import {
 import { decodeEvidenceTurns, evidenceTurns, type EvidenceTurn } from "./evidence-turns";
 import { oversizedTranscript } from "../capture/client-file";
 import { mergeTranscriptContent } from "./turn-merge";
-import { appendTranscriptTurn, deleteTurnRows, StaleTranscriptWrite, TurnStageRequired } from "./turn-rows";
-import type { TranscriptTurn } from "./jsonl";
+import { planTurnSnapshot } from "./turn-row-merge";
+import {
+	appendTranscriptTurn,
+	beginTurnStage,
+	cleanTurnRows,
+	deleteTurnRows,
+	type Plan,
+	publishTurnStage,
+	readTurnKeys,
+	readTurnParts,
+	stageTurnBatch,
+	StaleTranscriptWrite,
+	type StoredPart,
+	type TurnKey,
+	type TurnScope,
+	TurnStageRequired,
+} from "./turn-rows";
+import type { TranscriptTurn, TurnRebuild } from "./jsonl";
 import { WriteProject, type WriteProjectMessage } from "../../memory/write-project";
 
 function transcriptFilterWatermark(
@@ -1683,62 +1699,150 @@ export type SessionTranscriptWriteInput = Omit<SessionTranscriptUpsertOptions, "
 	readonly replace?: { readonly from: string; readonly to: string };
 };
 
-export function updateLiveRowTranscriptMetadataInTx(
+type RowTranscriptTarget = Pick<SessionTranscriptWriteInput, "agentId" | "sessionKey" | "harness" | "project">;
+
+export function transcriptGenerationInDb(db: ReadDb, agentId: string, sessionKey: string): number {
+	return (
+		(transcriptDeletion(db, agentId, sessionKey) ?? transcriptDeletion(db, agentId, normalizeSessionKey(sessionKey)))
+			?.generation ?? 0
+	);
+}
+
+export function openRowTranscriptInTx(
 	db: WriteDb,
-	{
-		agentId,
-		sessionKey,
-		harness,
-		project,
-		author,
-	}: Pick<SessionTranscriptWriteInput, "agentId" | "sessionKey" | "harness" | "project" | "author">,
+	{ agentId, sessionKey, harness, project }: RowTranscriptTarget,
+	at: string,
+	hidden = false,
+):
+	| { readonly scope: TurnScope; readonly revision: number; readonly count: number; readonly bytes: number }
+	| undefined {
+	const head = prepareTypedStatement<{
+		turn_storage: number;
+		turn_revision: number;
+		turn_count: number;
+		content_bytes: number;
+		text_bytes: number;
+		compartment_id: number | null;
+	}>(
+		db,
+		"SELECT turn_storage,turn_revision,turn_count,content_bytes,octet_length(content) AS text_bytes,compartment_id FROM session_transcripts WHERE agent_id=? AND session_key=?",
+	).get(agentId, sessionKey);
+	if (head?.turn_storage === 0 && head.text_bytes > 0) return undefined;
+	if (head?.turn_storage === 2 && head.turn_revision > 0) throw new StaleTranscriptWrite("Transcript is being deleted");
+	if (head && head.turn_storage !== 2) {
+		if (head.turn_storage === 0)
+			db.prepare("UPDATE session_transcripts SET turn_storage=1 WHERE agent_id=? AND session_key=?").run(
+				agentId,
+				sessionKey,
+			);
+		return {
+			scope: { agentId, sessionKey, compartmentId: head.compartment_id },
+			revision: head.turn_revision,
+			count: head.turn_count,
+			bytes: head.content_bytes,
+		};
+	}
+	const compartmentId = compartmentForWrite(db, { agentId, sessionKey });
+	const values = [harness, project, at, at, compartmentId, hidden ? 2 : 1, agentId, sessionKey];
+	db.prepare(
+		head
+			? "UPDATE session_transcripts SET harness=?,project=?,created_at=?,updated_at=?,compartment_id=?,turn_storage=? WHERE agent_id=? AND session_key=?"
+			: "INSERT INTO session_transcripts(harness,project,created_at,updated_at,compartment_id,turn_storage,agent_id,session_key,content) VALUES(?,?,?,?,?,?,?,?,'')",
+	).run(...values);
+	return { scope: { agentId, sessionKey, compartmentId }, revision: 0, count: 0, bytes: 0 };
+}
+
+export function updateRowTranscriptInTx(
+	db: WriteDb,
+	{ agentId, sessionKey, harness, project, author }: RowTranscriptTarget & Pick<SessionTranscriptWriteInput, "author">,
 ): void {
 	const updated = prepareTypedStatement<{ session_key: string }>(
 		db,
-		"UPDATE session_transcripts SET harness=?,project=COALESCE(?,project),speaker_user_id=COALESCE(speaker_user_id,?) WHERE agent_id=? AND session_key=? AND turn_storage=1 AND (?=0 OR speaker_user_id IS NULL OR speaker_user_id IS ?) RETURNING session_key",
+		"UPDATE session_transcripts SET harness=?,project=COALESCE(?,project),compartment_id=?,speaker_user_id=COALESCE(speaker_user_id,?) WHERE agent_id=? AND session_key=? AND turn_storage=1 AND (?=0 OR speaker_user_id IS NULL OR speaker_user_id IS ?) RETURNING session_key",
 	).get(
 		harness,
 		project,
+		compartmentForWrite(db, { agentId, sessionKey }),
 		author?.userId ?? null,
 		agentId,
 		sessionKey,
 		Number(author !== undefined),
 		author?.userId ?? null,
 	);
-	if (!updated) throw new StaleTranscriptWrite("Transcript speaker or storage changed");
+	if (!updated) throw new Error("Transcript speaker or storage changed");
 }
 
-export function writeExistingRowTranscriptTurnsInTx(
+export function commitLiveTurnRowsInTx(
 	db: WriteDb,
-	input: Pick<SessionTranscriptWriteInput, "agentId" | "sessionKey" | "harness" | "project" | "author"> & {
-		readonly turns: readonly TranscriptTurn[];
-		readonly at: string;
-		readonly capturedAt: string;
-		readonly exact: boolean;
-		readonly requiresRebuild: boolean;
-	},
-): boolean {
-	const { agentId, sessionKey, author } = input;
-	const head = prepareTypedStatement<{
-		turn_storage: number;
-		turn_revision: number;
-		compartment_id: number | null;
-		speaker_user_id: string | null;
-	}>(
-		db,
-		"SELECT turn_storage,turn_revision,compartment_id,speaker_user_id FROM session_transcripts WHERE agent_id=? AND session_key=?",
-	).get(agentId, sessionKey);
-	if (!head || head.turn_storage === 0) return false;
-	if (head.turn_storage !== 1 || !admitSessionTranscriptInDb(db, { ...input, live: true }))
-		throw new StaleTranscriptWrite("Transcript deletion generation changed");
-	if (author && head.speaker_user_id && head.speaker_user_id !== author.userId)
-		throw new Error("Transcript speaker changed");
-	if (input.requiresRebuild) throw new TurnStageRequired();
+	input: RowTranscriptTarget &
+		Pick<SessionTranscriptWriteInput, "author"> & {
+			readonly turns: readonly TranscriptTurn[];
+			readonly rebuild: TurnRebuild | null;
+			readonly at: string;
+			readonly capturedAt: string;
+			readonly exact: boolean;
+		},
+): "stored" | "stage" | "text" {
+	const own = input.turns.filter(({ content }) => content.trim().length > 0);
+	if (own.length === 0 && input.rebuild === null) return "stored";
+	if (!admitSessionTranscriptInDb(db, { ...input, live: true }))
+		throw new Error("Transcript deletion generation changed");
 	if (!isTranscriptReadDb(db)) throw new Error("Transcript append requires an owner transaction");
-	const scope = { agentId, sessionKey, compartmentId: head.compartment_id };
-	if (appendTranscriptTurn(db, scope, head.turn_revision, input.turns, input.at, input.exact, input.capturedAt))
-		updateLiveRowTranscriptMetadataInTx(db, input);
-	return true;
+	try {
+		return db.transaction(() => {
+			const opened = openRowTranscriptInTx(db, input, input.at);
+			if (!opened) return "text";
+			if (input.rebuild && opened.count > 0) throw new TurnStageRequired();
+			const turns = input.rebuild?.from.length === 0 ? input.rebuild.to : own;
+			const { scope, revision } = opened;
+			if (appendTranscriptTurn(db, scope, revision, turns, input.at, input.exact, input.capturedAt))
+				updateRowTranscriptInTx(db, input);
+			return "stored";
+		})();
+	} catch (error) {
+		if (error instanceof TurnStageRequired) return "stage";
+		throw error;
+	}
+}
+
+function writeRowTranscriptTextInTx(db: WriteDb, input: SessionTranscriptWriteInput, transcript: string): void {
+	if (!isTranscriptReadDb(db)) throw new Error("Transcript rows require an owner transaction");
+	const at = input.capturedAt ?? new Date().toISOString();
+	const opened = openRowTranscriptInTx(db, input, at);
+	if (!opened) throw new StaleTranscriptWrite("Transcript row writer requires row storage");
+	const { scope, revision, count, bytes } = opened;
+	const text = (): string =>
+		prepareTypedStatement<{ content: string }>(
+			db,
+			`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE t.agent_id=? AND t.session_key=?`,
+		).get(input.agentId, input.sessionKey)?.content ?? "";
+	if (input.preserveLongerContent && count > 0 && transcript.length < text().length) return;
+	let plan: Plan = { count, bytes, batches: [], change: "" };
+	if (!input.fromStoredContent || count === 0) {
+		const keys: TurnKey[] = [];
+		for (let page = readTurnKeys(db, scope, revision, null); page.length; ) {
+			keys.push(...page);
+			page = readTurnKeys(db, scope, revision, page.at(-1)?.position ?? null);
+		}
+		const parts: StoredPart[] = [];
+		const fast = planTurnSnapshot(keys, bytes, transcript);
+		if (fast === "read-text")
+			for (let page = readTurnParts(db, scope, revision, null); page.length; ) {
+				parts.push(...page);
+				page = readTurnParts(db, scope, revision, page.at(-1) ?? null);
+			}
+		const planned =
+			fast === "read-text"
+				? planTurnSnapshot(keys, bytes, transcript, { text: input.preserveExistingContent ? text() : null, parts })
+				: fast;
+		if (planned === "read-text") throw new Error("Complete transcript plan was not available");
+		plan = planned;
+	}
+	const stage = beginTurnStage(db, scope, revision);
+	while (cleanTurnRows(db, scope, stage)) {}
+	for (const [index, batch] of plan.batches.entries()) stageTurnBatch(db, scope, stage, batch, index, at);
+	publishTurnStage(db, scope, stage, plan, at, input.completedAt);
+	updateRowTranscriptInTx(db, input);
 }
 
 export function writeSessionTranscriptRow(
@@ -1758,13 +1862,16 @@ export function writeSessionTranscriptRow(
 			.get(sessionKey, agentId) as { project: string } | null | undefined;
 		if (owner != null && owner.project !== (project ?? "")) return "conflict";
 	}
-	const previous = prepareTypedStatement<{ turn_storage: number; speaker_user_id: string | null }>(
+	const previous = prepareTypedStatement<{ turn_storage: number; speaker_user_id: string | null; text_bytes: number }>(
 		db,
-		"SELECT turn_storage,speaker_user_id FROM session_transcripts WHERE agent_id=? AND session_key=?",
+		"SELECT turn_storage,speaker_user_id,octet_length(content) AS text_bytes FROM session_transcripts WHERE agent_id=? AND session_key=?",
 	).get(agentId, sessionKey);
-	if (previous && previous.turn_storage !== 0)
-		throw new StaleTranscriptWrite("Transcript text writer requires legacy storage");
 	if (input.author && previous?.speaker_user_id && previous.speaker_user_id !== input.author.userId) return "conflict";
+	if (!previous || previous.turn_storage !== 0 || previous.text_bytes === 0) {
+		if (input.append) throw new StaleTranscriptWrite("Transcript append requires text storage");
+		writeRowTranscriptTextInTx(db, input, transcript);
+		return "written";
+	}
 	const stored =
 		input.append || input.preserveExistingContent || input.preserveLongerContent || input.fromStoredContent
 			? readLegacyTranscriptRow(db, agentId, sessionKey)?.content

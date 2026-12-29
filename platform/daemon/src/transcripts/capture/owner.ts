@@ -9,15 +9,17 @@ import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import {
 	markSessionTranscriptCompletedInTx,
 	admitSessionTranscriptInDb,
-	updateLiveRowTranscriptMetadataInTx,
-	writeExistingRowTranscriptTurnsInTx,
+	commitLiveTurnRowsInTx,
+	openRowTranscriptInTx,
+	transcriptGenerationInDb,
+	updateRowTranscriptInTx,
 	writeSessionTranscriptRow,
 	type SessionTranscriptWriteInput,
 } from "../store/session-transcripts";
 import type { TranscriptCaptureJobInput } from "./worker";
 import { stagedScopeFilter } from "../import/staged-upload-owner";
 import { TranscriptRecordTooLargeError } from "../store/canonical-stream";
-import type { TranscriptTurn } from "../store/jsonl";
+import { canonicalSessionText, type TranscriptTurn, type TurnRebuild } from "../store/jsonl";
 import {
 	readHashlessLegacyText,
 	readLegacyTranscriptRow,
@@ -36,10 +38,10 @@ import {
 	publishTurnStage,
 	stageTurnBatch,
 	StaleTranscriptWrite,
-	TurnStageRequired,
 	type Batch,
 	type PlanSummary,
 	type Stage,
+	type TurnScope,
 } from "../store/turn-rows";
 export interface CaptureEnqueueInput {
 	readonly input: TranscriptCaptureJobInput;
@@ -1007,26 +1009,55 @@ type WireBatch = {
 	readonly insert: readonly WirePosition<Batch["insert"][number]>[];
 };
 
-type TurnStageCommand =
-	| { readonly op: "begin" }
-	| { readonly op: "cleanup"; readonly stage: Stage }
-	| { readonly op: "batch"; readonly stage: Stage; readonly batch: WireBatch; readonly index: number }
+interface CaptureResult {
+	readonly auditPath: string | null;
+	readonly sourceFormat: string | null;
+	readonly sourceSha256: string;
+	readonly sourceSizeBytes: number | null;
+	readonly sourceMtimeMs: number | null;
+}
+
+export type TurnStageSettlement =
 	| {
-			readonly op: "publish-live";
-			readonly stage: Stage;
-			readonly plan: PlanSummary;
-			readonly at: string;
+			readonly kind: "live";
 			readonly author: SessionTranscriptWriteInput["author"];
 			readonly answered: boolean;
+	  }
+	| {
+			readonly kind: "snapshot";
+			readonly capturedAt: string;
+			readonly completedAt?: string;
+			readonly result: CaptureResult | null;
 	  };
 
-export type TurnCaptureStageInput = {
-	readonly job: CaptureGeneration;
+export type OpenedTurnStage = {
+	readonly stage: Stage;
+	readonly scope: TurnScope;
+	readonly generation: number;
 	readonly pin: TranscriptReadPin;
-	readonly command: TurnStageCommand;
+	readonly turnCount: number;
+	readonly capturedAt: string;
 };
 
-export function transitionTurnCaptureStageInTx(db: WriteDb, { job, pin, command }: TurnCaptureStageInput) {
+export type TurnCaptureStageInput = { readonly job: CaptureGeneration } & (
+	| { readonly op: "begin"; readonly at: string }
+	| ({ readonly target: Pick<OpenedTurnStage, "stage" | "scope" | "generation"> } & (
+			| { readonly op: "cleanup" }
+			| { readonly op: "batch"; readonly batch: WireBatch; readonly index: number }
+			| {
+					readonly op: "publish";
+					readonly plan: PlanSummary;
+					readonly at: string;
+					readonly settlement: TurnStageSettlement;
+			  }
+	  ))
+);
+
+export function transitionTurnCaptureStageInTx(
+	db: WriteDb,
+	input: TurnCaptureStageInput,
+): OpenedTurnStage | "text" | "changed" | "deleted" | boolean {
+	const { job } = input;
 	const params = captureLeaseParams(job);
 	const lease = prepareTypedStatement<{
 		session_key: string | null;
@@ -1034,63 +1065,83 @@ export function transitionTurnCaptureStageInTx(db: WriteDb, { job, pin, command 
 		harness: string;
 		project: string | null;
 		raw_transcript: string | null;
+		live: number;
 	}>(
 		db,
-		`SELECT session_key,captured_at,harness,project,${command.op === "publish-live" ? "raw_transcript" : "NULL AS raw_transcript"} FROM transcript_capture_jobs ${CAPTURE_LEASE_MATCH}`,
+		`SELECT session_key,captured_at,harness,project,(${LIVE_TURNS_RANGE_SQL}) AS live,${input.op === "publish" ? "raw_transcript" : "NULL AS raw_transcript"} FROM transcript_capture_jobs ${CAPTURE_LEASE_MATCH}`,
 	).get(...params);
-	const { scope, revision } = pin;
-	if (!lease || scope.agentId !== job.agentId || scope.sessionKey !== lease.session_key)
-		throw new StaleTranscriptWrite("Transcript capture lease was lost before its turn committed");
-	const current = readTranscriptMetadata(db, scope.agentId, scope.sessionKey)?.pin;
+	if (!lease?.session_key) throw new Error("Transcript capture lease was lost before its turns were stored");
+	const session = { agentId: job.agentId, sessionKey: lease.session_key };
+	const generation = transcriptGenerationInDb(db, session.agentId, session.sessionKey);
 	if (
-		!current ||
-		current.mode !== 1 ||
-		current.generation !== pin.generation ||
-		!admitSessionTranscriptInDb(db, { ...scope, live: true, capturedAt: lease.captured_at })
+		(input.op !== "begin" && input.target.generation !== generation) ||
+		!admitSessionTranscriptInDb(db, { ...session, live: lease.live === 1, capturedAt: lease.captured_at })
 	)
-		throw new StaleTranscriptWrite("Transcript deletion generation changed");
-	if (
-		current.stamp !== pin.stamp ||
-		current.revision !== revision ||
-		current.scope.compartmentId !== scope.compartmentId
-	)
-		throw new StaleTranscriptWrite("Transcript revision or scope changed");
+		return "deleted";
 	if (!isTranscriptReadDb(db)) throw new Error("Transcript staging requires an owner transaction");
-	if (command.op === "begin") return { stage: beginTurnStage(db, scope, revision, job), capturedAt: lease.captured_at };
-	if (!command.stage.token.startsWith(`${job.id}.${job.lifecycleToken}.`))
-		throw new StaleTranscriptWrite("Transcript stage is not owned by this capture lease");
-	if (command.op === "cleanup") return cleanTurnRows(db, scope, command.stage);
-	if (command.op === "batch") {
-		const position = <T extends { position: string }>(row: T) => ({
-			...row,
-			position: Buffer.from(row.position, "hex"),
-		});
-		stageTurnBatch(
-			db,
+	const head = { ...session, harness: lease.harness, project: lease.project };
+	if (input.op === "begin") {
+		const opened = openRowTranscriptInTx(db, head, input.at, true);
+		if (!opened) return "text";
+		const { scope, revision, count, bytes } = opened;
+		return {
+			stage: beginTurnStage(db, scope, revision, job),
 			scope,
-			command.stage,
-			{
-				retire: command.batch.retire.map(position),
-				insert: command.batch.insert.map(position),
+			generation,
+			pin: readTranscriptMetadata(db, session.agentId, session.sessionKey)?.pin ?? {
+				scope,
+				revision,
+				generation,
+				mode: 1,
+				bytes,
+				stamp: "",
 			},
-			command.index,
-			lease.captured_at,
-		);
+			turnCount: count,
+			capturedAt: lease.captured_at,
+		};
+	}
+	const { stage, scope } = input.target;
+	if (
+		scope.agentId !== session.agentId ||
+		scope.sessionKey !== session.sessionKey ||
+		!stage.token.startsWith(`${job.id}.${job.lifecycleToken}.`)
+	)
+		throw new Error("Transcript stage is not owned by this capture lease");
+	try {
+		if (input.op === "cleanup") return cleanTurnRows(db, scope, stage);
+		if (input.op === "batch") {
+			const position = <T extends { position: string }>(row: T) => ({
+				...row,
+				position: Buffer.from(row.position, "hex"),
+			});
+			const batch = { retire: input.batch.retire.map(position), insert: input.batch.insert.map(position) };
+			stageTurnBatch(db, scope, stage, batch, input.index, lease.captured_at);
+			return true;
+		}
+		const { settlement, plan, at } = input;
+		if (settlement.kind === "live") publishTurnStage(db, scope, stage, plan, at, plan.rebuilt ? null : undefined);
+		else publishTurnStage(db, scope, stage, plan, settlement.capturedAt, settlement.completedAt);
+	} catch (error) {
+		if (error instanceof StaleTranscriptWrite) return "changed";
+		throw error;
+	}
+	const { settlement, plan, at } = input;
+	if (settlement.kind === "snapshot") {
+		updateRowTranscriptInTx(db, head);
+		if (settlement.result)
+			transitionTranscriptCaptureInTx(db, {
+				action: "complete",
+				job,
+				at,
+				result: settlement.result,
+				supersedesLiveIndex: true,
+			});
 		return true;
 	}
-	publishTurnStage(db, scope, command.stage, command.plan, command.at);
-	const target = { ...scope, harness: lease.harness, project: lease.project };
-	if (command.plan.batchCount)
-		updateLiveRowTranscriptMetadataInTx(db, {
-			...target,
-			author: liveTurnAuthorOf(lease.raw_transcript) ?? command.author,
-		});
-	const written = prepareTypedStatement<{ id: string }>(
-		db,
-		`DELETE FROM transcript_capture_jobs ${CAPTURE_LEASE_MATCH} RETURNING id`,
-	).get(...params);
-	if (!written) throw new StaleTranscriptWrite("Transcript capture lease was lost before its turn committed");
-	markLiveSessionIndexInTx(db, target, command.at, command.answered);
+	if (plan.batchCount)
+		updateRowTranscriptInTx(db, { ...head, author: liveTurnAuthorOf(lease.raw_transcript) ?? settlement.author });
+	db.prepare(`DELETE FROM transcript_capture_jobs ${CAPTURE_LEASE_MATCH}`).run(...params);
+	markLiveSessionIndexInTx(db, head, at, settlement.answered);
 	return true;
 }
 
@@ -1132,20 +1183,14 @@ export type CaptureTransitionInput =
 			readonly exact: boolean;
 			readonly present: boolean;
 			readonly superseded?: boolean;
-			readonly rebuild: { readonly from: string; readonly to: string } | null;
+			readonly rebuild: TurnRebuild | null;
 	  }
 	| {
 			readonly action: "complete";
 			readonly job: CaptureGeneration;
 			readonly at: string;
 			readonly supersedesLiveIndex?: boolean;
-			readonly result: {
-				readonly auditPath: string | null;
-				readonly sourceFormat: string | null;
-				readonly sourceSha256: string;
-				readonly sourceSizeBytes: number | null;
-				readonly sourceMtimeMs: number | null;
-			};
+			readonly result: CaptureResult;
 	  }
 	| {
 			readonly action: "fail";
@@ -1552,32 +1597,27 @@ export function transitionTranscriptCaptureInTx(
 			return 0;
 		}
 		const author = liveTurnAuthorOf(leased.raw_transcript) ?? input.projection.author;
-		let rowBacked: boolean;
-		try {
-			rowBacked = writeExistingRowTranscriptTurnsInTx(db, {
-				...input.projection,
-				author,
-				at: input.at,
-				capturedAt: leased.captured_at,
-				exact: input.exact,
-				turns: input.present || input.superseded ? [] : input.turns,
-				requiresRebuild: input.rebuild !== null,
-			});
-		} catch (error) {
-			if (error instanceof TurnStageRequired && !input.rebuild) return LIVE_CAPTURE_REQUIRES_STAGE;
-			throw error;
-		}
-		if (!rowBacked) {
+		const skipped = input.present || input.superseded;
+		const stored = commitLiveTurnRowsInTx(db, {
+			...input.projection,
+			author,
+			at: input.at,
+			capturedAt: leased.captured_at,
+			exact: input.exact,
+			turns: skipped ? [] : input.turns,
+			rebuild: input.rebuild,
+		});
+		if (stored === "stage") return LIVE_CAPTURE_REQUIRES_STAGE;
+		if (stored === "text") {
 			const row = readLegacyTranscriptRow(db, input.projection.agentId, input.projection.sessionKey);
-			const stored = row?.content ?? "";
-			const rebuild = input.rebuild !== null && input.rebuild.from === stored ? input.rebuild : null;
-			const own = rebuild || input.present || input.superseded ? undefined : input.projection.transcript;
+			const from = input.rebuild && canonicalSessionText(input.rebuild.from);
+			const rebuild =
+				input.rebuild && from === row?.content ? { from, to: canonicalSessionText(input.rebuild.to) } : null;
 			if (
-				(rebuild || own !== undefined) &&
 				writeSessionTranscriptRow(db, {
 					...input.projection,
 					author,
-					transcript: own ?? "",
+					transcript: rebuild ? "" : input.projection.transcript,
 					append: true,
 					...(rebuild ? { replace: rebuild } : {}),
 					...(rebuild && row?.completed_at ? { completedAt: row.completed_at } : {}),

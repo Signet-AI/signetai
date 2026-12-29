@@ -174,9 +174,14 @@ test("real daemon retains pinned recall, restores bypass, and captures a reused 
 		expect(
 			(await request("/api/sessions/runtime-delete/transcript?agent_id=agent-a&purge=hard", "DELETE")).status,
 		).toBe(403);
-		const deletion = await request("/api/sessions/runtime-delete/transcript?agent_id=agent-a", "DELETE");
+		const remove = () => request("/api/sessions/runtime-delete/transcript?agent_id=agent-a", "DELETE");
+		let deletion = await remove();
 		expect(deletion.status).toBe(200);
-		const receipt = await deletion.json();
+		let receipt = await deletion.json();
+		for (let i = 0; receipt.status === "pending" && i < 20; i++) {
+			deletion = await remove();
+			receipt = await deletion.json();
+		}
 		expect(receipt).toMatchObject({
 			status: "complete",
 			generation: 1,

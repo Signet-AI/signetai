@@ -1,59 +1,117 @@
 import type { DbOwnerClient } from "../../db/owner/client";
 import { dbOwnerReadTranscript, dbOwnerTurnCaptureStage } from "../../db/owner/runtime";
 import { computeContent } from "../content/client";
-import { TranscriptReadChanged } from "../store/transcript-reader";
-import type { CaptureTransitionInput, TurnCaptureStageInput } from "./owner";
+import type { TurnPlanExchange } from "../content/compute";
+import type { TranscriptTurn, TurnRebuild } from "../store/jsonl";
+import { retryTranscriptRead, TranscriptReadChanged } from "../store/transcript-reader";
+import type { PlanSummary } from "../store/turn-rows";
+import type { CaptureGeneration, OpenedTurnStage, TurnCaptureStageInput, TurnStageSettlement } from "./owner";
 
-export async function commitStagedLiveTurns(
+const STAGE_DEADLINE_MS = 10 * 60_000;
+
+export type SnapshotMode = "merge" | "replace" | "keep";
+
+type StagedTurns =
+	| {
+			readonly kind: "live";
+			readonly turns: readonly TranscriptTurn[];
+			readonly exact: boolean;
+			readonly rebuild: TurnRebuild | null;
+	  }
+	| { readonly kind: "snapshot"; readonly text: string; readonly mode: SnapshotMode };
+
+export interface TurnStageCommit {
+	readonly job: CaptureGeneration;
+	readonly openedAt: string;
+	readonly staged: StagedTurns;
+	readonly settlement: TurnStageSettlement;
+}
+
+class TranscriptDeleted extends Error {}
+
+export async function commitTurnStage(
 	owner: DbOwnerClient,
-	input: Extract<CaptureTransitionInput, { action: "commit-turn" }>,
+	commit: TurnStageCommit,
 	parentSignal?: AbortSignal,
+): Promise<"stored" | "changed" | "deleted"> {
+	const deadline = AbortSignal.timeout(STAGE_DEADLINE_MS);
+	const signal = parentSignal ? AbortSignal.any([parentSignal, deadline]) : deadline;
+	try {
+		await retryTranscriptRead(() => runTurnStage(owner, commit, signal));
+		return "stored";
+	} catch (error) {
+		if (error instanceof TranscriptReadChanged) return "changed";
+		if (error instanceof TranscriptDeleted) return "deleted";
+		throw error;
+	}
+}
+
+async function runTurnStage(
+	owner: DbOwnerClient,
+	{ job, openedAt, staged, settlement }: TurnStageCommit,
+	signal: AbortSignal,
 ): Promise<void> {
-	const signal = parentSignal
-		? AbortSignal.any([parentSignal, AbortSignal.timeout(120_000)])
-		: AbortSignal.timeout(120_000);
-	const options = { operation: "transcript-capture.stage-live", signal };
-	const { job, index, turns, exact, at } = input;
-	const metadata = await dbOwnerReadTranscript(
-		owner,
-		{ action: "metadata", agentId: job.agentId, sessionKey: index.sessionKey },
-		options,
-	);
-	if (metadata.action !== "metadata" || metadata.metadata?.pin.mode !== 1)
-		throw new TranscriptReadChanged("Transcript storage changed before staging");
-	const { pin, turnCount } = metadata.metadata;
-	const execute = (command: TurnCaptureStageInput["command"]) =>
-		dbOwnerTurnCaptureStage(owner, { job, pin, command }, options);
-	const begun = await execute({ op: "begin" });
-	if (typeof begun !== "object") throw new Error("Expected a transcript stage");
-	const { stage, capturedAt } = begun;
-	while ((await execute({ op: "cleanup", stage })) === true) signal.throwIfAborted();
-	const plan = await computeContent(
+	const options = { operation: `transcript-capture.stage-${staged.kind}`, signal };
+	const execute = async (input: TurnCaptureStageInput) => {
+		const result = await dbOwnerTurnCaptureStage(owner, input, options);
+		if (result === "deleted") throw new TranscriptDeleted("Transcript was deleted while its turns were stored");
+		if (result === "changed" || result === "text")
+			throw new TranscriptReadChanged("Transcript changed while its turns were stored");
+		return result;
+	};
+	const opened = await execute({ op: "begin", job, at: openedAt });
+	if (typeof opened !== "object") throw new Error("Expected a transcript stage");
+	const { stage, scope, generation } = opened;
+	const target = { stage, scope, generation };
+	while (await execute({ op: "cleanup", job, target })) signal.throwIfAborted();
+	const plan = await planStagedTurns(opened, staged, signal, async (message) => {
+		if (message.kind === "read") {
+			const result = await dbOwnerReadTranscript(owner, message.request, options);
+			if (result.action === "changed") throw new TranscriptReadChanged("Transcript changed while it was planned");
+			return result;
+		}
+		const wire = <T extends { position: Uint8Array }>(part: T) => ({
+			...part,
+			position: Buffer.from(part.position).toString("hex"),
+		});
+		const { index, batch } = message;
+		await execute({
+			op: "batch",
+			job,
+			target,
+			index,
+			batch: { retire: batch.retire.map(wire), insert: batch.insert.map(wire) },
+		});
+	});
+	await execute({ op: "publish", job, target, plan, at: new Date().toISOString(), settlement });
+}
+
+async function planStagedTurns(
+	{ pin, turnCount, capturedAt }: OpenedTurnStage,
+	staged: StagedTurns,
+	signal: AbortSignal,
+	exchange: TurnPlanExchange,
+): Promise<PlanSummary> {
+	if (staged.kind === "snapshot") {
+		if (staged.mode === "keep" && turnCount > 0)
+			return { count: turnCount, bytes: pin.bytes, change: "", batchCount: 0 };
+		return await computeContent(
+			{ op: "plan-turn-snapshot", pin, turnCount, snapshot: staged.text, replace: staged.mode === "replace" },
+			signal,
+			exchange,
+		);
+	}
+	const { turns, exact, rebuild } = staged;
+	return await computeContent(
 		{
 			op: "plan-live-turns",
 			pin,
 			turnCount,
 			turns,
+			...(rebuild ? { rebuild } : {}),
 			...(exact ? { exactCapture: capturedAt } : {}),
 		},
 		signal,
-		async (message) => {
-			if (message.kind === "read") {
-				const result = await dbOwnerReadTranscript(owner, message.request, options);
-				if (result.action === "changed") throw new TranscriptReadChanged("Transcript revision changed while staging");
-				return result;
-			}
-			const encode = <T extends { position: Uint8Array }>(part: T) => ({
-				...part,
-				position: Buffer.from(part.position).toString("hex"),
-			});
-			await execute({
-				op: "batch",
-				stage,
-				index: message.index,
-				batch: { retire: message.batch.retire.map(encode), insert: message.batch.insert.map(encode) },
-			});
-		},
+		exchange,
 	);
-	await execute({ op: "publish-live", stage, plan, at, answered: index.answered, author: input.projection.author });
 }

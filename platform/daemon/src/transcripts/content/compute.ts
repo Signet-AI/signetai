@@ -1,5 +1,10 @@
 import type { ParsedSkillInvocation } from "@signet/core";
-import type { TranscriptSourceFormat, TranscriptTurn, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
+import type {
+	TranscriptSourceFormat,
+	TranscriptTurn,
+	TurnRebuild,
+	writeCanonicalTranscriptSnapshot,
+} from "../store/jsonl";
 import type { TranscriptReadPin, TranscriptReadRequest, TranscriptReadResult } from "../store/transcript-reader";
 import type { Batch, PlanSummary } from "../store/turn-rows";
 
@@ -59,12 +64,19 @@ export type ContentComputeRequest =
 	  }
 	| { readonly op: "snapshot"; readonly raw: string; readonly transcript: string }
 	| { readonly op: "write-snapshot"; readonly input: CanonicalSnapshotInput }
-	| { readonly op: "plan-turn-snapshot"; readonly pin: TranscriptReadPin; readonly snapshot: string }
+	| {
+			readonly op: "plan-turn-snapshot";
+			readonly pin: TranscriptReadPin;
+			readonly turnCount: number;
+			readonly snapshot: string;
+			readonly replace: boolean;
+	  }
 	| {
 			readonly op: "plan-live-turns";
 			readonly pin: TranscriptReadPin;
 			readonly turnCount: number;
 			readonly turns: readonly TranscriptTurn[];
+			readonly rebuild?: TurnRebuild;
 			readonly exactCapture?: string;
 	  }
 	| {

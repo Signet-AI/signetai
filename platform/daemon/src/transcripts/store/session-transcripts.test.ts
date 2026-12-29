@@ -14,6 +14,7 @@ import { captureTranscriptOwned } from "./lifecycle";
 import { appendCanonicalLiveAssistantTurn } from "../capture/capture";
 import { TRANSCRIPT_CAPTURE_SESSION_LIMIT } from "../capture/queue";
 import { canonicalTranscriptPath } from "./jsonl";
+import { transcriptTextSql } from "./transcript-reader";
 
 let dir = "";
 
@@ -420,7 +421,7 @@ describe("session transcript live turns", () => {
 			expect(await stop("owner-session", "claude-code", null, "retried")).toBe(true);
 			const row = await dbOwnerQuery<{ content: string; project: string; agent_id: string }>(
 				ownerStatement(
-					"SELECT content, project, agent_id FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
+					`SELECT ${transcriptTextSql("t")} AS content, project, agent_id FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
 					["owner-session", "agent-a"],
 					"get",
 				),
@@ -486,7 +487,9 @@ describe("session transcript live turns", () => {
 		const rows = await accessor.withReadDbAsync(
 			(db) =>
 				db
-					.prepare("SELECT session_key, content FROM session_transcripts WHERE agent_id = ? ORDER BY session_key")
+					.prepare(
+						`SELECT session_key, ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = ? ORDER BY session_key`,
+					)
 					.all("agent-a") as Array<{ session_key: string; content: string }>,
 		);
 		expect(rows).toEqual([

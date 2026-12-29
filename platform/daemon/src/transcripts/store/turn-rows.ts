@@ -34,7 +34,7 @@ type Head = {
 	content_bytes: number;
 	content_hash: string | null;
 };
-export type PlanHead = { count: number; bytes: number; change: string };
+export type PlanHead = { count: number; bytes: number; change: string; rebuilt?: boolean };
 export type Plan = PlanHead & { batches: readonly Batch[] };
 export type PlanSummary = PlanHead & { batchCount: number };
 export type Batch = { retire: readonly PartKey[]; insert: readonly TurnPart[] };
@@ -77,10 +77,15 @@ export function readTurnHead(db: TurnDb, scope: TurnScope) {
 	);
 }
 
+function isUnpublished(head: Pick<Head, "turn_storage" | "turn_revision">) {
+	return head.turn_storage === 2 && head.turn_revision === 0;
+}
+
 function requireHead(db: TurnDb, scope: TurnScope, revision: number, token?: string) {
 	const head = readTurnHead(db, scope);
 	if (
-		head?.turn_storage !== 1 ||
+		!head ||
+		(head.turn_storage !== 1 && (token === undefined || !isUnpublished(head))) ||
 		head.turn_revision !== revision ||
 		(token !== undefined && head.turn_staging?.split(":")[0] !== token)
 	)
@@ -235,6 +240,7 @@ function advance(
 	change: string,
 	at: string,
 	canceled = 0,
+	completedAt?: string | null,
 ) {
 	const hash = createHash("sha256")
 		.update(head.content_hash ?? "")
@@ -242,15 +248,26 @@ function advance(
 		.update(change)
 		.digest("hex");
 	db.prepare(
-		`UPDATE session_transcripts SET turn_revision=?,turn_staging=NULL,turn_canceled=?,turn_count=?,content_bytes=?,content_hash=?,updated_at=?,completed_at=NULL WHERE ${SCOPE}`,
-	).run(revision, canceled, count, bytes, hash, at, ...args(scope));
+		`UPDATE session_transcripts SET turn_storage=1,turn_revision=?,turn_staging=NULL,turn_canceled=?,turn_count=?,content_bytes=?,content_hash=?,updated_at=?,completed_at=CASE WHEN ? THEN COALESCE(completed_at,?) END WHERE ${SCOPE}`,
+	).run(
+		revision,
+		canceled,
+		count,
+		bytes,
+		hash,
+		at,
+		Number(completedAt !== undefined),
+		completedAt ?? null,
+		...args(scope),
+	);
 }
 
 export type TurnStageLease = { id: string; lifecycleToken: string };
 
 export function beginTurnStage(db: TurnDb, scope: TurnScope, revision: number, lease?: TurnStageLease): Stage {
 	return db.transaction(() => {
-		requireHead(db, scope, revision);
+		const head = readTurnHead(db, scope);
+		if (!head || !isUnpublished(head)) requireHead(db, scope, revision);
 		const token = lease === undefined ? randomUUID() : `${lease.id}.${lease.lifecycleToken}.${randomUUID()}`;
 		db.prepare(`UPDATE session_transcripts SET turn_staging=? WHERE ${SCOPE}`).run(`${token}:-1`, ...args(scope));
 		return { revision, token };
@@ -286,7 +303,10 @@ function cleanParts(
 export function cleanTurnRows(db: TurnDb, scope: TurnScope, stage?: Stage): boolean {
 	return db.transaction(() => {
 		const head = stage ? requireHead(db, scope, stage.revision, stage.token) : readCleanupHead(db, scope);
-		if (head?.turn_storage !== 1 || (stage ? stageProgress(head.turn_staging) !== -1 : head.turn_staging !== null))
+		if (
+			!head ||
+			(stage ? stageProgress(head.turn_staging) !== -1 : head.turn_storage !== 1 || head.turn_staging !== null)
+		)
 			return false;
 		const { turn_revision: rev, turn_canceled: canceled } = head;
 		if (
@@ -312,14 +332,15 @@ export function cleanTurnRowsBatch(
 	after: TurnCleanupCursor | null,
 ): { done: boolean; next: TurnCleanupCursor | null } {
 	return db.transaction(() => {
-		const heads = prepareTypedStatement<TurnScope & { turn_storage: number; turn_staging: string | null }>(
+		const heads = prepareTypedStatement<TurnScope & Pick<Head, "turn_storage" | "turn_revision" | "turn_staging">>(
 			db,
-			`SELECT agent_id AS agentId,session_key AS sessionKey,compartment_id AS compartmentId,turn_storage,turn_staging FROM session_transcripts ${after ? "WHERE (agent_id,session_key)>(?,?)" : ""} ORDER BY agent_id,session_key LIMIT ${BATCH_ROWS}`,
+			`SELECT agent_id AS agentId,session_key AS sessionKey,compartment_id AS compartmentId,turn_storage,turn_revision,turn_staging FROM session_transcripts ${after ? "WHERE (agent_id,session_key)>(?,?)" : ""} ORDER BY agent_id,session_key LIMIT ${BATCH_ROWS}`,
 		).all(...(after ? [after.agentId, after.sessionKey] : []));
 		let next = after;
 		for (const head of heads) {
 			const { agentId, sessionKey } = head;
-			if (head.turn_storage === 1) {
+			const unpublished = isUnpublished(head);
+			if (head.turn_storage === 1 || unpublished) {
 				let active = false;
 				if (head.turn_staging !== null) {
 					const [id, lease] = head.turn_staging.split(".");
@@ -335,7 +356,7 @@ export function cleanTurnRowsBatch(
 						);
 					if (!active) db.prepare(`UPDATE session_transcripts SET turn_staging=NULL WHERE ${SCOPE}`).run(...args(head));
 				}
-				if (!active && cleanTurnRows(db, head)) return { done: false, next };
+				if (!active && (unpublished ? deleteTurnRows : cleanTurnRows)(db, head)) return { done: false, next };
 			}
 			next = { agentId, sessionKey };
 		}
@@ -373,14 +394,25 @@ export function stageTurnBatch(db: TurnDb, scope: TurnScope, stage: Stage, batch
 	})();
 }
 
-export function publishTurnStage(db: TurnDb, scope: TurnScope, stage: Stage, plan: Plan | PlanSummary, at: string) {
+export function publishTurnStage(
+	db: TurnDb,
+	scope: TurnScope,
+	stage: Stage,
+	plan: Plan | PlanSummary,
+	at: string,
+	completedAt?: string | null,
+) {
 	db.transaction(() => {
 		const head = requireHead(db, scope, stage.revision, stage.token);
 		const batchCount = "batches" in plan ? plan.batches.length : plan.batchCount;
 		if (stageProgress(head.turn_staging) !== batchCount)
 			throw new StaleTranscriptWrite("Transcript staging is incomplete");
-		if (batchCount) advance(db, scope, head, stage.revision + 1, plan.count, plan.bytes, plan.change, at);
-		else db.prepare(`UPDATE session_transcripts SET turn_staging=NULL WHERE ${SCOPE}`).run(...args(scope));
+		if (batchCount)
+			advance(db, scope, head, stage.revision + 1, plan.count, plan.bytes, plan.change, at, 0, completedAt);
+		else
+			db.prepare(
+				`UPDATE session_transcripts SET turn_staging=NULL,completed_at=COALESCE(completed_at,?) WHERE ${SCOPE}`,
+			).run(completedAt ?? null, ...args(scope));
 	})();
 }
 
@@ -474,16 +506,14 @@ export function appendTranscriptTurn(
 		const newBytes = pending.reduce((n, next) => n + next.bytes, 0);
 		requireBudget(retired.length + pending.reduce((n, next) => n + next.parts.length, 0), oldBytes + newBytes);
 		const bytes = head.content_bytes + newBytes - oldBytes - Number(!tail);
-		if (bytes > TRANSCRIPT_BYTES) throw new RangeError("Live transcript exceeds conversation limit");
+		if (bytes > TRANSCRIPT_BYTES) throw new TurnStageRequired();
 		const nextRevision = revision + 1;
 		const abandoned =
-			head.turn_staging !== null &&
-			(stageProgress(head.turn_staging) > 0 ||
-				prepareTypedStatement<{ dirty: number }>(
-					db,
-					`SELECT EXISTS(SELECT 1 FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_revision WHERE ${KEY} AND revision=?) OR EXISTS(SELECT 1 FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_retired WHERE ${KEY} AND retired=?) AS dirty`,
-				).get(...key(scope), nextRevision, ...key(scope), nextRevision)?.dirty === 1);
-		const now = revision + (head.turn_staging === null ? 1 : 2);
+			prepareTypedStatement<{ dirty: number }>(
+				db,
+				`SELECT EXISTS(SELECT 1 FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_revision WHERE ${KEY} AND revision=?) OR EXISTS(SELECT 1 FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_retired WHERE ${KEY} AND retired=?) AS dirty`,
+			).get(...key(scope), nextRevision, ...key(scope), nextRevision)?.dirty === 1;
+		const now = nextRevision + Number(abandoned || head.turn_staging !== null);
 		const end = prepareTypedStatement<PartKey>(
 			db,
 			`SELECT position,part FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${KEY} ORDER BY position DESC,part DESC LIMIT 1`,
@@ -517,7 +547,7 @@ export function deleteTurnRows(db: TurnDb, scope: TurnScope): boolean {
 	return db.transaction(() => {
 		const head = readCleanupHead(db, scope);
 		if (!head || head.turn_storage === 0) return false;
-		if (head.turn_storage === 1) {
+		if (head.turn_storage === 1 || head.turn_staging !== null) {
 			db.prepare(
 				`UPDATE session_transcripts SET turn_storage=2,turn_revision=turn_revision+1,turn_staging=NULL,turn_count=0,content_bytes=0 WHERE ${SCOPE}`,
 			).run(...args(scope));

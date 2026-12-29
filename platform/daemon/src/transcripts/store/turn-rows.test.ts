@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mergeTranscriptContent } from "./turn-merge";
-import { planLargeLiveTurn } from "./turn-row-merge";
+import { planLiveTurnBatch } from "./turn-row-merge";
 import { fixture, now, P, scope } from "./fixtures/turn-rows";
 import {
 	appendTranscriptTurn,
@@ -293,10 +293,10 @@ test("live retries, oversized staging, and scoped pages respect visible turns", 
 		while (cleanTurnRows(f.owner, scope, stage)) {}
 		const prior = readTurnTail(f.owner, scope, revision);
 		if (!prior || prior.afterPart !== null) throw new Error("Missing complete live tail");
-		const plan = planLargeLiveTurn(
-			keys,
+		const plan = planLiveTurnBatch(
+			keys.length,
 			f.head().content_bytes,
-			{ role: "assistant", content: `Let\nmore\n${oversized}` },
+			[{ role: "assistant", content: `Let\nmore\n${oversized}` }],
 			{ ...prior.key, content: prior.body, parts: prior.parts },
 		);
 		for (const [i, batch] of plan.batches.entries()) stageTurnBatch(f.owner, scope, stage, batch, i, now);

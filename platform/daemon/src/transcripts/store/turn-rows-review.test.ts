@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { fixture, now, scope } from "./fixtures/turn-rows";
-import { planLargeLiveTurn, planTurnSnapshot } from "./turn-row-merge";
+import { planLiveTurnBatch, planTurnSnapshot } from "./turn-row-merge";
 import { BATCH_BYTES, BATCH_ROWS, LIVE_BYTES, PART_BYTES, liveTurnAction } from "./turn-parts";
 import type { TranscriptTurn } from "./jsonl";
 import { mergeTranscriptContent } from "./turn-merge";
@@ -55,7 +55,7 @@ for (const mode of ["cleanup", "append"] as const) {
 for (const [first, reply] of [
 	["hello", `\n${"x".repeat(500_000)}`],
 	["see the report\nDone.", "he report"],
-]) {
+] as const) {
 	test(`staged assistant never compares as user (${first})`, () => {
 		const f = fixture();
 		try {
@@ -68,12 +68,11 @@ for (const [first, reply] of [
 			if (!tail || tail.afterPart !== null) throw new Error("Missing complete user tail");
 			expect(tail.key).toMatchObject({ role: "user", capturedAt: now, digest: keys.at(-1)?.digest });
 			expect(tail.body).toBe(first ?? "");
-			const plan = planLargeLiveTurn(
-				keys,
-				f.head().content_bytes,
-				{ role: "assistant", content: reply },
-				{ ...tail.key, content: tail.body, parts: tail.parts },
-			);
+			const plan = planLiveTurnBatch(keys.length, f.head().content_bytes, [{ role: "assistant", content: reply }], {
+				...tail.key,
+				content: tail.body,
+				parts: tail.parts,
+			});
 			for (const [i, batch] of plan.batches.entries()) stageTurnBatch(f.owner, scope, stage, batch, i, now);
 			publishTurnStage(f.owner, scope, stage, plan, now);
 			expect(f.render()).toBe(`User: ${first}\nAssistant: ${reply}`);
@@ -264,13 +263,6 @@ test("tail pages reassemble one published turn and reject stale pins", () => {
 	}
 });
 
-test("large live plan rejects stale tail metadata", () => {
-	const keys = [{ position: Uint8Array.of(128), digest: "old" }];
-	expect(() =>
-		planLargeLiveTurn(keys, 10, { role: "user", content: "next" }, { ...reply, digest: "stale", parts: [] }),
-	).toThrow("tail metadata");
-});
-
 test("snapshot and large live plans reject output above the conversation limit", () => {
 	const f = fixture();
 	try {
@@ -283,12 +275,12 @@ test("snapshot and large live plans reject output above the conversation limit",
 		const tail = keys[0];
 		if (!tail) throw new Error("Missing fixture tail");
 		expect(() =>
-			planLargeLiveTurn(
-				keys,
-				bytes,
-				{ role: "assistant", content: "next" },
-				{ ...reply, role: "user", digest: tail.digest, parts: [] },
-			),
+			planLiveTurnBatch(keys.length, bytes, [{ role: "assistant", content: "next" }], {
+				...reply,
+				...tail,
+				role: "user",
+				parts: [],
+			}),
 		).toThrow("Live transcript exceeds conversation limit");
 	} finally {
 		f.handle.close();

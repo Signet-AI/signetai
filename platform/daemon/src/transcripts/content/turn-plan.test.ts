@@ -58,18 +58,30 @@ test("the content worker plans against pinned owner pages and streams one bounde
 			batches.push(message.batch);
 		};
 		expect(
-			await worker.compute({ op: "plan-turn-snapshot", pin, snapshot: stored }, undefined, exchange),
+			await worker.compute(
+				{ op: "plan-turn-snapshot", pin, turnCount: 1, snapshot: stored, replace: false },
+				undefined,
+				exchange,
+			),
 		).toMatchObject({ batchCount: 0, count: 1 });
-		expect(reads).toEqual(["keys", "keys"]);
+		expect(reads).toEqual(["keys"]);
 		const updated = `User: q\nAssistant: ${"a".repeat(2 * BATCH_BYTES)}`;
-		const plan = await worker.compute({ op: "plan-turn-snapshot", pin, snapshot: updated }, undefined, exchange);
+		const plan = await worker.compute(
+			{ op: "plan-turn-snapshot", pin, turnCount: 1, snapshot: updated, replace: false },
+			undefined,
+			exchange,
+		);
 		expect(plan).toMatchObject({ count: 2, bytes: Buffer.byteLength(updated), batchCount: 3 });
 		expect(batches.flatMap(({ insert }) => insert.map(({ content }) => content)).join("")).toEqual(
 			updated.slice(stored.length),
 		);
 		reads.length = 0;
 		batches.length = 0;
-		await worker.compute({ op: "plan-turn-snapshot", pin, snapshot: "User: q\n" }, undefined, exchange);
+		await worker.compute(
+			{ op: "plan-turn-snapshot", pin, turnCount: 1, snapshot: "User: q\n", replace: false },
+			undefined,
+			exchange,
+		);
 		expect(reads).toContain("page");
 		expect(reads).toContain("parts");
 		expect(batches).toEqual([]);

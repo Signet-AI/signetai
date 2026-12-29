@@ -1032,9 +1032,9 @@ export interface CanonicalTurnGap {
 
 type GapResolution = "filled" | "superseded" | "missing";
 
-export interface SessionTextRebuild {
-	readonly from: string;
-	readonly to: string;
+export interface TurnRebuild {
+	readonly from: readonly TranscriptTurn[];
+	readonly to: readonly TranscriptTurn[];
 }
 
 async function scanGapPosition(
@@ -1043,10 +1043,10 @@ async function scanGapPosition(
 	marker: string,
 	turns: readonly TranscriptTurn[],
 	after: string | undefined,
-): Promise<{ readonly marker: boolean; readonly presentLater: boolean; readonly rebuild: SessionTextRebuild }> {
+): Promise<{ readonly marker: boolean; readonly presentLater: boolean; readonly rebuild: TurnRebuild }> {
 	let found = false;
 	const later: CanonicalTranscriptRecord[] = [];
-	const sequence: (Pick<CanonicalTranscriptRecord, "role" | "content"> | null)[] = [];
+	const sequence: (TranscriptTurn | null)[] = [];
 	const lines = createInterface({
 		input: createReadStream(path, { encoding: "utf8" }),
 		crlfDelay: Number.POSITIVE_INFINITY,
@@ -1062,7 +1062,7 @@ async function scanGapPosition(
 				continue;
 			}
 			if (record.synthetic !== undefined) continue;
-			sequence.push(record);
+			sequence.push({ role: record.role, content: record.content });
 			if (after !== undefined && record.captured_at > after) later.push(record);
 		}
 	} finally {
@@ -1087,8 +1087,8 @@ async function scanGapPosition(
 		marker: found,
 		presentLater,
 		rebuild: {
-			from: canonicalSessionText(sequence.filter((record) => record !== null)),
-			to: canonicalSessionText(rebuilt),
+			from: sequence.filter((record) => record !== null),
+			to: rebuilt,
 		},
 	};
 }
@@ -1098,7 +1098,7 @@ async function resolveGapRecords(
 	input: TranscriptIdentity & { readonly replay?: boolean },
 	marker: string,
 	turns: readonly TranscriptTurn[],
-): Promise<{ readonly outcome: GapResolution; readonly rebuild?: SessionTextRebuild }> {
+): Promise<{ readonly outcome: GapResolution; readonly rebuild?: TurnRebuild }> {
 	if (!existsSync(path)) return { outcome: "missing" };
 	const position = await scanGapPosition(path, input, marker, turns, input.replay ? input.capturedAt : undefined);
 	if (position.presentLater && !position.marker) return { outcome: "superseded" };
@@ -1177,14 +1177,14 @@ export function appendCanonicalLiveTurns(
 		readonly gapMarker?: string;
 	},
 	options?: { readonly timeoutMs?: number; readonly lockHeld?: boolean },
-): Promise<{ readonly outcome: CanonicalLiveTurnAppend; readonly rebuild?: SessionTextRebuild }> {
+): Promise<{ readonly outcome: CanonicalLiveTurnAppend; readonly rebuild?: TurnRebuild }> {
 	const turns = input.turns.filter((turn) => cleanTurnContent(turn.content).length > 0);
 	if (turns.length === 0 && !input.gaps?.length) return Promise.resolve({ outcome: "unchanged" });
 	if (input.exact && !input.capturedAt) throw new Error("Exact live turn replay requires a capture time");
 	const path = canonicalTranscriptPath(input.basePath, input.harness);
 	const write = async (): Promise<{
 		readonly outcome: CanonicalLiveTurnAppend;
-		readonly rebuild?: SessionTextRebuild;
+		readonly rebuild?: TurnRebuild;
 	}> => {
 		const tail = readTailRecords(
 			path,

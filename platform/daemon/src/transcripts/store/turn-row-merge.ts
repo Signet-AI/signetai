@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type TranscriptTurn, transcriptTextToTurns } from "./jsonl";
+import { type TranscriptTurn, type TurnRebuild, transcriptTextToTurns } from "./jsonl";
 import { mergeTranscriptContent } from "./turn-merge";
 import {
 	BATCH_BYTES,
@@ -116,13 +116,23 @@ export function planTurnSnapshot(
 	keys: readonly TurnKey[],
 	storedBytes: number,
 	snapshot: string,
-	stored?: { text: string; parts: readonly StoredPart[] },
+	stored?: { text: string | null; parts: readonly StoredPart[] },
 ): Plan | "read-text" {
 	const incoming = snapshotTurns(snapshot);
-	const append = isCanonicalPrefix(keys, incoming, snapshot);
-	if (!append && !stored) return "read-text";
-	const merged = append ? snapshot : mergeTranscriptContent(stored?.text ?? "", snapshot);
-	const turns = merged === snapshot ? incoming : snapshotTurns(merged);
+	if (isCanonicalPrefix(keys, incoming, snapshot)) return planTurns(keys, storedBytes, incoming, true);
+	if (!stored) return "read-text";
+	const merged = stored.text === null ? snapshot : mergeTranscriptContent(stored.text, snapshot);
+	if (merged === stored.text) return { count: keys.length, bytes: storedBytes, batches: [], change: "" };
+	return planTurns(keys, storedBytes, merged === snapshot ? incoming : snapshotTurns(merged), false, stored.parts);
+}
+
+function planTurns(
+	keys: readonly TurnKey[],
+	storedBytes: number,
+	turns: readonly TranscriptTurn[],
+	append: boolean,
+	parts: readonly StoredPart[] = [],
+): Plan {
 	const same = (old: TurnKey | undefined, turn: TranscriptTurn | undefined) =>
 		!!turn && old?.digest === turnDigest(turn);
 	let prefix = append ? keys.length : 0;
@@ -131,9 +141,7 @@ export function planTurnSnapshot(
 	while (suffix < Math.min(keys.length, turns.length) - prefix && same(keys.at(-1 - suffix), turns.at(-1 - suffix)))
 		suffix++;
 	const matches = patience(keys, turns, prefix, suffix);
-	const retire = stored
-		? batchParts(retiredParts(stored.parts, keys, matches, prefix, suffix), (part) => part.bytes)
-		: [];
+	const retire = batchParts(retiredParts(parts, keys, matches, prefix, suffix), (part) => part.bytes);
 	const change = createHash("sha256");
 	let bytes = append ? storedBytes : 0;
 	if (!append) for (const turn of turns) bytes += 1 + LABEL[turn.role].length + Buffer.byteLength(turn.content);
@@ -223,20 +231,18 @@ export function planLiveTurnBatch(
 	};
 }
 
-export function planLargeLiveTurn(
+export function planTurnRebuild(
 	keys: readonly TurnKey[],
 	storedBytes: number,
-	raw: TranscriptTurn,
-	tail?: LiveTurnTail & { parts: readonly StoredPart[] },
-	exactCapture?: string,
-): Plan {
-	const last = keys.at(-1);
-	if (last && last.digest !== tail?.digest) throw new Error("Missing staged live turn tail metadata");
-	return planLiveTurnBatch(
-		keys.length,
-		storedBytes,
-		[raw],
-		last && tail ? { ...tail, position: last.position } : undefined,
-		exactCapture,
-	);
+	{ from, to }: TurnRebuild,
+): Plan | undefined {
+	const filled = (turns: readonly TranscriptTurn[]) => turns.map(normalizeTurn).filter(({ content }) => content);
+	const before = filled(from).map(turnDigest);
+	if (keys.length !== before.length || keys.some(({ digest }, i) => digest !== before[i])) return undefined;
+	const turns = filled(to);
+	const after = turns.map(turnDigest);
+	const gap = after.findIndex((digest, i) => digest !== before[i]);
+	const added = after.length - before.length;
+	if (added > 0 && before.some((digest, i) => digest !== after[i < gap ? i : i + added])) return undefined;
+	return { ...planTurns(keys, storedBytes, turns, false), rebuilt: true };
 }

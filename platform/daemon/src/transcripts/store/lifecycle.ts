@@ -25,10 +25,11 @@ import {
 import {
 	LIVE_CAPTURE_REQUIRES_STAGE,
 	type CaptureGeneration,
-	type CaptureTransitionInput,
 	type LiveTurnDropReason,
+	type TurnStageSettlement,
 } from "../capture/owner";
-import { commitStagedLiveTurns } from "../capture/turn-stage";
+import { commitTurnStage, type SnapshotMode } from "../capture/turn-stage";
+import type { DbOwnerClient } from "../../db/owner/client";
 import { computeContent } from "../content/client";
 import { bypassSession, unbypassSession } from "../../sessions/tracker";
 import type { writeTranscriptAudit } from "./audit";
@@ -466,28 +467,44 @@ async function commitLiveTurns(
 			harness: capture.input.harness,
 			project: capture.input.project ?? null,
 		};
-		const input: Extract<CaptureTransitionInput, { action: "commit-turn" }> = {
-			action: "commit-turn",
-			job: commit,
-			at,
-			index: { ...target, answered: capture.input.turns.at(-1)?.role === "assistant" },
-			projection: {
-				...target,
-				author: requireWriteAuthor(projection.author),
-				transcript: projection.transcript,
-				capturedAt: at,
-			},
-			turns: capture.input.turns,
-			exact: capture.input.exact === true,
-			present,
-			superseded,
-			rebuild: outcome === "filled" ? (rebuild ?? null) : null,
-		};
-		const result = await dbOwnerCaptureTransition(owner, input, {
-			operation: "transcript-capture.commit-turn",
-			signal,
-		});
-		if (result === LIVE_CAPTURE_REQUIRES_STAGE) await commitStagedLiveTurns(owner, input, signal);
+		const author = requireWriteAuthor(projection.author);
+		const answered = capture.input.turns.at(-1)?.role === "assistant";
+		const turns = capture.input.turns;
+		const exact = capture.input.exact === true;
+		const filled = outcome === "filled" ? (rebuild ?? null) : null;
+		const requiresStage =
+			(filled !== null && (await transcriptStorage(owner, target)) === "rows") ||
+			(await dbOwnerCaptureTransition(
+				owner,
+				{
+					action: "commit-turn",
+					job: commit,
+					at,
+					index: { ...target, answered },
+					projection: { ...target, author, transcript: projection.transcript, capturedAt: at },
+					turns,
+					exact,
+					present,
+					superseded,
+					rebuild: filled,
+				},
+				{ operation: "transcript-capture.commit-turn", signal },
+			)) === LIVE_CAPTURE_REQUIRES_STAGE;
+		if (requiresStage) {
+			const stored = await commitTurnStage(
+				owner,
+				{
+					job: commit,
+					openedAt: at,
+					staged: { kind: "live", turns, exact, rebuild: filled },
+					settlement: { kind: "live", author, answered },
+				},
+				signal,
+			);
+			if (stored === "changed")
+				throw new TranscriptCapturePendingError("The transcript kept changing while a live turn was stored");
+			if (stored === "deleted") throw new Error("Transcript deletion generation changed");
+		}
 	} catch (error) {
 		if (projection.commit) throw error;
 		if (!appended) {
@@ -515,6 +532,47 @@ async function commitLiveTurns(
 	}
 	if (dropped && !projection.commit) throw new TranscriptCaptureQueuedError(commit.id, "dropped", dropped);
 	return true;
+}
+
+export async function transcriptStorage(
+	owner: DbOwnerClient,
+	{ agentId, sessionKey }: { readonly agentId: string; readonly sessionKey: string },
+): Promise<"rows" | "text" | "new"> {
+	const reader = await openStoredTranscriptReader(owner, agentId, sessionKey);
+	if (!reader || (reader.metadata.pin.mode === 0 && reader.metadata.pin.bytes === 0)) return "new";
+	return reader.metadata.pin.mode === 1 ? "rows" : "text";
+}
+
+export async function commitSnapshotRows(
+	accessor: DbAccessor,
+	input: {
+		readonly job: CaptureGeneration;
+		readonly identity: Pick<
+			Extract<CanonicalCapture, { readonly kind: "snapshot" }>["input"],
+			"basePath" | "agentId" | "harness" | "sessionKey" | "sessionId" | "capturedAt" | "sourceFormat"
+		>;
+		readonly text: string;
+		readonly mode: SnapshotMode;
+		readonly settlement: Extract<TurnStageSettlement, { readonly kind: "snapshot" }>;
+	},
+	signal?: AbortSignal,
+): Promise<"stored" | "deleted"> {
+	const { job, mode, settlement } = input;
+	const admitted = await admitCapture(
+		{ kind: "snapshot", input: { ...input.identity, transcript: input.text } },
+		accessor,
+	);
+	if (!admitted) return "deleted";
+	const text = "capture" in admitted && admitted.capture.kind === "snapshot" ? admitted.capture.input.transcript : "";
+	if (text.trim().length === 0) throw new Error("Snapshot capture projection was not committed");
+	const stored = await commitTurnStage(
+		await getDbOwnerForAccessor(accessor),
+		{ job, openedAt: settlement.capturedAt, staged: { kind: "snapshot", text, mode }, settlement },
+		signal,
+	);
+	if (stored === "changed")
+		throw new TranscriptCapturePendingError("The transcript kept changing while its snapshot was stored");
+	return stored;
 }
 
 async function projectCanonicalCapture(

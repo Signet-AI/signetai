@@ -113,6 +113,16 @@ test("queued transcript deletion uses the remaining owner deadline and resumes",
 		});
 		await ready;
 		const input = { basePath: root, agentId: "agent-a", sessionKey: "budget-delete", hard: false, changedBy: "test" };
+		const storedParts = () =>
+			owner.submit<unknown[]>(
+				{ kind: "query", statement: { sql: "SELECT id FROM session_transcript_turns", result: "all", readonly: true } },
+				{ operation: "test.stored-parts", lane: "read", deadlineMs: 5000 },
+			).result;
+		while ((await storedParts()).length)
+			await owner.submit(
+				{ kind: "session_transcript_delete", input },
+				{ operation: "test.drain", lane: "write", deadlineMs: 5000 },
+			).result;
 		const blocker = owner.submit(
 			{ kind: "session_transcript_delete", input },
 			{ operation: "test.blocker", lane: "write", deadlineMs: 5000 },
