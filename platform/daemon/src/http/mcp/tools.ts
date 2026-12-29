@@ -13,6 +13,7 @@ import {
 import { redactCredentialsDeep } from "@signet/core/credential-detection";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import { z } from "zod";
+import { acpRelayTimeoutMs, MAX_ACP_TIMEOUT_MS } from "../../agents/cross-agent/acp.js";
 import { PRESENCE_CONTEXT_LIMITS } from "../../agents/cross-agent/context.js";
 import { getActiveGraphiqDbPath, runGraphiqCli } from "../../harness/identity/graphiq.js";
 import { DREAMING_ONTOLOGY_OPERATION_SCHEMA } from "../../dreaming/operations/contract.js";
@@ -1566,6 +1567,7 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 			const result = await fetchDaemon<unknown>(baseUrl, "/api/cross-agent/messages", {
 				method: "POST",
 				body,
+				...(via === "acp" ? { timeout: acpRelayTimeoutMs(acp_timeout_ms) + 10_000 } : {}),
 			});
 
 			if (!result.ok) {
@@ -1590,7 +1592,7 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 			const result = await fetchDaemon<unknown>(
 				baseUrl,
 				`/api/cross-agent/messages/${encodeURIComponent(message_id)}/retry`,
-				{ method: "POST", body: { agentId: agent_id } },
+				{ method: "POST", body: { agentId: agent_id }, timeout: MAX_ACP_TIMEOUT_MS + 10_000 },
 			);
 			if (!result.ok) return errorResult(`Retry failed: ${result.error}`);
 			return textResult(result.data);
