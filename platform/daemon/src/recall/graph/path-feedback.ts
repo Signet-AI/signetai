@@ -171,21 +171,14 @@ function inferPath(db: WriteDb, memoryId: string, agentId: string): FeedbackPath
 	};
 }
 
-function loadSessionData(
+function loadStoredPaths(
 	db: WriteDb,
 	sessionKey: string,
 	agentId: string,
 	memoryIds: ReadonlyArray<string>,
-): {
-	readonly sessionIds: Set<string>;
-	readonly storedById: Map<string, FeedbackPath>;
-} {
-	if (memoryIds.length === 0) {
-		return {
-			sessionIds: new Set(),
-			storedById: new Map(),
-		};
-	}
+): Map<string, FeedbackPath> {
+	const storedById = new Map<string, FeedbackPath>();
+	if (memoryIds.length === 0) return storedById;
 	const ph = memoryIds.map(() => "?").join(", ");
 	const rows = db
 		.prepare(
@@ -196,10 +189,7 @@ function loadSessionData(
 			   AND memory_id IN (${ph})`,
 		)
 		.all(sessionKey, agentId, ...memoryIds) as Array<{ memory_id: string; path_json: string | null }>;
-	const sessionIds = new Set<string>();
-	const storedById = new Map<string, FeedbackPath>();
 	for (const row of rows) {
-		sessionIds.add(row.memory_id);
 		if (typeof row.path_json !== "string" || row.path_json.length === 0) continue;
 		let raw: unknown = null;
 		try {
@@ -211,7 +201,7 @@ function loadSessionData(
 		if (!parsed) continue;
 		storedById.set(row.memory_id, parsed);
 	}
-	return { sessionIds, storedById };
+	return storedById;
 }
 
 function parsePathMap(raw: unknown): Map<string, FeedbackPath> {
@@ -612,18 +602,15 @@ export function recordPathFeedback(
 
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	return accessor.withWriteTx((db: WriteDb) => {
-		recordAgentFeedbackInner(db, input.sessionKey, input.ratings, input.scope);
+		const ids = recordAgentFeedbackInner(db, input.sessionKey, input.ratings, input.scope);
+		const sessionIds = new Set(ids);
+		const storedById = loadStoredPaths(db, input.sessionKey, input.scope.agentId, ids);
 		const ts = new Date().toISOString();
-		const ids = Object.keys(input.ratings);
-		const sessionData = loadSessionData(db, input.sessionKey, input.scope.agentId, ids);
-		const sessionIds = sessionData.sessionIds;
-		const storedById = sessionData.storedById;
 		db.prepare(
 			`INSERT OR IGNORE INTO path_feedback_sessions (agent_id, session_key, created_at)
 			 VALUES (?, ?, ?)`,
 		).run(input.scope.agentId, input.sessionKey, ts);
 
-		let accepted = 0;
 		let propagated = 0;
 		let dependenciesUpdated = 0;
 		const entitySet = new Set<string>();
@@ -631,7 +618,6 @@ export function recordPathFeedback(
 
 		for (const [memoryId, ratingRaw] of Object.entries(input.ratings)) {
 			if (!sessionIds.has(memoryId)) continue;
-			accepted++;
 			const rating = clamp(ratingRaw, -1, 1);
 			const path = pathById.get(memoryId) ?? storedById.get(memoryId) ?? inferPath(db, memoryId, input.scope.agentId);
 			if (!path) continue;
@@ -709,6 +695,6 @@ export function recordPathFeedback(
 			}
 		}
 
-		return { accepted, propagated, cooccurrenceUpdated, dependenciesUpdated };
+		return { accepted: sessionIds.size, propagated, cooccurrenceUpdated, dependenciesUpdated };
 	}, "db:path-feedback.site.613");
 }

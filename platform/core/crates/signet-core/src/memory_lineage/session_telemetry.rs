@@ -6,7 +6,7 @@ use crate::domain_types::ChangedRows;
 use crate::executor::Tx;
 use crate::isolation_contract::ReaderInput;
 use crate::read_scope::{ScopeColumns, ScopePredicate, read_scope_sql};
-use crate::{Error, Params, Result, Value};
+use crate::{Error, Params, Result, Rows, Value};
 
 const MAX_ITEMS: usize = 1200;
 
@@ -107,7 +107,7 @@ fn write(
     auxiliary: Value,
     memory_reference: &str,
     statement: &str,
-) -> Result<ChangedRows> {
+) -> Result<Rows> {
     let session = permit
         .scope()?
         .session_key
@@ -126,14 +126,17 @@ fn write(
         i64::from(authority.local()).into(),
     ];
     args.extend(params);
-    let changed = tx.query(&format!("WITH available AS (
+    tx.query(&format!("WITH available AS (
         SELECT c.key,c.value,m.id FROM json_each(?5) c JOIN memories m ON m.id={memory_reference}
         WHERE m.is_deleted=0 AND m.stale_at IS NULL AND m.superseded_by IS NULL
           AND COALESCE(m.visibility,'global')<>'archived' AND (COALESCE(m.visibility,'global')<>'private' OR ?8 OR m.author_user_id=?7)
-          AND (?3 IS NULL OR m.project IS NULL OR m.project=?3){sql}) {statement} RETURNING memory_id"), Params::Positional(&args))?;
-    Ok(ChangedRows {
-        changed: changed.len() as u32,
-    })
+          AND (?3 IS NULL OR m.project IS NULL OR m.project=?3){sql}) {statement} RETURNING memory_id"), Params::Positional(&args))
+}
+
+fn count(rows: Rows) -> ChangedRows {
+    ChangedRows {
+        changed: rows.len() as u32,
+    }
 }
 
 pub(super) fn authorize_candidates(
@@ -163,7 +166,7 @@ pub(super) fn record_candidates(
            COALESCE(json_extract(a.value,'$.finalScore'),json_extract(a.value,'$.effScore')),a.key,
            EXISTS(SELECT 1 FROM json_each(?6) WHERE value=a.id),0,?4,json_extract(a.value,'$.entitySlot'),json_extract(a.value,'$.aspectSlot'),
            COALESCE(json_extract(a.value,'$.isConstraint'),0),json_extract(a.value,'$.structuralDensity'),json_extract(a.value,'$.pathJson')
-         FROM available a ORDER BY a.key")
+         FROM available a ORDER BY a.key").map(count)
 }
 
 pub(super) fn authorize_fts(
@@ -186,7 +189,7 @@ pub(super) fn track_fts(
     write(tx, permit, input.reader.as_ref(), encode(&input.memory_ids)?, Value::Null, "c.value",
         "INSERT INTO session_memories(id,session_key,agent_id,memory_id,source,effective_score,final_score,rank,was_injected,fts_hit_count,created_at)
          SELECT lower(hex(randomblob(16))),?1,?2,id,'fts_only',0,0,0,0,1,?4 FROM available WHERE 1
-         ON CONFLICT(session_key,agent_id,memory_id) DO UPDATE SET fts_hit_count=fts_hit_count+1")
+         ON CONFLICT(session_key,agent_id,memory_id) DO UPDATE SET fts_hit_count=fts_hit_count+1").map(count)
 }
 
 pub(crate) fn authorize_feedback(
@@ -216,6 +219,14 @@ pub(crate) fn record_feedback(
     permit: &Permit<'_>,
     input: &RecordSessionFeedbackPayload,
 ) -> Result<ChangedRows> {
+    feedback_rows(tx, permit, input).map(count)
+}
+
+fn feedback_rows(
+    tx: &mut Tx<'_>,
+    permit: &Permit<'_>,
+    input: &RecordSessionFeedbackPayload,
+) -> Result<Rows> {
     write(tx, permit, input.reader.as_ref(), encode(&input.feedback)?, Value::Null, "c.key",
         "UPDATE session_memories AS s SET
             agent_relevance_score=CASE WHEN s.agent_relevance_score IS NULL THEN a.value
@@ -228,26 +239,15 @@ pub(crate) fn record_path_feedback(
     tx: &mut Tx<'_>,
     permit: &Permit<'_>,
     input: &RecordSessionFeedbackPayload,
-) -> Result<ChangedRows> {
+) -> Result<Vec<String>> {
     authorize_feedback(tx, permit, input)?;
-    let scope = permit.scope()?;
-    let ids = encode(&input.feedback)?;
-    let rows = tx.query(
-        "SELECT COUNT(*) AS n FROM session_memories WHERE agent_id=?1 AND session_key=?2
-       AND memory_id IN (SELECT key FROM json_each(?3))",
-        Params::Positional(&[
-            scope.agent_id.as_str().into(),
-            scope.session_key.as_deref().into(),
-            ids.into(),
-        ]),
-    )?;
-    let expected = rows
-        .first("n")
-        .and_then(Value::as_i64)
-        .ok_or(Error::AuthorityChanged)?;
-    let written = record_feedback(tx, permit, input)?;
-    if i64::from(written.changed) != expected {
-        return Err(Error::AuthorityChanged);
-    }
-    Ok(written)
+    let rows = feedback_rows(tx, permit, input)?;
+    (0..rows.len())
+        .map(|row| {
+            rows.value(row, "memory_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Invalid("Feedback update returned no memory id".into()))
+        })
+        .collect()
 }

@@ -112,9 +112,12 @@ export function recordAgentFeedbackInner(
 	sessionKey: string,
 	feedback: Readonly<Record<string, number>>,
 	scope: SessionMemoryScope,
-): void {
+): readonly string[] {
 	const reader = scopeReader(scope.readScope);
-	domainParentCall(db, "lineage.sessionFeedback", telemetryHeader(sessionKey, scope, reader), { feedback, reader });
+	return domainParentCall(db, "lineage.sessionFeedback", telemetryHeader(sessionKey, scope, reader), {
+		feedback,
+		reader,
+	});
 }
 
 export async function recordAgentFeedback(

@@ -49,7 +49,7 @@ export interface DomainParentResponses {
 	readonly "lineage.link": Wire.ChangedRows;
 	readonly "lineage.invalidateProposal": Wire.ChangedRows;
 	readonly "lineage.invalidateImportedSource": Wire.ChangedRows;
-	readonly "lineage.sessionFeedback": Wire.ChangedRows;
+	readonly "lineage.sessionFeedback": readonly string[];
 	readonly "lineage.temporal": Wire.ChangedRows;
 	readonly "lineage.deleteSource": Wire.DomainProgress;
 	readonly "lineage.detachTranscript": Wire.DomainProgress;

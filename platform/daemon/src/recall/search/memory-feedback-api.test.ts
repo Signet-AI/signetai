@@ -16,9 +16,13 @@ function resetDbFiles(): void {
 	}
 }
 
-function seedSessionMemory(args: { id: string; sessionKey: string; memoryId: string }): void {
+function seedSessionMemory(args: { id: string; sessionKey: string; memoryId: string; archived?: boolean }): void {
 	const now = new Date().toISOString();
 	getDbAccessor().withWriteTx((db) => {
+		db.prepare(
+			`INSERT INTO memories (id, agent_id, visibility, content, created_at, updated_at)
+			 VALUES (?, 'default', ?, 'Feedback fixture', ?, ?)`,
+		).run(args.memoryId, args.archived ? "archived" : "global", now, now);
 		db.prepare(
 			`INSERT INTO session_memories
 			 (id, session_key, memory_id, source, effective_score, final_score, rank, was_injected, fts_hit_count, created_at, path_json)
@@ -67,12 +71,23 @@ describe("memory feedback API", () => {
 		rmSync(agentsDir, { recursive: true, force: true });
 	});
 
-	it("returns recorded total and accepted subset for mixed feedback ids", async () => {
+	it.each([
+		["returns recorded total and accepted subset for mixed feedback ids", false],
+		["does not propagate feedback for a memory that is no longer visible", true],
+	])("%s", async (_, archived) => {
 		seedSessionMemory({
 			id: "sm-feedback-1",
 			sessionKey: "sess-feedback",
 			memoryId: "mem-feedback-1",
 		});
+		if (archived) {
+			seedSessionMemory({
+				id: "sm-feedback-archived",
+				sessionKey: "sess-feedback",
+				memoryId: "mem-feedback-missing",
+				archived: true,
+			});
+		}
 
 		const res = await app.request("http://localhost/api/memory/feedback", {
 			method: "POST",
@@ -111,5 +126,16 @@ describe("memory feedback API", () => {
 		expect(json.propagated).toBe(1);
 		expect(json.acceptanceRule).toContain("recorded for this session");
 		expect(json.fallback).toBeUndefined();
+		await getDbAccessor().withReadDbAsync((db) => {
+			expect(db.prepare("SELECT memory_id FROM path_feedback_events ORDER BY memory_id").all()).toEqual([
+				{ memory_id: "mem-feedback-1" },
+			]);
+			expect(
+				db.prepare("SELECT memory_id, agent_feedback_count FROM session_memories ORDER BY memory_id").all(),
+			).toEqual([
+				{ memory_id: "mem-feedback-1", agent_feedback_count: 1 },
+				...(archived ? [{ memory_id: "mem-feedback-missing", agent_feedback_count: 0 }] : []),
+			]);
+		});
 	});
 });
