@@ -1073,7 +1073,8 @@ Apply a batch of cited ontology operations for an external Dreaming agent.
 Each operation has `operation`, `payload`, `reason` (or `rationale`),
 `evidence`, `provenance`, `confidence` (0–1), and `risk`. Archives and merges
 take `provenance`: `attention:<id>` for a pending flag, or `attention:$<index>`
-for a flag earlier in the same batch. It must match one of the
+for a flag earlier in the same batch. In organization mode, provenance is only
+accepted inside a Dreaming pass. Each operation must match one of the
 operation schemas listed under `apply_ontology_ops` in
 [`GET /api/dream/tools`](#get-apidreamtools).
 

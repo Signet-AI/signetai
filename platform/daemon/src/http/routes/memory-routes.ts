@@ -120,10 +120,10 @@ import {
 	parseModifyPatch,
 	parseOptionalBoolean,
 	parseOptionalBoundedFloat,
+	parseImportance,
 	parseOptionalBoundedInt,
 	parseOptionalInt,
 	parseOptionalString,
-	parseOptionalNumber,
 	parsePrefixes,
 	parseTagsField,
 	parseTagsMutation,
@@ -1667,12 +1667,8 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const raw = body.content?.trim();
 		if (!raw) return c.json({ error: "content is required" }, 400);
-		const requestedImportance = parseOptionalNumber(body.importance);
-		if (
-			body.importance !== undefined &&
-			body.importance !== null &&
-			(requestedImportance === undefined || requestedImportance < 0 || requestedImportance > 1)
-		) {
+		const requestedImportance = parseImportance(body.importance);
+		if (body.importance !== undefined && body.importance !== null && requestedImportance === undefined) {
 			return c.json({ error: "importance must be a finite number between 0 and 1" }, 400);
 		}
 		const requestedCreatedAt = parseOptionalIsoTimestamp(body.createdAt);
@@ -3231,7 +3227,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				error: error instanceof Error ? error.message : String(error),
 				sessionKey,
 			});
-			if (written === null) return c.json({ error: "Feedback could not be stored", code: "unavailable" }, 503);
+			if (written === 0) return c.json({ error: "Feedback could not be stored", code: "unavailable" }, 503);
 			return c.json({ ok: true, recorded: written, fallback: true });
 		}
 	});

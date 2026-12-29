@@ -197,20 +197,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		const raw = typeof body.limit === "number" ? body.limit : Number(c.req.query("limit") ?? 10);
 		const limit = Number.isFinite(raw) ? Math.max(1, Math.min(20, Math.trunc(raw))) : 10;
 		const currentSessionKey = parseOptionalString(body.currentSessionKey);
-		const sessionKey =
-			parseOptionalString(body.sessionKey) ??
-			parseOptionalString(body.session_key) ??
-			parentSessionKeyFromOpenClaw(currentSessionKey) ??
-			null;
+		const parentSessionKey = currentSessionKey && parentSessionKeyFromOpenClaw(normalizeSessionKey(currentSessionKey));
 		const { result } = await contentRead(
 			scopeReader(resolved.scope),
 			{
 				op: "transcripts",
 				mode: "search",
 				query,
-				sessionKey,
-				excludeSessionKey:
-					currentSessionKey !== undefined && currentSessionKey !== sessionKey ? currentSessionKey : null,
+				sessionKey:
+					parseOptionalString(body.sessionKey) ?? parseOptionalString(body.session_key) ?? (parentSessionKey || null),
+				excludeSessionKey: null,
 				limit,
 			},
 			c.req.raw.signal,

@@ -186,16 +186,15 @@ export function recordAgentFeedback(
 	sessionKey: string | undefined,
 	feedback: Readonly<Record<string, number>>,
 	agentId = "default",
-): number | null {
-	if (!sessionKey || Object.keys(feedback).length === 0) return 0;
-	if (!existsSync(getMemoryDbPath())) return null;
+): number {
+	if (!sessionKey || Object.keys(feedback).length === 0 || !existsSync(getMemoryDbPath())) return 0;
 
 	let written = 0;
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 		getDbAccessor().withWriteTx((db: import("../../db/owner/accessor").WriteDb) => {
 			written = recordAgentFeedbackInner(db, sessionKey, feedback, agentId);
-		}, "recall/search/session-memories.ts:196");
+		}, "recall/search/session-memories.ts:195");
 
 		logger.debug("session-memories", "Recorded agent feedback", {
 			sessionKey,
@@ -206,6 +205,6 @@ export function recordAgentFeedback(
 		logger.warn("session-memories", "Failed to record agent feedback", {
 			error: e instanceof Error ? e.message : String(e),
 		});
-		return null;
+		return 0;
 	}
 }

@@ -17,7 +17,7 @@ const previousPath = process.env.SIGNET_PATH;
 const previousOrigins = process.env.SIGNET_ACP_ALLOWED_ORIGINS;
 const slowerThanDefaultMs = 10_500;
 let dir = "";
-let remoteDelayMs = 0;
+let refused = false;
 let remote: ReturnType<typeof Bun.serve> | undefined;
 let daemon: ReturnType<typeof Bun.serve> | undefined;
 let acpBaseUrl = "";
@@ -34,8 +34,12 @@ beforeAll(async () => {
 		port: remotePort,
 		hostname: "127.0.0.1",
 		idleTimeout: 60,
-		fetch: async () => {
-			await Bun.sleep(remoteDelayMs);
+		fetch: async (request) => {
+			if (!refused && (await request.text()).includes("busy at first")) {
+				refused = true;
+				return Response.json({ error: "busy" }, { status: 500 });
+			}
+			await Bun.sleep(slowerThanDefaultMs);
 			return Response.json({ run_id: "run-1" });
 		},
 	});
@@ -72,30 +76,30 @@ async function call(name: string, args: Readonly<Record<string, unknown>>): Prom
 	return JSON.stringify(result.content);
 }
 
-function send(timeoutMs: number): Promise<string> {
+function send(content: string): Promise<string> {
 	return call("agent_message_send", {
-		content: "hello",
+		content,
 		to_agent_id: "default",
 		via: "acp",
 		acp_base_url: acpBaseUrl,
 		acp_target_agent_name: "remote",
-		acp_timeout_ms: timeoutMs,
+		acp_timeout_ms: 30_000,
 	});
 }
 
-test("agent_message_send and retry wait as long as the relay they asked for", async () => {
-	remoteDelayMs = slowerThanDefaultMs;
-	const sent = await send(30_000);
+test("agent_message_send waits as long as the relay it asked for", async () => {
+	const sent = await send("hello");
 	expect(sent).not.toContain("Send failed");
 	expect(sent).toContain("delivered");
+}, 60_000);
 
-	remoteDelayMs = 500;
-	const indeterminate = await send(50);
-	const messageId = /\\"id\\":\s*\\"([^"\\]+)/.exec(indeterminate)?.[1] ?? "";
+test("agent_message_retry waits as long as the stored relay timeout", async () => {
+	const indeterminate = await send("busy at first");
 	expect(indeterminate).toContain("indeterminate");
-	expect(messageId).not.toBe("");
+	const messageId = /\\"id\\":\s*\\"([^"\\]+)/.exec(indeterminate)?.[1] ?? "missing id";
 
-	remoteDelayMs = 0;
 	const retried = await call("agent_message_retry", { message_id: messageId });
 	expect(retried).not.toContain("Retry failed");
+	expect(retried).toContain(messageId);
+	expect(retried).toContain("delivered");
 }, 60_000);
