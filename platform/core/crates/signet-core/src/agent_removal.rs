@@ -52,6 +52,36 @@ const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
         "hook_transcript_receipts",
         "agent_id=?1",
     ),
+    (
+        "memory_jobs",
+        "memory_jobs",
+        "memory_id IN (SELECT id FROM memories WHERE agent_id=?1)",
+    ),
+    (
+        "memory_entity_mentions",
+        "memory_entity_mentions",
+        "agent_id=?1 OR memory_id IN (SELECT id FROM memories WHERE agent_id=?1) OR entity_id IN (SELECT id FROM entities WHERE agent_id=?1)",
+    ),
+    (
+        "session_summary_children",
+        "session_summary_children",
+        "parent_id IN (SELECT id FROM session_summaries WHERE agent_id=?1) OR child_id IN (SELECT id FROM session_summaries WHERE agent_id=?1)",
+    ),
+    (
+        "session_summary_memories",
+        "session_summary_memories",
+        "summary_id IN (SELECT id FROM session_summaries WHERE agent_id=?1) OR memory_id IN (SELECT id FROM memories WHERE agent_id=?1)",
+    ),
+    (
+        "document_memories",
+        "document_memories",
+        "document_id IN (SELECT id FROM documents WHERE agent_id=?1) OR memory_id IN (SELECT id FROM memories WHERE agent_id=?1)",
+    ),
+    (
+        "legacy_markdown_chunks",
+        "legacy_markdown_chunks",
+        "memory_id IN (SELECT id FROM memories WHERE agent_id=?1)",
+    ),
 ];
 
 fn agent_only<'a>(permit: &'a Permit<'_>) -> Result<&'a str> {
@@ -557,46 +587,98 @@ fn count_legacy_purge_page(
         Params::Positional(&[job.into()]),
     )?;
     if !captures_counts.is_empty() {
+        let inventory = agent_scoped_inventory(tx)?;
+        let mut tables: Vec<_> = LEGACY_PURGE_COUNTS
+            .iter()
+            .map(|&(name, table, filter)| (name, table, filter, None))
+            .collect();
+        for index in 0..inventory.len() {
+            let table = inventory
+                .value(index, "name")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)?;
+            if !LEGACY_PURGE_COUNTS
+                .iter()
+                .any(|&(name, _, _)| name == table)
+            {
+                tables.push((
+                    table,
+                    table,
+                    "agent_id=?1",
+                    inventory.value(index, "pk").and_then(Value::as_str),
+                ));
+            }
+        }
         let (start, mut after) = match status.cursor.as_deref() {
             None => (0, None),
             Some(cursor) => {
-                let (index, rowid) = cursor
+                let (index, key) = cursor
                     .strip_prefix("legacy-count:")
                     .and_then(|value| value.split_once(':'))
                     .ok_or(Error::AuthorityChanged)?;
                 let index = index
                     .parse::<usize>()
                     .ok()
-                    .filter(|index| *index < LEGACY_PURGE_COUNTS.len())
+                    .filter(|index| *index < tables.len())
                     .ok_or(Error::AuthorityChanged)?;
-                (
-                    index,
-                    Some(rowid.parse::<i64>().map_err(|_| Error::AuthorityChanged)?),
-                )
+                (index, Some(key))
             }
         };
-        for (index, &(name, table, filter)) in LEGACY_PURGE_COUNTS.iter().enumerate().skip(start) {
-            let resume = if after.is_some() {
-                "rowid>?2 AND"
+        for (index, &(name, table, filter, pk)) in tables.iter().enumerate().skip(start) {
+            let quoted = quote_identifier(table);
+            if tx
+                .query(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1",
+                    Params::Positional(&[table.into()]),
+                )?
+                .is_empty()
+            {
+                continue;
+            }
+            let bound = after.take();
+            let (select, order, resume, bound) = if let Some(pk) = pk {
+                let values = (0..pk.split(',').count())
+                    .map(|i| format!("json_extract(?2,'$[{i}]')"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                (
+                    format!("json_array({pk})"),
+                    pk,
+                    format!("({pk})>({values})"),
+                    bound.into(),
+                )
             } else {
-                "?2 IS NULL AND"
+                let value = bound
+                    .map(str::parse::<i64>)
+                    .transpose()
+                    .map_err(|_| Error::AuthorityChanged)?;
+                (
+                    "CAST(_rowid_ AS TEXT)".into(),
+                    "_rowid_",
+                    "_rowid_>?2".into(),
+                    value.into(),
+                )
+            };
+            let resume = if bound == Value::Null {
+                "?2 IS NULL"
+            } else {
+                &resume
             };
             let page = tx.query(
-                &format!("SELECT rowid AS cursor FROM {table} WHERE {resume} ({filter}) ORDER BY rowid LIMIT ?3"),
-                Params::Positional(&[agent.into(), after.take().into(), (i64::from(limit) + 1).into()]),
+                &format!("SELECT {select} AS cursor FROM {quoted} WHERE {resume} AND ({filter}) ORDER BY {order} LIMIT ?3"),
+                Params::Positional(&[agent.into(), bound, (i64::from(limit) + 1).into()]),
             )?;
             let count = page.len().min(limit as usize);
             if count > 0 {
-                let key = format!("$.rows.\"{name}\"");
-                tx.execute(
-                    "UPDATE org_jobs SET progress_json=json_set(COALESCE(progress_json,'{}'),?2,COALESCE(json_extract(progress_json,?2),0)+?3) WHERE id=?1",
-                    Params::Positional(&[job.into(), key.into(), (count as i64).into()]),
-                )?;
+                increment_legacy_count(tx, job, name, count)?;
+                if name == "entity_dependencies" {
+                    increment_legacy_count(tx, job, "entity_dependency_history", count)?;
+                }
             }
             if page.len() > count {
                 let rowid = page
                     .value(count - 1, "cursor")
-                    .and_then(Value::as_i64)
+                    .and_then(Value::as_str)
                     .ok_or(Error::AuthorityChanged)?;
                 return set_progress(
                     tx,
@@ -619,6 +701,16 @@ fn count_legacy_purge_page(
         None,
         None,
     )
+}
+
+fn increment_legacy_count(tx: &mut Tx<'_>, job: &str, name: &str, count: usize) -> Result<()> {
+    tx.execute(
+        "UPDATE org_jobs SET progress_json=json_set(COALESCE(progress_json,'{}'),'$.rows',json_patch(
+           COALESCE(json_extract(progress_json,'$.rows'),'{}'),json_object(?2,
+             COALESCE((SELECT value FROM json_each(progress_json,'$.rows') WHERE key=?2),0)+?3))) WHERE id=?1",
+        Params::Positional(&[job.into(), name.into(), (count as i64).into()]),
+    )?;
+    Ok(())
 }
 
 fn journal_capture_only_erasure(
@@ -810,22 +902,33 @@ fn complete_purge(tx: &mut Tx<'_>, permit: &Permit, status: PurgeStatus) -> Resu
     )
 }
 
-fn require_only_agent_fence_and_audit(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
+fn quote_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn agent_scoped_inventory(tx: &mut Tx<'_>) -> Result<crate::Rows> {
     let tables = tx.query(
-        "SELECT t.name FROM pragma_table_list t WHERE t.schema='main' AND t.type='table'
-         AND t.name NOT IN ('agent_purge_progress','audit_events')
-         AND EXISTS(SELECT 1 FROM pragma_table_info(t.name) c WHERE c.name='agent_id') LIMIT 513",
+        "SELECT t.name,CASE WHEN t.wr=1 THEN (SELECT group_concat(printf('\"%w\"',name),',') FROM (
+           SELECT name FROM pragma_table_info(t.name) WHERE pk>0 ORDER BY pk
+         )) END AS pk FROM pragma_table_list t WHERE t.schema='main' AND t.type='table'
+         AND t.name NOT IN ('agent_purge_progress','audit_events') AND t.name NOT GLOB 'sqlite_*'
+         AND EXISTS(SELECT 1 FROM pragma_table_info(t.name) c WHERE c.name='agent_id') ORDER BY t.name LIMIT 513",
         Params::None,
     )?;
     if tables.len() > 512 {
         return Err(Error::LimitExceeded("Agent purge scoped inventory".into()));
     }
+    Ok(tables)
+}
+
+fn require_only_agent_fence_and_audit(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
+    let tables = agent_scoped_inventory(tx)?;
     for index in 0..tables.len() {
         let table = tables
             .value(index, "name")
             .and_then(Value::as_str)
             .ok_or(Error::AuthorityChanged)?;
-        let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+        let quoted = quote_identifier(table);
         if !tx
             .query(
                 &format!("SELECT 1 FROM {quoted} WHERE agent_id=? LIMIT 1"),
