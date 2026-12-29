@@ -1,7 +1,7 @@
 import { redactCredentials } from "@signet/core";
 import { boardAuthorAudience, resolveBoardViewer } from "../board/board";
 import { sanitizeContextText } from "./context";
-import { isReasoningRecord, isToolCallRecord, isToolResultRecord } from "../../dreaming/evidence/evidence";
+import { isReasoningRecord, isToolCallRecord, isToolResultRecord } from "../../dreaming/evidence/transcript-text";
 import { getDbOwner } from "../../db/owner/runtime";
 import {
 	openStoredTranscriptReader,

@@ -24,6 +24,7 @@ import {
 	unbypassSession,
 } from "../../sessions/tracker.js";
 import { deleteSessionTranscript } from "../../transcripts/store/lifecycle";
+import { readCopiedNode } from "../../recall/temporal/copied-node";
 
 import { clampGitSyncIntervalSeconds } from "./git-config.js";
 import { authAdminLimiter, authConfig, authForgetLimiter } from "./state.js";
@@ -459,7 +460,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		if (!result) {
 			return c.json({ error: "summary node not found" }, 404);
 		}
-		return c.json(result);
+		const read = (node: typeof result.node) => readCopiedNode(node, node.agentId, resolved.scope);
+		return c.json({
+			...result,
+			node: await read(result.node),
+			parents: await Promise.all(result.parents.map(read)),
+			children: await Promise.all(result.children.map(read)),
+		});
 	});
 
 	app.get("/api/git/status", async (c) => {

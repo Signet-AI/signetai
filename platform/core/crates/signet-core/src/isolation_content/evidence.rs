@@ -876,17 +876,10 @@ fn excerpt(text: &str, anchor: &str) -> String {
 
 const NODE_COLUMNS: &str = "id, project, depth, kind, content, token_count, earliest_at, latest_at, session_key, harness, agent_id, source_type, source_ref, meta_json, created_at";
 
-fn nodes(tx: &mut Tx<'_>, reader: &Reader, rows: &Rows) -> Result<Vec<TemporalExpandNode>> {
+fn nodes(rows: &Rows) -> Result<Vec<TemporalExpandNode>> {
     decode::<TemporalExpandNode>(rows, &[])?
         .into_iter()
         .map(|mut node| {
-            if node.content.is_empty()
-                && node.source_type.as_deref() == Some("transcript")
-                && let Some(key) = node.session_key.as_deref()
-                && let Some(head) = transcript::readable_head(tx, reader, &node.agent_id, key)?
-            {
-                node.content = transcript::text(tx, &head)?.trim().to_owned();
-            }
             node.content = redact_credentials(&node.content)?;
             node.meta_json = node
                 .meta_json
@@ -928,15 +921,16 @@ fn summary_expand(
     )?;
     let mut args: Vec<Value> = vec![id.into()];
     args.extend(node_scope.params);
-    let found = query(
+    let Some(node) = nodes(&query(
         tx,
         &format!(
             "SELECT {NODE_COLUMNS} FROM session_summaries WHERE id = ?{}",
             node_scope.sql
         ),
         &args,
-    )?;
-    let Some(node) = nodes(tx, reader, &found)?.into_iter().next() else {
+    )?)?
+    .into_iter()
+    .next() else {
         return Ok(None);
     };
     let related = |direction: (&str, &str)| {
@@ -947,10 +941,8 @@ fn summary_expand(
     };
     let mut args: Vec<Value> = vec![id.into()];
     args.extend(summary_scope.params.iter().cloned());
-    let parents = query(tx, &related(("parent_id", "child_id")), &args)?;
-    let parents = nodes(tx, reader, &parents)?;
-    let children = query(tx, &related(("child_id", "parent_id")), &args)?;
-    let children = nodes(tx, reader, &children)?;
+    let parents = nodes(&query(tx, &related(("parent_id", "child_id")), &args)?)?;
+    let children = nodes(&query(tx, &related(("child_id", "parent_id")), &args)?)?;
     let mut memory_args = args.clone();
     memory_args.extend(memory_scope.params);
     let memories = query(

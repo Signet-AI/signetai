@@ -78,8 +78,7 @@ const freshness = new Map([
 		{
 			current:
 				"(OLD.completed_at IS NOT NULL AND (NEW.completed_at IS NULL OR CASE WHEN OLD.turn_storage=0 AND NEW.turn_storage=0 THEN OLD.content IS NOT NEW.content ELSE NEW.turn_storage=1 AND OLD.content_hash IS NOT NEW.content_hash END))",
-			reference:
-				"(OLD.completed_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.completed_at IS NULL))",
+			reference: "(OLD.completed_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.completed_at IS NULL))",
 		},
 	],
 ]);
@@ -138,8 +137,7 @@ export function referenceCatalog(actual: Catalog): Catalog {
 			.map((object) => {
 				if (wholeTextTrigger.test(object.name))
 					return { ...object, sql: object.sql?.replaceAll(wholeTextOnly, "") ?? null };
-				if (copiesTrigger.test(object.name))
-					return { ...object, sql: object.sql?.replaceAll(copiesOnly, "") ?? null };
+				if (copiesTrigger.test(object.name)) return { ...object, sql: object.sql?.replaceAll(copiesOnly, "") ?? null };
 				const changed = freshness.get(object.name);
 				if (changed) return { ...object, sql: object.sql?.replace(changed.current, changed.reference) ?? null };
 				const added = object.type === "table" ? addedColumns.get(object.name) : undefined;

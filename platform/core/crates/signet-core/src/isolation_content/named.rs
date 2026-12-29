@@ -4,8 +4,7 @@ use super::{
 use crate::executor::Tx;
 use crate::isolation_contract::{
     ContentRead, ContentReadResponse, CountResponse, ImportFileRow, ImportJobRow, ImportRecordRow,
-    PathRange, ProjectionSummaryRow, RequestedReach, SourceArtifactHealth, SourceChunkRange,
-    TranscriptExportCursor,
+    PathRange, RequestedReach, SourceArtifactHealth, SourceChunkRange, TranscriptExportCursor,
 };
 use crate::isolation_scope::Compartments;
 use crate::read_scope::ScopeColumns;
@@ -34,7 +33,6 @@ const IMPORT_TABLES: [&str; 3] = [
     "source_import_jobs",
 ];
 const HEALTH_PAGE: u32 = 500;
-const PREVIEW_SCAN_CHARS: usize = 4096;
 const EXPORT_CONTENT_BYTES: u64 = 1024 * 1024;
 
 pub(crate) struct Views {
@@ -740,28 +738,16 @@ pub fn read(tx: &mut Tx<'_>, reader: &Reader, read: &ContentRead) -> Result<Cont
             )?,
             &[],
         )?),
-        R::MemoryProjectionTemporal { agent_id } => {
-            let mut nodes: Vec<ProjectionSummaryRow> = decode(
-                &scoped(
-                    tx,
-                    reader,
-                    &["session_summaries"],
-                    "SELECT id,kind,COALESCE(source_type,kind) AS source_type,depth,latest_at,project,session_key,source_ref,content FROM session_summaries WHERE agent_id=? ORDER BY latest_at DESC,id LIMIT 20",
-                    &[agent_id.as_str().into()],
-                )?,
-                &[],
-            )?;
-            for node in &mut nodes {
-                if node.source_type == "transcript"
-                    && node.content.is_empty()
-                    && let Some(key) = node.session_key.as_deref()
-                    && let Some(head) = transcript::readable_head(tx, reader, agent_id, key)?
-                {
-                    node.content = transcript::start(tx, &head, PREVIEW_SCAN_CHARS)?;
-                }
-            }
-            O::MemoryProjectionTemporal(nodes)
-        }
+        R::MemoryProjectionTemporal { agent_id } => O::MemoryProjectionTemporal(decode(
+            &scoped(
+                tx,
+                reader,
+                &["session_summaries"],
+                "SELECT id,kind,COALESCE(source_type,kind) AS source_type,depth,latest_at,project,session_key,source_ref,content FROM session_summaries WHERE agent_id=? ORDER BY latest_at DESC,id LIMIT 20",
+                &[agent_id.as_str().into()],
+            )?,
+            &[],
+        )?),
         R::MemoryProjectionLedger { agent_id, since } => O::MemoryProjectionLedger(decode(
             &scoped(
                 tx,

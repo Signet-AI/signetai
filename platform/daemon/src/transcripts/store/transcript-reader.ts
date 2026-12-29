@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { prepareTypedStatement } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { dbOwnerReadTranscript } from "../../db/owner/runtime";
+import type { TranscriptCopyKind } from "./transcript-copy";
 import { BATCH_BYTES, PART_MIN_BYTES } from "./turn-parts";
 import {
 	type PartKey,
@@ -102,6 +103,28 @@ export function transcriptMatchSql(head: string): string {
 	return `EXISTS(SELECT 1 FROM (SELECT ? AS pattern) term WHERE CASE ${head}.turn_storage WHEN 0 THEN ${head}.content LIKE term.pattern ESCAPE '\\' WHEN 1 THEN EXISTS(SELECT 1 FROM ${visibleParts(head, "turn_part")} AND turn_part.content||${rest} LIKE term.pattern ESCAPE '\\') ELSE 0 END)`;
 }
 
+function copiedSessionSql(kind: TranscriptCopyKind, copy: string): string {
+	const key =
+		kind === "artifact" ? `COALESCE(NULLIF(${copy}.session_key,''),${copy}.session_id)` : `${copy}.session_key`;
+	return `session_transcripts copied WHERE copied.agent_id=${copy}.agent_id AND copied.session_key=${key} AND ${transcriptReadableSql("copied")}`;
+}
+
+export function emptyCopySql(kind: TranscriptCopyKind, copy: string): string {
+	return `(${copy}.${kind === "artifact" ? "source_kind" : "source_type"} IS 'transcript' AND ${copy}.content='')`;
+}
+
+export function copyTextSql(kind: TranscriptCopyKind, copy: string, access = ""): string {
+	return `CASE WHEN ${emptyCopySql(kind, copy)} THEN COALESCE((SELECT ${transcriptTextSql("copied")} FROM ${copiedSessionSql(kind, copy)}${access}),'') ELSE ${copy}.content END`;
+}
+
+export function copyFilledSql(kind: TranscriptCopyKind, copy: string): string {
+	return `(length(${copy}.content)>0 OR (${emptyCopySql(kind, copy)} AND EXISTS(SELECT 1 FROM ${copiedSessionSql(kind, copy)} AND ${transcriptBytesSql("copied")}>0)))`;
+}
+
+export function copyMatchSql(kind: TranscriptCopyKind, copy: string): string {
+	return `(${copy}.content LIKE ? ESCAPE '\\' OR (${emptyCopySql(kind, copy)} AND EXISTS(SELECT 1 FROM ${copiedSessionSql(kind, copy)} AND ${transcriptMatchSql("copied")})))`;
+}
+
 export function readTranscriptPrefix(
 	db: Pick<TurnDb, "prepare">,
 	agentId: string,
@@ -169,7 +192,54 @@ export function readTranscriptMetadata(
 	};
 }
 
-function requirePin(db: TurnDb, pin: TranscriptReadPin): void {
+const COPIES = {
+	artifact: {
+		table: "memory_artifacts",
+		stamp:
+			"json_array(c.source_path,c.source_sha256,c.updated_at,c.session_id,c.session_key,c.project,c.compartment_id,octet_length(c.content))",
+	},
+	summary: {
+		table: "session_summaries",
+		stamp:
+			"json_array(c.id,c.meta_json,c.created_at,c.latest_at,c.session_key,c.project,c.compartment_id,octet_length(c.content))",
+	},
+} as const;
+
+export type TranscriptCopyPin = {
+	readonly kind: TranscriptCopyKind;
+	readonly rowid: number;
+	readonly bytes: number;
+	readonly stamp: string;
+};
+
+export function copyStampSql(kind: TranscriptCopyKind): string {
+	return COPIES[kind].stamp;
+}
+
+export function requireCopy(db: TurnDb, { kind, rowid, stamp }: TranscriptCopyPin): void {
+	const current = prepareTypedStatement<{ stamp: string }>(
+		db,
+		`SELECT ${COPIES[kind].stamp} AS stamp FROM ${COPIES[kind].table} c WHERE c.rowid=?`,
+	).get(rowid);
+	if (current?.stamp !== stamp) throw new TranscriptReadChanged("Transcript copy changed while reading");
+}
+
+function readCopyPage(
+	db: TurnDb,
+	copy: TranscriptCopyPin,
+	offset: number,
+): { bytes: Uint8Array; cursor: number | null } {
+	requireCopy(db, copy);
+	const bytes = prepareTypedStatement<{ body: Uint8Array }>(
+		db,
+		`SELECT substr(CAST(content AS BLOB),?,?) AS body FROM ${COPIES[copy.kind].table} WHERE rowid=?`,
+	).get(offset + 1, BATCH_BYTES, copy.rowid)?.body;
+	if (!bytes?.byteLength) throw new TranscriptReadChanged("Transcript copy ended early");
+	const end = offset + bytes.byteLength;
+	return { bytes, cursor: end < copy.bytes ? end : null };
+}
+
+export function requirePin(db: TurnDb, pin: TranscriptReadPin): void {
 	const current = readTranscriptMetadata(db, pin.scope.agentId, pin.scope.sessionKey)?.pin;
 	if (
 		!current ||
@@ -245,7 +315,8 @@ export type TranscriptReadRequest =
 	| { action: "keys"; pin: TranscriptReadPin; after: string | null }
 	| { action: "parts"; pin: TranscriptReadPin; after: WirePosition<PartKey> | null }
 	| { action: "tail"; pin: TranscriptReadPin; after: number; materialize: boolean }
-	| { action: "page"; pin: TranscriptReadPin; direction: Direction; limit: number; cursor: WireCursor | null };
+	| { action: "page"; pin: TranscriptReadPin; direction: Direction; limit: number; cursor: WireCursor | null }
+	| { action: "copy"; copy: TranscriptCopyPin; offset: number };
 
 export function encodeCursor(cursor: PageCursor | null): WireCursor | null {
 	return typeof cursor === "object" && cursor !== null
@@ -281,6 +352,10 @@ export function executeTranscriptRead(db: TurnDb, request: TranscriptReadRequest
 			metadata: readTranscriptMetadata(db, request.agentId, request.sessionKey, request.alias),
 		};
 	try {
+		if (request.action === "copy") {
+			const page = db.transaction(() => readCopyPage(db, request.copy, request.offset))();
+			return { action: "page", bytes: Buffer.from(page.bytes).toString("base64"), cursor: page.cursor };
+		}
 		if (request.action !== "page") {
 			return db.transaction(() => {
 				const { pin } = request;

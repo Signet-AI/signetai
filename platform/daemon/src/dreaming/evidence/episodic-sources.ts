@@ -1,6 +1,9 @@
 import type { ReadDb } from "../../db/owner/accessor";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
+import { copyText } from "../../transcripts/store/transcript-copy";
 import {
+	copyTextSql,
+	emptyCopySql,
 	transcriptBytesSql,
 	transcriptMatchSql,
 	transcriptReadableSql,
@@ -197,6 +200,7 @@ function managedSourcePath(meta: string | null): string | null {
 
 export const ARTIFACT_IS_DREAMING_INPUT = `NOT (
 	ma.source_kind = 'manifest'
+	OR (ma.source_kind = 'transcript' AND ma.content = '')
 	OR (
 		ma.source_kind = 'transcript' AND ma.session_key IS NOT NULL
 		AND EXISTS (
@@ -371,12 +375,13 @@ export function readEpisodicArtifact(
 	options: EpisodicSourceScopeOptions = {},
 ): EpisodicSourceRecord | null {
 	const scope = sourceScopeSql("artifact", "", options);
+	const session = sourceScopeSql("transcript", "copied", options);
 	const ids = sourceIdCandidates(id);
 	const placeholders = ids.map(() => "?").join(", ");
 	const row = db
 		.prepare(
 			`SELECT compartment_id, author_user_id, source_path, source_sha256, source_kind, source_id, source_node_id, session_id, session_key, session_token,
-			        project, harness, content, captured_at, updated_at, ended_at
+			        project, harness, ${copyTextSql("artifact", "memory_artifacts", session.sql)} AS content, ${emptyCopySql("artifact", "memory_artifacts")} AS copied, captured_at, updated_at, ended_at
 			 FROM memory_artifacts
 			 WHERE agent_id = ? ${scope.sql}
 			   AND COALESCE(is_deleted, 0) = 0
@@ -390,7 +395,7 @@ export function readEpisodicArtifact(
 			 ORDER BY ${sourcePreferenceSql("", options)} captured_at DESC
 			 LIMIT 1`,
 		)
-		.get(agentId, ...scope.args, id, ...ids, ...ids, ...ids, ...ids) as
+		.get(...session.args, agentId, ...scope.args, id, ...ids, ...ids, ...ids, ...ids) as
 		| {
 				readonly source_path: string;
 				readonly author_user_id: string | null;
@@ -405,6 +410,7 @@ export function readEpisodicArtifact(
 				readonly project: string | null;
 				readonly harness: string | null;
 				readonly content: string;
+				readonly copied: number;
 				readonly captured_at: string;
 				readonly updated_at: string;
 				readonly ended_at: string | null;
@@ -416,7 +422,7 @@ export function readEpisodicArtifact(
 		speakerUserId: row.author_user_id,
 		compartmentId: row.compartment_id,
 		id: row.source_path,
-		content: row.content,
+		content: row.copied === 1 ? copyText("artifact", row.content) : row.content,
 		sourceKind: row.source_kind,
 		sourceId: row.source_node_id ?? row.session_key ?? row.session_id ?? row.session_token,
 		sourceEntryId: readNonEmptyTrimmed(row.source_id),

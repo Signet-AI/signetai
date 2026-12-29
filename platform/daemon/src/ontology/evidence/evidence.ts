@@ -1,6 +1,11 @@
 import { redactCredentials } from "@signet/core";
 import type { ReadScope } from "../../recall/scope/read-scope";
-import { type KnowledgeReadDb, knowledgeTableExists as tableExists, readKnowledgeTranscript } from "../graph/hygiene";
+import {
+	type KnowledgeReadDb,
+	knowledgeTableExists as tableExists,
+	readKnowledgeCopy,
+	readKnowledgeTranscript,
+} from "../graph/hygiene";
 
 export interface OntologyEvidenceRef {
 	readonly sourceKind: string | null;
@@ -209,7 +214,10 @@ async function readMemoryArtifactEvidence(
 			 LIMIT 1`,
 		)
 		.get(...args)) as MemoryArtifactEvidenceRow | undefined;
-	return row ?? null;
+	if (!row) return null;
+	const sessionKey = row.session_key || row.session_id;
+	if (row.source_kind !== "transcript" || row.content !== "" || !sessionKey) return row;
+	return { ...row, content: await readKnowledgeCopy(db, agentId, sessionKey) };
 }
 
 async function readMemoryEvidence(

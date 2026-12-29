@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { attempt, redactCredentials, SOURCE_NATIVE_TOPOLOGY_ENTITY_TYPES } from "@signet/core";
 import type { DbAccessor, ReadDb } from "../../db/owner/accessor";
 import { classifyEntityQuality, normalizeEntityName } from "./entity-quality";
+import { copyText } from "../../transcripts/store/transcript-copy";
 import {
 	openStoredTranscriptReader,
 	readTranscriptPages,
@@ -1892,6 +1893,7 @@ export async function readKnowledgeTranscript(
 	agentId: string,
 	candidates: readonly string[],
 	newest: "completed" | "updated",
+	limit = Number.POSITIVE_INFINITY,
 ) {
 	const seen = newest === "completed" ? "completed_at,updated_at,created_at" : "updated_at,created_at";
 	const heads = db.prepare(
@@ -1911,8 +1913,16 @@ export async function readKnowledgeTranscript(
 			metadata.updatedAt !== head.updated_at
 		)
 			throw new TranscriptReadChanged("Transcript changed after its scope was checked");
-		return { head, content: await transcriptPagesText(readTranscriptPages(page, "forward", metadata.pin.bytes)) };
+		return {
+			head,
+			content: await transcriptPagesText(readTranscriptPages(page, "forward", Math.min(limit, metadata.pin.bytes))),
+		};
 	});
+}
+
+export async function readKnowledgeCopy(db: KnowledgeReadDb, agentId: string, sessionKey: string): Promise<string> {
+	const transcript = await readKnowledgeTranscript(db, agentId, [sessionKey], "updated");
+	return copyText("artifact", transcript?.content ?? "");
 }
 
 function managedTranscriptPath(meta: string | null): string | null {
@@ -1955,7 +1965,7 @@ export async function readKnowledgeTraceSource(
 	const ph = params.candidates.map(() => "?").join(",");
 	const queries = {
 		artifact: {
-			sql: `SELECT source_path AS id, content, source_path, project, ended_at IS NOT NULL AS completed FROM memory_artifacts WHERE agent_id=? AND COALESCE(is_deleted,0)=0 AND (source_path=? OR source_node_id IN (${ph}) OR session_id IN (${ph}) OR session_key IN (${ph}) OR session_token IN (${ph})) ORDER BY captured_at DESC LIMIT 1`,
+			sql: `SELECT source_path AS id, content, source_path, project, ended_at IS NOT NULL AS completed, CASE WHEN source_kind='transcript' AND content='' THEN COALESCE(NULLIF(session_key,''),session_id) END AS copied_session FROM memory_artifacts WHERE agent_id=? AND COALESCE(is_deleted,0)=0 AND (source_path=? OR source_node_id IN (${ph}) OR session_id IN (${ph}) OR session_key IN (${ph}) OR session_token IN (${ph})) ORDER BY captured_at DESC LIMIT 1`,
 			args: [
 				params.agentId,
 				params.id,
@@ -1981,9 +1991,10 @@ export async function readKnowledgeTraceSource(
 		typeof row.content !== "string"
 	)
 		return null;
+	const copied = "copied_session" in row && typeof row.copied_session === "string" ? row.copied_session : null;
 	return {
 		id: row.id,
-		content: row.content,
+		content: copied === null ? row.content : await readKnowledgeCopy(db, params.agentId, copied),
 		sourcePath: "source_path" in row && typeof row.source_path === "string" ? row.source_path : null,
 		project: "project" in row && typeof row.project === "string" ? row.project : null,
 		completed: "completed" in row && row.completed === 1,
