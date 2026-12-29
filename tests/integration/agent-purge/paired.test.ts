@@ -7,7 +7,11 @@ test("native agent purge erases the paired inventory and preserves its peers", a
 		stderr: "pipe",
 		signal: AbortSignal.timeout(25_000),
 	});
-	const [status, output, error] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+	const [status, output, error] = await Promise.all([
+		child.exited,
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+	]);
 	if (status !== 0) throw new Error(`Agent purge probe exited ${status}\n${output}\n${error}`);
 	expect(output).toContain('"pairedInventory":123,"checkedPeer":123');
 }, 30_000);

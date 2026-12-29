@@ -13,6 +13,29 @@ use crate::memory_heads::{
 };
 use crate::{Error, Params, Result, Value};
 
+const OWNED_RELATIONS: &str = "agent_id=?1 OR (agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))";
+
+const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
+    ("fts_shard_keys", "fts_shard_keys", "agent_id=?1"),
+    ("vector_shard_keys", "vector_shard_keys", "agent_id=?1"),
+    ("embeddings", "embeddings", "agent_id=?1"),
+    ("relations", "relations", OWNED_RELATIONS),
+    ("memory_history", "memory_history", "agent_id=?1"),
+    ("memory_hints", "memory_hints", "agent_id=?1"),
+    (
+        "entity_attributes.memory_detached",
+        "entity_attributes",
+        "agent_id=?1 AND EXISTS(SELECT 1 FROM memories m WHERE m.id=entity_attributes.memory_id AND m.agent_id=?1)",
+    ),
+    ("memory_history.purged", "memories", "agent_id=?1"),
+    ("entities", "entities", "agent_id=?1"),
+    ("entity_aspects", "entity_aspects", "agent_id=?1"),
+    ("entity_attributes", "entity_attributes", "agent_id=?1"),
+    ("memories", "memories", "agent_id=?1"),
+    ("session_transcripts", "session_transcripts", "agent_id=?1"),
+    ("agents", "agents", "id=?1"),
+];
+
 fn agent_only<'a>(permit: &'a Permit<'_>) -> Result<&'a str> {
     let scope = permit.scope()?;
     if scope.project.is_some() || scope.compartment_id.is_some() || scope.session_key.is_some() {
@@ -406,15 +429,7 @@ fn next_purge(
         return Err(Error::AuthorityChanged);
     }
     match status.phase {
-        PurgePhase::Fenced => set_progress(
-            tx,
-            permit,
-            status,
-            "transcripts",
-            PurgePhase::Transcripts,
-            None,
-            None,
-        ),
+        PurgePhase::Fenced => count_legacy_purge_page(tx, permit, status, input.page.limit),
         PurgePhase::Transcripts => {
             let pending = tx.query(
                 "SELECT session_key FROM (
@@ -468,6 +483,83 @@ fn next_purge(
             "Agent purge cannot advance from this phase".into(),
         )),
     }
+}
+
+fn count_legacy_purge_page(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    status: PurgeStatus,
+    limit: u32,
+) -> Result<PurgeProgress> {
+    let agent = agent_only(permit)?;
+    let job = status.job_id.as_str();
+    let captures_counts = tx.query(
+        "SELECT 1 FROM org_jobs WHERE id=?1 AND json_extract(params_json,'$.removeRoster')=1",
+        Params::Positional(&[job.into()]),
+    )?;
+    if !captures_counts.is_empty() {
+        let (start, mut after) = match status.cursor.as_deref() {
+            None => (0, None),
+            Some(cursor) => {
+                let (index, rowid) = cursor
+                    .strip_prefix("legacy-count:")
+                    .and_then(|value| value.split_once(':'))
+                    .ok_or(Error::AuthorityChanged)?;
+                let index = index
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|index| *index < LEGACY_PURGE_COUNTS.len())
+                    .ok_or(Error::AuthorityChanged)?;
+                (
+                    index,
+                    Some(rowid.parse::<i64>().map_err(|_| Error::AuthorityChanged)?),
+                )
+            }
+        };
+        for (index, &(name, table, filter)) in LEGACY_PURGE_COUNTS.iter().enumerate().skip(start) {
+            let resume = if after.is_some() {
+                "rowid>?2 AND"
+            } else {
+                "?2 IS NULL AND"
+            };
+            let page = tx.query(
+                &format!("SELECT rowid AS cursor FROM {table} WHERE {resume} ({filter}) ORDER BY rowid LIMIT ?3"),
+                Params::Positional(&[agent.into(), after.take().into(), (i64::from(limit) + 1).into()]),
+            )?;
+            let count = page.len().min(limit as usize);
+            if count > 0 {
+                let key = format!("$.rows.\"{name}\"");
+                tx.execute(
+                    "UPDATE org_jobs SET progress_json=json_set(COALESCE(progress_json,'{}'),?2,COALESCE(json_extract(progress_json,?2),0)+?3) WHERE id=?1",
+                    Params::Positional(&[job.into(), key.into(), (count as i64).into()]),
+                )?;
+            }
+            if page.len() > count {
+                let rowid = page
+                    .value(count - 1, "cursor")
+                    .and_then(Value::as_i64)
+                    .ok_or(Error::AuthorityChanged)?;
+                return set_progress(
+                    tx,
+                    permit,
+                    status,
+                    "fenced",
+                    PurgePhase::Fenced,
+                    Some(format!("legacy-count:{index}:{rowid}")),
+                    None,
+                );
+            }
+        }
+    }
+    set_progress(
+        tx,
+        permit,
+        status,
+        "transcripts",
+        PurgePhase::Transcripts,
+        None,
+        None,
+    )
 }
 
 fn journal_capture_only_erasure(
@@ -1193,10 +1285,7 @@ fn purge_graph_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&
         ("entity_cooccurrence", "agent_id=?1"),
         ("entity_retrieval_stats", "agent_id=?1"),
         ("entity_communities", "agent_id=?1"),
-        (
-            "relations",
-            "agent_id=?1 OR (agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))",
-        ),
+        ("relations", OWNED_RELATIONS),
         ("entity_dependencies", "agent_id=?1"),
         ("epistemic_assertions", "agent_id=?1"),
         ("entity_attributes", "agent_id=?1"),
@@ -1680,7 +1769,8 @@ fn purge_status(
 ) -> Result<Option<PurgeStatus>> {
     let scope = permit.scope()?;
     let progress = tx.query(
-        "SELECT generation, phase, cursor, error FROM agent_purge_progress WHERE agent_id=? AND job_id=?",
+        "SELECT p.generation,p.phase,p.cursor,p.error,CASE WHEN p.phase='complete' THEN json_extract(j.progress_json,'$.rows') END AS rows
+         FROM agent_purge_progress p LEFT JOIN org_jobs j ON p.job_id=j.id WHERE p.agent_id=? AND p.job_id=?",
         Params::Positional(&[scope.agent_id.as_str().into(), input.job_id.as_str().into()]),
     )?;
     if progress.is_empty() {
@@ -1694,6 +1784,10 @@ fn purge_status(
         phase: parse_phase(text("phase").unwrap_or_default())?,
         cursor: text("cursor").map(str::to_owned),
         error: text("error").map(str::to_owned),
+        rows: text("rows")
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| Error::Invalid("Invalid purge row receipt".into()))?,
     }))
 }
 

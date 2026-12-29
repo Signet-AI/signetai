@@ -234,13 +234,16 @@ test("agent erasure removes pinned project memories one page at a time and prese
 				requestId: `agent-erasure-page-${step}`,
 				input: { jobId, generation: 1, page: { limit: 1, cursor } },
 			});
-		expect(next(1, null)).toMatchObject({ phase: "transcripts", cursor: null });
-		expect(next(2, null)).toMatchObject({ phase: "authoredEvidence", cursor: null });
-		const first = next(3, null);
+		let step = 1;
+		let phase = next(step++, null);
+		for (; step < 10 && phase.phase === "fenced"; ) phase = next(step++, phase.cursor);
+		expect(phase).toMatchObject({ phase: "transcripts", cursor: null });
+		expect(next(step++, null)).toMatchObject({ phase: "authoredEvidence", cursor: null });
+		const first = next(step++, null);
 		expect(first).toMatchObject({ phase: "authoredEvidence", cursor: `memory:${scope.agentId}1` });
 		const rows = () => db.prepare("SELECT id FROM memories ORDER BY id").all();
 		expect(rows()).toEqual([{ id: `${scope.agentId}2` }, { id: "keeper1" }, { id: "keeper2" }]);
-		expect(next(4, first.cursor)).toMatchObject({ phase: "authoredEvidence", cursor: `memory:${scope.agentId}2` });
+		expect(next(step, first.cursor)).toMatchObject({ phase: "authoredEvidence", cursor: `memory:${scope.agentId}2` });
 		expect(rows()).toEqual([{ id: "keeper1" }, { id: "keeper2" }]);
 	} finally {
 		core.close();
@@ -473,19 +476,51 @@ test("agent purge drains its graph, including legacy unscoped relations", () => 
 		expect(scopedRows(scope.agentId).map((items) => items.length)).toEqual(scopedTables.map(() => 1));
 		const jobId = "graph-purge";
 		domainCall(core, "agent.purgeBegin", { ...header, requestId: "graph-begin", input: { jobId, removeRoster: true } });
-		let cursor: string | null = null;
-		let atArtifacts = false;
-		for (let index = 0; index < 70 && !atArtifacts; index++) {
-			const progress: import("@signet/core-binding").PurgeProgress = domainCall(core, "agent.purgeNext", {
+		const statusRequest = {
+			reader: { now, principal: { kind: "local" as const }, requestedReach: { kind: "all" as const }, projects: null },
+			target: scope,
+			input: { jobId },
+		};
+		const page = (index: number, cursor: string | null) =>
+			domainCall(core, "agent.purgeNext", {
 				...header,
 				requestId: `graph-page-${index}`,
 				actor: { kind: "scheduler" },
-				input: { jobId, generation: 1, page: { cursor, limit: 2 } },
+				input: { jobId, generation: 1, page: { cursor, limit: 1 } },
 			});
-			cursor = progress.cursor;
-			atArtifacts = progress.phase === "artifacts";
+		const first = page(0, null);
+		expect(first.phase).toBe("fenced");
+		expect(page(0, null)).toEqual(first);
+		expect(domainCall(core, "agent.purgeStatus", statusRequest)).not.toHaveProperty("rows");
+		let progress = first;
+		for (let index = 1; index < 70 && progress.phase !== "complete"; index++) {
+			progress = page(index, progress.cursor);
+			if (progress.artifacts.length !== 0) {
+				expect(progress.artifacts).toEqual([
+					{
+						key: "generated_head:MEMORY.md",
+						kind: "generatedHead",
+						path: `agents/${scope.agentId}/MEMORY.md`,
+					},
+				]);
+				domainCall(core, "agent.purgeFinish", {
+					...header,
+					requestId: "graph-no-head",
+					actor: { kind: "scheduler" },
+					input: { jobId, generation: 1, removedArtifacts: ["generated_head:MEMORY.md"] },
+				});
+			}
 		}
-		expect(atArtifacts).toBe(true);
+		expect(progress.phase).toBe("complete");
+		expect(domainCall(core, "agent.purgeStatus", statusRequest)).toHaveProperty("rows", {
+			agents: 1,
+			entities: 2,
+			entity_aspects: 1,
+			entity_attributes: 1,
+			memories: 1,
+			"memory_history.purged": 1,
+			relations: 1,
+		});
 		expect(tables.map((table) => ({ table, remaining: rows(table, scope.agentId).length }))).toEqual(
 			tables.map((table) => ({ table, remaining: 0 })),
 		);
