@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { coreCall, coreOperationMutates, type IsolationCommand } from "@signet/core-binding";
+import { coreCall, coreOperationMutates, domainParentCall, type IsolationCommand } from "@signet/core-binding";
 import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cache";
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { expandScopeSlots } from "./statement-scope";
@@ -150,6 +150,7 @@ async function executeInlineOwnerRequest(
 	accessor: DbAccessor,
 	request: DbOwnerRequest,
 	deadlineAt: number,
+	lane: DbOwnerJob["lane"],
 ): Promise<unknown> {
 	if (
 		"command" in request &&
@@ -168,6 +169,24 @@ async function executeInlineOwnerRequest(
 		if (isolate === null) throw new Error("Unsupported inline owner request: pointer redaction");
 		const { redactResponseJson } = await import("../../recall/scope/pointers");
 		return redactResponseJson(request.body, request.redaction, isolate);
+	}
+	if (
+		request.kind === "domain" &&
+		request.ownerKind === "memory_write" &&
+		request.command.op === "memory.recordAccess"
+	) {
+		if (lane !== "write") throw new DbOwnerError("UNSUPPORTED", "memory.recordAccess requires the write lane");
+		const { input, ...header } = request.command.payload;
+		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
+			const remaining = deadlineAt - Date.now();
+			if (remaining <= 0) throw new DbOwnerError("DB_OWNER_DEADLINE", "Recall access deadline exceeded");
+			return domainParentCall(
+				db,
+				"memory.recordAccess",
+				{ ...header, deadlineMs: Math.min(header.deadlineMs, remaining) },
+				input,
+			);
+		});
 	}
 	if (request.kind === "query") {
 		const redaction = request.redactPointers;
@@ -442,7 +461,7 @@ function inlineOwner(accessor: DbAccessor): DbOwnerClient {
 		};
 		return {
 			job,
-			result: executeInlineOwnerRequest(accessor, request, job.deadlineAt) as Promise<Result>,
+			result: executeInlineOwnerRequest(accessor, request, job.deadlineAt, job.lane) as Promise<Result>,
 			cancel: () => undefined,
 		};
 	};

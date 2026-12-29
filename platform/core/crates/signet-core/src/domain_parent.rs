@@ -22,6 +22,8 @@ pub enum DomainParentOperation {
     ForgetMemory(ParentForgetMemory),
     #[serde(rename = "memory.supersede")]
     SupersedeMemory(ParentSupersedeMemory),
+    #[serde(rename = "memory.recordAccess")]
+    RecordMemoryAccess(RecordMemoryAccessPayload),
     #[serde(rename = "memory.setEmbeddingModel")]
     SetEmbeddingModel(SetMemoryEmbeddingModelPayload),
     #[serde(rename = "memory.historyAppend")]
@@ -136,6 +138,7 @@ pub fn enabled_kernels() -> impl Iterator<Item = &'static str> {
         "memory.setEmbeddingModel",
         "memory.forget",
         "memory.supersede",
+        "memory.recordAccess",
     ])
 }
 
@@ -186,6 +189,11 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
             result(crate::memory_write::supersede_from_parent(
                 tx, &permit, &input,
             ))
+        }
+        RecordMemoryAccess(input) => {
+            let permit = authorize_write_in_tx(tx, DomainOperation::RecordMemoryAccess, &header)?;
+            crate::memory_write::authorize_record_access(tx, &permit, &input)?;
+            result(crate::memory_write::record_access(tx, &permit, &input))
         }
         SetEmbeddingModel(input) => {
             let permit =

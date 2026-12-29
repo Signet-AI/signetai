@@ -27,7 +27,7 @@ fn json_param(value: &impl serde::Serialize) -> Result<Value> {
         .map_err(|err| Error::Invalid(err.to_string()))
 }
 
-fn authorize_record_access(
+pub(crate) fn authorize_record_access(
     _tx: &mut Tx<'_>,
     permit: &Permit,
     input: &RecordMemoryAccessPayload,
@@ -36,7 +36,7 @@ fn authorize_record_access(
     validate_ids(input.memory_ids.iter().map(String::as_str))
 }
 
-fn record_access(
+pub(crate) fn record_access(
     tx: &mut Tx<'_>,
     permit: &Permit,
     input: &RecordMemoryAccessPayload,

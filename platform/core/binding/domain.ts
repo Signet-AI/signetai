@@ -42,6 +42,7 @@ export interface DomainParentResponses {
 	readonly "memory.insert": Wire.MemoryRevision;
 	readonly "memory.forget": Wire.MemoryMutationResult;
 	readonly "memory.supersede": Wire.MemoryMutationResult;
+	readonly "memory.recordAccess": Wire.ChangedRows;
 	readonly "memory.setEmbeddingModel": Wire.ChangedRows;
 	readonly "memory.historyAppend": Wire.ChangedRows;
 	readonly "memory.commitCompaction": boolean;

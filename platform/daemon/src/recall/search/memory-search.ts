@@ -10,6 +10,7 @@ import {
 	type RecallSurface,
 	type RecallTemporalMeta,
 	SOURCE_CHUNK_SOURCE_TYPE,
+	TransactionRollbackError,
 	redactCredentials,
 	redactCredentialsDeep,
 	requireReadScope,
@@ -2418,6 +2419,7 @@ async function scopedHybridRecall(
 				});
 			}
 		} catch (e) {
+			if (e instanceof TransactionRollbackError) throw e;
 			if (e instanceof Error && "code" in e && e.code === "ROLLBACK_FAILED") throw e;
 			logger.warn("memory", "Failed to update access tracking", e instanceof Error ? e : new Error(String(e)));
 		}
