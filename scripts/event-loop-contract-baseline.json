@@ -1942,14 +1942,14 @@
       "path": "ontology/proposals/aspect-feedback.ts",
       "line": 66,
       "api": "withWriteTx",
-      "source": "const result = accessor.withWriteTx((db: import(\"../../db/owner/accessor\").WriteDb) => {",
+      "source": "const result = accessor.withWriteTx((db: WriteDb) => {",
       "category": "hot-path"
     },
     {
       "path": "ontology/proposals/aspect-feedback.ts",
       "line": 152,
       "api": "withWriteTx",
-      "source": "const decayed = accessor.withWriteTx((db: import(\"../../db/owner/accessor\").WriteDb) => {",
+      "source": "const decayed = accessor.withWriteTx((db: WriteDb) => {",
       "category": "hot-path"
     },
     {
