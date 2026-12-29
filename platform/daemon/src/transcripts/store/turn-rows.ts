@@ -50,10 +50,12 @@ function visible(head: Head) {
 }
 
 export function readTurnHead(db: TurnDb, scope: TurnScope) {
-	return prepareTypedStatement<Head>(
-		db,
-		`SELECT turn_storage,turn_revision,turn_canceled,turn_staging,turn_count,content_bytes,content_hash,project,source_id FROM session_transcripts WHERE ${SCOPE}`,
-	).get(...args(scope));
+	return (
+		prepareTypedStatement<Head>(
+			db,
+			`SELECT turn_storage,turn_revision,turn_canceled,turn_staging,turn_count,content_bytes,content_hash,project,source_id FROM session_transcripts WHERE ${SCOPE}`,
+		).get(...args(scope)) ?? undefined
+	);
 }
 
 function requireHead(db: TurnDb, scope: TurnScope, revision: number, token?: string) {
@@ -79,7 +81,7 @@ export function readTurnParts(db: TurnDb, scope: TurnScope, revision: number, af
 	const head = requireHead(db, scope, revision);
 	return prepareTypedStatement<PartKey>(
 		db,
-		`SELECT position,part FROM session_transcript_turns WHERE ${SCOPE} AND ${VISIBLE}${after ? " AND (position,part)>(?,?)" : ""} ORDER BY position,part LIMIT ${KEY_ROWS}`,
+		`SELECT position,part FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${SCOPE} AND ${VISIBLE}${after ? " AND (position,part)>(?,?)" : ""} ORDER BY position,part LIMIT ${KEY_ROWS}`,
 	).all(...args(scope), ...visible(head), ...(after ? [after.position, after.part] : []));
 }
 
@@ -99,13 +101,13 @@ export function readTranscriptPage(
 	const bindings = [...args(scope), ...visible(head)];
 	const rows = prepareTypedStatement<Part>(
 		db,
-		`SELECT position,part,CAST(content AS BLOB) AS content FROM session_transcript_turns WHERE ${SCOPE} AND ${VISIBLE}${position ? " AND position=?" : ""}${cursor ? ` AND (position,part) ${reverse ? "<=" : ">="} (?,?)` : ""} ORDER BY position ${sort},part ${sort} LIMIT ${PARTS}`,
+		`SELECT position,part,CAST(content AS BLOB) AS content FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${SCOPE} AND ${VISIBLE}${position ? " AND position=?" : ""}${cursor ? ` AND (position,part) ${reverse ? "<=" : ">="} (?,?)` : ""} ORDER BY position ${sort},part ${sort} LIMIT ${PARTS}`,
 	).all(...bindings, ...(position ? [position] : []), ...(cursor ? [cursor.position, cursor.part] : []));
 	const first =
 		position ??
 		prepareTypedStatement<PartKey>(
 			db,
-			`SELECT position,part FROM session_transcript_turns WHERE ${SCOPE} AND ${VISIBLE} ORDER BY position,part LIMIT 1`,
+			`SELECT position,part FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${SCOPE} AND ${VISIBLE} ORDER BY position,part LIMIT 1`,
 		).get(...bindings)?.position;
 	const slices: Uint8Array[] = [];
 	let next: Cursor | null = null;
@@ -208,7 +210,8 @@ export function cleanTurnRows(db: TurnDb, scope: TurnScope, stage?: Stage): bool
 				: []),
 			["retired<=?", rev, "delete"],
 		]) {
-			const target = `id IN (SELECT id FROM session_transcript_turns WHERE ${SCOPE} AND ${condition} LIMIT ${PARTS})`;
+			const index = condition.startsWith("revision") ? "revision" : "retired";
+			const target = `id IN (SELECT id FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_${index} WHERE ${SCOPE} AND ${condition} LIMIT ${PARTS})`;
 			const touched = prepareTypedStatement<{ id: number }>(
 				db,
 				action === "delete"
@@ -261,7 +264,7 @@ export function appendTranscriptTurn(db: TurnDb, scope: TurnScope, revision: num
 		const head = requireHead(db, scope, revision);
 		const tail = prepareTypedStatement<TurnKey & { role: string }>(
 			db,
-			`SELECT position,role,lower(hex(turn_hash)) AS digest FROM session_transcript_turns WHERE ${SCOPE} AND part=0 AND ${VISIBLE} ORDER BY position DESC LIMIT 1`,
+			`SELECT position,role,lower(hex(turn_hash)) AS digest FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_keys WHERE ${SCOPE} AND part=0 AND ${VISIBLE} ORDER BY position DESC LIMIT 1`,
 		).get(...args(scope), ...visible(head));
 		const next = encodeTurn(turn);
 		if (next.bytes > LIVE_BYTES) throw new RangeError("Transcript turn requires staging");
@@ -270,15 +273,22 @@ export function appendTranscriptTurn(db: TurnDb, scope: TurnScope, revision: num
 		if (turn.role === "assistant" && tail?.role === turn.role) {
 			const page = readTranscriptPage(db, scope, revision, "forward", LIVE_BYTES, null, tail.position);
 			const old = page.bytes.toString().slice(LABEL.assistant.length);
-			const length = old.length;
 			if (old.startsWith(`${turn.content}\n`)) return false;
-			if (!page.cursor && length && turn.content.startsWith(`${old}\n`)) oldBytes = page.bytes.length + 1;
+			if (!page.cursor && turn.content.startsWith(`${old}\n`)) oldBytes = page.bytes.length + 1;
 		}
-		const canceled = stageProgress(head.turn_staging) >= 0 ? revision + 1 : head.turn_canceled;
+		const nextRevision = revision + 1;
+		const abandoned =
+			head.turn_staging !== null &&
+			(stageProgress(head.turn_staging) > 0 ||
+				prepareTypedStatement<{ dirty: number }>(
+					db,
+					`SELECT EXISTS(SELECT 1 FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_revision WHERE ${SCOPE} AND revision=?) OR EXISTS(SELECT 1 FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_retired WHERE ${SCOPE} AND retired=?) AS dirty`,
+				).get(...args(scope), nextRevision, ...args(scope), nextRevision)?.dirty === 1);
+		const canceled = abandoned ? nextRevision : head.turn_canceled;
 		const now = revision + (head.turn_staging === null ? 1 : 2);
 		const end = prepareTypedStatement<PartKey>(
 			db,
-			`SELECT position,part FROM session_transcript_turns WHERE ${SCOPE} ORDER BY position DESC,part DESC LIMIT 1`,
+			`SELECT position,part FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${SCOPE} ORDER BY position DESC,part DESC LIMIT 1`,
 		).get(...args(scope));
 		const [position] = positionsBetween(end?.position ?? null, null, 1);
 		if (!position) throw new Error("Missing append position");
@@ -317,7 +327,7 @@ export function deleteTurnRows(db: TurnDb, scope: TurnScope): boolean {
 		}
 		const rows = prepareTypedStatement<{ id: number }>(
 			db,
-			`DELETE FROM session_transcript_turns WHERE id IN (SELECT id FROM session_transcript_turns WHERE ${SCOPE} LIMIT ${PARTS}) RETURNING id`,
+			`DELETE FROM session_transcript_turns WHERE id IN (SELECT id FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${SCOPE} ORDER BY position,part LIMIT ${PARTS}) RETURNING id`,
 		).all(...args(scope));
 		if (rows.length) return true;
 		db.prepare(`DELETE FROM session_transcripts WHERE ${SCOPE}`).run(...args(scope));
