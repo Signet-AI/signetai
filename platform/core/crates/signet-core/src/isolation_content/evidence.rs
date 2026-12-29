@@ -1,11 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use regex::Regex;
 
 use super::credentials::redact_credentials;
 use super::named::scoped;
-use super::{Reader, count, decode, decode_one, limited, object, predicate, query, transcript};
+use super::{
+    Reader, count, decode, decode_one, json_text, limited, object, predicate, query, transcript,
+    transcript_search,
+};
 
 use crate::executor::Tx;
 use crate::isolation_contract::{
@@ -22,8 +25,8 @@ use crate::maintenance_contract::{
     MaintenancePrincipal, MaintenanceScope, MaintenanceVisibility, PortableExportRow,
 };
 use crate::read_scope::{
-    ClassificationColumns, ScopeColumns, ScopeKind, in_flight_classification_labels_sql,
-    missing_classification_audience_sql, scope_kind_sql,
+    ClassificationColumns, ScopeColumns, ScopeKind, ScopePredicate,
+    in_flight_classification_labels_sql, missing_classification_audience_sql, scope_kind_sql,
 };
 use crate::{Error, Result, Rows, Value};
 
@@ -980,11 +983,14 @@ const TRANSCRIPT_COLUMNS: &str = "t.rowid AS rowid, t.session_key AS id, t.sessi
 
 #[derive(serde::Deserialize)]
 struct RankedMatch {
-    rank: f64,
     rowid: i64,
+    #[serde(skip)]
+    rank: f64,
+    #[serde(skip)]
+    part: Option<i64>,
 }
 
-fn words() -> Result<&'static Regex> {
+pub(super) fn words() -> Result<&'static Regex> {
     static WORDS: OnceLock<std::result::Result<Regex, String>> = OnceLock::new();
     WORDS
         .get_or_init(|| Regex::new(r"[\p{L}\p{M}\p{N}]+").map_err(|error| error.to_string()))
@@ -1045,32 +1051,81 @@ fn passage(text: &str, search: &str) -> Result<String> {
     ))
 }
 
+fn matches(rows: &Rows) -> Result<Vec<(TranscriptRow, RankedMatch)>> {
+    let transcripts: Vec<TranscriptRow> = decode(rows, &[])?;
+    let matches: Vec<RankedMatch> = decode(rows, &[])?;
+    Ok(transcripts.into_iter().zip(matches).collect())
+}
+
 fn hits(
     tx: &mut Tx<'_>,
-    rows: &Rows,
+    matches: Vec<(TranscriptRow, RankedMatch)>,
     chars: usize,
     search: Option<&str>,
 ) -> Result<Vec<TranscriptSearchHit>> {
-    let found: Vec<TranscriptRow> = decode(rows, &[])?;
-    let matches: Vec<RankedMatch> = decode(rows, &[])?;
-    found
+    matches
         .into_iter()
-        .zip(matches)
         .map(|(transcript, found)| {
-            let start = match transcript::head(tx, found.rowid)? {
-                Some(head) => transcript::start(tx, &head, chars)?,
-                None => String::new(),
+            let text = match found.part {
+                Some(part) => transcript_search::part_text(tx, part)?,
+                None => match transcript::head(tx, found.rowid)? {
+                    Some(head) => transcript::start(tx, &head, chars)?,
+                    None => String::new(),
+                },
             };
             Ok(TranscriptSearchHit {
                 transcript,
                 excerpt: match search {
-                    Some(search) => passage(&start, search)?,
-                    None => start,
+                    Some(search) => passage(&text, search)?,
+                    None => text,
                 },
                 rank: found.rank,
             })
         })
         .collect()
+}
+
+fn best_matches(
+    tx: &mut Tx<'_>,
+    mut found: Vec<transcript_search::Found>,
+    limit: usize,
+) -> Result<Vec<(TranscriptRow, RankedMatch)>> {
+    found.sort_by(|a, b| a.rank.total_cmp(&b.rank));
+    if let Some(last) = limit.checked_sub(1).and_then(|last| found.get(last)) {
+        let last = last.rank;
+        found.retain(|found| found.rank <= last);
+    }
+    let heads: Vec<i64> = found.iter().map(|found| found.head).collect();
+    let rows = query(
+        tx,
+        &format!(
+            "SELECT {TRANSCRIPT_COLUMNS} FROM json_each(?) wanted CROSS JOIN session_transcripts t ON t.rowid=wanted.value ORDER BY t.updated_at DESC,t.session_key"
+        ),
+        &[json_text(&heads)?],
+    )?;
+    let ranked: HashMap<i64, &transcript_search::Found> =
+        found.iter().map(|found| (found.head, found)).collect();
+    let mut matches = matches(&rows)?;
+    for (_, matched) in &mut matches {
+        if let Some(found) = ranked.get(&matched.rowid) {
+            matched.rank = found.rank;
+            matched.part = found.part;
+        }
+    }
+    matches.sort_by(|(_, a), (_, b)| a.rank.total_cmp(&b.rank));
+    matches.truncate(limit);
+    Ok(matches)
+}
+
+fn heads_with_key(tx: &mut Tx<'_>, keys: &[Value]) -> Result<HashSet<i64>> {
+    let rows = query(
+        tx,
+        "SELECT t.rowid AS rowid FROM session_transcripts t WHERE t.session_key IN (?,?)",
+        keys,
+    )?;
+    Ok((0..rows.len())
+        .filter_map(|index| rows.value(index, "rowid").and_then(Value::as_i64))
+        .collect())
 }
 
 fn session_keys(key: Option<&str>) -> Vec<Value> {
@@ -1103,7 +1158,8 @@ fn transcripts(
             ..ScopeColumns::default()
         },
     )?;
-    access.sql = format!(" AND {}{}", transcript::readable("t"), access.sql);
+    let scoped = access.sql;
+    access.sql = format!(" AND {}{scoped}", transcript::readable("t"));
     let session_key = session_key.filter(|k| !k.is_empty());
     let exclude = exclude.filter(|k| !k.is_empty());
     let key_sql = if session_key.is_some() {
@@ -1131,55 +1187,36 @@ fn transcripts(
         let exact = query(
             tx,
             &format!(
-                "SELECT {TRANSCRIPT_COLUMNS},0 AS rank FROM session_transcripts t WHERE t.session_key IN (?,?){}{key_sql}{exclude_sql} ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.rowid LIMIT ?",
+                "SELECT {TRANSCRIPT_COLUMNS} FROM session_transcripts t WHERE t.session_key IN (?,?){}{key_sql}{exclude_sql} ORDER BY COALESCE(t.updated_at,t.created_at) DESC,t.rowid LIMIT ?",
                 access.sql
             ),
             &args,
         )?;
         if !exact.is_empty() {
             return Ok(TranscriptsResponse::Search {
-                hits: hits(tx, &exact, EXCERPT_START_CHARS, None)?,
+                hits: hits(tx, matches(&exact)?, EXCERPT_START_CHARS, None)?,
             });
         }
         let words: Vec<&str> = raw.split_whitespace().take(32).collect();
         if words.is_empty() {
             return Ok(TranscriptsResponse::Search { hits: Vec::new() });
         }
-        let searched = words.join(" ");
-        let terms: Vec<String> = words
-            .iter()
-            .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
-            .collect();
-        let fts = terms.join(" OR ");
-        let tables = fts_tables(tx, FtsBase::SessionTranscriptsFts, &reader.scope)?;
-        if tables.is_empty() {
-            return Ok(TranscriptsResponse::Search { hits: Vec::new() });
+        let filter = ScopePredicate {
+            sql: scoped,
+            params: access.params,
+        };
+        let mut found = transcript_search::rank(tx, &reader.scope, &filter, &words)?;
+        if !keys.is_empty() {
+            let wanted = heads_with_key(tx, &keys)?;
+            found.retain(|found| wanted.contains(&found.head));
         }
-        let mut args: Vec<Value> = Vec::new();
-        let branches: Vec<String> = tables
-            .iter()
-            .map(|table| {
-                args.push(fts.as_str().into());
-                args.extend(access.params.iter().cloned());
-                args.extend(keys.iter().cloned());
-                args.extend(excludes.iter().cloned());
-                format!(
-                    "SELECT {TRANSCRIPT_COLUMNS}, bm25({table}) AS rank FROM {table} JOIN session_transcripts t ON t.rowid={table}.rowid WHERE {table} MATCH ?{}{key_sql}{exclude_sql}",
-                    access.sql
-                )
-            })
-            .collect();
-        args.push(i64::from(limit.clamp(1, 20)).into());
-        let ranked = query(
-            tx,
-            &format!(
-                "SELECT * FROM ({}) ORDER BY rank, updatedAt DESC, id LIMIT ?",
-                branches.join(" UNION ALL ")
-            ),
-            &args,
-        )?;
+        if !excludes.is_empty() {
+            let unwanted = heads_with_key(tx, &excludes)?;
+            found.retain(|found| !unwanted.contains(&found.head));
+        }
+        let matches = best_matches(tx, found, limit.clamp(1, 20) as usize)?;
         return Ok(TranscriptsResponse::Search {
-            hits: hits(tx, &ranked, EXCERPT_SCAN_CHARS, Some(&searched))?,
+            hits: hits(tx, matches, EXCERPT_SCAN_CHARS, Some(&words.join(" ")))?,
         });
     }
     let detail = mode == TranscriptsMode::Detail;

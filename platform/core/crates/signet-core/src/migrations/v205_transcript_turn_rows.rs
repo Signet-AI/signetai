@@ -1,11 +1,14 @@
-use crate::compartments::columns;
-use crate::{Connection, Result};
+use crate::compartments::{
+    TURNS_FTS, columns, exists, initialize_fts_partition_repairs, install_compartment_fts,
+    install_fts_admission_triggers, query, run,
+};
+use crate::{Connection, Result, Value};
 
 const HEAD: &str = "session_transcripts";
 const TURNS: &str = "session_transcript_turns";
 
 pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
-    tables: &[TURNS],
+    tables: &[TURNS, TURNS_FTS],
     indexes: &[
         "idx_session_transcript_turns_position",
         "idx_session_transcript_turns_keys",
@@ -44,6 +47,16 @@ pub(super) const ARTIFACTS: super::Artifacts = super::Artifacts {
             column: "content_bytes",
             optional: false,
         },
+        super::ColumnArtifact {
+            table: HEAD,
+            column: "turn_indexed_revision",
+            optional: false,
+        },
+        super::ColumnArtifact {
+            table: HEAD,
+            column: "turn_indexed_part",
+            optional: false,
+        },
     ],
 };
 
@@ -64,7 +77,7 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &super::Context) -> Result<()>
     }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS session_transcript_turns (
-            id INTEGER PRIMARY KEY,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             agent_id TEXT NOT NULL,
             session_key TEXT NOT NULL,
             position BLOB NOT NULL CHECK(typeof(position)='blob' AND length(position)>0 AND substr(position,-1)<>x'00'),
@@ -111,5 +124,35 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &super::Context) -> Result<()>
                 OR (NEW.content_hash IS NOT OLD.content_hash AND NEW.turn_revision<=OLD.turn_revision)))
         BEGIN SELECT RAISE(ABORT,'{error}'); END;"
     ))?;
-    Ok(())
+    index_turns(conn)
+}
+
+fn index_turns(conn: &mut dyn Connection) -> Result<()> {
+    conn.execute_batch(&format!(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS {TURNS_FTS} USING fts5(content, content='', contentless_delete=1)"
+    ))?;
+    let shards = query(
+        conn,
+        "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB ?",
+        &["session_transcripts_fts__c[0-9]*".into()],
+    )?;
+    let compartments = (0..shards.len()).filter_map(|i| {
+        shards
+            .value(i, "name")
+            .and_then(Value::as_str)
+            .and_then(|name| name.strip_prefix("session_transcripts_fts__c"))
+            .and_then(|c| c.parse::<i64>().ok())
+    });
+    for compartment in std::iter::once(None).chain(compartments.map(Some)) {
+        install_compartment_fts(conn, "session_transcripts_fts", compartment)?;
+    }
+    if exists(conn, "fts_shard_repairs")? {
+        run(
+            conn,
+            "INSERT OR IGNORE INTO fts_shard_repairs(base) VALUES(?)",
+            &[TURNS_FTS.into()],
+        )?;
+    }
+    initialize_fts_partition_repairs(conn)?;
+    install_fts_admission_triggers(conn)
 }

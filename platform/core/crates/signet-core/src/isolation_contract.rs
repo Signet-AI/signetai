@@ -478,6 +478,7 @@ pub enum FtsBase {
     MemoriesFts,
     MemoryHintsFts,
     SessionTranscriptsFts,
+    SessionTranscriptTurnsFts,
     MemoryArtifactsFts,
     EntitiesFts,
 }

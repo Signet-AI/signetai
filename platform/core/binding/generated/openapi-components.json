@@ -6084,6 +6084,7 @@
         "memories_fts",
         "memory_hints_fts",
         "session_transcripts_fts",
+        "session_transcript_turns_fts",
         "memory_artifacts_fts",
         "entities_fts"
       ],

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::compartments::FTS_BASES;
+use crate::compartments::{FTS_BASES, TURNS_FTS};
 use crate::executor::{RepairTurn, Tx};
 use crate::isolation_contract::{
     FtsBase, FtsPartitionAction, FtsPartitionRequest, FtsPartitionResponse, IndexProjectMode,
@@ -62,6 +62,7 @@ pub fn fts_base_name(base: FtsBase) -> &'static str {
         FtsBase::MemoriesFts => "memories_fts",
         FtsBase::MemoryHintsFts => "memory_hints_fts",
         FtsBase::SessionTranscriptsFts => "session_transcripts_fts",
+        FtsBase::SessionTranscriptTurnsFts => TURNS_FTS,
         FtsBase::MemoryArtifactsFts => "memory_artifacts_fts",
         FtsBase::EntitiesFts => "entities_fts",
     }
@@ -495,7 +496,10 @@ pub struct PartitionFilter {
 pub fn fts_admission_reach(base: FtsBase, reach: &RequestedReach) -> RequestedReach {
     match (base, reach) {
         (
-            FtsBase::SessionTranscriptsFts | FtsBase::MemoryArtifactsFts | FtsBase::EntitiesFts,
+            FtsBase::SessionTranscriptsFts
+            | FtsBase::SessionTranscriptTurnsFts
+            | FtsBase::MemoryArtifactsFts
+            | FtsBase::EntitiesFts,
             RequestedReach::Shared { agent_id } | RequestedReach::Group { agent_id, .. },
         ) => RequestedReach::Own {
             agent_id: agent_id.clone(),
@@ -547,15 +551,17 @@ pub fn admitted_fts_partitions(
         .and_then(Value::as_i64)
         .filter(|generation| *generation >= 1)
         .ok_or_else(|| Error::Conflict("fts_shard_repair_pending".into()))?;
-    let pending = query(
-        tx,
-        &format!(
-            "SELECT 1 FROM fts_shard_pending k WHERE k.base=?{} LIMIT 1",
-            filter.sql
-        ),
-        &filtered_args(&[name.into()], filter),
-    )?;
-    if !pending.is_empty() {
+    if base != FtsBase::SessionTranscriptTurnsFts
+        && !query(
+            tx,
+            &format!(
+                "SELECT 1 FROM fts_shard_pending k WHERE k.base=?{} LIMIT 1",
+                filter.sql
+            ),
+            &filtered_args(&[name.into()], filter),
+        )?
+        .is_empty()
+    {
         return Err(Error::Conflict("fts_shard_repair_pending".into()));
     }
     let rows = query(

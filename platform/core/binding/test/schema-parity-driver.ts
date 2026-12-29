@@ -42,9 +42,15 @@ const addedColumns = new Map([
 				(column) => `, ${column} INTEGER NOT NULL DEFAULT 0`,
 			),
 			", turn_staging TEXT",
+			", turn_indexed_revision INTEGER NOT NULL DEFAULT 0",
+			", turn_indexed_part INTEGER NOT NULL DEFAULT 0",
 		],
 	],
 ]);
+const turnIndex = "session_transcript_turns_fts";
+const wholeTextTrigger = /^(?:fts_admission_)?session_transcripts_fts(?:__c\d+)?_a[iud]$/;
+const wholeTextOnly =
+	/ WHEN (?:(?:old|new)\.turn_storage=0(?: OR )?)+(?= BEGIN)| AND (?:old|new|r)\.turn_storage=0|,turn_storage(?= ON session_transcripts)/g;
 const artifactFreshness = {
 	current:
 		"OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.ended_at IS NULL))",
@@ -56,8 +62,18 @@ export function referenceCatalog(actual: Catalog): Catalog {
 			? undefined
 			: Object.fromEntries(
 					Object.entries(actual.data)
-						.filter(([name]) => !owned.has(name))
+						.filter(([name]) => !owned.has(name) && !name.startsWith(turnIndex))
 						.map(([name, table]) => {
+							if (name === "fts_shard_repairs" || name === "sqlite_sequence")
+								return [
+									name,
+									{
+										...table,
+										rows: table.rows.filter(
+											(row) => !row.some((cell) => String(cell.value).startsWith("session_transcript_turns")),
+										),
+									},
+								];
 							const added = addedColumns.get(name);
 							if (added) {
 								const positions = new Set(added.map((sql) => table.columns.indexOf(sql.split(" ")[1] ?? "")));
@@ -84,12 +100,17 @@ export function referenceCatalog(actual: Catalog): Catalog {
 				(object) =>
 					!owned.has(object.name) &&
 					!owned.has(object.tbl_name) &&
+					!object.name.startsWith(turnIndex) &&
 					!(
 						object.type === "trigger" &&
-						/^(authority_version|org_job_events|session_transcript_turns_restrict)_/.test(object.name)
+						/^(authority_version|org_job_events|session_transcript_turns_restrict|fts_admission_session_transcript_turns_fts)_/.test(
+							object.name,
+						)
 					),
 			)
 			.map((object) => {
+				if (wholeTextTrigger.test(object.name))
+					return { ...object, sql: object.sql?.replaceAll(wholeTextOnly, "") ?? null };
 				if (object.name === "memory_artifacts_head_freshness_au")
 					return {
 						...object,

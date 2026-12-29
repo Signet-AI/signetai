@@ -5,6 +5,7 @@ mod named;
 mod pointers;
 mod telemetry;
 mod transcript;
+mod transcript_search;
 
 use serde::de::DeserializeOwned;
 

@@ -4,6 +4,8 @@ use crate::shard_ops::Step;
 use crate::{Error, Result, Rows, Value};
 
 const PAGE: i64 = 100;
+const IMMEDIATE_PARTS: i64 = 24;
+const IMMEDIATE_BYTES: i64 = 1024 * 1024;
 
 fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
@@ -190,7 +192,7 @@ fn move_member(
             r#"(?i)CREATE VIRTUAL TABLE\s+(?:IF NOT EXISTS\s+)?["`\[]?\w+["`\]]?"#,
         )
         .map_err(|e| Error::Invalid(e.to_string()))?;
-        let content = regex::Regex::new(r",\s*content(?:_rowid)?\s*=\s*'[^']*'")
+        let content = regex::Regex::new(r",\s*content(?:_rowid)?\s*=\s*'[^']+'")
             .map_err(|e| Error::Invalid(e.to_string()))?;
         let schema = name.replace(
             schema,
@@ -293,7 +295,7 @@ fn synchronize(
         return Ok(0);
     }
     let mut updated = 0;
-    for i in (0..rows.len()).take_while(|_| turn.take()) {
+    for i in 0..rows.len() {
         let base = base_name(
             rows.value(i, "base")
                 .and_then(Value::as_str)
@@ -303,8 +305,127 @@ fn synchronize(
             .value(i, "rowid")
             .and_then(Value::as_i64)
             .ok_or_else(|| invalid("invalid_fts_dirty_row"))?;
-        synchronize_row(tx, base, rowid)?;
+        if base == c::TURNS_FTS && rowid < 0 {
+            updated += synchronize_turn_head(tx, -rowid, turn, repair.is_none())?;
+        } else if turn.take() {
+            synchronize_row(tx, base, rowid)?;
+            updated += 1;
+        }
+        if !turn.has_work() {
+            break;
+        }
+    }
+    Ok(updated)
+}
+
+fn turn_parts_after(
+    tx: &mut Tx<'_>,
+    head: i64,
+    revision: i64,
+    part: i64,
+    limit: i64,
+) -> Result<Vec<(i64, i64, i64)>> {
+    let mut parts = Vec::new();
+    for (condition, args) in [
+        (
+            "p.revision=? AND p.id>?",
+            [revision.into(), part.into()].to_vec(),
+        ),
+        ("p.revision>?", [revision.into()].to_vec()),
+    ] {
+        let wanted = limit - i64::try_from(parts.len()).unwrap_or(limit);
+        if wanted < 1 {
+            break;
+        }
+        let mut values: Vec<Value> = vec![head.into()];
+        values.extend(args);
+        values.push(wanted.into());
+        let rows = query(
+            &mut *tx.conn,
+            &format!(
+                "SELECT p.revision,p.id,octet_length(p.content) bytes FROM session_transcripts h CROSS JOIN session_transcript_turns p INDEXED BY idx_session_transcript_turns_revision ON p.agent_id=h.agent_id AND p.session_key=h.session_key WHERE h.rowid=? AND h.turn_storage=1 AND {condition} AND p.revision<=h.turn_revision ORDER BY p.revision,p.id LIMIT ?"
+            ),
+            &values,
+        )?;
+        let error = "invalid_fts_turn_part";
+        let revisions = integers(&rows, "revision", error)?;
+        let ids = integers(&rows, "id", error)?;
+        let bytes = integers(&rows, "bytes", error)?;
+        parts.extend(
+            revisions
+                .into_iter()
+                .zip(ids)
+                .zip(bytes)
+                .map(|((revision, id), bytes)| (revision, id, bytes)),
+        );
+    }
+    Ok(parts)
+}
+
+fn synchronize_turn_head(
+    tx: &mut Tx<'_>,
+    head: i64,
+    turn: &mut RepairTurn,
+    immediate: bool,
+) -> Result<usize> {
+    let state = query(
+        &mut *tx.conn,
+        "SELECT turn_indexed_revision,turn_indexed_part FROM session_transcripts WHERE rowid=? AND turn_storage=1",
+        &[head.into()],
+    )?;
+    let limit = turn.remaining();
+    let parts = if state.is_empty() {
+        Vec::new()
+    } else {
+        turn_parts_after(
+            tx,
+            head,
+            number(&state, "turn_indexed_revision")?,
+            number(&state, "turn_indexed_part")?,
+            if immediate {
+                IMMEDIATE_PARTS + 1
+            } else {
+                limit
+            },
+        )?
+    };
+    let count = i64::try_from(parts.len()).unwrap_or(i64::MAX);
+    let complete = if immediate {
+        let bytes: i64 = parts.iter().map(|(_, _, bytes)| bytes).sum();
+        if count > IMMEDIATE_PARTS.min(limit) || bytes > IMMEDIATE_BYTES {
+            return Ok(0);
+        }
+        true
+    } else {
+        count < limit
+    };
+    let mut done = None;
+    let mut updated = 0;
+    for (revision, id, _) in &parts {
+        if !turn.take() {
+            break;
+        }
+        synchronize_row(tx, c::TURNS_FTS, *id)?;
+        done = Some((*revision, *id));
         updated += 1;
+    }
+    if let Some((revision, id)) = done {
+        run(
+            &mut *tx.conn,
+            "UPDATE session_transcripts SET turn_indexed_revision=?,turn_indexed_part=? WHERE rowid=?",
+            &[revision.into(), id.into(), head.into()],
+        )?;
+    }
+    if complete && updated == parts.len() {
+        run(
+            &mut *tx.conn,
+            "DELETE FROM fts_shard_dirty WHERE base=? AND rowid=?",
+            &[c::TURNS_FTS.into(), (-head).into()],
+        )?;
+        if updated == 0 {
+            turn.take();
+            updated = 1;
+        }
     }
     Ok(updated)
 }
@@ -618,6 +739,9 @@ fn verify_member(tx: &mut Tx<'_>, base: &str, building: i64, rowid: i64) -> Resu
     {
         return Err(failed());
     }
+    if base == c::TURNS_FTS {
+        return Ok(());
+    }
     let indexed = query(
         &mut *tx.conn,
         &format!("SELECT {} FROM {table} WHERE rowid=?", columns.join(",")),
@@ -672,7 +796,7 @@ fn advance(tx: &mut Tx<'_>, base: &str, turn: &mut RepairTurn) -> Result<Step> {
         let (table, _) = c::fts_source(base)?;
         let rows = query(
             &mut *tx.conn,
-            &format!("SELECT rowid FROM {table} WHERE rowid>? ORDER BY rowid LIMIT ?"),
+            &format!("SELECT rowid AS rowid FROM {table} WHERE rowid>? ORDER BY rowid LIMIT ?"),
             &[cursor.into(), limit.into()],
         )?;
         (integers(&rows, "rowid", "invalid_fts_repair_cursor")?, None)
@@ -1007,22 +1131,11 @@ fn purge_agent(tx: &mut Tx<'_>, agent: &str) -> Result<usize> {
             .map(base_name)
             .transpose()?
             .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-        let members = query(
+        run(
             &mut *tx.conn,
-            "SELECT generation,rowid FROM fts_shard_members WHERE partition_id=?",
+            "DELETE FROM fts_shard_members WHERE partition_id=?",
             &[id.into()],
         )?;
-        for j in 0..members.len() {
-            let generation = members
-                .value(j, "generation")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-            let rowid = members
-                .value(j, "rowid")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-            remove(tx, base, generation, rowid)?;
-        }
         drop_partition(tx, base, id)?;
     }
     Ok(keys.len())
