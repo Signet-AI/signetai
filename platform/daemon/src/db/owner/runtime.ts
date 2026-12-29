@@ -54,8 +54,8 @@ import type {
 	SessionTranscriptWriteInput,
 	writeSessionTranscriptRow,
 } from "../../transcripts/store/session-transcripts";
-import { purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
-import { commitTranscriptImportBatchInTx, purgeTranscriptImportSourceInTx } from "../../transcripts/import/commit";
+import { purgeSourceBatchInTx } from "../../sources/lifecycle/purge-tx";
+import { commitTranscriptImportBatchInTx } from "../../transcripts/import/commit";
 import { applyVectorRepairBatch } from "../../embeddings/vectors/repair-owner";
 import { MigrationControlBoundary } from "../maintenance/workspace-writer-barrier";
 import { requireWriteProject } from "../../memory/write-project";
@@ -301,12 +301,8 @@ async function executeInlineOwnerRequest(
 	}
 	if (request.kind === "source_purge")
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
-			const input = request.input;
-			const sourceInput = { sourceId: input.sourceId, agentId: input.agentId };
-			const purged = purgeSourceOwnedRowsInTx(db as never, sourceInput);
-			return {
-				purged: purged + purgeTranscriptImportSourceInTx(db as never, input.agentId, input.sourceId),
-			};
+			if (!("exec" in db)) throw new Error("Source purge requires owner write access");
+			return purgeSourceBatchInTx(db, request.input);
 		});
 	if (request.kind === "reflection_generate") {
 		const { txCreateDailyReflections } = await import("../../workers/reflection-owner");
@@ -998,9 +994,9 @@ export async function dbOwnerTranscriptBulkCommit(
 export async function dbOwnerSourcePurge(
 	input: DbOwnerSourcePurge,
 	options: DbOwnerSqlOptions,
-): Promise<{ readonly purged: number }> {
+): Promise<ReturnType<typeof purgeSourceBatchInTx>> {
 	const owner = await getDbOwner();
-	return await submitWithAdmission<{ readonly purged: number }>(
+	return await submitWithAdmission<ReturnType<typeof purgeSourceBatchInTx>>(
 		owner,
 		{ kind: "source_purge", input },
 		{ ...options, lane: options.lane ?? "write" },

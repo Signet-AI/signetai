@@ -97,9 +97,9 @@ import {
 	indexSourceArtifactStructureInTx,
 	purgeSourceArtifactStructureInTx,
 } from "../../sources/lifecycle/artifact-graph";
-import { purgeSourceOwnedRowsInTx } from "../../sources/lifecycle/purge-tx";
+import { purgeSourceBatchInTx } from "../../sources/lifecycle/purge-tx";
 import { applySourceSnapshotImportInTx } from "../../sources/lifecycle/snapshots";
-import { commitTranscriptImportBatchInTx, purgeTranscriptImportSourceInTx } from "../../transcripts/import/commit";
+import { commitTranscriptImportBatchInTx } from "../../transcripts/import/commit";
 import { applyVectorRepairBatch, VectorRepairAbortError } from "../../embeddings/vectors/repair-owner";
 
 interface SqliteRunResult {
@@ -2010,14 +2010,9 @@ export function runDbOwnerWorker(): void {
 		if (job.request.kind === "source_purge") {
 			db.exec("BEGIN IMMEDIATE");
 			try {
-				const input = job.request.input;
-				const purged = purgeSourceOwnedRowsInTx(db as never, {
-					sourceId: input.sourceId,
-					agentId: input.agentId,
-				});
-				const transcriptPurged = purgeTranscriptImportSourceInTx(db as never, input.agentId, input.sourceId);
+				const result = purgeSourceBatchInTx(db, job.request.input);
 				commit(context);
-				return { purged: purged + transcriptPurged };
+				return result;
 			} catch (error) {
 				rollbackActiveTransaction(db, error);
 				throw error;

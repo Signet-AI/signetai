@@ -251,6 +251,7 @@ describe("transcript import invariants", () => {
 				);
 				CREATE TABLE session_transcripts (
 					session_key TEXT NOT NULL, agent_id TEXT NOT NULL, source_id TEXT NOT NULL,
+					turn_storage INTEGER NOT NULL DEFAULT 0, compartment_id INTEGER,
 					PRIMARY KEY (agent_id, session_key)
 				);
 				CREATE TABLE transcript_import_conversations (
@@ -301,59 +302,46 @@ describe("transcript import invariants", () => {
 		}
 	});
 	test("purge transfers duplicate ownership and permits lossless reimport", () => {
-		const db = new Database(":memory:");
-		uploadTables(db);
+		const db = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		try {
-			db.exec(`
-				CREATE TABLE source_import_jobs (
-					id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, state TEXT NOT NULL,
-					generation INTEGER NOT NULL, control_request TEXT,
-					lease_token TEXT, lease_expires_at TEXT, updated_at TEXT
-				);
-				CREATE TABLE source_import_chunks (file_id TEXT NOT NULL,agent_id TEXT NOT NULL);
-                CREATE TABLE source_import_files (
-					id TEXT PRIMARY KEY, job_id TEXT NOT NULL, source_id TEXT NOT NULL,
-					agent_id TEXT NOT NULL
-				);
-				CREATE TABLE source_import_records (
-					id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, external_identity TEXT NOT NULL,
-					source_id TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL
-				);
-				CREATE TABLE session_transcripts (
-					session_key TEXT NOT NULL, content TEXT NOT NULL, harness TEXT,
-					project TEXT, agent_id TEXT NOT NULL, created_at TEXT NOT NULL,
-					updated_at TEXT, completed_at TEXT, content_hash TEXT,
-					source_id TEXT, source_record_id TEXT, source_meta_json TEXT,
-					PRIMARY KEY (agent_id, session_key)
-				);
-				CREATE TABLE transcript_import_conversations (
-					agent_id TEXT NOT NULL, external_identity TEXT NOT NULL,
-					canonical_key TEXT NOT NULL, conversation_fingerprint TEXT NOT NULL,
-					canonical_id TEXT NOT NULL, owner_source_id TEXT NOT NULL,
-					owner_record_id TEXT NOT NULL, state TEXT NOT NULL,
-					content_hash TEXT NOT NULL, harness TEXT NOT NULL, timestamp TEXT NOT NULL,
-					updated_at TEXT,
-					PRIMARY KEY (agent_id, external_identity)
-				);
-			`);
+			db.exec(`INSERT INTO source_import_jobs(id,kind,agent_id,schema_id,adapter_version,state) VALUES ('job','import','agent-a','signet-export-v1',1,'completed');
+				INSERT INTO source_import_files(id,job_id,source_id,agent_id,ordinal,name,managed_path,state)
+				VALUES ('file-a','job','source-a','agent-a',0,'a','a','completed'), ('file-b','job','source-b','agent-a',1,'b','b','completed');`);
 			const first = buildCompletedTranscriptCommit(record("agent-a"), {
+				author: { userId: null, credential: "local" },
 				agentId: "agent-a",
 				sourceId: "source-a",
 				sourceRecordId: "record-a",
 			});
 			const second = buildCompletedTranscriptCommit(record("agent-a"), {
+				author: { userId: null, credential: "local" },
 				agentId: "agent-a",
 				sourceId: "source-b",
 				sourceRecordId: "record-b",
 			});
-			expect(commitCompletedTranscriptBatchInTx(db as never, [first])[0]?.outcome).toBe("imported");
-			db.prepare(
-				"INSERT INTO source_import_records (id,agent_id,external_identity,source_id,status,updated_at) VALUES (?,?,?,?,?,?)",
-			).run("record-a", "agent-a", first.externalIdentity, "source-a", "imported", "2026-01-01T00:00:00Z");
-			expect(commitCompletedTranscriptBatchInTx(db as never, [second])[0]?.outcome).toBe("duplicate");
-			db.prepare(
-				"INSERT INTO source_import_records (id,agent_id,external_identity,source_id,status,updated_at) VALUES (?,?,?,?,?,?)",
-			).run("record-b", "agent-a", second.externalIdentity, "source-b", "duplicate", "2026-01-01T00:00:01Z");
+			expect(commitCompletedTranscriptBatchInTx(db, [first])[0]?.outcome).toBe("imported");
+			const saveRecord = db.prepare(
+				"INSERT INTO source_import_records (id,job_id,file_id,agent_id,external_identity,source_id,ordinal,line_number,byte_offset,byte_length,raw_hash,canonical_key,status,updated_at) VALUES (?,'job',?,'agent-a',?,?,0,1,0,1,'hash',?,?,?)",
+			);
+			saveRecord.run(
+				"record-a",
+				"file-a",
+				first.externalIdentity,
+				"source-a",
+				first.canonicalKey,
+				"imported",
+				"2026-01-01T00:00:00Z",
+			);
+			expect(commitCompletedTranscriptBatchInTx(db, [second])[0]?.outcome).toBe("duplicate");
+			saveRecord.run(
+				"record-b",
+				"file-b",
+				second.externalIdentity,
+				"source-b",
+				first.canonicalKey,
+				"duplicate",
+				"2026-01-01T00:00:01Z",
+			);
 
 			purgeTranscriptImportSourceInTx(db as never, "agent-a", "source-a");
 			expect(

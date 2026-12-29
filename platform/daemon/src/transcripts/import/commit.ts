@@ -10,6 +10,8 @@ import { auditAuthoredWriteInTx, type WriteAuthor } from "../../auth/audit-owner
 import { prepareTypedStatement, type WriteDb } from "../../db/owner/accessor";
 import type { DbOwnerTranscriptBulkCommit } from "../../db/owner/protocol";
 import { admitSessionTranscriptInDb, filterTranscriptMessagesInDb } from "../store/session-transcripts";
+import { isTranscriptReadDb } from "../store/transcript-reader";
+import { deleteTurnRows } from "../store/turn-rows";
 import {
 	canonicalTranscriptIdentity,
 	externalIdentityFingerprint,
@@ -581,6 +583,29 @@ export function commitCompletedTranscriptBatchInTx(
 	return results;
 }
 
+function transcriptImportConversationsRemain(db: WriteDb, agentId: string | undefined, sourceId: string): boolean {
+	return Boolean(
+		db
+			.prepare(
+				`SELECT 1 FROM transcript_import_conversations WHERE ${agentId === undefined ? "" : "agent_id = ? AND "}owner_source_id = ? AND state != 'removed' LIMIT 1`,
+			)
+			.get(...(agentId === undefined ? [sourceId] : [agentId, sourceId])),
+	);
+}
+
+export function transcriptImportSourceRemains(db: WriteDb, agentId: string | undefined, sourceId: string): boolean {
+	return (
+		transcriptImportConversationsRemain(db, agentId, sourceId) ||
+		Boolean(
+			db
+				.prepare(
+					`SELECT 1 FROM source_import_files WHERE source_id = ? ${agentId === undefined ? "" : "AND agent_id = ?"} LIMIT 1`,
+				)
+				.get(sourceId, ...(agentId === undefined ? [] : [agentId])),
+		)
+	);
+}
+
 export function purgeTranscriptImportSourceInTx(db: WriteDb, agentId: string | undefined, sourceId: string): number {
 	const active = db
 		.prepare(
@@ -611,16 +636,23 @@ export function purgeTranscriptImportSourceInTx(db: WriteDb, agentId: string | u
 		.prepare("SELECT 1 FROM pragma_table_info('transcript_import_conversations') WHERE name='compartment_id'")
 		.get();
 	for (const conversation of conversations) {
-		const replacement = db
-			.prepare(
-				`SELECT id, source_id FROM source_import_records WHERE agent_id = ? AND external_identity = ? ${partitioned ? "AND canonical_key = ?" : ""} AND source_id != ? AND status IN ('imported','duplicate') ORDER BY CASE status WHEN 'imported' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`,
-			)
-			.get(
-				conversation.agent_id,
-				conversation.external_identity,
-				...(partitioned ? [conversation.canonical_key] : []),
-				sourceId,
-			) as { id: string; source_id: string } | undefined;
+		const owned = prepareTypedStatement<{ turn_storage: number; compartment_id: number | null }>(
+			db,
+			"SELECT turn_storage,compartment_id FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND source_id = ?",
+		).get(conversation.agent_id, conversation.canonical_key, sourceId);
+		const replacement =
+			owned?.turn_storage === 2
+				? undefined
+				: (db
+						.prepare(
+							`SELECT id, source_id FROM source_import_records WHERE agent_id = ? AND external_identity = ? ${partitioned ? "AND canonical_key = ?" : ""} AND source_id != ? AND status IN ('imported','duplicate') ORDER BY CASE status WHEN 'imported' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`,
+						)
+						.get(
+							conversation.agent_id,
+							conversation.external_identity,
+							...(partitioned ? [conversation.canonical_key] : []),
+							sourceId,
+						) as { id: string; source_id: string } | undefined);
 		if (replacement) {
 			changed += Number(
 				db
@@ -637,16 +669,28 @@ export function purgeTranscriptImportSourceInTx(db: WriteDb, agentId: string | u
 				replacement.id,
 			);
 		} else {
-			const owned = db
-				.prepare("SELECT 1 FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND source_id = ?")
-				.get(conversation.agent_id, conversation.canonical_key, sourceId);
 			if (owned) {
 				const detached = detachHookUploadSessionBatchInTx(db, conversation.agent_id, conversation.canonical_key);
 				changed += detached.removed;
 				if (detached.pending) continue;
-				changed += db
-					.prepare("DELETE FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND source_id = ?")
-					.run(conversation.agent_id, conversation.canonical_key, sourceId).changes;
+				if (owned.turn_storage === 0) {
+					changed += prepareTypedStatement<{ session_key: string }>(
+						db,
+						"DELETE FROM session_transcripts WHERE agent_id = ? AND session_key = ? AND source_id = ? RETURNING session_key",
+					).all(conversation.agent_id, conversation.canonical_key, sourceId).length;
+				} else {
+					if (!isTranscriptReadDb(db))
+						throw new Error("Transcript source deletion requires the DB owner's transaction");
+					if (
+						deleteTurnRows(db, {
+							agentId: conversation.agent_id,
+							sessionKey: conversation.canonical_key,
+							compartmentId: owned.compartment_id,
+						})
+					)
+						return changed;
+					changed++;
+				}
 			}
 			const purged = purgeHookUploadSessionBatchInTx(db, conversation.agent_id, conversation.canonical_key);
 			changed += purged.removed;
@@ -662,12 +706,7 @@ export function purgeTranscriptImportSourceInTx(db: WriteDb, agentId: string | u
 	}
 	const scoped = agentId === undefined ? [sourceId] : [agentId, sourceId];
 	const predicate = agentId === undefined ? "source_id = ?" : "agent_id = ? AND source_id = ?";
-	const remaining = db
-		.prepare(
-			`SELECT 1 FROM transcript_import_conversations WHERE ${agentId === undefined ? "" : "agent_id = ? AND "}owner_source_id = ? AND state != 'removed' LIMIT 1`,
-		)
-		.get(...scoped);
-	if (remaining) return changed;
+	if (transcriptImportConversationsRemain(db, agentId, sourceId)) return changed;
 	changed += db
 		.prepare(
 			`DELETE FROM source_import_records WHERE id IN (SELECT id FROM source_import_records WHERE ${predicate} LIMIT 25)`,
