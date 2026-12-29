@@ -83,10 +83,6 @@ const principalProjects: Readonly<Record<string, string>> = {
 	"http/routes/utils.ts": "resolveWriteProject",
 };
 
-const sourceProjects: Readonly<Record<string, string>> = {
-	"ontology/proposals/proposals.ts": "Dreaming attribute projections are agent-level ontology rows",
-};
-
 interface SqlText {
 	readonly line: number;
 	readonly prepared: string;
@@ -409,8 +405,13 @@ describe("memory-creating write route inventory", () => {
 		expect(filesMatching(sources, /\bfromPrincipal\b/)).toEqual(
 			[...Object.keys(principalProjects), "memory/write-project.ts"].sort(),
 		);
-		expect(filesMatching(sources, /\bfromSource\b/)).toEqual(
-			[...Object.keys(sourceProjects), "memory/write-project.ts"].sort(),
+		expect(filesMatching(sources, /\bfromSource\b/)).toEqual(["memory/write-project.ts"]);
+		const proposals = sources.get("ontology/proposals/proposals.ts") ?? "";
+		expect(filesMatching(sources, /domainParentCall\(\s*db,\s*"memory\.insert",/)).toContain(
+			"ontology/proposals/proposals.ts",
+		);
+		expect(proposals).toMatch(
+			/domainParentCall\(\s*db,\s*"memory\.insert",\s*\{[^;]+?scope: \{ agentId: input\.agentId, project: null, compartmentId: null, sessionKey: null \}/,
 		);
 		const utils = sources.get("http/routes/utils.ts") ?? "";
 		expect(utils.match(/\bfromPrincipal\b/g)?.length).toBe(1);
