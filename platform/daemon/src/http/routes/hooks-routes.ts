@@ -17,6 +17,7 @@ import {
 } from "./hook-upload-routes";
 import { withStopAdmission } from "../hooks/stop-admission";
 import { existsSync } from "node:fs";
+import { posix } from "node:path";
 import { emptyHookRecallResponse, hashPromptContext, withHookRecallCompat } from "@signet/core";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -86,7 +87,7 @@ import {
 	waitForDirectMessageWake,
 	wasWokenSince,
 } from "../../agents/cross-agent/wake";
-import { getDbAccessor, type ReadDb } from "../../db/owner/accessor";
+import { getDbAccessor } from "../../db/owner/accessor";
 import { isDbOwnerUnavailable } from "../../db/owner/client";
 import { fetchEmbedding } from "../../inference/embeddings/fetch";
 import type { EmbeddingRole } from "../../embeddings/index/profile";
@@ -133,7 +134,7 @@ import { effectiveRecallLimit, recordRecallAttempt, recordRecallOutcome } from "
 import { respondInvalid, respondOutcome } from "../server/outcome";
 import { jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
-import { isNoiseSession } from "../../sessions/noise";
+import { isNoiseSession, isTempProject } from "../../sessions/noise";
 import { advanceRecallContextEpochAsync } from "../../recall/context/session-recall-dedupe";
 import { recallSessionKey } from "../../sessions/start-state";
 import {
@@ -153,7 +154,9 @@ import {
 import { updateTranscriptLifecycle } from "../../transcripts/store/lifecycle";
 import {
 	commitCompactionSummary,
+	readStoredSessionScopesAsync,
 	readTranscriptCaptureJobScopeAsync,
+	storedSessionScopeKey,
 } from "../../transcripts/store/session-transcripts";
 import { ensureAgentRegistered } from "../../agents/identity/agent-id";
 import { reportSkillInvocation } from "../../transcripts/capture/skill-invocations";
@@ -1691,27 +1694,20 @@ function registerCompactionComplete(app: Hono): void {
 			}
 
 			const now = new Date().toISOString();
-			const transcriptRow = body.sessionKey
-				? // @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-					getDbAccessor().withReadDb(
-						(db: ReadDb) =>
-							db
-								.prepare(
-									`SELECT project
-									 FROM session_transcripts
-									 WHERE session_key = ? AND agent_id = ?`,
-								)
-								.get(body.sessionKey, agentId) as { project: string | null } | undefined,
-						"db:hooks.session-transcript.project.read",
-					)
-				: undefined;
-			const requestedProject = transcriptRow?.project ?? compactionBinding.project;
-			const scopedProject = resolveWriteProject(c, requestedProject ?? undefined);
+			const ref = { sessionKey: body.sessionKey ?? "", agentId };
+			const stored = (await readStoredSessionScopesAsync([ref])).get(storedSessionScopeKey(ref));
+			const cwd = parseOptionalString(body.cwd);
+			const requestedProject = stored?.project ?? compactionBinding.project;
+			const assignedProject = resolveWriteProject(c, requestedProject ?? undefined);
+			const unassigned = assignedProject.error === undefined && assignedProject.project.value === null;
+			const live = body.sessionKey ? getAgentPresenceForSessionAgent(body.sessionKey, agentId) : null;
+			const fallback = live?.project ?? (cwd && posix.normalize(cwd));
+			const scopedProject =
+				unassigned && fallback && !isTempProject(`${fallback}/`) ? resolveWriteProject(c, fallback) : assignedProject;
 			if (scopedProject.error !== undefined) {
 				return c.json({ error: scopedProject.error }, 403);
 			}
 			const project = scopedProject.project.value;
-			const cwd = parseOptionalString(body.cwd);
 
 			const sessionId = body.sessionKey ?? `compaction:${now}`;
 			const noise = isNoiseSession({
