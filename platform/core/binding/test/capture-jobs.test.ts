@@ -134,6 +134,46 @@ test("native speaker conflict removes the foreign turn but preserves its generat
 	}
 });
 
+test("local prompts without a project inherit only their own transcript's project", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		const scope = { ...header.target.scope, project: null };
+		const insert = db.prepare(
+			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,project,created_at,updated_at) VALUES (?,?,'existing','codex',?,?,?)",
+		);
+		insert.run(scope.agentId, "session", "/stored", now, now);
+		insert.run("peer", "session", "/peer", now, now);
+		insert.run("peer", "peer-only", "/peer", now, now);
+		for (const [sessionKey, project, stored] of [
+			["session", null, "/stored"],
+			["session", "/explicit", "/explicit"],
+			["peer-only", null, null],
+		] as const) {
+			const receipt = domainCall(handle, "capture.recordLivePrompt", {
+				...header,
+				requestId: `capture-project:${sessionKey}:${project}`,
+				target: { kind: "agent", scope: { ...scope, sessionKey, project } },
+				input: {
+					input: {
+						author: { userId: null, credential: "local" },
+						basePath: "/scratch",
+						harness: "codex",
+						userMessage: "next",
+					},
+				},
+			});
+			if (!receipt) throw new Error("Expected an admitted prompt");
+			expect(db.prepare("SELECT agent_id,project FROM transcript_capture_jobs WHERE id=?").get(receipt.id)).toEqual({
+				agent_id: scope.agentId,
+				project: stored,
+			});
+		}
+	} finally {
+		handle.close();
+	}
+});
+
 test("a capture plan with no speaker conflict writes no receipt", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {

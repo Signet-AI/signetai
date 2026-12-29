@@ -1270,12 +1270,28 @@ fn record_prompt(
     permit: &Permit,
     payload: &RecordLivePromptPayload,
 ) -> Result<Option<LiveCaptureAdmission>> {
-    let scope = permit.scope()?;
+    let mut scope = permit.scope()?.clone();
     let at = permit.now();
-    if !live_session_open(tx, scope, at)? {
+    if !live_session_open(tx, &scope, at)? {
         return Ok(None);
     }
-    promote_agent(tx, &scope.agent_id, Some(scope), at, 32)?;
+    if scope.project.is_none()
+        && scope.compartment_id.is_none()
+        && permit
+            .principal()
+            .is_some_and(|principal| principal.local() && !principal.organization_mode())
+    {
+        let rows = tx.query(
+            "SELECT project FROM session_transcripts WHERE agent_id=?1 AND session_key=?2
+             AND compartment_id IS NULL AND speaker_user_id IS NULL",
+            Params::Positional(&[scope.agent_id.as_str().into(), live_session(&scope)?.into()]),
+        )?;
+        scope.project = rows
+            .first("project")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+    }
+    promote_agent(tx, &scope.agent_id, Some(&scope), at, 32)?;
     let input = &payload.input;
     let mut turns = Vec::with_capacity(2);
     let mut transcript = String::new();
@@ -1292,7 +1308,8 @@ fn record_prompt(
     transcript.push_str(&input.user_message);
     let outcome = store_live_capture(
         tx,
-        permit,
+        &scope,
+        at,
         LiveCaptureRecord {
             author: &input.author,
             harness: &input.harness,
@@ -1342,7 +1359,8 @@ fn record_prepared_live_capture(
         .collect();
     store_live_capture(
         tx,
-        permit,
+        permit.scope()?,
+        permit.now(),
         LiveCaptureRecord {
             author: &input.author,
             harness: &input.harness,
@@ -1366,7 +1384,8 @@ struct LiveCaptureRecord<'a> {
 
 fn store_live_capture(
     tx: &mut Tx<'_>,
-    permit: &Permit,
+    scope: &DomainScope,
+    at: &str,
     record: LiveCaptureRecord<'_>,
 ) -> Result<PreparedLiveCaptureAdmission> {
     let LiveCaptureRecord {
@@ -1377,9 +1396,7 @@ fn store_live_capture(
         mut turns,
         mut transcript,
     } = record;
-    let scope = permit.scope()?;
     let session = live_session(scope)?;
-    let at = permit.now();
     let mut raw =
         serde_json::json!({"schema":"signet.live-turns.v1","author":author,"turns":turns})
             .to_string();
