@@ -1,3 +1,4 @@
+import type { HeadCommit } from "@signet/core-binding";
 import { type ReadScope, requireReadScope } from "@signet/core";
 import { getDbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
@@ -62,6 +63,25 @@ export type MemoryHeadResult = {
 	readonly changedIds?: readonly string[];
 };
 export type MemoryHeadCommitInput = Extract<MemoryHeadRequest, { action: "commit" }>["input"];
+export function nativeHeadInput(input: MemoryHeadCommitInput): HeadCommit {
+	return {
+		passId: input.passId,
+		entries: input.entries.map(({ entryId, text, support }) => ({
+			entryId,
+			text,
+			support: support.map((item) => ({
+				source_ref:
+					typeof item.source_ref === "string"
+						? item.source_ref
+						: typeof item.sourceRef === "string"
+							? item.sourceRef
+							: "",
+				quote: typeof item.quote === "string" ? item.quote : "",
+			})),
+		})),
+	};
+}
+
 export interface MemoryHeadCommitter {
 	read(agentId: string, passId?: string): Promise<Record<string, unknown>>;
 	commit(input: MemoryHeadCommitInput): Promise<MemoryHeadResult>;

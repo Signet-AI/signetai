@@ -23,6 +23,7 @@ import {
 	ownerOrphaned,
 	type Connection,
 	type CoreHandle,
+	type HeadInspection,
 	type MaintenanceCommand,
 	type DomainCommand,
 	type OwnerAdmission,
@@ -958,13 +959,8 @@ export function runDbOwnerWorker(): void {
 		}, context);
 		if (request.input.mode === "incremental-content") {
 			try {
-				const { executeMemoryHead } = await import("../../dreaming/head/owner");
-				const publication = withBusyRetry(() =>
-					executeMemoryHead(db, dirname(dirname(ownerDbPath)), {
-						action: "publish",
-						agentId: request.input.agentId,
-					}),
-				);
+				const { publishMemoryHead } = await import("../../dreaming/head/owner");
+				const publication = publishMemoryHead(db, coreHandle, dirname(dirname(ownerDbPath)), request.input.agentId);
 				if (publication.publication === "pending") {
 					console.warn(
 						`Dreaming pass ${request.input.passId} completed; MEMORY.md projection remains pending for agent ${request.input.agentId}`,
@@ -1785,13 +1781,32 @@ export function runDbOwnerWorker(): void {
 			return db.prepare("SELECT 1").get();
 		}
 		if (job.request.kind === "memory_head") {
-			const { executeMemoryHead, requireMemoryHeadAgentId } = await import("../../dreaming/head/owner");
+			const {
+				headReader,
+				headTarget,
+				memoryHeadInputError,
+				publishMemoryHead,
+				requireMemoryHeadAgentId,
+				nativeHeadCommitCommand,
+			} = await import("../../dreaming/head/owner");
 			const request = job.request.request;
 			if (request.action === "inspect") {
 				requireMemoryHeadAgentId(request.agentId);
 				if (Buffer.byteLength(request.content) > 262144) throw new Error("Memory file exceeds inspection budget");
 				const scope = requireReadScope(request.readScope);
 				if (scope.inFlightUserId === "") throw new Error("In-flight reader identity required");
+				const inspect = () =>
+					coreCall<{
+						readonly result: HeadInspection;
+						readonly dependencies: readonly (readonly [string, string])[];
+					}>(coreConnection, "head.inspectOwnerProjection", {
+						agentId: request.agentId,
+						content: request.content,
+						reach: scope.reach,
+						compartments: scope.compartments === "all" ? null : scope.compartments,
+						projects: scope.projects,
+						inFlightUserId: scope.inFlightUserId ?? null,
+					});
 				const version = db.prepare("PRAGMA data_version").get()?.data_version;
 				if (version !== headDataVersion) {
 					scopedHeads.clear();
@@ -1806,7 +1821,7 @@ export function runDbOwnerWorker(): void {
 				let classificationScope = "";
 				if (inFlightUserId !== undefined) {
 					const scopeKey = JSON.stringify([request.agentId, inFlightUserId, epoch]);
-					if (Buffer.byteLength(scopeKey) > 512) return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+					if (Buffer.byteLength(scopeKey) > 512) return inspect().result;
 					const known = headClassificationScopes.get(scopeKey);
 					if (known !== undefined) classificationScope = known;
 					else {
@@ -1819,7 +1834,7 @@ export function runDbOwnerWorker(): void {
 							blocked.length > 128 ||
 							blocked.some((row) => typeof row.id !== "string" || Buffer.byteLength(row.id) > 128)
 						)
-							return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+							return inspect().result;
 						classificationScope =
 							blocked.length === 0 ? "" : createHash("sha256").update(JSON.stringify(blocked)).digest("hex");
 						if (headClassificationScopes.size >= 2048) headClassificationScopes.clear();
@@ -1832,14 +1847,14 @@ export function runDbOwnerWorker(): void {
 				const fence = JSON.stringify([head, epoch, createHash("sha256").update(request.content).digest("hex")]);
 				const cached = scopedHeads.get(key, fence);
 				if (cached !== undefined) return cached;
-				const dependencies = new Set<string>();
-				const result = executeMemoryHead(db, dirname(dirname(ownerDbPath)), request, dependencies);
+				const { result, dependencies } = inspect();
 				if (
 					result.generated === true &&
 					(result.status === "current" || result.status === "stale") &&
 					(typeof result.content === "string" || result.content === null) &&
-					dependencies.size <= 12800 &&
-					[...dependencies].reduce((bytes, value) => bytes + Buffer.byteLength(value), 0) <= 262144 &&
+					dependencies.length <= 12800 &&
+					dependencies.reduce((bytes, [kind, id]) => bytes + Buffer.byteLength(JSON.stringify([kind, id, null])), 0) <=
+						262144 &&
 					Buffer.byteLength(JSON.stringify(scope)) <= 32768 &&
 					scope.projects === null
 				) {
@@ -1855,20 +1870,12 @@ export function runDbOwnerWorker(): void {
 									"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id) VALUES(?,?,'head',?)",
 								)
 								.run(key, request.agentId, request.agentId);
-							for (const reference of dependencies) {
-								const dependency: unknown = JSON.parse(reference);
-								if (
-									!Array.isArray(dependency) ||
-									typeof dependency[0] !== "string" ||
-									typeof dependency[1] !== "string" ||
-									!(dependency[2] === null || typeof dependency[2] === "number")
-								)
-									throw new Error("Invalid scoped head dependency");
+							for (const [kind, id] of dependencies) {
 								coreConnection
 									.prepare(
 										"INSERT INTO temp.signet_head_dependencies(cache_key,agent_id,kind,source_id,compartment_id) VALUES(?,?,?,?,?)",
 									)
-									.run(key, request.agentId, dependency[0], dependency[1], dependency[2]);
+									.run(key, request.agentId, kind, id, null);
 							}
 						});
 					} catch (error) {
@@ -1878,9 +1885,32 @@ export function runDbOwnerWorker(): void {
 				}
 				return result;
 			}
-			if (request.action === "read") return executeMemoryHead(db, dirname(dirname(ownerDbPath)), request);
+			const root = dirname(dirname(ownerDbPath));
+			const now = new Date().toISOString();
+			if (request.action === "read") {
+				const target = headTarget(request.agentId);
+				return domainCall(coreHandle, "head.read", {
+					reader: headReader(target.agentId, now),
+					target,
+					input: { passId: request.passId ?? null },
+				});
+			}
 			if (job.lane !== "write") throw new Error("Memory head mutation requires the write lane");
-			return withBusyRetry(() => executeMemoryHead(db, dirname(dirname(ownerDbPath)), request), context);
+			if (request.action === "publish") {
+				const result = publishMemoryHead(db, coreHandle, root, request.agentId);
+				context.committed = result.publication === "completed";
+				return result;
+			}
+			if (request.action !== "commit") throw new Error("Unsupported memory head action");
+			const command = nativeHeadCommitCommand(db, request.input, `${authorityInstance}:${job.id}`, now);
+			const committed = domainCall(coreHandle, command.op, command.payload, ownerAdmission(command, job));
+			context.committed = true;
+			if (committed.code === "INVALID_HEAD") return { ...committed, ...memoryHeadInputError(request.input) };
+			if (committed.code !== "COMMITTED" || command.payload.target.scope.compartmentId !== null) return committed;
+			const publication = publishMemoryHead(db, coreHandle, root, request.input.agentId, committed.revision);
+			return publication.ok
+				? committed
+				: { ...committed, ok: false, code: "PUBLICATION_PENDING", error: publication.publicationError };
 		}
 		if (job.request.kind === "transaction") return executeTransaction(job.request.transaction.statements, context);
 		if (job.request.kind === "batch")

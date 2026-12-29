@@ -1,5 +1,5 @@
-import { constants as fsConstants } from "node:fs";
-import { lstat, open, opendir, rename, rm, rmdir } from "node:fs/promises";
+import { constants as fsConstants, type BigIntStats } from "node:fs";
+import { lstat, open, opendir, rename, rm, rmdir, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import { createRequire } from "node:module";
@@ -302,6 +302,81 @@ export async function removeContainedTranscriptPath(
 		await closeQuietly(parent);
 	}
 }
+export async function withRetainedDirectory<T>(
+	root: string,
+	candidate: string,
+	run: (directory: {
+		entries(): AsyncIterable<string>;
+		open(name: string): Promise<FileHandle>;
+		unlink(name: string, expected: BigIntStats, beforeUnlink: () => void): Promise<void>;
+		sync(): Promise<void>;
+	}) => Promise<T>,
+): Promise<T> {
+	const parts = containedParts(root, candidate, true);
+	const parent = await openContainedDirectory(root, parts);
+	const checked = (name: string) => {
+		if (!name || [".", ".."].includes(name) || /[\\/\0]/.test(name))
+			throw new UnsafeManagedTranscriptPathError("expected a single contained filename");
+		return name;
+	};
+	try {
+		return await run({
+			async *entries() {
+				const api = loadDarwinFileSystem();
+				if (process.platform === "darwin") {
+					if (!api) throw new Error("Darwin descriptor filesystem unavailable");
+					yield* readDarwinDirectory(parent.fd, api);
+				} else {
+					const entries = await opendir(descriptorPath(parent.fd));
+					for await (const entry of entries) yield entry.name;
+				}
+			},
+			open: (name) =>
+				openContainedChild(parent, checked(name), fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | NOFOLLOW),
+			async unlink(name, expected, beforeUnlink) {
+				checked(name);
+				const current = await openContainedDirectory(root, parts);
+				try {
+					const [original, resolved] = await Promise.all([
+						parent.stat({ bigint: true }),
+						current.stat({ bigint: true }),
+					]);
+					if (original.dev !== resolved.dev || original.ino !== resolved.ino)
+						throw new UnsafeManagedTranscriptPathError("managed directory changed during inspection");
+				} finally {
+					await current.close();
+				}
+				const file = await openContainedChild(parent, name, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | NOFOLLOW);
+				try {
+					const actual = await file.stat({ bigint: true });
+					if (
+						!actual.isFile() ||
+						actual.dev !== expected.dev ||
+						actual.ino !== expected.ino ||
+						actual.ctimeNs !== expected.ctimeNs
+					)
+						throw new UnsafeManagedTranscriptPathError("managed file changed during inspection");
+					beforeUnlink();
+					const api = loadDarwinFileSystem();
+					if (process.platform === "darwin") {
+						if (!api) throw new Error("Darwin descriptor filesystem unavailable");
+						const { ptr } = requireFfi("bun:ffi");
+						if (api.symbols.unlinkat(parent.fd, ptr(Buffer.from(`${name}\0`)), 0) < 0)
+							throw darwinError("unlinkat", api);
+					} else {
+						await unlink(descriptorPath(parent.fd, name));
+					}
+				} finally {
+					await file.close();
+				}
+			},
+			sync: () => parent.sync(),
+		});
+	} finally {
+		await parent.close();
+	}
+}
+
 export async function* iterateContainedTranscriptDirectory(root: string, candidate: string): AsyncGenerator<string> {
 	const directory = await openContainedDirectory(root, containedParts(root, candidate, true));
 	try {
