@@ -262,7 +262,7 @@ In an organization, these routes replace the local
 | POST | `/api/agents` | Admin, or member with `modify` | `{ name, kind: "personal" \| "team", ownerGroupId?, newTeam?: { name, description? } }`. Returns `201`. The credential must be unrestricted. See below. |
 | PATCH | `/api/agents/:id` | Admin, or the owner for some fields | `{ name?, ownerUserId?, ownerGroupId?, archived? }`. A non-admin with `modify` can only rename their own personal agent, and only while it is not archived. |
 | DELETE | `/api/agents/:id` | | Always `409 org_policy`. Archive with `PATCH`, then purge. |
-| POST | `/api/org/agents/:id/purge` | Unrestricted admin session | Empty body. The agent must be archived and not the organization agent. Returns `202 { jobId }` after the write fence is durable. Poll `GET /api/org/jobs/:id` until `complete`. A retry by the job's creator resumes an `incomplete` native purge under the same job ID. |
+| POST | `/api/org/agents/:id/purge` | Unrestricted admin session | Empty body. The agent must be archived and not the organization agent. Returns `202 { jobId }` after the write fence is durable. Poll `GET /api/org/jobs/:id` until `complete`. Any unrestricted administrator can resume an `incomplete` purge under the same job ID. |
 | GET | `/api/org/agents/legacy` | Admin | Agents from before the claim that have no owner yet. |
 | POST | `/api/org/agents/:id/map` | Admin | `{ kind, ownerUserId?, ownerGroupId? }`. |
 

@@ -195,7 +195,7 @@ You need the `admin` role without an agent or project restriction. The purge ref
 | `protected_agent` | The agent is the organization agent. |
 | `capacity` | Two agent purges are already running. |
 
-After Signet accepts the job, the agent cannot be restored or receive writes. A daemon restart resumes a running purge. If the job reports `incomplete`, inspect it with `signet org jobs <job-id>`, fix the cause, and have the administrator who started it run the purge again.
+After Signet accepts the job, the agent cannot be restored or receive writes. A daemon restart resumes a running purge. If the job reports `incomplete`, inspect it with `signet org jobs <job-id>` and fix the cause. Any unrestricted administrator can then retry the purge; the original job ID and creator stay the same.
 
 ## Look up people for compliance
 
