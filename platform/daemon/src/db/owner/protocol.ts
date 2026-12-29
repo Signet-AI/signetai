@@ -597,6 +597,7 @@ export type DbOwnerRequest =
 	| {
 			readonly kind: "session_transcript_delete";
 			readonly input: TranscriptDeleteInput;
+			readonly prefixStep?: import("../../transcripts/store/session-transcripts").DeletionPrefixStep;
 	  }
 	| { readonly kind: "dreaming_evidence_coverage"; readonly input: DbOwnerDreamingEvidenceCoverage }
 	| { readonly kind: "transcript_bulk_commit"; readonly input: DbOwnerTranscriptBulkCommit }

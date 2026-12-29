@@ -543,6 +543,19 @@ export function appendTranscriptTurn(
 	})();
 }
 
+export function hideTurnRowsForDeletion(db: TurnDb, scope: TurnScope): void {
+	db.prepare(`UPDATE session_transcripts SET turn_storage=2,turn_staging=NULL WHERE ${SCOPE} AND turn_storage=1`).run(
+		...args(scope),
+	);
+}
+
+export function readDeletingTurnPage(db: TurnDb, scope: TurnScope, revision: number, cursor: Cursor | null) {
+	const head = readCleanupHead(db, scope);
+	if (head?.turn_storage !== 2 || head.turn_revision !== revision)
+		throw new StaleTranscriptWrite("Transcript deletion prefix revision changed");
+	return readPage(db, scope, head, false, BATCH_BYTES / 2, cursor);
+}
+
 export function deleteTurnRows(db: TurnDb, scope: TurnScope): boolean {
 	return db.transaction(() => {
 		const head = readCleanupHead(db, scope);

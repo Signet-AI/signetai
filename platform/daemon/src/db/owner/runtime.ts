@@ -255,6 +255,7 @@ async function executeInlineOwnerRequest(
 					return operation();
 				}),
 			deadlineAt,
+			request.prefixStep,
 		);
 	}
 	if (request.kind === "session_limits")
@@ -884,7 +885,41 @@ export async function dbOwnerTranscriptOperation<Result>(
 	>,
 	options: DbOwnerSqlOptions,
 ): Promise<Result> {
-	return await submitWithAdmission<Result>(owner, request, { ...options, lane: "write" });
+	const admission = { ...options, lane: "write" } as const;
+	if (request.kind !== "session_transcript_delete") return await submitWithAdmission<Result>(owner, request, admission);
+	const { evidenceTurns } = await import("../../transcripts/store/evidence-turns");
+	const { transcriptPrefix } = await import("../../transcripts/store/jsonl");
+	for (;;) {
+		const result = await submitWithAdmission<
+			Result & { rowPrefix?: import("../../transcripts/store/session-transcripts").DeletionPrefixHead }
+		>(owner, request, admission);
+		const prefix = result.rowPrefix;
+		if (!prefix) return result;
+		const scope = { key: prefix.key, generation: prefix.generation, revision: prefix.revision };
+		const pages: Buffer[] = [];
+		type Page = import("../../transcripts/store/session-transcripts").DeletionPrefixPage;
+		let cursor: Page["cursor"] = null;
+		do {
+			const page: Page = await submitWithAdmission<Page>(
+				owner,
+				{ ...request, prefixStep: { ...scope, cursor } },
+				admission,
+			);
+			pages.push(Buffer.from(page.bytes, "base64"));
+			cursor = page.cursor;
+		} while (cursor !== null);
+		const text = Buffer.concat(pages).toString("utf8");
+		const turns = evidenceTurns(prefix.harness, text, text).filter((turn) => turn.content.length > 0);
+		let hash = prefix.hash;
+		let count = prefix.count;
+		do {
+			const hashes = turns.slice(count, count + 512).map((turn) => (hash = transcriptPrefix([turn], hash)));
+			const done = count + hashes.length >= turns.length;
+			await submitWithAdmission(owner, { ...request, prefixStep: { ...scope, count, hashes, done } }, admission);
+			count += hashes.length;
+			if (done) break;
+		} while (count < turns.length);
+	}
 }
 
 export async function dbOwnerCommitCompactionSummary(

@@ -1890,6 +1890,7 @@ export function runDbOwnerWorker(): void {
 				root,
 				(operation) => withBusyRetry(operation, context),
 				context.deadlineAt,
+				job.request.prefixStep,
 			);
 		}
 		if (job.request.kind === "transcript_bulk_commit") return executeTranscriptBulkCommit(job.request, context);
