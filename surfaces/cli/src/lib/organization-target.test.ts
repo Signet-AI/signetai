@@ -215,6 +215,8 @@ test("every registered command is explicitly remote-capable or refuses before it
 		"api-key list",
 		"api-key revoke",
 		"auth sso set",
+		"auth sso link",
+		"auth sso unlink",
 		"auth devices",
 		"auth devices revoke",
 		"auth devices rename",
