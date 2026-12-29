@@ -1,6 +1,7 @@
 import { UndirectedGraph } from "graphology";
 import { resetCommunityProjectionInTx, writeCommunityProjectionInTx } from "../../db/owner/helpers";
 import louvain from "graphology-communities-louvain";
+import { followableLinksSql } from "../../recall/graph/traversal";
 import type { ReadDb, WriteDb } from "../../db/owner/accessor";
 
 export interface ClusterResult {
@@ -32,7 +33,7 @@ export function buildEntityGraph(db: ReadDb, agentId: string): UndirectedGraph {
 	const graph = new UndirectedGraph();
 
 	const entities = db
-		.prepare("SELECT id, name, mentions FROM entities WHERE agent_id = ?")
+		.prepare("SELECT id, name, mentions FROM entities WHERE agent_id = ? AND COALESCE(status, 'active') = 'active'")
 		.all(agentId) as ReadonlyArray<EntityRow>;
 
 	for (const e of entities) {
@@ -41,10 +42,10 @@ export function buildEntityGraph(db: ReadDb, agentId: string): UndirectedGraph {
 
 	const deps = db
 		.prepare(
-			`SELECT source_entity_id, target_entity_id, strength,
-					COALESCE(confidence, 0.7) AS confidence
-			 FROM entity_dependencies
-			 WHERE agent_id = ?`,
+			followableLinksSql({
+				columns: "d.source_entity_id, d.target_entity_id, d.strength, COALESCE(d.confidence, 0.7) AS confidence",
+				where: "d.agent_id = ?",
+			}),
 		)
 		.all(agentId) as ReadonlyArray<DepRow>;
 

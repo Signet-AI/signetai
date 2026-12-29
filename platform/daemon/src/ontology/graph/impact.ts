@@ -1,5 +1,6 @@
 import type { ReadScope } from "../../recall/scope/read-scope";
 import type { DbAccessor } from "../../db/owner/accessor";
+import { followableLinksSql } from "../../recall/graph/traversal";
 import { knowledgeReadDb, knowledgeTableExists as tableExists } from "./hygiene";
 
 const DEPTH_LABELS = {
@@ -51,16 +52,11 @@ export async function walkImpact(
 	if (!(await tableExists(db, "entity_dependencies"))) {
 		return { entityId, entityName, direction, impact: [] };
 	}
-	const sql =
-		direction === "downstream"
-			? `SELECT e.id, e.name, e.entity_type
-			   FROM entity_dependencies d
-			   JOIN entities e ON e.id = d.target_entity_id
-			   WHERE d.source_entity_id = ? AND d.agent_id = ? AND e.agent_id = ?`
-			: `SELECT e.id, e.name, e.entity_type
-			   FROM entity_dependencies d
-			   JOIN entities e ON e.id = d.source_entity_id
-			   WHERE d.target_entity_id = ? AND d.agent_id = ? AND e.agent_id = ?`;
+	const [from, to] = direction === "downstream" ? ["source", "t"] : ["target", "s"];
+	const sql = followableLinksSql({
+		columns: `${to}.id, ${to}.name, ${to}.entity_type`,
+		where: `d.${from}_entity_id = ? AND d.agent_id = ?`,
+	});
 
 	const stmt = db.prepare(sql);
 
@@ -78,7 +74,7 @@ export async function walkImpact(
 		for (const id of frontier) {
 			if (Date.now() > deadline) break;
 
-			const rows = (await stmt.all(id, agentId, agentId)) as Array<{
+			const rows = (await stmt.all(id, agentId)) as Array<{
 				id: string;
 				name: string;
 				entity_type: string;
