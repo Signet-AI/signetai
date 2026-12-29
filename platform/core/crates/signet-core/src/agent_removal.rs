@@ -42,6 +42,8 @@ const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
     ("memories", "memories", "agent_id=?1"),
     ("session_transcripts", "session_transcripts", "agent_id=?1"),
     ("agents", "agents", "id=?1"),
+    ("hook_transcript_uploads", "hook_transcript_uploads", "agent_id=?1"),
+    ("hook_transcript_receipts", "hook_transcript_receipts", "agent_id=?1"),
 ];
 
 fn agent_only<'a>(permit: &'a Permit<'_>) -> Result<&'a str> {
@@ -1204,6 +1206,20 @@ fn purge_scoped_reference_page(
                 Some(format!("reference:{table}")),
                 None,
             );
+        }
+    }
+    for (table, key) in [
+        ("hook_transcript_chunks", "file_id,generation,byte_offset"),
+        ("hook_transcript_heads", "session_key"),
+        ("hook_transcript_receipts", "id"),
+        ("hook_transcript_uploads", "id"),
+    ] {
+        let removed = tx.execute(
+            &format!("DELETE FROM {table} WHERE agent_id=?1 AND ({key}) IN (SELECT {key} FROM {table} WHERE agent_id=?1 LIMIT ?2)"),
+            Params::Positional(&[agent.into(), i64::from(limit).into()]),
+        )?.changes;
+        if removed != 0 {
+            return set_progress(tx, permit, status, "references", PurgePhase::References, Some(format!("reference:{table}")), None);
         }
     }
     if purge_agent_keys(tx, agent, limit)? {
