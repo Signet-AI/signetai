@@ -141,10 +141,10 @@ fn classify_retirement(tx: &mut Tx<'_>, agent: &str, text: &str) -> Result<&'sta
             if rows.value(row, "content_hash").and_then(Value::as_str) == Some(hash.as_str()) {
                 return Ok("owned");
             }
-            if let Some(body) = rows.value(row, "content").and_then(Value::as_str) {
-                if digest(trim(&redact_credentials(body)?)) == hash {
-                    return Ok("owned");
-                }
+            if let Some(body) = rows.value(row, "content").and_then(Value::as_str)
+                && digest(trim(&redact_credentials(body)?)) == hash
+            {
+                return Ok("owned");
             }
         }
         return Ok("uncertain");
