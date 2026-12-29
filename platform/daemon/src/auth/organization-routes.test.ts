@@ -1493,6 +1493,43 @@ describe("organization HTTP flows", () => {
 		}
 	});
 
+	test("archive and restore preserve the agent and cannot restore through a purge fence", async () => {
+		await claim();
+		const group = await (await call("/api/org/groups", "POST", { name: "archive-team" })).json();
+		const other = await (await call("/api/org/groups", "POST", { name: "other-team" })).json();
+		const { agentId } = await (
+			await call("/api/agents", "POST", { name: "archive-target", kind: "team", ownerGroupId: group.id })
+		).json();
+		const path = `/api/agents/${agentId}`;
+		const row = () =>
+			organizationQuery(
+				statement("SELECT name,kind,owner_group_id,archived_at FROM agents WHERE id=?", [agentId], "get"),
+			);
+		expect(
+			(await call(path, "PATCH", { archived: true, name: "Archived target", ownerGroupId: other.id })).status,
+		).toBe(200);
+		expect(await row()).toMatchObject({
+			name: "Archived target",
+			kind: "team",
+			owner_group_id: other.id,
+			archived_at: expect.any(String),
+		});
+		expect((await call(path, "PATCH", { archived: false })).status).toBe(200);
+		expect(await row()).toEqual({ name: "Archived target", kind: "team", owner_group_id: other.id, archived_at: null });
+		expect((await call(path, "PATCH", { archived: true })).status).toBe(200);
+		const archived = await row();
+		await organizationWrite([
+			statement(
+				"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES (?,'restore-fence-fixture',1,'fenced',?)",
+				[agentId, new Date().toISOString()],
+			),
+		]);
+		expect((await call(path, "PATCH", { archived: false, name: "Lost update", ownerGroupId: group.id })).status).toBe(
+			409,
+		);
+		expect(await row()).toEqual(archived);
+	});
+
 	test("agent purge is an audited owner job and refuses narrowed credentials", async () => {
 		await claim();
 		const alice = await member("purge-alice");

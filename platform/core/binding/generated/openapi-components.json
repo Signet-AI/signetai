@@ -20739,6 +20739,24 @@
       "properties": {
         "archived": {
           "type": "boolean"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ownerGroupId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ownerUserId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

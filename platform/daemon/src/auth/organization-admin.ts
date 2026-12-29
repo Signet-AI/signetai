@@ -1,3 +1,8 @@
+import type { AgentArchive } from "@signet/core-binding";
+import { invalidateAgentScopeCache } from "../agents/identity/agent-id";
+import { agentLifecycleHeader } from "../agents/identity/removal";
+import { getDbOwner } from "../db/owner/runtime";
+import { classifyCoreIsolationError } from "./write-destination";
 import { readableCompartments } from "../recall/scope/read-scope";
 import { AuthRateLimiter } from "./rate-limiter";
 import { cancelInviteEmailStatement } from "./organization-email";
@@ -335,6 +340,25 @@ export async function updateAgent(p: Principal, agentId: string, input: unknown)
 		throw new IdentityError(403, "org_policy");
 	if (data.ownerUserId) await activeTarget(data.ownerUserId);
 	if (data.ownerGroupId) await readGroup(data.ownerGroupId);
+	if (data.archived !== undefined) {
+		const op = "agent.setArchived";
+		const header = agentLifecycleHeader(p, agentId);
+		const { archived, ...changes } = data;
+		try {
+			await (await getDbOwner()).submit<AgentArchive>(
+				{
+					kind: "domain",
+					ownerKind: "agent_remove",
+					command: { op, payload: { ...header, input: { archived, ...changes } } },
+				},
+				{ operation: op, lane: "write", deadlineMs: header.deadlineMs },
+			).result;
+		} catch (error) {
+			throw classifyCoreIsolationError(error) ?? error;
+		}
+		invalidateAgentScopeCache(agentId);
+		return { ok: true };
+	}
 	const transfer =
 		data.ownerUserId || data.ownerGroupId
 			? [
@@ -350,17 +374,8 @@ export async function updateAgent(p: Principal, agentId: string, input: unknown)
 		...transfer,
 		{
 			...statement(
-				"UPDATE agents SET name = COALESCE(?,name),owner_user_id = COALESCE(?,owner_user_id),owner_group_id = COALESCE(?,owner_group_id),archived_at = CASE WHEN ? IS NULL THEN archived_at WHEN ? = 1 THEN ? ELSE NULL END,updated_at = ? WHERE id = ?",
-				[
-					data.name ?? null,
-					data.ownerUserId ?? null,
-					data.ownerGroupId ?? null,
-					data.archived === undefined ? null : Number(data.archived),
-					data.archived === undefined ? null : Number(data.archived),
-					new Date().toISOString(),
-					new Date().toISOString(),
-					agentId,
-				],
+				"UPDATE agents SET name = COALESCE(?,name),owner_user_id = COALESCE(?,owner_user_id),owner_group_id = COALESCE(?,owner_group_id),updated_at = ? WHERE id = ?",
+				[data.name ?? null, data.ownerUserId ?? null, data.ownerGroupId ?? null, new Date().toISOString(), agentId],
 			),
 			requireChanges: true,
 		},

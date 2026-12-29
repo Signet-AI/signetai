@@ -60,6 +60,16 @@ fn authorize_archive(
     input: &SetAgentArchivedPayload,
 ) -> Result<()> {
     let id = agent_only(permit)?;
+    if input.owner_user_id.is_some() && input.owner_group_id.is_some()
+        || [&input.name, &input.owner_user_id, &input.owner_group_id]
+            .into_iter()
+            .flatten()
+            .any(|value| {
+                value.trim() != value || !(1..=128).contains(&value.encode_utf16().count())
+            })
+    {
+        return Err(Error::Invalid("Invalid agent update".into()));
+    }
     let row = tx.query(
         "SELECT kind, EXISTS (SELECT 1 FROM agent_purge_progress WHERE agent_id=?1) AS fenced
          FROM agents WHERE id=?1",
@@ -71,7 +81,7 @@ fn authorize_archive(
     if row.first("fenced").and_then(Value::as_i64) != Some(0) {
         return Err(Error::AuthorityChanged);
     }
-    if input.archived
+    if (input.archived || input.owner_user_id.is_some() || input.owner_group_id.is_some())
         && (row.first("kind").and_then(Value::as_str) == Some("organization")
             || organization_agent_in_tx(tx)?.as_deref() == Some(id))
     {
@@ -120,9 +130,30 @@ fn set_archived(
 ) -> Result<AgentArchive> {
     let id = agent_only(permit)?;
     let now = permit.now();
+    let user = input.owner_user_id.as_deref();
+    let group = input.owner_group_id.as_deref();
+    for (owner, sql) in [
+        (user, "SELECT 1 FROM users WHERE id=? AND status='active'"),
+        (group, "SELECT 1 FROM groups WHERE id=?"),
+    ] {
+        if let Some(owner) = owner
+            && tx
+                .query(sql, Params::Positional(&[owner.into()]))?
+                .is_empty()
+        {
+            return Err(Error::Isolation(IsolationErrorCode::NotFound));
+        }
+    }
     tx.execute(
-        "UPDATE agents SET archived_at=?,updated_at=? WHERE id=?",
-        Params::Positional(&[input.archived.then_some(now).into(), now.into(), id.into()]),
+        "UPDATE agents SET name=COALESCE(?4,name),archived_at=?1,updated_at=?2,
+            kind=CASE WHEN ?5 IS NOT NULL THEN 'personal' WHEN ?6 IS NOT NULL THEN 'team' ELSE kind END,
+            owner_user_id=CASE WHEN ?5 IS NOT NULL OR ?6 IS NOT NULL THEN ?5 ELSE owner_user_id END,
+            owner_group_id=CASE WHEN ?5 IS NOT NULL OR ?6 IS NOT NULL THEN ?6 ELSE owner_group_id END
+         WHERE id=?3",
+        Params::Positional(&[
+            input.archived.then_some(now).into(), now.into(), id.into(),
+            input.name.as_deref().into(), user.into(), group.into(),
+        ]),
     )?;
     audit_agent(tx, permit, "agent.updated", id)?;
     Ok(AgentArchive {
