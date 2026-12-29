@@ -37,7 +37,10 @@ import { NATIVE_MEMORY_BRIDGE_SOURCE_NODE_ID } from "../providers/native-memory/
 import { countTokens } from "../../recall/text/tokenizer";
 import { withSessionArtifactLease } from "../../transcripts/store/artifact-lease";
 import { isNoiseSession, isTempProject } from "../../sessions/noise";
-import { admitSessionTranscriptInDb } from "../../transcripts/store/session-transcripts";
+import {
+	admitSessionTranscriptInDb,
+	getStoredSessionTranscriptInfoAsync,
+} from "../../transcripts/store/session-transcripts";
 import { awaitPressureClear, isSystemPressureHigh } from "../../telemetry/pressure/system-pressure";
 import { readCopiedNode } from "../../recall/temporal/copied-node";
 import { canonicalTranscriptRelativePath } from "../../transcripts/store/jsonl";
@@ -806,8 +809,13 @@ export async function indexCanonicalTranscriptJsonl(input: {
 	readonly startedAt: string | null;
 	readonly endedAt: string | null;
 	readonly transcript: string;
+	readonly sessionWritten: boolean;
 	readonly signal?: AbortSignal;
 }): Promise<void> {
+	const stored =
+		input.sessionKey === null || input.sessionWritten
+			? undefined
+			: await getStoredSessionTranscriptInfoAsync(input.sessionKey, input.agentId, getDbAccessor(), input.signal);
 	const transcriptPath = canonicalTranscriptRelativePath(input.harness);
 	const sessionToken = deriveSessionToken(input.agentId, input.sessionId);
 	const artifact = await computeContent(
@@ -816,7 +824,11 @@ export async function indexCanonicalTranscriptJsonl(input: {
 			transcript: input.transcript,
 			project: input.project,
 			harness: input.harness,
-			storedSession: input.sessionKey !== null,
+			session: stored
+				? { text: stored.content }
+				: input.sessionKey !== null && input.sessionWritten
+					? "written"
+					: "none",
 		},
 		input.signal,
 	);

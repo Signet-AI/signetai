@@ -10,6 +10,7 @@ import type {
 } from "./compute";
 import { ClientTranscriptRefusedError, readClientTranscriptFile } from "../capture/client-file";
 import { readTranscriptSource } from "./source";
+import { transcriptCopyRelation } from "../store/transcript-copy";
 import { normalizeSessionTranscript } from "../store/normalization";
 import { canonicalSessionText, inferTranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
 
@@ -83,8 +84,13 @@ export async function runContentOperation(
 			throw new Error("Turn planning requires an owner exchange");
 		case "artifact": {
 			const content = normalizeMarkdownBody(request.transcript);
+			const { session } = request;
+			const held =
+				typeof session === "object"
+					? ["equal", "prefix"].includes(transcriptCopyRelation("artifact", content, session.text))
+					: session === "written";
 			return {
-				content: request.storedSession ? "" : content,
+				content: held ? "" : content,
 				contentSha256: createHash("sha256").update(content, "utf8").digest("hex"),
 				memorySentence: fallbackSentence(content, request.project, request.harness, "transcript"),
 			};

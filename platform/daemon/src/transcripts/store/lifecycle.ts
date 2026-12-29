@@ -614,6 +614,7 @@ async function projectCanonicalCapture(
 		startedAt: null,
 		endedAt: projection.endedAt ?? null,
 		transcript,
+		sessionWritten: projection.writeSession,
 		signal,
 	});
 }

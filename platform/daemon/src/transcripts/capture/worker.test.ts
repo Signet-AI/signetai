@@ -1267,6 +1267,46 @@ describe("transcript capture worker", () => {
 		expect(canonical).not.toContain('"source_format":"live"');
 	});
 
+	it.each([
+		["everything", [], ""],
+		["less", [["user", "only the file has this"]], "only the file has this"],
+	] as const)("keeps the text of a capture when its completed session holds %s", async (_name, extra, kept) => {
+		const sourcePath = join(sources, "completed-elsewhere.jsonl");
+		const turns = [
+			["user", "first question"],
+			["assistant", "first answer"],
+		] as const;
+		await upsertSessionTranscriptAsync(
+			"completed-elsewhere",
+			"User: first question\nAssistant: first answer",
+			"pi",
+			"/repo",
+			"agent-a",
+			"2026-06-20T10:00:00.000Z",
+			getDbAccessor(),
+			{ completedAt: "2026-06-20T10:00:00.000Z" },
+		);
+		writeFileSync(sourcePath, `${jsonlTranscript([...turns, ...extra])}\n`, "utf8");
+		await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			basePath: dir,
+			workspaceRoots: [dir],
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: "completed-elsewhere",
+			sessionId: "completed-elsewhere",
+			project: "/repo",
+			transcript: "",
+			transcriptPath: sourcePath,
+			capturedAt: "2026-06-20T10:01:00.000Z",
+			endedAt: "2026-06-20T10:01:00.000Z",
+		});
+		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
+		const artifact = await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT content FROM memory_artifacts WHERE session_key = 'completed-elsewhere'").get(),
+		);
+		expect(artifact).toEqual({ content: kept ? expect.stringContaining(kept) : "" });
+	});
+
 	it("indexes the live prompts that the source capture keeps", async () => {
 		const sourcePath = join(sources, "kept-live.jsonl");
 		for (const userMessage of ["first question", "cancelled prompt", "second question"]) {

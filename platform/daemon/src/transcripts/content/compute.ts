@@ -99,7 +99,7 @@ export type ContentComputeRequest =
 			readonly transcript: string;
 			readonly project: string | null;
 			readonly harness: string;
-			readonly storedSession: boolean;
+			readonly session: "written" | "none" | { readonly text: string };
 	  }
 	| {
 			readonly op: "skills";
@@ -193,7 +193,7 @@ export function contentComputeChars(request: ContentComputeRequest): number {
 		case "write-snapshot":
 			return request.input.transcript.length;
 		case "artifact":
-			return request.transcript.length;
+			return request.transcript.length + (typeof request.session === "object" ? request.session.text.length : 0);
 		case "skills":
 			return request.expectedBytes ?? Number.POSITIVE_INFINITY;
 		case "skills-content":

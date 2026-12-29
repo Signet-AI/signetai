@@ -574,6 +574,7 @@ async function indexLiveSession(
 		startedAt: null,
 		endedAt: null,
 		transcript: stored.content,
+		sessionWritten: true,
 		signal,
 	});
 }
@@ -768,6 +769,7 @@ async function processTranscriptCaptureJob(
 				startedAt: null,
 				endedAt: job.endedAt,
 				transcript: text,
+				sessionWritten: writesSession(resolved),
 				signal,
 			});
 		const auditPath = await writeCaptureAudit(basePath, job, resolved);
