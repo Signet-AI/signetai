@@ -446,6 +446,50 @@ describe("maintenance-worker", () => {
 		}
 	});
 
+	it("converts stored sessions and returns free pages without any repair to run", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "signet-maintenance-conversion-"));
+		try {
+			const dbPath = join(directory, "maintenance.db");
+			await initTestDbAccessor(dbPath);
+			const maintenance = createDbOwnerMaintenance({ dbPath, owner: await getDbOwner(dbPath) });
+			registerDbOwnerMaintenance(maintenance);
+			const accessor = getDbAccessor();
+			const seed = "db:test.maintenance.stale-lease.seed";
+			await accessor.withWriteTxAsync(
+				(db) => {
+					db.prepare(
+						"INSERT INTO session_transcripts(agent_id,session_key,content,created_at) VALUES('a','stored',?,?)",
+					).run(`User: ${"many words ".repeat(1_000_000)}`, now);
+				},
+				{ siteToken: seed },
+			);
+			const free = () =>
+				accessor.withReadDbAsync(
+					async (db) => Number(db.prepare("SELECT freelist_count AS n FROM pragma_freelist_count").get()?.n),
+					{ siteToken: seed },
+				);
+			const stored = () =>
+				accessor.withReadDbAsync(
+					async (db) => db.prepare("SELECT turn_storage,content FROM session_transcripts").get(),
+					{ siteToken: seed },
+				);
+			const handle = startMaintenanceWorker(accessor, BASE_CFG, createProviderTracker(), null, undefined, maintenance);
+			const rows = { turn_storage: 1, content: "" };
+			for (let i = 0; JSON.stringify(await stored()) !== JSON.stringify(rows) && i < 300; i++) await Bun.sleep(100);
+			expect(await stored()).toEqual(rows);
+			expect(await free()).toBeGreaterThan(1000);
+			const result = await handle.tick();
+			handle.stop();
+			expect(result.recommendations).toEqual([]);
+			expect(await free()).toBe(0);
+		} finally {
+			await closeRegisteredDbOwnerMaintenance();
+			await closeDbAccessor();
+			await closeDbOwner();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	}, 60_000);
+
 	it("calls retention sweep when tombstone ratio is high", async () => {
 		const db = freshDb();
 		const accessor = asAccessor(db);
