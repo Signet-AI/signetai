@@ -162,9 +162,12 @@ function withoutTrailingBreaks(text: string): string {
 }
 
 function containsLines(text: string, lines: string): boolean {
-	const start = text.indexOf(lines);
-	const end = start + lines.length;
-	return start >= 0 && (start === 0 || text[start - 1] === "\n") && (end === text.length || text[end] === "\n");
+	const endsLine = (end: number): boolean => end === text.length || text[end] === "\n";
+	if (text.startsWith(lines) && endsLine(lines.length)) return true;
+	const wanted = `\n${lines}`;
+	for (let at = text.indexOf(wanted); at >= 0; at = text.indexOf(wanted, at + 1))
+		if (endsLine(at + wanted.length)) return true;
+	return false;
 }
 
 export function mergeTranscriptContent(existing: string, incoming: string): string {
@@ -172,9 +175,8 @@ export function mergeTranscriptContent(existing: string, incoming: string): stri
 	const lines = withoutTrailingBreaks(incoming);
 	if (lines.length === 0 || containsLines(existing, lines)) return existing;
 	if (containsLines(incoming, existing)) return incoming;
-	if (coversEveryTurn(existing, incoming, false)) return existing;
+	if (coversEveryTurn(existing, incoming, false) || coversEveryTurn(existing, incoming, true)) return existing;
 	const extended = withRetainedTurns(incoming, existing, false) ?? withRetainedTurns(incoming, existing, true);
 	if (extended !== undefined) return extended;
-	if (coversEveryTurn(existing, incoming, true)) return existing;
 	return combinedTurns(existing, incoming);
 }
