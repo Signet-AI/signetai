@@ -138,3 +138,25 @@ test("recall finds the sessions their copies were found by, as high as before", 
 	await compare("rows, copies emptied");
 	await isolated();
 }, 600_000);
+
+test("a classified session stays hidden while its turns wait for the index", async () => {
+	for (const [key, label] of [
+		["late", null],
+		["latelabeled", LABEL],
+	] as const) {
+		await w.seedCopy("artifact", key, "");
+		await w.write({
+			sessionKey: key,
+			transcript: `User: ${"filler words\n".repeat(1_100_000)}\nAssistant: ${key}secret`,
+		});
+		await w.run("UPDATE session_transcripts SET compartment_id=? WHERE session_key=?", label, key);
+		const found = await find([`${key}secret`]);
+		const [{ waiting } = { waiting: 0 }] = await w.all<{ waiting: number }>(
+			"SELECT count(*) AS waiting FROM fts_shard_dirty d JOIN session_transcripts t ON t.rowid=-d.rowid WHERE d.base='session_transcript_turns_fts' AND t.session_key=?",
+			key,
+		);
+		expect(waiting).toBe(1);
+		expect(found.map(({ sessionId }) => sessionId)).toEqual(label === null ? [key] : []);
+		await w.indexed();
+	}
+}, 120_000);
