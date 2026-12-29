@@ -18,6 +18,7 @@ let home = "";
 let workspace = "";
 let bin = "";
 let server: ReturnType<typeof Bun.serve>;
+let requests = 0;
 
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "connector-cli-"));
@@ -31,7 +32,15 @@ beforeEach(() => {
 		writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n");
 		chmodSync(join(bin, name), 0o755);
 	}
-	server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ mode: "local" }) });
+	requests = 0;
+	server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: (request) => {
+			if (new URL(request.url).pathname.startsWith("/api/")) requests++;
+			return Response.json({ mode: "local" });
+		},
+	});
 });
 
 afterEach(() => {
@@ -68,6 +77,21 @@ function connections(): unknown {
 function report(stdout: string): unknown {
 	return JSON.parse(stdout.trim().split("\n").at(-1) ?? "");
 }
+
+test.skipIf(process.platform === "win32").each(["connect", "disconnect"])(
+	"%s kimi names both homes before it asks the daemon anything",
+	async (verb) => {
+		const homes = [join(home, ".kimi-code"), join(home, ".kimi")];
+		for (const dir of homes) mkdirSync(dir);
+
+		const result = await signet(verb, "kimi", "--path", workspace);
+
+		expect(result.code).not.toBe(0);
+		for (const dir of homes) expect(result.stdout + result.stderr).toContain(dir);
+		expect(requests).toBe(0);
+		for (const dir of homes) expect(readdirSync(dir)).toEqual([]);
+	},
+);
 
 const legacyOpenClaw = `${JSON.stringify({ hooks: { internal: { entries: { "signet-memory": { enabled: true } } } } })}\n`;
 

@@ -4,12 +4,8 @@ import { join } from "node:path";
 import { KimiConnector } from "../../integrations/kimi/connector/src/index.js";
 
 class EvalConnector extends KimiConnector {
-	constructor(private readonly home: string) {
-		super();
-	}
-
-	protected override getKimiHome(): string {
-		return join(this.home, "kimi");
+	constructor(home: string) {
+		super(join(home, "kimi"));
 	}
 }
 

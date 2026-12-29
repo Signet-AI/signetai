@@ -10,6 +10,7 @@ import {
 	type InstallResult,
 	type UninstallResult,
 	type CleanConfig,
+	type ConnectorHealth,
 	isSignetMcpServer,
 	withoutMcpServer,
 	keepSignetApiKeyFilePrivate,
@@ -248,20 +249,77 @@ function patchMcpJson(ledger: InstallLedger, path: string, config: KimiMcpJson, 
 	);
 }
 
-export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
-	const current = env.KIMI_SHARE_DIR?.trim();
-	if (current) return current;
-	const legacy = env.KIMI_CODE_HOME?.trim();
-	if (legacy) return legacy;
-	const home = join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".kimi");
-	if (existsSync(home)) return home;
-	const legacyHome = join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".kimi-code");
-	return existsSync(legacyHome) ? legacyHome : home;
+export type KimiHome = { readonly home: string } | { readonly choices: readonly [string, string] };
+
+function defaultHomes(env: NodeJS.ProcessEnv): readonly [string, string] {
+	const user = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+	return [join(user, ".kimi-code"), join(user, ".kimi")];
+}
+
+function holdsInstall(home: string): boolean {
+	return attempt(() => new KimiConnector(home).holdsInstall()) ?? true;
+}
+
+function homesWhere(homes: readonly string[], check: (connector: KimiConnector) => boolean): readonly string[] {
+	const found = homes.filter((home) => attempt(() => check(new KimiConnector(home))) ?? false);
+	return found.length > 0 ? found : homes.filter((home) => check(new KimiConnector(home)));
+}
+
+function sameHome(a: string, b: string): boolean {
+	return new KimiConnector(a).installId() === new KimiConnector(b).installId();
+}
+
+export function resolveKimiHome(env: NodeJS.ProcessEnv = process.env): KimiHome {
+	const chosen = env.KIMI_SHARE_DIR?.trim() || env.KIMI_CODE_HOME?.trim();
+	if (chosen) return { home: chosen };
+	const [code, legacy] = defaultHomes(env);
+	const existing = [code, legacy].filter((home) => existsSync(home));
+	if (existing.length < 2 || sameHome(code, legacy)) return { home: existing[0] ?? code };
+	const installed = existing.filter(holdsInstall);
+	return installed.length === 1 ? { home: installed[0] } : { choices: [code, legacy] };
+}
+
+function chooseBy([code, legacy]: readonly [string, string]): string {
+	return `Run \`signet connect kimi\` or \`signet disconnect kimi\` in a terminal to choose, or set KIMI_CODE_HOME="${code}" (Kimi Code CLI) or KIMI_SHARE_DIR="${legacy}" (older Kimi CLI)`;
+}
+
+function choiceRequired(choices: readonly [string, string]): Error {
+	const [code, legacy] = choices;
+	return new Error(
+		`Cannot tell which Kimi client you mean: ${code} and ${legacy} both exist. ${chooseBy(choices)}, then try again. Nothing was changed`,
+	);
 }
 
 export class KimiConnector extends BaseConnector {
 	readonly name = "Kimi";
 	readonly harnessId = "kimi";
+
+	private resolved?: KimiHome;
+
+	constructor(private readonly pinned?: string) {
+		super();
+	}
+
+	private resolution(): KimiHome {
+		if (this.pinned !== undefined) return { home: this.pinned };
+		this.resolved ??= resolveKimiHome();
+		return this.resolved;
+	}
+
+	homeChoices(): readonly [string, string] | undefined {
+		const resolution = this.resolution();
+		return "choices" in resolution ? resolution.choices : undefined;
+	}
+
+	requireHome(): void {
+		const choices = this.homeChoices();
+		if (choices) throw choiceRequired(choices);
+	}
+
+	holdsInstall(): boolean {
+		const ledger = this.openLedger();
+		return ledger.exists ? ledger.workspace !== null : this.isInstalled();
+	}
 
 	installHome(): string {
 		return this.getKimiHome();
@@ -271,25 +329,31 @@ export class KimiConnector extends BaseConnector {
 		return "kimi.png";
 	}
 
-	protected getKimiHome(): string {
-		return resolveHome();
+	private getKimiHome(): string {
+		const resolution = this.resolution();
+		return "home" in resolution ? resolution.home : resolution.choices[0];
 	}
 
 	getConfigPath(): string {
 		return join(this.getKimiHome(), "config.toml");
 	}
 	getConfigPaths(): readonly string[] {
-		return [this.getConfigPath(), this.getMcpJsonPath()];
+		return (this.homeChoices() ?? [this.getKimiHome()]).flatMap((home) => [
+			join(home, "config.toml"),
+			join(home, "mcp.json"),
+		]);
 	}
 	isDetected(): boolean {
-		return super.isDetected() || isCommandOnPath("kimi");
+		return this.getConfigPaths().some((path) => existsSync(path)) || isCommandOnPath("kimi");
 	}
 
-	protected getMcpJsonPath(): string {
+	private getMcpJsonPath(): string {
 		return join(this.getKimiHome(), "mcp.json");
 	}
 
 	async install(basePath: string): Promise<InstallResult> {
+		this.requireHome();
+		const kimiHome = this.getKimiHome();
 		const configPath = this.getConfigPath();
 		const mcpPath = this.getMcpJsonPath();
 		const config = existsSync(configPath) ? readFileSync(configPath, "utf-8") : "";
@@ -310,7 +374,6 @@ export class KimiConnector extends BaseConnector {
 			filesWritten.push(strippedAgentsPath);
 		}
 
-		const kimiHome = this.getKimiHome();
 		if (patchConfigToml(ledger, configPath, buildKimiHookEntries([launcher.command, ...launcher.args]))) {
 			configsPatched.push(configPath);
 		}
@@ -323,13 +386,18 @@ export class KimiConnector extends BaseConnector {
 			success: skipped.length === 0,
 			message:
 				skipped.length === 0
-					? "Kimi integration installed — config.toml hooks + MCP server"
+					? `Kimi integration installed in ${kimiHome} — config.toml hooks + MCP server`
 					: `Kimi MCP registration skipped: could not parse ${mcpPath}`,
 			filesWritten,
 			configsPatched,
 			warnings,
 			skipped,
 		};
+	}
+
+	override async uninstall(basePath: string): Promise<UninstallResult> {
+		this.requireHome();
+		return super.uninstall(basePath);
 	}
 
 	protected configCleaners(): Readonly<Record<string, CleanConfig>> {
@@ -340,7 +408,27 @@ export class KimiConnector extends BaseConnector {
 		return { filesRemoved: this.unlinkWorkspaceSkills(this.getKimiHome()), configsPatched: this.cleanConfigs() };
 	}
 
+	override isConnected(): boolean {
+		const choices = this.homeChoices();
+		if (choices) return homesWhere(choices, (connector) => connector.isConnected()).length > 0;
+		return super.isConnected();
+	}
+
+	override async inspectHealth(): Promise<ConnectorHealth> {
+		const choices = this.homeChoices();
+		if (!choices) return super.inspectHealth();
+		const installed = homesWhere(choices, (connector) => connector.isConnected());
+		return installed.length > 0
+			? { status: "unknown", message: `Signet is installed in ${installed.join(" and ")}. ${chooseBy(choices)}` }
+			: {
+					status: "degraded",
+					message: `${choices.join(" and ")} both exist and neither has Signet. ${chooseBy(choices)}`,
+				};
+	}
+
 	isInstalled(): boolean {
+		const choices = this.homeChoices();
+		if (choices) return homesWhere(choices, (connector) => connector.isInstalled()).length > 0;
 		const configPath = this.getConfigPath();
 		if (existsSync(configPath) && signetHookCommand(tomlLines(readFileSync(configPath, "utf-8")))) return true;
 		return isSignetMcpServer(readMcpJson(this.getMcpJsonPath())?.mcpServers?.signet);

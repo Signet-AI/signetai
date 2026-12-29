@@ -55,7 +55,7 @@ function tomlCommands(path: string): string[] {
 const HOOK_FILES: Readonly<Record<string, () => string[]>> = {
 	"claude-code": () => jsonCommands(join(root, "home", ".claude", "settings.json")),
 	codex: () => jsonCommands(join(root, "home", ".codex", "hooks.json")),
-	kimi: () => tomlCommands(join(root, "home", ".kimi", "config.toml")),
+	kimi: () => tomlCommands(join(root, "home", ".kimi-code", "config.toml")),
 	"muse-code": () => jsonCommands(join(root, "home", ".config", "muse", "settings.json")),
 };
 
