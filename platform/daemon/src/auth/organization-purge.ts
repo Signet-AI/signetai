@@ -224,7 +224,7 @@ export async function authoredMaterial(userId: string, scope: ReadScope) {
 	).map(([name, table, column, kind]) => {
 		const clause = purgeReadClause(scope, kind, "r");
 		return {
-			sql: `(SELECT COUNT(*) FROM (SELECT 1 FROM ${table} r WHERE r.${column}=?${clause.sql} LIMIT ${PREVIEW_LIMIT + 1})) AS ${name}`,
+			sql: `(SELECT COUNT(*) FROM (SELECT 1 FROM ${table} r WHERE r.${column}=?${kind === "transcript" ? " AND r.turn_storage <> 2" : ""}${clause.sql} LIMIT ${PREVIEW_LIMIT + 1})) AS ${name}`,
 			args: [userId, ...clause.args],
 		};
 	});

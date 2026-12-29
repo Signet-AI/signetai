@@ -104,12 +104,12 @@ export async function getTranscriptHealthReport(
 	};
 	const sessionStore = await dbAccessor.withReadDbAsync(
 		async (db) => {
-			const where = agentId ? "WHERE agent_id = ?" : "";
+			const where = agentId ? "AND agent_id = ?" : "";
 			const params = agentId ? [agentId] : [];
 			const row = db
 				.prepare(
 					`SELECT COUNT(*) AS rows, MIN(updated_at) AS oldest_updated_at, MAX(updated_at) AS newest_updated_at
-				 FROM session_transcripts ${where}`,
+				 FROM session_transcripts WHERE turn_storage <> 2 ${where}`,
 				)
 				.get(...params) as Record<string, unknown> | undefined;
 			return {

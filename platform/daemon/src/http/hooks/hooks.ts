@@ -535,12 +535,12 @@ async function getSessionGapSummary(scope: ReadScope): Promise<string | undefine
 		}>(
 			await getDbOwner(),
 			`WITH last_session AS (
-				SELECT MAX(st.completed_at) AS last_end FROM session_transcripts st WHERE 1 = 1${sessions.sql}
+				SELECT MAX(st.completed_at) AS last_end FROM session_transcripts st WHERE st.turn_storage <> 2${sessions.sql}
 			)
 			SELECT
 				last_end,
 				(SELECT COUNT(*) FROM memories m WHERE m.created_at > last_end AND m.is_deleted = 0${memories.sql}) AS memory_count,
-				(SELECT COUNT(*) FROM session_transcripts st WHERE st.completed_at > last_end${sessions.sql}) AS session_count
+				(SELECT COUNT(*) FROM session_transcripts st WHERE st.completed_at > last_end AND st.turn_storage <> 2${sessions.sql}) AS session_count
 			FROM last_session`,
 			[...sessions.args, ...memories.args, ...sessions.args],
 			{
