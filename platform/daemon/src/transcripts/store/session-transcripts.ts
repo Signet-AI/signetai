@@ -7,6 +7,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 
 import { dirname, join } from "node:path";
 import { resolveWorkspaceLayout, redactCredentials } from "@signet/core";
+import { FENCE_HASHES, FENCE_REWIND } from "../content/deletion-fence";
+import type { DeletionFenceStep } from "../content/compute";
 import {
 	evidenceCompartmentInTx,
 	recordEvidenceCitationsInTx,
@@ -41,6 +43,9 @@ import {
 	transcriptPagesText,
 	transcriptReadableSql,
 	transcriptTextSql,
+	decodeCursor,
+	encodeCursor,
+	type TranscriptReadResult,
 } from "./transcript-reader";
 import { markDerivedMemoriesStaleForSourceInTx } from "../../memory/derived-memory-provenance";
 import { logger } from "../../runtime/logging/logger";
@@ -1114,7 +1119,6 @@ function fileCheckpoint(value: string | null): TranscriptFileCheckpoint | null {
 	};
 }
 
-type DeletionPrefixCursor = { position: string; part: number; offset: number };
 export type DeletionPrefixHead = {
 	key: string;
 	generation: number;
@@ -1122,10 +1126,10 @@ export type DeletionPrefixHead = {
 	harness: string;
 	count: number;
 	hash: string;
+	bytes: number;
 };
-export type DeletionPrefixStep = Pick<DeletionPrefixHead, "key" | "generation" | "revision"> &
-	({ cursor: DeletionPrefixCursor | null } | { count: number; hashes: readonly string[]; done: boolean });
-export type DeletionPrefixPage = { bytes: string; cursor: DeletionPrefixCursor | null };
+export type DeletionPrefixStep = Pick<DeletionPrefixHead, "key" | "generation" | "revision"> & DeletionFenceStep;
+export type DeletionPrefixPage = Extract<TranscriptReadResult, { action: "page" }>;
 
 function deletionPrefixStepInTx(
 	db: WriteDb,
@@ -1143,39 +1147,47 @@ function deletionPrefixStepInTx(
 		throw new StaleTranscriptWrite("Transcript deletion prefix changed");
 	if ("cursor" in step) {
 		if (!isTranscriptReadDb(db)) throw new Error("Transcript prefix requires an owner transaction");
-		const cursor = step.cursor === null ? null : { ...step.cursor, position: Buffer.from(step.cursor.position, "hex") };
+		const cursor = decodeCursor(step.cursor);
+		if (typeof cursor === "number") throw new TypeError("Invalid deleted transcript cursor");
 		const page = readDeletingTurnPage(
 			db,
 			{ agentId: input.agentId, sessionKey: step.key, compartmentId: stored.compartment_id },
-			step.revision,
 			cursor,
 		);
-		return {
-			bytes: page.bytes.toString("base64"),
-			cursor:
-				page.cursor === null ? null : { ...page.cursor, position: Buffer.from(page.cursor.position).toString("hex") },
-		};
+		return { action: "page", bytes: page.bytes.toString("base64"), cursor: encodeCursor(page.cursor) };
 	}
-	if (step.hashes.length > 512) throw new RangeError("Transcript prefix batch exceeds record budget");
 	const origin = step.key === input.sessionKey ? "row" : step.key;
 	const scope = [input.agentId, input.sessionKey, step.generation, origin];
 	const receipt = prepareTypedStatement<{ record_count: number }>(
 		db,
 		"SELECT record_count FROM session_transcript_deleted_prefixes WHERE agent_id=? AND session_key=? AND generation=? AND origin=?",
 	).get(...scope);
-	if (receipt?.record_count !== step.count) throw new StaleTranscriptWrite("Transcript prefix receipt advanced");
-	let count = step.count;
-	for (const hash of step.hashes) {
-		if (!/^[0-9a-f]{64}$/.test(hash)) throw new TypeError("Invalid transcript prefix digest");
+	const before = "rewind" in step ? step.rewind : step.count;
+	if (receipt?.record_count !== before) throw new StaleTranscriptWrite("Transcript prefix receipt advanced");
+	const advance = db.prepare(
+		"UPDATE session_transcript_deleted_prefixes SET record_count=?,record_hash=? WHERE agent_id=? AND session_key=? AND generation=? AND origin=?",
+	);
+	if ("rewind" in step) {
+		const count = Math.max(0, before - FENCE_REWIND);
+		const last = prepareTypedStatement<{ record_hash: string }>(
+			db,
+			"SELECT record_hash FROM session_transcript_deleted_positions WHERE agent_id=? AND session_key=? AND generation=? AND origin=? AND position=?",
+		).get(...scope, count);
 		db.prepare(
-			"INSERT INTO session_transcript_deleted_positions (agent_id,session_key,generation,origin,position,record_hash) VALUES (?,?,?,?,?,?)",
-		).run(...scope, ++count, hash);
+			"DELETE FROM session_transcript_deleted_positions WHERE agent_id=? AND session_key=? AND generation=? AND origin=? AND position>?",
+		).run(...scope, count);
+		advance.run(count, last?.record_hash ?? transcriptPrefix([]), ...scope);
+		return null;
 	}
+	if (step.hashes.length > FENCE_HASHES) throw new RangeError("Transcript prefix batch exceeds record budget");
+	if (step.hashes.some((hash) => !/^[0-9a-f]{64}$/.test(hash))) throw new TypeError("Invalid transcript prefix digest");
 	const hash = step.hashes.at(-1);
-	if (hash !== undefined)
+	if (hash !== undefined) {
 		db.prepare(
-			"UPDATE session_transcript_deleted_prefixes SET record_count=?,record_hash=? WHERE agent_id=? AND session_key=? AND generation=? AND origin=?",
-		).run(count, hash, ...scope);
+			"INSERT INTO session_transcript_deleted_positions (agent_id,session_key,generation,origin,position,record_hash) SELECT ?,?,?,?,?+1+key,value FROM json_each(?)",
+		).run(...scope, before, JSON.stringify(step.hashes));
+		advance.run(before + step.hashes.length, hash, ...scope);
+	}
 	if (step.done)
 		db.prepare(
 			"UPDATE session_transcript_deletions SET counts=json_set(counts,'$.rowPrefixes',json_insert(COALESCE(json_extract(counts,'$.rowPrefixes'),json_array()),'$[#]',?)) WHERE agent_id=? AND session_key=?",
@@ -1200,7 +1212,7 @@ export async function deleteSessionTranscriptOwned(
 	if (prefix?.phase === "prefix") {
 		const rowPrefix = prepareTypedStatement<DeletionPrefixHead>(
 			db,
-			`SELECT t.session_key AS key,p.generation,t.turn_revision AS revision,COALESCE(t.harness,'unknown') AS harness,p.record_count AS count,p.record_hash AS hash
+			`SELECT t.session_key AS key,p.generation,t.turn_revision AS revision,COALESCE(t.harness,'unknown') AS harness,p.record_count AS count,p.record_hash AS hash,t.content_bytes AS bytes
 			FROM session_transcripts t JOIN session_transcript_deleted_prefixes p ON p.agent_id=t.agent_id
 			AND p.session_key=? AND p.generation=? AND p.origin=CASE WHEN t.session_key=? THEN 'row' ELSE t.session_key END
 			WHERE t.agent_id=? AND t.session_key IN (?,?) AND t.turn_storage=2

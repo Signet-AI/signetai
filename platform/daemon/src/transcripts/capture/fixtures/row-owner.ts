@@ -216,7 +216,7 @@ export async function rowOwner() {
 		const input = { basePath: root, ...session, hard: false, changedBy: "test" };
 		for (let pass = 0; pass < 200; pass++) {
 			const result = await dbOwnerTranscriptOperation<TranscriptDeleteResult>(
-				current,
+				owner,
 				{ kind: "session_transcript_delete", input },
 				write,
 			);

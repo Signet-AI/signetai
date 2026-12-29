@@ -278,6 +278,20 @@ export function createContentComputeClient(options: { readonly memoryLimitBytes:
 	};
 }
 
+const fences = createContentComputeClient({
+	memoryLimitBytes: Math.min(DEFAULT_MEMORY_LIMIT_BYTES, TURN_PLAN_MEMORY_LIMIT_BYTES),
+});
+
+export async function computeStoredFence(
+	request: Extract<ContentComputeRequest, { op: "deletion-fence" }>,
+	bytes: number,
+	exchange: TurnPlanExchange,
+	signal: AbortSignal,
+): Promise<void> {
+	if (bytes > CONTENT_COMPUTE_INLINE_CHARS) await fences.compute(request, signal, exchange);
+	else await (await import("./deletion-fence")).computeDeletionFence(request, exchange, signal);
+}
+
 const shared = createContentComputeClient({ memoryLimitBytes: DEFAULT_MEMORY_LIMIT_BYTES });
 
 export function computeContent<Request extends ContentComputeRequest>(
@@ -288,6 +302,6 @@ export function computeContent<Request extends ContentComputeRequest>(
 	return shared.compute(request, signal, exchange);
 }
 
-export function stopContentCompute(): Promise<void> {
-	return shared.stop();
+export async function stopContentCompute(): Promise<void> {
+	await Promise.all([shared.stop(), fences.stop()]);
 }

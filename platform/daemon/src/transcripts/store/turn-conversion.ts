@@ -108,6 +108,7 @@ export async function convertTranscript(
 			if (page.action === "changed") throw new SourceChanged("Transcript changed during its conversion");
 			return page;
 		}
+		if (message.kind !== "stage") throw new Error("Expected staged transcript turns");
 		const parts = message.batch.insert.map((part) => ({
 			...part,
 			position: Buffer.from(part.position).toString("hex"),

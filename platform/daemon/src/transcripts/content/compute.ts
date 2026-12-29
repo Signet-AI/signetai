@@ -8,7 +8,12 @@ import type {
 import type { TranscriptReadPin, TranscriptReadRequest, TranscriptReadResult } from "../store/transcript-reader";
 import type { Batch, PlanSummary } from "../store/turn-rows";
 
+export type DeletionFenceStep =
+	| { readonly cursor: Extract<TranscriptReadRequest, { action: "page" }>["cursor"] }
+	| { readonly count: number; readonly hashes: readonly string[]; readonly done: boolean }
+	| { readonly rewind: number };
 export type TurnPlanMessage =
+	| { readonly kind: "fence"; readonly step: DeletionFenceStep }
 	| { readonly kind: "read"; readonly request: Exclude<TranscriptReadRequest, { action: "metadata" }> }
 	| { readonly kind: "stage"; readonly batch: Batch; readonly index: number };
 export type TurnPlanExchange = (message: TurnPlanMessage) => Promise<TranscriptReadResult | undefined>;
@@ -73,6 +78,7 @@ export type ContentComputeRequest =
 			readonly replace: boolean;
 	  }
 	| { readonly op: "convert-turns"; readonly pin: TranscriptReadPin }
+	| { readonly op: "deletion-fence"; readonly harness: string; readonly count: number; readonly hash: string }
 	| {
 			readonly op: "plan-live-turns";
 			readonly pin: TranscriptReadPin;
@@ -105,6 +111,7 @@ export interface ContentComputeResults {
 	readonly "plan-turn-snapshot": TurnPlanResult;
 	readonly "plan-live-turns": TurnPlanResult;
 	readonly "convert-turns": TurnConversionResult;
+	readonly "deletion-fence": null;
 	readonly artifact: { readonly content: string; readonly contentSha256: string; readonly memorySentence: string };
 	readonly skills: TranscriptSkillScan;
 	readonly "skills-content": TranscriptSkillScan;
@@ -152,7 +159,12 @@ export function plainValueChars(value: unknown, limit: number): number | null {
 }
 
 export function needsTurnPlanExchange(request: ContentComputeRequest) {
-	return request.op === "plan-turn-snapshot" || request.op === "plan-live-turns" || request.op === "convert-turns";
+	return (
+		request.op === "plan-turn-snapshot" ||
+		request.op === "plan-live-turns" ||
+		request.op === "convert-turns" ||
+		request.op === "deletion-fence"
+	);
 }
 
 export function contentComputeChars(request: ContentComputeRequest): number {
@@ -161,6 +173,7 @@ export function contentComputeChars(request: ContentComputeRequest): number {
 		case "plan-turn-snapshot":
 		case "plan-live-turns":
 		case "convert-turns":
+		case "deletion-fence":
 			return Number.POSITIVE_INFINITY;
 		case "normalize":
 			return request.raw.length + (request.transcript?.length ?? 0);

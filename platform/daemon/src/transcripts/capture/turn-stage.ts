@@ -82,6 +82,7 @@ async function runTurnStage(
 			...part,
 			position: Buffer.from(part.position).toString("hex"),
 		});
+		if (message.kind !== "stage") throw new Error("Expected staged transcript turns");
 		const { index, batch } = message;
 		await execute({
 			op: "batch",

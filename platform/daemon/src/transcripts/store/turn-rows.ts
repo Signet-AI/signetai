@@ -41,6 +41,7 @@ export type PlanSummary = PlanHead & { batchCount: number };
 export type Batch = { retire: readonly PartKey[]; insert: readonly TurnPart[] };
 export type Stage = { revision: number; token: string };
 export type TurnCleanupCursor = { agentId: string; sessionKey: string };
+const HIDDEN_PAGE_ROWS = 512;
 export type TurnDeleteBudget = { rows: number; bytes: number };
 export const turnDeleteBudget = (): TurnDeleteBudget => ({ rows: BATCH_ROWS, bytes: BATCH_BYTES });
 const stageProgress = (value: string | null) => Number(value?.split(":")[1]);
@@ -121,12 +122,13 @@ function partSizes(
 	cursor?: PartKey,
 	position?: Uint8Array,
 	inclusive = false,
+	limit = BATCH_ROWS,
 ) {
 	const op = `${reverse ? "<" : ">"}${inclusive ? "=" : ""}`;
 	const sort = reverse ? "DESC" : "ASC";
 	return prepareTypedStatement<PartSize>(
 		db,
-		`SELECT id,position,part,octet_length(content) AS bytes FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${KEY} AND ${VISIBLE}${position ? " AND position=?" : ""}${cursor ? ` AND (position,part) ${op} (?,?)` : ""} ORDER BY position ${sort},part ${sort} LIMIT ${BATCH_ROWS}`,
+		`SELECT id,position,part,octet_length(content) AS bytes FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${KEY} AND ${VISIBLE}${position ? " AND position=?" : ""}${cursor ? ` AND (position,part) ${op} (?,?)` : ""} ORDER BY position ${sort},part ${sort} LIMIT ${limit}`,
 	).all(
 		...key(scope),
 		...visible(head),
@@ -147,9 +149,10 @@ export function readPage(
 	bytes: number,
 	cursor: Cursor | null,
 	position?: Uint8Array,
+	limit = BATCH_ROWS,
 ) {
 	const bindings = [...key(scope), ...visible(head)];
-	const rows = partSizes(db, scope, head, reverse, cursor ?? undefined, position, true);
+	const rows = partSizes(db, scope, head, reverse, cursor ?? undefined, position, true, limit);
 	const first =
 		position ??
 		prepareTypedStatement<PartKey>(
@@ -177,7 +180,7 @@ export function readPage(
 			slices[idx] = content;
 	return {
 		bytes: Buffer.concat(reverse ? slices.reverse() : slices),
-		cursor: !bytes || rows.length === BATCH_ROWS ? next : null,
+		cursor: !bytes || rows.length === limit ? next : null,
 	};
 }
 
@@ -577,11 +580,10 @@ export function hideTurnRowsForDeletion(db: TurnDb, scope: TurnScope): void {
 	);
 }
 
-export function readDeletingTurnPage(db: TurnDb, scope: TurnScope, revision: number, cursor: Cursor | null) {
+export function readDeletingTurnPage(db: TurnDb, scope: TurnScope, cursor: Cursor | null) {
 	const head = readCleanupHead(db, scope);
-	if (head?.turn_storage !== 2 || head.turn_revision !== revision)
-		throw new StaleTranscriptWrite("Transcript deletion prefix revision changed");
-	return readPage(db, scope, head, false, BATCH_BYTES / 2, cursor);
+	if (head?.turn_storage !== 2) throw new StaleTranscriptWrite("Transcript is not being deleted");
+	return readPage(db, scope, head, false, BATCH_BYTES / 2, cursor, undefined, HIDDEN_PAGE_ROWS);
 }
 
 export function deleteTurnRows(db: TurnDb, scope: TurnScope, budget = turnDeleteBudget()): boolean {

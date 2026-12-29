@@ -11,6 +11,7 @@ import type { DbOwnerRequest } from "../../db/owner/protocol";
 import { dbOwnerCleanTurnRows, dbOwnerConvertTranscript } from "../../db/owner/runtime";
 import { createProviderTracker } from "../../telemetry/diagnostics/diagnostics";
 import { startMaintenanceWorker } from "../../workers/maintenance";
+import { stopContentCompute } from "../content/client";
 import { isPublish, rowOwner } from "../capture/fixtures/row-owner";
 import { buildCompletedTranscriptCommit } from "../import/commit";
 import { canonicalSessionText, type TranscriptTurn } from "./jsonl";
@@ -196,6 +197,62 @@ test("the replay fence of a converted session equals the fence of the same sessi
 	expect(fence.length).toBeGreaterThan(4000);
 	expect(await receipts("agent-b")).toEqual(fence);
 }, 120_000);
+
+const receipts = (target: Session) =>
+	rows.all(
+		"SELECT origin,position,record_hash FROM session_transcript_deleted_positions WHERE agent_id=? AND session_key=? ORDER BY 1,2",
+		target.agentId,
+		target.sessionKey,
+	);
+
+async function purgeAsText(sessionKey: string, text: string) {
+	const target = session(sessionKey, "agent-b");
+	await seed(target, text);
+	await rows.purge(target);
+	return receipts(target);
+}
+
+test.each(["owner", "worker", "revision"])(
+	"a fence interrupted by its %s ends with the hashes of the session kept as text",
+	async (cause) => {
+		const target = session("s");
+		await seed(target, long);
+		expect(await convert()).toBe("converted");
+		let writes = 0;
+		rows.intercept(async (request) => {
+			const step = request.kind === "session_transcript_delete" ? request.prefixStep : undefined;
+			if (!step || (cause === "revision" ? !("cursor" in step && step.cursor) : !("hashes" in step))) return;
+			if (++writes !== 2) return;
+			rows.intercept(undefined);
+			if (cause === "owner") rows.killOwner();
+			else if (cause === "worker") await stopContentCompute();
+			else {
+				await rows.run("UPDATE session_transcripts SET turn_revision=turn_revision+1");
+				await rows.run("UPDATE session_transcript_turns SET content=replace(content,'alpha','omega')");
+			}
+		});
+		const pid = rows.owner.health().pid;
+		const failed = await rows.purge(target).then(
+			() => false,
+			() => true,
+		);
+		expect(writes).toBe(2);
+		if (cause === "owner") expect(rows.owner.health().pid).not.toBe(pid);
+		else expect(failed).toBe(true);
+		if (cause === "worker") {
+			const kept = (await receipts(target)).length;
+			expect(kept).toBeGreaterThan(0);
+			expect(kept).toBeLessThan(3000);
+		}
+		await rows.purge(target);
+		const text = cause === "revision" ? long.replaceAll("alpha", "omega") : long;
+		const whole = await receipts(target);
+		expect(whole.length).toBeGreaterThan(2000);
+		expect(whole).toEqual(await purgeAsText("s", text));
+		expect(await rows.text(target)).toBeUndefined();
+	},
+	60_000,
+);
 
 const lease = { jobId: "import", generation: 0, leaseToken: "lease", sourceId: "source", agentId: "agent-a" };
 

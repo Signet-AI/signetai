@@ -46,9 +46,11 @@ async function run(id: number, token: string, holder: { request: ContentComputeR
 		const value =
 			request.op === "convert-turns"
 				? await (await import("./turn-conversion")).computeTurnConversion(request, turns, cancelled.signal)
-				: needsTurnPlanExchange(request)
-					? await (await import("./turn-plan")).computeTurnPlan(request, turns, cancelled.signal)
-					: await runContentCompute(request, cancelled.signal);
+				: request.op === "deletion-fence"
+					? await (await import("./deletion-fence")).computeDeletionFence(request, turns, cancelled.signal)
+					: needsTurnPlanExchange(request)
+						? await (await import("./turn-plan")).computeTurnPlan(request, turns, cancelled.signal)
+						: await runContentCompute(request, cancelled.signal);
 		const strings: string[] = [];
 		const replyToken = `\u0000content-compute:${randomUUID()}:`;
 		const result = detachLargeStrings({ result: value }, replyToken, strings);
