@@ -1576,6 +1576,29 @@ describe("organization HTTP flows", () => {
 		expect((await (await call("/api/org/audit?action=agent.purged")).json()).events.length).toBe(1);
 	});
 
+	test("a member keeps account access after their personal agent is purged", async () => {
+		await claim();
+		const alice = await member("personal-purge-fixture");
+		const route = `/api/agents/${alice.agentId}`;
+		expect((await call(route, "PATCH", { archived: true })).status).toBe(200);
+		const response = await call(`/api/org/agents/${alice.agentId}/purge`, "POST", {});
+		expect(response.status).toBe(202);
+		const { jobId } = await response.json();
+		let status = "running";
+		for (let i = 0; i < 100 && status === "running"; i++) {
+			status = (await (await call(`/api/org/jobs/${jobId}`)).json()).status;
+			if (status === "running") await Bun.sleep(20);
+		}
+		expect(status).toBe("complete");
+		const identity = await call("/api/auth/whoami", "GET", undefined, alice.token);
+		expect(identity.status).toBe(200);
+		const after = await identity.json();
+		expect(after.user.id).toBe(alice.userId);
+		expect(after.agents.defaultWrite).toEqual(expect.any(String));
+		expect(after.agents.defaultWrite).not.toBe(alice.agentId);
+		expect(await organizationQuery(statement("SELECT id FROM agents WHERE id=?", [alice.agentId], "get"))).toBeNull();
+	});
+
 	test("an operator retries the same failed native agent purge without clearing its fence", async () => {
 		const root = await claim();
 		const group = await (await call("/api/org/groups", "POST", { name: "purge-retry-team" })).json();
