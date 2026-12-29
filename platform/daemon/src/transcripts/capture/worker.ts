@@ -10,6 +10,7 @@ import { DbOwnerCancelledError, DbOwnerDeadlineError } from "../../db/owner/clie
 import {
 	dbOwnerEnqueueTranscriptCapture,
 	dbOwnerCaptureTransition,
+	dbOwnerCleanTurnRows,
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
 import { readHookUploadTranscript, type HookUploadScope } from "./hook-uploads";
@@ -1005,11 +1006,13 @@ export async function startTranscriptCaptureWorker(
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let timerDue = 0;
 
+	const owner = await getDbOwnerForAccessor(dbAccessor);
 	await dbOwnerCaptureTransition(
-		await getDbOwnerForAccessor(dbAccessor),
+		owner,
 		{ action: "recover", at: nowIso() },
 		{ operation: "transcript-capture.recover" },
 	);
+	await dbOwnerCleanTurnRows(owner, null);
 	const cleanup = await cleanupTranscriptCaptureStorage(dbAccessor);
 	const auditCleanup = await pruneTranscriptAudit(basePath);
 	if (cleanup.clearedRows > 0 || auditCleanup.removedFiles > 0) {

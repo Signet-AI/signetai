@@ -605,6 +605,10 @@ export type DbOwnerRequest =
 			readonly input: import("../../transcripts/store/transcript-reader").TranscriptReadRequest;
 	  }
 	| {
+			readonly kind: "transcript_turn_cleanup";
+			readonly after: import("../../transcripts/store/turn-rows").TurnCleanupCursor | null;
+	  }
+	| {
 			readonly kind: "session_transcript_write";
 			readonly input: SessionTranscriptWriteInput;
 	  }

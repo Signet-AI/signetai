@@ -3,6 +3,8 @@ import type { DbOwnerMaintenance } from "../db/maintenance/maintenance";
 import { resolveDaemonAgentId } from "../agents/identity/agent-id";
 import { getDreamingWorkerAgentIds } from "../dreaming/passes/worker";
 import { ownerQueryAll, ownerQueryOne } from "../db/maintenance/maintenance";
+import { dbOwnerCleanTurnRows } from "../db/owner/runtime";
+import type { TurnCleanupCursor } from "../transcripts/store/turn-rows";
 import { reclaimIncrementalVacuum } from "../db/maintenance/vacuum-worker";
 import type { DiagnosticsReport, ProviderTracker } from "../telemetry/diagnostics/diagnostics";
 import { getDiagnostics } from "../telemetry/diagnostics/diagnostics";
@@ -515,13 +517,26 @@ export function startMaintenanceWorker(
 		};
 	}
 
+	let turnCleanup: TurnCleanupCursor | null = null;
+	async function cleanTranscriptTurns(): Promise<void> {
+		if (!ownerMaintenance || isSystemPressureHigh() || !(await ownerMaintenance.queueIsHealthy())) return;
+		for (let step = 0; running && step < 16; step++) {
+			const batch = await dbOwnerCleanTurnRows(ownerMaintenance.owner, turnCleanup);
+			turnCleanup = batch.next;
+			if (batch.done) break;
+		}
+	}
+
 	function tick(): Promise<MaintenanceCycleResult> {
 		if (inFlight) {
 			logger.info("maintenance", "Cycle skipped; previous cycle still running");
 			return inFlight;
 		}
 
-		const cycle = doTick();
+		const cycle = doTick().then(async (result) => {
+			await cleanTranscriptTurns();
+			return result;
+		});
 		inFlight = cycle;
 		void cycle.then(
 			() => {

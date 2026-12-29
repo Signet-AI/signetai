@@ -36,7 +36,8 @@ type Head = {
 };
 export type Plan = { count: number; bytes: number; batches: readonly Batch[]; change: string };
 export type Batch = { retire: readonly PartKey[]; insert: readonly TurnPart[] };
-type Stage = { revision: number; token: string };
+export type Stage = { revision: number; token: string };
+export type TurnCleanupCursor = { agentId: string; sessionKey: string };
 const stageProgress = (value: string | null) => Number(value?.split(":")[1]);
 const KEY = "agent_id=? AND session_key=?";
 const SCOPE = `${KEY} AND compartment_id IS ?`;
@@ -243,10 +244,12 @@ function advance(
 	).run(revision, canceled, count, bytes, hash, at, ...args(scope));
 }
 
-export function beginTurnStage(db: TurnDb, scope: TurnScope, revision: number): Stage {
+export type TurnStageLease = { id: string; lifecycleToken: string };
+
+export function beginTurnStage(db: TurnDb, scope: TurnScope, revision: number, lease?: TurnStageLease): Stage {
 	return db.transaction(() => {
 		requireHead(db, scope, revision);
-		const token = randomUUID();
+		const token = lease === undefined ? randomUUID() : `${lease.id}.${lease.lifecycleToken}.${randomUUID()}`;
 		db.prepare(`UPDATE session_transcripts SET turn_staging=? WHERE ${SCOPE}`).run(`${token}:-1`, ...args(scope));
 		return { revision, token };
 	})();
@@ -299,6 +302,42 @@ export function cleanTurnRows(db: TurnDb, scope: TurnScope, stage?: Stage): bool
 				...args(scope),
 			);
 		return false;
+	})();
+}
+
+export function cleanTurnRowsBatch(
+	db: TurnDb,
+	after: TurnCleanupCursor | null,
+): { done: boolean; next: TurnCleanupCursor | null } {
+	return db.transaction(() => {
+		const heads = prepareTypedStatement<TurnScope & { turn_storage: number; turn_staging: string | null }>(
+			db,
+			`SELECT agent_id AS agentId,session_key AS sessionKey,compartment_id AS compartmentId,turn_storage,turn_staging FROM session_transcripts ${after ? "WHERE (agent_id,session_key)>(?,?)" : ""} ORDER BY agent_id,session_key LIMIT ${BATCH_ROWS}`,
+		).all(...(after ? [after.agentId, after.sessionKey] : []));
+		let next = after;
+		for (const head of heads) {
+			const { agentId, sessionKey } = head;
+			if (head.turn_storage === 1) {
+				let active = false;
+				if (head.turn_staging !== null) {
+					const [id, lease] = head.turn_staging.split(".");
+					active =
+						!!id &&
+						!!lease &&
+						Boolean(
+							db
+								.prepare(
+									`SELECT 1 FROM transcript_capture_jobs WHERE id=? AND ${KEY} AND lifecycle_token=? AND status='processing'`,
+								)
+								.get(id, ...key(head), lease),
+						);
+					if (!active) db.prepare(`UPDATE session_transcripts SET turn_staging=NULL WHERE ${SCOPE}`).run(...args(head));
+				}
+				if (!active && cleanTurnRows(db, head)) return { done: false, next };
+			}
+			next = { agentId, sessionKey };
+		}
+		return heads.length === BATCH_ROWS ? { done: false, next } : { done: true, next: null };
 	})();
 }
 
