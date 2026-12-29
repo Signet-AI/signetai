@@ -37,7 +37,7 @@ export interface HookNotificationItem {
 	readonly expiresAt: string;
 	readonly fromAgentId: string;
 	readonly fromSessionKey?: string;
-	readonly inactiveTargetSessionKey?: string;
+	readonly otherTargetSessionKey?: string;
 	readonly type: AgentMessage["type"];
 	readonly content: string;
 	readonly contentLength: number;
@@ -115,7 +115,7 @@ export function projectNotificationMessage(message: AgentMessage, recipientSessi
 		expiresAt: message.expiresAt,
 		fromAgentId: safeInlineField(message.fromAgentId),
 		fromSessionKey: message.fromSessionKey ? safeInlineField(message.fromSessionKey) : undefined,
-		inactiveTargetSessionKey:
+		otherTargetSessionKey:
 			recipientSessionKey && message.toSessionKey && message.toSessionKey !== recipientSessionKey
 				? safeInlineField(message.toSessionKey)
 				: undefined,
@@ -138,8 +138,7 @@ function formatMessageItems(lines: string[], items: readonly HookNotificationIte
 	for (const item of items) {
 		const source = item.fromSessionKey ? `${item.fromAgentId} (${item.fromSessionKey})` : item.fromAgentId;
 		lines.push("", `### ${item.type} from ${source}`, `Message ID: ${item.id}`);
-		if (item.inactiveTargetSessionKey)
-			lines.push(`Addressed to session ${item.inactiveTargetSessionKey}, which is not active.`);
+		if (item.otherTargetSessionKey) lines.push(`Sent to session ${item.otherTargetSessionKey}, not to this one.`);
 		lines.push(quotePeerContent(item.content));
 		if (item.contentTruncated) {
 			lines.push(
