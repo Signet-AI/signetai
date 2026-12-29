@@ -350,6 +350,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 	let stderr = "";
 	let writeBlocked = false;
 	let staleEpoch = false;
+	let schemaRefusal: DbOwnerError | null = null;
 	let coreEpoch: number | undefined;
 	const migrationControl =
 		options.migrationControl ?? new MigrationControlBoundary(`db-owner:${options.dbPath}:${process.pid}`);
@@ -767,6 +768,12 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 		}
 		if (event.type === "fatal") {
 			const fatalError = messageFromError(event.error);
+			if (fatalError.code === "DB_SCHEMA_TOO_NEW") {
+				schemaRefusal = fatalError;
+				initialization = "failed";
+				retireOwner(fatalError, owner, "failed");
+				return;
+			}
 			retireOwner(
 				new DbOwnerDiedError(fatalError.message, fatalError.code, fatalError.causeFamily, fatalError.sqliteCode),
 				owner,
@@ -882,6 +889,7 @@ export function createDbOwnerClient(options: DbOwnerClientOptions): DbOwnerClien
 
 	async function start(): Promise<void> {
 		if (closed) throw new DbOwnerClosedError();
+		if (schemaRefusal !== null) throw schemaRefusal;
 		if (state === "ready" && child !== null) {
 			const owner = child;
 			if (ownerIsDead(owner)) {

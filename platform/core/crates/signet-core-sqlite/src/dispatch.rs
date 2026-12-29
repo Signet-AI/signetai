@@ -38,6 +38,7 @@ impl From<Error> for WireError {
         let code = match &error {
             Error::Sqlite { code, .. } => crate::sqlite_codes::name(*code),
             Error::Migration { .. } => "MIGRATION_FAILED",
+            Error::SchemaTooNew { .. } => "DB_SCHEMA_TOO_NEW",
             Error::StaleEpoch { .. } => "STALE_EPOCH",
             Error::RequestIdConflict { .. } => "REQUEST_ID_CONFLICT",
             Error::Rollback { .. } => "ROLLBACK_FAILED",

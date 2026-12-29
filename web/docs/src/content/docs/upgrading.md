@@ -142,6 +142,8 @@ Restore the backup you made in [Before updating](#before-updating), then install
 4. [Install the older version](/getting-started/install/#install-a-specific-version) with the method you used before.
 5. Run `signet daemon start`, then [verify it](#verify-the-running-daemon).
 
+The daemon refuses to open a database created by a newer schema version. `signet status` shows the version mismatch. Update Signet to use that workspace, or stop the daemon and restore a backup made before the upgrade. Do not edit the database's version markers.
+
 Do not start an older version on the upgraded workspace. Do not rename the database or edit the layout version to make it start.
 
 ## Troubleshooting

@@ -10,6 +10,10 @@ pub enum Error {
         name: &'static str,
         detail: String,
     },
+    #[error(
+        "Database schema version {applied} is newer than this build supports ({supported}). Update Signet."
+    )]
+    SchemaTooNew { applied: i64, supported: u32 },
     #[error("stale owner epoch {expected}; current epoch is {actual:?}")]
     StaleEpoch { expected: u64, actual: Option<u64> },
     #[error("request id {request_id} already belongs to operation {stored_op}, not {op}")]

@@ -55,7 +55,7 @@ export function fixture(path = ":memory:", seed = true, target = scope) {
 	};
 	if (seed)
 		db.exec(
-			"INSERT OR IGNORE INTO session_transcripts(agent_id,session_key,content,created_at,turn_storage) VALUES('alice','same','','2026-12-28',1),('bob','same','','2026-12-28',1)",
+			"INSERT OR IGNORE INTO session_transcripts(agent_id,session_key,content,created_at,turn_storage) VALUES('alice','same','','2026-12-28',1),('bob','same','','2026-12-28',0)",
 		);
 	function head() {
 		const head = readTurnHead(owner, target);
