@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import type { TranscriptTurn } from "./jsonl";
 
 export const PART_BYTES = 64 * 1024;
-export const BATCH_BYTES = 16 * PART_BYTES;
+export const BATCH_BYTES = 1024 * 1024;
+export const BATCH_ROWS = 24;
 export const LIVE_BYTES = 7 * PART_BYTES;
 export const LABEL = { user: "User: ", assistant: "Assistant: ", unknown: "" } as const;
 
@@ -35,3 +36,29 @@ export function encodeTurn(turn: TranscriptTurn) {
 }
 
 export type EncodedTurn = ReturnType<typeof encodeTurn>;
+
+export function normalizeTurn({ role, content }: TranscriptTurn): TranscriptTurn {
+	return { role, content: content.replace(/\r\n?/g, "\n").replace(/\n+$/, "") };
+}
+
+export type LiveTurnTail = {
+	role: TranscriptTurn["role"];
+	digest: string;
+	capturedAt: string | null;
+	content?: string;
+};
+
+export function liveTurnAction(
+	turn: TranscriptTurn,
+	digest: string,
+	tail: LiveTurnTail | undefined,
+	exactCapture?: string,
+): "nothing" | "replace" | "append" {
+	if (!turn.content) return "nothing";
+	if (tail?.role !== turn.role) return "append";
+	if (tail.digest === digest)
+		return exactCapture === undefined || exactCapture === tail.capturedAt ? "nothing" : "append";
+	if (exactCapture !== undefined || turn.role !== "assistant" || tail.content === undefined) return "append";
+	if (tail.content.startsWith(`${turn.content}\n`)) return "nothing";
+	return turn.content.startsWith(`${tail.content}\n`) ? "replace" : "append";
+}

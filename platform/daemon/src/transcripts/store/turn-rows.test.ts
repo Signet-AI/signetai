@@ -13,7 +13,6 @@ import {
 	publishTurnStage,
 	readTranscriptPage,
 	readTurnHead,
-	readTurnNeighbors,
 	stageTurnBatch,
 	StaleTranscriptWrite,
 } from "./turn-rows";
@@ -256,7 +255,10 @@ test("live retries, oversized staging, and scoped pages respect visible turns", 
 			f.head().content_bytes,
 			{ role: "assistant", content: `Let\nmore\n${oversized}` },
 			{
-				text: "Assistant: Let\nmore",
+				role: "assistant",
+				content: "Let\nmore",
+				digest: last.digest,
+				capturedAt: now,
 				parts: f.parts(revision).filter(({ position }) => Buffer.compare(position, last.position) === 0),
 			},
 		);
@@ -266,13 +268,7 @@ test("live retries, oversized staging, and scoped pages respect visible turns", 
 		const at = f.head().turn_revision;
 		const tail = readTranscriptPage(f.owner, scope, at, "backward", 65536, null);
 		expect(tail.bytes).toEqual(Buffer.from(f.render()).subarray(-65536));
-		const newest = f.keys(at).at(-1);
-		if (!newest) throw new Error("Missing published tail");
-		expect(readTurnNeighbors(f.owner, scope, at, newest.position).map((turn) => turn?.position)).toEqual([
-			keys[0]?.position,
-			newest.position,
-			undefined,
-		]);
+		expect(f.keys(at)).toHaveLength(2);
 		expect(() => readTranscriptPage(f.owner, { ...scope, agentId: "wrong" }, at, "forward", 65536, null)).toThrow(
 			StaleTranscriptWrite,
 		);

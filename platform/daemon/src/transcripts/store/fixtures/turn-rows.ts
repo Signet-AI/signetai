@@ -1,4 +1,5 @@
 import { open } from "@signet/core-binding";
+import { BATCH_ROWS } from "../turn-parts";
 import { planTurnSnapshot, snapshotTurns } from "../turn-row-merge";
 import {
 	beginTurnStage,
@@ -9,7 +10,7 @@ import {
 	readTurnKeys,
 	readTurnParts,
 	stageTurnBatch,
-	type PartKey,
+	type StoredPart,
 	type TurnDb,
 	type TurnKey,
 	type TurnScope,
@@ -78,18 +79,18 @@ export function fixture(path = ":memory:", seed = true) {
 			const page = readTurnKeys(owner, scope, revision, after);
 			rows.push(...page);
 			const last = page.at(-1);
-			if (!last || page.length < 499) return rows;
+			if (!last || page.length < BATCH_ROWS) return rows;
 			after = last.position;
 		}
 	}
 	function parts(revision: number) {
-		const rows: PartKey[] = [];
+		const rows: StoredPart[] = [];
 		let after = null;
 		for (;;) {
 			const page = readTurnParts(owner, scope, revision, after);
 			rows.push(...page);
 			const last = page.at(-1);
-			if (!last || page.length < 499) return rows;
+			if (!last || page.length < BATCH_ROWS) return rows;
 			after = last;
 		}
 	}

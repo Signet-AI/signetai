@@ -7,7 +7,6 @@ import {
 	deleteTurnRows,
 	publishTurnStage,
 	readTranscriptPage,
-	readTurnNeighbors,
 	seekTranscriptByte,
 	stageTurnBatch,
 } from "./turn-rows";
@@ -21,9 +20,9 @@ test("owner queries use indexes before and after ANALYZE", () => {
 		const revision = f.head().turn_revision;
 		f.parts(revision);
 		const offset = Buffer.byteLength(f.render().split("\n").slice(0, 501).join("\n"));
-		const next = seekTranscriptByte(f.owner, scope, revision, offset);
-		if (next.kind !== "more") throw new Error("Seek did not yield at its row budget");
-		const found = seekTranscriptByte(f.owner, scope, revision, next.remaining, next.after);
+		let found = seekTranscriptByte(f.owner, scope, revision, offset);
+		expect(found.kind).toBe("more");
+		while (found.kind === "more") found = seekTranscriptByte(f.owner, scope, revision, found.remaining, found.after);
 		if (found.kind !== "found") throw new Error("Seek did not reach requested byte");
 		const expected = "\nUser: line-501";
 		expect(
@@ -36,7 +35,6 @@ test("owner queries use indexes before and after ANALYZE", () => {
 				found.cursor,
 			).bytes.toString(),
 		).toBe(expected);
-		readTurnNeighbors(f.owner, scope, revision, first.position);
 		for (const dir of ["forward", "backward"] as const) {
 			const page = readTranscriptPage(f.owner, scope, revision, dir, 3, null);
 			readTranscriptPage(f.owner, scope, revision, dir, 3, page.cursor);

@@ -1,42 +1,56 @@
 import { createHash } from "node:crypto";
 import { type TranscriptTurn, transcriptTextToTurns } from "./jsonl";
 import { mergeTranscriptContent } from "./turn-merge";
-import { encodeTurn, LABEL, PART_BYTES, turnDigest } from "./turn-parts";
+import {
+	BATCH_BYTES,
+	BATCH_ROWS,
+	encodeTurn,
+	LABEL,
+	liveTurnAction,
+	type LiveTurnTail,
+	normalizeTurn,
+	turnDigest,
+} from "./turn-parts";
 import { positionsBetween } from "./turn-positions";
-import type { Batch, Insert, PartKey, Plan, TurnKey } from "./turn-rows";
+import {
+	type Batch,
+	type Insert,
+	type Plan,
+	type StoredPart,
+	type TurnKey,
+	turnParts,
+} from "./turn-rows";
 
 const LIMIT = 256 * 1024 * 1024;
 
 export function snapshotTurns(text: string): TranscriptTurn[] {
 	if (Buffer.byteLength(text) > LIMIT) throw new RangeError("Transcript exceeds conversation limit");
-	return transcriptTextToTurns(text).map(({ role, content }) => ({ role, content: content.replace(/\n+$/, "") }));
+	const turns = transcriptTextToTurns(text);
+	for (const [i, turn] of turns.entries()) if (turn.content.endsWith("\n")) turns[i] = normalizeTurn(turn);
+	return turns;
 }
 
-function patience(a: readonly string[], b: readonly string[]): Map<number, number> {
-	const occurrences = (digests: readonly string[]) => {
-		const map = new Map<string, number[]>();
-		for (const [i, digest] of digests.entries()) {
-			const indexes = map.get(digest);
-			if (indexes) indexes.push(i);
-			else map.set(digest, [i]);
-		}
-		return map;
-	};
-	const left = occurrences(a);
-	const right = occurrences(b);
-	const order = new Map<number, number>();
-	for (const [digest, old] of left) {
-		const next = right.get(digest);
-		if (!next) continue;
-		for (const [n, i] of old.entries()) {
-			const j = next[n];
-			if (j !== undefined) order.set(i, j);
-		}
+function patience(
+	keys: readonly TurnKey[],
+	turns: readonly TranscriptTurn[],
+	start: number,
+	suffix: number,
+): Map<number, number> {
+	if (start >= Math.min(keys.length, turns.length) - suffix) return new Map();
+	const right = new Map<string, { indexes: number[]; used: number }>();
+	for (let j = start; j < turns.length - suffix; j++) {
+		const turn = turns[j];
+		if (!turn) throw new Error("Missing planned turn");
+		const digest = turnDigest(turn);
+		const occurrence = right.get(digest);
+		if (occurrence) occurrence.indexes.push(j);
+		else right.set(digest, { indexes: [j], used: 0 });
 	}
-	const tails: { i: number; j: number }[] = [];
-	const previous = new Map<number, { i: number; j: number } | undefined>();
-	for (let i = 0; i < a.length; i++) {
-		const j = order.get(i);
+	const tails: { i: number; j: number; previous?: (typeof tails)[number] }[] = [];
+	for (let i = start; i < keys.length - suffix; i++) {
+		const occurrence = right.get(keys[i]?.digest ?? "");
+		if (!occurrence) continue;
+		const j = occurrence.indexes[occurrence.used++];
 		if (j === undefined) continue;
 		let low = 0;
 		let high = tails.length;
@@ -45,106 +59,148 @@ function patience(a: readonly string[], b: readonly string[]): Map<number, numbe
 			if ((tails[mid]?.j ?? -1) < j) low = mid + 1;
 			else high = mid;
 		}
-		previous.set(i, tails[low - 1]);
-		tails[low] = { i, j };
+		tails[low] = { i, j, previous: tails[low - 1] };
 	}
 	const matches = new Map<number, number>();
-	for (let item = tails.at(-1); item; item = previous.get(item.i)) matches.set(item.j, item.i);
+	for (let item = tails.at(-1); item; item = item.previous) matches.set(item.j, item.i);
 	return matches;
+}
+
+function isCanonicalPrefix(keys: readonly TurnKey[], turns: readonly TranscriptTurn[], snapshot: string) {
+	if (keys.length > turns.length) return false;
+	const identical = keys.length === turns.length;
+	let offset = 0;
+	for (const [i, key] of keys.entries()) {
+		const turn = turns[i];
+		if (!turn || key.digest !== turnDigest(turn) || (!identical && !turn.content)) return false;
+		if (i > 0 && snapshot[offset++] !== "\n") return false;
+		if (!snapshot.startsWith(LABEL[turn.role], offset)) return false;
+		offset += LABEL[turn.role].length;
+		if (!snapshot.startsWith(turn.content, offset)) return false;
+		offset += turn.content.length;
+	}
+	if (identical) return offset === snapshot.length;
+	return !keys.length || (snapshot[offset] === "\n" && turns.every(({ content }) => content.length > 0));
+}
+
+function batchParts<T>(parts: Iterable<T>, sizeOf: (part: T) => number): T[][] {
+	const batches: T[][] = [];
+	let batch: T[] = [];
+	let bytes = 0;
+	for (const part of parts) {
+		const size = sizeOf(part);
+		if (batch.length === BATCH_ROWS || bytes + size > BATCH_BYTES) {
+			batches.push(batch);
+			batch = [];
+			bytes = 0;
+		}
+		batch.push(part);
+		bytes += size;
+	}
+	if (batch.length) batches.push(batch);
+	return batches;
+}
+
+function* retiredParts(
+	parts: readonly StoredPart[],
+	keys: readonly TurnKey[],
+	matches: ReadonlyMap<number, number>,
+	prefix: number,
+	suffix: number,
+) {
+	const kept = new Set(matches.values());
+	let i = prefix;
+	for (const part of parts) {
+		let key = keys[i];
+		while (key && Buffer.compare(key.position, part.position) < 0) key = keys[++i];
+		if (i >= keys.length - suffix) break;
+		if (key && !kept.has(i) && Buffer.compare(key.position, part.position) === 0) yield part;
+	}
 }
 
 export function planTurnSnapshot(
 	keys: readonly TurnKey[],
 	storedBytes: number,
 	snapshot: string,
-	stored?: { text: string; parts: readonly PartKey[] },
+	stored?: { text: string; parts: readonly StoredPart[] },
 ): Plan | "read-text" {
 	const incoming = snapshotTurns(snapshot);
-	const inKeys = incoming.map(turnDigest);
-	const append = keys.length <= incoming.length && keys.every((key, i) => key.digest === inKeys[i]);
+	const append = isCanonicalPrefix(keys, incoming, snapshot);
 	if (!append && !stored) return "read-text";
-	const turns = append ? incoming : snapshotTurns(mergeTranscriptContent(stored?.text ?? "", snapshot));
-	const digests = append ? inKeys : turns.map(turnDigest);
-	const prior = keys.map(({ digest }) => digest);
+	const merged = append ? snapshot : mergeTranscriptContent(stored?.text ?? "", snapshot);
+	const turns = merged === snapshot ? incoming : snapshotTurns(merged);
+	const same = (old: TurnKey | undefined, turn: TranscriptTurn | undefined) =>
+		!!turn && old?.digest === turnDigest(turn);
 	let prefix = append ? keys.length : 0;
-	if (!append) while (prefix < Math.min(prior.length, digests.length) && prior[prefix] === digests[prefix]) prefix++;
+	if (!append) while (same(keys[prefix], turns[prefix])) prefix++;
 	let suffix = 0;
-	while (suffix < Math.min(prior.length, digests.length) - prefix && prior.at(-1 - suffix) === digests.at(-1 - suffix))
+	while (suffix < Math.min(keys.length, turns.length) - prefix && same(keys.at(-1 - suffix), turns.at(-1 - suffix)))
 		suffix++;
-	const matches = patience(prior.slice(prefix, prior.length - suffix), digests.slice(prefix, digests.length - suffix));
-	const kept = new Set(Array.from(matches.values(), (i) => i + prefix));
-	const retireAt = new Set(
-		prior.slice(prefix, prior.length - suffix).flatMap((_, i) => {
-			const key = keys[prefix + i];
-			return key && !kept.has(prefix + i) ? [Buffer.from(key.position).toString("hex")] : [];
-		}),
-	);
-	const batches: Batch[] = [];
-	const limits = 16;
-	const retire = stored?.parts.filter(({ position }) => retireAt.has(Buffer.from(position).toString("hex"))) ?? [];
-	for (let start = 0; start < retire.length; start += limits)
-		batches.push({ retire: retire.slice(start, start + limits), insert: [] });
-	let rows: Insert[] = [];
+	const matches = patience(keys, turns, prefix, suffix);
+	const retire = stored
+		? batchParts(retiredParts(stored.parts, keys, matches, prefix, suffix), (part) => part.bytes)
+		: [];
 	const change = createHash("sha256");
-	let previous = keys[prefix - 1]?.position ?? null;
-	let oldIndex = prefix;
 	let bytes = append ? storedBytes : 0;
 	if (!append) for (const turn of turns) bytes += 1 + LABEL[turn.role].length + Buffer.byteLength(turn.content);
-	for (let i = prefix; i < turns.length - suffix; ) {
-		const match = matches.get(i - prefix);
-		if (match !== undefined) {
-			previous = keys[prefix + match]?.position ?? null;
-			oldIndex = prefix + match + 1;
-			i++;
-			continue;
-		}
-		let end = i + 1;
-		while (end < turns.length - suffix && !matches.has(end - prefix)) end++;
-		const upper = keys[oldIndex]?.position ?? null;
-		const positions = positionsBetween(previous, upper, end - i);
-		for (const position of positions) {
-			const turn = turns[i++];
-			if (!turn) throw new Error("Missing planned turn");
-			const encoded = encodeTurn(turn);
-			if (append) bytes += encoded.bytes;
-			change.update(encoded.digest);
-			for (const [part, content] of encoded.parts.entries()) {
-				rows.push({ position, part, content, role: encoded.role, digest: encoded.digest });
-				if (rows.length === limits) {
-					batches.push({ retire: [], insert: rows });
-					rows = [];
-				}
+	function* inserts() {
+		let previous = keys[prefix - 1]?.position ?? null;
+		let oldIndex = prefix;
+		for (let i = prefix; i < turns.length - suffix; ) {
+			const match = matches.get(i);
+			if (match !== undefined) {
+				previous = keys[match]?.position ?? null;
+				oldIndex = match + 1;
+				i++;
+				continue;
 			}
+			let end = i + 1;
+			while (end < turns.length - suffix && !matches.has(end)) end++;
+			const positions = positionsBetween(previous, keys[oldIndex]?.position ?? null, end - i);
+			for (const position of positions) {
+				const turn = turns[i++];
+				if (!turn) throw new Error("Missing planned turn");
+				const encoded = encodeTurn(turn);
+				if (append) bytes += encoded.bytes;
+				change.update(encoded.digest);
+				yield* turnParts(encoded, position);
+			}
+			previous = positions.at(-1) ?? previous;
 		}
-		previous = positions.at(-1) ?? previous;
 	}
-	if (rows.length) batches.push({ retire: [], insert: rows });
+	const batches: Batch[] = retire.map((parts) => ({ retire: parts, insert: [] }));
+	for (const insert of batchParts(inserts(), (row) => Buffer.byteLength(row.content)))
+		batches.push({ retire: [], insert });
 	if (turns.length && (!append || !keys.length)) bytes--;
 	if (bytes > LIMIT) throw new RangeError("Merged transcript exceeds conversation limit");
-	return { count: turns.length, bytes, batches, change: change.update(String(retire.length)).digest("hex") };
+	return {
+		count: turns.length,
+		bytes,
+		batches,
+		change: change.update(String(retire.reduce((n, rows) => n + rows.length, 0))).digest("hex"),
+	};
 }
 
 export function planLargeLiveTurn(
 	keys: readonly TurnKey[],
 	storedBytes: number,
-	turn: TranscriptTurn,
-	tail?: { text: string; parts: readonly PartKey[] },
+	raw: TranscriptTurn,
+	tail?: LiveTurnTail & { parts: readonly StoredPart[] },
+	exactCapture?: string,
 ): Plan {
+	const turn = normalizeTurn(raw);
 	const next = encodeTurn(turn);
 	const last = keys.at(-1);
-	const old = tail?.text.slice(LABEL[turn.role].length);
-	if (last?.digest === next.digest || (turn.role === "assistant" && old?.startsWith(`${turn.content}\n`)))
-		return { count: keys.length, bytes: storedBytes, batches: [], change: next.digest };
-	const replaces = turn.role === "assistant" && old !== undefined && turn.content.startsWith(`${old}\n`);
+	if (last && last.digest !== tail?.digest) throw new Error("Missing staged live turn tail metadata");
+	const action = liveTurnAction(turn, next.digest, tail, exactCapture);
+	if (action === "nothing") return { count: keys.length, bytes: storedBytes, batches: [], change: next.digest };
 	const [position] = positionsBetween(last?.position ?? null, null, 1);
 	if (!position) throw new Error("Missing append position");
-	const batches: Batch[] = [];
-	if (replaces && tail)
-		for (let i = 0; i < tail.parts.length; i += 16) batches.push({ retire: tail.parts.slice(i, i + 16), insert: [] });
-	const insert = next.parts.map((content, part) => ({ position, part, content, role: next.role, digest: next.digest }));
-	for (let i = 0; i < insert.length; i += 16) batches.push({ retire: [], insert: insert.slice(i, i + 16) });
-	const bytes = storedBytes + next.bytes - (replaces && tail ? Buffer.byteLength(tail.text) + 1 : Number(!last));
-	if (bytes > LIMIT || next.parts.some((part) => Buffer.byteLength(part) > PART_BYTES))
-		throw new RangeError("Live transcript exceeds conversation limit");
-	return { count: keys.length + Number(!replaces), bytes, batches, change: next.digest };
+	const retired = action === "replace" && tail ? tail.parts : [];
+	const batches: Batch[] = batchParts(retired, ({ bytes }) => bytes).map((retire) => ({ retire, insert: [] }));
+	for (const insert of batchParts<Insert>(turnParts(next, position), (row) => Buffer.byteLength(row.content)))
+		batches.push({ retire: [], insert });
+	const bytes = storedBytes + next.bytes - retired.reduce((n, part) => n + part.bytes, Number(!last));
+	if (bytes > LIMIT) throw new RangeError("Live transcript exceeds conversation limit");
+	return { count: keys.length + Number(action === "append"), bytes, batches, change: next.digest };
 }

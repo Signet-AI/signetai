@@ -69,7 +69,7 @@ test.each([null, 42])("two FTS bases return one copy through conversion in compa
 			SELECT t.content as session_key FROM session_transcript_turns_fts
 			JOIN session_transcript_turns t ON t.id=session_transcript_turns_fts.rowid
 			JOIN session_transcripts h ON h.agent_id=t.agent_id AND h.session_key=t.session_key
-			WHERE session_transcript_turns_fts MATCH 'zephyrine' AND h.turn_storage=1 AND h.agent_id='alice' AND h.compartment_id IS ? AND t.compartment_id IS h.compartment_id AND t.revision<=h.turn_revision AND t.revision<>h.turn_canceled AND (t.retired IS NULL OR t.retired>h.turn_revision OR t.retired=h.turn_canceled)
+			WHERE session_transcript_turns_fts MATCH 'zephyrine' AND h.turn_storage=1 AND h.agent_id='alice' AND h.compartment_id IS ? AND t.revision<=h.turn_revision AND t.revision<>h.turn_canceled AND (t.retired IS NULL OR t.retired>h.turn_revision OR t.retired=h.turn_canceled)
 		`)
 				.all(audience, audience);
 		const check = (visible = "session") => {
@@ -77,16 +77,16 @@ test.each([null, 42])("two FTS bases return one copy through conversion in compa
 			expect(hits(compartment === null ? 42 : null)).toEqual([]);
 		};
 		check();
-		db.prepare(
-			"INSERT INTO session_transcript_turns(agent_id,session_key,compartment_id,position,revision,content) VALUES('alice','session',?,x'80',1,'zephyrine transcript')",
-		).run(compartment);
+		db.exec(
+			"INSERT INTO session_transcript_turns(agent_id,session_key,position,revision,content) VALUES('alice','session',x'80',1,'zephyrine transcript')",
+		);
 		check();
 		db.exec(
 			"UPDATE session_transcripts SET turn_storage=1,turn_revision=1,content='' WHERE agent_id='alice' AND session_key='session'",
 		);
 		check("zephyrine transcript");
-		db.prepare(`INSERT INTO session_transcript_turns(agent_id,session_key,compartment_id,position,revision,content)
-			VALUES('alice','session',?,x'81',2,'zephyrine staged')`).run(compartment);
+		db.exec(`INSERT INTO session_transcript_turns(agent_id,session_key,position,revision,content)
+			VALUES('alice','session',x'81',2,'zephyrine staged')`);
 		db.exec("UPDATE session_transcript_turns SET retired=2 WHERE position=x'80'");
 		check("zephyrine transcript");
 		db.exec("UPDATE session_transcripts SET turn_revision=3,turn_canceled=2 WHERE session_key='session'");
@@ -95,8 +95,8 @@ test.each([null, 42])("two FTS bases return one copy through conversion in compa
 			UPDATE session_transcript_turns SET retired=NULL WHERE position=x'80';
 			UPDATE session_transcripts SET turn_canceled=0 WHERE session_key='session';`);
 		check("zephyrine transcript");
-		db.prepare(`INSERT INTO session_transcript_turns(agent_id,session_key,compartment_id,position,revision,content)
-			VALUES('alice','session',?,x'82',4,'zephyrine published')`).run(compartment);
+		db.exec(`INSERT INTO session_transcript_turns(agent_id,session_key,position,revision,content)
+			VALUES('alice','session',x'82',4,'zephyrine published')`);
 		db.exec(`UPDATE session_transcript_turns SET retired=4 WHERE position=x'80';
 			UPDATE session_transcripts SET turn_revision=4 WHERE session_key='session';`);
 		check("zephyrine published");
@@ -106,21 +106,13 @@ test.each([null, 42])("two FTS bases return one copy through conversion in compa
 	}
 });
 
-test("the generic FTS trigger journals turn changes and repairs their shard membership", () => {
+test("generic FTS admission journals the head, not its private turn rows", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
 		const db = handle.connection();
 		const base = "session_transcripts_fts";
 		const call = (op: string, requestId: string) =>
 			handle.call<{ phase: string } | null>(op, { base, now, requestId }, requestId);
-		db.exec(`
-			INSERT INTO session_transcripts(agent_id,session_key,content,created_at,project)
-			VALUES ('alice','same','','2026-12-28','/project');
-			ALTER TABLE session_transcripts RENAME TO transcript_heads;
-			ALTER TABLE session_transcript_turns RENAME TO session_transcripts;
-			DROP TABLE session_transcripts_fts;
-			CREATE VIRTUAL TABLE session_transcripts_fts USING fts5(content, content='session_transcripts', content_rowid='id');
-		`);
 		call("compartments.prepare_fts_admission_writer", "prepare");
 		expect(
 			db.prepare("SELECT tbl_name FROM sqlite_schema WHERE name='fts_admission_session_transcripts_fts_ai'").get(),
@@ -133,7 +125,10 @@ test("the generic FTS trigger journals turn changes and repairs their shard memb
 		};
 		repair("initial");
 		db.exec(
-			"INSERT INTO session_transcripts(id,agent_id,session_key,position,revision,project,content) VALUES(7,'alice','same',x'80',0,'/project','zephyrine transcript')",
+			"INSERT INTO session_transcripts(rowid,agent_id,session_key,project,created_at,content) VALUES(7,'alice','same','/project','now','zephyrine transcript')",
+		);
+		db.exec(
+			"INSERT INTO session_transcript_turns(id,agent_id,session_key,position,revision,content) VALUES(91,'alice','same',x'80',1,'private turn')",
 		);
 		expect(db.prepare("SELECT rowid FROM fts_shard_dirty WHERE base=?").all(base)).toEqual([{ rowid: 7 }]);
 		repair("insert");
@@ -150,7 +145,7 @@ test("the generic FTS trigger journals turn changes and repairs their shard memb
 		expect(db.prepare(`SELECT rowid,content FROM ${shard} WHERE ${shard} MATCH 'zephyrine'`).all()).toEqual([
 			{ rowid: 7, content: "zephyrine transcript" },
 		]);
-		db.exec("DELETE FROM session_transcripts WHERE id=7");
+		db.exec("DELETE FROM session_transcript_turns WHERE id=91; DELETE FROM session_transcripts WHERE rowid=7");
 		repair("delete");
 		expect(members()).toEqual([]);
 		expect(db.prepare(`SELECT rowid FROM ${shard} WHERE ${shard} MATCH 'zephyrine'`).all()).toEqual([]);

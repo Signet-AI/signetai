@@ -398,7 +398,6 @@ pub fn install_write_guards(conn: &mut dyn Connection) -> Result<()> {
         "memories",
         "memory_artifacts",
         "session_transcripts",
-        "session_transcript_turns",
         "session_summaries",
         "session_checkpoints",
         "documents",
