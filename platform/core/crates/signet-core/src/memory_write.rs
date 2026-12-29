@@ -2760,15 +2760,15 @@ fn supersede_transition(
     }
     result.superseded_by = Some(target.clone());
     let previous = row_text(&row, "superseded_by");
-    let current = match (created, previous) {
-        (None, Some(_)) => crate::isolation_classifications::detach_narrowing_supersede_in_tx(
+    let current = match previous {
+        Some(_) => crate::isolation_classifications::detach_narrowing_supersede_in_tx(
             tx,
             id,
             "supersede",
             id,
             permit.now(),
         )?,
-        _ => previous.map(str::to_owned),
+        None => None,
     };
     if let Some(resolved) = permit.memory_objects() {
         match &resolved.successor {

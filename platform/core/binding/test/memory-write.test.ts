@@ -67,6 +67,41 @@ test("remember registers the exact local agent only if its memory write commits"
 	}
 });
 
+test("remember supersedes while an old narrowing link awaits repair", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const insert = db.prepare(`INSERT INTO memories(id,content,agent_id,visibility,type,created_at,updated_at,version)
+			VALUES (?,?,'default',?,'fact',?,?,2)`);
+		insert.run("predecessor", "Public predecessor", "global", now, now);
+		insert.run("narrowing", "Former replacement with a narrower audience", "private", now, now);
+		db.prepare("UPDATE organization SET claimed_at=? WHERE id=1").run(now);
+		db.prepare("UPDATE memories SET superseded_by=? WHERE id=?").run("narrowing", "predecessor");
+		const remember = (requestId: string, version: number) =>
+			domainCall(handle, "memory.remember", {
+				...header(requestId, "default", null),
+				input: {
+					input: { content: "A new public replacement", visibility: "global" },
+					maxContentChars: 100,
+					chunkTargetChars: 50,
+					supersede: { memory: { id: "predecessor", version }, reason: null },
+				},
+			});
+		const successor = () => db.prepare("SELECT superseded_by FROM memories WHERE id='predecessor'").get();
+		const detachments = () => db.prepare("SELECT memory_id FROM memory_history WHERE event='supersede_detached'").all();
+		expect(() => remember("rejected-replacement", 1)).toThrow("version_conflict");
+		expect(successor()).toEqual({ superseded_by: "narrowing" });
+		expect(detachments()).toEqual([]);
+		const saved = remember("same-audience-replacement", 2);
+		expect(saved.superseded).toBe("superseded");
+		expect(saved.memories).toHaveLength(1);
+		expect(successor()).toEqual({ superseded_by: saved.memories[0]?.id });
+		expect(detachments()).toEqual([{ memory_id: "narrowing" }]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("remember stores raw structured evidence without applying graph mutations", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
