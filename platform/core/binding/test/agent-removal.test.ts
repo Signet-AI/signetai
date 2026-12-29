@@ -101,6 +101,82 @@ test("legacy removal archives memory, removes roster, and refuses stale registra
 	}
 });
 
+function purgeToCompletion(core: ReturnType<typeof open>) {
+	const jobId = "purge-fixture";
+	let progress = domainCall(core, "agent.purgeBegin", { ...header, requestId: "begin", input: { jobId, removeRoster: true } });
+	for (let index = 0; index < 30 && progress.phase !== "complete"; index++) {
+		progress = domainCall(core, "agent.purgeNext", {
+			...header,
+			requestId: `fixture-page-${index}`,
+			input: { jobId, generation: progress.generation, page: { limit: 16, cursor: progress.cursor } },
+		});
+		if (progress.artifacts.length) {
+			domainCall(core, "agent.purgeFinish", {
+				...header,
+				requestId: `fixture-finish-${index}`,
+				input: { jobId, generation: progress.generation, removedArtifacts: progress.artifacts.map(({ key }) => key) },
+			});
+		}
+	}
+	expect(progress.phase).toBe("complete");
+	return domainCall(core, "agent.purgeStatus", {
+		reader: { now, principal: { kind: "local" }, requestedReach: { kind: "all" }, projects: null },
+		target: scope,
+		input: { jobId },
+	});
+}
+
+test("a permanently removed agent can be purged without recreating its roster", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
+		db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('erase',?,'body',?,?)").run(scope.agentId, now, now);
+		domainCall(core, "agent.archiveAndRemove", { ...header, input: { changedBy: "agents-api" } });
+		purgeToCompletion(core);
+		expect(db.prepare("SELECT id FROM memories WHERE id='erase'").get()).toBeNull();
+		expect(db.prepare("SELECT id FROM agents WHERE id=?").get(scope.agentId)).toBeNull();
+		expect(() => db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now)).toThrow("agent_write_fenced");
+	} finally {
+		core.close();
+	}
+});
+
+test("purging a reply removes its evidence but preserves the peer's thread and post", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
+		db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('erase',?,'body',?,?)").run(scope.agentId, now, now);
+		db.prepare("INSERT INTO board_topics(slug,created_by_agent_id,created_at,updated_at) VALUES ('topic','board-peer',?1,?1)").run(now);
+		db.prepare("INSERT INTO board_threads(id,topic_slug,title,author_agent_id,post_count,created_at,updated_at,last_post_at) VALUES ('thread','topic','peer title','board-peer',2,?1,?1,?1)").run(now);
+		db.prepare("INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at) VALUES ('root',1,'thread','board-peer','preserve',?2),('reply',2,'thread',?1,'erase',?2)").run(scope.agentId, now);
+		const posts = db.prepare("SELECT id,body FROM board_posts ORDER BY seq");
+		purgeToCompletion(core);
+		expect(posts.all()).toEqual([{ id: "root", body: "preserve" }]);
+		expect(db.prepare("SELECT title,post_count FROM board_threads WHERE id='thread'").get()).toEqual({ title: "peer title", post_count: 1 });
+		expect(db.prepare("SELECT id FROM memories WHERE id='erase'").get()).toBeNull();
+	} finally {
+		core.close();
+	}
+});
+
+test("purging an agent retires its staged upload without requiring a transcript row", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
+		db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('erase',?,'body',?,?)").run(scope.agentId, now, now);
+		db.prepare("INSERT INTO hook_transcript_uploads(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256) VALUES ('upload',?,'fixture','local','fixture','codex','upload-only',?)").run(scope.agentId, "a".repeat(64));
+		const receipt = purgeToCompletion(core);
+		expect(receipt?.rows).toHaveProperty("hook_transcript_uploads", 1);
+		expect(db.prepare("SELECT id FROM hook_transcript_uploads WHERE id='upload'").get()).toBeNull();
+		expect(db.prepare("SELECT id FROM memories WHERE id='erase'").get()).toBeNull();
+	} finally {
+		core.close();
+	}
+});
+
 test("the migration fences late inserts in every write family on the owner connection", () => {
 	const dir = mkdtempSync(join(tmpdir(), "agent-write-fence-"));
 	const path = join(dir, "core.db");

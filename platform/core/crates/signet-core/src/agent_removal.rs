@@ -308,10 +308,15 @@ fn authorize_begin(tx: &mut Tx<'_>, permit: &Permit, input: &BeginAgentPurgePayl
         return Err(Error::Isolation(IsolationErrorCode::Permission));
     }
     let fenced = tx.query(
-        "SELECT job_id FROM agent_purge_progress WHERE agent_id=?",
+        "SELECT job_id,phase FROM agent_purge_progress WHERE agent_id=?",
         Params::Positional(&[agent.into()]),
     )?;
     if let Some(job) = fenced.first("job_id").and_then(Value::as_str) {
+        if input.remove_roster && job == format!("legacy-archive:{agent}")
+            && fenced.first("phase").and_then(Value::as_str) == Some("fenced")
+        {
+            return Ok(());
+        }
         if job != input.job_id {
             return Err(Error::Conflict("purge_already_admitted".into()));
         }
@@ -354,9 +359,14 @@ fn begin_purge(
     if let Some(status) = purge_status(tx, permit, &ReadAgentPurgePayload { job_id: job.into() })? {
         return retry_purge(tx, permit, status, input.remove_roster);
     }
-    install_fence(tx, agent, job, now)?;
-    let plan =
-        serde_json::json!({ "agentId": agent, "removeRoster": input.remove_roster }).to_string();
+    let legacy = tx.execute(
+        "UPDATE agent_purge_progress SET job_id=?2,updated_at=?3 WHERE agent_id=?1 AND job_id='legacy-archive:'||?1 AND phase='fenced'",
+        Params::Positional(&[agent.into(), job.into(), now.into()]),
+    )?.changes == 1;
+    if !legacy {
+        install_fence(tx, agent, job, now)?;
+    }
+    let plan = serde_json::json!({ "agentId": agent, "removeRoster": input.remove_roster, "rosterAlreadyRemoved": legacy }).to_string();
     tx.execute(
         "INSERT INTO org_jobs(id,kind,status,created_by,params_json,progress_json,created_at,started_at)
          VALUES (?1,'agent_purge','running',?2,?3,'{}',?4,?4)",
@@ -757,7 +767,7 @@ fn complete_purge(tx: &mut Tx<'_>, permit: &Permit, status: PurgeStatus) -> Resu
     let agent = agent_only(permit)?;
     require_no_unplanned_artifacts(tx, agent)?;
     let job = tx.query(
-        "UPDATE org_jobs SET status='complete',error=NULL,finished_at=?3 WHERE id=?1 AND status='running' AND kind='agent_purge' AND json_extract(params_json,'$.agentId')=?2 RETURNING json_extract(params_json,'$.removeRoster') AS remove_roster",
+        "UPDATE org_jobs SET status='complete',error=NULL,finished_at=?3 WHERE id=?1 AND status='running' AND kind='agent_purge' AND json_extract(params_json,'$.agentId')=?2 RETURNING json_extract(params_json,'$.removeRoster') AS remove_roster, COALESCE(json_extract(params_json,'$.rosterAlreadyRemoved'),0) AS already_removed",
         Params::Positional(&[status.job_id.as_str().into(), agent.into(), permit.now().into()]),
     )?;
     match job.first("remove_roster").and_then(Value::as_i64) {
@@ -770,7 +780,7 @@ fn complete_purge(tx: &mut Tx<'_>, permit: &Permit, status: PurgeStatus) -> Resu
                     Params::Positional(&[agent.into()]),
                 )?
                 .changes
-                != 1
+                != u64::from(job.first("already_removed").and_then(Value::as_i64) == Some(0))
             {
                 return Err(Error::AuthorityChanged);
             }
