@@ -1736,7 +1736,7 @@ describe("Rust integrity operation owner", () => {
 		expect(check(handle, "table", table)).toMatchObject({ ok: true, messages: ["ok"] });
 	});
 
-	it("sweeps an overflow-heavy FTS shadow table in slices that each end by their deadline", () => {
+	it("sweeps an overflow-heavy FTS shadow table in slices that typically end by their deadline", () => {
 		const { handle, table } = overflowFixture(32, 4 * 1024 * 1024);
 		const cpuMs = (since: NodeJS.CpuUsage): number => {
 			const { user, system } = process.cpuUsage(since);
@@ -1750,11 +1750,11 @@ describe("Rust integrity operation owner", () => {
 			}),
 		);
 		const deadlineMs = Math.max(1, Math.floor(unboundedCpuMs / 2));
-		const attempts: number[] = [];
-		let started: NodeJS.CpuUsage | undefined;
+		const attempts: { readonly cpuMs: number; readonly elapsedMs: number }[] = [];
+		let started: { readonly cpu: NodeJS.CpuUsage; readonly at: number } | undefined;
 		const measure = (): void => {
-			if (started) attempts.push(cpuMs(started));
-			started = process.cpuUsage();
+			if (started) attempts.push({ cpuMs: cpuMs(started.cpu), elapsedMs: performance.now() - started.at });
+			started = { cpu: process.cpuUsage(), at: performance.now() };
 		};
 		let slices = 0;
 		const cursor = `${table}:table`;
@@ -1775,7 +1775,9 @@ describe("Rust integrity operation owner", () => {
 		expect(last).toMatchObject({ cursor, failedTables: 0, unverifiedIndexes: [] });
 		expect(last?.checkpoint).toMatchObject({ checkedTables: 1, scannedTables: 1, skippedTables: 0 });
 		expect(slices).toBeGreaterThan(2);
-		expect(Math.max(...attempts)).toBeLessThan(deadlineMs + unboundedCpuMs / 4);
+		expect(Math.max(...attempts.map((attempt) => attempt.cpuMs))).toBeLessThan(deadlineMs + unboundedCpuMs / 4);
+		const elapsed = attempts.map((attempt) => attempt.elapsedMs).sort((a, b) => a - b);
+		expect(elapsed[Math.floor(elapsed.length / 2)]).toBeLessThan(deadlineMs);
 	});
 
 	it("records a row it can never read within a slice and finishes the table", () => {

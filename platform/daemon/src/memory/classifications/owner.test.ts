@@ -548,7 +548,7 @@ test("hidden-agent vectors cannot delay another agent's classification publicati
 	expect(run(401)).toEqual(alone);
 });
 
-test("a hidden agent's keyword backlog cannot delay another agent's classification publication", () => {
+test("a hidden agent's keyword backlog adds no turn to another agent's fastest classification publication", () => {
 	const run = (hidden: number) => {
 		const raw = classificationFixture();
 		const db = withFtsAdmissionWrites(raw);
@@ -607,7 +607,10 @@ test("a hidden agent's keyword backlog cannot delay another agent's classificati
 				executeClassification(raw, { op: "execute", jobId });
 				if (raw.prepare("SELECT kind FROM org_jobs WHERE id=?").get(jobId)?.kind === "classify") {
 					expect(pendingHidden()).toEqual({ n: hidden });
-					return raw.prepare("SELECT DISTINCT entry FROM keyword_work ORDER BY entry").all();
+					return {
+						turns: turn + 1,
+						work: raw.prepare("SELECT DISTINCT entry FROM keyword_work ORDER BY entry").all(),
+					};
 				}
 			}
 			throw new Error("classification never published");
@@ -616,10 +619,18 @@ test("a hidden agent's keyword backlog cannot delay another agent's classificati
 		}
 	};
 
-	const alone = run(0);
-	expect(alone.length).toBeGreaterThan(0);
-	expect(run(401)).toEqual(alone);
-});
+	const alone = [run(0), run(0), run(0)];
+	const [{ work }] = alone;
+	expect(work.length).toBeGreaterThan(0);
+	const fewest = Math.min(...alone.map((result) => result.turns));
+	let turns = Number.POSITIVE_INFINITY;
+	for (let attempt = 0; attempt < 10 && turns > fewest; attempt++) {
+		const behind = run(401);
+		expect(behind.work).toEqual(work);
+		turns = Math.min(turns, behind.turns);
+	}
+	expect(turns).toBeLessThanOrEqual(fewest);
+}, 120_000);
 
 describe("classification cancellation durability", () => {
 	let prepared: { directory: string; path: string } | null = null;
