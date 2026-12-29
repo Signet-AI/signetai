@@ -245,7 +245,7 @@ fn apply_embedding(
         input,
         EmbeddingWriter {
             compartment: permit.scope()?.compartment_id,
-            user: authority.user_id(),
+            user: authority.write_author_user_id(),
             audience: authority.audience_user(),
             local: authority.local(),
             document: None,
@@ -542,7 +542,7 @@ fn tags(input: Option<&RememberTags>) -> Option<String> {
 fn author(permit: &Permit) -> Result<DomainWriteAuthor> {
     let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
     Ok(DomainWriteAuthor {
-        user_id: authority.user_id().map(str::to_owned),
+        user_id: authority.write_author_user_id().map(str::to_owned),
         credential: authority.credential().to_owned(),
     })
 }
@@ -638,7 +638,7 @@ fn evidence_compartment(
             let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
             params.extend([
                 Value::Integer(i64::from(authority.local())),
-                text(authority.user_id()),
+                text(authority.write_author_user_id()),
             ]);
         }
         let found = tx.query(&format!("SELECT compartment_id,{source} AS source_id,{session} AS session_key FROM {table} WHERE {key}=?1 AND agent_id=?2{project}{live}"), Params::Positional(&params))?;
@@ -1179,7 +1179,7 @@ fn stored_revisions(
         nullable_compartment(partition.compartment),
         partition.visibility.into(),
         text(partition.memory_scope),
-        text(authority.user_id()),
+        text(authority.write_author_user_id()),
         Value::Integer(i64::from(authority.local())),
         partition.source_type.into(),
     ];
@@ -1193,14 +1193,15 @@ fn stored_revisions(
         "hash" => "m.content_hash IN (SELECT value FROM json_each(?9))",
         _ => return Err(Error::Invalid("Invalid remember lookup".into())),
     };
-    let labels = if authority.audience_user().is_some() {
+    let labels = if let Some(audience) = authority.audience_user() {
+        params.push(text(audience));
         let labels = crate::read_scope::in_flight_classification_labels_sql(
             "m",
             &crate::read_scope::ClassificationColumns::default(),
             None,
         )?;
         format!(
-            " AND NOT EXISTS(SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience ca WHERE ca.classification_id=label.value AND ((ca.principal_kind='user' AND ca.principal_id=?6) OR (ca.principal_kind='group' AND ca.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?6)))))"
+            " AND NOT EXISTS(SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS(SELECT 1 FROM classification_audience ca WHERE ca.classification_id=label.value AND ((ca.principal_kind='user' AND ca.principal_id=?10) OR (ca.principal_kind='group' AND ca.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?10)))))"
         )
     } else {
         String::new()
@@ -1718,6 +1719,7 @@ fn mutation_rows(
     columns: &str,
 ) -> Result<crate::Rows> {
     let audience = actor.and_then(|actor| actor.audience_user());
+    let author = actor.and_then(|actor| actor.write_author_user_id());
     let local = actor.is_none_or(|actor| actor.local());
     let labels = if audience.is_some() {
         crate::read_scope::in_flight_classification_labels_sql(
@@ -1730,13 +1732,13 @@ fn mutation_rows(
     };
     tx.query(&format!("SELECT {columns} FROM memories m WHERE m.id=?1 AND length(trim(m.agent_id))>0 AND (?2 IS NULL OR m.agent_id=?2)
         AND (NOT ?8 OR m.project IS ?3) AND (NOT ?7 OR m.compartment_id IS ?4)
-        AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?5 OR m.author_user_id IS ?6)
+        AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?5 OR m.author_user_id IS ?9)
         AND NOT EXISTS (SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS (SELECT 1 FROM classification_audience a
           WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?6)
           OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?6)))))"), Params::Positional(&[
         id.into(),text(filter.agent_id),text(filter.project.flatten()),nullable_compartment(filter.compartment_id.flatten()),
         i64::from(local).into(),text(audience.flatten()),i64::from(filter.compartment_id.is_some()).into(),
-        i64::from(filter.project.is_some()).into(),
+        i64::from(filter.project.is_some()).into(),text(author),
     ]))
 }
 
@@ -2939,47 +2941,61 @@ fn apply_proposal_effect(
         ProposalMemoryEffect::Archive {
             attribute_id,
             memory,
+        } => {
+            semantic_revision(tx, permit, memory, attribute_id)?;
+            let outcome = forget(
+                tx,
+                permit,
+                &ForgetMemoryPayload {
+                    memory: MemoryCondition {
+                        id: memory.id.clone(),
+                        version: Some(memory.version),
+                    },
+                    changed_by: changed_by.into(),
+                    reason: "Semantic claim archived".into(),
+                    force: None,
+                    preserve_pinned_derived: None,
+                },
+            )?;
+            if !matches!(outcome.status.as_str(), "deleted" | "already_deleted") {
+                return Err(Error::Conflict(outcome.status));
+            }
+            revision(&fetch_mutation_row(tx, permit, &memory.id, true)?, 0)
         }
-        | ProposalMemoryEffect::Restore {
+        ProposalMemoryEffect::Restore {
             attribute_id,
             memory,
+            changed_by,
+            reason,
+            pass_id,
         } => {
             let row = semantic_revision(tx, permit, memory, attribute_id)?;
             let id = &memory.id;
-            if matches!(input, ProposalMemoryEffect::Archive { .. }) {
-                let outcome = forget(
+            let changed_by = changed_by.as_deref().unwrap_or("dreaming");
+            let reason = reason.as_deref().unwrap_or("Semantic claim restored");
+            authorize_condition(permit, id, changed_by, Some(reason))?;
+            if let Some(pass) = pass_id {
+                crate::isolation_classifications::check_memory_pass_in_tx(
                     tx,
-                    permit,
-                    &ForgetMemoryPayload {
-                        memory: MemoryCondition {
-                            id: id.clone(),
-                            version: Some(memory.version),
-                        },
-                        changed_by: changed_by.into(),
-                        reason: "Semantic claim archived".into(),
-                        force: None,
-                        preserve_pinned_derived: None,
-                    },
+                    id,
+                    &permit.scope()?.agent_id,
+                    pass,
                 )?;
-                if !matches!(outcome.status.as_str(), "deleted" | "already_deleted") {
-                    return Err(Error::Conflict(outcome.status));
-                }
-            } else if row_int(&row, "is_deleted") == Some(1)
-                || row_text(&row, "superseded_by").is_some()
-            {
+            }
+            if row_int(&row, "is_deleted") == Some(1) || row_text(&row, "superseded_by").is_some() {
                 tx.execute("UPDATE memories SET is_deleted=0,deleted_at=NULL,superseded_by=NULL,superseded_at=NULL,superseded_reason=NULL,updated_at=?2,updated_by=?3,version=version+1 WHERE id=?1",Params::Positional(&[id.as_str().into(),permit.now().into(),changed_by.into()]))?;
                 let mut entry = history(
                     id,
                     HistoryEvent::Recovered,
                     changed_by,
-                    Some("Semantic claim restored"),
+                    Some(reason),
                     serde_json::json!({"previousSupersededBy":row_text(&row,"superseded_by")}),
                 );
                 entry.new_content = row_text(&row, "content").map(str::to_owned);
+                entry.pass_id.clone_from(pass_id);
                 store_history(tx, permit, &entry, "recovered")?;
             }
-            let updated = fetch_mutation_row(tx, permit, id, true)?;
-            revision(&updated, 0)
+            revision(&fetch_mutation_row(tx, permit, id, true)?, 0)
         }
     }
 }

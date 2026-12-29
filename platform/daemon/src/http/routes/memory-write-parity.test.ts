@@ -39,9 +39,13 @@ function send(app: Hono, token: string, method: string, path: string, body: Reco
 	});
 }
 
-function readAuthors() {
+function readAuthors(label?: string) {
 	return organizationQuery(
-		statement("SELECT DISTINCT author_user_id FROM memories ORDER BY author_user_id", [], "all"),
+		statement(
+			"SELECT DISTINCT author_user_id FROM memories WHERE (? IS NULL OR instr(content,?) > 0) ORDER BY author_user_id",
+			[label ?? null, label ?? null],
+			"all",
+		),
 	);
 }
 
@@ -53,7 +57,7 @@ async function remember(app: Hono, token: string, input: Record<string, unknown>
 }
 
 for (const mode of ["team", "hybrid"] as const) {
-	test(`${mode} agent tokens replay private memories without assigning a user`, () =>
+	test(`${mode} agent tokens replay private memories and preserve author attribution`, () =>
 		fixture(async (dir) => {
 			const secret = generateSecret();
 			const app = appFor(dir, mode, secret);
@@ -76,8 +80,9 @@ for (const mode of ["team", "hybrid"] as const) {
 				expect(saved.chunked).toBe(true);
 				expect(saved.ids.length).toBeGreaterThan(1);
 				expect(await remember(app, token, chunked)).toMatchObject({ ids: saved.ids, deduped: true });
+				expect(await readAuthors(label)).toEqual([{ author_user_id: scope.user ?? null }]);
+				expect((await send(app, token, "DELETE", saved.ids[0], { reason: "retire chunk" })).status).toBe(200);
 			}
-			expect(await readAuthors()).toEqual([{ author_user_id: null }]);
 		}));
 }
 

@@ -13006,6 +13006,12 @@
                 "null"
               ]
             },
+            "authorUserId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "boundAgentId": {
               "type": [
                 "string",
@@ -14300,113 +14306,6 @@
         "crossAgentHashConflicts"
       ],
       "title": "MemoryEmbeddingResult",
-      "type": "object"
-    },
-    "MemoryEntityAspect": {
-      "additionalProperties": false,
-      "properties": {
-        "aspect": {
-          "type": "string"
-        },
-        "attributes": {
-          "items": {
-            "$ref": "#/components/schemas/MemoryEntityAttribute"
-          },
-          "type": "array"
-        },
-        "entityName": {
-          "type": "string"
-        },
-        "entityType": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "entityName",
-        "aspect",
-        "attributes"
-      ],
-      "title": "MemoryEntityAspect",
-      "type": "object"
-    },
-    "MemoryEntityAttribute": {
-      "additionalProperties": false,
-      "properties": {
-        "claimKey": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "confidence": {
-          "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "content": {
-          "type": "string"
-        },
-        "groupKey": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "importance": {
-          "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "content"
-      ],
-      "title": "MemoryEntityAttribute",
-      "type": "object"
-    },
-    "MemoryEntityRelation": {
-      "additionalProperties": false,
-      "properties": {
-        "confidence": {
-          "format": "double",
-          "type": "number"
-        },
-        "relationship": {
-          "type": "string"
-        },
-        "source": {
-          "type": "string"
-        },
-        "sourceType": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "target": {
-          "type": "string"
-        },
-        "targetType": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "source",
-        "relationship",
-        "target",
-        "confidence"
-      ],
-      "title": "MemoryEntityRelation",
       "type": "object"
     },
     "MemoryHistory": {
@@ -17742,12 +17641,30 @@
             "attributeId": {
               "type": "string"
             },
+            "changedBy": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "restore",
               "type": "string"
             },
             "memory": {
               "$ref": "#/components/schemas/MemoryVersion"
+            },
+            "passId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -21469,18 +21386,14 @@
       "additionalProperties": false,
       "properties": {
         "aspects": {
-          "items": {
-            "$ref": "#/components/schemas/MemoryEntityAspect"
-          },
+          "items": true,
           "type": [
             "array",
             "null"
           ]
         },
         "entities": {
-          "items": {
-            "$ref": "#/components/schemas/MemoryEntityRelation"
-          },
+          "items": true,
           "type": [
             "array",
             "null"

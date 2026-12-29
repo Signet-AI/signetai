@@ -428,7 +428,25 @@ test("semantic archive and restore apply only to the witnessed projection", () =
 			});
 		expect(apply("archive", 2)).toMatchObject({ id: "in-scope", version: 3 });
 		expect(db.prepare("SELECT is_deleted FROM memories WHERE id='in-scope'").get()).toEqual({ is_deleted: 1 });
-		expect(apply("restore", 3)).toMatchObject({ id: "in-scope", version: 4 });
+		expect(
+			db.core("domain.parent", {
+				header: header("semantic"),
+				operation: {
+					op: "memory.applySemanticEffect",
+					input: {
+						kind: "restore",
+						attributeId: "in-scope",
+						memory: { id: "in-scope", version: 3 },
+						changedBy: "proposal reviewer",
+						reason: "Restore authoritative claim",
+					},
+				},
+			}),
+		).toMatchObject({ id: "in-scope", version: 4 });
+		expect(db.prepare("SELECT changed_by, reason FROM memory_history WHERE event='recovered'").get()).toEqual({
+			changed_by: "proposal reviewer",
+			reason: "Restore authoritative claim",
+		});
 		db.exec("ROLLBACK");
 		expect(db.prepare("SELECT version FROM memories WHERE id='in-scope'").get()).toEqual({ version: 2 });
 	} finally {

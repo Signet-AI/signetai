@@ -1069,6 +1069,15 @@ pub enum ProposalMemoryEffect {
     Restore {
         attribute_id: String,
         memory: MemoryVersion,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional))]
+        changed_by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional))]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typegen", ts(optional))]
+        pass_id: Option<String>,
     },
 }
 

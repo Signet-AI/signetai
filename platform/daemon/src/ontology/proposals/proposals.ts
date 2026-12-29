@@ -51,7 +51,6 @@ import {
 } from "../evidence/evidence";
 import { readScopeSql } from "../../recall/scope/read-scope";
 import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS } from "../../db/owner/runtime";
-import { insertHistoryEvent } from "../../memory/transactions";
 
 type OntologyPartitionRef = string | { readonly compartment_id: number | null };
 
@@ -1364,32 +1363,39 @@ function archiveAttributeMemoryInTx(
 	});
 }
 
-function restoreAttributeMemoryInTx(db: WriteDb, memoryId: string | null, proposal: ProposalRow, actor: string): void {
+function restoreAttributeMemoryInTx(
+	db: WriteDb,
+	attributeId: string,
+	memoryId: string | null,
+	proposal: ProposalRow,
+	actor: string,
+	readScope?: ReadScope,
+): void {
 	if (!memoryId) return;
-	const memory = db.prepare("SELECT id, content, is_deleted, superseded_by FROM memories WHERE id = ?").get(memoryId) as
-		| { id: string; content: string; is_deleted: number; superseded_by: string | null }
-		| undefined;
+	const header = proposalLineageHeader(db, proposal, readScope);
+	if (header.target.kind !== "agent") throw new Error("Semantic restoration requires a proposal partition");
+	const scope = header.target.scope;
+	const memory = prepareTypedStatement<{ readonly version: number }>(
+		db,
+		"SELECT version FROM memories WHERE id=? AND agent_id=? AND project IS ? AND compartment_id IS ?",
+	).get(memoryId, scope.agentId, scope.project, scope.compartmentId);
 	if (!memory) return;
-	if (memory.is_deleted === 0 && memory.superseded_by === null) return;
-	const changedAt = now();
-	db.prepare(
-		`UPDATE memories
-		 SET is_deleted = 0, deleted_at = NULL, superseded_by = NULL, superseded_at = NULL,
-		     superseded_reason = NULL, updated_at = ?, updated_by = ?, version = version + 1
-		 WHERE id = ?`,
-	).run(changedAt, actor, memoryId);
-	insertHistoryEvent(db, {
-		memoryId,
-		agentId: proposal.agent_id,
-		passId: proposal.dreaming_pass_id ?? undefined,
-		event: "recovered",
-		oldContent: null,
-		newContent: memory.content,
-		changedBy: actor,
-		reason: proposal.rationale || "Semantic claim restored",
-		metadata: JSON.stringify({ previousSupersededBy: memory.superseded_by }),
-		createdAt: changedAt,
-	});
+	domainParentCall(
+		db,
+		"memory.applySemanticEffect",
+		{
+			...header,
+			actor: header.actor.kind === "scheduler" ? { kind: "principal", principal: { kind: "local" } } : header.actor,
+		},
+		{
+			kind: "restore",
+			attributeId,
+			memory: { id: memoryId, version: memory.version },
+			changedBy: actor,
+			reason: proposal.rationale || "Semantic claim restored",
+			passId: proposal.dreaming_pass_id ?? undefined,
+		},
+	);
 }
 
 function applyAddClaimValue(
@@ -2242,7 +2248,7 @@ function applyRestoreClaimVersion(
 		) as Array<{
 		memory_id: string | null;
 	}>;
-	restoreAttributeMemoryInTx(db, row.memory_id, proposal, actor);
+	restoreAttributeMemoryInTx(db, attributeId, row.memory_id, proposal, actor, readScope);
 	for (const active of activeMemories) {
 		supersedeAttributeMemoryInTx(db, {
 			author,
