@@ -335,15 +335,15 @@ export function startMaintenanceWorker(
 				: // DYNAMIC_SITE_TOKEN
 					await accessor.withReadDbAsync(async (db) => getDiagnostics(db, tracker), { siteToken });
 		if (deps.ownerMaintenance && !(await deps.ownerMaintenance.queueIsHealthy())) {
-			const report = await readDiagnostics("workers/maintenance.ts:336");
+			const report = await readDiagnostics("workers/maintenance.ts:338");
 			logger.info("maintenance", "Cycle deferred while the owner maintenance lane is unhealthy");
 			return { report, recommendations: [], executed: [], feedbackDecayedAspects: 0, feedbackPropagatedAttributes: 0 };
 		}
 		if (isSystemPressureHigh()) {
-			const report = await readDiagnostics("workers/maintenance.ts:341");
+			const report = await readDiagnostics("workers/maintenance.ts:343");
 			return { report, recommendations: [], executed: [], feedbackDecayedAspects: 0, feedbackPropagatedAttributes: 0 };
 		}
-		const report = await readDiagnostics("workers/maintenance.ts:344");
+		const report = await readDiagnostics("workers/maintenance.ts:346");
 
 		const embeddingStats = deps.embedding
 			? await getEmbeddingRepairStats(accessor, deps.embedding.cfg, deps.embedding.agentId)
@@ -415,7 +415,7 @@ export function startMaintenanceWorker(
 			}
 		}
 		if (executed.length > 0) {
-			const postReport = await readDiagnostics("workers/maintenance.ts:416");
+			const postReport = await readDiagnostics("workers/maintenance.ts:418");
 			const improved = postReport.composite.score > preScore;
 
 			for (const exec of executed) {
