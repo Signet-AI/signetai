@@ -22,6 +22,8 @@ export interface MaintenanceRequests {
 	readonly "integrity.fullCheck": Wire.IntegrityFullCheckRequest;
 	readonly "integrity.telemetryRepair": Wire.IntegrityTelemetryRepairRequest;
 	readonly "recovery.startupStep": Wire.RecoveryStartupStepRequest;
+	readonly "recovery.agentPurgeCheckpoints": Wire.AgentPurgeRecoveryRead;
+	readonly "recovery.agentPurgeRetryPlan": Wire.AgentPurgeRetryRead;
 	readonly "telemetry.cliEnqueue": Wire.TelemetryCliEnqueueRequest;
 	readonly "telemetry.cliClaim": Wire.TelemetryCliClaimRequest;
 	readonly "telemetry.cliFinish": Wire.TelemetryCliFinishRequest;
@@ -49,6 +51,8 @@ export interface MaintenanceResponses {
 	readonly "integrity.fullCheck": Wire.IntegrityFullCheckResponse;
 	readonly "integrity.telemetryRepair": Wire.IntegrityTelemetryRepairResponse;
 	readonly "recovery.startupStep": Wire.RecoveryStartupStepResponse;
+	readonly "recovery.agentPurgeCheckpoints": readonly Wire.AgentPurgeRecoveryRow[];
+	readonly "recovery.agentPurgeRetryPlan": Wire.AgentPurgeRetryPlan | null;
 	readonly "telemetry.cliEnqueue": Wire.TelemetryCliEnqueueResponse;
 	readonly "telemetry.cliClaim": Wire.TelemetryCliClaimResponse;
 	readonly "telemetry.cliFinish": Wire.TelemetryCliFinishResponse;

@@ -12,7 +12,12 @@ const tables = [
 ];
 
 function artifacts(db: ReturnType<typeof createMigrationDb>): unknown {
-	return tables.map((table) => db.prepare("SELECT name, type FROM pragma_table_info(?) ORDER BY cid").all(table));
+	return {
+		columns: tables.map((table) => db.prepare("SELECT name, type FROM pragma_table_info(?) ORDER BY cid").all(table)),
+		fence: db
+			.prepare("SELECT name, type, tbl_name, sql FROM sqlite_schema WHERE name GLOB 'agent_write_fence*' ORDER BY name")
+			.all(),
+	};
 }
 
 test("v205 preserves existing attempt caps and rows on upgrade and repeat", () => {
@@ -31,7 +36,7 @@ test("v205 preserves existing attempt caps and rows on upgrade and repeat", () =
 			)
 			.run(now, now, now);
 		expect(upgraded.migrate({ now }).applied).toEqual([205]);
-		fresh.migrate({ now });
+		expect(fresh.migrate({ now }).applied.at(-1)).toBe(205);
 		const once = artifacts(upgraded);
 		expect(once).toEqual(artifacts(fresh));
 		upgraded
@@ -42,7 +47,13 @@ test("v205 preserves existing attempt caps and rows on upgrade and repeat", () =
 		upgraded.exec(
 			"INSERT INTO agent_purge_artifacts (job_id, generation, artifact_key, kind, path) VALUES ('purge', 1, 'head', 'generated_head', 'MEMORY.md'); UPDATE memory_jobs SET settled_request_id='settled' WHERE id='doc-job'",
 		);
+		const insert = upgraded.prepare(
+			"INSERT INTO memories (id, agent_id, content, created_at, updated_at) VALUES (?, ?, 'late write', ?, ?)",
+		);
+		expect(() => insert.run("late", "other", now, now)).toThrow(/agent_write_fenced/);
 		migrationAt(205)(upgraded);
+		insert.run("peer", "peer", now, now);
+		expect(() => insert.run("late-again", "other", now, now)).toThrow(/agent_write_fenced/);
 		expect(
 			upgraded
 				.prepare(
@@ -78,3 +89,30 @@ test("v205 preserves existing attempt caps and rows on upgrade and repeat", () =
 		fresh.close();
 	}
 });
+
+for (const [table, insertSql] of [
+	["agents", "INSERT INTO agents (id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)"],
+	["api_keys", "INSERT INTO api_keys (id,prefix,name,key_hash,agent_id,created_at) VALUES (?1,?1,?1,'fixture',?1,?2)"],
+] as const) {
+	test(`v205 restores the write fence in the same run as ${table}`, () => {
+		const db = createMigrationDb();
+		try {
+			db.migrate({ now });
+			const original = artifacts(db);
+			db.prepare(
+				"INSERT INTO agent_purge_progress (agent_id,job_id,generation,phase,updated_at) VALUES ('removed','purge',1,'complete',?)",
+			).run(now);
+			db.exec(`PRAGMA foreign_keys=OFF; DROP TABLE ${table}`);
+			const repair = db.migrate({ now });
+			expect(repair.repairedVersions).toContain(202);
+			expect(repair.repairedVersions).toContain(205);
+			expect(artifacts(db)).toEqual(original);
+			const insert = db.prepare(insertSql);
+			expect(() => insert.run("removed", now)).toThrow(/agent_write_fenced/);
+			insert.run("peer", now);
+			expect(db.migrate({ now }).applied).toEqual([]);
+		} finally {
+			db.close();
+		}
+	});
+}

@@ -87,13 +87,16 @@ fn read(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Option<IntegrityCheckpo
     {
         return Ok(None);
     }
-    let rows = tx.query("SELECT cursor, checked_tables, failed_tables, skipped_objects, scanned_objects, object_cursor, CAST(object_rowid AS TEXT) AS object_rowid, pages_checked, bytes_checked, attempt_count, schema_version, status, updated_at FROM db_integrity_checkpoints WHERE checkpoint_key=?", Params::Positional(&[checkpoint_key.into()]))?;
+    decode_checkpoint(&checkpoint_row(tx, checkpoint_key)?, checkpoint_key)
+}
+
+fn decode_checkpoint(rows: &Rows, checkpoint_key: &str) -> Result<Option<IntegrityCheckpoint>> {
     if rows.is_empty() {
         return Ok(None);
     }
-    let status = serde_json::from_value(serde_json::Value::String(text(&rows, "status")?))
+    let status = serde_json::from_value(serde_json::Value::String(text(rows, "status")?))
         .map_err(|e| Error::Invalid(e.to_string()))?;
-    let stored_cursor = text(&rows, "object_cursor")?;
+    let stored_cursor = text(rows, "object_cursor")?;
     let (object_cursor, unverified_indexes, needs_integrity_check) = match stored_cursor
         .strip_prefix(ENVELOPE_PREFIX)
     {
@@ -108,21 +111,21 @@ fn read(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Option<IntegrityCheckpo
     };
     Ok(Some(IntegrityCheckpoint {
         checkpoint_key: checkpoint_key.into(),
-        cursor: text(&rows, "cursor")?,
-        checked_tables: number(&rows, "checked_tables")?,
-        failed_tables: number(&rows, "failed_tables")?,
-        skipped_tables: number(&rows, "skipped_objects")?,
-        scanned_tables: number(&rows, "scanned_objects")?,
+        cursor: text(rows, "cursor")?,
+        checked_tables: number(rows, "checked_tables")?,
+        failed_tables: number(rows, "failed_tables")?,
+        skipped_tables: number(rows, "skipped_objects")?,
+        scanned_tables: number(rows, "scanned_objects")?,
         object_cursor,
         unverified_indexes,
         needs_integrity_check,
         object_rowid: rows
-            .first("object_rowid")
+            .first("object_rowid_text")
             .and_then(Value::as_str)
             .map(str::to_owned),
-        pages_checked: number(&rows, "pages_checked")?,
-        bytes_checked: number(&rows, "bytes_checked")?,
-        attempt_count: number(&rows, "attempt_count")?
+        pages_checked: number(rows, "pages_checked")?,
+        bytes_checked: number(rows, "bytes_checked")?,
+        attempt_count: number(rows, "attempt_count")?
             .try_into()
             .map_err(|_| Error::Invalid("Checkpoint attempts overflow".into()))?,
         schema_version: rows
@@ -130,7 +133,7 @@ fn read(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Option<IntegrityCheckpo
             .and_then(Value::as_i64)
             .ok_or_else(|| Error::Invalid("Invalid checkpoint schema".into()))?,
         status,
-        updated_at: text(&rows, "updated_at")?,
+        updated_at: text(rows, "updated_at")?,
     }))
 }
 
@@ -649,7 +652,7 @@ impl StepScan {
 
 fn checkpoint_row(tx: &mut Tx<'_>, checkpoint_key: &str) -> Result<Rows> {
     tx.query(
-        "SELECT * FROM db_integrity_checkpoints WHERE checkpoint_key=?",
+        "SELECT *, CAST(object_rowid AS TEXT) AS object_rowid_text FROM db_integrity_checkpoints WHERE checkpoint_key=?",
         Params::Positional(&[checkpoint_key.into()]),
     )
 }
@@ -797,7 +800,7 @@ pub fn step_scan(
         status: IntegrityCheckpointStatus::Running,
         updated_at: request.now.clone(),
     };
-    let mut cp = read(tx, &request.checkpoint_key)?.unwrap_or_else(initial);
+    let mut cp = decode_checkpoint(&expected, &request.checkpoint_key)?.unwrap_or_else(initial);
     let background = !request
         .checkpoint_key
         .starts_with(MIGRATION_VERIFY_CHECKPOINT_PREFIX);

@@ -1527,11 +1527,56 @@ describe("organization HTTP flows", () => {
 		}
 		expect(job.status).toBe("complete");
 		expect(
+			await organizationQuery(
+				statement("SELECT agent_id,generation,phase FROM agent_purge_progress WHERE job_id=?", [started.jobId], "get"),
+			),
+		).toEqual({ agent_id: agent.agentId, generation: 1, phase: "complete" });
+		expect(
 			(await (await call("/api/agents")).json()).agents.some((row: { id: string }) => row.id === agent.agentId),
 		).toBe(false);
 		const events = (await (await call("/api/org/audit?action=agent.created")).json()).events;
 		expect(events.some((row: { target_id: string }) => row.target_id === agent.agentId)).toBe(true);
 		expect((await (await call("/api/org/audit?action=agent.purged")).json()).events.length).toBe(1);
+	});
+
+	test("an operator retries the same failed native agent purge without clearing its fence", async () => {
+		const root = await claim();
+		const group = await (await call("/api/org/groups", "POST", { name: "purge-retry-team" })).json();
+		const agent = await (
+			await call("/api/agents", "POST", { name: "purge-retry", kind: "team", ownerGroupId: group.id })
+		).json();
+		const path = `/api/org/agents/${agent.agentId}/purge`;
+		expect((await call(`/api/agents/${agent.agentId}`, "PATCH", { archived: true })).status).toBe(200);
+		await organizationWrite([
+			statement(
+				`INSERT INTO org_jobs(id,kind,status,params_json,progress_json,created_by,created_at)
+			           VALUES('failed-native-job','agent_purge','incomplete',?,'{"resumePhase":"transcripts"}',?,?)`,
+				[JSON.stringify({ agentId: agent.agentId, removeRoster: true }), root.user.id, new Date().toISOString()],
+			),
+			statement(
+				`INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,cursor,error,updated_at)
+			           VALUES(?,'failed-native-job',1,'failed','first-page','purge_incomplete',?)`,
+				[agent.agentId, new Date().toISOString()],
+			),
+		]);
+		const other = await member("non-admin-retry");
+		expect((await call(path, "POST", {}, other.token)).status).toBe(403);
+		const result = await call(path, "POST", {});
+		expect(result.status).toBe(202);
+		expect(await result.json()).toEqual({ jobId: "failed-native-job" });
+		const row = await organizationQuery(
+			statement("SELECT job_id,generation FROM agent_purge_progress WHERE agent_id=?", [agent.agentId], "get"),
+		);
+		expect(row).toEqual({ job_id: "failed-native-job", generation: 2 });
+		let status: string | undefined;
+		for (let i = 0; i < 100; i++) {
+			const job = await call("/api/org/jobs/failed-native-job");
+			expect(job.status).toBe(200);
+			status = (await job.json()).status;
+			if (status !== "running") break;
+			await Bun.sleep(20);
+		}
+		expect(["incomplete", "complete"]).toContain(status);
 	});
 
 	test("host bootstrap requires the setup nonce and preserves the checked public URL", async () => {

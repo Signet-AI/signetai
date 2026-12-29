@@ -469,6 +469,18 @@ export async function createMcpServer(opts?: McpServerOptions): Promise<McpServe
 	);
 	registerMcpTool(
 		server,
+		"signet_agent_set_archived",
+		{
+			title: "Archive or Restore an Organization Agent",
+			description:
+				"Reversibly archive or restore an organization agent. Archiving keeps its roster entry and memory. A fenced purge cannot be restored.",
+			inputSchema: z.object({ agentId: z.string().min(1).max(200), archived: z.boolean() }).strict(),
+		},
+		async ({ agentId, archived }) =>
+			organizationResult(`/api/agents/${encodeURIComponent(agentId)}`, "PATCH", { archived }),
+	);
+	registerMcpTool(
+		server,
 		"signet_agent_purge",
 		{
 			title: "Purge an Archived Agent",

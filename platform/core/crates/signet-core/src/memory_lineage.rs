@@ -22,6 +22,17 @@ fn scoped_memory(
     match_session: bool,
 ) -> Result<crate::Rows> {
     let scope = permit.scope()?;
+    if permit.agent_erasure() {
+        let rows = tx.query(
+            "SELECT * FROM memories WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4",
+            Params::Positional(&[id.into(), scope.agent_id.as_str().into(), scope.project.as_deref().into(), scope.compartment_id.into()]),
+        )?;
+        return if rows.is_empty() {
+            Err(not_found())
+        } else {
+            Ok(rows)
+        };
+    }
     let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
     if !permit.uses_authored_purge_plan() {
         let resolved = crate::memory_write::resolve_mutation_scope_in_tx(
@@ -75,18 +86,22 @@ fn check_version(rows: &crate::Rows, input: &MemoryVersion) -> Result<()> {
 
 fn erase_cold_rows(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> Result<ChangedRows> {
     let scope = permit.scope()?;
-    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let actor = permit.principal();
+    if !permit.agent_erasure() && actor.is_none() {
+        return Err(Error::AuthorityChanged);
+    }
     let removed = tx.query(
         "DELETE FROM memories_cold WHERE memory_id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4
-          AND provenance_resolved=1 AND (COALESCE(json_extract(original_row_json,'$.visibility'),'global') IN ('global','project') OR ?5 OR author_user_id=?6)
+          AND (?9 OR (provenance_resolved=1 AND (COALESCE(json_extract(original_row_json,'$.visibility'),'global') IN ('global','project') OR ?5 OR author_user_id=?6)))
           AND (?7 IS NULL OR source_id IN (?7,'session:'||?7) OR cold_source_id IN (?7,'session:'||?7))
-          AND (COALESCE(json_extract(original_row_json,'$.version'),1)=?8 OR EXISTS (SELECT 1 FROM memories WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND version=?8)) RETURNING archive_id",
+          AND ((CASE WHEN json_valid(original_row_json) THEN COALESCE(json_extract(original_row_json,'$.version'),1) ELSE 1 END)=?8 OR EXISTS (SELECT 1 FROM memories WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND version=?8)) RETURNING archive_id",
         Params::Positional(&[
             input.id.as_str().into(), scope.agent_id.as_str().into(),
             scope.project.as_deref().map_or(Value::Null, Value::from), scope.compartment_id.map_or(Value::Null, Value::from),
-            i64::from(actor.local()).into(), actor.user_id().map_or(Value::Null, Value::from),
+            i64::from(actor.is_some_and(crate::isolation_authorization::Authority::local)).into(), actor.and_then(crate::isolation_authorization::Authority::user_id).into(),
             scope.session_key.as_deref().map_or(Value::Null, Value::from),
             i64::try_from(input.version).map_err(|_| Error::Invalid("Invalid memory version".into()))?.into(),
+            i64::from(permit.agent_erasure()).into(),
         ]),
     )?;
     Ok(ChangedRows {
@@ -133,7 +148,7 @@ fn purge_vectors(
             }
             if let Some((permit, _)) = source_page {
                 for index in 0..batch.len() {
-                    permit.for_row(
+                    permit.for_source_row(
                         tx,
                         None,
                         batch.value(index, "compartment_id").and_then(Value::as_i64),
@@ -198,7 +213,9 @@ fn purge_orphaned_memory(tx: &mut Tx<'_>, permit: &Permit, id: &str) -> Result<(
         .iter()
         .any(|row| row.first().and_then(Value::as_str) == Some(agent))
     {
-        purge_dependents(tx, permit, "memory", id, 0)?;
+        if !permit.agent_erasure() {
+            purge_dependents(tx, permit, "memory", id, 0)?;
+        }
         tx.execute("DELETE FROM evidence_citations WHERE agent_id=?2 AND ((derived_kind='memory' AND derived_id=?1) OR (evidence_kind='memory' AND evidence_id=?1))", Params::Positional(&[id.into(), agent.into()]))?;
         purge_memory_children(tx, permit, id, siblings.is_empty())?;
     }
@@ -223,7 +240,7 @@ fn erase_memory_at_depth(
     }
     let row = scoped_memory(tx, permit, &input.id, match_session)?;
     check_version(&row, input)?;
-    if row.first("pinned").and_then(Value::as_i64) == Some(1) {
+    if !permit.agent_erasure() && row.first("pinned").and_then(Value::as_i64) == Some(1) {
         return Err(Error::Conflict(
             "Pinned memories cannot be purged by source deletion".into(),
         ));
@@ -231,7 +248,9 @@ fn erase_memory_at_depth(
     let scope = permit.scope()?;
     let id = input.id.as_str();
     let agent = scope.agent_id.as_str();
-    purge_dependents(tx, permit, "memory", id, depth + 1)?;
+    if !permit.agent_erasure() {
+        purge_dependents(tx, permit, "memory", id, depth + 1)?;
+    }
     let attributes = tx.query(
         "SELECT id FROM entity_attributes WHERE memory_id=? AND agent_id=? LIMIT 257",
         Params::Positional(&[id.into(), agent.into()]),
@@ -246,7 +265,9 @@ fn erase_memory_at_depth(
             .first()
             .and_then(Value::as_str)
             .ok_or_else(|| Error::Invalid("Missing attribute ID".into()))?;
-        purge_dependents(tx, permit, "attribute", attribute, depth + 1)?;
+        if !permit.agent_erasure() {
+            purge_dependents(tx, permit, "attribute", attribute, depth + 1)?;
+        }
     }
     erase_cold_rows(tx, permit, input)?;
     let sibling = tx.query(
@@ -370,6 +391,14 @@ fn purge_memory_children(
         )?;
     }
     if unambiguous {
+        if permit.agent_erasure() {
+            for table in ["memory_entity_mentions", "memory_history", "memory_hints"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE memory_id=? AND agent_id IS NULL"),
+                    Params::Positional(&[id.into()]),
+                )?;
+            }
+        }
         for table in [
             "document_memories",
             "embedding_repair_backoff",
@@ -449,7 +478,6 @@ fn purge_dependents(
 
 fn purge_summary(tx: &mut Tx<'_>, permit: &Permit, input: &SummaryDeletion) -> Result<ChangedRows> {
     let scope = permit.scope()?;
-    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
     let id = input.summary_id.as_str();
     let agent = scope.agent_id.as_str();
     let row = tx.query("SELECT source_ref,session_key,compartment_id FROM session_summaries WHERE id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND (?5 IS NULL OR session_key=?5)", Params::Positional(&[
@@ -458,43 +486,46 @@ fn purge_summary(tx: &mut Tx<'_>, permit: &Permit, input: &SummaryDeletion) -> R
     if row.is_empty() {
         return Err(not_found());
     }
-    let labels = crate::isolation_admission::classifications_for_write_in_tx(
-        tx,
-        &crate::compartments::CompartmentWriteScope {
-            agent_id: agent,
-            source_id: row.first("source_ref").and_then(Value::as_str),
-            session_key: row.first("session_key").and_then(Value::as_str),
-            parent_compartment: scope.compartment_id,
-            principal_user_id: actor.audience_user(),
-            ..Default::default()
-        },
-    )?;
-    if tx.compartment_for(&labels, permit.now())? != scope.compartment_id {
-        return Err(Error::AuthorityChanged);
-    }
-    purge_dependents(tx, permit, "summary", id, 0)?;
-    let cold = tx.query("SELECT archive_id,memory_id FROM memories_cold WHERE (source_id=?1 OR cold_source_id=?1) AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND provenance_resolved=1
+    if !permit.agent_erasure() {
+        let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+        let labels = crate::isolation_admission::classifications_for_write_in_tx(
+            tx,
+            &crate::compartments::CompartmentWriteScope {
+                agent_id: agent,
+                source_id: row.first("source_ref").and_then(Value::as_str),
+                session_key: row.first("session_key").and_then(Value::as_str),
+                parent_compartment: scope.compartment_id,
+                principal_user_id: actor.audience_user(),
+                ..Default::default()
+            },
+        )?;
+        if tx.compartment_for(&labels, permit.now())? != scope.compartment_id {
+            return Err(Error::AuthorityChanged);
+        }
+        purge_dependents(tx, permit, "summary", id, 0)?;
+        let cold = tx.query("SELECT archive_id,memory_id FROM memories_cold WHERE (source_id=?1 OR cold_source_id=?1) AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND provenance_resolved=1
         AND (COALESCE(json_extract(original_row_json,'$.visibility'),'global') IN ('global','project') OR ?5 OR author_user_id=?6) LIMIT 257",
         Params::Positional(&[id.into(),agent.into(),scope.project.as_deref().into(),scope.compartment_id.into(),i64::from(actor.local()).into(),actor.user_id().into()]))?;
-    if cold.len() > 256 {
-        return Err(Error::LimitExceeded(
-            "Too many summary archives to purge atomically".into(),
-        ));
-    }
-    for i in 0..cold.len() {
-        let archive_id = cold
-            .value(i, "archive_id")
-            .and_then(Value::as_str)
-            .ok_or(Error::AuthorityChanged)?;
-        let memory_id = cold
-            .value(i, "memory_id")
-            .and_then(Value::as_str)
-            .ok_or(Error::AuthorityChanged)?;
-        tx.execute(
-            "DELETE FROM memories_cold WHERE archive_id=? AND agent_id=?",
-            Params::Positional(&[archive_id.into(), agent.into()]),
-        )?;
-        purge_orphaned_memory(tx, permit, memory_id)?;
+        if cold.len() > 256 {
+            return Err(Error::LimitExceeded(
+                "Too many summary archives to purge atomically".into(),
+            ));
+        }
+        for i in 0..cold.len() {
+            let archive_id = cold
+                .value(i, "archive_id")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)?;
+            let memory_id = cold
+                .value(i, "memory_id")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)?;
+            tx.execute(
+                "DELETE FROM memories_cold WHERE archive_id=? AND agent_id=?",
+                Params::Positional(&[archive_id.into(), agent.into()]),
+            )?;
+            purge_orphaned_memory(tx, permit, memory_id)?;
+        }
     }
     for sql in [
         "DELETE FROM session_summary_children WHERE parent_id=?1 OR child_id=?1",
@@ -1084,11 +1115,7 @@ fn delete_source_lineage(
     let scope = permit.scope()?;
     let agent = scope.agent_id.as_str();
     let source = input.source_id.as_str();
-    if source.trim().is_empty()
-        || source.len() > 4096
-        || input.page.cursor.is_some()
-        || !(1..=256).contains(&input.page.limit)
-    {
+    if input.page.cursor.is_some() {
         return Err(Error::Invalid("Invalid source lineage page".into()));
     }
     let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
@@ -1101,7 +1128,35 @@ fn delete_source_lineage(
             ..Default::default()
         },
     )?;
-    let limit = i64::from(input.page.limit);
+    erase_source_projections(tx, permit, source, input.page.limit)
+}
+
+pub(crate) const EXTERNAL_SOURCE_FILE_PROJECTION: &str =
+    "source_kind IN ('source_obsidian_markdown','obsidian_note')";
+
+pub(crate) fn erase_fenced_source_projections_in_tx(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    source: &str,
+    limit: u32,
+) -> Result<DomainProgress> {
+    if !permit.agent_erasure() {
+        return Err(Error::AuthorityChanged);
+    }
+    erase_source_projections(tx, permit, source, limit)
+}
+
+fn erase_source_projections(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    source: &str,
+    limit: u32,
+) -> Result<DomainProgress> {
+    if source.trim().is_empty() || source.len() > 4096 || !(1..=256).contains(&limit) {
+        return Err(Error::Invalid("Invalid source lineage page".into()));
+    }
+    let agent = permit.scope()?.agent_id.as_str();
+    let limit = i64::from(limit);
     let params = [agent.into(), source.into(), limit.into()];
     let mut changed = 0;
     let cold = tx.query(
@@ -1118,7 +1173,7 @@ fn delete_source_lineage(
             .value(index, "memory_id")
             .and_then(Value::as_str)
             .ok_or(Error::AuthorityChanged)?;
-        let row_permit = permit.for_row(
+        let row_permit = permit.for_source_row(
             tx,
             cold.value(index, "project")
                 .and_then(Value::as_str)
@@ -1132,9 +1187,16 @@ fn delete_source_lineage(
         purge_orphaned_memory(tx, &row_permit, memory)?;
         changed += 1;
     }
+    let artifact_filter = if permit.agent_erasure() {
+        EXTERNAL_SOURCE_FILE_PROJECTION
+    } else {
+        "1"
+    };
     let artifacts = tx.query(
-        "SELECT source_path,project,compartment_id FROM memory_artifacts
-        WHERE agent_id=?1 AND source_id=?2 ORDER BY source_path LIMIT ?3",
+        &format!(
+            "SELECT source_path,project,compartment_id FROM memory_artifacts
+        WHERE agent_id=?1 AND source_id=?2 AND {artifact_filter} ORDER BY source_path LIMIT ?3"
+        ),
         Params::Positional(&params),
     )?;
     for index in 0..artifacts.len() {
@@ -1142,7 +1204,7 @@ fn delete_source_lineage(
             .value(index, "source_path")
             .and_then(Value::as_str)
             .ok_or(Error::AuthorityChanged)?;
-        let row_permit = permit.for_row(
+        let row_permit = permit.for_source_row(
             tx,
             artifacts
                 .value(index, "project")
@@ -1152,7 +1214,9 @@ fn delete_source_lineage(
                 .value(index, "compartment_id")
                 .and_then(Value::as_i64),
         )?;
-        purge_dependents(tx, &row_permit, "artifact", path, 0)?;
+        if !row_permit.agent_erasure() {
+            purge_dependents(tx, &row_permit, "artifact", path, 0)?;
+        }
         tx.execute(
             "DELETE FROM memory_artifacts WHERE agent_id=? AND source_path=?",
             Params::Positional(&[agent.into(), path.into()]),
@@ -1168,17 +1232,21 @@ fn delete_source_lineage(
         Some((permit, limit)),
     )?;
     changed += vectors;
+    let mut registry_complete = true;
     for sql in [
-        "DELETE FROM import_content_registry WHERE agent_id=? AND source_id=?",
-        "DELETE FROM document_import_jobs WHERE agent_id=? AND source_id=?",
+        "DELETE FROM import_content_registry WHERE rowid IN (SELECT rowid FROM import_content_registry WHERE agent_id=?1 AND source_id=?2 LIMIT ?3)",
+        "DELETE FROM document_import_jobs WHERE rowid IN (SELECT rowid FROM document_import_jobs WHERE agent_id=?1 AND source_id=?2 LIMIT ?3)",
     ] {
-        tx.execute(sql, Params::Positional(&[agent.into(), source.into()]))?;
+        let removed = tx.execute(sql, Params::Positional(&params))?.changes;
+        registry_complete &= removed < limit as u64;
+        changed += u32::try_from(removed).map_err(|_| Error::AuthorityChanged)?;
     }
     crate::isolation_shards::synchronize_fts_writes_in_tx(tx)?;
     Ok(DomainProgress {
         changed,
         cursor: None,
-        complete: vectors_complete
+        complete: registry_complete
+            && vectors_complete
             && cold.len() < limit as usize
             && artifacts.len() < limit as usize,
     })

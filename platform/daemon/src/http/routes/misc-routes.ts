@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { resolveAgentMemoryPolicy } from "@signet/core";
 import type { Hono } from "hono";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id.js";
-import type { AgentRemovalResult } from "../../agents/identity/removal.js";
+import { purgeAndRemoveAgent } from "../../agents/identity/purge.js";
+import { archiveAndRemoveAgent } from "../../agents/identity/removal.js";
 import { hintConfigRetry } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
 import { localTransportIdentity } from "../server/local-endpoint";
@@ -13,12 +14,13 @@ import { operatorSettingsInputSchema } from "../../runtime/operator/settings-con
 import { operatorLogSnapshot, operatorLogStream } from "../../runtime/operator/logs";
 import { requirePermission } from "../../auth";
 import { checkPermission } from "../../auth/middleware";
-import { DB_OWNER_READ_DEADLINE_MS, dbOwnerAgentRemove, dbOwnerQuery } from "../../db/owner/runtime.js";
+import { DB_OWNER_READ_DEADLINE_MS, dbOwnerQuery } from "../../db/owner/runtime.js";
 
 import { type LogCategory, type LogEntry, logger } from "../../runtime/logging/logger.js";
 import { livePauseState } from "../../config/active-config.js";
 import {
 	publishRuntimeConfig,
+	pruneAgentRosterProjection,
 	requireValidConfig,
 	saveUpdateConfig,
 	withConfigLock,
@@ -324,15 +326,18 @@ export function registerMiscRoutes(app: Hono): void {
 		}
 		const now = new Date().toISOString();
 		try {
-			await dbOwnerQuery(
+			const created = await dbOwnerQuery<{ id: string } | undefined>(
 				{
 					sql: `INSERT INTO agents (id, name, read_policy, policy_group, created_at, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?)`,
+				 SELECT ?1, ?2, ?3, ?4, ?5, ?6
+				 WHERE NOT EXISTS (SELECT 1 FROM agent_purge_progress WHERE agent_id=?1)
+				 RETURNING id`,
 					params: [name, name, readPolicy, group, now, now],
-					result: "run",
+					result: "get",
 				},
 				{ operation: "agents.create", lane: "write", deadlineMs: 5_000 },
 			);
+			if (!created) return c.json({ error: "This agent identity has been removed; choose a new name" }, 409);
 		} catch (error) {
 			if (error instanceof Error && /UNIQUE constraint failed/i.test(error.message)) {
 				return c.json({ error: `Agent ${name} already exists` }, 409);
@@ -422,18 +427,18 @@ export function registerMiscRoutes(app: Hono): void {
 			{ operation: "agents.get_for_delete", lane: "read", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
 		);
 		if (!agent) return c.json({ error: "Agent not found" }, 404);
-		let result: AgentRemovalResult;
+		const p = c.get("principal");
+		if (!p) return c.json({ error: "Authentication required" }, 401);
+		const scoped = resolveScopedAgentId(c, agent.id);
+		if (scoped.error) return c.json({ error: scoped.error }, 403);
+		if (c.get("auth")?.claims?.scope.project || p.boundAgentId !== null || p.allowedProjects !== null) {
+			return c.json({ error: "Agent removal requires an unscoped administrator" }, 403);
+		}
+		let result: Awaited<ReturnType<typeof archiveAndRemoveAgent>>;
 		try {
-			result = await dbOwnerAgentRemove(
-				{
-					agentId: agent.id,
-					mode: purge ? "purge" : "archive",
-					changedBy: "agents-api",
-					changedAt: new Date().toISOString(),
-				},
-				{ operation: purge ? "agents.purge" : "agents.archive", lane: "write", deadlineMs: 60_000 },
-			);
+			result = purge ? await purgeAndRemoveAgent(p, agent.id) : await archiveAndRemoveAgent(p, agent.id);
 		} catch (error) {
+			if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
 			logger.error("api", "Agent removal failed", error instanceof Error ? error : new Error(String(error)), {
 				agentId: agent.id,
 				purge,
@@ -443,6 +448,17 @@ export function registerMiscRoutes(app: Hono): void {
 			invalidateAgentScopeCache(agent.id);
 		}
 		if (result.status === "not_found") return c.json({ error: "Agent not found" }, 404);
+		try {
+			await pruneAgentRosterProjection(AGENTS_DIR, [name]);
+		} catch (error) {
+			logger.error(
+				"api",
+				"Agent removed but roster projection was not updated",
+				error instanceof Error ? error : undefined,
+				{ agentId: agent.id },
+			);
+			return c.json({ error: "Agent removed, but its roster projection could not be updated", removed: true }, 503);
+		}
 		return c.json({ success: true, purged: purge, mode: result.mode, rows: result.rows });
 	});
 

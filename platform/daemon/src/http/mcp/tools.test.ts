@@ -261,6 +261,12 @@ describe("createMcpServer", () => {
 		expect((await callTool(server, "signet_result_attribution", { authors: ["usr_alice"] })).isError).toBe(true);
 		expect(capture.url).toBe("http://localhost:3850/api/result-attribution");
 		expect(capture.method).toBe("POST");
+		expect((await callTool(server, "signet_agent_set_archived", { agentId: "agent-a", archived: false })).isError).toBe(
+			true,
+		);
+		expect(capture.url).toBe("http://localhost:3850/api/agents/agent-a");
+		expect(capture.method).toBe("PATCH");
+		expect(capture.body).toBe('{"archived":false}');
 		mockFetch(200, { actAs: [] }, capture);
 		await callTool(server, "signet_agent_purge", { agentId: "agent-purge", confirm: true });
 		expect(capture.url).toBe("http://localhost:3850/api/org/agents/agent-purge/purge");
@@ -504,6 +510,7 @@ describe("createMcpServer", () => {
 		expect(names).toContain("signet_classify");
 		expect(names).toContain("signet_operator_logs");
 		expect(names).toContain("signet_operator_doctor");
+		expect(names).toContain("signet_agent_set_archived");
 		expect(names).toContain("signet_agent_purge");
 		expect(names).toContain("signet_operator_restart");
 		expect(names).toContain("signet_operator_job");
@@ -519,7 +526,7 @@ describe("createMcpServer", () => {
 		expect(names).toContain("signet_pipeline_pause");
 		expect(names).toContain("memory_recover");
 		expect(names).toContain("signet_capture_retry_dead");
-		expect(names.length).toBe(88);
+		expect(names.length).toBe(89);
 	});
 
 	it("forwards bounded claim trace inputs to the canonical daemon route", async () => {

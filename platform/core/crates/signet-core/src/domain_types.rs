@@ -424,6 +424,9 @@ pub struct PurgeStatus {
     pub phase: PurgePhase,
     pub cursor: Option<String>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub rows: Option<std::collections::BTreeMap<String, u64>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

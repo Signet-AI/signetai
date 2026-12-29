@@ -13,8 +13,8 @@ const RECIPIENTS: &str = "WITH participants(agent_id) AS (
 ) SELECT r.agent_id FROM participants r JOIN board_posts p ON p.id=?1 JOIN board_threads t ON t.id=p.thread_id
 LEFT JOIN agents a ON a.id=r.agent_id LEFT JOIN agents ta ON ta.id=t.author_agent_id
 LEFT JOIN agents pa ON pa.id=p.author_agent_id
-WHERE trim(r.agent_id)<>'' AND a.archived_at IS NULL
-AND NOT EXISTS(SELECT 1 FROM agent_purge_progress WHERE agent_id=r.agent_id)
+WHERE trim(r.agent_id)<>''
+AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=r.agent_id)
 AND (a.id IS NULL OR a.read_policy='shared' OR
     ((r.agent_id=t.author_agent_id OR (a.read_policy='group' AND a.policy_group=ta.policy_group))
      AND (r.agent_id=p.author_agent_id OR (a.read_policy='group' AND a.policy_group=pa.policy_group))))";
@@ -212,8 +212,8 @@ pub(super) fn lease(
          WHERE id=(SELECT p.id FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.projected_at IS NULL AND p.lease_token IS NULL
          AND (p.projection_next_attempt_at IS NULL OR p.projection_next_attempt_at<=?3)
          AND (?4 IS NULL OR (p.author_agent_id=?4 AND p.author_session_key IS ?5 AND ?6 IS NULL AND ?7 IS NULL))
-         AND length(trim(p.author_agent_id))>0 AND NOT EXISTS(SELECT 1 FROM agent_purge_progress WHERE agent_id=p.author_agent_id)
-         AND NOT EXISTS(SELECT 1 FROM agents WHERE id=p.author_agent_id AND archived_at IS NOT NULL)
+         AND length(trim(p.author_agent_id))>0
+         AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id IN (p.author_agent_id,t.author_agent_id))
          ORDER BY p.projection_next_attempt_at,p.created_at,p.id LIMIT 1) RETURNING id",
         Params::Positional(&[payload.lease.token.as_str().into(),payload.lease.expires_at.as_str().into(),permit.now().into(),scope.map(|v|v.agent_id.as_str()).into(),scope.and_then(|v|v.session_key.as_deref()).into(),scope.and_then(|v|v.project.as_deref()).into(),scope.and_then(|v|v.compartment_id).into()]),
     )?;

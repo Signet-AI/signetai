@@ -211,7 +211,7 @@ const REBUILD_PUBLICATION: &str = "FROM memory_head_revisions r
         OR NOT EXISTS(SELECT 1 FROM memory_head_publications p WHERE p.agent_id=r.agent_id
           AND p.compartment_id IS NULL AND p.revision=r.revision AND p.revision_id=r.id))";
 
-fn public_scope(permit: &Permit) -> Result<&DomainScope> {
+fn public_scope<'a>(permit: &'a Permit<'_>) -> Result<&'a DomainScope> {
     let scope = permit.scope()?;
     if scope.compartment_id.is_some() || scope.project.is_some() || scope.session_key.is_some() {
         return Err(Error::Isolation(IsolationErrorCode::Permission));

@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::storage::Connection;
 
+mod agent_write_fence;
 mod range_a;
 mod range_b;
 mod range_c;

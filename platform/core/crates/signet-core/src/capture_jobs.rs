@@ -188,8 +188,7 @@ fn recover(
          WHERE (status='processing' OR (status='dead' AND failure_phase='pre_processing'))
            AND agent_id<>'' AND (?1 IS NULL OR (agent_id=?1 AND project IS ?2 AND compartment_id IS ?3 AND session_key IS ?4))
            AND (?5 IS NULL OR id>?5)
-           AND NOT EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=j.agent_id)
-           AND NOT EXISTS(SELECT 1 FROM agents a WHERE a.id=j.agent_id AND a.archived_at IS NOT NULL)
+           AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=j.agent_id)
            AND NOT EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0)
          ORDER BY id LIMIT ?6",
         Params::Positional(&params),
@@ -288,8 +287,7 @@ fn lease(
              AND (NOT (COALESCE(j.source_identity,'')>='live-index:' AND COALESCE(j.source_identity,'')<'live-index;') OR MIN(
                julianday(j.updated_at)+(CASE WHEN j.ended_at IS NULL THEN 30 ELSE 2 END)/86400.0,
                julianday(j.created_at)+60/86400.0)<=julianday(?1))
-             AND NOT EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=j.agent_id)
-             AND NOT EXISTS(SELECT 1 FROM agents a WHERE a.id=j.agent_id AND a.archived_at IS NOT NULL)
+             AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=j.agent_id)
              AND NOT EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0)
              AND NOT (COALESCE(j.source_identity,'')>='live-turns:' AND COALESCE(j.source_identity,'')<'live-turns;' AND EXISTS (
                SELECT 1 FROM transcript_capture_jobs earlier
@@ -626,7 +624,7 @@ fn reconcile_uploads(
          LEFT JOIN hook_transcript_heads h ON h.agent_id=u.agent_id AND h.upload_id=u.id AND h.session_key=u.session_key
          WHERE u.id>?1 AND u.storage_state='consumed' AND j.status IN ('completed','dead')
            AND (?3 IS NULL OR (j.agent_id=?3 AND j.project IS ?4 AND j.compartment_id IS ?5 AND j.session_key IS ?6))
-           AND NOT EXISTS (SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=j.agent_id)
+           AND NOT EXISTS (SELECT 1 FROM agent_write_fence f WHERE f.agent_id=j.agent_id)
            AND NOT EXISTS (SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0)
            AND (j.status<>'dead' OR json_extract(u.result_json,'$.captureFailed') IS NOT 1)
            AND (u.reserved_bytes>0 OR h.closed IS NOT 0 OR
@@ -1015,8 +1013,7 @@ fn promote_agent(
              COALESCE(a.n,0) AS load FROM transcript_capture_jobs j LEFT JOIN active a ON a.session_key IS j.session_key
            WHERE j.agent_id=?1 AND j.status='deferred' AND j.source_identity>='live-turns:' AND j.source_identity<'live-turns;'
              AND (?4=0 OR (j.project IS ?5 AND j.compartment_id IS ?6 AND j.session_key IS ?7))
-             AND NOT EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=j.agent_id)
-             AND NOT EXISTS(SELECT 1 FROM agents aa WHERE aa.id=j.agent_id AND aa.archived_at IS NOT NULL)
+             AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=j.agent_id)
              AND NOT EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0)
          ) UPDATE transcript_capture_jobs SET status='pending',updated_at=?2 WHERE id IN (
            SELECT id FROM candidates WHERE pos+load<=32 ORDER BY created_at,id
@@ -1777,8 +1774,7 @@ fn requeue_quarantined(
     use crate::isolation_scope::resolve_reader_in_tx;
     use crate::read_scope::{ScopeColumns, read_scope_sql};
     let mut clauses = vec!["j.status='quarantined'".to_owned(),
-        "NOT EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=j.agent_id)".into(),
-        "NOT EXISTS(SELECT 1 FROM agents a WHERE a.id=j.agent_id AND a.archived_at IS NOT NULL)".into(),
+        "NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id=j.agent_id)".into(),
         "NOT EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=j.agent_id AND d.session_key=j.session_key AND d.blocked<>0)".into()];
     let mut params = Vec::new();
     if let DomainTarget::Agent { scope } = permit.target() {

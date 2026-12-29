@@ -53,6 +53,8 @@ pub struct Permit<'a> {
     reader: Option<ReadScope>,
     request_id: Option<String>,
     continuation_use: ContinuationUse,
+    agent_erasure: bool,
+    agent_purge_worker: bool,
     transcript_purge: bool,
     authored_purge_plan: bool,
 }
@@ -153,6 +155,31 @@ impl Permit<'_> {
     ) -> Result<Permit<'_>> {
         self.admit_row(tx, project, compartment_id, false)
     }
+    pub(crate) fn for_source_row(
+        &self,
+        tx: &mut Tx<'_>,
+        project: Option<String>,
+        compartment_id: Option<i64>,
+    ) -> Result<Permit<'_>> {
+        if !self.agent_erasure() {
+            return self.for_row(tx, project, compartment_id);
+        }
+        self.require_fresh()?;
+        let root = self.scope()?;
+        if root.project.is_some() || root.compartment_id.is_some() || root.session_key.is_some() {
+            return Err(Error::AuthorityChanged);
+        }
+        let scope = DomainScope {
+            agent_id: root.agent_id.clone(),
+            project,
+            compartment_id,
+            session_key: None,
+        };
+        scope_shape(&scope)?;
+        let mut child = scoped_permit(&DomainTarget::Agent { scope }, self.now(), None, None);
+        child.agent_erasure = true;
+        Ok(child)
+    }
     pub(crate) fn for_transcript_memory(
         &self,
         tx: &mut Tx<'_>,
@@ -211,6 +238,53 @@ impl Permit<'_> {
         checked_time(now)?;
         self.now = now.to_owned();
         Ok(self)
+    }
+    pub(crate) fn agent_erasure(&self) -> bool {
+        self.agent_erasure
+    }
+    pub(crate) fn agent_purge_worker(&self) -> bool {
+        self.agent_purge_worker
+    }
+    pub(crate) fn authorize_agent_erasure_in_tx(
+        &self,
+        tx: &mut Tx<'_>,
+        scope: DomainScope,
+        job: &str,
+        generation: u64,
+    ) -> Result<Self> {
+        self.require_fresh()?;
+        let target = self.scope()?;
+        let actor = self.principal();
+        if let Some(actor) = actor {
+            require_permission(actor, IsolationPermission::Admin)?;
+            if actor.bound_agent_id().is_some() || actor.allowed_projects().is_some() {
+                return Err(Error::AuthorityChanged);
+            }
+        } else if !self.agent_purge_worker() {
+            return Err(Error::AuthorityChanged);
+        }
+        if scope.agent_id != target.agent_id
+            || target.project.is_some()
+            || target.compartment_id.is_some()
+            || target.session_key.is_some()
+            || scope.session_key.is_some()
+        {
+            return Err(Error::AuthorityChanged);
+        }
+        let generation = i64::try_from(generation).map_err(|_| Error::AuthorityChanged)?;
+        if tx.query(
+            "SELECT 1 FROM agent_purge_progress p JOIN org_jobs j ON j.id=p.job_id
+            WHERE p.agent_id=?1 AND p.job_id=?2 AND p.generation=?3
+              AND p.phase IN ('authored_evidence','sources') AND j.kind='agent_purge'
+              AND (j.created_by IS ?4 OR ?5) AND j.status='running' AND json_extract(j.params_json,'$.agentId')=p.agent_id",
+            Params::Positional(&[scope.agent_id.as_str().into(), job.into(), generation.into(), actor.and_then(Authority::user_id).into(), i64::from(self.agent_purge_worker()).into()]),
+        )?.is_empty() {
+            return Err(Error::AuthorityChanged);
+        }
+        scope_shape(&scope)?;
+        let mut admitted = permit(&DomainTarget::Agent { scope }, self.now(), None, None);
+        admitted.agent_erasure = true;
+        Ok(admitted)
     }
     pub fn now(&self) -> &str {
         &self.now
@@ -271,6 +345,8 @@ fn scoped_permit<'a>(
         reader: None,
         request_id: None,
         continuation_use: ContinuationUse::Live,
+        agent_erasure: false,
+        agent_purge_worker: false,
         transcript_purge: false,
         authored_purge_plan: false,
     }
@@ -294,7 +370,7 @@ fn checked_time(value: &str) -> Result<chrono::DateTime<chrono::FixedOffset>> {
 pub fn require_writable_agent_in_tx(tx: &mut Tx<'_>, scope: &DomainScope) -> Result<()> {
     if !tx
         .query(
-            "SELECT 1 FROM agent_purge_progress WHERE agent_id=?1 UNION ALL SELECT 1 FROM agents WHERE id=?1 AND archived_at IS NOT NULL LIMIT 1",
+            "SELECT 1 FROM agent_write_fence WHERE agent_id=? LIMIT 1",
             Params::Positional(&[scope.agent_id.as_str().into()]),
         )?
         .is_empty()
@@ -717,6 +793,26 @@ fn authorize_write(
             }
             require_writable_agent_in_tx(tx, scope)?;
             Ok(permit(&header.target, &header.now, None, None))
+        }
+        (DomainActor::Scheduler {}, DomainPolicy::Admin)
+            if matches!(
+                op,
+                DomainOperation::NextAgentPurge
+                    | DomainOperation::FinishAgentPurge
+                    | DomainOperation::FailAgentPurge
+            ) =>
+        {
+            let scope = scope.ok_or(Error::Isolation(IsolationErrorCode::AgentRequired))?;
+            if scope.project.is_some()
+                || scope.compartment_id.is_some()
+                || scope.session_key.is_some()
+            {
+                return Err(Error::Isolation(IsolationErrorCode::Permission));
+            }
+            let mut admitted = permit(&header.target, &header.now, None, None);
+            admitted.agent_purge_worker = true;
+            admitted.request_id = Some(header.request_id.clone());
+            Ok(admitted)
         }
         (DomainActor::Scheduler {}, DomainPolicy::Scheduler) => {
             Ok(permit(&header.target, &header.now, None, None))

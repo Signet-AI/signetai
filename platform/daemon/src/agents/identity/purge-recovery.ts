@@ -1,0 +1,161 @@
+import { randomUUID } from "node:crypto";
+import { attemptAsync, resolveWorkspacePath } from "@signet/core";
+import type { DomainWriteHeader, PurgeProgress, PurgeStatus } from "@signet/core-binding";
+import { z } from "zod";
+import { coreOperation } from "../../db/maintenance/core-operation";
+import { getDbOwner } from "../../db/owner/runtime";
+import { logger } from "../../runtime/logging/logger";
+import { purgeManagedImportOriginal } from "../../sources/lifecycle/item-purge";
+import { purgeTranscriptBytes } from "../../transcripts/import/bytes";
+import { migrateTranscriptImportFile } from "../../transcripts/import/migration";
+import { withTranscriptImportOperationLock } from "../../transcripts/import/operation-lock";
+import { controlImport, createOwnerTranscriptImportStore } from "../../transcripts/import/store";
+import { purgeSessionTranscript } from "../../transcripts/store/purge";
+import { invalidateAgentScopeCache } from "./agent-id";
+import { agentScope } from "./removal";
+
+type NativePurgeCheckpoint = Pick<PurgeStatus, "jobId" | "generation" | "cursor"> & { readonly agentId: string };
+
+const importWork = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("cancel"), jobId: z.string().min(1) }),
+	z.object({ kind: z.literal("original"), key: z.string().min(1), workspaceId: z.string(), originalPath: z.string() }),
+	z.object({ kind: z.literal("file"), fileId: z.string().min(1), jobId: z.string().min(1), migrate: z.boolean() }),
+]);
+
+async function retireAgentImport(agentId: string, work: string, active: () => boolean): Promise<void> {
+	const plan = importWork.parse(JSON.parse(work));
+	await withTranscriptImportOperationLock("transcript-import", async () => {
+		if (!active()) return;
+		const root = resolveWorkspacePath().path;
+		switch (plan.kind) {
+			case "cancel":
+				await controlImport(createOwnerTranscriptImportStore(), { agentId, jobId: plan.jobId, control: "cancel" });
+				return;
+			case "original":
+				await purgeManagedImportOriginal(root, { ...plan, agentId });
+				return;
+			case "file":
+				if (plan.migrate) await migrateTranscriptImportFile(root, agentId, plan.fileId, active);
+				if (active()) await purgeTranscriptBytes({ agentId, jobId: plan.jobId, fileId: plan.fileId }, active);
+		}
+	});
+}
+
+export async function resumeAgentPurges(shouldStop: () => boolean): Promise<void> {
+	const checkpoints = await coreOperation(
+		await getDbOwner(),
+		{
+			op: "recovery.agentPurgeCheckpoints",
+			payload: { principal: { kind: "workspaceMaintenance", operatorId: "daemon:agent-purge", local: true } },
+		},
+		{ lane: "read", deadlineMs: 5_000 },
+	);
+	await Promise.all(checkpoints.map((checkpoint) => resumeAgentPurge(checkpoint, shouldStop)));
+}
+
+function purgeWorkerHeader(agentId: string, deadlineMs: number): DomainWriteHeader {
+	return {
+		requestId: randomUUID(),
+		now: new Date().toISOString(),
+		deadlineMs,
+		actor: { kind: "scheduler" },
+		target: { kind: "agent", scope: agentScope(agentId) },
+	};
+}
+
+const activePurges = new Map<string, Promise<void>>();
+
+export function resumeAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () => boolean): Promise<void> {
+	const key = JSON.stringify([checkpoint.agentId, checkpoint.jobId, checkpoint.generation]);
+	const active = activePurges.get(key);
+	if (active) return active;
+	const execution = runAgentPurge(checkpoint, shouldStop).finally(() => activePurges.delete(key));
+	activePurges.set(key, execution);
+	return execution;
+}
+
+async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () => boolean): Promise<void> {
+	const { agentId, jobId, generation } = checkpoint;
+	let { cursor } = checkpoint;
+	const deadline = Date.now() + 60_000;
+	try {
+		while (!shouldStop()) {
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) throw new Error("Agent purge worker deadline exceeded");
+			const op = "agent.purgeNext";
+			const header = purgeWorkerHeader(agentId, Math.min(5_000, remaining));
+			const {
+				phase,
+				cursor: advanced,
+				artifacts,
+			} = await (await getDbOwner()).submit<PurgeProgress>(
+				{
+					kind: "domain",
+					ownerKind: "operator_job",
+					command: { op, payload: { ...header, input: { jobId, generation, page: { limit: 16, cursor } } } },
+				},
+				{ operation: op, lane: "maintenance", deadlineMs: header.deadlineMs },
+			).result;
+			if (phase === "complete") {
+				invalidateAgentScopeCache(agentId);
+				return;
+			}
+			if (phase === "failed" || shouldStop()) return;
+			cursor = advanced;
+			if (phase === "transcripts" && cursor !== null) {
+				const removed = await purgeSessionTranscript(
+					{ agentId, sessionKey: cursor, changedBy: "daemon:agent-purge" },
+					deadline,
+				);
+				if (!removed) throw new Error("Agent transcript cleanup incomplete");
+			}
+			if (phase === "sources" && cursor?.startsWith("import:"))
+				await retireAgentImport(agentId, cursor.slice("import:".length), () => !shouldStop() && Date.now() < deadline);
+			if (phase === "artifacts" && artifacts.length > 0) {
+				const [head] = artifacts;
+				if (artifacts.length !== 1 || head?.kind !== "generatedHead")
+					throw new Error("Unknown agent purge artifact plan");
+				const owner = await getDbOwner();
+				const budget = Math.min(5_000, deadline - Date.now());
+				if (budget <= 0) throw new Error("Agent head retirement deadline exceeded");
+				const { artifactKey } = await owner.submit<{ readonly artifactKey: string }>(
+					{
+						kind: "agent_purge_head",
+						workspace: resolveWorkspacePath().path,
+						checkpoint: { agentId, jobId, generation },
+					},
+					{ operation: "agent.purgeHead", lane: "maintenance", deadlineMs: budget },
+				).result;
+				if (shouldStop()) return;
+				if (artifactKey !== head.key) throw new Error("Agent head retirement did not acknowledge the planned key");
+				const finish = "agent.purgeFinish";
+				const ack = purgeWorkerHeader(agentId, budget);
+				await owner.submit<PurgeProgress>(
+					{
+						kind: "domain",
+						ownerKind: "operator_job",
+						command: { op: finish, payload: { ...ack, input: { jobId, generation, removedArtifacts: [artifactKey] } } },
+					},
+					{ operation: finish, lane: "maintenance", deadlineMs: budget },
+				).result;
+			}
+		}
+	} catch (error) {
+		if (shouldStop()) return;
+		logger.warn("daemon", "Agent purge could not continue", { jobId, error: String(error) });
+		const op = "agent.purgeFail";
+		const header = purgeWorkerHeader(agentId, 5_000);
+		const settled = await attemptAsync(
+			async () =>
+				(await getDbOwner()).submit<PurgeProgress>(
+					{
+						kind: "domain",
+						ownerKind: "operator_job",
+						command: { op, payload: { ...header, input: { jobId, generation, reason: "purge_cleanup_incomplete" } } },
+					},
+					{ operation: op, lane: "maintenance", deadlineMs: header.deadlineMs },
+				).result,
+		);
+		if (!settled) logger.error("daemon", "Agent purge recovery settlement failed", undefined, { jobId });
+	}
+}

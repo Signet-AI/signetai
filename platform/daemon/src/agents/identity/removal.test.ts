@@ -24,7 +24,12 @@ beforeAll(async () => {
 	closeDb = db.closeDbAccessor;
 	write = (fn) => db.runWriteTxAsync(db.getDbAccessor(), fn);
 	const { registerMiscRoutes } = await import("../../http/routes/misc-routes");
+	const { localPrincipal } = await import("../../auth/principal");
 	app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("principal", localPrincipal());
+		await next();
+	});
 	registerMiscRoutes(app);
 });
 
@@ -112,9 +117,27 @@ function agentScopedTables(db: WriteDb): string[] {
 		);
 }
 
+async function fenceAgent(agentId: string): Promise<void> {
+	const { getDbOwner } = await import("../../db/owner/runtime");
+	const { agentLifecycleHeader } = await import("./removal");
+	const { localPrincipal } = await import("../../auth/principal");
+	const op = "agent.purgeBegin";
+	const header = agentLifecycleHeader(localPrincipal(), agentId);
+	const result = await (await getDbOwner()).submit(
+		{
+			kind: "domain",
+			ownerKind: "operator_job",
+			command: { op, payload: { ...header, input: { jobId: header.requestId, removeRoster: true } } },
+		},
+		{ operation: op, lane: "write", deadlineMs: header.deadlineMs },
+	).result;
+	expect(result).toMatchObject({ phase: "fenced", generation: 1 });
+}
+
 describe("DELETE /api/agents/:name", () => {
 	beforeEach(async () => {
 		await write((db) => {
+			db.prepare("DELETE FROM org_jobs WHERE kind='agent_purge'").run();
 			for (const table of agentScopedTables(db)) {
 				if (table !== "fts_shard_keys") db.prepare(`DELETE FROM "${table}"`).run();
 			}
@@ -132,6 +155,175 @@ describe("DELETE /api/agents/:name", () => {
 				"INSERT INTO memory_entity_mentions (memory_id, entity_id) VALUES ('doomed-mem-2', 'keeper-beta')",
 			).run();
 		});
+	});
+
+	it("rejects a running Dreaming pass committing a head after the agent fence", async () => {
+		const { commitCuratedMemoryHead, readCuratedMemoryHead } = await import("../../dreaming/head/head");
+		const agents = ["doomed", "keeper"];
+		await write((db) => {
+			for (const id of agents) {
+				db.prepare("UPDATE memories SET memory_kind='episodic', visibility='private' WHERE id=?").run(`${id}-mem-1`);
+				db.prepare(
+					"INSERT INTO dreaming_passes (id, agent_id, mode, status) VALUES (?, ?, 'incremental-content', 'running')",
+				).run(`${id}-head`, id);
+			}
+		});
+		for (const id of agents) await readCuratedMemoryHead(id, `${id}-head`);
+		await fenceAgent("doomed");
+		const commit = (id: string) =>
+			commitCuratedMemoryHead({
+				agentId: id,
+				passId: `${id}-head`,
+				entries: [
+					{
+						entryId: "fact",
+						text: `${id} fact 1`,
+						support: [{ source_ref: `memory:${id}-mem-1`, quote: `${id} fact 1` }],
+					},
+				],
+			});
+		expect(await commit("keeper")).toMatchObject({ ok: true, revision: 1 });
+		await expect(commit("doomed")).rejects.toThrow("org_policy");
+		const revisions = await write((db) =>
+			db.prepare("SELECT agent_id, revision FROM memory_head_revisions ORDER BY agent_id").all(),
+		);
+		expect(revisions).toEqual([{ agent_id: "keeper", revision: 1 }]);
+	});
+
+	it("a real document worker skips a fenced queued job and finishes its peer", async () => {
+		const { getDbAccessor } = await import("../../db/owner/accessor");
+		const { startDocumentWorker } = await import("../../workers/document");
+		const { DEFAULT_PIPELINE_V2 } = await import("../../config/memory-config");
+		await write((db) => {
+			for (const id of ["doomed", "keeper"]) {
+				db.prepare(
+					"INSERT INTO documents(id,agent_id,source_type,content_type,raw_content,status,created_at,updated_at) VALUES (?1||'-doc',?1,'text','text/plain',?1||' document','queued',?2,?2)",
+				).run(id, NOW);
+				db.prepare(
+					"INSERT INTO memory_jobs(id,document_id,job_type,status,created_at,updated_at) VALUES (?1||'-document-job',?1||'-doc','document_ingest','pending',?2,?2)",
+				).run(id, NOW);
+			}
+		});
+		await fenceAgent("doomed");
+		const worker = startDocumentWorker({
+			accessor: getDbAccessor(),
+			embeddingCfg: { provider: "none", model: "test", dimensions: 1, base_url: "" },
+			pipelineCfg: {
+				...DEFAULT_PIPELINE_V2,
+				documents: { ...DEFAULT_PIPELINE_V2.documents, workerIntervalMs: 10, chunkSize: 1000, chunkOverlap: 0 },
+			},
+			fetchEmbedding: async () => null,
+		});
+		const rows = () =>
+			write((db) =>
+				db
+					.prepare("SELECT id, status, lease_generation FROM memory_jobs WHERE job_type='document_ingest' ORDER BY id")
+					.all(),
+			);
+		const expected = [
+			{ id: "doomed-document-job", status: "pending", lease_generation: 0 },
+			{ id: "keeper-document-job", status: "completed", lease_generation: 1 },
+		];
+		try {
+			const until = Date.now() + 2000;
+			while (Date.now() < until) {
+				if (JSON.stringify(await rows()) === JSON.stringify(expected)) break;
+				await Bun.sleep(10);
+			}
+			expect(await rows()).toEqual(expected);
+		} finally {
+			await worker.stop();
+		}
+		expect(
+			await write((db) => db.prepare("SELECT document_id FROM document_memories ORDER BY document_id").all()),
+		).toEqual([{ document_id: "keeper-doc" }]);
+	});
+
+	it("the transcript purge owner erases fenced transcript and audit bytes without touching a peer", async () => {
+		const { writeCanonicalTranscriptFromSnapshot } = await import("../../transcripts/capture/capture");
+		const { writeTranscriptAudit } = await import("../../transcripts/store/audit");
+		const { canonicalTranscriptPath } = await import("../../transcripts/store/jsonl");
+		const { purgeSessionTranscript } = await import("../../transcripts/store/purge");
+		const sessionKey = "shared-session-for-agent-purge";
+		const path = canonicalTranscriptPath(workspace, "codex");
+		const expectedPeer = "User: keep this other agent's original transcript";
+		const target = "User: erase this fenced agent's original transcript";
+		const audits = new Map<string, { path: string; original: string }>();
+		for (const [agentId, transcript] of [
+			["keeper", expectedPeer],
+			["doomed", target],
+		] as const) {
+			const { latestPath } = await writeTranscriptAudit({
+				basePath: workspace,
+				agentId,
+				sourceIdentity: sessionKey,
+				sourcePath: null,
+				sourceSha256: null,
+				sourceSizeBytes: null,
+				sourceFormat: null,
+				sessionId: sessionKey,
+				sessionKey,
+				preview: transcript,
+				capturedAt: NOW,
+			});
+			audits.set(agentId, { path: latestPath, original: await Bun.file(latestPath).text() });
+			await write((db) => {
+				db.prepare(
+					"INSERT INTO session_transcripts (session_key, agent_id, harness, content, created_at) VALUES (?, ?, 'codex', ?, ?)",
+				).run(sessionKey, agentId, transcript, NOW);
+				db.prepare(`INSERT INTO transcript_capture_jobs
+					(id,agent_id,harness,session_key,session_id,transcript,captured_at,summary_status,status,attempts,max_attempts,created_at,updated_at,audit_path)
+					VALUES (?1,?2,'codex',?3,?3,?4,?5,'not_requested','done',1,5,?5,?5,?6)`).run(
+					`audit-${agentId}`,
+					agentId,
+					sessionKey,
+					transcript,
+					NOW,
+					latestPath,
+				);
+			});
+			await writeCanonicalTranscriptFromSnapshot({
+				basePath: workspace,
+				agentId,
+				harness: "codex",
+				sessionKey,
+				sessionId: sessionKey,
+				transcript,
+				rawTranscript: transcript,
+				capturedAt: NOW,
+			});
+		}
+		const before = (await Bun.file(path).text()).trimEnd().split("\n");
+		const peer = before.filter((line) => line.includes('"agent_id":"keeper"'));
+		const targetAudit = audits.get("doomed");
+		const peerAudit = audits.get("keeper");
+		if (!targetAudit || !peerAudit) throw new Error("Missing audit fixture");
+		expect(targetAudit.original).toContain(target);
+		expect(peerAudit.original).toContain(expectedPeer);
+		expect(peer).toHaveLength(1);
+		expect(before.some((line) => line.includes('"agent_id":"doomed"'))).toBe(true);
+		await fenceAgent("doomed");
+		expect(
+			await purgeSessionTranscript(
+				{ agentId: "doomed", sessionKey, changedBy: "agent-purge-fixture" },
+				Date.now() + 4000,
+			),
+		).toBe(true);
+		const rows = await write((db) =>
+			db
+				.prepare("SELECT agent_id, content FROM session_transcripts WHERE session_key=? ORDER BY agent_id")
+				.all(sessionKey),
+		);
+		expect(rows).toEqual([{ agent_id: "keeper", content: expectedPeer }]);
+		expect(await Bun.file(path).text()).toBe(`${peer.join("\n")}\n`);
+		const targetFile = Bun.file(targetAudit.path);
+		expect((await targetFile.exists()) ? await targetFile.text() : "").toBe("");
+		expect(await Bun.file(peerAudit.path).text()).toBe(peerAudit.original);
+		expect(
+			await write((db) =>
+				db.prepare("SELECT agent_id FROM transcript_capture_jobs WHERE session_key=?").all(sessionKey),
+			),
+		).toEqual([{ agent_id: "keeper" }]);
 	});
 
 	it("keeps keyword partitions writable after purging the newest agent", async () => {
@@ -185,11 +377,15 @@ describe("DELETE /api/agents/:name", () => {
 		expect(body.rows["memory_history.purged"]).toBe(2);
 
 		await write((db) => {
+			expect(db.prepare("SELECT phase,generation FROM agent_purge_progress WHERE agent_id='doomed'").get()).toEqual({
+				phase: "complete",
+				generation: 1,
+			});
 			for (const table of agentScopedTables(db)) {
 				const left = db.prepare(`SELECT COUNT(*) AS n FROM "${table}" WHERE agent_id = 'doomed'`).get() as {
 					n: number;
 				};
-				expect({ table, n: left.n }).toEqual({ table, n: 0 });
+				expect({ table, n: left.n }).toEqual({ table, n: table === "agent_purge_progress" ? 1 : 0 });
 			}
 			for (const [table, column] of [
 				["memory_entity_mentions", "memory_id"],
@@ -212,11 +408,8 @@ describe("DELETE /api/agents/:name", () => {
 						"SELECT memory_id, event, old_content, new_content FROM memory_history WHERE memory_id LIKE 'doomed-%' ORDER BY memory_id",
 					)
 					.all(),
-			).toEqual([
-				{ memory_id: "doomed-mem-1", event: "purged", old_content: null, new_content: null },
-				{ memory_id: "doomed-mem-2", event: "purged", old_content: null, new_content: null },
-			]);
-			expect(db.prepare("SELECT mentions FROM entities WHERE id = 'keeper-beta'").get()).toEqual({ mentions: 2 });
+			).toEqual([]);
+			expect(db.prepare("SELECT mentions FROM entities WHERE id = 'keeper-beta'").get()).toEqual({ mentions: 4 });
 			expect(
 				db
 					.prepare("SELECT memory_id FROM memory_entity_mentions WHERE entity_id = 'keeper-beta' ORDER BY memory_id")
@@ -233,7 +426,15 @@ describe("DELETE /api/agents/:name", () => {
 	});
 
 	it("archives memories and ontology rows together and records the archive", async () => {
+		const config = join(workspace, "agent.yaml");
+		await Bun.write(
+			config,
+			"name: Fixture\nagents:\n  roster:\n    # Retain this comment\n    - name: keeper\n    - name: doomed\n",
+		);
 		const response = await app.request("/api/agents/doomed", { method: "DELETE" });
+		const saved = await Bun.file(config).text();
+		expect(saved).not.toContain("name: doomed");
+		expect(saved).toContain("# Retain this comment\n    - name: keeper");
 		expect(response.status).toBe(200);
 		const body = (await response.json()) as { success: boolean; purged: boolean; rows: Record<string, number> };
 		expect(body).toMatchObject({ success: true, purged: false, mode: "archive" });

@@ -1367,10 +1367,12 @@ describe("Rust integrity operation owner", () => {
 			const db = handle.connection();
 			db.exec(`CREATE TABLE zzzz_parent(a INTEGER,b TEXT,c INTEGER,d TEXT);
 			CREATE INDEX zzzz_parent_i ON zzzz_parent(c) WHERE length(b)=13 AND length(d)=7 AND a%4=0;
+			CREATE INDEX zzzz_parent_z ON zzzz_parent(a) WHERE length(b)=13 AND a%3=0;
 		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4000)
 		INSERT INTO zzzz_parent SELECT i,printf('name-%08d',i),i%13,printf('group-%d',i%7) FROM n`);
 			const checkpointKey = "parent.index-page";
-			const objectCursor = `zzzz_parent:table\u001f${JSON.stringify({ index: 0, coverage: ["zzzz_parent_i"] })}`;
+			const coverage = ["zzzz_parent_i", "zzzz_parent_z"];
+			const objectCursor = `zzzz_parent:table\u001f${JSON.stringify({ index: 0, coverage })}`;
 			db.prepare(`INSERT INTO db_integrity_checkpoints(checkpoint_key,cursor,object_cursor,schema_version,updated_at)
 		VALUES (?,'zzzz_parent:',?,(SELECT schema_version FROM pragma_schema_version),?)`).run(
 				checkpointKey,
@@ -1384,7 +1386,7 @@ describe("Rust integrity operation owner", () => {
 			});
 			expect(paused).toMatchObject({ phase: "timed_out", unverifiedIndexes: [] });
 			const frontier = JSON.parse(paused.checkpoint.objectCursor.split("\u001f")[1] ?? "");
-			expect(frontier).toMatchObject({ index: 0, coverage: ["zzzz_parent_i"] });
+			expect(frontier).toMatchObject({ index: 0, coverage });
 			expect(frontier.key).toBeUndefined();
 			const resumed = mutation<IntegrityStepResponse>(handle, "integrity.step", "parent.resume", {
 				...payload,

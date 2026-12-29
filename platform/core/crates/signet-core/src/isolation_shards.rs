@@ -765,6 +765,56 @@ pub(crate) fn delete_projection_vectors_in_tx(
     delete_vectors(tx, ids, Some(projection_name(projection)))
 }
 
+pub(crate) fn retire_empty_vector_partition_in_tx(
+    tx: &mut Tx<'_>,
+    agent: &str,
+    limit: u32,
+) -> Result<bool> {
+    let keys = query(
+        tx,
+        "SELECT id,row_count FROM vector_shard_keys WHERE agent_id=?1 ORDER BY id LIMIT 1",
+        &[agent.into()],
+    )?;
+    let Some(id) = keys.first("id").and_then(Value::as_i64) else {
+        return Ok(false);
+    };
+    if keys.first("row_count").and_then(Value::as_i64) != Some(0)
+        || !query(
+            tx,
+            "SELECT 1 FROM vector_shard_members WHERE partition_id=?1 LIMIT 1",
+            &[id.into()],
+        )?
+        .is_empty()
+    {
+        return Err(Error::Conflict(
+            "Agent vector partition still contains members after evidence erasure".into(),
+        ));
+    }
+    for (table, key) in [
+        ("vector_shard_repair_partitions", "projection,generation"),
+        ("vector_shard_recall_rows", "embedding_id"),
+    ] {
+        let changed = tx.execute(
+            &format!("DELETE FROM {table} WHERE partition_id=?1 AND ({key}) IN (SELECT {key} FROM {table} WHERE partition_id=?1 LIMIT ?2)"),
+            Params::Positional(&[id.into(), i64::from(limit).into()]),
+        )?.changes;
+        if changed != 0 {
+            return Ok(true);
+        }
+    }
+    run(
+        tx,
+        "DELETE FROM vector_shard_singletons WHERE partition_id=?1",
+        &[id.into()],
+    )?;
+    run(
+        tx,
+        "DELETE FROM vector_shard_keys WHERE id=?1 AND agent_id=?2",
+        &[id.into(), agent.into()],
+    )?;
+    Ok(true)
+}
+
 fn delete_vectors(tx: &mut Tx<'_>, ids: &[String], only: Option<&str>) -> Result<()> {
     for name in vector_tables(tx, "vec_embeddings*")? {
         let admission = name
@@ -786,6 +836,30 @@ fn delete_vectors(tx: &mut Tx<'_>, ids: &[String], only: Option<&str>) -> Result
                 }
             }
             Some(_) => {}
+            None if name == "vec_embeddings"
+                && only.is_none_or(|expected| expected == name)
+                && query(
+                    tx,
+                    "SELECT 1 FROM pragma_table_info('vec_embeddings') WHERE name='id'",
+                    &[],
+                )?
+                .is_empty() =>
+            {
+                for id in ids {
+                    let parent = query(
+                        tx,
+                        "SELECT rowid FROM embeddings WHERE id=?",
+                        &[id.as_str().into()],
+                    )?;
+                    if let Some(rowid) = parent.first("rowid").and_then(Value::as_i64) {
+                        run(
+                            tx,
+                            "DELETE FROM vec_embeddings WHERE rowid=?",
+                            &[rowid.into()],
+                        )?;
+                    }
+                }
+            }
             None if ["vec_embeddings", "vec_embeddings_staging"].contains(&name.as_str())
                 && only.is_none_or(|expected| expected == name)
                 || compartment_shard(&name).is_some_and(|(projection, _)| {

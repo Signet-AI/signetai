@@ -228,6 +228,7 @@ const remoteCommands = new Set([
 	"agent list",
 	"agent add",
 	"agent remove",
+	"agent restore",
 	"agent purge",
 	"agent info",
 	"agent show",

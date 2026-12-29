@@ -808,6 +808,40 @@ impl Instance {
                 serde_json::to_value(response)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))
             }
+            "recovery.agentPurgeCheckpoints" | "recovery.agentPurgeRetryPlan" => {
+                if envelope_id.is_some() {
+                    return Err(signet_core::Error::Invalid(
+                        "Purge checkpoint reads do not accept a request ID".into(),
+                    ));
+                }
+                let budget = MaintenanceBudget::default().admitted(admission)?;
+                self.in_job(&budget, |instance| {
+                    signet_core::executor::run_read(&mut instance.conn, |tx| {
+                        use signet_core::agent_removal::{
+                            AgentPurgeRecoveryRead, AgentPurgeRetryRead, recovery_checkpoints,
+                            retry_plan,
+                        };
+                        let invalid = |error: serde_json::Error| {
+                            signet_core::Error::Invalid(error.to_string())
+                        };
+                        if op == "recovery.agentPurgeCheckpoints" {
+                            let request: AgentPurgeRecoveryRead =
+                                serde_json::from_value(payload).map_err(invalid)?;
+                            serde_json::to_value(recovery_checkpoints(tx, &request)?)
+                                .map_err(invalid)
+                        } else {
+                            let request: AgentPurgeRetryRead =
+                                serde_json::from_value(payload).map_err(invalid)?;
+                            time::OffsetDateTime::parse(
+                                &request.now,
+                                &time::format_description::well_known::Rfc3339,
+                            )
+                            .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;
+                            serde_json::to_value(retry_plan(tx, &request)?).map_err(invalid)
+                        }
+                    })
+                })
+            }
             "recovery.startupStep" => {
                 let request: RecoveryStartupStepRequest = serde_json::from_value(payload)
                     .map_err(|e| signet_core::Error::Invalid(e.to_string()))?;

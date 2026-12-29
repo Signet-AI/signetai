@@ -2,7 +2,7 @@ import { open, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { atomicFileWrite, atomicPrivateWrite, withFileLock } from "@signet/core/private-state";
 import { AGENT_CONFIG_FILE, resolveAgentConfigFile } from "@signet/core";
-import { parseDocument } from "yaml";
+import { isMap, isSeq, parseDocument } from "yaml";
 import { IdentityError } from "../auth/organization-store";
 import { MemoryConfigValidationError, parseCandidateConfig, type ResolvedMemoryConfig } from "./memory-config";
 import { applyUpdateConfig, editUpdateConfig, type UpdateConfig } from "../runtime/update/system";
@@ -77,6 +77,26 @@ export async function withConfigLock<T>(agentsDir: string, run: () => Promise<T>
 			"Another change to agent.yaml is still in progress. Nothing was saved; try again in a few seconds.",
 		);
 	}
+}
+
+export async function pruneAgentRosterProjection(agentsDir: string, names: readonly string[]): Promise<void> {
+	if (names.length === 0) return;
+	const retired = new Set(names);
+	await withConfigLock(agentsDir, async () => {
+		if (resolveAgentConfigFile(agentsDir) === null) return;
+		const { text } = await readRuntimeConfigFile(agentsDir, true);
+		const document = parseDocument(text);
+		if (document.errors.length) throw new IdentityError(400, "invalid_config");
+		const roster = document.getIn(["agents", "roster"], true);
+		if (!isSeq(roster)) return;
+		const retained = roster.items.filter((entry) => {
+			const name = isMap(entry) ? entry.get("name") : undefined;
+			return typeof name !== "string" || !retired.has(name);
+		});
+		if (retained.length === roster.items.length) return;
+		roster.items = retained;
+		await publishRuntimeConfig(agentsDir, document.toString());
+	});
 }
 
 export async function saveUpdateConfig(agentsDir: string, patch: Partial<UpdateConfig>): Promise<void> {

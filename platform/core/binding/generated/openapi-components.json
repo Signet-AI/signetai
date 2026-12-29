@@ -152,6 +152,88 @@
       "title": "AgentPolicyResult",
       "type": "object"
     },
+    "AgentPurgeRecoveryRead": {
+      "additionalProperties": false,
+      "properties": {
+        "principal": {
+          "$ref": "#/components/schemas/MaintenancePrincipal"
+        }
+      },
+      "required": [
+        "principal"
+      ],
+      "title": "AgentPurgeRecoveryRead",
+      "type": "object"
+    },
+    "AgentPurgeRecoveryRow": {
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "jobId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId",
+        "jobId",
+        "generation"
+      ],
+      "title": "AgentPurgeRecoveryRow",
+      "type": "object"
+    },
+    "AgentPurgeRetryPlan": {
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/components/schemas/PurgePhase"
+        },
+        "removeRoster": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "jobId",
+        "phase",
+        "removeRoster"
+      ],
+      "title": "AgentPurgeRetryPlan",
+      "type": "object"
+    },
+    "AgentPurgeRetryRead": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "now": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/components/schemas/IsolationPrincipal"
+        }
+      },
+      "required": [
+        "principal",
+        "agentId",
+        "now"
+      ],
+      "title": "AgentPurgeRetryRead",
+      "type": "object"
+    },
     "AgentRemovalMode": {
       "enum": [
         "archive",
@@ -18048,6 +18130,17 @@
         },
         "phase": {
           "$ref": "#/components/schemas/PurgePhase"
+        },
+        "rows": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
         }
       },
       "required": [

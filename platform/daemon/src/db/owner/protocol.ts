@@ -424,7 +424,7 @@ export type DbOwnerMaintenanceRequest =
 			readonly kind: "startup_recovery";
 			readonly command: Extract<
 				import("@signet/core-binding").MaintenanceCommand,
-				{ readonly op: "recovery.startupStep" }
+				{ readonly op: "recovery.startupStep" | "recovery.agentPurgeCheckpoints" | "recovery.agentPurgeRetryPlan" }
 			>;
 	  }
 	| {
@@ -561,6 +561,11 @@ export type DbOwnerRequest =
 				  });
 	  }
 	| { readonly kind: "agent_remove"; readonly input: AgentRemovalInput }
+	| {
+			readonly kind: "agent_purge_head";
+			readonly workspace: string;
+			readonly checkpoint: { readonly agentId: string; readonly jobId: string; readonly generation: number };
+	  }
 	| {
 			readonly kind: "reflection_list";
 			readonly scope: import("../../recall/scope/read-scope").ReadScope;

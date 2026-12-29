@@ -279,6 +279,36 @@ describe("retention worker", () => {
 		expect(db.prepare("SELECT mentions FROM entities WHERE id = ?").get("ent-survive")).toEqual({ mentions: 2 });
 	});
 
+	it("decrements once per deleted mention when two expired memories mention the same entity", async () => {
+		const now = new Date().toISOString();
+		const memory = db.prepare(
+			"INSERT INTO memories(id,content,agent_id,is_deleted,deleted_at,created_at,updated_at) VALUES (?,'fixture','default',?,?,?,?)",
+		);
+		memory.run("expired-first", 1, daysAgo(35), now, now);
+		memory.run("expired-second", 1, daysAgo(35), now, now);
+		memory.run("still-live", 0, null, now, now);
+		db.prepare(
+			"INSERT INTO entities(id,name,entity_type,mentions,agent_id,created_at,updated_at) VALUES ('topic','Topic','concept',3,'default',?,?)",
+		).run(now, now);
+		const link = db.prepare(
+			"INSERT INTO memory_entity_mentions(memory_id,entity_id,agent_id) VALUES (?,'topic','default')",
+		);
+		for (const id of ["expired-first", "expired-second", "still-live"]) link.run(id);
+		const handle = startRetentionWorker(accessor, testRetentionConfig());
+		try {
+			const result = await handle.sweep();
+			expect(result.graphLinksPurged).toBe(2);
+			expect(db.prepare("SELECT memory_id FROM memory_entity_mentions WHERE entity_id='topic'").all()).toEqual([
+				{ memory_id: "still-live" },
+			]);
+			expect(db.prepare("SELECT mentions FROM entities WHERE id='topic'").get()).toEqual({ mentions: 1 });
+			await handle.sweep();
+			expect(db.prepare("SELECT mentions FROM entities WHERE id='topic'").get()).toEqual({ mentions: 1 });
+		} finally {
+			handle.stop();
+		}
+	});
+
 	it("keeps a pinned entity and its ontology content when its last mentioning memory is purged", async () => {
 		const now = new Date().toISOString();
 		db.prepare(
