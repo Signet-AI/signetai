@@ -20,6 +20,7 @@ import { createDbOwnerClient } from "../db/owner/client";
 import { runIncrementalDatabaseIntegrityCheck } from "../db/integrity/incremental";
 import { repairVectorAdmissionThroughOwner } from "../embeddings/vectors/projection";
 import { upgradeWorkspaceLayout } from "./layout-upgrade";
+import { reservePort } from "../../../../tests/support/reserve-port";
 
 const daemonScript = join(import.meta.dir, "../daemon.ts");
 const tempDirs: string[] = [];
@@ -37,13 +38,6 @@ function runtimeEnv(root: string, workspace: string, port: number): NodeJS.Proce
 		SIGNET_TELEMETRY_OPTOUT: "1",
 		SIGNET_ANALYTICS_DISABLED: "1",
 	};
-}
-
-async function freePort(): Promise<number> {
-	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
-	const port = server.port;
-	server.stop(true);
-	return port;
 }
 
 async function until(check: () => boolean | Promise<boolean>): Promise<void> {
@@ -128,7 +122,7 @@ describe("daemon workspace startup preflight", () => {
 		writeFileSync(configPath, config);
 		writeFileSync(join(workspace, "memory", "memories.db"), "");
 
-		const result = await runDaemon(runtimeEnv(root, workspace, await freePort()));
+		const result = await runDaemon(runtimeEnv(root, workspace, await reservePort()));
 
 		expect(result.code).toBe(1);
 		expect(result.output).toContain(`${configPath}: invalid YAML syntax: duplicate key at line 4, column 3`);
@@ -163,7 +157,7 @@ describe("daemon workspace startup preflight", () => {
 		const configPath = join(workspace, "agent.yaml");
 		writeFileSync(configPath, config);
 		const rejected = config.replace("  mode: team", "  mode: config-redaction-sentinel");
-		const port = await freePort();
+		const port = await reservePort();
 		const daemon = startDaemon(runtimeEnv(root, workspace, port));
 		try {
 			await until(async () => {
@@ -250,7 +244,7 @@ describe("daemon workspace startup preflight", () => {
 			await owner.close();
 		}
 		const activeFile = join(root, "vacuum-active");
-		const port = await freePort();
+		const port = await reservePort();
 		const daemon = startDaemon({
 			...runtimeEnv(root, workspace, port),
 			SIGNET_TEST_DB_OWNER_VACUUM_PAUSE_MS: "5000",

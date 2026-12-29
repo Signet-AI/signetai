@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { cpus, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -15,6 +14,7 @@ import {
 	evaluateBootWedge,
 	type BootWedgeMeasurements,
 } from "./criteria";
+import { reservePort } from "../../support/reserve-port";
 
 const repoRoot = resolve(import.meta.dir, "..", "..", "..");
 const daemonScript = join(repoRoot, "platform/daemon/src/daemon.ts");
@@ -87,22 +87,6 @@ function appendBounded(target: string[], chunk: Buffer): void {
 	if (text.length > 16_000) {
 		target.splice(0, target.length, text.slice(-16_000));
 	}
-}
-
-function reservePort(): Promise<number> {
-	return new Promise((resolvePort, reject) => {
-		const server = createServer();
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const address = server.address();
-			if (!address || typeof address === "string") {
-				server.close();
-				reject(new Error("could not obtain an ephemeral loopback port"));
-				return;
-			}
-			server.close((error) => (error ? reject(error) : resolvePort(address.port)));
-		});
-	});
 }
 
 function readProcEntry(pid: number): ProcEntry | null {

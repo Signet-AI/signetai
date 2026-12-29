@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { LoginStore } from "../../../../libs/sdk/src/node.js";
 import { registerOrganizationTarget } from "../lib/organization-target.js";
 import { registerAuthCommands } from "./auth.js";
+import { reservePort } from "../../../../tests/support/reserve-port";
 
 test("non-interactive login refuses before opening a browser or touching keychain", async () => {
 	let calls = 0;
@@ -46,9 +47,7 @@ for (const all of [false, true]) {
 	test(`offline logout clears local credentials and reports unconfirmed revocation; all=${all}`, async () => {
 		const home = await mkdtemp(join(tmpdir(), "signet-logout-offline-"));
 		homes.push(home);
-		const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({}) });
-		const url = server.url.origin;
-		server.stop(true);
+		const url = `http://127.0.0.1:${await reservePort()}`;
 		const env = { HOME: home };
 		const keyring = {
 			get: async () => ({ state: "unsupported" as const }),

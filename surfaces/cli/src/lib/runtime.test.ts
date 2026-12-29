@@ -2,7 +2,7 @@ import "../../../../tests/support/connector-safety.js";
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { connect, createServer } from "node:net";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { persistWorkspaceLayout } from "@signet/core";
@@ -44,6 +44,7 @@ import {
 	startDaemon,
 	waitForDaemonLiveness,
 } from "./runtime.js";
+import { reservePort } from "../../../../tests/support/reserve-port";
 
 const originalFetch = globalThis.fetch;
 
@@ -805,20 +806,7 @@ describe("startDaemon startup diagnostics", () => {
 		};
 
 		try {
-			const server = createServer();
-			const port = await new Promise<number>((resolve, reject) => {
-				server.once("error", reject);
-				server.listen(0, "127.0.0.1", () => {
-					const address = server.address();
-					if (address === null || typeof address === "string") {
-						server.close();
-						reject(new Error("failed to reserve an ephemeral port"));
-						return;
-					}
-					const selectedPort = address.port;
-					server.close((error) => (error ? reject(error) : resolve(selectedPort)));
-				});
-			});
+			const port = await reservePort();
 			root = mkdtempSync(join(tmpdir(), "signet-startup-diagnostics-"));
 			const agentsDir = join(root, "workspace");
 			const memoryDir = join(agentsDir, "memory");
@@ -1097,17 +1085,6 @@ describe("stopManagedDaemonProcess", () => {
 });
 
 describe("stopDaemon", () => {
-	const reservePort = (): Promise<number> => {
-		const server = createServer();
-		return new Promise<number>((resolve, reject) => {
-			server.once("error", reject);
-			server.listen(0, "127.0.0.1", () => {
-				const address = server.address();
-				const selected = address !== null && typeof address === "object" ? address.port : 0;
-				server.close((error) => (error ? reject(error) : resolve(selected)));
-			});
-		});
-	};
 	const launchMarked = (env: Record<string, string>, cwd?: string) => {
 		const base: Record<string, string | undefined> = { ...process.env, SIGNET_DAEMON_ENTRYPOINT: "1" };
 		Reflect.deleteProperty(base, "SIGNET_PATH");

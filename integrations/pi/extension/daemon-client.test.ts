@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { LoginStore } from "@signet/sdk/node";
 import { createDaemonClient } from "./src/daemon-client.js";
 import { PI_LIFECYCLE_CONFIG } from "./src/lifecycle.js";
+import { reservePort } from "../../../tests/support/reserve-port";
 
 const servers: Array<{ stop: () => void }> = [];
 const originalFetch = globalThis.fetch;
@@ -92,12 +93,7 @@ describe("createDaemonClient", () => {
 			warnings.push(args.map(String).join(" "));
 		};
 
-		const offlineServer = Bun.serve({
-			port: 0,
-			fetch: () => new Response(),
-		});
-		const offlinePort = offlineServer.port;
-		offlineServer.stop();
+		const offlinePort = await reservePort();
 
 		const client = createDaemonClient(`http://127.0.0.1:${offlinePort}`);
 		const result = await client.postResult("/api/hooks/notifications", { harness: "pi" }, 100);

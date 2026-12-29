@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createFreshWorkspaceV2, editYamlConfigFile } from "@signet/core";
 import { openConnection } from "@signet/core-binding";
 import { buildHermeticEnvironment } from "../../../../../scripts/run-hermetic-tests";
+import { reservePort } from "../../../../../tests/support/reserve-port";
 
 test.each([false, true])(
 	"consent gates recording, starts and stops live, and activates once (CLI-created identity: %s)",
@@ -25,9 +26,7 @@ test.each([false, true])(
 			).run("pre-consent", "daemon.heartbeat", "2020-01-01T00:00:00.000Z", "{}", "2020-01-01T00:00:00.000Z");
 			db.close();
 		}
-		const listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({}) });
-		const port = listener.port;
-		listener.stop(true);
+		const port = await reservePort();
 		const base = `http://127.0.0.1:${port}`;
 		const configPath = join(workspace, "agent.yaml");
 		const logPath = join(layout.runtime, "telemetry", "events.jsonl");
