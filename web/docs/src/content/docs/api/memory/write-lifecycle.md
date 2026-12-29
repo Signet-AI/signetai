@@ -67,7 +67,7 @@ When too many requests run at once, the route returns `503` with
 | `content` | string | **Required.** Trimmed; blank returns `400`. See [content prefixes](#content-prefixes). |
 | `type` | string \| null | Memory type, trimmed, 1–64 characters. Free text and case-sensitive. Missing or `null` infers a type from the content (see [Memory types](/memory/#memory-types)). |
 | `tags` | string \| string[] \| null | Comma-separated string or array of strings. Overrides a `[tags]:` prefix. |
-| `importance` | number | From 0 to 1. Default `0.8`, or `1.0` with a `critical:` prefix. A numeric string is accepted; any other value returns `400` and saves nothing. |
+| `importance` | number \| string \| null | From 0 to 1, as a number or numeric string. Missing or `null` uses the default `0.8`, or `1.0` with a `critical:` prefix. Any other value returns `400` and saves nothing. |
 | `pinned` | boolean | Default `false`, or `true` with a `critical:` prefix. |
 | `who` | string | Author label. Default `daemon`. |
 | `project` | string | Stored as given; never inferred. See [projects](#projects). |
