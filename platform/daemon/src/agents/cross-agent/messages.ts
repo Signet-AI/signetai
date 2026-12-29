@@ -606,14 +606,18 @@ function buildMessageQuery(options: ListAgentMessageOptions, now: string): Messa
 	if (agentId) {
 		visibility.push("m.to_agent_id = ?");
 		visibilityArgs.push(agentId);
-		visibility.push("m.to_session_agent_id = ?");
-		visibilityArgs.push(agentId);
 		const activeSessions = sessionKeysForAgent(agentId);
-		if (activeSessions.length > 0) {
+		if (sessionKey) {
 			visibility.push(
+				`(m.to_session_agent_id = ? AND m.to_session_key NOT IN (${activeSessions.map(() => "?").join(", ")}))`,
+			);
+			visibilityArgs.push(agentId, ...activeSessions);
+		} else {
+			visibility.push(
+				"m.to_session_agent_id = ?",
 				`(m.to_session_agent_id IS NULL AND m.to_session_key IN (${activeSessions.map(() => "?").join(", ")}))`,
 			);
-			visibilityArgs.push(...activeSessions);
+			visibilityArgs.push(agentId, ...activeSessions);
 		}
 	}
 	if (includeBroadcast) {

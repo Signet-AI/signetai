@@ -371,6 +371,30 @@ describe("cross-agent messages", () => {
 		).toBe(false);
 	});
 
+	it("delivers a session message only to that session while it is active", async () => {
+		const readScope = { reach: { kind: "all" }, compartments: "all", projects: null } as const;
+		for (const sessionKey of ["sess-target", "sess-other"])
+			upsertAgentPresence({ sessionKey, agentId: "beta", harness: "openclaw" });
+		const message = await createAgentMessage({
+			fromAgentId: "alpha",
+			toSessionKey: "sess-target",
+			toAgentId: "beta",
+			content: "Only for the target session.",
+		});
+		const unread = (sessionKey: string) =>
+			listAgentMessagePage({ readScope, agentId: "beta", sessionKey, unreadOnly: true }).items.map((item) => item.id);
+
+		expect(unread("sess-other")).toEqual([]);
+		expect(() =>
+			acknowledgeAgentMessage({ readScope, messageId: message.id, agentId: "beta", sessionKey: "sess-other" }),
+		).toThrow("not found or not visible");
+		expect(unread("sess-target")).toEqual([message.id]);
+		expect(listAgentMessages({ readScope, agentId: "beta" }).map((item) => item.id)).toEqual([message.id]);
+
+		removeAgentPresence("sess-target", "beta");
+		expect(unread("sess-other")).toEqual([message.id]);
+	});
+
 	it("persists unread messages across DB-owner restarts", async () => {
 		const { createAgentMessageAsync } = await import("./messages");
 		await getDbAccessor().withWriteTxAsync((db) => {

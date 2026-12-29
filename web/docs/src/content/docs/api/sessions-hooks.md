@@ -1300,7 +1300,10 @@ cannot act for another agent, and a session key held by another agent returns
 ### GET /api/cross-agent/messages
 
 Lists messages addressed to, broadcast to, or (with `include_sent`) sent by
-the caller.
+the caller. With `session_key`, a message sent to another active session of the
+same agent is left out. Once that session is no longer active, the agent's other
+sessions see the message. Without `session_key`, the list covers every session of
+the agent.
 
 | Query | Default | Notes |
 |---|---|---|

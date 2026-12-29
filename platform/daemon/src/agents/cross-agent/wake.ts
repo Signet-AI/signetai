@@ -241,7 +241,7 @@ export async function releaseDirectMessageWakes(input: {
 }
 
 function wakeResult(messages: readonly AgentMessage[], sessionKey: string): WakeWaitResult {
-	const items = messages.map(projectNotificationMessage);
+	const items = messages.map((message) => projectNotificationMessage(message));
 	return {
 		wake: true,
 		inject: formatWakeInject(items, sessionKey),
