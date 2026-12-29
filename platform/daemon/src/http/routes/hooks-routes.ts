@@ -450,6 +450,7 @@ async function withCrossAgentNotifications<T extends object>(
 		readonly clockContext?: string;
 	},
 	context: HookNotificationContext,
+	collected?: HookNotificationsBlock | null,
 ): Promise<
 	T & {
 		readonly inject: string;
@@ -459,7 +460,8 @@ async function withCrossAgentNotifications<T extends object>(
 		readonly notifications?: HookNotificationsBlock;
 	}
 > {
-	const notifications = await visibleNotifications(context, () => boardNoticesForHook(context));
+	const notifications =
+		collected === undefined ? await visibleNotifications(context, () => boardNoticesForHook(context)) : collected;
 	const inject = notifications ? appendNotificationInject(result.inject, notifications) : (result.inject ?? "");
 	const dynamicContext =
 		result.dynamicContext === undefined
@@ -601,17 +603,23 @@ function registerSessionStart(app: Hono): void {
 
 			recordRecallAttempt("prompt_injection");
 			recallAttempted = true;
-			const result = await handleSessionStart(
-				{ ...body, author: c.get("author") },
-				await resolveHookReadScope(c, scopedAgent.agentId, { useDefaultReadAgent: true }),
-			);
-			const response = await withCrossAgentNotifications(result, {
+			const noticeContext: HookNotificationContext = {
 				readScope: await messageReadScope(c),
 				harness: body.harness,
 				hook: "SessionStart",
 				agentId: scopedAgent.agentId,
 				sessionKey: parseOptionalString(body.sessionKey),
-			});
+			};
+			let notices: HookNotificationsBlock | null | undefined;
+			const result = await handleSessionStart(
+				{ ...body, author: c.get("author") },
+				await resolveHookReadScope(c, scopedAgent.agentId, { useDefaultReadAgent: true }),
+				async () => {
+					notices = await visibleNotifications(noticeContext, () => boardNoticesForHook(noticeContext));
+					return notices;
+				},
+			);
+			const response = await withCrossAgentNotifications(result, noticeContext, notices);
 			recordRecallOutcome({
 				surface: "prompt_injection",
 				resultCount: result.memories.length,
