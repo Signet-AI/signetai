@@ -624,3 +624,29 @@ describe("people link their own single sign-on identity", () => {
 		expect(await message(email)).toContain("ask an administrator to reactivate it");
 	});
 });
+
+test("an invitation is not accepted with a password while password sign-in is off, and stays usable", async () => {
+	await storeLink(admin.id, "admin");
+	expect((await settings({ passwordLogin: false })).status).toBe(200);
+	const invite = await (await admin.send("/api/org/invites", "POST", { role: "member", groupIds: [] })).json();
+	const joining = new Browser();
+	const accept = (account: { password?: string }) =>
+		joining.send("/api/auth/invites/accept", "POST", {
+			token: new URL(invite.inviteUrl).pathname.split("/").pop(),
+			username: "joining",
+			displayName: "Joining",
+			...account,
+		});
+	const refused = await accept({ password: PASSWORD });
+	expect(refused.status).toBe(403);
+	const body = await refused.json();
+	expect(body.reason).toBe("password_login_disabled");
+	expect(body.required).toContain("Join with single sign-on instead");
+	expect(joining.signedIn).toBe(false);
+	expect(await organizationQuery(statement("SELECT count(*) AS n FROM users", [], "get"))).toEqual({ n: 1 });
+
+	const { ssoStartPath } = await (await accept({})).json();
+	const authorize = (await joining.send(ssoStartPath)).headers.get("location") ?? "";
+	await joining.send(provider.answer(authorize, { sub: "joining", email: "joining@idp.test" }));
+	expect((await joining.whoami()).user.email).toBe("joining@idp.test");
+});

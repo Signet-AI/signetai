@@ -223,7 +223,7 @@ keys (`403 org_policy`).
 | POST | `/api/org/invites/:id/resend` | Admin | `{}`. Replaces both links, extends the invitation seven days, and sends a new email. Same response as creating one. `409` with `invite_used`, `invite_without_address`, `email_not_configured`, or `public_url_required`. |
 | DELETE | `/api/org/invites/:id` | Admin | Revokes the invitation and cancels its queued email. |
 | POST | `/api/auth/invites/lookup` | Open | `{ token }`. Returns `{ organization: { name }, role, email? }`. |
-| POST | `/api/auth/invites/accept` | Open | `{ token, username, displayName, password? }`. Returns a browser session, or `{ ssoStartPath }` when the organization requires SSO or no password was sent. |
+| POST | `/api/auth/invites/accept` | Open | `{ token, username, displayName, password? }`. Returns a browser session, or `{ ssoStartPath }` when the organization requires SSO or no password was sent. A password while password sign-in is off returns `403 password_login_disabled`; the invitation stays usable. |
 
 Creating an invitation:
 

@@ -28,7 +28,7 @@ signet org invites resend <id>   # email a new link; every earlier link stops wo
 signet org invites revoke <id>
 ```
 
-When the person accepts, a username someone already has is refused with `409 username_taken`. The invitation stays usable and the form asks for another username. In an organization that requires SSO, the invitation sends the person to SSO, and the invitation's email must match their SSO identity.
+When the person accepts, a username someone already has is refused with `409 username_taken`. The invitation stays usable and the form asks for another username. In an organization that requires SSO, the invitation sends the person to SSO, and the invitation's email must match their SSO identity. If only password sign-in is off, accepting with a password is refused: the person chooses the SSO button on the same page, or an administrator turns on password sign-in. The invitation stays usable.
 
 ## Set up email
 
