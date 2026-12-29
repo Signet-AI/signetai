@@ -1126,9 +1126,8 @@ aliases including `archive_entity_alias`, links) need exact-quote evidence
 from a canonical episodic source. `merge_aspects` and `rename_aspect` need only
 a `reason`. Other archives and entity merges need `provenance` set to a hygiene
 attention item: `attention:<uuid>`, or `attention:$<index>` for a flag earlier
-in the same batch. In organization mode, send those through the
-`apply_ontology_ops` capability of
-[`POST /api/dream/tools/:capability`](#post-apidreamtoolscapability). An entity holds at most
+in the same batch. In organization mode, those operations also need the
+`passId` of a running pass. An entity holds at most
 `memory.pipelineV2.traversal.maxWriteAspectsPerEntity` aspects (default 20).
 
 **Claim time.** `add_claim_value`, `set_claim_value`, and
