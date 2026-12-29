@@ -9,7 +9,7 @@ import {
 	repairFtsAdmissionStepInTx,
 	withFtsAdmissionWrites,
 } from "@signet/core";
-import { type CoreHandle, isolationCall, type ReaderInput } from "@signet/core-binding";
+import { type CoreHandle, isolationCall, maintenanceCall, type ReaderInput } from "@signet/core-binding";
 import { fixture as turnFixture, now } from "./fixtures/turn-rows";
 import { PART_BYTES } from "./turn-parts";
 import { planTurnSnapshot } from "./turn-row-merge";
@@ -317,6 +317,85 @@ describe("scope", () => {
 		}
 	});
 
+	test("a classification job and its removal move a session stored as rows", () => {
+		const f = fixture();
+		try {
+			f.db.exec(
+				"INSERT INTO users(id,username,display_name,role,compliance,status) VALUES('officer-user','officer','officer','admin',1,'active'); INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('officer-session','officer-user','browser','h','2099-01-01T00:00:00.000Z')",
+			);
+			storeRows(f, at("moving"), Array.from({ length: 130 }, (_, i) => `User: zephyrine ${i}`).join("\n"));
+			storeRows(f, at("staying"), "User: zephyrine");
+			drain(f.db);
+			for (const [projection, store] of [
+				["vec_embeddings", "embeddings"],
+				["vec_embeddings_staging", "embeddings_staging"],
+			] as const)
+				for (let turn = 0; turn < 20; turn++)
+					maintenanceCall(f.handle, "index.admissionRepairStep", {
+						requestId: crypto.randomUUID(),
+						now,
+						scope: {
+							kind: "workspaceBackup",
+							principal: { kind: "workspaceMaintenance", operatorId: "turn-search", local: true },
+						},
+						projection,
+						store,
+						budget: { maxRows: 100, maxBytes: 1048576, maxWorkUnits: 100000, deadlineMs: 30000 },
+					});
+			const run = (remove: boolean) => {
+				const queued = isolationCall(f.handle, "classification.mutate", {
+					op: "enqueue",
+					requestId: crypto.randomUUID(),
+					now,
+					principal: {
+						kind: "user",
+						userId: "officer-user",
+						credential: { kind: "session", id: "officer-session" },
+						role: "admin",
+						permissions: ["remember", "recall", "modify", "forget", "recover", "admin", "classify", "audit"],
+						compliance: true,
+						sessionId: "officer-session",
+						sourceKeyId: null,
+						boundAgentId: null,
+						allowedProjects: null,
+					},
+					id: "cls_hidden",
+					target: { kind: "session", id: "moving", agentId: "alice" },
+					remove,
+				});
+				if (queued.op !== "enqueue") throw new Error("Wrong answer");
+				const { jobId } = queued.result;
+				for (let turn = 0; turn < 500; turn++) {
+					const result = isolationCall(f.handle, "classification.mutate", {
+						op: "execute",
+						requestId: crypto.randomUUID(),
+						now,
+						principal: { kind: "systemJob", jobId, agentId: "alice" },
+						jobId,
+					});
+					if (result.op !== "execute") throw new Error("Wrong answer");
+					if (result.result.status === "complete") return;
+					if (remove) expect(keys(search(f.handle, "zephyrine", member()))).toEqual(["staying"]);
+				}
+				throw new Error("Classification job did not finish");
+			};
+			const visible = () => keys(search(f.handle, "zephyrine", member()));
+			expect(visible()).toEqual(["moving", "staying"]);
+			run(false);
+			expect(visible()).toEqual(["staying"]);
+			drain(f.db);
+			expect(visible()).toEqual(["staying"]);
+			expect(keys(search(f.handle, "zephyrine"))).toEqual(["moving", "staying"]);
+			run(true);
+			expect(visible()).toEqual(["moving", "staying"]);
+			drain(f.db);
+			expect(visible()).toEqual(["moving", "staying"]);
+			expectIndexEqualsRebuild(f);
+		} finally {
+			f.handle.close();
+		}
+	});
+
 	test.each([false, true])("a relabel in both directions, index work drained between: %s", (drained) => {
 		const f = fixture();
 		try {
@@ -325,6 +404,12 @@ describe("scope", () => {
 			drain(f.db);
 			const found = () => [member(), local()].map((reader) => keys(search(f.handle, "zephyrine", reader)));
 			expect(found()).toEqual([["moving"], ["moving"]]);
+			const partitions = () =>
+				f.db
+					.prepare(
+						`SELECT k.compartment_id c,count(*) n FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base='${BASE}' GROUP BY 1`,
+					)
+					.all();
 			const label = (classification: string | null, compartment: number | null) => {
 				f.db.exec("DELETE FROM classification_assignments WHERE target_id='moving'");
 				if (classification)
@@ -334,8 +419,11 @@ describe("scope", () => {
 						)
 						.run(classification);
 				f.db.prepare("UPDATE session_transcripts SET compartment_id=? WHERE session_key='moving'").run(compartment);
-				if (drained) drain(f.db);
-				else repairFtsAdmissionStepInTx(f.db, BASE, 50);
+				if (!drained) repairFtsAdmissionStepInTx(f.db, BASE, 50);
+				else {
+					drain(f.db);
+					expect(partitions()).toEqual([{ c: compartment, n: 140 }]);
+				}
 			};
 			label("cls_hidden", 41);
 			expect(found()).toEqual([[], ["moving"]]);
@@ -347,13 +435,7 @@ describe("scope", () => {
 			expect(found()).toEqual([["moving"], ["moving"]]);
 			drain(f.db);
 			expect(found()).toEqual([["moving"], ["moving"]]);
-			expect(
-				f.db
-					.prepare(
-						`SELECT k.compartment_id c,count(*) n FROM fts_shard_members m JOIN fts_shard_keys k ON k.id=m.partition_id WHERE m.base='${BASE}' GROUP BY 1`,
-					)
-					.all(),
-			).toEqual([{ c: null, n: 140 }]);
+			expect(partitions()).toEqual([{ c: null, n: 140 }]);
 			expectIndexEqualsRebuild(f);
 		} finally {
 			f.handle.close();
@@ -362,6 +444,26 @@ describe("scope", () => {
 });
 
 describe("life cycle", () => {
+	test("a rebuild during a stage indexes published parts only", () => {
+		const f = fixture();
+		try {
+			storeRows(f, at("open"), "User: published");
+			insertHead(f.db, at("empty"), null);
+			drain(f.db);
+			const before = indexContents(f.db);
+			const staged = stageRows(f.owner, at("empty"), "User: staged");
+			rebuild(f);
+			expect(indexContents(f.db)).toEqual(before);
+			staged.publish();
+			expect(keys(search(f.handle, "staged"))).toEqual(["empty"]);
+			drain(f.db);
+			expectIndexEqualsRebuild(f);
+			expect(keys(search(f.handle, "staged"))).toEqual(["empty"]);
+		} finally {
+			f.handle.close();
+		}
+	});
+
 	test("every step answers from the published revision, across a restart", () => {
 		const path = join(directory, "life.db");
 		const scope = at("life");
