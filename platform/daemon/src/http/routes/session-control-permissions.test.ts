@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hono } from "hono";
 import type { Permission, TokenRole, TokenScope } from "../../auth";
-import { legacyPrincipal } from "../../auth/principal";
+import { bindPrincipalAccess } from "../../auth/agent-access";
+import { legacyPrincipal, localPrincipal } from "../../auth/principal";
 import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
 
 const previousSignetPath = process.env.SIGNET_PATH;
@@ -1282,6 +1283,137 @@ describe("session control permissions in team mode", () => {
 			tracker.releaseSession("sess-b", "agent-a");
 			tracker.releaseSession("sess-unknown", "agent-a");
 		}
+	});
+
+	it("attributes a compaction summary to cwd only when no project is given", async () => {
+		const unrestricted = bearer("agent");
+		const projectA = bearer("agent", { scope: { agent: "agent-a", project: "proj-a" } });
+		await seed("cwd-stored", "User: scoped evidence");
+		await seed("cwd-elsewhere", "User: scoped evidence");
+		await transcripts.upsertSessionTranscriptAsync("cwd-unassigned", "User: evidence", "codex", null, "agent-a");
+		const cases = [
+			{ key: "cwd-only", body: { cwd: "/work/repo" }, headers: unrestricted, status: 200, project: "/work/repo" },
+			{
+				key: "cwd-and-project",
+				body: { cwd: "/work/repo", project: "/work/named" },
+				headers: unrestricted,
+				status: 200,
+				project: "/work/named",
+			},
+			{ key: "cwd-stored", body: { cwd: "proj-a/sub" }, headers: unrestricted, status: 200, project: "proj-a" },
+			{ key: "cwd-allowed", body: { cwd: "proj-a" }, headers: projectA, status: 200, project: "proj-a" },
+			{ key: "cwd-elsewhere", body: { cwd: "/work/other" }, headers: unrestricted, status: 200, project: "proj-a" },
+			{ key: "cwd-unassigned", body: { cwd: "/work/repo" }, headers: unrestricted, status: 200, project: "/work/repo" },
+			{ key: "cwd-outside", body: { cwd: "proj-b" }, headers: projectA, status: 200, project: "proj-a" },
+			{ key: "cwd-temporary", body: { cwd: "/tmp/checkout" }, headers: unrestricted, status: 200, project: null },
+			{
+				key: "cwd-through-temporary",
+				body: { cwd: "/tmp/../work/repo" },
+				headers: unrestricted,
+				status: 200,
+				project: "/work/repo",
+			},
+			{ key: "cwd-temporary-root", body: { cwd: "/tmp" }, headers: unrestricted, status: 200, project: null },
+			{
+				key: "cwd-temporary-indirect",
+				body: { cwd: "/var/../tmp/checkout" },
+				headers: unrestricted,
+				status: 200,
+				project: null,
+			},
+			{ key: "project-denied", body: { project: "proj-b" }, headers: projectA, status: 403, project: null },
+		] as const;
+		for (const { key, body, headers, status, project } of cases) {
+			const response = await hook(
+				teamApp(),
+				"compaction-complete",
+				{ harness: "codex", sessionKey: key, agentId: "agent-a", runtimePath: "legacy", summary: `s ${key}`, ...body },
+				headers,
+			);
+			expect({ key, status: response.status }).toEqual({ key, status });
+			const saved = await readAll("SELECT DISTINCT project FROM session_summaries WHERE session_key = ?", key);
+			expect({ key, saved }).toEqual({ key, saved: status === 200 ? [{ project }] : [] });
+			const artifacts = await readAll(
+				"SELECT DISTINCT project FROM memory_artifacts WHERE session_key = ? AND source_kind = 'compaction'",
+				key,
+			);
+			expect({ key, artifacts }).toEqual({ key, artifacts: status === 200 ? [{ project }] : [] });
+			tracker.releaseSession(key, "agent-a");
+		}
+	});
+
+	it("prefers the live session project over cwd in local mode", async () => {
+		writeAuthConfig("local");
+		state.reloadAuthState(agentsDir);
+		try {
+			const app = new appFactory();
+			app.use("*", async (c, next) => {
+				c.set("principal", localPrincipal());
+				c.set("author", { userId: null, credential: "local" });
+				await next();
+			});
+			registerHooksRoutes(app);
+			const cases = [
+				{ key: "local-live", live: "/work/a", project: "/work/a" },
+				{ key: "local-live-temporary", live: "/tmp/checkout", project: null },
+				{ key: "local-no-session", live: null, project: "/work/b" },
+				{ key: "12345678-1234:1234:1234-123456789abc", live: "/work/c", project: "/work/a" },
+			];
+			const canonicalKey = "12345678-1234-1234-1234-123456789abc";
+			await transcripts.upsertSessionTranscriptAsync(canonicalKey, "User: evidence", "codex", "/work/a", "agent-a");
+			for (const { key, live, project } of cases) {
+				if (live) presence.upsertAgentPresence({ ...sessionFixture(key), project: live, runtimePath: "legacy" });
+				const body = {
+					harness: "codex",
+					sessionKey: key,
+					agentId: "agent-a",
+					runtimePath: "legacy",
+					cwd: "/work/b",
+					summary: `s ${key}`,
+				};
+				const response = await hook(app, "compaction-complete", body, { "content-type": "application/json" });
+				expect({ key, status: response.status }).toEqual({ key, status: 200 });
+				const saved = await readAll("SELECT project FROM memories WHERE content = ?", body.summary);
+				expect({ key, saved }).toEqual({ key, saved: [{ project }] });
+				tracker.releaseSession(key, "agent-a");
+			}
+		} finally {
+			writeAuthConfig("team");
+			state.reloadAuthState(agentsDir);
+		}
+	});
+
+	it("keeps the only project of an organization credential over cwd", async () => {
+		const claims = { sub: "api-key:test", scope: { agent: "agent-a" }, role: "agent" as const, iat: 0, exp: 9_000 };
+		const principal = { ...legacyPrincipal(claims), allowedProjects: ["proj-a"] };
+		bindPrincipalAccess(principal, {
+			agentModel: "single",
+			personalAgentsSelfService: false,
+			organizationAgentId: "agent-a",
+			personalAgentId: null,
+			defaultReadAgentId: "agent-a",
+			agents: [{ id: "agent-a", kind: "legacy", owner_user_id: null, owner_group_id: null, archived_at: null }],
+		});
+		const app = new appFactory();
+		app.use("*", async (c, next) => {
+			c.set("principal", principal);
+			c.set("organization", true);
+			c.set("author", { userId: null, credential: "system" });
+			c.set("auth", { authenticated: true, claims });
+			await next();
+		});
+		registerHooksRoutes(app);
+		const body = {
+			harness: "codex",
+			agentId: "agent-a",
+			cwd: "/work/outside",
+			summary: "keyless organization summary",
+		};
+		const response = await hook(app, "compaction-complete", body, { "content-type": "application/json" });
+		expect(response.status).toBe(200);
+		expect(await readAll("SELECT project FROM memories WHERE content = ?", body.summary)).toEqual([
+			{ project: "proj-a" },
+		]);
 	});
 
 	it("does not let a credential move a session into its project", async () => {

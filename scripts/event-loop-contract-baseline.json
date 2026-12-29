@@ -1450,18 +1450,10 @@
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1689,
+      "line": 1692,
       "api": "existsSync",
       "source": "if (!existsSync(getCurrentMemoryDbPath())) {",
       "category": "hot-path"
-    },
-    {
-      "path": "http/routes/hooks-routes.ts",
-      "line": 1696,
-      "api": "withReadDb",
-      "source": "getDbAccessor().withReadDb(",
-      "category": "hot-path",
-      "siteToken": "db:hooks.session-transcript.project.read"
     },
     {
       "path": "http/routes/marketplace-reviews.ts",
