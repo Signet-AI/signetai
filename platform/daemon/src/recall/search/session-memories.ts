@@ -190,11 +190,12 @@ export function recordAgentFeedback(
 	if (!sessionKey || Object.keys(feedback).length === 0) return 0;
 	if (!existsSync(getMemoryDbPath())) return null;
 
+	let written = 0;
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
-		const written: number = getDbAccessor().withWriteTx((db: import("../../db/owner/accessor").WriteDb) => {
-			return recordAgentFeedbackInner(db, sessionKey, feedback, agentId);
-		}, "recall/search/session-memories.ts:192");
+		getDbAccessor().withWriteTx((db: import("../../db/owner/accessor").WriteDb) => {
+			written = recordAgentFeedbackInner(db, sessionKey, feedback, agentId);
+		}, "recall/search/session-memories.ts:196");
 
 		logger.debug("session-memories", "Recorded agent feedback", {
 			sessionKey,

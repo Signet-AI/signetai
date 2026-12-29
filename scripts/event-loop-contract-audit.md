@@ -129,7 +129,7 @@ The classifier follows execution home, not API spelling. A direct accessor callb
 - `db:recall.dampening.metadata` (withReadDbAsync)
 - `db:recall.final-candidates.hydrate` (withReadDbAsync)
 - `recall/search/session-memories.ts:108` (withWriteTx)
-- `recall/search/session-memories.ts:192` (withWriteTx)
+- `recall/search/session-memories.ts:196` (withWriteTx)
 - `recall/temporal/fallback.ts:36` (withReadDb)
 - `recall/temporal/fallback.ts:153` (withReadDb)
 - `recall/temporal/fallback.ts:202` (withReadDb)
