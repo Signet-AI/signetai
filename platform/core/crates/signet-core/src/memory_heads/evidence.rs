@@ -11,6 +11,7 @@ use crate::read_scope::{ScopeColumns, read_scope_sql};
 use crate::{Error, Params, Result, Value};
 
 use super::ecmascript_space;
+use super::transcript_json::{self, Json as TranscriptJson};
 
 pub(super) fn trim(value: &str) -> &str {
     value.trim_matches(ecmascript_space)
@@ -20,6 +21,17 @@ pub(super) struct Evidence {
     pub kind: &'static str,
     pub id: String,
     rendered: String,
+    transcript: bool,
+}
+
+impl Evidence {
+    fn contains(&self, quote: &str) -> bool {
+        if self.transcript {
+            transcript_json::contains(&self.rendered, quote)
+        } else {
+            self.rendered.contains(quote)
+        }
+    }
 }
 
 pub(super) type Cache = HashMap<String, Option<Evidence>>;
@@ -129,7 +141,8 @@ fn read_source(
     if content.len() > MAX_RENDER_BYTES {
         return Err(Error::LimitExceeded("head evidence size".into()));
     }
-    let mut text = if field("source_type") == Some("transcript") {
+    let transcript = field("source_type") == Some("transcript");
+    let mut text = if transcript {
         sanitize(
             content,
             field("external_id").is_some_and(|v| kind != "artifact" || !trim(v).is_empty()),
@@ -139,12 +152,17 @@ fn read_source(
     };
     if let Some(metadata) = field("evidence_meta").and_then(structured) {
         text.push('\n');
-        text.push_str(&metadata);
+        if transcript {
+            text.push_str(&metadata.replace(transcript_json::SURROGATE, transcript_json::ESCAPED));
+        } else {
+            text.push_str(&metadata);
+        }
     }
     Ok(Some(Evidence {
         kind,
         id: id.into(),
         rendered: redact_credentials(&text)?,
+        transcript,
     }))
 }
 
@@ -184,16 +202,8 @@ pub(super) fn quote_valid(
         cache
             .get(reference)
             .and_then(Option::as_ref)
-            .is_some_and(|evidence| evidence.rendered.contains(quote)),
+            .is_some_and(|evidence| evidence.contains(quote)),
     ))
-}
-
-fn string<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
-    value
-        .get(key)
-        .and_then(Json::as_str)
-        .map(trim)
-        .filter(|v| !v.is_empty())
 }
 
 fn structured(metadata: &str) -> Option<String> {
@@ -243,27 +253,37 @@ fn structured(metadata: &str) -> Option<String> {
     (!rows.is_empty()).then(|| format!("structured_evidence:\n{}", rows.join("\n")))
 }
 
-fn first<'a>(value: &'a Json, keys: &[&str]) -> Option<&'a Json> {
+fn transcript_string<'a>(value: TranscriptJson<'a>, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(TranscriptJson::text)
+        .map(trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn first<'a>(value: TranscriptJson<'a>, keys: &[&str]) -> Option<TranscriptJson<'a>> {
     keys.iter()
         .find_map(|key| value.get(key).filter(|entry| !entry.is_null()))
 }
 
-fn first_string<'a>(value: &'a Json, keys: &[&str]) -> Option<&'a str> {
-    keys.iter().find_map(|key| string(value, key))
+fn first_string<'a>(value: TranscriptJson<'a>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| transcript_string(value, key))
 }
 
-fn has_type(record: &Json, tags: &[&str]) -> bool {
-    string(record, "type").is_some_and(|name| {
+fn has_type(record: TranscriptJson<'_>, tags: &[&str]) -> bool {
+    transcript_string(record, "type").is_some_and(|name| {
         let name = name.to_lowercase();
         tags.iter().any(|tag| name.contains(tag))
     })
 }
 
-fn reasoning(record: &Json) -> bool {
-    let role = string(record, "role").unwrap_or_default().to_lowercase();
+fn reasoning(record: TranscriptJson<'_>) -> bool {
+    let role = transcript_string(record, "role")
+        .unwrap_or_default()
+        .to_lowercase();
     let empty = record
         .get("content")
-        .is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| trim(s).is_empty()));
+        .is_none_or(|v| v.is_null() || v.text().is_some_and(|s| trim(s).is_empty()));
     has_type(
         record,
         &[
@@ -279,10 +299,10 @@ fn reasoning(record: &Json) -> bool {
             && ["reasoning", "reasoning_content", "thinking"]
                 .iter()
                 .any(|key| record.get(key).is_some()))
-        || record.get("thought").and_then(Json::as_bool) == Some(true)
+        || record.get("thought").is_some_and(TranscriptJson::is_true)
 }
 
-fn tool_result(record: &Json) -> bool {
+fn tool_result(record: TranscriptJson<'_>) -> bool {
     let mut cursor = Some(record);
     while let Some(record) = cursor {
         if has_type(
@@ -295,7 +315,7 @@ fn tool_result(record: &Json) -> bool {
                 "tool_output",
                 "tool_return",
             ],
-        ) || string(record, "role")
+        ) || transcript_string(record, "role")
             .is_some_and(|r| matches!(r.to_lowercase().as_str(), "tool" | "function"))
         {
             return true;
@@ -305,19 +325,19 @@ fn tool_result(record: &Json) -> bool {
     false
 }
 
-fn tool_call(record: &Json) -> bool {
+fn tool_call(record: TranscriptJson<'_>) -> bool {
     has_type(
         record,
         &["tool_use", "tool_call", "function_call", "function_calling"],
     )
 }
 
-fn marker(record: &Json) -> String {
+fn marker(record: TranscriptJson<'_>) -> String {
     let mut cursor = record;
     let name = loop {
         if let Some(name) = cursor
             .get("function")
-            .and_then(|v| string(v, "name"))
+            .and_then(|v| transcript_string(v, "name"))
             .or_else(|| {
                 first_string(
                     cursor,
@@ -339,8 +359,8 @@ fn marker(record: &Json) -> String {
     format!("[tool call: {name}]")
 }
 
-fn block_text(value: &Json) -> Option<String> {
-    if let Some(text) = value.as_str() {
+fn block_text(value: TranscriptJson<'_>) -> Option<String> {
+    if let Some(text) = value.text() {
         return (!trim(text).is_empty()).then(|| trim(text).into());
     }
     if !value.is_object() || reasoning(value) || tool_result(value) {
@@ -352,7 +372,7 @@ fn block_text(value: &Json) -> Option<String> {
     first_string(value, &["text", "input_text", "content"]).map(str::to_owned)
 }
 
-fn transcript_line(record: &Json, preserve_authors: bool) -> (Vec<String>, bool) {
+fn transcript_line(record: TranscriptJson<'_>, preserve_authors: bool) -> (Vec<String>, bool) {
     if !record.is_object() {
         return (vec![], false);
     }
@@ -360,7 +380,7 @@ fn transcript_line(record: &Json, preserve_authors: bool) -> (Vec<String>, bool)
         .filter(|v| v.is_object())
         .unwrap_or(record);
     if [record, item]
-        .iter()
+        .into_iter()
         .any(|value| reasoning(value) || tool_result(value))
     {
         return (vec![], true);
@@ -371,20 +391,20 @@ fn transcript_line(record: &Json, preserve_authors: bool) -> (Vec<String>, bool)
     let content = first(item, &["content", "text", "message"]);
     let excluded = item
         .get("content")
-        .and_then(Json::as_array)
-        .is_some_and(|items| {
-            !items.is_empty()
-                && items
-                    .iter()
-                    .all(|entry| entry.is_object() && (reasoning(entry) || tool_result(entry)))
+        .and_then(TranscriptJson::array)
+        .is_some_and(|mut items| {
+            items.len() != 0
+                && items.all(|entry| entry.is_object() && (reasoning(entry) || tool_result(entry)))
         });
-    let mut text: Vec<_> = match content {
-        Some(Json::Array(blocks)) => blocks.iter().filter_map(block_text).collect(),
-        Some(block) => block_text(block).into_iter().collect(),
-        None => vec![],
-    };
-    let role = string(item, "role")
-        .or_else(|| string(record, "role"))
+    let mut text: Vec<_> = content.map_or_else(Vec::new, |value| {
+        if let Some(blocks) = value.array() {
+            blocks.filter_map(block_text).collect()
+        } else {
+            block_text(value).into_iter().collect()
+        }
+    });
+    let role = transcript_string(item, "role")
+        .or_else(|| transcript_string(record, "role"))
         .unwrap_or_default()
         .to_lowercase();
     let author = if preserve_authors {
@@ -399,7 +419,7 @@ fn transcript_line(record: &Json, preserve_authors: bool) -> (Vec<String>, bool)
         .find(|author| !author.is_null())
         .and_then(|author| {
             author
-                .as_str()
+                .text()
                 .map(trim)
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
@@ -421,8 +441,8 @@ fn transcript_line(record: &Json, preserve_authors: bool) -> (Vec<String>, bool)
         }
     }
     if let Some(calls) = first(item, &["tool_calls", "toolCalls", "calls"]) {
-        if let Some(calls) = calls.as_array() {
-            text.extend(calls.iter().filter(|c| c.is_object()).map(marker));
+        if let Some(calls) = calls.array() {
+            text.extend(calls.filter(|c| c.is_object()).map(marker));
         } else if calls.is_object() {
             text.push(marker(calls));
         }
@@ -433,17 +453,19 @@ fn transcript_line(record: &Json, preserve_authors: bool) -> (Vec<String>, bool)
     (text, excluded)
 }
 
-const PATTERNS: [&str; 10] = [
-    r"(?i)<(?:antml:)?(?:think|thinking|reasoning|analysis|redacted_thinking)(?-u:\b)[^>]*>[\s\S]*?</(?:antml:)?(?:think|thinking|reasoning|analysis|redacted_thinking)>",
-    r"(?i)<(?:antml:)?(?:tool_result|tool_output|function_result|function_output|tool_response)>[\s\S]*?</(?:antml:)?(?:tool_result|tool_output|function_result|function_output|tool_response)>",
-    r"(?i)<(?:antml:invoke|(?:antml:)?(?:tool_call|tool_use|function_call))(?:\s+([^>]*))?>[\s\S]*?</(?:antml:invoke|(?:antml:)?(?:tool_call|tool_use|function_call))>",
-    r#"(?i)(?:name|tool)=["']([^"']+)["']"#,
-    r"(?i)^(?:tool|function)\s*:",
-    r"(?i)^(?:user|human|assistant|system|developer)\s*:",
-    r"(?i)^(?:assistant\s+)?(?:reasoning|thinking|thought|analysis)\s*:",
-    r"(?i)^(?:tool[_ -]?(?:output|result)|function[_ -]?(?:output|result)|<tool_result|<tool_response)(?-u:\b)",
-    r"(?i)^(?:tool[_ -]?(?:call|use)|function[_ -]?call)(?-u:\b)",
+const SPACE: &str = r"[\x09-\x0d\x20\u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}]";
+const PATTERNS: [&str; 11] = [
+    r"<(?i-u:(?:antml:)?(?:think|thinking|reasoning|analysis|redacted_thinking)\b)[^>]*>[\s\S]*?</(?i-u:(?:antml:)?(?:think|thinking|reasoning|analysis|redacted_thinking))>",
+    r"<(?i-u:(?:antml:)?(?:tool_result|tool_output|function_result|function_output|tool_response))>[\s\S]*?</(?i-u:(?:antml:)?(?:tool_result|tool_output|function_result|function_output|tool_response))>",
+    r"<(?i-u:antml:invoke|(?:antml:)?(?:tool_call|tool_use|function_call))(?:%SPACE%+([^>]*))?>[\s\S]*?</(?i-u:antml:invoke|(?:antml:)?(?:tool_call|tool_use|function_call))>",
+    r#"(?i-u:name|tool)=["']([^"']+)["']"#,
+    r"^(?i-u:tool|function)%SPACE%*:",
+    r"^(?i-u:user|human|assistant|system|developer)%SPACE%*:",
+    r"^(?:(?i-u:assistant)%SPACE%+)?(?i-u:reasoning|thinking|thought|analysis)%SPACE%*:",
+    r"^(?i-u:(?:tool[_ -]?(?:output|result)|function[_ -]?(?:output|result)|<tool_result|<tool_response)\b)",
+    r"^(?i-u:(?:tool[_ -]?(?:call|use)|function[_ -]?call)\b)",
     r"\n{3,}",
+    r"(?:%SPACE%|[\[({])[^\r\n\u{2028}\u{2029}]*$",
 ];
 
 fn plain(text: &str) -> Result<String> {
@@ -452,7 +474,7 @@ fn plain(text: &str) -> Result<String> {
         .get_or_init(|| {
             PATTERNS
                 .into_iter()
-                .map(Regex::new)
+                .map(|pattern| Regex::new(&pattern.replace("%SPACE%", SPACE)))
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string())
         })
@@ -490,10 +512,7 @@ fn plain(text: &str) -> Result<String> {
                 .map(trim)
                 .filter(|v| !v.is_empty())
                 .unwrap_or("tool");
-            let name = name
-                .split(|c| ecmascript_space(c) || matches!(c, '[' | '(' | '{'))
-                .next()
-                .unwrap_or_default();
+            let name = re[10].replace(name, "");
             kept.push(format!("[tool call: {name}]"));
         } else {
             kept.push(line.into());
@@ -513,19 +532,19 @@ fn sanitize(content: &str, preserve_authors: bool) -> Result<String> {
             mixed.push(line.into());
             continue;
         }
-        match serde_json::from_str(value) {
-            Ok(parsed) => {
-                let (rendered, excluded) = transcript_line(&parsed, preserve_authors);
+        match transcript_json::parse(value) {
+            Some(parsed) => {
+                let (rendered, excluded) = transcript_line(parsed.root(), preserve_authors);
                 if rendered.is_empty() && !excluded {
-                    mixed.push(line.into());
+                    mixed.push(line.replace(transcript_json::SURROGATE, transcript_json::ESCAPED));
                 } else {
                     json.extend(rendered.iter().cloned());
                     mixed.extend(rendered);
                 }
             }
-            Err(_) => {
+            None => {
                 all_json = false;
-                mixed.push(line.into());
+                mixed.push(line.replace(transcript_json::SURROGATE, transcript_json::ESCAPED));
             }
         }
     }
