@@ -240,7 +240,7 @@ describe("background agent sessions", () => {
 		const first = await running;
 		expect(await stored()).toEqual(["agent-a/second"]);
 		expect(first).toMatchObject({ ...unfinished, message: expect.stringContaining("1 remaining") });
-		expect(await repair({})).toMatchObject({ totalMatching: 1, preview: ["first"] });
+		expect(await repair({})).toMatchObject({ totalMatching: 0, preview: [] });
 		const move = (from: string, to: string, project: string): Promise<unknown> =>
 			getDbAccessor().withWriteTxAsync((db) => {
 				const guard = prepareTypedStatement<{ sql: string }>(

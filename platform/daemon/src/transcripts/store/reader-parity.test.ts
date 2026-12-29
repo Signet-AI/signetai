@@ -3,14 +3,13 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attemptAsync } from "@signet/core";
 import { getSyncDbAccessor } from "../../../legacy-sync/db-accessor-sync";
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
 import { localReaderScope } from "../../../test-support/reader-scope";
 import { readTranscriptTail } from "../../agents/cross-agent/inspect";
 import { assembleInheritedContextBlock, resolveParentSession } from "../../agents/cross-agent/subagent-context";
 import { closeDbAccessor, getDbAccessor, prepareTypedStatement, type ReadDb } from "../../db/owner/accessor";
-import { closeDbOwner, dbOwnerCaptureTransition, getDbOwner } from "../../db/owner/runtime";
+import { closeDbOwner, dbOwnerCaptureTransition, dbOwnerTranscriptOperation, getDbOwner } from "../../db/owner/runtime";
 import {
 	pendingDreamingEvidenceContinuations,
 	probeSourceEvidenceDrain,
@@ -32,7 +31,6 @@ import { recoverMissingSessionEndOnClearStart } from "../recovery/session-end";
 import { fixture, now } from "./fixtures/turn-rows";
 import { canonicalTranscriptPath } from "./jsonl";
 import {
-	deleteSessionTranscriptOwned,
 	ensureCanonicalTranscriptHistory,
 	findStaleLiveSessions,
 	getStoredSessionTranscriptInfoAsync,
@@ -534,14 +532,13 @@ test("the canonical file rebuilt from the store has the same records", async () 
 test("purge writes the same prefix receipts", async () => {
 	const receipts = async (agentId: string, sessionKey: string) => {
 		const db = await getDbAccessor().withWriteDbAsync((db) => db);
-		await attemptAsync(() =>
-			deleteSessionTranscriptOwned(
-				db,
-				{ agentId, sessionKey, hard: false, changedBy: "test" },
-				root,
-				(operation) => getDbAccessor().withWriteTxAsync(operation),
-				Date.now() + 60_000,
-			),
+		await dbOwnerTranscriptOperation(
+			await getDbOwner(),
+			{
+				kind: "session_transcript_delete",
+				input: { agentId, sessionKey, hard: false, changedBy: "test", basePath: root },
+			},
+			{ operation: "test.purge-reader-parity", lane: "write" },
 		);
 		return prepareTypedStatement<{ position: number; record_hash: string }>(
 			db,

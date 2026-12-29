@@ -21,7 +21,6 @@ import {
 	readTurnKeys,
 	readTurnParts,
 	stageTurnBatch,
-	TurnStageRequired,
 	type Plan,
 	type Stage,
 	type StoredPart,
@@ -437,12 +436,12 @@ export function transcriptCommitBatchBytes(commits: readonly CompletedTranscript
 type ImportTurnPlan = { scope: TurnScope; revision: number; plan: Plan };
 type StagedImport = ImportTurnPlan & { stage: Stage };
 
-class ImportTurnStageRequired extends TurnStageRequired {
+class ImportTurnStageRequired extends Error {
 	constructor(
 		readonly commit: CompletedTranscriptCommit,
 		readonly turns: ImportTurnPlan,
 	) {
-		super();
+		super("Transcript import requires staged publication");
 	}
 }
 

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient } from "../../db/owner/client";
+import { dbOwnerTranscriptOperation } from "../../db/owner/runtime";
 import type { TranscriptDeleteResult } from "./lifecycle";
 import { canonicalTranscriptPath, withTranscriptFileLock } from "./jsonl";
 
@@ -157,8 +158,11 @@ for (const target of ["session", "source"] as const)
 		const options = { operation: "test.purge-turn-rows", lane: "write", deadlineMs: 5000 } as const;
 		const purge = async () => {
 			if (target === "session") {
-				const result = await owner.submit<TranscriptDeleteResult>({ kind: "session_transcript_delete", input }, options)
-					.result;
+				const result = await dbOwnerTranscriptOperation<TranscriptDeleteResult>(
+					owner,
+					{ kind: "session_transcript_delete", input },
+					options,
+				);
 				if (result.status === "pending" || result.status === "complete") {
 					expect(result.counts.transcripts).toBe(1);
 					return { pending: result.status === "pending", purged: Number(result.status === "complete") };
@@ -212,7 +216,7 @@ for (const target of ["session", "source"] as const)
 			const rows =
 				"SELECT agent_id,count(*) AS parts FROM session_transcript_turns GROUP BY agent_id ORDER BY agent_id";
 			expect(await read(rows)).toEqual([
-				{ agent_id: "agent-a", parts: 32 },
+				{ agent_id: "agent-a", parts: target === "session" ? 32 : 56 },
 				{ agent_id: "agent-b", parts: 1 },
 			]);
 			await owner.close();

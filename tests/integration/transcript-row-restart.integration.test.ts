@@ -5,7 +5,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { createDbOwnerClient } from "../../platform/daemon/src/db/owner/client";
+import { createDbOwnerClient, type DbOwnerSubmitOptions } from "../../platform/daemon/src/db/owner/client";
+import type { DbOwnerRequest } from "../../platform/daemon/src/db/owner/protocol";
 import { ownerReadOne, ownerRun } from "../../platform/daemon/src/db/owner/sql";
 import { dbOwnerTranscriptOperation } from "../../platform/daemon/src/db/owner/runtime";
 import type { TranscriptDeleteResult } from "../../platform/daemon/src/transcripts/store/lifecycle";
@@ -37,7 +38,7 @@ async function stop(child: ChildProcess, signal: NodeJS.Signals): Promise<void> 
 	}
 }
 
-test.each(["prefix", "cleanup"])(
+test.each(["prefix", "evidence", "memories", "cleanup", "files"])(
 	"daemon resumes a 60 MiB transcript left in %s after owner loss",
 	async (phase) => {
 		const root = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "signet-row-restart-"));
@@ -87,25 +88,58 @@ test.each(["prefix", "cleanup"])(
 				[],
 				opts,
 			);
+			if (phase === "evidence" || phase === "files")
+				await ownerRun(
+					owner,
+					`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?1)
+					INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_token,captured_at,content,updated_at)
+					SELECT 'default',printf('evidence/test-%d.md',i),printf('%064x',i),'transcript','same','token','2020-01-01','fixture','2020-01-01' FROM n`,
+					[phase === "evidence" ? 72 : 8],
+					opts,
+				);
+			if (phase === "memories")
+				await ownerRun(
+					owner,
+					`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<72)
+					INSERT INTO memories(id,content,type,agent_id,source_id,source_type,created_at,updated_at,pinned)
+					SELECT printf('memory-%d',i),'fixture','fact','default','same','transcript','2020-01-01','2020-01-01',1 FROM n`,
+					[],
+					opts,
+				);
+			const activeOwner = owner;
+			let longest = 0;
+			const submit = activeOwner.submit.bind(activeOwner);
+			activeOwner.submit = <Result>(request: DbOwnerRequest, options: DbOwnerSubmitOptions) => {
+				const started = performance.now();
+				const handle = submit<Result>(request, options);
+				if (request.kind !== "session_transcript_delete") return handle;
+				return {
+					...handle,
+					result: handle.result.finally(() => {
+						longest = Math.max(longest, performance.now() - started);
+					}),
+				};
+			};
 			const request = {
 				kind: "session_transcript_delete",
 				input: { basePath: workspace, agentId: "default", sessionKey: "same", hard: true, changedBy: "test" },
 			} as const;
-			const started = performance.now();
-			const pending =
-				phase === "prefix"
-					? await owner.submit<TranscriptDeleteResult>(request, { ...opts, lane: "write" }).result
-					: await dbOwnerTranscriptOperation<TranscriptDeleteResult>(owner, request, opts);
-			expect(pending.status).toBe("pending");
-			console.log(`deletion ${phase} request: ${Math.round(performance.now() - started)} ms`);
-			expect(
-				await ownerReadOne(
-					owner,
+			const persisted = () =>
+				ownerReadOne<{ phase: string }>(
+					activeOwner,
 					"SELECT phase FROM session_transcript_deletions WHERE agent_id='default' AND session_key='same'",
 					[],
 					opts,
-				),
-			).toEqual({ phase });
+				);
+			let pending = await activeOwner.submit<TranscriptDeleteResult>(request, { ...opts, lane: "write" }).result;
+			for (let step = 0; step < 128 && (await persisted())?.phase !== phase; step++) {
+				expect(pending.status).toBe("pending");
+				pending = await dbOwnerTranscriptOperation<TranscriptDeleteResult>(activeOwner, request, opts);
+			}
+			expect(pending.status).toBe("pending");
+			expect(await persisted()).toEqual({ phase });
+			console.log(`longest 60 MiB deletion owner job through ${phase}: ${Math.round(longest)} ms`);
+			expect(longest).toBeLessThan(1000);
 			const pid = owner.health().pid;
 			if (pid === null) throw new Error("No deletion owner PID");
 			process.kill(pid, "SIGKILL");
@@ -158,6 +192,14 @@ test.each(["prefix", "cleanup"])(
 				(await fetch(`${url}/api/sessions/same/transcript?agentId=default`, { signal: AbortSignal.timeout(5000) }))
 					.status,
 			).toBe(404);
+			const search = await fetch(`${url}/api/sessions/search`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ agentId: "default", query: "00000", sessionKey: "same" }),
+				signal: AbortSignal.timeout(5000),
+			});
+			expect(search.ok, await search.clone().text()).toBe(true);
+			expect(await search.json()).toMatchObject({ hits: [], count: 0 });
 			const response = await fetch(`${url}/api/diagnostics/transcripts?agentId=default`, {
 				signal: AbortSignal.timeout(5000),
 			});

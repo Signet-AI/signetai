@@ -744,10 +744,12 @@ export function deleteSessionTranscriptInTx(
 	const generation = previous?.generation ?? 1;
 	if (input.generation !== undefined && input.generation !== generation) return { status: "conflict", generation };
 	const scope = [input.agentId, input.sessionKey, generation];
+	const request = { changedBy: input.changedBy, readScope: input.readScope, project: input.project };
 	if (previous?.receipt_generation !== generation) {
 		const counts = {
 			transcripts: storedRows.length,
-			request: { changedBy: input.changedBy, readScope: input.readScope, project: input.project },
+			rowPrefixes: storedRows.filter((head) => head.turn_storage === 2).map((head) => head.session_key),
+			request,
 		};
 		db.prepare("DELETE FROM session_extract_cursors WHERE agent_id = ? AND session_key IN (?,?)").run(
 			input.agentId,
@@ -796,8 +798,8 @@ export function deleteSessionTranscriptInTx(
 	}
 	if (input.hard && previous?.hard === 0)
 		db.prepare(
-			"UPDATE session_transcript_deletions SET hard = 1, phase = CASE WHEN phase IN ('prefix','evidence') THEN phase ELSE 'memories' END WHERE agent_id = ? AND session_key = ?",
-		).run(input.agentId, input.sessionKey);
+			"UPDATE session_transcript_deletions SET hard = 1, counts = json_set(counts,'$.request',json(?)), phase = CASE WHEN phase IN ('prefix','evidence') THEN phase ELSE 'memories' END WHERE agent_id = ? AND session_key = ?",
+		).run(JSON.stringify(request), input.agentId, input.sessionKey);
 	const row = transcriptDeletion(db, input.agentId, input.sessionKey);
 	if (!row) throw new Error("Deletion admission disappeared");
 	if (row.phase === "complete") return deletionResult(row);
