@@ -746,9 +746,26 @@ test("applies only a current embedding witness to the exact live memory version 
 			}),
 		).toEqual({ written: 0, selected: 1, crossAgentHashConflicts: 0 });
 		expect(db.prepare("SELECT id FROM embeddings").all()).toEqual([]);
-		const saved = write("current");
+		db.exec("UPDATE memories SET visibility='private' WHERE id='in-scope'");
+		const writePrivate = () =>
+			domainCall(handle, "memory.applyEmbedding", {
+				...header("current"),
+				actor: {
+					kind: "principal",
+					principal: {
+						kind: "legacy",
+						credential: { kind: "token", id: "writer-token" },
+						role: "agent",
+						permissions: ["remember"],
+						boundAgentId: "writer",
+						allowedProjects: null,
+					},
+				},
+				input: { items: [base] },
+			});
+		const saved = writePrivate();
 		expect(saved).toEqual({ written: 1, selected: 1, crossAgentHashConflicts: 0 });
-		expect(write("current")).toEqual(saved);
+		expect(writePrivate()).toEqual(saved);
 		expect(db.prepare("SELECT source_id,dimensions,agent_id FROM embeddings").all()).toEqual([
 			{ source_id: "in-scope", dimensions, agent_id: "writer" },
 		]);

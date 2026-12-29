@@ -364,7 +364,7 @@ fn apply_embedding_with_writer(
                    ?8,?9,m.content,?10,m.agent_id,m.compartment_id
               FROM memories m WHERE m.id=?1 AND m.version=?2 AND m.content_hash=?3 AND m.agent_id=?4 AND m.project IS ?5
                 AND m.compartment_id IS ?6 AND m.is_deleted=0
-                AND ((?12 IS NULL AND (m.visibility='global' OR ?7 OR m.author_user_id=?11))
+                AND ((?12 IS NULL AND (m.visibility='global' OR ?7 OR m.author_user_id IS ?11))
                   OR (?12 IS NOT NULL AND m.source_type='document' AND m.type='document_chunk' AND m.source_id=?12 AND m.author_user_id IS ?11))
               ON CONFLICT(id) DO UPDATE SET vector=excluded.vector,dimensions=excluded.dimensions,
                 chunk_text=excluded.chunk_text,created_at=excluded.created_at RETURNING id"),
@@ -600,7 +600,7 @@ fn evidence_compartment(
                 "id",
                 "source_id",
                 "NULL",
-                " AND is_deleted=0 AND (visibility='global' OR ?4 OR author_user_id=?5)",
+                " AND is_deleted=0 AND (visibility='global' OR ?4 OR author_user_id IS ?5)",
             ),
             DomainEvidenceKind::Transcript => (
                 "session_transcripts",
@@ -1185,9 +1185,9 @@ fn stored_revisions(
     ];
     params.extend_from_slice(values);
     let predicate = match kind {
-        "key" => "m.idempotency_key=?9 AND (?6 IS NULL OR m.author_user_id=?6)",
+        "key" => "m.idempotency_key=?9 AND (?6 IS NULL OR m.author_user_id IS ?6)",
         "chunks" => {
-            "m.source_type='chunk' AND substr(m.idempotency_key,1,length(?9)+7)=?9||':chunk:' AND (?6 IS NULL OR m.author_user_id=?6)"
+            "m.source_type='chunk' AND substr(m.idempotency_key,1,length(?9)+7)=?9||':chunk:' AND (?6 IS NULL OR m.author_user_id IS ?6)"
         }
         "source" => "m.source_id=?9 AND m.source_type=?8",
         "hash" => "m.content_hash IN (SELECT value FROM json_each(?9))",
@@ -1214,7 +1214,7 @@ fn stored_revisions(
         EXISTS(SELECT 1 FROM {store} e WHERE e.source_type='memory' AND e.source_id=m.id AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id
           AND e.content_hash IN (m.content_hash,m.content_hash||':'||m.scope) AND typeof(e.vector)='blob' AND e.dimensions>0 AND length(e.vector)=4*e.dimensions) AS embedded
         FROM memories m WHERE m.agent_id=?1 AND m.project IS ?2 AND m.compartment_id IS ?3 AND COALESCE(m.visibility,'global')=?4 AND m.scope IS ?5
-          AND (COALESCE(m.visibility,'global')='global' OR ?7 OR m.author_user_id=?6) AND m.is_deleted=0
+          AND (COALESCE(m.visibility,'global')='global' OR ?7 OR m.author_user_id IS ?6) AND m.is_deleted=0
           AND {predicate}{labels} ORDER BY m.id LIMIT {limit}"),Params::Positional(&params))
 }
 
@@ -1229,7 +1229,7 @@ fn opaque_author_replay(
         return Ok(None);
     };
     let prior=tx.query("SELECT id FROM memories WHERE agent_id=?1 AND project IS ?2 AND COALESCE(visibility,'global')=?3 AND scope IS ?4
-        AND idempotency_key=?5 AND author_user_id=?6 AND is_deleted=0 ORDER BY id LIMIT 1",Params::Positional(&[
+        AND idempotency_key=?5 AND author_user_id IS ?6 AND is_deleted=0 ORDER BY id LIMIT 1",Params::Positional(&[
         scope.agent_id.as_str().into(),text(scope.project.as_deref()),partition.visibility.into(),text(partition.memory_scope),key.into(),user.into(),
     ]))?;
     Ok(row_text(&prior, "id").map(|id| MemoryRevision {
@@ -1730,7 +1730,7 @@ fn mutation_rows(
     };
     tx.query(&format!("SELECT {columns} FROM memories m WHERE m.id=?1 AND length(trim(m.agent_id))>0 AND (?2 IS NULL OR m.agent_id=?2)
         AND (NOT ?8 OR m.project IS ?3) AND (NOT ?7 OR m.compartment_id IS ?4)
-        AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?5 OR m.author_user_id=?6)
+        AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?5 OR m.author_user_id IS ?6)
         AND NOT EXISTS (SELECT 1 FROM json_each({labels}) label WHERE NOT EXISTS (SELECT 1 FROM classification_audience a
           WHERE a.classification_id=label.value AND ((a.principal_kind='user' AND a.principal_id=?6)
           OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?6)))))"), Params::Positional(&[
