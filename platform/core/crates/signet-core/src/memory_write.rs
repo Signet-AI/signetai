@@ -948,14 +948,13 @@ fn evidence_compartment(
     tx: &mut Tx<'_>,
     permit: &Permit,
     evidence: &[EvidenceRef],
+    allow_projectless_transcript: bool,
     mut compartment: Option<i64>,
 ) -> Result<Option<i64>> {
     use crate::compartments::CompartmentWriteScope;
     let scope = permit.scope()?;
-    let audience = permit
-        .principal()
-        .ok_or(Error::AuthorityChanged)?
-        .audience_user();
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    let audience = actor.audience_user();
     for item in evidence {
         let (table, key, source, session, live) = match item.kind {
             DomainEvidenceKind::Memory => (
@@ -986,6 +985,11 @@ fn evidence_compartment(
             _ => return Err(Error::Invalid("Unsupported memory evidence kind".into())),
         };
         let project = match item.kind {
+            DomainEvidenceKind::Transcript
+                if allow_projectless_transcript && actor.allowed_projects().is_none() =>
+            {
+                " AND (project IS ?3 OR project IS NULL)"
+            }
             DomainEvidenceKind::Memory
             | DomainEvidenceKind::Transcript
             | DomainEvidenceKind::Summary
@@ -1180,7 +1184,7 @@ pub(crate) fn insert_row(
 }
 
 fn insert_memory(tx: &mut Tx<'_>, permit: &Permit, item: &MemoryInsert) -> Result<MemoryRevision> {
-    insert_memory_for_action(tx, permit, item, "memory.created")
+    insert_memory_for_action(tx, permit, item, "memory.created", false)
 }
 
 pub(crate) fn insert_compaction_memory_in_tx(
@@ -1188,7 +1192,7 @@ pub(crate) fn insert_compaction_memory_in_tx(
     permit: &Permit,
     item: &MemoryInsert,
 ) -> Result<MemoryRevision> {
-    insert_memory_for_action(tx, permit, item, "summary.created")
+    insert_memory_for_action(tx, permit, item, "summary.created", true)
 }
 
 fn insert_memory_for_action(
@@ -1196,6 +1200,7 @@ fn insert_memory_for_action(
     permit: &Permit,
     item: &MemoryInsert,
     audit_action: &str,
+    allow_projectless_transcript: bool,
 ) -> Result<MemoryRevision> {
     let actual = author(permit)?;
     if !permit
@@ -1219,7 +1224,13 @@ fn insert_memory_for_action(
     {
         return Err(Error::Invalid("Invalid memory insert".into()));
     }
-    let parent = evidence_compartment(tx, permit, &item.evidence, permit.scope()?.compartment_id)?;
+    let parent = evidence_compartment(
+        tx,
+        permit,
+        &item.evidence,
+        allow_projectless_transcript,
+        permit.scope()?.compartment_id,
+    )?;
     let compartment = write_compartment(tx, permit, item.input.source_id.as_deref(), parent)?;
     let revision = insert_row(tx, permit, item, compartment, audit_action)?;
     remember_metadata(tx, permit, &item.input, &item.id, compartment, true)?;
