@@ -140,6 +140,7 @@ export async function backgroundRunSessions(
 	agentId: string,
 	directories: readonly string[],
 	limit: number,
+	includePending = true,
 ): Promise<{ readonly sessions: readonly BackgroundRunSession[]; readonly total: number }> {
 	const rows = await dbOwnerQuery(
 		ownerStatement(
@@ -149,16 +150,16 @@ export async function backgroundRunSessions(
 			       SELECT IIF(session_key GLOB 'session:*', substr(session_key, 9), session_key) AS session_key,
 			              project, 0 AS unfinished
 			         FROM session_transcripts
-			        WHERE +agent_id = ?1 AND project IN (SELECT value FROM json_each(?2))
+			        WHERE +agent_id = ?1 AND turn_storage<>2 AND project IN (SELECT value FROM json_each(?2))
 			        UNION ALL
 			       SELECT session_key, project, 1 FROM session_transcript_deletions
-			        WHERE agent_id = ?1 AND hard = 1 AND phase <> 'complete'
+			        WHERE ?4 AND agent_id = ?1 AND hard = 1 AND phase <> 'complete'
 			          AND project IN (SELECT value FROM json_each(?2))
 			     ) GROUP BY session_key
 			   ) s
 			   LEFT JOIN session_transcript_deletions d ON d.agent_id = ?1 AND d.session_key = s.session_key
 			  ORDER BY s.session_key LIMIT ?3`,
-			[agentId, JSON.stringify(directories), limit],
+			[agentId, JSON.stringify(directories), limit, Number(includePending)],
 			"all",
 		),
 		{ operation: "repair.background-sessions.read", lane: "read" },
