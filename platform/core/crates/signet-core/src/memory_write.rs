@@ -2729,13 +2729,31 @@ fn supersede_transition(
     let target = &input.superseded_by;
     let row = fetch_mutation_row(tx, permit, id, created.is_none())?;
     let mut result = mutation_result(id, &row, "superseded");
-    let compartment = match created {
-        Some((compartment, _)) => compartment,
-        None => permit.scope()?.compartment_id,
-    };
-    if row.is_empty() || created.is_some() && row_int(&row, "compartment_id") != compartment {
+    if row.is_empty() {
         result.status = "not_found".into();
         return Ok(result);
+    }
+    let compartment = row_int(&row, "compartment_id");
+    if created.is_some() {
+        let scope = permit.scope()?;
+        let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+        match crate::isolation_admission::classifications_for_write_in_tx(
+            tx,
+            &crate::compartments::CompartmentWriteScope {
+                agent_id: &scope.agent_id,
+                memory_id: Some(id),
+                parent_compartment: compartment,
+                principal_user_id: actor.audience_user(),
+                ..Default::default()
+            },
+        ) {
+            Ok(_) => {}
+            Err(Error::ClassifiedDestination) => {
+                result.status = "not_found".into();
+                return Ok(result);
+            }
+            Err(error) => return Err(error),
+        }
     }
     result.superseded_by = Some(target.clone());
     let previous = row_text(&row, "superseded_by");
@@ -2766,7 +2784,9 @@ fn supersede_transition(
         }
     }
     let successor = fetch_mutation_row(tx, permit, target, false)?;
-    if successor.is_empty() {
+    if successor.is_empty()
+        || created.is_some_and(|(expected, _)| row_int(&successor, "compartment_id") != expected)
+    {
         result.status = "target_not_found".into();
     } else if id == target {
         result.status = "self_supersede".into();
