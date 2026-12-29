@@ -521,13 +521,17 @@ export function startMaintenanceWorker(
 	}
 
 	let turnCleanup: TurnCleanupCursor | null = null;
+	let startupTurnCleanup = true;
 	let deletionCursor: [string, string] | null = null;
 	async function cleanTranscriptTurns(): Promise<void> {
 		if (!ownerMaintenance || isSystemPressureHigh() || !(await ownerMaintenance.queueIsHealthy())) return;
 		for (let step = 0; running && step < 16; step++) {
 			const batch = await dbOwnerCleanTurnRows(ownerMaintenance.owner, turnCleanup);
 			turnCleanup = batch.next;
-			if (batch.done) break;
+			if (batch.done) {
+				startupTurnCleanup = false;
+				break;
+			}
 		}
 	}
 
@@ -538,7 +542,7 @@ export function startMaintenanceWorker(
 		}
 
 		const cycle = doTick().then(async (result) => {
-			await cleanTranscriptTurns();
+			if (!startupTurnCleanup) await cleanTranscriptTurns();
 			return result;
 		});
 		inFlight = cycle;
@@ -558,8 +562,10 @@ export function startMaintenanceWorker(
 			transcriptInFlight = ownerMaintenance
 				.queueIsHealthy()
 				.then(async (healthy) => {
-					if (running && healthy)
+					if (running && healthy) {
 						deletionCursor = await resumeSessionTranscriptDeletions(accessor, deletionCursor ?? ["", ""]);
+						if (startupTurnCleanup) await cleanTranscriptTurns();
+					}
 				})
 				.catch((error) => logger.warn("maintenance", "Transcript cleanup cycle failed", { error: String(error) }))
 				.finally(() => {
@@ -570,7 +576,7 @@ export function startMaintenanceWorker(
 		transcriptTimer.unref();
 		run();
 	}
-	if (cfg.autonomous.enabled && !cfg.autonomous.frozen) {
+	if (cfg.enabled && !cfg.paused && cfg.autonomous.enabled && !cfg.autonomous.frozen) {
 		timer = setInterval(() => {
 			if (!running) return;
 			tick().catch((e) => {

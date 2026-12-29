@@ -611,7 +611,7 @@ export async function resumeSessionTranscriptDeletions(accessor: DbAccessor, aft
 			typeof request.changedBy !== "string"
 		)
 			throw new Error("Invalid durable transcript deletion request");
-		await deleteSessionTranscript({
+		const input = {
 			agentId: row.agent_id,
 			sessionKey: row.session_key,
 			generation: row.generation,
@@ -619,7 +619,12 @@ export async function resumeSessionTranscriptDeletions(accessor: DbAccessor, aft
 			project: "project" in request && typeof request.project === "string" ? request.project : undefined,
 			changedBy: request.changedBy,
 			readScope: "readScope" in request ? requireReadScope(request.readScope) : undefined,
-		});
+		};
+		const deadline = Date.now() + 750;
+		for (let step = 0; step < 16 && Date.now() < deadline; step++) {
+			const result = await deleteSessionTranscript(input);
+			if (result.status !== "pending" || result.pendingReason) break;
+		}
 		after = [row.agent_id, row.session_key];
 	}
 	return rows.length < 4 ? null : after;

@@ -1844,20 +1844,20 @@ async function startPipelineRuntime(memoryCfg: ResolvedMemoryConfig, telemetry?:
 		...DEFAULT_RETENTION,
 		telemetryRetentionMs: memoryCfg.pipelineV2.telemetry.retentionDays * 86400000,
 	};
+	startPipeline(
+		getDbAccessor(),
+		memoryCfg.pipelineV2,
+		activeEmbeddingCfg,
+		fetchEmbedding,
+		memoryCfg.search,
+		defaultAgentId,
+		providerTracker,
+		analyticsCollector,
+		telemetry,
+		dbOwnerMaintenanceHandle ?? undefined,
+		retentionConfig,
+	);
 	if (memoryCfg.pipelineV2.enabled && !pipelinePaused) {
-		startPipeline(
-			getDbAccessor(),
-			memoryCfg.pipelineV2,
-			activeEmbeddingCfg,
-			fetchEmbedding,
-			memoryCfg.search,
-			defaultAgentId,
-			providerTracker,
-			analyticsCollector,
-			telemetry,
-			dbOwnerMaintenanceHandle ?? undefined,
-			retentionConfig,
-		);
 		if (activeEmbeddingCfg.provider === "native" && activeEmbeddingCfg.warmNative !== false) {
 			const { configureNativeEmbeddingAssets } = await import("./inference/embeddings/native");
 			configureNativeEmbeddingAssets({
