@@ -229,7 +229,7 @@ fn feedback_rows(
     tx: &mut Tx<'_>,
     permit: &Permit<'_>,
     input: &RecordSessionFeedbackPayload,
-    require_current: bool,
+    require_read_scope: bool,
 ) -> Result<Rows> {
     let scope = permit.scope()?;
     let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
@@ -245,7 +245,7 @@ fn feedback_rows(
                 || reader.restrictions.is_some()
                 || reader.session_key.is_some()
         });
-    let guard = if restricted || require_current {
+    let guard = if restricted || require_read_scope {
         let ScopePredicate { sql, params } = predicate(tx, permit, input.reader.as_ref())?;
         args.extend([
             scope.project.as_deref().into(),
@@ -253,16 +253,11 @@ fn feedback_rows(
             i64::from(authority.local()).into(),
         ]);
         args.extend(params);
-        let current = if require_current {
-            " AND m.is_deleted=0 AND m.stale_at IS NULL AND m.superseded_by IS NULL
-              AND COALESCE(m.visibility,'global')<>'archived'"
-        } else {
-            ""
-        };
         format!(
             " AND EXISTS(SELECT 1 FROM memories m WHERE m.id=s.memory_id
             AND (?4 IS NULL OR m.project IS NULL OR m.project=?4)
-            AND (COALESCE(m.visibility,'global')<>'private' OR ?6 OR m.author_user_id=?5){current}{sql})"
+            AND COALESCE(m.visibility,'global')<>'archived'
+            AND (COALESCE(m.visibility,'global')<>'private' OR ?6 OR m.author_user_id=?5){sql})"
         )
     } else {
         String::new()

@@ -72,9 +72,12 @@ describe("memory feedback API", () => {
 	});
 
 	it.each([
-		["returns recorded total and accepted subset for mixed feedback ids", false],
-		["does not propagate feedback for a memory that is no longer visible", true],
-	])("%s", async (_, archived) => {
+		["returns recorded total and accepted subset for mixed feedback ids", "missing"],
+		["does not propagate feedback for a memory that is no longer visible", "archived"],
+		["accepts a recorded rating after forget", "forgotten"],
+		["accepts a recorded rating after supersede", "superseded"],
+	])("%s", async (_, disposition) => {
+		const archived = disposition === "archived";
 		seedSessionMemory({
 			id: "sm-feedback-1",
 			sessionKey: "sess-feedback",
@@ -86,6 +89,15 @@ describe("memory feedback API", () => {
 				sessionKey: "sess-feedback",
 				memoryId: "mem-feedback-missing",
 				archived: true,
+			});
+		}
+		if (disposition === "forgotten" || disposition === "superseded") {
+			await getDbAccessor().withWriteTxAsync((db) => {
+				if (disposition === "forgotten") {
+					db.prepare("UPDATE memories SET is_deleted=1 WHERE id=?").run("mem-feedback-1");
+				} else {
+					db.prepare("UPDATE memories SET superseded_by=? WHERE id=?").run("successor", "mem-feedback-1");
+				}
 			});
 		}
 
