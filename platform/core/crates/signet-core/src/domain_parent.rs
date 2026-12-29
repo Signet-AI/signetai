@@ -28,6 +28,12 @@ pub enum DomainParentOperation {
     SetEmbeddingModel(SetMemoryEmbeddingModelPayload),
     #[serde(rename = "memory.historyAppend")]
     AppendMemoryHistory(MemoryHistory),
+    #[serde(rename = "memory.workspaceRepairAudit")]
+    WorkspaceRepairAudit(crate::memory_write::WorkspaceRepairAudit),
+    #[serde(rename = "memory.repairEmbeddings")]
+    RepairEmbeddings(crate::memory_write::RepairEmbeddings),
+    #[serde(rename = "memory.stageEmbeddings")]
+    StageEmbeddings(crate::memory_write::StageEmbeddings),
     #[serde(rename = "memory.commitCompaction")]
     CommitCompaction(CommitMemoryCompactionPayload),
     #[serde(rename = "lineage.link")]
@@ -147,7 +153,25 @@ pub fn enabled_kernels() -> impl Iterator<Item = &'static str> {
         "memory.forget",
         "memory.supersede",
         "memory.recordAccess",
+        "memory.workspaceRepairAudit",
+        "memory.repairEmbeddings",
+        "memory.stageEmbeddings",
     ])
+}
+
+fn require_workspace_maintenance(header: &DomainWriteHeader) -> Result<()> {
+    if !matches!(
+        (&header.actor, &header.target),
+        (
+            DomainActor::Principal {
+                principal: crate::isolation_contract::IsolationPrincipal::Local {}
+            },
+            DomainTarget::Workspace {},
+        )
+    ) {
+        return Err(Error::Isolation(IsolationErrorCode::Permission));
+    }
+    Ok(())
 }
 
 fn principal(
@@ -287,6 +311,26 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
         AppendMemoryHistory(input) => {
             let permit = principal(tx, &header, MixedParent::Proposal)?;
             result(crate::memory_write::append_history_in_tx(
+                tx, &permit, &input,
+            ))
+        }
+        WorkspaceRepairAudit(input) => {
+            require_workspace_maintenance(&header)?;
+            result(crate::memory_write::workspace_repair_audit(
+                tx,
+                &header.now,
+                &input,
+            ))
+        }
+        RepairEmbeddings(input) => {
+            require_workspace_maintenance(&header)?;
+            result(crate::memory_write::repair_embeddings(tx, &header, &input))
+        }
+        StageEmbeddings(input) => {
+            let permit =
+                authorize_write_in_tx(tx, DomainOperation::StageMemoryEmbeddings, &header)?;
+            crate::memory_write::authorize_stage_embeddings(tx, &permit, &input)?;
+            result(crate::memory_write::stage_embeddings_in_tx(
                 tx, &permit, &input,
             ))
         }

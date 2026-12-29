@@ -774,6 +774,8 @@ pub enum DomainWriteOperation {
     RecordMemoryAccess(RecordMemoryAccessPayload),
     #[serde(rename = "memory.applyEmbedding")]
     ApplyMemoryEmbedding(ApplyMemoryEmbeddingPayload),
+    #[serde(rename = "memory.stageEmbeddings")]
+    StageMemoryEmbeddings(crate::memory_write::StageEmbeddings),
     #[serde(rename = "memory.deduplicate")]
     DeduplicateMemory(DeduplicateMemoryPayload),
     #[serde(rename = "memory.forgetStaleBatch")]
@@ -960,6 +962,8 @@ pub enum DomainOperation {
     RecordMemoryAccess,
     #[serde(rename = "memory.applyEmbedding")]
     ApplyMemoryEmbedding,
+    #[serde(rename = "memory.stageEmbeddings")]
+    StageMemoryEmbeddings,
     #[serde(rename = "memory.deduplicate")]
     DeduplicateMemory,
     #[serde(rename = "memory.forgetStaleBatch")]
@@ -1120,6 +1124,7 @@ route_domain! {
     SupersedeMemory => "memory.supersede", Modify;
     RecordMemoryAccess => "memory.recordAccess", Recall;
     ApplyMemoryEmbedding => "memory.applyEmbedding", Remember;
+    StageMemoryEmbeddings => "memory.stageEmbeddings", Admin;
     DeduplicateMemory => "memory.deduplicate", Admin;
     ForgetStaleMemoryBatch => "memory.forgetStaleBatch", Admin;
     SetMemoryEmbeddingModel => "memory.setEmbeddingModel", Admin;
@@ -1379,6 +1384,7 @@ impl DomainWriteOperation {
             Self::SupersedeMemory(_) => DomainOperation::SupersedeMemory,
             Self::RecordMemoryAccess(_) => DomainOperation::RecordMemoryAccess,
             Self::ApplyMemoryEmbedding(_) => DomainOperation::ApplyMemoryEmbedding,
+            Self::StageMemoryEmbeddings(_) => DomainOperation::StageMemoryEmbeddings,
             Self::DeduplicateMemory(_) => DomainOperation::DeduplicateMemory,
             Self::ForgetStaleMemoryBatch(_) => DomainOperation::ForgetStaleMemoryBatch,
             Self::SetMemoryEmbeddingModel(_) => DomainOperation::SetMemoryEmbeddingModel,

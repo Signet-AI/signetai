@@ -35,7 +35,6 @@ import {
 	readMemoriesFtsSql,
 	recreateMemoriesFts,
 	readMemoriesFtsCanonicalRowCount,
-	inheritEmbeddingCompartment,
 } from "@signet/core-binding";
 import { activeVectorProjectionTable } from "@signet/core";
 
@@ -43,7 +42,6 @@ import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
 import { normalizeAndHashContent } from "../../recall/text/content-normalization";
 import type { DbAccessor, ReadDb, SyncDbCallSiteToken, WriteDb } from "../owner/accessor";
 import { prepareTypedStatement, toFtsSchemaQueryDb } from "../owner/accessor";
-import { settleStoredModel } from "../../embeddings/index/model-owner";
 import { getDbOwnerForAccessor } from "../owner/runtime";
 import {
 	getDbOwnerMaintenance,
@@ -54,14 +52,7 @@ import {
 	withRegisteredDbOwnerMaintenance,
 } from "./maintenance";
 import { DbOwnerDeadlineError, type DbOwnerError, isDbOwnerUnavailable } from "../owner/client";
-import {
-	evidenceCompartmentInTx,
-	readLiveVecDimensions,
-	syncVecDeleteBySourceExceptHash,
-	syncVecInsert,
-	tableExists,
-	vectorToBlob,
-} from "../owner/helpers";
+import { readLiveVecDimensions, tableExists } from "../owner/helpers";
 import {
 	type UnembeddedRow,
 	countEmbeddingMigrationRows,
@@ -81,7 +72,6 @@ import { embeddingProfileFingerprint } from "../../embeddings/index/profile";
 import {
 	acquireEmbeddingRepairLease,
 	finishEmbeddingRepairLease,
-	isEmbeddingRepairLeaseActive,
 	loadEmbeddingRepairFailures,
 	type EmbeddingRepairCheckpoint,
 	type EmbeddingRepairKey,
@@ -101,7 +91,6 @@ import { coreOperation } from "./core-operation";
 import type { DbOwnerClient } from "../owner/client";
 import { INTEGRITY_PRINCIPAL } from "../integrity/incremental";
 import { isSystemPressureHigh } from "../../telemetry/pressure/system-pressure";
-import { insertHistoryEvent } from "../../memory/transactions";
 import { runVectorRepair, type VectorRepairOptions, type VectorRepairResult } from "../../embeddings/vectors/repair";
 import { yieldEvery } from "../../runtime/concurrency/async-yield";
 
@@ -247,19 +236,24 @@ export function checkRepairGate(
 }
 
 function writeRepairAudit(db: WriteDb, action: string, ctx: RepairContext, affected: number, message: string): void {
-	insertHistoryEvent(db, {
-		memoryId: "system",
-		workspaceAudit: true,
-		event: "none",
-		oldContent: null,
-		newContent: null,
-		changedBy: ctx.actor,
-		reason: ctx.reason,
-		metadata: JSON.stringify({ repairAction: action, affected, message }),
-		createdAt: new Date().toISOString(),
-		actorType: ctx.actorType,
-		requestId: ctx.requestId,
-	});
+	domainParentCall(
+		db,
+		"memory.workspaceRepairAudit",
+		{
+			requestId: ctx.requestId ?? crypto.randomUUID(),
+			now: new Date().toISOString(),
+			deadlineMs: 5_000,
+			actor: { kind: "principal", principal: { kind: "local" } },
+			target: { kind: "workspace" },
+		},
+		{
+			repairAction: action,
+			audit: { actor: ctx.actor, actorType: ctx.actorType, reason: ctx.reason },
+			affected,
+			message,
+			auditRequestId: ctx.requestId,
+		},
+	);
 }
 
 const DEFAULT_REQUEUE_BATCH = QUEUE_BATCH.requeueDefault;
@@ -850,7 +844,6 @@ async function reembedMissingMemoriesBatch(
 		embeddingCfg,
 		batchSize,
 		(db, limit, model, now) => listUnembeddedMemories(db, limit, agentId, model, now),
-		agentId,
 		repairLease,
 		options,
 	);
@@ -870,7 +863,6 @@ async function reembedAllMissingMemoriesBatch(
 		batchSize,
 		listAllUnembeddedMemories,
 		undefined,
-		undefined,
 		options,
 	);
 }
@@ -881,7 +873,6 @@ async function reembedMissingMemoriesBatchWithSelector(
 	embeddingCfg: EmbeddingConfig,
 	batchSize: number,
 	select: MissingMemorySelector,
-	agentId?: string,
 	repairLease?: EmbeddingRepairLease,
 	options?: ReembedOptions,
 ): Promise<ReembedBatchOutcome> {
@@ -1039,6 +1030,11 @@ async function reembedMissingMemoriesBatchForRows(
 		(db) => commitRepairEmbeddingsInTx(db, results, embeddingCfg, repairLease),
 		"db:repair.reembed-missing.write",
 	);
+	if (writeOutcome.projectionDeferred > 0) {
+		logger.warn("embedding", "Canonical repair committed; vector projection needs resync", {
+			deferred: writeOutcome.projectionDeferred,
+		});
+	}
 
 	return {
 		selected: selectedEligible,
@@ -1061,115 +1057,38 @@ export function commitRepairEmbeddingsInTx(
 	embeddingCfg: EmbeddingConfig,
 	repairLease?: EmbeddingRepairLease,
 ) {
-	if (repairLease !== undefined && !isEmbeddingRepairLeaseActive(db, repairLease)) {
-		return {
-			count: 0,
-			stale: 0,
-			crossAgentHashConflicts: 0,
-			profileChanged: false,
-			leaseLost: true,
-			successful: [],
-		};
-	}
-	if (!isActiveEmbeddingConfig(db, embeddingCfg)) {
-		return {
-			count: 0,
-			stale: 0,
-			crossAgentHashConflicts: 0,
-			profileChanged: true,
-			leaseLost: false,
-			successful: [],
-		};
-	}
-	const now = new Date().toISOString();
-	let count = 0;
-	let stale = 0;
-	const crossAgentHashConflicts = 0;
-	const successful: EmbeddingRepairKey[] = [];
-	const readCurrentMemory = db.prepare(
-		"SELECT content, content_hash, agent_id FROM memories WHERE id = ? AND is_deleted = 0",
+	const missingIdentity = results.filter(({ memory }) => !memory.agentId?.trim()).length;
+	const result = domainParentCall(
+		db,
+		"memory.repairEmbeddings",
+		{
+			requestId: randomUUID(),
+			now: new Date().toISOString(),
+			deadlineMs: 5_000,
+			actor: { kind: "principal", principal: { kind: "local" } },
+			target: { kind: "workspace" },
+		},
+		{
+			profileId: embeddingProfileFingerprint(embeddingCfg),
+			model: embeddingCfg.model,
+			dimensions: embeddingCfg.dimensions,
+			leaseId: repairLease?.id,
+			items: results.flatMap(({ memory, vector }) =>
+				memory.agentId?.trim()
+					? [
+							{
+								id: memory.id,
+								agentId: memory.agentId,
+								content: memory.content,
+								contentHash: memory.contentHash,
+								vector: [...vector],
+							},
+						]
+					: [],
+			),
+		},
 	);
-	const writeHash = db.prepare("UPDATE memories SET content_hash = ? WHERE id = ? AND content_hash IS NULL");
-	const readEmbeddingByHash = db.prepare(
-		"SELECT id, agent_id FROM embeddings WHERE content_hash = ? AND source_type='memory' AND source_id=? AND (agent_id=? OR agent_id IS NULL) LIMIT 1",
-	);
-
-	for (const { memory, vector } of results) {
-		const current = readCurrentMemory.get(memory.id) as
-			| { content: string; content_hash: string | null; agent_id: string | null }
-			| null
-			| undefined;
-		if (current == null) {
-			stale++;
-			continue;
-		}
-		if (current.content !== memory.content || current.content_hash !== memory.contentHash) {
-			stale++;
-			continue;
-		}
-		if (
-			!current.agent_id?.trim() ||
-			normalizeRepairAgentId(current.agent_id) !== normalizeRepairAgentId(memory.agentId)
-		) {
-			stale++;
-			continue;
-		}
-
-		const contentHash =
-			typeof current.content_hash === "string" && current.content_hash.trim().length > 0
-				? current.content_hash
-				: normalizeAndHashContent(current.content).contentHash;
-		const memoryAgentId = normalizeRepairAgentId(current.agent_id);
-		if (current.content_hash == null) {
-			writeHash.run(contentHash, memory.id);
-		}
-		const existing = readEmbeddingByHash.get(contentHash, memory.id, memoryAgentId) as { id: string } | undefined;
-		if (existing) inheritEmbeddingCompartment(db, "embeddings", existing.id);
-
-		const embId = existing?.id ?? crypto.randomUUID();
-		const blob = vectorToBlob(vector);
-		syncVecDeleteBySourceExceptHash(db, "memory", memory.id, contentHash);
-		db.prepare(
-			`DELETE FROM embeddings
-				 WHERE source_type = 'memory' AND source_id = ?
-				   AND content_hash <> ?`,
-		).run(memory.id, contentHash);
-		db.prepare(
-			`INSERT INTO embeddings
-					 (id, content_hash, vector, dimensions, source_type,
-					  source_id, chunk_text, created_at, agent_id, compartment_id)
-					 VALUES (?, ?, ?, ?, 'memory', ?, ?, ?, ?, ?)
-					 ON CONFLICT(id) DO UPDATE SET
-					   vector = excluded.vector,
-					   dimensions = excluded.dimensions,
-					   source_type = excluded.source_type,
-					   chunk_text = excluded.chunk_text,
-					   created_at = excluded.created_at,
-					   compartment_id = excluded.compartment_id`,
-		).run(
-			embId,
-			contentHash,
-			blob,
-			vector.length,
-			memory.id,
-			memory.content,
-			now,
-			memoryAgentId,
-			evidenceCompartmentInTx(db, memoryAgentId, [{ kind: "memory", id: memory.id }]),
-		);
-		const actualRow = db
-			.prepare(
-				"SELECT id FROM embeddings WHERE content_hash = ? AND source_type='memory' AND source_id=? AND agent_id=?",
-			)
-			.get(contentHash, memory.id, memoryAgentId) as { id: string } | undefined;
-		if (actualRow) {
-			syncVecInsert(db, actualRow.id, vector);
-			count++;
-			successful.push({ id: memory.id, contentHash });
-		}
-	}
-
-	return { count, stale, crossAgentHashConflicts, profileChanged: false, leaseLost: false, successful };
+	return { ...result, stale: result.stale + (result.profileChanged || result.leaseLost ? 0 : missingIdentity) };
 }
 
 export async function reembedMissingMemories(
@@ -1689,47 +1608,18 @@ export async function reembedModelMigration(
 							crossAgentConflict: false,
 						};
 					}
-					const memoryAgentId = normalizeRepairAgentId(current.agent_id);
-					const existing = db
-						.prepare(
-							"SELECT id FROM embeddings WHERE content_hash=? AND source_type='memory' AND source_id=? AND (agent_id=? OR agent_id IS NULL)",
-						)
-						.get(current.content_hash, row.id, memoryAgentId) as { id: string } | undefined;
-					if (existing) inheritEmbeddingCompartment(db, "embeddings", existing.id);
-					const id = existing?.id ?? crypto.randomUUID();
-					db.prepare(
-						`INSERT INTO embeddings (id, content_hash, vector, dimensions, source_type, source_id, chunk_text, created_at, agent_id, compartment_id) VALUES (?, ?, ?, ?, 'memory', ?, ?, datetime('now'), ?, ?) ON CONFLICT(id) DO UPDATE SET vector=excluded.vector, dimensions=excluded.dimensions, source_id=excluded.source_id, chunk_text=excluded.chunk_text, created_at=excluded.created_at, compartment_id=excluded.compartment_id`,
-					).run(
-						id,
-						current.content_hash,
-						vectorToBlob(vector),
-						vector.length,
-						row.id,
-						row.content,
-						memoryAgentId,
-						evidenceCompartmentInTx(db, memoryAgentId, [{ kind: "memory", id: row.id }]),
-					);
-					const embedding = db
-						.prepare(
-							"SELECT id FROM embeddings WHERE content_hash = ? AND source_type='memory' AND source_id=? AND agent_id=?",
-						)
-						.get(current.content_hash, row.id, memoryAgentId) as { id: string } | undefined;
-					if (!embedding)
-						return {
-							wrote: false,
-							profileChanged: false,
-							contentChanged: false,
-							ownershipChanged: false,
-							crossAgentConflict: false,
-						};
-					syncVecInsert(db, embedding.id, vector);
-					settleStoredModel(db, memoryAgentId, current, embeddingCfg.model);
+					const settlement = commitRepairEmbeddingsInTx(db, [{ memory: row, vector }], embeddingCfg);
+					if (settlement.projectionDeferred > 0) {
+						logger.warn("embedding", "Canonical migration committed; vector projection needs resync", {
+							deferred: settlement.projectionDeferred,
+						});
+					}
 					return {
-						wrote: true,
-						profileChanged: false,
+						wrote: settlement.count === 1,
+						profileChanged: settlement.profileChanged,
 						contentChanged: false,
 						ownershipChanged: false,
-						crossAgentConflict: false,
+						crossAgentConflict: settlement.crossAgentHashConflicts !== 0,
 					};
 				},
 				"db:repair.reembed-migration.write",

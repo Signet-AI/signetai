@@ -336,12 +336,6 @@ export async function readEmbeddingRepairState(
 	);
 }
 
-export function isEmbeddingRepairLeaseActive(db: ReadDb, lease: EmbeddingRepairLease, now = Date.now()): boolean {
-	const row = readBudget(db);
-	const expiresAt = row === null ? null : parseMs(row.lease_expires_at);
-	return row?.lease_id === lease.id && expiresAt !== null && expiresAt > now;
-}
-
 export async function loadEmbeddingRepairFailures(
 	accessor: DbAccessor,
 	keys: readonly EmbeddingRepairKey[],

@@ -7941,6 +7941,7 @@
         "memory.supersede",
         "memory.recordAccess",
         "memory.applyEmbedding",
+        "memory.stageEmbeddings",
         "memory.deduplicate",
         "memory.forgetStaleBatch",
         "memory.setEmbeddingModel",
@@ -8176,6 +8177,57 @@
             },
             "op": {
               "const": "memory.historyAppend",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/WorkspaceRepairAudit"
+            },
+            "op": {
+              "const": "memory.workspaceRepairAudit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/RepairEmbeddings"
+            },
+            "op": {
+              "const": "memory.repairEmbeddings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/StageEmbeddings"
+            },
+            "op": {
+              "const": "memory.stageEmbeddings",
               "type": "string"
             }
           },
@@ -9013,6 +9065,23 @@
             },
             "op": {
               "const": "memory.applyEmbedding",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/components/schemas/StageEmbeddings"
+            },
+            "op": {
+              "const": "memory.stageEmbeddings",
               "type": "string"
             }
           },
@@ -19308,6 +19377,124 @@
       "title": "RenewHintJobPayload",
       "type": "object"
     },
+    "RepairEmbeddingItem": {
+      "additionalProperties": false,
+      "properties": {
+        "agentId": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "contentHash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "vector": {
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "agentId",
+        "content",
+        "vector"
+      ],
+      "title": "RepairEmbeddingItem",
+      "type": "object"
+    },
+    "RepairEmbeddings": {
+      "additionalProperties": false,
+      "properties": {
+        "dimensions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/RepairEmbeddingItem"
+          },
+          "type": "array"
+        },
+        "leaseId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "profileId",
+        "model",
+        "dimensions",
+        "items"
+      ],
+      "title": "RepairEmbeddings",
+      "type": "object"
+    },
+    "RepairEmbeddingsResult": {
+      "properties": {
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "crossAgentHashConflicts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "leaseLost": {
+          "type": "boolean"
+        },
+        "profileChanged": {
+          "type": "boolean"
+        },
+        "projectionDeferred": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stale": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "successful": {
+          "items": {
+            "$ref": "#/components/schemas/RepairedEmbedding"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "count",
+        "stale",
+        "profileChanged",
+        "leaseLost",
+        "crossAgentHashConflicts",
+        "projectionDeferred",
+        "successful"
+      ],
+      "title": "RepairEmbeddingsResult",
+      "type": "object"
+    },
     "RepairProgress": {
       "additionalProperties": false,
       "properties": {
@@ -19352,6 +19539,22 @@
       ],
       "title": "RepairTarget",
       "type": "string"
+    },
+    "RepairedEmbedding": {
+      "properties": {
+        "contentHash": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "contentHash"
+      ],
+      "title": "RepairedEmbedding",
+      "type": "object"
     },
     "Request": {
       "additionalProperties": false,
@@ -21306,6 +21509,88 @@
       ],
       "title": "SourceVectorCandidatesResponse"
     },
+    "StageEmbeddingItem": {
+      "additionalProperties": false,
+      "properties": {
+        "activeId": {
+          "type": "string"
+        },
+        "agentId": {
+          "type": "string"
+        },
+        "chunkText": {
+          "type": "string"
+        },
+        "compartmentId": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "contentHash": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "sourceType": {
+          "type": "string"
+        },
+        "vector": {
+          "items": {
+            "format": "float",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "activeId",
+        "agentId",
+        "sourceType",
+        "sourceId",
+        "contentHash",
+        "chunkText",
+        "vector"
+      ],
+      "title": "StageEmbeddingItem",
+      "type": "object"
+    },
+    "StageEmbeddings": {
+      "additionalProperties": false,
+      "properties": {
+        "dimensions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/StageEmbeddingItem"
+          },
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "profileId",
+        "model",
+        "dimensions",
+        "slot",
+        "items"
+      ],
+      "title": "StageEmbeddings",
+      "type": "object"
+    },
     "Step": {
       "properties": {
         "phase": {
@@ -22687,6 +22972,39 @@
       ],
       "title": "WorkloadClass",
       "type": "string"
+    },
+    "WorkspaceRepairAudit": {
+      "additionalProperties": false,
+      "properties": {
+        "affected": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "audit": {
+          "$ref": "#/components/schemas/JobRepairAudit"
+        },
+        "auditRequestId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "repairAction": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repairAction",
+        "audit",
+        "affected",
+        "message"
+      ],
+      "title": "WorkspaceRepairAudit",
+      "type": "object"
     },
     "WriteDestination": {
       "additionalProperties": false,

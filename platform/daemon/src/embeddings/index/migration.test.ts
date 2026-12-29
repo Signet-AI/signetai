@@ -75,16 +75,13 @@ function addScopeColumns(raw: Database): void {
 function testAccessor(raw: Database, db: WriteDb, withClassifications = false): DbAccessor {
 	addScopeColumns(raw);
 	if (withClassifications) {
-		raw.exec("CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY,agent_id TEXT,compartment_id INTEGER)");
 		raw.exec(
-			"INSERT OR IGNORE INTO memories(id,agent_id) SELECT source_id,agent_id FROM embeddings WHERE source_type='memory' AND agent_id IS NOT NULL",
+			"INSERT OR IGNORE INTO memories(id,agent_id,type,content,created_at,updated_at) SELECT source_id,agent_id,'fact',chunk_text,created_at,created_at FROM embeddings WHERE source_type='memory' AND agent_id IS NOT NULL",
 		);
-		classificationSchema(raw);
 	}
 
 	return {
-		withWriteTx: (fn) => fn(db),
-		withWriteTxAsync: async (fn) => fn(db),
+		withWriteTxAsync: async (fn) => raw.transaction(() => fn(db))(),
 		withReadDb: (fn) => fn(raw as unknown as ReadDb),
 		withReadDbAsync: async (fn) => fn(raw as unknown as ReadDb),
 		close: () => undefined,
@@ -211,8 +208,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("prunes obsolete staged rows while active writes and purges continue", async () => {
-		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
-		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
+		const raw = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
 			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (
@@ -290,8 +286,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("fails closed when the target provider returns the wrong vector dimension", async () => {
-		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
-		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
+		const raw = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
 			DROP TABLE IF EXISTS embeddings;
 			DROP TABLE IF EXISTS embeddings;
@@ -326,8 +321,7 @@ describe("staging embedding coverage", () => {
 	});
 
 	it("quarantines a context-limit row and continues staging later rows", async () => {
-		const raw = openConnection(":memory:", { repair: true, networkFilesystem: false, now: new Date().toISOString() });
-		embeddingIndexGenerations(raw as unknown as Parameters<typeof embeddingIndexGenerations>[0]);
+		const raw = openConnection(":memory:", { networkFilesystem: false, now: new Date().toISOString() });
 		raw.exec(`
 			DROP TABLE IF EXISTS embeddings;
 			CREATE TABLE embeddings (
@@ -341,7 +335,7 @@ describe("staging embedding coverage", () => {
 			);
 			DROP TABLE IF EXISTS vec_embeddings_staging;
 			CREATE TABLE vec_embeddings_staging (id TEXT PRIMARY KEY, embedding BLOB);
-			CREATE TABLE embedding_index_failures (
+			CREATE TABLE IF NOT EXISTS embedding_index_failures (
 				id INTEGER PRIMARY KEY AUTOINCREMENT, content_hash TEXT NOT NULL,
 				source_type TEXT NOT NULL, source_id TEXT NOT NULL, agent_id TEXT,
 				target_fingerprint TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
