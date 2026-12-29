@@ -44,7 +44,10 @@ test("local mode stays unchanged by organization conversion support", async () =
 		await probe("remember", "/api/memory/remember", "POST", { content: "Golden local write." });
 		await probe("mcp-tools", "/mcp", "POST", { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
 		const tools = JSON.stringify(capture["mcp-tools"]).match(/"name":"[a-z_]+"/g) ?? [];
-		capture["mcp-tools"] = [...new Set(tools)].sort();
+		const addedTools = new Set(['"name":"signet_agent_set_archived"', '"name":"signet_capture_retry_dead"']);
+		const names = [...new Set(tools)].sort();
+		expect(names.filter((name) => addedTools.has(name))).toEqual([...addedTools]);
+		capture["mcp-tools"] = names.filter((name) => !addedTools.has(name));
 		const actual = JSON.parse(JSON.stringify(capture));
 		if (process.env.SIGNET_GOLDEN_WRITE === "1") await writeFile(golden, `${JSON.stringify(actual, null, "\t")}\n`);
 		expect(existsSync(golden)).toBe(true);
