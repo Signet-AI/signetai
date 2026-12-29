@@ -57,9 +57,11 @@ async function found(body: Readonly<Record<string, string>>): Promise<readonly s
 	);
 }
 
-test("currentSessionKey defaults the search to the parent and excludes itself", async () => {
+test("currentSessionKey of a sub-agent defaults the search to its parent", async () => {
 	expect(await found({ currentSessionKey: current })).toEqual([parent]);
-	expect(await found({ currentSessionKey: parent })).toEqual([current, sibling]);
+	expect(await found({ currentSessionKey: `session:${current}` })).toEqual([parent]);
+	expect(await found({ currentSessionKey: parent })).toEqual([parent, current, sibling].sort());
 	expect(await found({ currentSessionKey: current, sessionKey: sibling })).toEqual([sibling]);
 	expect(await found({ currentSessionKey: current, sessionKey: current })).toEqual([current]);
+	expect(await found({ currentSessionKey: `session:${current}`, sessionKey: current })).toEqual([current]);
 });

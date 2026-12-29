@@ -1030,10 +1030,11 @@ Searches stored session transcripts. Requires `recall` permission.
 `query` is required. `limit` defaults to 10 and is clamped to 1–20.
 `session_key` and `agent_id` are aliases.
 
-`currentSessionKey` names the caller's own session. It is left out of the
-results. When it is a sub-agent key (`agent:<id>:subagent:<name>`) and no
-`sessionKey` is given, the search covers the parent session
-`agent:<id>:main`. A query equal to a session key
+`currentSessionKey` names the caller's own session. When it is a sub-agent key
+(`agent:<id>:subagent:<name>`) and no `sessionKey` is given, the search covers
+only the parent session `agent:<id>:main`. Any other key changes nothing.
+
+A query equal to a session key
 returns that session with the first 1,000 characters as `excerpt`; otherwise
 the query words are matched against the transcript keyword index.
 

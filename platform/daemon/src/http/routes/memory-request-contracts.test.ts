@@ -79,7 +79,7 @@ const remember = (importance: unknown, content = "juniper importance probe") =>
 test("remember refuses importance outside 0 to 1 and writes nothing", async () => {
 	const chunked = "A sentence about juniper trunk ports. ".repeat(60);
 	for (const content of ["juniper importance probe", chunked]) {
-		for (const importance of [7, -0.1, "high", true]) {
+		for (const importance of [7, -0.1, "high", "0.25garbage", "1.5", "", true]) {
 			expect(await remember(importance, content)).toEqual({
 				status: 400,
 				body: { error: "importance must be a finite number between 0 and 1" },
@@ -138,6 +138,10 @@ test("fallback feedback reports the ratings it wrote", async () => {
 	await run("DROP TABLE path_feedback_sessions");
 	expect(await rate()).toEqual({ status: 200, body: { ok: true, recorded: 1, fallback: true } });
 	expect(await count("SELECT COUNT(*) AS n FROM session_memories WHERE agent_feedback_count = 1")).toBe(1);
+	expect(await post("/api/memory/feedback", { sessionKey: "rated", feedback: { unseen: 1 } })).toEqual({
+		status: 503,
+		body: { error: "Feedback could not be stored", code: "unavailable" },
+	});
 });
 
 test("feedback that cannot be stored is unavailable, not ok", async () => {
