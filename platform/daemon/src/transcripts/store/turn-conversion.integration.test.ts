@@ -159,6 +159,51 @@ test("an admitted deletion stops the switch although text and rows are unchanged
 	expect((await w.heads())[0]?.turn_storage).toBe(0);
 });
 
+const declareUpload = (state: string, key = "s", agent = "alice") =>
+	w.run(
+		"INSERT INTO hook_transcript_uploads(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256,storage_state) VALUES('upload',?,'p','local','c','codex',?,?,?)",
+		agent,
+		key,
+		"a".repeat(64),
+		state,
+	);
+const endUpload = () => w.run("DELETE FROM hook_transcript_uploads WHERE id='upload'");
+const addUploadJob = (status: string) =>
+	w.run(
+		"INSERT INTO transcript_capture_jobs(id,agent_id,harness,session_key,session_id,transcript,transcript_path,captured_at,created_at,updated_at,status) VALUES('job','alice','codex','s','s','','signet-upload:upload',?1,?1,?1,?2)",
+		at,
+		status,
+	);
+const remaining = async () => (await readConversionStatus(w.owner, null)).remaining;
+
+test.each(["uploading", "sealed", "pending", "processing", "failed", "deferred"])(
+	"a session with an upload that is %s stays text and is counted as remaining",
+	async (state) => {
+		await w.seed("s", "User: before");
+		if (state === "uploading" || state === "sealed") await declareUpload(state, "session:s");
+		else await addUploadJob(state);
+		expect(await w.next()).toBeUndefined();
+		expect(await readConversionStatus(w.owner, null)).toEqual({ remaining: 1, refused: {}, waitingForDisk: null });
+		await endUpload();
+		await w.run("UPDATE transcript_capture_jobs SET status='completed' WHERE id='job'");
+		expect(await w.convert()).toBe("converted");
+		expect(await remaining()).toBe(0);
+	},
+);
+
+test("an upload declared during a conversion stops the switch, another agent's does not", async () => {
+	await w.seed("s", "User: before");
+	const declare = (agent: string) =>
+		w.interrupted((op) =>
+			op === "publish" ? declareUpload("uploading", "s", agent).then(() => undefined) : undefined,
+		);
+	expect(await w.convert(declare("alice"))).toBe("changed");
+	expect(await w.text("s")).toBe("User: before");
+	expect(await remaining()).toBe(1);
+	await endUpload();
+	expect(await w.convert(declare("bob"))).toBe("converted");
+});
+
 test("a changed text of the same length stops the switch, also without a content hash", async () => {
 	await w.seed("s", "User: before");
 	await w.run("UPDATE session_transcripts SET content_hash=NULL");

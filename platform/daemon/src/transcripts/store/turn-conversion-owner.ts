@@ -101,6 +101,9 @@ const COPY_ROWS = {
 const KEPT_COPY = `CASE WHEN c.copy_kept<>0 THEN 'text differs from the session' WHEN c.sourced THEN 'belongs to a source' WHEN ${WAITING_SESSION} THEN NULL WHEN NOT ${STORED_SESSION}) THEN 'no stored session' WHEN NOT ${STORED_SESSION} AND t.compartment_id IS c.compartment_id AND (c.project IS NULL OR c.project=t.project)) THEN 'scope differs from the session' END`;
 const COPY_KINDS = ["artifact", "summary"] as const;
 const COPY_TABLES = { artifact: "memory_artifacts", summary: "session_summaries" } as const;
+const OPEN_UPLOADS = `SELECT agent_id,session_key FROM hook_transcript_uploads WHERE storage_state IN ('uploading','sealed')
+	UNION ALL SELECT agent_id,session_key FROM transcript_capture_jobs WHERE transcript_path GLOB 'signet-upload:*' AND ${UNFINISHED_LIVE_TURN_SQL}`;
+const READY = `NOT EXISTS(SELECT 1 FROM ${REFUSED}) AND NOT EXISTS(SELECT 1 FROM (${OPEN_UPLOADS}) u WHERE u.agent_id=t.agent_id AND u.session_key IN ${KEY_FORMS})`;
 const NEWEST = "COALESCE(t.updated_at,t.created_at) DESC,t.rowid DESC";
 
 function readSource(db: TurnDb, agentId: string, sessionKey: string): ConversionSource | undefined {
@@ -125,6 +128,10 @@ function requireSource(db: TurnDb, { pin, updatedAt, changeMarker, generation }:
 		current.pin.revision !== pin.revision
 	)
 		throw new StaleTranscriptWrite("Transcript text changed");
+	const upload = db
+		.prepare(`SELECT 1 FROM (${OPEN_UPLOADS}) WHERE agent_id=? AND session_key IN (?,?) LIMIT 1`)
+		.get(pin.scope.agentId, ...sessionKeyForms(pin.scope.sessionKey));
+	if (upload) throw new StaleTranscriptWrite("Transcript has an unfinished upload");
 	return current.pin.scope;
 }
 
@@ -177,7 +184,7 @@ function nextCandidate(db: ConversionDb, later: readonly number[]): ConversionRe
 		`SELECT t.rowid,t.agent_id,t.session_key,(t.rowid IN (SELECT value FROM json_each(?)) OR EXISTS(
 			SELECT 1 FROM transcript_capture_jobs WHERE agent_id=t.agent_id AND session_key IN ${KEY_FORMS} AND ${UNFINISHED_LIVE_TURN_SQL}
 		)) AS waits FROM ${TEXT_SESSIONS}
-		AND NOT EXISTS(SELECT 1 FROM ${REFUSED})
+		AND ${READY}
 		AND NOT EXISTS(SELECT 1 FROM session_transcript_deletions d WHERE d.agent_id=t.agent_id AND d.session_key IN ${KEY_FORMS} AND d.blocked<>0)
 		ORDER BY waits,${NEWEST} LIMIT 1`,
 	).get(JSON.stringify(later));
@@ -299,7 +306,7 @@ function readConversionBacklog(db: TurnDb, agentId: string | null): ConversionBa
 	).all(...args);
 	const next = prepareTypedStatement<{ bytes: number }>(
 		db,
-		`SELECT octet_length(content) AS bytes FROM session_transcripts WHERE rowid=(SELECT t.rowid FROM ${TEXT_SESSIONS}${agent} AND NOT EXISTS(SELECT 1 FROM ${REFUSED}) ORDER BY ${NEWEST} LIMIT 1)`,
+		`SELECT octet_length(content) AS bytes FROM session_transcripts WHERE rowid=(SELECT t.rowid FROM ${TEXT_SESSIONS}${agent} AND ${READY} ORDER BY ${NEWEST} LIMIT 1)`,
 	).get(...args);
 	const count = (counted: readonly { reason: string | null; sessions: number }[]) => ({
 		remaining: counted.find(({ reason }) => reason === null)?.sessions ?? 0,
