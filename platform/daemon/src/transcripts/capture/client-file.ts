@@ -255,13 +255,17 @@ class ClientTranscriptChangedError extends Error {
 
 class FirstObjectLine {
 	private readonly scan = new JsonObjectScan();
-	private started = false;
+	started = false;
 	private finished = false;
 	private invalid = false;
 	private inspected = 0;
 	private lineStart = 0;
 
-	constructor(readonly inspectBytes: number) {}
+	constructor(private readonly inspectBytes: number) {}
+
+	get inspectEnd(): number {
+		return this.started ? this.lineStart + this.inspectBytes : this.inspectBytes;
+	}
 
 	get lineLimit(): number {
 		return this.lineStart + CLIENT_TRANSCRIPT_MAX_LINE_BYTES;
@@ -269,17 +273,18 @@ class FirstObjectLine {
 
 	write(bytes: Buffer): void {
 		if (this.finished || this.invalid) return;
-		let chunk = bytes.subarray(0, this.inspectBytes - this.inspected);
 		const offset = this.inspected;
-		this.inspected += chunk.length;
+		let content = 0;
 		if (!this.started) {
-			const content = firstContentOffset(chunk);
-			const previous = chunk.subarray(0, content).lastIndexOf(NEWLINE);
+			const window = bytes.subarray(0, this.inspectEnd - offset);
+			content = firstContentOffset(window);
+			const previous = window.subarray(0, content).lastIndexOf(NEWLINE);
 			if (previous >= 0) this.lineStart = offset + previous + 1;
-			chunk = chunk.subarray(content);
-			this.started = chunk.length > 0;
-			if (!this.started) return;
+			this.started = content < window.length;
 		}
+		const chunk = bytes.subarray(content, this.inspectEnd - offset);
+		this.inspected += content + chunk.length;
+		if (!this.started) return;
 		const end = chunk.indexOf(NEWLINE);
 		this.finished = end !== -1;
 		this.invalid = !this.scan.push(this.finished ? chunk.subarray(0, end) : chunk);
@@ -295,33 +300,6 @@ class FirstObjectLine {
 	}
 }
 
-async function exceedsFirstLineLimit(
-	handle: FileHandle,
-	buffer: Buffer,
-	size: number,
-	start: number,
-	max: number,
-	signal?: AbortSignal,
-): Promise<boolean> {
-	let offset = start;
-	let previous = 0;
-	const end = Math.min(size, max + 2);
-	while (offset < end) {
-		signal?.throwIfAborted();
-		const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, end - offset), offset);
-		if (!bytesRead) throw new ClientTranscriptChangedError();
-		const chunk = buffer.subarray(0, bytesRead);
-		const lf = chunk.indexOf(NEWLINE);
-		if (lf >= 0) {
-			const cr = (lf === 0 ? previous : chunk[lf - 1]) === 13;
-			return offset + lf - Number(cr) > max;
-		}
-		previous = chunk[bytesRead - 1] ?? 0;
-		offset += bytesRead;
-	}
-	return offset > max;
-}
-
 async function scanFirstLine(
 	source: FileHandle | Buffer,
 	sizeBytes: number,
@@ -329,12 +307,11 @@ async function scanFirstLine(
 	signal?: AbortSignal,
 ): Promise<boolean> {
 	const scan = new FirstObjectLine(capture ? CAPTURE_FIRST_LINE_BYTES : CLIENT_TRANSCRIPT_MAX_BYTES);
-	const limit = Math.min(sizeBytes, scan.inspectBytes);
-	const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(CLIENT_TRANSCRIPT_CHUNK_BYTES, limit)));
+	const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(CLIENT_TRANSCRIPT_CHUNK_BYTES, sizeBytes)));
 	let total = 0;
-	while (total < limit && !scan.done) {
+	while (total < Math.min(sizeBytes, scan.inspectEnd) && !scan.done) {
 		signal?.throwIfAborted();
-		const length = Math.min(buffer.length, limit - total);
+		const length = Math.min(buffer.length, sizeBytes - total);
 		if (Buffer.isBuffer(source)) await setImmediate();
 		const bytesRead = Buffer.isBuffer(source)
 			? source.copy(buffer, 0, total, total + length)
@@ -343,9 +320,7 @@ async function scanFirstLine(
 		total += bytesRead;
 		scan.write(buffer.subarray(0, bytesRead));
 	}
-	if (capture && !scan.done && sizeBytes > scan.lineLimit && !Buffer.isBuffer(source)) {
-		if (await exceedsFirstLineLimit(source, buffer, sizeBytes, total, scan.lineLimit, signal)) return true;
-	}
+	if (capture && scan.started && !scan.done && sizeBytes > scan.lineLimit) return true;
 	scan.check(sizeBytes);
 	return false;
 }

@@ -383,8 +383,12 @@ test.skipIf(process.platform !== "linux")("a cancelled file read closes its tran
 		readdirSync("/proc/self/fd").filter((fd) => attempt(() => readlinkSync(`/proc/self/fd/${fd}`)) === path).length;
 	const until = async (count: number): Promise<void> => {
 		const deadline = performance.now() + 5_000;
-		while (held() !== count && performance.now() < deadline) await Bun.sleep(2);
-		expect(held()).toBe(count);
+		let seen = held();
+		while (seen !== count && performance.now() < deadline) {
+			await Bun.sleep(2);
+			seen = held();
+		}
+		expect(seen).toBe(count);
 	};
 	for (let round = 0; round < 3; round++) {
 		const controller = new AbortController();

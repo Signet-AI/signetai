@@ -172,8 +172,9 @@ export function mergeTranscriptContent(existing: string, incoming: string): stri
 	const lines = withoutTrailingBreaks(incoming);
 	if (lines.length === 0 || containsLines(existing, lines)) return existing;
 	if (containsLines(incoming, existing)) return incoming;
+	if (coversEveryTurn(existing, incoming, false)) return existing;
 	const extended = withRetainedTurns(incoming, existing, false) ?? withRetainedTurns(incoming, existing, true);
 	if (extended !== undefined) return extended;
-	if (coversEveryTurn(existing, incoming, false) || coversEveryTurn(existing, incoming, true)) return existing;
+	if (coversEveryTurn(existing, incoming, true)) return existing;
 	return combinedTurns(existing, incoming);
 }

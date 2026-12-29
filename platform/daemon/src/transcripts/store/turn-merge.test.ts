@@ -91,6 +91,14 @@ describe("transcript turn merge", () => {
 			expect(mergeTranscriptContent(stored, snapshot)).toBe(stored);
 	});
 
+	it("keeps line breaks at the end of the stored text when an earlier copy is merged again", () => {
+		const stored = "User: b c\nUser: a b";
+		const snapshot = "User: a\n\nb\n\n";
+		const merged = mergeTranscriptContent(stored, snapshot);
+		expect(mergeTranscriptContent(merged, stored)).toBe(merged);
+		expect(mergeTranscriptContent(merged, snapshot)).toBe(merged);
+	});
+
 	it("does not change the stored text for line breaks at the end of a snapshot", () => {
 		const snapshot = "Assistant: b\nUser: ab\nAssistant: a\nb\n";
 		const merged = mergeTranscriptContent("Assistant: b\n\n\nUser: ab", snapshot);
