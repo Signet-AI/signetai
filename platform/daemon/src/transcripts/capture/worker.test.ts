@@ -4155,6 +4155,45 @@ describe("transcript capture worker", () => {
 			expect(count(readFileSync(canonicalTranscriptPath(dir, "codex"), "utf8"))).toBe(copies);
 		});
 
+	it("stores the turns of a capture whose completion fails for good", async () => {
+		const key = "completion-fails";
+		const path = join(sources, `${key}.jsonl`);
+		writeFileSync(path, jsonlTranscript([["user", "Keep this evidence."]]));
+		const at = new Date().toISOString();
+		const id = await enqueueTranscriptCaptureJob(getDbAccessor(), {
+			agentId: "agent-a",
+			harness: "pi",
+			sessionKey: key,
+			sessionId: key,
+			project: null,
+			transcript: "",
+			transcriptPath: path,
+			basePath: dir,
+			workspaceRoots: [dir],
+			capturedAt: at,
+			endedAt: at,
+		});
+		await getDbAccessor().withWriteTxAsync((db) =>
+			db.exec(
+				"UPDATE transcript_capture_jobs SET max_attempts = 1; CREATE TRIGGER refuse_completion BEFORE UPDATE OF status ON transcript_capture_jobs WHEN NEW.status = 'completed' BEGIN SELECT RAISE(ABORT, 'completion refused'); END",
+			),
+		);
+		await runTranscriptCaptureOnce(getDbAccessor(), dir);
+		expect(capturedJob(id ?? "")).toMatchObject({
+			status: "dead",
+			error: expect.stringContaining("completion refused"),
+		});
+		expect(
+			await getDbAccessor().withReadDbAsync((db) =>
+				db
+					.prepare(
+						`SELECT ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE turn_storage = 1 AND session_key = ?`,
+					)
+					.all(key),
+			),
+		).toEqual([{ content: "User: Keep this evidence." }]);
+	});
+
 	it("stores a snapshot before its copies once an attempt has failed", async () => {
 		const key = "copies-fail";
 		const path = join(sources, `${key}.jsonl`);

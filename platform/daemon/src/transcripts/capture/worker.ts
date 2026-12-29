@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { join } from "node:path";
-import { resolveWorkspaceLayout } from "@signet/core";
+import { attemptAsync, resolveWorkspaceLayout } from "@signet/core";
 import type { DbAccessor } from "../../db/owner/accessor";
 import type { ReadScope } from "../../recall/scope/read-scope";
 import { runWriteTxAsync } from "../../db/owner/accessor";
@@ -778,26 +778,32 @@ async function processTranscriptCaptureJob(
 		await scanCaptureSkills(job, resolved, signal);
 		return captureResult(auditPath, resolved);
 	};
+	let turnsStored = false;
 	const store = async (result: TranscriptCaptureResult | null): Promise<"stored" | "deleted" | "skipped"> => {
 		if (!storesRows || !writesSession(resolved)) return "skipped";
-		return await commitSnapshotRows(
+		const outcome = await commitSnapshotRows(
 			dbAccessor,
 			{
 				job: captureGeneration(job),
 				identity: { ...identity, sourceFormat: resolved.sourceFormat },
 				text: covered,
-				mode: resolved.fromStoredContent ? "keep" : uploadedSnapshot ? "replace" : "merge",
+				mode: turnsStored || resolved.fromStoredContent ? "keep" : uploadedSnapshot ? "replace" : "merge",
 				settlement: { kind: "snapshot", capturedAt: job.endedAt ?? job.capturedAt, completedAt, result },
 			},
 			signal,
 		);
+		turnsStored = outcome === "stored";
+		return outcome;
 	};
 	if (job.attempts > 1) await store(null);
 	const derived = await deriveFromSnapshot().catch(async (error: unknown) => {
 		if (!interruptedBy(signal, error)) await store(null);
 		throw error;
 	});
-	const stored = await store(derived);
+	const stored = await store(derived).catch(async (error: unknown) => {
+		if (!interruptedBy(signal, error) && !lockContended(error)) await attemptAsync(() => store(null));
+		throw error;
+	});
 	if (noise) return derived;
 	logger.debug("transcripts", "Transcript capture job completed", {
 		jobId: job.id,

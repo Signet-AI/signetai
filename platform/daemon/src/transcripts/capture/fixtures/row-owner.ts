@@ -221,6 +221,30 @@ export async function rowOwner() {
 		return transcriptPagesText(readTranscriptPages(page, "forward", metadata.pin.bytes));
 	}
 
+	async function detail({ agentId, sessionKey }: Session): Promise<string | null | undefined> {
+		const compartments: number[] = [];
+		const reader = {
+			principal: { kind: "local" },
+			requestedReach: { kind: "own", agentId },
+			projects: null,
+			now: tick(),
+			restrictions: { compartments },
+		} as const;
+		const read = {
+			op: "transcripts",
+			mode: "detail",
+			sessionKey,
+			query: null,
+			excludeSessionKey: null,
+			limit: 1,
+		} as const;
+		const answer = await current.submit<{ result: { transcript: { content: string | null } | null } }>(
+			{ kind: "content_read", command: { op: "content.read", payload: { reader, read } } },
+			{ ...write, lane: "read" },
+		).result;
+		return answer.result.transcript?.content;
+	}
+
 	async function purge(session: Session): Promise<void> {
 		const input = { basePath: root, ...session, hard: false, changedBy: "test" };
 		for (let pass = 0; pass < 200; pass++) {
@@ -249,6 +273,7 @@ export async function rowOwner() {
 		live,
 		snapshot,
 		head,
+		detail,
 		text,
 		purge,
 		run,

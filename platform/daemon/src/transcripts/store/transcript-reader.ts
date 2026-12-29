@@ -92,7 +92,7 @@ export function transcriptTextSql(head: string): string {
 }
 
 export function transcriptRangeSql(head: string, offset: string, length: string): string {
-	return `CASE ${head}.turn_storage WHEN 0 THEN substr(CAST(${head}.content AS BLOB),(${offset})+1,${length}) WHEN 1 THEN COALESCE((SELECT substr(CAST(group_concat(turn_body.content,'' ORDER BY turn_size.first) AS BLOB),(${offset})+2-MIN(turn_size.first),${length}) FROM (SELECT turn_part.id,octet_length(turn_part.content) AS bytes,SUM(octet_length(turn_part.content)) OVER (ORDER BY turn_part.position,turn_part.part)-octet_length(turn_part.content) AS first FROM ${visibleParts(head, "turn_part")}) turn_size JOIN session_transcript_turns turn_body ON turn_body.id=turn_size.id WHERE turn_size.first<(${offset})+1+(${length}) AND turn_size.first+turn_size.bytes>(${offset})+1),x'') END`;
+	return `CASE ${head}.turn_storage WHEN 0 THEN COALESCE(substr(CAST(${head}.content AS BLOB),(${offset})+1,${length}),x'') WHEN 1 THEN COALESCE((SELECT substr(CAST(group_concat(turn_body.content,'' ORDER BY turn_size.first) AS BLOB),(${offset})+2-MIN(turn_size.first),${length}) FROM (SELECT turn_part.id,octet_length(turn_part.content) AS bytes,SUM(octet_length(turn_part.content)) OVER (ORDER BY turn_part.position,turn_part.part)-octet_length(turn_part.content) AS first FROM ${visibleParts(head, "turn_part")}) turn_size JOIN session_transcript_turns turn_body ON turn_body.id=turn_size.id WHERE turn_size.first<(${offset})+1+(${length}) AND turn_size.first+turn_size.bytes>(${offset})+1),x'') END`;
 }
 
 export function transcriptTailSql(head: string, length: string): string {

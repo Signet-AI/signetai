@@ -490,6 +490,27 @@ test("random uploads keep every later live turn once, behind their own turns", a
 	}
 }, 120_000);
 
+test("a session bound to a speaker reads as empty until its first snapshot is stored", async () => {
+	await rows.run(
+		"INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,content,speaker_user_id) VALUES ('agent-a','key','test','2020-01-01','','user-a')",
+	);
+	const seen: unknown[] = [];
+	const read = async () => seen.push(await rows.detail(session));
+	await read();
+	const job = await rows.addJob(session, "snapshot");
+	rows.intercept(async (request) => {
+		if (request.kind !== "transcript_turn_stage") return;
+		const hook = rows.pause();
+		await read();
+		rows.intercept(hook);
+	});
+	expect(await rows.snapshot(job, canonicalSessionText(large), "replace")).toBe("stored");
+	rows.intercept(undefined);
+	expect(seen.length).toBeGreaterThan(4);
+	expect(new Set(seen)).toEqual(new Set([""]));
+	expect(await rows.detail(session)).toBe(canonicalSessionText(large));
+});
+
 test("random live turns, late prompts and snapshots equal the string merge", async () => {
 	let state = Number(process.env.SIGNET_TURN_TEST_SEED) || 0x2f6e2b1;
 	const rand = (n: number) => {
