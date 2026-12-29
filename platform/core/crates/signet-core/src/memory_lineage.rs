@@ -251,21 +251,17 @@ fn erase_memory_at_depth(
     if !permit.agent_erasure() {
         purge_dependents(tx, permit, "memory", id, depth + 1)?;
     }
-    let attributes = tx.query(
-        "SELECT id FROM entity_attributes WHERE memory_id=? AND agent_id=? LIMIT 257",
-        Params::Positional(&[id.into(), agent.into()]),
-    )?;
-    if attributes.len() > 256 {
-        return Err(Error::LimitExceeded(
-            "Too many memory attributes to purge".into(),
-        ));
-    }
-    for row in &attributes.rows {
-        let attribute = row
-            .first()
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::Invalid("Missing attribute ID".into()))?;
-        if !permit.agent_erasure() {
+    if !permit.agent_erasure() {
+        let attributes = tx.query(
+            "SELECT id FROM entity_attributes WHERE memory_id=? AND agent_id=? LIMIT 257",
+            Params::Positional(&[id.into(), agent.into()]),
+        )?;
+        if attributes.len() > 256 {
+            return Err(Error::LimitExceeded("Too many memory attributes to purge".into()));
+        }
+        for row in &attributes.rows {
+            let attribute = row.first().and_then(Value::as_str)
+                .ok_or_else(|| Error::Invalid("Missing attribute ID".into()))?;
             purge_dependents(tx, permit, "attribute", attribute, depth + 1)?;
         }
     }
