@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { fixture, now, scope } from "./fixtures/turn-rows";
 import { planLargeLiveTurn } from "./turn-row-merge";
+import { BATCH_ROWS, LIVE_BYTES, PART_BYTES } from "./turn-parts";
 import { mergeTranscriptContent } from "./turn-merge";
 import {
 	appendTranscriptTurn,
@@ -111,6 +112,26 @@ test("growth compares normalized trailing newlines", () => {
 		appendTranscriptTurn(f.owner, scope, 0, { role: "assistant", content: "Let\n" }, now);
 		appendTranscriptTurn(f.owner, scope, 1, { role: "assistant", content: "Let\nmore" }, now);
 		expect(f.render()).toBe("Assistant: Let\nmore");
+	} finally {
+		f.handle.close();
+	}
+});
+
+test("live replacement fits the shared part budget even near preferred split points", () => {
+	const f = fixture();
+	try {
+		const append = (content: string) =>
+			appendTranscriptTurn(f.owner, scope, f.head().turn_revision, { role: "assistant", content }, now);
+		const shape = `${"x".repeat(PART_BYTES / 2 + 6)} `.repeat(BATCH_ROWS);
+		const old = shape.slice(0, LIVE_BYTES - "\nAssistant: \nmore".length);
+		expect(append(old)).toBe(true);
+		expect(append(`${old}\nmore`)).toBe(true);
+		expect(f.head().turn_count).toBe(1);
+		expect(
+			Number(f.db.prepare("SELECT count(*) AS n FROM session_transcript_turns WHERE agent_id='alice'").get()?.n),
+		).toBeLessThanOrEqual(BATCH_ROWS);
+		expect(() => append(`${old}\nmore!`)).toThrow("requires staging");
+		expect(f.render()).toBe(`Assistant: ${old}\nmore`);
 	} finally {
 		f.handle.close();
 	}

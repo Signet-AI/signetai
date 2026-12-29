@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import type { TranscriptTurn } from "./jsonl";
 
 export const PART_BYTES = 64 * 1024;
+const PART_MIN_BYTES = PART_BYTES / 2;
 export const BATCH_BYTES = 1024 * 1024;
 export const BATCH_ROWS = 24;
-export const LIVE_BYTES = 7 * PART_BYTES;
+export const LIVE_BYTES = Math.min(7 * PART_BYTES, Math.floor(BATCH_ROWS / 2) * PART_MIN_BYTES);
 export const LABEL = { user: "User: ", assistant: "Assistant: ", unknown: "" } as const;
 
 export function turnDigest({ role, content }: TranscriptTurn): string {
@@ -17,7 +18,7 @@ export function fragmentTurn(text: Buffer): string[] {
 		let end = Math.min(start + PART_BYTES, text.length);
 		if (end < text.length) {
 			while (((text[end] ?? 0) & 0xc0) === 0x80) end--;
-			for (let word = end - 1; word >= start + PART_BYTES / 2; word--) {
+			for (let word = end - 1; word >= start + PART_MIN_BYTES; word--) {
 				if (text[word] === 10 || text[word] === 32) {
 					end = word + 1;
 					break;
