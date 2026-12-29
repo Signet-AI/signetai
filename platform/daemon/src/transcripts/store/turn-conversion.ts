@@ -18,7 +18,7 @@ import { TRANSCRIPT_BYTES } from "./turn-parts";
 
 const GIBIBYTE = 1024 ** 3;
 const STEP_DEADLINE_MS = 60_000;
-export const PUBLISH_DEADLINE_MS = 60_000;
+export const PUBLISH_DEADLINE_MS = 30_000;
 const INDEX_POLL_MS = 250;
 const IDLE_MS = 60_000;
 const START_MS = 1_000;

@@ -12,6 +12,7 @@ async function eachPage(
 	signal: AbortSignal,
 	use: (page: Buffer, offset: number) => boolean,
 ): Promise<boolean> {
+	if (pin.bytes === 0) return true;
 	let cursor: Page["cursor"] = null;
 	for (let offset = 0; ; ) {
 		signal.throwIfAborted();

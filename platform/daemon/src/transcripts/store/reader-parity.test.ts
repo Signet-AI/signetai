@@ -9,7 +9,13 @@ import { localReaderScope } from "../../../test-support/reader-scope";
 import { readTranscriptTail } from "../../agents/cross-agent/inspect";
 import { assembleInheritedContextBlock, resolveParentSession } from "../../agents/cross-agent/subagent-context";
 import { closeDbAccessor, getDbAccessor, prepareTypedStatement, type ReadDb } from "../../db/owner/accessor";
-import { closeDbOwner, dbOwnerCaptureTransition, dbOwnerTranscriptOperation, getDbOwner } from "../../db/owner/runtime";
+import {
+	closeDbOwner,
+	dbOwnerCaptureTransition,
+	dbOwnerConvertTranscript,
+	dbOwnerTranscriptOperation,
+	getDbOwner,
+} from "../../db/owner/runtime";
 import {
 	pendingDreamingEvidenceContinuations,
 	probeSourceEvidenceDrain,
@@ -22,6 +28,7 @@ import {
 	readRecentEpisodicSources,
 	searchEpisodicSources,
 } from "../../dreaming/evidence/episodic-sources";
+import { getDreamingEpisodicTokenBacklogInDb } from "../../dreaming/passes/dreaming";
 import { getPredictedContextMemories } from "../../memory/candidates";
 import { resolveOntologyEvidenceRef } from "../../ontology/evidence/evidence";
 import { knowledgeReadDb, readKnowledgeTraceSource } from "../../ontology/graph/hygiene";
@@ -38,11 +45,13 @@ import {
 	storedSessionScopeKey,
 } from "./session-transcripts";
 import { readTranscriptPrefix } from "./transcript-reader";
+import { convertTranscript } from "./turn-conversion";
 import { PART_BYTES } from "./turn-parts";
 import { stageTurnBatch } from "./turn-rows";
 
 const TEXT = "agent-text";
 const ROWS = "agent-rows";
+const OLD = "agent-old";
 const HIDDEN = "hidden";
 const GONE = "gone";
 const ABSENT = "none";
@@ -96,7 +105,8 @@ function seed(sessionKey: string, text: string, state: { compartmentId?: number;
 		const rendered = render();
 		expect(rendered === text).toBe(true);
 		const hash = createHash("sha256").update(rendered).digest("hex");
-		insert.run(TEXT, sessionKey, rendered, hash, now, 0, target.compartmentId, project, source);
+		for (const agent of [TEXT, OLD])
+			insert.run(agent, sessionKey, rendered, hash, now, 0, target.compartmentId, project, source);
 		const { stage, plan } = prepare(`${rendered}\nUser: unpublished response`);
 		for (const [i, batch] of plan.batches.entries()) stageTurnBatch(owner, target, stage, batch, i, now);
 		db.prepare("UPDATE session_transcript_turns SET retired=? WHERE session_key=? AND revision<=?").run(
@@ -123,7 +133,7 @@ beforeAll(async () => {
 	);
 	hidden = Number(db.prepare("SELECT id FROM compartments WHERE key='cls_hidden'").get()?.id);
 	const every = [...names, HIDDEN, GONE, ABSENT, OPEN];
-	for (const agent of [TEXT, ROWS]) {
+	for (const agent of [TEXT, ROWS, OLD]) {
 		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES(?,?,?,?)").run(agent, agent, now, now);
 		db.prepare(
 			"INSERT INTO dreaming_passes(id,agent_id,mode,status,created_at) VALUES(?,?,'incremental','completed',?)",
@@ -143,7 +153,7 @@ beforeAll(async () => {
 	seed(OPEN, "User: still open", { open: true });
 	await initTestDbAccessor(path, { agentsDir: root });
 	getSyncDbAccessor().withWriteTx((db) => {
-		for (const agent of [TEXT, ROWS])
+		for (const agent of [TEXT, ROWS, OLD])
 			for (const key of [...names, HIDDEN, GONE]) {
 				const head = prepareTypedStatement<{
 					completed_at: string;
@@ -185,8 +195,8 @@ const MARKERS = new Set([
 	"scopeFingerprint",
 ]);
 
-function comparable(value: unknown, key: string): string {
-	return (JSON.stringify(value, (name, item: unknown) => (MARKERS.has(name) ? undefined : item)) ?? "undefined")
+function comparable(value: unknown, key: string, markers: ReadonlySet<string> = MARKERS): string {
+	return (JSON.stringify(value, (name, item: unknown) => (markers.has(name) ? undefined : item)) ?? "undefined")
 		.replaceAll(ROWS, TEXT)
 		.replaceAll(`"${key}"`, '"KEY"')
 		.replaceAll(`-${key}"`, '-KEY"');
@@ -393,9 +403,15 @@ function scopeFor(agentId: string, compartments: ReadScope["compartments"] = [])
 	return localReaderScope({ reach: { kind: "own", agentId }, compartments, projects: null });
 }
 
-async function outcome(read: Read, agent: string, key: string, compartments?: ReadScope["compartments"]) {
+async function outcome(
+	read: Read,
+	agent: string,
+	key: string,
+	compartments?: ReadScope["compartments"],
+	markers?: ReadonlySet<string>,
+) {
 	const needle = conversations[key]?.needle ?? "classified";
-	return comparable(await read({ agent, key, scope: scopeFor(agent, compartments), needle }), key);
+	return comparable(await read({ agent, key, scope: scopeFor(agent, compartments), needle }), key, markers);
 }
 
 describe("readers return the same for a session stored as text and as rows", () => {
@@ -448,6 +464,56 @@ test("full-text search finds the same sessions, and the owner finishes the index
 	await compare();
 });
 
+test("converting stored sessions changes no reader, no marker and no Dreaming state", async () => {
+	const readRevision = new Set(["revision", "exportRevision"]);
+	const observe = async () => {
+		const seen: string[] = [];
+		for (const [label, read] of Object.entries({ ...scoped, ...unscoped }))
+			for (const key of [...names, HIDDEN, GONE])
+				seen.push(`${label} ${key} ${await outcome(read, OLD, key, undefined, readRevision)}`);
+		for (const [label, read] of Object.entries(scoped))
+			seen.push(`${label} classified ${await outcome(read, OLD, HIDDEN, "all", readRevision)}`);
+		const dreaming = await inDb(async (db) => ({
+			backlog: await getDreamingEpisodicTokenBacklogInDb(db, OLD),
+			classified: await getDreamingEpisodicTokenBacklogInDb(db, OLD, hidden),
+			eligible: countEpisodicDreamingEvidenceSources(db, OLD, ["transcript"], 100, { readScope: scopeFor(OLD) }),
+			consumed: db.prepare("SELECT * FROM dreaming_evidence_consumption WHERE agent_id=? ORDER BY source_id").all(OLD),
+			heads: db
+				.prepare(
+					"SELECT rowid,session_key,harness,project,created_at,updated_at,completed_at,content_hash,speaker_user_id,source_id,compartment_id FROM session_transcripts WHERE agent_id=? ORDER BY session_key",
+				)
+				.all(OLD),
+		}));
+		return [...seen, JSON.stringify(dreaming)];
+	};
+	getSyncDbAccessor().withWriteTx((db) => {
+		db.prepare(
+			"UPDATE dreaming_evidence_consumption SET delivered_offset=source_length WHERE agent_id=? AND source_id<>'large'",
+		).run(OLD);
+	});
+	const before = await observe();
+	const owner = await getDbOwner();
+	const text = () =>
+		inDb((db) =>
+			db.prepare("SELECT session_key FROM session_transcripts WHERE agent_id=? AND turn_storage=0").all(OLD),
+		);
+	const others = await inDb((db) =>
+		db
+			.prepare("SELECT rowid FROM session_transcripts WHERE agent_id<>?")
+			.all(OLD)
+			.map(({ rowid }) => Number(rowid)),
+	);
+	for (let i = 0; (await text()).length && i < 2000; i++) {
+		const reply = await dbOwnerConvertTranscript(owner, { op: "next", later: others }, {});
+		if (reply.kind === "candidate")
+			expect(await convertTranscript(owner, reply.candidate.source, new AbortController().signal)).toBe("converted");
+		else await Bun.sleep(20);
+	}
+	expect(await text()).toEqual([]);
+	const after = await observe();
+	for (const [i, value] of before.entries()) expectSame(after[i] ?? "", value);
+}, 120_000);
+
 test("counts, session scopes and stale sessions agree and leave out a tombstone", async () => {
 	const count = (agent: string) =>
 		inDb((db) => countEpisodicDreamingEvidenceSources(db, agent, ["transcript"], 100, { readScope: scopeFor(agent) }));
@@ -460,7 +526,9 @@ test("counts, session scopes and stale sessions agree and leave out a tombstone"
 			project: ref.sessionKey === OPEN ? "/open" : "/repo",
 			hasEvidence: ref.sessionKey !== GONE,
 		});
-	const stale = findStaleLiveSessions(1).map(({ agentId, sessionKey }) => `${agentId}:${sessionKey}`);
+	const stale = findStaleLiveSessions(1)
+		.filter(({ agentId }) => agentId !== OLD)
+		.map(({ agentId, sessionKey }) => `${agentId}:${sessionKey}`);
 	expect(stale.sort()).toEqual([`${ROWS}:${OPEN}`, `${TEXT}:${OPEN}`]);
 });
 
