@@ -25,7 +25,8 @@ export type TurnKey = { position: Uint8Array; digest: string };
 export type PartKey = { position: Uint8Array; part: number };
 type Cursor = PartKey & { offset: number };
 export type StoredPart = PartKey & { bytes: number };
-type PartSize = StoredPart & { id: number };
+export type ReadPart = StoredPart & { role: TranscriptTurn["role"]; capturedAt: string | null };
+type PartSize = ReadPart & { id: number };
 type Head = {
 	turn_storage: number;
 	turn_revision: number;
@@ -140,7 +141,7 @@ function partSizes(
 	const sort = reverse ? "DESC" : "ASC";
 	return prepareTypedStatement<PartSize>(
 		db,
-		`SELECT id,position,part,octet_length(content) AS bytes FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${KEY} AND ${VISIBLE}${position ? " AND position=?" : ""}${cursor ? ` AND (position,part) ${op} (?,?)` : ""} ORDER BY position ${sort},part ${sort} LIMIT ${limit}`,
+		`SELECT id,position,part,octet_length(content) AS bytes,role,captured_at AS capturedAt FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${KEY} AND ${VISIBLE}${position ? " AND position=?" : ""}${cursor ? ` AND (position,part) ${op} (?,?)` : ""} ORDER BY position ${sort},part ${sort} LIMIT ${limit}`,
 	).all(
 		...key(scope),
 		...visible(head),
@@ -248,7 +249,7 @@ export function insertTurnParts(
 			row.part,
 			revision,
 			row.role,
-			at,
+			row.capturedAt ?? at,
 			row.part === 0 ? Buffer.from(row.digest, "hex") : null,
 			row.content,
 		);

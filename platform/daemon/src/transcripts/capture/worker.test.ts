@@ -4013,6 +4013,81 @@ describe("transcript capture worker", () => {
 		expect(rows).toEqual([]);
 	});
 
+	for (const stored of ["committed", "uncommitted"] as const)
+		it(`an upload of a text session keeps a later ${stored} live turn once in the store and the file`, async () => {
+			const key = "text-upload";
+			const old = "User: start\nAssistant: old reply";
+			const exec = (sql: string) => getDbAccessor().withWriteTxAsync((db) => db.exec(sql));
+			await getDbAccessor().withWriteTxAsync((db) =>
+				db
+					.prepare(
+						"INSERT INTO session_transcripts(agent_id,session_key,harness,created_at,updated_at,content) VALUES ('agent-a',?,'codex','2020-01-01','2020-01-01',?)",
+					)
+					.run(key, old),
+			);
+			const upload = (transcript: string, capturedAt: string) =>
+				writeCanonicalTranscriptFromSnapshot({
+					basePath: dir,
+					agentId: "agent-a",
+					harness: "codex",
+					sessionKey: key,
+					sessionId: key,
+					transcript,
+					capturedAt,
+					transcriptPath: "signet-upload:test",
+					replaceSourceSnapshot: true,
+					projection: {
+						writeSession: true,
+						endedAt: null,
+						capturedAt,
+						preserveExistingContent: false,
+						fromStoredContent: false,
+						index: false,
+					},
+				});
+			const text = () =>
+				getDbAccessor().withReadDbAsync((db) =>
+					db.prepare("SELECT turn_storage, content FROM session_transcripts WHERE session_key = ?").get(key),
+				);
+			const file = () =>
+				readFileSync(canonicalTranscriptPath(dir, "codex"), "utf8")
+					.trim()
+					.split("\n")
+					.map((line) => JSON.parse(line).content);
+			await upload(old, "2020-01-01T00:00:00.000Z");
+			const declaredAt = new Date(Date.now() - 1).toISOString();
+			await enqueueLivePromptCapture({
+				author: { userId: null, credential: "local" },
+				basePath: dir,
+				agentId: "agent-a",
+				harness: "codex",
+				sessionKey: key,
+				project: null,
+				userMessage: "sent during the upload",
+			});
+			if (stored === "uncommitted")
+				await exec(
+					"CREATE TRIGGER refuse_text BEFORE UPDATE OF content ON session_transcripts BEGIN SELECT RAISE(ABORT, 'owner lost'); END",
+				);
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+			expect(file()).toEqual(["start", "old reply", "sent during the upload"]);
+			if (stored === "uncommitted") await exec("DROP TRIGGER refuse_text");
+			for (let attempt = 0; attempt < 2; attempt++) {
+				await upload("User: start, corrected\nAssistant: new reply", declaredAt);
+				expect(file()).toEqual(["start, corrected", "new reply", "sent during the upload"]);
+			}
+			await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01'");
+			await runTranscriptCaptureOnce(getDbAccessor(), dir);
+			expect(await text()).toEqual({
+				turn_storage: 0,
+				content: "User: start, corrected\nAssistant: new reply\nUser: sent during the upload",
+			});
+			expect(file()).toEqual(["start, corrected", "new reply", "sent during the upload"]);
+			await upload("User: compacted", new Date().toISOString());
+			expect(await text()).toEqual({ turn_storage: 0, content: "User: compacted" });
+			expect(file()).toEqual(["compacted"]);
+		});
+
 	it("stores a snapshot before its copies once an attempt has failed", async () => {
 		const key = "copies-fail";
 		const path = join(sources, `${key}.jsonl`);

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { parseTranscriptSkills, stripInternalMemoryContext } from "@signet/core";
 import { fallbackSentence, normalizeMarkdownBody } from "../../sources/lifecycle/artifact-body";
 import type {
+	CanonicalSnapshot,
 	CanonicalSnapshotInput,
 	ContentComputeRequest,
 	ContentComputeResults,
@@ -12,7 +13,12 @@ import { ClientTranscriptRefusedError, readClientTranscriptFile } from "../captu
 import { readTranscriptSource } from "./source";
 import { transcriptCopyRelation } from "../store/transcript-copy";
 import { normalizeSessionTranscript } from "../store/normalization";
-import { canonicalSessionText, inferTranscriptSourceFormat, writeCanonicalTranscriptSnapshot } from "../store/jsonl";
+import {
+	canonicalSessionText,
+	inferTranscriptSourceFormat,
+	isLaterLiveTurn,
+	writeCanonicalTranscriptSnapshot,
+} from "../store/jsonl";
 
 function sha256(value: Uint8Array | string): string {
 	return createHash("sha256").update(value).digest("hex");
@@ -52,9 +58,17 @@ function parseSkills(content: string): TranscriptSkillScan {
 	return { status: "parsed", ...parseTranscriptSkills(content) };
 }
 
-async function writeSnapshot(input: CanonicalSnapshotInput): Promise<{ readonly text: string | null }> {
+async function writeSnapshot(input: CanonicalSnapshotInput): Promise<CanonicalSnapshot | null> {
 	const records = await writeCanonicalTranscriptSnapshot(input, { lockHeld: true });
-	return { text: records ? canonicalSessionText(records) : null };
+	if (!records) return null;
+	const text = canonicalSessionText(records);
+	const kept = records.filter((record) => isLaterLiveTurn(input, record));
+	if (!kept.length) return { text, covered: text, later: [] };
+	return {
+		text,
+		covered: canonicalSessionText(records.slice(0, -kept.length)),
+		later: kept.map(({ role, content, captured_at: capturedAt }) => ({ role, content, capturedAt })),
+	};
 }
 
 export async function runContentOperation(

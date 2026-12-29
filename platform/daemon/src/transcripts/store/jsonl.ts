@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { resolveWorkspacePath, resolveWorkspaceLayout } from "@signet/core";
+import { laterTurnsInSnapshot } from "./later-turns";
 import { mayBeJsonValue } from "./normalization";
 
 export type TranscriptRole = "user" | "assistant" | "unknown";
@@ -911,6 +912,45 @@ async function partitionSessionLines(
 
 const SNAPSHOT_WRITE_CHUNK_CHARS = 1 << 20;
 
+export function isLaterLiveTurn(
+	input: Pick<TranscriptIdentity, "capturedAt" | "replaceSourceSnapshot" | "preserveExistingSession">,
+	record: Pick<CanonicalTranscriptRecord, "captured_at" | "source_format">,
+): boolean {
+	return (
+		input.replaceSourceSnapshot === true &&
+		!input.preserveExistingSession &&
+		input.capturedAt !== undefined &&
+		record.source_format === "live" &&
+		record.captured_at > input.capturedAt
+	);
+}
+
+function replaceKeepingLaterTurns(
+	input: TranscriptIdentity,
+	existing: readonly ExistingSessionTurn[],
+	next: readonly CanonicalTranscriptRecord[],
+): readonly MergedSessionTurn[] | null {
+	const later: ExistingSessionTurn[] = [];
+	const before: string[] = [];
+	const idOf = ({ role, content }: TranscriptTurn) => `${role}\0${content}`;
+	for (const turn of existing) {
+		const record = { captured_at: turn.capturedAt ?? "", source_format: turn.live ? "live" : input.sourceFormat };
+		if (isLaterLiveTurn(input, record)) later.push(turn);
+		else if (turn.capturedAt !== input.capturedAt) before.push(idOf(turn));
+	}
+	const contained = laterTurnsInSnapshot(
+		before,
+		next.map((turn) => ({ id: idOf(turn), turn })),
+		later,
+	);
+	const kept = later.filter((_, i) => !contained.has(i));
+	if (!kept.length) return null;
+	return [
+		...next.map((turn) => ({ kind: "source", turn }) as const),
+		...kept.map((turn) => ({ kind: "live", turn }) as const),
+	];
+}
+
 export function writeCanonicalTranscriptSnapshot(
 	input: TranscriptIdentity & {
 		readonly transcript: string;
@@ -960,9 +1000,11 @@ export function writeCanonicalTranscriptSnapshot(
 				legacySessionPrefixesTranscript(existingSessionTurns, input.transcript);
 			const replaceSource = input.replaceSourceSnapshot === true && !input.preserveExistingSession;
 			const merged =
-				unchangedSession || incomingExtendsExisting || incomingReplacesLegacy || !input.sourcePath || replaceSource
+				unchangedSession || incomingExtendsExisting || incomingReplacesLegacy || !input.sourcePath
 					? null
-					: await mergeSourceWithLiveTurns(existingSessionTurns, next);
+					: replaceSource
+						? replaceKeepingLaterTurns(input, existingSessionTurns, next)
+						: await mergeSourceWithLiveTurns(existingSessionTurns, next);
 			const refused =
 				!replaceSource &&
 				!incomingExtendsExisting &&

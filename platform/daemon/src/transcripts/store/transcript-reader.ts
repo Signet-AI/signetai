@@ -12,6 +12,7 @@ import {
 	readTurnTail,
 	seekTranscriptByte,
 	StaleTranscriptWrite,
+	type ReadPart,
 	type StoredPart,
 	type TurnKey,
 	type TurnDb,
@@ -337,7 +338,7 @@ export type TranscriptReadResult =
 	| { action: "tail"; tail: WireTail | undefined }
 	| { action: "metadata"; metadata: TranscriptMetadata | undefined }
 	| { action: "keys"; keys: WirePosition<TurnKey>[] }
-	| { action: "parts"; parts: WirePosition<StoredPart>[] }
+	| { action: "parts"; parts: WirePosition<ReadPart>[] }
 	| { action: "page"; bytes: string; cursor: WireCursor | null }
 	| { action: "changed" };
 

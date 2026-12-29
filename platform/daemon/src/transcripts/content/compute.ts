@@ -5,6 +5,7 @@ import type {
 	TurnRebuild,
 	writeCanonicalTranscriptSnapshot,
 } from "../store/jsonl";
+import type { LaterTurn } from "../store/later-turns";
 import type { TranscriptCopyRelation } from "../store/transcript-copy";
 import type {
 	TranscriptCopyPin,
@@ -18,6 +19,13 @@ export type DeletionFenceStep =
 	| { readonly cursor: Extract<TranscriptReadRequest, { action: "page" }>["cursor"] }
 	| { readonly count: number; readonly hashes: readonly string[]; readonly done: boolean }
 	| { readonly rewind: number };
+
+export type CanonicalSnapshot = {
+	readonly text: string;
+	readonly covered: string;
+	readonly later: readonly LaterTurn[];
+};
+
 export type TurnPlanMessage =
 	| { readonly kind: "fence"; readonly step: DeletionFenceStep }
 	| { readonly kind: "read"; readonly request: Exclude<TranscriptReadRequest, { action: "metadata" }> }
@@ -81,7 +89,7 @@ export type ContentComputeRequest =
 			readonly pin: TranscriptReadPin;
 			readonly turnCount: number;
 			readonly snapshot: string;
-			readonly replace: boolean;
+			readonly replacesUntil: string | null;
 	  }
 	| { readonly op: "convert-turns"; readonly pin: TranscriptReadPin }
 	| { readonly op: "deletion-fence"; readonly harness: string; readonly count: number; readonly hash: string }
@@ -115,7 +123,7 @@ export interface ContentComputeResults {
 	readonly source: TranscriptSourceRead;
 	readonly normalize: NormalizedTranscript;
 	readonly snapshot: { readonly snapshot: string; readonly sourceFormat: TranscriptSourceFormat };
-	readonly "write-snapshot": { readonly text: string | null };
+	readonly "write-snapshot": CanonicalSnapshot | null;
 	readonly "plan-turn-snapshot": TurnPlanResult;
 	readonly "plan-live-turns": TurnPlanResult;
 	readonly "convert-turns": TurnConversionResult;

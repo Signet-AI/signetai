@@ -57,7 +57,7 @@ export function* partBatches<T>(parts: Iterable<T>, sizeOf: (part: T) => number)
 	if (batch.length) yield batch;
 }
 
-export type TurnPart = ReturnType<typeof turnParts>[number];
+export type TurnPart = ReturnType<typeof turnParts>[number] & { readonly capturedAt?: string };
 
 export function normalizeTurn({ role, content }: TranscriptTurn): TranscriptTurn {
 	return { role, content: content.replace(/\r\n?/g, "\n").replace(/\n+$/, "") };

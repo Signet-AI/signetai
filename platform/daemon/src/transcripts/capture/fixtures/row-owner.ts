@@ -177,7 +177,13 @@ export async function rowOwner() {
 		});
 	}
 
-	function snapshot(job: Job, text: string, mode: SnapshotMode = "merge", completedAt: string | undefined = tick()) {
+	function snapshot(
+		job: Job,
+		text: string,
+		mode: SnapshotMode = "merge",
+		completedAt: string | undefined = tick(),
+		completes = true,
+	) {
 		return commitTurnStage(owner, {
 			job: job.lease,
 			openedAt: job.capturedAt,
@@ -186,13 +192,15 @@ export async function rowOwner() {
 				kind: "snapshot",
 				capturedAt: job.capturedAt,
 				completedAt,
-				result: {
+				result: completes
+					? {
 					auditPath: "audit.json",
 					sourceFormat: "normalized",
 					sourceSha256: createHash("sha256").update(text).digest("hex"),
 					sourceSizeBytes: null,
 					sourceMtimeMs: null,
-				},
+				}
+					: null,
 			},
 		});
 	}
@@ -265,6 +273,11 @@ export async function rowOwner() {
 		},
 		intercept(next: typeof intercept) {
 			intercept = next;
+		},
+		pause() {
+			const hook = intercept;
+			intercept = undefined;
+			return hook;
 		},
 		async close() {
 			intercept = undefined;

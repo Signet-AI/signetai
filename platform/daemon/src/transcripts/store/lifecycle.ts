@@ -31,6 +31,7 @@ import {
 import { commitTurnStage, type SnapshotMode } from "../capture/turn-stage";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { computeContent } from "../content/client";
+import type { CanonicalSnapshot } from "../content/compute";
 import { bypassSession, unbypassSession } from "../../sessions/tracker";
 import type { writeTranscriptAudit } from "./audit";
 import {
@@ -117,7 +118,7 @@ export interface TranscriptBypass {
 }
 
 type CanonicalCapture = Exclude<TranscriptCaptureInput, { readonly kind: "audit" }>;
-type CanonicalCaptureResult = readonly string[] | string | boolean | null;
+type CanonicalCaptureResult = CanonicalSnapshot | readonly string[] | string | boolean | null;
 const captureQueues = new WeakMap<DbAccessor, TranscriptCaptureQueue<CanonicalCapture, CanonicalCaptureResult>>();
 
 async function admitCapture(input: TranscriptCaptureInput, accessor: DbAccessor): Promise<TranscriptCaptureAdmission> {
@@ -287,7 +288,7 @@ export function captureTranscriptOwned(
 export function captureTranscriptOwned(
 	input: Extract<TranscriptCaptureInput, { kind: "snapshot" }>,
 	options?: CaptureOptions,
-): Promise<string | null>;
+): Promise<CanonicalSnapshot | null>;
 export function captureTranscriptOwned(
 	input: Extract<TranscriptCaptureInput, { kind: "backfill" }>,
 	options?: CaptureOptions,
@@ -299,7 +300,7 @@ export function captureTranscriptOwned(
 export async function captureTranscriptOwned(
 	input: TranscriptCaptureInput,
 	options?: CaptureOptions,
-): Promise<import("./audit").TranscriptAuditWrite | readonly string[] | string | boolean | null> {
+): Promise<import("./audit").TranscriptAuditWrite | CanonicalCaptureResult> {
 	const accessor = getDbAccessor();
 	const admitted: TranscriptCaptureAdmission =
 		input.kind === "turns"
@@ -348,10 +349,9 @@ async function performCanonicalCapture(
 				if (capture.kind === "turns") return await commitLiveTurns(capture, accessor, signal);
 				if (capture.kind === "snapshot") {
 					const { rawTranscript: _raw, sourceEvidence: _evidence, ...snapshot } = capture.input;
-					const { text } = await computeContent({ op: "write-snapshot", input: snapshot }, signal);
-					if (text === null) return null;
-					await projectCanonicalCapture(capture, text, accessor, signal);
-					return text;
+					const written = await computeContent({ op: "write-snapshot", input: snapshot }, signal);
+					if (written) await projectCanonicalCapture(capture, written, accessor, signal);
+					return written;
 				}
 				if (capture.kind === "backfill")
 					return appendCanonicalTranscriptSnapshotIfMissing(capture.input, undefined, { lockHeld: true });
@@ -577,7 +577,7 @@ export async function commitSnapshotRows(
 
 async function projectCanonicalCapture(
 	capture: Extract<CanonicalCapture, { readonly kind: "snapshot" }>,
-	transcript: string,
+	{ text, covered, later }: CanonicalSnapshot,
 	accessor: DbAccessor,
 	signal?: AbortSignal,
 ): Promise<void> {
@@ -586,7 +586,7 @@ async function projectCanonicalCapture(
 	if (capture.input.sessionKey && projection.writeSession) {
 		const written = await upsertSessionTranscriptAsync(
 			capture.input.sessionKey,
-			transcript,
+			covered,
 			capture.input.harness,
 			capture.input.project ?? null,
 			capture.input.agentId,
@@ -596,6 +596,7 @@ async function projectCanonicalCapture(
 				completedAt: projection.completedAt,
 				preserveExistingContent: projection.preserveExistingContent,
 				fromStoredContent: projection.fromStoredContent,
+				laterTurns: later,
 				signal,
 			},
 		);
@@ -613,7 +614,7 @@ async function projectCanonicalCapture(
 		capturedAt: capture.input.capturedAt ?? new Date().toISOString(),
 		startedAt: null,
 		endedAt: projection.endedAt ?? null,
-		transcript,
+		transcript: text,
 		sessionWritten: projection.writeSession,
 		signal,
 	});

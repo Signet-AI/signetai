@@ -350,6 +350,102 @@ test("an empty head left by a speaker binding becomes a row session", async () =
 	]);
 });
 
+const reply: TranscriptTurn[] = [
+	{ role: "assistant", content: "late reply" },
+	{ role: "user", content: "late prompt" },
+];
+
+for (const contained of [false, true])
+	for (const landing of ["before the job", "between plan and publish", "between two attempts"] as const)
+		test(`an upload keeps a later live turn that lands ${landing}${contained ? " and is in its text" : ""}`, async () => {
+			await rows.live(await rows.addJob(session, "live"), [{ role: "user", content: "start" }]);
+			const upload = await rows.addJob(session, "snapshot");
+			const text = contained
+				? `User: start, corrected\n${canonicalSessionText(reply)}\nAssistant: after it`
+				: "User: start, corrected\nAssistant: final reply";
+			const land = async () => expect(await rows.live(await rows.addJob(session, "live"), reply)).toBe("stored");
+			if (landing === "before the job") await land();
+			else if (landing === "between plan and publish")
+				rows.intercept(async (request) => {
+					if (!isPublish(request)) return;
+					rows.intercept(undefined);
+					await land();
+				});
+			else {
+				expect(await rows.snapshot(upload, text, "replace", undefined, false)).toBe("stored");
+				expect(await rows.text(session)).toBe(text);
+				await land();
+			}
+			const expected = contained ? text : `${text}\n${canonicalSessionText(reply)}`;
+			for (const completes of [false, true]) {
+				expect(await rows.snapshot(upload, text, "replace", undefined, completes)).toBe("stored");
+				expect(await rows.text(session)).toBe(expected);
+			}
+			expect(await rows.jobStatus(upload)).toBe("completed");
+			expect(await rows.snapshot(await rows.addJob(session, "snapshot"), "User: compacted", "replace")).toBe("stored");
+			expect(await rows.text(session)).toBe("User: compacted");
+		});
+
+test("an upload that drops a turn keeps the same words said again later", async () => {
+	const yes: TranscriptTurn[] = [{ role: "user", content: "yes" }];
+	await rows.live(await rows.addJob(session, "live"), [{ role: "assistant", content: "ok" }, ...yes]);
+	const upload = await rows.addJob(session, "snapshot");
+	await rows.live(await rows.addJob(session, "live"), yes);
+	for (const completes of [false, true]) {
+		expect(await rows.snapshot(upload, "Assistant: ok", "replace", undefined, completes)).toBe("stored");
+		expect(await rows.text(session)).toBe("Assistant: ok\nUser: yes");
+	}
+	const covered = await rows.addJob(session, "snapshot");
+	await rows.live(await rows.addJob(session, "live"), yes);
+	expect(await rows.snapshot(covered, "Assistant: ok\nUser: yes", "replace")).toBe("stored");
+	expect(await rows.text(session)).toBe("Assistant: ok\nUser: yes\nUser: yes");
+});
+
+test("random uploads keep every later live turn once, behind their own turns", async () => {
+	let state = Number(process.env.SIGNET_TURN_TEST_SEED) || 0x51ab3;
+	const rand = (n: number) => {
+		state ^= state << 13;
+		state ^= state >>> 17;
+		state ^= state << 5;
+		return (state >>> 0) % n;
+	};
+	for (let sequence = 0; sequence < 40; sequence++) {
+		const target = { agentId: "agent-a", sessionKey: `upload-${sequence}` };
+		const earlier: TranscriptTurn[] = [];
+		const later: TranscriptTurn[] = [];
+		const land = async (known: TranscriptTurn[], words: string) => {
+			const turns: TranscriptTurn[] = [
+				{ role: "assistant", content: words },
+				{ role: "user", content: rand(9) ? `${words}?` : `${words} ${big.slice(0, 1_200_000)}` },
+			];
+			expect(await rows.live(await rows.addJob(target, "live"), turns)).toBe("stored");
+			known.push(...turns);
+		};
+		for (let i = rand(4); i > 0; i--) await land(earlier, ["yes", "ok", "again"][rand(3)] ?? "yes");
+		const upload = await rows.addJob(target, "snapshot");
+		for (let i = rand(3); i > 0; i--) await land(later, `later ${i}`);
+		const own = [
+			...earlier.filter(() => rand(4) > 0),
+			...later.filter(() => rand(3) === 0),
+			{ role: "assistant", content: "last" } as const,
+		];
+		let races = rand(3);
+		rows.intercept(async (request) => {
+			if (!isPublish(request) || races-- <= 0) return;
+			const hook = rows.pause();
+			await land(later, `race ${races}`);
+			rows.intercept(hook);
+		});
+		const text = canonicalSessionText(own);
+		expect(await rows.snapshot(upload, text, "replace", undefined, false)).toBe("stored");
+		rows.intercept(undefined);
+		if (rand(2)) await land(later, "between");
+		expect(await rows.snapshot(upload, text, "replace")).toBe("stored");
+		const kept = later.filter((turn) => !own.some((other) => other.content === turn.content));
+		expect(await rows.text(target)).toBe(canonicalSessionText([...own, ...kept]));
+	}
+}, 120_000);
+
 test("random live turns, late prompts and snapshots equal the string merge", async () => {
 	let state = Number(process.env.SIGNET_TURN_TEST_SEED) || 0x2f6e2b1;
 	const rand = (n: number) => {

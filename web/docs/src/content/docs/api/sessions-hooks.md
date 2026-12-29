@@ -463,7 +463,7 @@ storage.
 | `totalBytes` | integer | Required. Length of the bytes to upload. Over 256 MiB returns `413 upload_too_large`; `baseOffset + totalBytes` over 256 MiB returns `400`. |
 | `sha256` | string | Required. Lowercase hex SHA-256 of the bytes to upload. |
 | `boundary` | string | `final` (default) closes the session when delivered; `turn` records the snapshot and keeps the session open. `pre-compaction` and `session-checkpoint-extract` accept only `turn` uploads. |
-| `baseOffset` | integer | Default `0`. Byte length of the session snapshot this upload extends. With `0`, the upload is a full snapshot. |
+| `baseOffset` | integer | Default `0`. Byte length of the session snapshot this upload extends. With `0`, the upload is a full snapshot. It replaces the stored transcript up to the time of the declaration; prompts and replies recorded later stay behind it. |
 | `baseSha256` | string | SHA-256 of that base. Defaults to the SHA-256 of empty input, which is the only accepted value when `baseOffset` is `0`. |
 
 To upload only new bytes after a turn, set `baseOffset` and `baseSha256` to

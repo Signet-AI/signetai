@@ -1,7 +1,11 @@
 import { compartmentForWrite } from "@signet/core-binding";
 import { readScopeSql, requireReadScope } from "../../recall/scope/read-scope";
 import { deleteSessionTranscript } from "./lifecycle";
-import { detachHookUploadSessionBatchInTx, purgeHookUploadSessionBatchInTx } from "../capture/owner";
+import {
+	detachHookUploadSessionBatchInTx,
+	LIVE_TURNS_RANGE_SQL,
+	purgeHookUploadSessionBatchInTx,
+} from "../capture/owner";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -73,6 +77,7 @@ import { txForgetMemory } from "../../memory/transactions";
 import { writeTranscriptAudit } from "./audit";
 import { redactSessionTranscriptUploadBatchInTx } from "../import/commit";
 import {
+	canonicalSessionText,
 	canonicalTranscriptPath,
 	digestTranscriptTurns,
 	legacyTranscriptTurns,
@@ -89,6 +94,7 @@ import {
 } from "./jsonl";
 import { decodeEvidenceTurns, evidenceTurns, type EvidenceTurn } from "./evidence-turns";
 import { oversizedTranscript } from "../capture/client-file";
+import type { LaterTurn } from "./later-turns";
 import { mergeTranscriptContent } from "./turn-merge";
 import { planTurnSnapshot } from "./turn-row-merge";
 import {
@@ -1432,6 +1438,7 @@ export interface SessionTranscriptUpsertOptions {
 	readonly preserveExistingContent?: boolean;
 	readonly preserveLongerContent?: boolean;
 	readonly fromStoredContent?: boolean;
+	readonly laterTurns?: readonly LaterTurn[];
 	readonly signal?: AbortSignal;
 }
 
@@ -2040,12 +2047,26 @@ function writeRowTranscriptTextInTx(db: WriteDb, input: SessionTranscriptWriteIn
 	updateRowTranscriptInTx(db, scope, input);
 }
 
+function storedLaterText(db: WriteDb, { agentId, sessionKey, laterTurns = [] }: SessionTranscriptWriteInput): string {
+	if (!laterTurns.length) return "";
+	const waiting = new Set(
+		prepareTypedStatement<{ captured_at: string }>(
+			db,
+			`SELECT captured_at FROM transcript_capture_jobs WHERE agent_id=? AND session_key=? AND ${LIVE_TURNS_RANGE_SQL} AND status<>'dropped'`,
+		)
+			.all(agentId, sessionKey)
+			.map((job) => job.captured_at),
+	);
+	return canonicalSessionText(laterTurns.filter(({ capturedAt }) => !waiting.has(capturedAt)));
+}
+
 export function writeSessionTranscriptRow(
 	db: WriteDb,
 	input: SessionTranscriptWriteInput,
 ): "written" | "skipped" | "conflict" {
 	const { sessionKey, harness, project, agentId, capturedAt } = input;
-	const transcript = input.append ? input.transcript : filterTranscriptRecordsInDb(db, input);
+	const covered = input.append ? input.transcript : filterTranscriptRecordsInDb(db, input);
+	const transcript = [covered, storedLaterText(db, input)].filter(Boolean).join("\n");
 	if (sessionKey.trim().length === 0 || (transcript.trim().length === 0 && !input.replace)) return "skipped";
 	if (!tableExistsInDatabase(db, "session_transcripts")) return "skipped";
 	if (!admitSessionTranscriptInDb(db, { ...input, live: input.append === true })) return "skipped";

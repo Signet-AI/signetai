@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { TranscriptTurn, TurnRebuild } from "./jsonl";
+import { type LaterTurn, laterTurnsInSnapshot, matchTurnsInOrder } from "./later-turns";
 import { mergeTranscriptContent } from "./turn-merge";
 import {
 	encodeTurn,
@@ -13,7 +14,7 @@ import {
 } from "./turn-parts";
 import { positionsBetween } from "./turn-positions";
 import { splitTranscriptText } from "./turn-split";
-import type { Batch, Plan, StoredPart, TurnKey } from "./turn-rows";
+import type { Batch, Plan, ReadPart, StoredPart, TurnKey } from "./turn-rows";
 
 const LIMIT = 256 * 1024 * 1024;
 
@@ -22,41 +23,11 @@ export function snapshotTurns(text: string): TranscriptTurn[] {
 	return splitTranscriptText(text);
 }
 
-function patience(
-	keys: readonly TurnKey[],
-	turns: readonly TranscriptTurn[],
-	start: number,
-	suffix: number,
-): Map<number, number> {
-	if (start >= Math.min(keys.length, turns.length) - suffix) return new Map();
-	const right = new Map<string, { indexes: number[]; used: number }>();
-	for (let j = start; j < turns.length - suffix; j++) {
-		const turn = turns[j];
-		if (!turn) throw new Error("Missing planned turn");
-		const digest = turnDigest(turn);
-		const occurrence = right.get(digest);
-		if (occurrence) occurrence.indexes.push(j);
-		else right.set(digest, { indexes: [j], used: 0 });
-	}
-	const tails: { i: number; j: number; previous?: (typeof tails)[number] }[] = [];
-	for (let i = start; i < keys.length - suffix; i++) {
-		const occurrence = right.get(keys[i]?.digest ?? "");
-		if (!occurrence) continue;
-		const j = occurrence.indexes[occurrence.used++];
-		if (j === undefined) continue;
-		let low = 0;
-		let high = tails.length;
-		while (low < high) {
-			const mid = (low + high) >> 1;
-			if ((tails[mid]?.j ?? -1) < j) low = mid + 1;
-			else high = mid;
-		}
-		tails[low] = { i, j, previous: tails[low - 1] };
-	}
-	const matches = new Map<number, number>();
-	for (let item = tails.at(-1); item; item = item.previous) matches.set(item.j, item.i);
-	return matches;
-}
+type TurnIdentities = {
+	readonly keyIds: readonly string[];
+	readonly turnIds: readonly string[];
+	readonly times: ReadonlyMap<number, string>;
+};
 
 function isCanonicalPrefix(keys: readonly TurnKey[], turns: readonly TranscriptTurn[], snapshot: string) {
 	if (keys.length > turns.length) return false;
@@ -111,21 +82,66 @@ export function planTurnSnapshot(
 	return planTurns(keys, storedBytes, merged === snapshot ? incoming : snapshotTurns(merged), false, stored.parts);
 }
 
+export function planTurnReplacement(
+	keys: readonly TurnKey[],
+	storedBytes: number,
+	snapshot: string,
+	parts: readonly ReadPart[],
+	later: readonly LaterTurn[],
+	capturedAt: string,
+): Plan {
+	const incoming = snapshotTurns(snapshot);
+	const heads = parts.filter(({ part }) => part === 0);
+	if (heads.length !== keys.length) throw new Error("Transcript keys do not match their parts");
+	const turnIds = incoming.map(turnDigest);
+	const before: string[] = [];
+	const laterDigests: string[] = [];
+	const keyIds = keys.map(({ digest }, i) => {
+		const time = heads[i]?.capturedAt ?? null;
+		if (time !== null && time > capturedAt) return `later:${laterDigests.push(digest) - 1}`;
+		if (time !== capturedAt) before.push(digest);
+		return digest;
+	});
+	if (laterDigests.length !== later.length) throw new Error("Later turns do not match their keys");
+	const contained = laterTurnsInSnapshot(
+		before,
+		incoming.map((turn, i) => ({ id: turnIds[i] ?? "", turn })),
+		later,
+	);
+	const times = new Map<number, string>();
+	const turns: TranscriptTurn[] = [...incoming];
+	for (const [i, { role, content, capturedAt: time }] of later.entries()) {
+		const inSnapshot = contained.get(i);
+		if (inSnapshot === undefined) {
+			times.set(turns.push({ role, content }) - 1, time);
+			turnIds.push(`later:${i}`);
+		} else if (turnIds[inSnapshot] === laterDigests[i]) {
+			times.set(inSnapshot, time);
+			turnIds[inSnapshot] = `later:${i}`;
+		}
+	}
+	return planTurns(keys, storedBytes, turns, false, parts, { keyIds, turnIds, times });
+}
+
 function planTurns(
 	keys: readonly TurnKey[],
 	storedBytes: number,
 	turns: readonly TranscriptTurn[],
 	append: boolean,
 	parts: readonly StoredPart[] = [],
+	{ keyIds, turnIds, times }: TurnIdentities = {
+		keyIds: append ? [] : keys.map(({ digest }) => digest),
+		turnIds: append ? [] : turns.map(turnDigest),
+		times: new Map(),
+	},
 ): Plan {
-	const same = (old: TurnKey | undefined, turn: TranscriptTurn | undefined) =>
-		!!turn && old?.digest === turnDigest(turn);
+	const same = (left: string | undefined, right: string | undefined) => left !== undefined && left === right;
 	let prefix = append ? keys.length : 0;
-	if (!append) while (same(keys[prefix], turns[prefix])) prefix++;
+	if (!append) while (same(keyIds[prefix], turnIds[prefix])) prefix++;
 	let suffix = 0;
-	while (suffix < Math.min(keys.length, turns.length) - prefix && same(keys.at(-1 - suffix), turns.at(-1 - suffix)))
+	while (suffix < Math.min(keys.length, turns.length) - prefix && same(keyIds.at(-1 - suffix), turnIds.at(-1 - suffix)))
 		suffix++;
-	const matches = patience(keys, turns, prefix, suffix);
+	const matches = matchTurnsInOrder(keyIds, turnIds, prefix, suffix);
 	const retire = batchParts(retiredParts(parts, keys, matches, prefix, suffix), (part) => part.bytes);
 	const change = createHash("sha256");
 	let bytes = append ? storedBytes : 0;
@@ -145,12 +161,14 @@ function planTurns(
 			while (end < turns.length - suffix && !matches.has(end)) end++;
 			const positions = positionsBetween(previous, keys[oldIndex]?.position ?? null, end - i);
 			for (const position of positions) {
+				const time = times.get(i);
 				const turn = turns[i++];
 				if (!turn) throw new Error("Missing planned turn");
 				const encoded = encodeTurn(turn);
 				if (append) bytes += encoded.bytes;
 				change.update(encoded.digest);
-				yield* turnParts(encoded, position);
+				for (const part of turnParts(encoded, position))
+					yield time === undefined ? part : { ...part, capturedAt: time };
 			}
 			previous = positions.at(-1) ?? previous;
 		}

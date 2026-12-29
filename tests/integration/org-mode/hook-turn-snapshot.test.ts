@@ -1209,6 +1209,48 @@ test("A21 turn commits release raw staging and idle settlement closes abandoned 
 	}
 }, 180_000);
 
+test("A21 a prompt sent while a snapshot uploads stays behind that snapshot", async () => {
+	const daemon = await OrgDaemon.create();
+	try {
+		const fixture = await Fixture.createIdentity(daemon),
+			user = fixture.user("alice");
+		const session = "prompt-during-upload";
+		const stored = async () => {
+			const response = await request(
+				daemon.origin,
+				`/api/sessions/${session}/transcript?agent_id=${user.agentId}`,
+				user.session,
+			);
+			return response.status === 200 ? text(record(response.body).content) : "";
+		};
+		const first = success(
+			await snapshot(daemon, user.connector, user.agentId, session, "turn", "", "User: before\nAssistant: old reply"),
+			"first snapshot",
+		);
+		await committed(daemon, user.connector, user.agentId, first.transcriptCaptureJobId, "first snapshot committed");
+		const rewritten = "User: before, compacted\nAssistant: new reply";
+		const id = await uploadLarge(daemon, user.connector, user.agentId, session, "codex", Buffer.from(rewritten));
+		success(
+			await request(daemon.origin, "/api/hooks/user-prompt-submit", user.connector, "POST", {
+				agentId: user.agentId,
+				sessionKey: session,
+				harness: "codex",
+				userMessage: "sent during the upload",
+			}),
+			"live prompt",
+		);
+		await until(async () => (await stored()).endsWith("sent during the upload"), "live prompt stored", 60_000);
+		const accepted = success(
+			await deliverUpload(daemon, user.connector, user.agentId, session, "codex", id),
+			"rewritten snapshot",
+		);
+		await committed(daemon, user.connector, user.agentId, accepted.transcriptCaptureJobId, "rewrite committed");
+		assert.equal(await stored(), `${rewritten}\nUser: sent during the upload`);
+	} finally {
+		await daemon.dispose();
+	}
+}, 180_000);
+
 test("A21 replaces a rewritten transcript after a base mismatch", async () => {
 	const daemon = await OrgDaemon.create();
 	try {

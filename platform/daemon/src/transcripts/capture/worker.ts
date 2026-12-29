@@ -30,6 +30,7 @@ import { isNoiseSession } from "../../sessions/noise";
 import { awaitPressureClear, isSystemPressureHigh } from "../../telemetry/pressure/system-pressure";
 import { getStoredSessionTranscriptInfoAsync } from "../store/session-transcripts";
 import { computeContent } from "../content/client";
+import type { CanonicalSnapshot } from "../content/compute";
 import type { TranscriptSkillScan, TranscriptSourceRead } from "../content/compute";
 import { ClientTranscriptRefusedError, isPermanentTranscriptRefusal, statClientTranscriptFile } from "./client-file";
 import { indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
@@ -719,7 +720,7 @@ async function processTranscriptCaptureJob(
 		sessionId: job.sessionId,
 		capturedAt: job.capturedAt,
 	};
-	const write = (source: ResolvedTranscript, toolOutput: boolean): Promise<string | null> =>
+	const write = (source: ResolvedTranscript, toolOutput: boolean): Promise<CanonicalSnapshot | null> =>
 		writeCanonicalTranscriptFromSnapshot({
 			...identity,
 			project: job.project,
@@ -756,7 +757,7 @@ async function processTranscriptCaptureJob(
 			`canonical transcript mismatch: retained JSONL is richer or divergent for session ${job.sessionKey ?? job.sessionId}`,
 		);
 	}
-	const text = written;
+	const { text, covered } = written;
 	const deriveFromSnapshot = async (): Promise<TranscriptCaptureResult> => {
 		if (storesRows && !noise)
 			await indexCanonicalTranscriptJsonl({
@@ -783,7 +784,7 @@ async function processTranscriptCaptureJob(
 			{
 				job: captureGeneration(job),
 				identity: { ...identity, sourceFormat: resolved.sourceFormat },
-				text,
+				text: covered,
 				mode: resolved.fromStoredContent ? "keep" : uploadedSnapshot ? "replace" : "merge",
 				settlement: { kind: "snapshot", capturedAt: job.endedAt ?? job.capturedAt, completedAt, result },
 			},

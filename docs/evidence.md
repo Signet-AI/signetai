@@ -210,6 +210,8 @@ New sessions keep their text in `session_transcript_turns`; `session_transcripts
 
 A live turn is appended in the transaction that deletes its capture row. If it does not fit one bounded write, or a filled gap moves it into the middle, its rows are staged at the next revision, and the publish transaction deletes the capture row. An end snapshot is always planned in the content worker, staged, and published in the transaction that completes its capture row. A stage belongs to one capture lease and one deletion generation. A live turn that commits meanwhile wins: the snapshot is planned again, three times at most, and then waits like a contended capture.
 
+An uploaded snapshot replaces what was stored, because a client may correct or shorten its transcript (compaction does). It decides only about the time up to its declaration. A stored turn captured later stays, behind the turns of the snapshot, both in the rows and in the canonical file. It is dropped only if the snapshot itself has a new turn with the same words, which means the client already had it. What counts as new is measured against the turns captured before the declaration, so words that are said again are kept.
+
 Trap: the artifact row, the audit file, and the skill scan of an end snapshot run before the publish, because the publish completes the capture. If one of them fails, the turns are still published, without completing the capture, and a retry publishes them before it tries the rest again.
 
 Trap: rows left by an abandoned stage carry the next revision. A live append must check for them even when no stage is recorded on the head, because cleanup clears the stage before it has removed all its rows.

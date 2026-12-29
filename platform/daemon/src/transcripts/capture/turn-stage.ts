@@ -105,7 +105,13 @@ async function planStagedTurns(
 		if (staged.mode === "keep" && turnCount > 0)
 			return { count: turnCount, bytes: pin.bytes, change: "", batchCount: 0 };
 		return await computeContent(
-			{ op: "plan-turn-snapshot", pin, turnCount, snapshot: staged.text, replace: staged.mode === "replace" },
+			{
+				op: "plan-turn-snapshot",
+				pin,
+				turnCount,
+				snapshot: staged.text,
+				replacesUntil: staged.mode === "replace" ? capturedAt : null,
+			},
 			signal,
 			exchange,
 		);

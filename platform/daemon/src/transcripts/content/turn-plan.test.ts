@@ -59,7 +59,7 @@ test("the content worker plans against pinned owner pages and streams one bounde
 		};
 		expect(
 			await worker.compute(
-				{ op: "plan-turn-snapshot", pin, turnCount: 1, snapshot: stored, replace: false },
+				{ op: "plan-turn-snapshot", pin, turnCount: 1, snapshot: stored, replacesUntil: null },
 				undefined,
 				exchange,
 			),
@@ -67,7 +67,7 @@ test("the content worker plans against pinned owner pages and streams one bounde
 		expect(reads).toEqual(["keys"]);
 		const updated = `User: q\nAssistant: ${"a".repeat(2 * BATCH_BYTES)}`;
 		const plan = await worker.compute(
-			{ op: "plan-turn-snapshot", pin, turnCount: 1, snapshot: updated, replace: false },
+			{ op: "plan-turn-snapshot", pin, turnCount: 1, snapshot: updated, replacesUntil: null },
 			undefined,
 			exchange,
 		);
@@ -78,7 +78,7 @@ test("the content worker plans against pinned owner pages and streams one bounde
 		reads.length = 0;
 		batches.length = 0;
 		await worker.compute(
-			{ op: "plan-turn-snapshot", pin, turnCount: 1, snapshot: "User: q\n", replace: false },
+			{ op: "plan-turn-snapshot", pin, turnCount: 1, snapshot: "User: q\n", replacesUntil: null },
 			undefined,
 			exchange,
 		);

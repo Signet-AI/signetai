@@ -1,6 +1,7 @@
 import type { Principal } from "../../auth/principal";
 import {
 	HookUploadBusy,
+	hookUploadCapturedAt,
 	hookUploadScope,
 	hookUploadStaging,
 	hookUploadResult,
@@ -2142,7 +2143,9 @@ async function captureSessionEndEvidence(
 ): Promise<SessionEndResponse> {
 	const sessionKey = req.sessionKey || req.sessionId;
 	const agentId = resolveAgentId({ agentId: req.agentId, sessionKey });
-	const capturedAt = req.capturedAt ?? new Date().toISOString();
+	const capturedAt = upload
+		? hookUploadCapturedAt(upload, req.capturedAt)
+		: (req.capturedAt ?? new Date().toISOString());
 	await ensureAgentRegistered(agentId);
 	const rawTranscript = req.transcriptPath ? "" : (req.transcript ?? "");
 	const transcript = rawTranscript ? normalizeSessionTranscript(req.harness, rawTranscript) : "";

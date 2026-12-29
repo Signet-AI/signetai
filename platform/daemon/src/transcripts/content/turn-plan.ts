@@ -1,8 +1,9 @@
 import { ClientTranscriptRefusedError } from "../capture/client-file";
 import type { TranscriptReadRequest } from "../store/transcript-reader";
-import { planLiveTurnBatch, planTurnRebuild, planTurnSnapshot } from "../store/turn-row-merge";
-import { BATCH_BYTES, normalizeTurn, TRANSCRIPT_BYTES } from "../store/turn-parts";
-import type { Plan, StoredPart, TurnKey } from "../store/turn-rows";
+import type { LaterTurn } from "../store/later-turns";
+import { planLiveTurnBatch, planTurnRebuild, planTurnReplacement, planTurnSnapshot } from "../store/turn-row-merge";
+import { BATCH_BYTES, LABEL, normalizeTurn, TRANSCRIPT_BYTES } from "../store/turn-parts";
+import type { Plan, ReadPart, StoredPart, TurnKey } from "../store/turn-rows";
 import type { ContentComputeRequest, TurnPlanExchange, TurnPlanResult } from "./compute";
 
 type PlanRequest = Extract<ContentComputeRequest, { op: "plan-turn-snapshot" | "plan-live-turns" }>;
@@ -102,7 +103,7 @@ async function computeTurnSnapshotPlan(
 	exchange: TurnPlanExchange,
 	signal: AbortSignal,
 ): Promise<Plan> {
-	const { pin, snapshot, replace } = request;
+	const { pin, snapshot, replacesUntil } = request;
 	if (Buffer.byteLength(snapshot) > TRANSCRIPT_BYTES)
 		throw new ClientTranscriptRefusedError("too_large", "Transcript exceeds conversation limit");
 	const keys = await readKeys(request, exchange, signal);
@@ -115,7 +116,7 @@ async function computeTurnSnapshotPlan(
 	const pages: string[] = [];
 	const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 	let cursor: Extract<TranscriptReadRequest, { action: "page" }>["cursor"] = null;
-	let remaining = replace ? 0 : pin.bytes;
+	let remaining = replacesUntil === null ? pin.bytes : 0;
 	while (remaining > 0) {
 		const reply = await read({
 			action: "page",
@@ -132,7 +133,7 @@ async function computeTurnSnapshotPlan(
 		if (cursor === null && remaining !== 0) throw new Error("Incomplete transcript plan input");
 	}
 	pages.push(decoder.decode());
-	const parts: StoredPart[] = [];
+	const parts: ReadPart[] = [];
 	let after: Extract<TranscriptReadRequest, { action: "parts" }>["after"] = null;
 	for (;;) {
 		const reply = await read({ action: "parts", pin, after });
@@ -142,7 +143,60 @@ async function computeTurnSnapshotPlan(
 		for (const part of reply.parts) parts.push({ ...part, position: Buffer.from(part.position, "hex") });
 		after = { position: end.position, part: end.part };
 	}
-	const plan = planTurnSnapshot(keys, pin.bytes, snapshot, { text: replace ? null : pages.join(""), parts });
+	if (replacesUntil !== null) {
+		const later = await readLaterTurns(request, parts, replacesUntil, read);
+		if (later.length) return planTurnReplacement(keys, pin.bytes, snapshot, parts, later, replacesUntil);
+	}
+	const plan = planTurnSnapshot(keys, pin.bytes, snapshot, {
+		text: replacesUntil === null ? pages.join("") : null,
+		parts,
+	});
 	if (plan === "read-text") throw new Error("Complete transcript plan was not available");
 	return plan;
+}
+
+async function readLaterTurns(
+	{ pin }: PlanRequest,
+	parts: readonly ReadPart[],
+	capturedAt: string,
+	read: (page: Extract<TranscriptReadRequest, { action: "page" }>) => ReturnType<TurnPlanExchange>,
+): Promise<LaterTurn[]> {
+	const isLater = (part: ReadPart) => part.capturedAt !== null && part.capturedAt > capturedAt;
+	const first = parts.findIndex(isLater);
+	const start = parts[first];
+	if (!start) return [];
+	const stored = parts.slice(first);
+	let remaining = stored.reduce((n, { bytes }) => n + bytes, -1);
+	const slices: Uint8Array[] = [];
+	let cursor: Extract<TranscriptReadRequest, { action: "page" }>["cursor"] = {
+		position: Buffer.from(start.position).toString("hex"),
+		part: 0,
+		offset: 1,
+	};
+	while (remaining > 0) {
+		if (cursor === null) throw new Error("Later turns ended before their size");
+		const limit = Math.min(remaining, BATCH_BYTES);
+		const reply = await read({ action: "page", pin, cursor, direction: "forward", limit });
+		if (reply?.action !== "page") throw new Error("Expected transcript page");
+		const bytes = Buffer.from(reply.bytes, "base64");
+		remaining -= bytes.length;
+		slices.push(bytes);
+		cursor = reply.cursor;
+	}
+	const text = Buffer.concat(slices);
+	const later: LaterTurn[] = [];
+	let offset = 0;
+	for (let i = 0; i < stored.length; ) {
+		const head = stored[i];
+		if (!head) break;
+		let end = offset - Number(i === 0);
+		do end += stored[i++]?.bytes ?? 0;
+		while (stored[i] && stored[i]?.part !== 0);
+		if (isLater(head) && head.capturedAt !== null) {
+			const from = offset + Number(offset > 0) + LABEL[head.role].length;
+			later.push({ role: head.role, content: text.toString("utf8", from, end), capturedAt: head.capturedAt });
+		}
+		offset = end;
+	}
+	return later;
 }
