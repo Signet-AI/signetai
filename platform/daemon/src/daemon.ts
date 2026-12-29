@@ -2927,7 +2927,7 @@ async function main() {
 	}
 
 	await initializeOperatorRestart(AGENTS_DIR, () => requestShutdown("operator_restart", 0));
-	const INCREMENTAL_INTEGRITY_TABLES_PER_RUN = 8;
+	const INCREMENTAL_INTEGRITY_OBJECTS_PER_SLICE = 12;
 	const INCREMENTAL_INTEGRITY_RUN_BUDGET_MS = 5_000;
 	const INCREMENTAL_INTEGRITY_OWNER_DEADLINE_MS = 1_000;
 
@@ -3208,7 +3208,8 @@ async function main() {
 				const result = await runIncrementalDatabaseIntegrityCheck({
 					owner,
 					checkpointKey: INTEGRITY_SWEEP_CHECKPOINT_KEY,
-					tablesPerRun: INCREMENTAL_INTEGRITY_TABLES_PER_RUN,
+					tablesPerRun: INCREMENTAL_INTEGRITY_OBJECTS_PER_SLICE,
+					maxWorkUnits: INCREMENTAL_INTEGRITY_OBJECTS_PER_SLICE,
 					runBudgetMs: INCREMENTAL_INTEGRITY_RUN_BUDGET_MS,
 					ownerDeadlineMs: INCREMENTAL_INTEGRITY_OWNER_DEADLINE_MS,
 					onProgress: (progress): void => {
