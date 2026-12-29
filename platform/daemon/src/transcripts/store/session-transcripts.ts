@@ -28,7 +28,17 @@ import {
 	getDbOwnerForAccessor,
 } from "../../db/owner/runtime";
 import { cancellableOwner, ownerReadAll, ownerReadOne } from "../../db/owner/sql";
-import { openStoredTranscriptReader, readTranscriptPages } from "./transcript-reader";
+import {
+	openStoredTranscriptReader,
+	readTranscriptPages,
+	retryTranscriptRead,
+	TranscriptReadChanged,
+	transcriptBytesSql,
+	transcriptFilledSql,
+	transcriptPagesText,
+	transcriptReadableSql,
+	transcriptTextSql,
+} from "./transcript-reader";
 import { markDerivedMemoriesStaleForSourceInTx } from "../../memory/derived-memory-provenance";
 import { logger } from "../../runtime/logging/logger";
 import { enqueueDreamingAttentionInTx } from "../../dreaming/passes/attention";
@@ -996,7 +1006,7 @@ export async function deleteSessionTranscriptOwned(
 	if (prefix?.phase === "prefix") {
 		const rows = prepareTypedStatement<{ session_key: string; content: string; harness: string | null }>(
 			db,
-			"SELECT session_key,content,harness FROM session_transcripts WHERE agent_id = ? AND session_key IN (?,?) ORDER BY session_key",
+			`SELECT t.session_key,${transcriptTextSql("t")} AS content,t.harness FROM session_transcripts t WHERE t.agent_id = ? AND t.session_key IN (?,?) AND ${transcriptReadableSql("t")} ORDER BY t.session_key`,
 		).all(input.agentId, ...keys);
 		for (const stored of rows) {
 			const origin = stored.session_key === keys[0] ? "row" : keys[1];
@@ -1179,6 +1189,7 @@ export interface StoredTranscriptInfo {
 	readonly sessionKey: string;
 	readonly agentId: string;
 	readonly content: string;
+	readonly contentBytes: number;
 	readonly harness: string | null;
 	readonly project: string | null;
 	readonly createdAt: string;
@@ -1423,18 +1434,13 @@ async function backfillDatabaseTranscripts(
 				const agentFilter = !agentId
 					? ""
 					: agentId === "default"
-						? "WHERE COALESCE(NULLIF(TRIM(agent_id), ''), 'default') = ?"
-						: "WHERE agent_id = ?";
-				const sql = hasUpdated
-					? `SELECT session_key, content, harness, project, agent_id, created_at, updated_at
-						FROM session_transcripts
-						${agentFilter}
-						ORDER BY agent_id, harness, session_key, rowid
-						LIMIT ? OFFSET ?`
-					: `SELECT session_key, content, harness, project, agent_id, created_at, NULL AS updated_at
-						FROM session_transcripts
-						${agentFilter}
-						ORDER BY agent_id, harness, session_key, rowid
+						? "AND COALESCE(NULLIF(TRIM(t.agent_id), ''), 'default') = ?"
+						: "AND t.agent_id = ?";
+				const sql = `SELECT t.session_key, ${transcriptTextSql("t")} AS content, t.harness, t.project, t.agent_id, t.created_at,
+						${hasUpdated ? "t.updated_at" : "NULL"} AS updated_at
+						FROM session_transcripts t
+						WHERE ${transcriptReadableSql("t")} ${agentFilter}
+						ORDER BY t.agent_id, t.harness, t.session_key, t.rowid
 						LIMIT ? OFFSET ?`;
 				const params = agentId ? [agentId, PAGE_SIZE, offset] : [PAGE_SIZE, offset];
 				return db.prepare(sql).all(...params) as unknown as StoredTranscriptBackfillRow[];
@@ -1845,58 +1851,6 @@ function tableExistsInDatabase(
 ): boolean {
 	return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) != null;
 }
-export function getStoredSessionTranscriptInfo(sessionKey: string, agentId: string): StoredTranscriptInfo | undefined {
-	if (!tableExists("session_transcripts")) return undefined;
-	const aliases = [...new Set([sessionKey, canonicalizeTranscriptLookup(sessionKey)])];
-	const placeholders = aliases.map(() => "?").join(", ");
-	const hasUpdated = hasUpdatedAt();
-	const hasCompleted = sessionTranscriptsHasColumn("completed_at");
-	const hasHash = sessionTranscriptsHasColumn("content_hash");
-	const updatedAtExpr = hasUpdated ? "updated_at" : "NULL AS updated_at";
-	const completedAtExpr = hasCompleted ? "completed_at" : "NULL AS completed_at";
-	const contentHashExpr = hasHash ? "content_hash" : "NULL AS content_hash";
-	const seenExpr = hasUpdated ? "COALESCE(updated_at, created_at)" : "created_at";
-	try {
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		return getDbAccessor().withReadDb((db: ReadDb) => {
-			const row = db
-				.prepare(
-					`SELECT session_key, agent_id, content, harness, project, created_at, ${updatedAtExpr}, ${completedAtExpr}, ${contentHashExpr}
-					 FROM session_transcripts
-					 WHERE agent_id = ? AND session_key IN (${placeholders})
-					 ORDER BY CASE WHEN session_key = ? THEN 0 ELSE 1 END, ${seenExpr} DESC
-					 LIMIT 1`,
-				)
-				.get(agentId, ...aliases, sessionKey) as
-				| {
-						session_key: string;
-						agent_id: string;
-						content: string;
-						harness: string | null;
-						project: string | null;
-						created_at: string;
-						updated_at?: string | null;
-						completed_at?: string | null;
-						content_hash?: string | null;
-				  }
-				| undefined;
-			if (!row) return undefined;
-			return {
-				sessionKey: row.session_key,
-				agentId: row.agent_id,
-				content: row.content,
-				harness: row.harness,
-				project: row.project,
-				createdAt: row.created_at,
-				updatedAt: row.updated_at ?? null,
-				completedAt: row.completed_at ?? null,
-				contentHash: row.content_hash ?? null,
-			};
-		}, "db:transcript.info.read");
-	} catch {
-		return undefined;
-	}
-}
 
 export async function getStoredSessionTranscriptInfoStrictAsync(
 	sessionKey: string,
@@ -1907,34 +1861,31 @@ export async function getStoredSessionTranscriptInfoStrictAsync(
 ): Promise<StoredTranscriptInfo | undefined> {
 	if (sessionKey.trim().length === 0 || agentId.trim().length === 0) return undefined;
 	const owner = await getDbOwnerForAccessor(accessor);
-	const reader = await openStoredTranscriptReader(
-		owner,
-		agentId,
-		sessionKey,
-		signal,
-		canonicalizeTranscriptLookup(sessionKey),
-	);
-	if (!reader) return undefined;
-	const { metadata, page } = reader;
-	const parts: string[] = [];
-	if (includeContent) {
-		const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-		for await (const bytes of readTranscriptPages(page, "forward", metadata.pin.bytes)) {
-			parts.push(decoder.decode(bytes, { stream: true }));
-		}
-		parts.push(decoder.decode());
-	}
-	return {
-		sessionKey: metadata.pin.scope.sessionKey,
-		agentId,
-		content: parts.join(""),
-		harness: metadata.harness,
-		project: metadata.project,
-		createdAt: metadata.createdAt,
-		updatedAt: metadata.updatedAt,
-		completedAt: metadata.completedAt,
-		contentHash: metadata.changeMarker,
-	};
+	return await retryTranscriptRead(async () => {
+		const reader = await openStoredTranscriptReader(
+			owner,
+			agentId,
+			sessionKey,
+			signal,
+			canonicalizeTranscriptLookup(sessionKey),
+		);
+		if (!reader) return undefined;
+		const { metadata, page } = reader;
+		return {
+			sessionKey: metadata.pin.scope.sessionKey,
+			agentId,
+			content: includeContent
+				? await transcriptPagesText(readTranscriptPages(page, "forward", metadata.pin.bytes))
+				: "",
+			contentBytes: metadata.pin.bytes,
+			harness: metadata.harness,
+			project: metadata.project,
+			createdAt: metadata.createdAt,
+			updatedAt: metadata.updatedAt,
+			completedAt: metadata.completedAt,
+			contentHash: metadata.changeMarker,
+		};
+	});
 }
 
 export interface StoredSessionRef {
@@ -1984,7 +1935,7 @@ export async function readStoredSessionScopesAsync(
 			readonly seen: string;
 		}>(
 			owner,
-			`SELECT agent_id, session_key, project, length(trim(content)) > 0 AS has_evidence, ${seenExpr} AS seen
+			`SELECT agent_id, session_key, project, ${transcriptFilledSql("session_transcripts")} AS has_evidence, ${seenExpr} AS seen
 			 FROM session_transcripts
 			 WHERE ${lookups.map(() => "(agent_id = ? AND session_key = ?)").join(" OR ")}`,
 			lookups.flat(),
@@ -2026,35 +1977,7 @@ export async function getStoredSessionTranscriptInfoAsync(
 	try {
 		return await getStoredSessionTranscriptInfoStrictAsync(sessionKey, agentId, accessor, signal, includeContent);
 	} catch (error) {
-		if (signal?.aborted) throw error;
-		return undefined;
-	}
-}
-
-export function getSessionTranscriptContent(
-	sessionKey: string,
-	agentId: string,
-	project: string | undefined,
-): string | undefined {
-	if (!tableExists("session_transcripts")) return undefined;
-	const aliases = [...new Set([sessionKey, canonicalizeTranscriptLookup(sessionKey)])];
-	const placeholders = aliases.map(() => "?").join(", ");
-	try {
-		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-		return getDbAccessor().withReadDb((db: ReadDb) => {
-			const row = db
-				.prepare(
-					`SELECT content FROM session_transcripts
-					 WHERE agent_id = ? AND session_key IN (${placeholders})${project === undefined ? "" : " AND project = ?"}
-					 ORDER BY CASE WHEN session_key = ? THEN 0 ELSE 1 END, ${hasUpdatedAt() ? "COALESCE(updated_at, created_at)" : "created_at"} DESC
-					 LIMIT 1`,
-				)
-				.get(agentId, ...aliases, ...(project === undefined ? [] : [project]), sessionKey) as
-				| { content: string }
-				| undefined;
-			return row?.content;
-		}, "db:transcript.content.read");
-	} catch {
+		if (signal?.aborted || error instanceof TranscriptReadChanged) throw error;
 		return undefined;
 	}
 }
@@ -2064,7 +1987,6 @@ export interface StaleLiveSession {
 	agentId: string;
 	harness: string | null;
 	project: string | null;
-	content: string;
 	lastActivityAt: string;
 }
 export function findStaleLiveSessions(staleOlderThanMs: number, limit = 50): StaleLiveSession[] {
@@ -2077,12 +1999,12 @@ export function findStaleLiveSessions(staleOlderThanMs: number, limit = 50): Sta
 		return getDbAccessor().withReadDb((db: ReadDb) => {
 			const rows = db
 				.prepare(
-					`SELECT session_key, agent_id, harness, project, content, ${lastActivity} AS last_activity
-					 FROM session_transcripts
-					 WHERE ${lastActivity} < ?
-					   AND completed_at IS NULL
-					   AND length(content) > 0
-					 ORDER BY ${lastActivity} ASC
+					`SELECT t.session_key, t.agent_id, t.harness, t.project, t.${lastActivity} AS last_activity
+					 FROM session_transcripts t
+					 WHERE t.${lastActivity} < ?
+					   AND t.completed_at IS NULL
+					   AND ${transcriptBytesSql("t")} > 0
+					 ORDER BY t.${lastActivity} ASC
 					 LIMIT ?`,
 				)
 				.all(cutoff, limit) as Array<{
@@ -2090,7 +2012,6 @@ export function findStaleLiveSessions(staleOlderThanMs: number, limit = 50): Sta
 				agent_id: string;
 				harness: string | null;
 				project: string | null;
-				content: string;
 				last_activity: string;
 			}>;
 			return rows.map((row) => ({
@@ -2098,7 +2019,6 @@ export function findStaleLiveSessions(staleOlderThanMs: number, limit = 50): Sta
 				agentId: row.agent_id,
 				harness: row.harness,
 				project: row.project,
-				content: row.content,
 				lastActivityAt: row.last_activity,
 			}));
 		}, "db:transcript.stale.list");

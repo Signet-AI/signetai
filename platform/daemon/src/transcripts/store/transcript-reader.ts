@@ -2,8 +2,15 @@ import { createHash } from "node:crypto";
 import { prepareTypedStatement } from "../../db/owner/accessor";
 import type { DbOwnerClient } from "../../db/owner/client";
 import { dbOwnerReadTranscript } from "../../db/owner/runtime";
-import { BATCH_BYTES } from "./turn-parts";
-import { type PartKey, readTranscriptPage, seekTranscriptByte, type TurnDb, type TurnScope } from "./turn-rows";
+import { BATCH_BYTES, PART_MIN_BYTES } from "./turn-parts";
+import {
+	type PartKey,
+	readTranscriptPage,
+	seekTranscriptByte,
+	type TurnDb,
+	type TurnScope,
+	visibleTurnSql,
+} from "./turn-rows";
 
 type Head = {
 	rowid: number;
@@ -50,6 +57,54 @@ type Page = { readonly bytes: Uint8Array; readonly cursor: PageCursor | null };
 
 export class TranscriptReadChanged extends Error {}
 
+const BLANK =
+	"char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
+
+function visibleParts(head: string, part: string): string {
+	return `session_transcript_turns ${part} WHERE ${part}.agent_id=${head}.agent_id AND ${part}.session_key=${head}.session_key AND ${visibleTurnSql(`${part}.`, `${head}.turn_revision`, `${head}.turn_canceled`)}`;
+}
+
+export function transcriptReadableSql(head: string): string {
+	return `${head}.turn_storage IN (0,1)`;
+}
+
+export function transcriptBytesSql(head: string): string {
+	return `CASE ${head}.turn_storage WHEN 0 THEN octet_length(${head}.content) WHEN 1 THEN ${head}.content_bytes END`;
+}
+
+export function transcriptFilledSql(head: string): string {
+	return `CASE ${head}.turn_storage WHEN 0 THEN trim(${head}.content,${BLANK})<>'' WHEN 1 THEN EXISTS(SELECT 1 FROM ${visibleParts(head, "turn_part")} AND trim(turn_part.content,${BLANK})<>'') ELSE 0 END`;
+}
+
+export function transcriptTextSql(head: string): string {
+	return `CASE ${head}.turn_storage WHEN 0 THEN ${head}.content WHEN 1 THEN COALESCE((SELECT CAST(substr(CAST(group_concat(turn_part.content,'' ORDER BY turn_part.position,turn_part.part) AS BLOB),2) AS TEXT) FROM ${visibleParts(head, "turn_part")}),'') END`;
+}
+
+export function transcriptRangeSql(head: string, offset: string, length: string): string {
+	return `CASE ${head}.turn_storage WHEN 0 THEN substr(CAST(${head}.content AS BLOB),(${offset})+1,${length}) WHEN 1 THEN COALESCE((SELECT substr(CAST(group_concat(turn_body.content,'' ORDER BY turn_size.first) AS BLOB),(${offset})+2-MIN(turn_size.first),${length}) FROM (SELECT turn_part.id,octet_length(turn_part.content) AS bytes,SUM(octet_length(turn_part.content)) OVER (ORDER BY turn_part.position,turn_part.part)-octet_length(turn_part.content) AS first FROM ${visibleParts(head, "turn_part")}) turn_size JOIN session_transcript_turns turn_body ON turn_body.id=turn_size.id WHERE turn_size.first<(${offset})+1+(${length}) AND turn_size.first+turn_size.bytes>(${offset})+1),x'') END`;
+}
+
+export function transcriptTailSql(head: string, length: string): string {
+	return transcriptRangeSql(head, `MAX(0,(${transcriptBytesSql(head)})-(${length}))`, length);
+}
+
+export function transcriptMatchSql(head: string): string {
+	const rest = `CASE WHEN octet_length(turn_part.content)>=${PART_MIN_BYTES} THEN COALESCE((SELECT turn_rest.content FROM ${visibleParts(head, "turn_rest")} AND turn_rest.position=turn_part.position AND turn_rest.part=turn_part.part+1),'') ELSE '' END`;
+	return `EXISTS(SELECT 1 FROM (SELECT ? AS pattern) term WHERE CASE ${head}.turn_storage WHEN 0 THEN ${head}.content LIKE term.pattern ESCAPE '\\' WHEN 1 THEN EXISTS(SELECT 1 FROM ${visibleParts(head, "turn_part")} AND turn_part.content||${rest} LIKE term.pattern ESCAPE '\\') ELSE 0 END)`;
+}
+
+export function readTranscriptPrefix(
+	db: Pick<TurnDb, "prepare">,
+	agentId: string,
+	sessionKey: string,
+	bytes: number,
+): Uint8Array | undefined {
+	return prepareTypedStatement<{ body: Uint8Array }>(
+		db,
+		`SELECT ${transcriptRangeSql("t", "0", "wanted.bytes")} AS body FROM session_transcripts t CROSS JOIN (SELECT ? AS bytes) wanted WHERE t.agent_id=? AND t.session_key=? AND ${transcriptReadableSql("t")}`,
+	).get(bytes, agentId, sessionKey)?.body;
+}
+
 export function isTranscriptReadDb(db: Pick<TurnDb, "prepare">): db is TurnDb {
 	return "transaction" in db && typeof db.transaction === "function";
 }
@@ -65,7 +120,7 @@ export function readTranscriptMetadata(
 		db,
 		`SELECT t.rowid,t.agent_id,t.session_key,t.compartment_id,t.project,t.source_id,t.harness,t.created_at,
 		 t.updated_at,t.completed_at,t.content_hash,t.turn_storage,t.turn_revision,
-		 CASE t.turn_storage WHEN 0 THEN octet_length(t.content) ELSE t.content_bytes END AS bytes,
+		 ${transcriptBytesSql("t")} AS bytes,
 		 COALESCE(d.generation,0) AS generation,COALESCE(d.blocked,0) AS blocked
 		 FROM session_transcripts t LEFT JOIN session_transcript_deletions d USING (agent_id,session_key)
 		 WHERE t.agent_id=? AND t.session_key IN (?,?) ORDER BY t.session_key=? DESC LIMIT 1`,
@@ -234,6 +289,18 @@ export async function openStoredTranscriptReader(
 	return { metadata: result.metadata, page: transcriptPageReader(read, result.metadata.pin) };
 }
 
+const READ_ATTEMPTS = 3;
+
+export async function retryTranscriptRead<T>(read: () => Promise<T>): Promise<T> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await read();
+		} catch (error) {
+			if (!(error instanceof TranscriptReadChanged) || attempt === READ_ATTEMPTS) throw error;
+		}
+	}
+}
+
 export async function* readTranscriptPages(
 	read: (direction: Direction, limit: number, cursor: PageCursor | null) => Promise<Page>,
 	direction: Direction,
@@ -265,6 +332,14 @@ export async function transcriptEndsWith(
 		if (Buffer.compare(bytes, desired.subarray(offset, offset + bytes.byteLength)) !== 0) return false;
 	}
 	return true;
+}
+
+export async function transcriptPagesText(pages: AsyncIterable<Uint8Array>): Promise<string> {
+	const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+	const parts: string[] = [];
+	for await (const page of pages) parts.push(decoder.decode(page, { stream: true }));
+	parts.push(decoder.decode());
+	return parts.join("");
 }
 
 export async function transcriptPagesHash(pages: AsyncIterable<Uint8Array>): Promise<string> {

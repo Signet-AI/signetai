@@ -20,7 +20,7 @@ export const now = "2026-12-28T00:00:00.000Z";
 export const scope: TurnScope = { agentId: "alice", sessionKey: "same", compartmentId: null };
 export const P = snapshotTurns;
 
-export function fixture(path = ":memory:", seed = true) {
+export function fixture(path = ":memory:", seed = true, target = scope) {
 	const handle = open(path, { networkFilesystem: false, now });
 	const db = handle.connection();
 	const sql: { query: string; args: unknown[] }[] = [];
@@ -58,7 +58,7 @@ export function fixture(path = ":memory:", seed = true) {
 			"INSERT OR IGNORE INTO session_transcripts(agent_id,session_key,content,created_at,turn_storage) VALUES('alice','same','','2026-12-28',1),('bob','same','','2026-12-28',1)",
 		);
 	function head() {
-		const head = readTurnHead(owner, scope);
+		const head = readTurnHead(owner, target);
 		if (!head) throw new Error("Head missing");
 		return head;
 	}
@@ -66,7 +66,7 @@ export function fixture(path = ":memory:", seed = true) {
 		const buffers: Uint8Array[] = [];
 		let cursor: ReturnType<typeof readTranscriptPage>["cursor"] = null;
 		do {
-			const page = readTranscriptPage(owner, scope, revision, "forward", 1048576, cursor);
+			const page = readTranscriptPage(owner, target, revision, "forward", 1048576, cursor);
 			buffers.push(page.bytes);
 			cursor = page.cursor;
 		} while (cursor);
@@ -76,7 +76,7 @@ export function fixture(path = ":memory:", seed = true) {
 		const rows: TurnKey[] = [];
 		let after = null;
 		for (;;) {
-			const page = readTurnKeys(owner, scope, revision, after);
+			const page = readTurnKeys(owner, target, revision, after);
 			rows.push(...page);
 			const last = page.at(-1);
 			if (!last || page.length < BATCH_ROWS) return rows;
@@ -87,7 +87,7 @@ export function fixture(path = ":memory:", seed = true) {
 		const rows: StoredPart[] = [];
 		let after = null;
 		for (;;) {
-			const page = readTurnParts(owner, scope, revision, after);
+			const page = readTurnParts(owner, target, revision, after);
 			rows.push(...page);
 			const last = page.at(-1);
 			if (!last || page.length < BATCH_ROWS) return rows;
@@ -97,8 +97,8 @@ export function fixture(path = ":memory:", seed = true) {
 	function prepare(snapshot: string) {
 		const current = head();
 		const revision = current.turn_revision;
-		const stage = beginTurnStage(owner, scope, revision);
-		while (cleanTurnRows(owner, scope, stage)) {}
+		const stage = beginTurnStage(owner, target, revision);
+		while (cleanTurnRows(owner, target, stage)) {}
 		const prior = keys(revision);
 		const fast = planTurnSnapshot(prior, current.content_bytes, snapshot);
 		const plan =
@@ -110,9 +110,9 @@ export function fixture(path = ":memory:", seed = true) {
 	}
 	function merge(snapshot: string) {
 		const { stage, plan } = prepare(snapshot);
-		for (const [i, batch] of plan.batches.entries()) stageTurnBatch(owner, scope, stage, batch, i, now);
-		publishTurnStage(owner, scope, stage, plan, now);
-		while (cleanTurnRows(owner, scope)) {}
+		for (const [i, batch] of plan.batches.entries()) stageTurnBatch(owner, target, stage, batch, i, now);
+		publishTurnStage(owner, target, stage, plan, now);
+		while (cleanTurnRows(owner, target)) {}
 		return plan;
 	}
 	return { handle, db, owner, head, render, keys, parts, prepare, merge, sql };

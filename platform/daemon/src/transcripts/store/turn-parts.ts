@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { TranscriptTurn } from "./jsonl";
 
 export const PART_BYTES = 64 * 1024;
-const PART_MIN_BYTES = PART_BYTES / 2;
+export const PART_MIN_BYTES = PART_BYTES / 2;
 export const BATCH_BYTES = 1024 * 1024;
 export const BATCH_ROWS = 24;
 export const LIVE_BYTES = Math.floor(BATCH_ROWS / 2) * PART_MIN_BYTES;

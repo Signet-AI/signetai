@@ -206,7 +206,6 @@
 	"platform/daemon/src/recall/search/shard-catalogue.test.ts": 5,
 	"platform/daemon/src/recall/search/similar-admission.test.ts": 6,
 	"platform/daemon/src/recall/search/transcript-prefetch.test.ts": 33,
-	"platform/daemon/src/recall/temporal/expand.test.ts": 7,
 	"platform/daemon/src/recall/temporal/recall.test.ts": 9,
 	"platform/daemon/src/recall/temporal/summary-api.test.ts": 7,
 	"platform/daemon/src/runtime/logging/logger.test.ts": 6,

@@ -1,7 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { SOURCE_CHUNK_SOURCE_TYPE, type SignetSourceEntry } from "@signet/core";
 import { dbOwnerSourceSnapshotImport } from "../../db/owner/runtime";
-import { getDbAccessor } from "../../db/owner/accessor";
 import type { WriteDb } from "../../db/owner/accessor";
 import type { DbOwnerSourceSnapshotImport } from "../../db/owner/protocol";
 import { syncVecDeleteByEmbeddingIds } from "../../db/owner/helpers";
@@ -57,13 +56,6 @@ export interface SourceSnapshot {
 	};
 }
 
-export interface ExportSourceSnapshotOptions {
-	readonly scoped?: boolean;
-	readonly source: SignetSourceEntry;
-	readonly agentId: string;
-	readonly includeLocalDiscord?: boolean;
-}
-
 export interface ImportSourceSnapshotOptions {
 	readonly author?: import("../../auth/audit-owner").WriteAuthor;
 	readonly source: SignetSourceEntry;
@@ -79,88 +71,6 @@ export type ImportSourceSnapshotResult =
 			readonly skipped: { readonly localDiscordArtifacts: number };
 	  }
 	| { readonly ok: false; readonly error: string };
-
-interface ArtifactRow {
-	readonly author_user_id?: string | null;
-	readonly agent_id?: string;
-	readonly source_path: string;
-	readonly source_sha256: string;
-	readonly source_kind: string;
-	readonly session_id: string;
-	readonly session_key: string | null;
-	readonly session_token: string;
-	readonly project: string | null;
-	readonly harness: string | null;
-	readonly captured_at: string;
-	readonly started_at: string | null;
-	readonly ended_at: string | null;
-	readonly manifest_path: string | null;
-	readonly source_node_id: string | null;
-	readonly memory_sentence: string | null;
-	readonly memory_sentence_quality: string | null;
-	readonly content: string;
-	readonly updated_at: string;
-	readonly source_mtime_ms: number | null;
-	readonly source_id: string;
-	readonly source_root: string | null;
-	readonly source_external_id: string | null;
-	readonly source_parent_path: string | null;
-	readonly source_meta_json: string | null;
-}
-
-export function exportSourceSnapshot(options: ExportSourceSnapshotOptions): SourceSnapshot {
-	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withReadDb migration site
-	return getDbAccessor().withReadDb(
-		(db: import("../../db/owner/accessor").ReadDb) => exportSourceSnapshotInDb(db, options),
-		"db:sources.snapshot.export.read",
-	);
-}
-export function exportSourceSnapshotInDb(
-	db: import("../../db/owner/accessor").ReadDb,
-	options: ExportSourceSnapshotOptions,
-): SourceSnapshot {
-	const includeLocalDiscord = options.includeLocalDiscord === true;
-	let skippedLocal = 0;
-	const rows = db
-		.prepare(
-			`SELECT agent_id, author_user_id, source_path, source_sha256, source_kind, session_id,
-					        session_key, session_token, project, harness, captured_at,
-					        started_at, ended_at, manifest_path, source_node_id,
-					        memory_sentence, memory_sentence_quality, content,
-					        updated_at, source_mtime_ms, source_id, source_root,
-					        source_external_id, source_parent_path, source_meta_json
-					   FROM memory_artifacts
-					  WHERE ${options.scoped ? "? IS NOT NULL" : "agent_id = ?"}
-					    AND source_id = ?
-					    AND COALESCE(is_deleted, 0) = 0
-					  ORDER BY source_path ASC,agent_id${options.scoped ? " LIMIT 1001" : ""}`,
-		)
-		.all(options.agentId, options.source.id) as ArtifactRow[];
-	if (options.scoped && rows.length > 1000)
-		throw new Error("Source snapshot exceeds the 1000-artifact admission limit");
-	const artifacts = rows.flatMap((row) => {
-		const artifact = artifactFromRow(row);
-		if (!includeLocalDiscord && isLocalDiscordArtifact(artifact)) {
-			skippedLocal++;
-			return [];
-		}
-		return [artifact];
-	});
-
-	return {
-		version: SOURCE_SNAPSHOT_VERSION,
-		exportedAt: new Date().toISOString(),
-		source: {
-			id: options.source.id,
-			kind: options.source.kind,
-			name: options.source.name,
-			root: options.source.root,
-		},
-		agentId: options.agentId,
-		artifacts,
-		skipped: { localDiscordArtifacts: skippedLocal },
-	};
-}
 
 export async function importSourceSnapshot(options: ImportSourceSnapshotOptions): Promise<ImportSourceSnapshotResult> {
 	const snapshot = parseSourceSnapshot(options.snapshot);
@@ -447,36 +357,6 @@ function sourceArtifactDisplayName(artifact: SourceSnapshotArtifact): string | u
 		return undefined;
 	}
 	return undefined;
-}
-
-function artifactFromRow(row: ArtifactRow): SourceSnapshotArtifact {
-	return {
-		authorUserId: row.author_user_id ?? null,
-		agentId: row.agent_id,
-		sourcePath: row.source_path,
-		sourceSha256: row.source_sha256,
-		sourceKind: row.source_kind,
-		sessionId: row.session_id,
-		sessionKey: row.session_key,
-		sessionToken: row.session_token,
-		project: row.project,
-		harness: row.harness,
-		capturedAt: row.captured_at,
-		startedAt: row.started_at,
-		endedAt: row.ended_at,
-		manifestPath: row.manifest_path,
-		sourceNodeId: row.source_node_id,
-		memorySentence: row.memory_sentence,
-		memorySentenceQuality: row.memory_sentence_quality,
-		content: row.content,
-		updatedAt: row.updated_at,
-		sourceMtimeMs: row.source_mtime_ms,
-		sourceId: row.source_id,
-		sourceRoot: row.source_root,
-		sourceExternalId: row.source_external_id,
-		sourceParentPath: row.source_parent_path,
-		sourceMetaJson: row.source_meta_json,
-	};
 }
 
 function parseSourceSnapshot(value: unknown): { ok: true; value: SourceSnapshot } | { ok: false; error: string } {

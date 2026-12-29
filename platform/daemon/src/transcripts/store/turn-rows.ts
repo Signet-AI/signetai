@@ -39,7 +39,10 @@ type Stage = { revision: number; token: string };
 const stageProgress = (value: string | null) => Number(value?.split(":")[1]);
 const KEY = "agent_id=? AND session_key=?";
 const SCOPE = `${KEY} AND compartment_id IS ?`;
-const VISIBLE = "revision<=? AND revision<>? AND (retired IS NULL OR retired>? OR retired=?)";
+export function visibleTurnSql(part: string, revision: string, canceled: string): string {
+	return `${part}revision<=${revision} AND ${part}revision<>${canceled} AND (${part}retired IS NULL OR ${part}retired>${revision} OR ${part}retired=${canceled})`;
+}
+const VISIBLE = visibleTurnSql("", "?", "?");
 
 export class StaleTranscriptWrite extends Error {}
 
