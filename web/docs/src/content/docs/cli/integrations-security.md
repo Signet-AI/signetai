@@ -212,7 +212,7 @@ Manages the agent [skills](/skills/) in the workspace's `skills/` directory.
 | Command | What it does |
 |---|---|
 | `signet skill list` | List installed skills. |
-| `signet skill install <source>` | Install a skill from `owner/repo` or an id from `signet skill search`. A failed install exits with a nonzero status. If the CLI stops waiting for a local daemon, it also exits nonzero and says the result is unknown: check `signet skill list`. Against a signed-in organization, it reports a request timeout instead. |
+| `signet skill install <source>` | Install a skill from `owner/repo` or an id from `signet skill search` into the workspace in use. Needs the running daemon, and prints each skill's path. A failed install exits with a nonzero status. If the CLI stops waiting for the daemon, it also exits nonzero and says the result is unknown: check `signet skill list`. While you are signed in to a remote organization, `signet skill` commands refuse: run them on the instance host, or pass `--local` to use this machine's daemon. |
 | `signet skill uninstall <name>` | Remove a skill. `remove` is an alias. |
 | `signet skill search <query>` | Search the running daemon's skills catalog (bundled Signet skills, skills.sh, and the 500 most downloaded ClawHub skills). Pass a result's id to `signet skill install`. A skills.sh result that is not from an `owner/repo` source is listed as not installable. |
 | `signet skill show <name>` | Print an installed skill's `SKILL.md`. |

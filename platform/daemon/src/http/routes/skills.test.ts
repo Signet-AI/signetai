@@ -23,7 +23,6 @@ import {
 	readCatalogResponseText,
 	validateClawhubZipEntryMetadata,
 	validateExtractedSkillTree,
-	withClawhubInstallLock,
 } from "./skills";
 
 describe("repo skills frontmatter", () => {
@@ -673,11 +672,13 @@ This is a test skill.`,
 });
 
 describe("install command args", () => {
+	const PLACEMENT = ["--project", "--agent", "universal", "--copy", "--yes"];
+
 	it("constructs --skill flag for repo sources", () => {
 		expect(buildSkillInstallPlan("web-search", "Signet-AI/signetai")).toEqual({
 			kind: "skills-cli",
 			pkg: "Signet-AI/signetai",
-			args: ["add", "Signet-AI/signetai", "--global", "--yes", "--skill", "web-search"],
+			args: ["add", "Signet-AI/signetai", ...PLACEMENT, "--skill", "web-search"],
 		});
 	});
 
@@ -685,7 +686,7 @@ describe("install command args", () => {
 		expect(buildSkillInstallPlan("browser-use", "browser-use")).toEqual({
 			kind: "skills-cli",
 			pkg: "browser-use",
-			args: ["add", "browser-use", "--global", "--yes"],
+			args: ["add", "browser-use", ...PLACEMENT],
 		});
 	});
 
@@ -700,7 +701,7 @@ describe("install command args", () => {
 		expect(buildSkillInstallPlan("web-search", "inference-skills/skills@web-search")).toEqual({
 			kind: "skills-cli",
 			pkg: "inference-skills/skills@web-search",
-			args: ["add", "inference-skills/skills@web-search", "--global", "--yes"],
+			args: ["add", "inference-skills/skills@web-search", ...PLACEMENT],
 		});
 	});
 });
@@ -712,13 +713,13 @@ describe("ClawHub skill archive validation", () => {
 		rmSync(tmpRoot, { recursive: true, force: true });
 	});
 
-	it("accepts regular files and directories", () => {
+	it("accepts regular files and directories", async () => {
 		const root = join(tmpRoot, "valid");
 		mkdirSync(join(root, "references"), { recursive: true });
 		writeFileSync(join(root, "SKILL.md"), "# Valid\n");
 		writeFileSync(join(root, "references", "README.md"), "# Reference\n");
 
-		expect(validateExtractedSkillTree(root)).toEqual({ ok: true });
+		expect(await validateExtractedSkillTree(root)).toEqual({ ok: true });
 	});
 
 	it("accepts regular file metadata before extraction", () => {
@@ -772,45 +773,16 @@ describe("ClawHub skill archive validation", () => {
 		).toEqual({ ok: false, error: "ClawHub zip entry is too large" });
 	});
 
-	it("rejects symbolic links before copying into the skills directory", () => {
+	it("rejects symbolic links before copying into the skills directory", async () => {
 		const root = join(tmpRoot, "symlink");
 		mkdirSync(root, { recursive: true });
 		writeFileSync(join(root, "target.md"), "# Target\n");
 		symlinkSync("target.md", join(root, "SKILL.md"));
 
-		expect(validateExtractedSkillTree(root)).toEqual({
+		expect(await validateExtractedSkillTree(root)).toEqual({
 			ok: false,
-			error: "ClawHub package root SKILL.md must be a regular file",
+			error: "Skill package root SKILL.md must be a regular file",
 		});
-	});
-
-	it("serializes concurrent installs for the same ClawHub slug", async () => {
-		const order: string[] = [];
-		let releaseFirst: (() => void) | undefined;
-		let markFirstStarted: (() => void) | undefined;
-		const firstStarted = new Promise<void>((resolve) => {
-			markFirstStarted = resolve;
-		});
-		const firstCanFinish = new Promise<void>((resolve) => {
-			releaseFirst = resolve;
-		});
-
-		const first = withClawhubInstallLock("demo", async () => {
-			order.push("first:start");
-			markFirstStarted?.();
-			await firstCanFinish;
-			order.push("first:end");
-		});
-		const second = withClawhubInstallLock("demo", async () => {
-			order.push("second:start");
-			order.push("second:end");
-		});
-
-		await firstStarted;
-		expect(order).toEqual(["first:start"]);
-		releaseFirst?.();
-		await Promise.all([first, second]);
-		expect(order).toEqual(["first:start", "first:end", "second:start", "second:end"]);
 	});
 });
 
@@ -923,6 +895,27 @@ describe("skills catalog availability", () => {
 	});
 });
 
+function fakeSkillsRunner(calls: string, exit = "exit 0"): string {
+	return `#!/bin/sh
+[ "$1" = --version ] && exit 0
+echo "$@" >> "${calls}"
+base="$PWD"
+case " $* " in *" --global "*) base="$HOME" ;; esac
+for name in \${SKILLS_FIXTURE-web-search}; do
+	if [ "$name" = plainfile ]; then echo x > "$base/.agents/skills/$name"; continue; fi
+	if [ "$name" = linked ]; then ln -s real "$base/.agents/skills/$name"; continue; fi
+	mkdir -p "$base/.agents/skills/$name"
+	[ "$name" = broken ] || printf -- '---\\ndescription: d\\n---\\n' > "$base/.agents/skills/$name/SKILL.md"
+done
+${exit}
+`;
+}
+
+function restoreEnv(name: string, value: string | undefined): void {
+	if (value === undefined) Reflect.deleteProperty(process.env, name);
+	else process.env[name] = value;
+}
+
 const ONE_FILE_ZIP =
 	"UEsDBBQAAAAAAAAAIVy1KAjrDwAAAA8AAAAIAAAAU0tJTEwubWQjIEZyb20gQ2xhd0h1YgpQSwECFAMUAAAAAAAAACFctSgI6w8AAAAPAAAACAAAAAAAAAAAAAAApIEAAAAAU0tJTEwubWRQSwUGAAAAAAEAAQA2AAAANQAAAAAA";
 
@@ -931,17 +924,24 @@ describe("installing an id that skill search prints", () => {
 	mountSkillsRoutes(app);
 	const originalFetch = globalThis.fetch;
 	const originalPath = process.env.PATH;
+	const originalHome = process.env.HOME;
+	const originalWorkspace = process.env.SIGNET_PATH;
 	const root = join(tmpdir(), `signet-skills-runner-${process.pid}`);
 	const calls = join(root, "calls");
 
 	beforeEach(() => {
 		mkdirSync(root, { recursive: true });
 		for (const name of ["npm", "pnpm", "yarn", "bun", "bunx"]) {
-			writeFileSync(join(root, name), `#!/bin/sh\n[ "$1" = --version ] || echo "$@" >> "${calls}"\n`, { mode: 0o755 });
+			writeFileSync(join(root, name), fakeSkillsRunner(calls), { mode: 0o755 });
 		}
 		process.env.PATH = `${root}:${originalPath}`;
+		process.env.HOME = join(root, "home");
+		process.env.SIGNET_PATH = join(root, "workspace");
 	});
 	afterEach(() => {
+		restoreEnv("HOME", originalHome);
+		restoreEnv("SIGNET_PATH", originalWorkspace);
+		delete process.env.SKILLS_FIXTURE;
 		process.env.PATH = originalPath;
 		globalThis.fetch = originalFetch;
 		rmSync(root, { recursive: true, force: true });
@@ -962,8 +962,126 @@ describe("installing an id that skill search prints", () => {
 		const res = await install(name, source);
 
 		expect(res.status).toBe(200);
-		expect(readFileSync(calls, "utf8").trim()).toEndWith(`skills add ${source} --global --yes`);
+		expect(readFileSync(calls, "utf8").trim()).toEndWith(
+			`skills add ${source} --project --agent universal --copy --yes`,
+		);
 		expect(readFileSync(calls, "utf8").trim().split("\n")).toHaveLength(1);
+	});
+
+	const workspaceSkills = () => join(root, "workspace", "skills");
+	const workspaceEntries = () => (existsSync(workspaceSkills()) ? readdirSync(workspaceSkills()).sort() : []);
+	const listed = async () =>
+		((await (await app.request("/api/skills")).json()) as { skills: Array<{ name: string }> }).skills
+			.map((skill) => skill.name)
+			.sort();
+
+	it.skipIf(process.platform === "win32")(
+		"installs every skill of a repository into the workspace and removes them from it",
+		async () => {
+			process.env.SKILLS_FIXTURE = "alpha beta";
+
+			const res = await install("acme/skills", "acme/skills");
+
+			expect(await res.json()).toMatchObject({
+				success: true,
+				paths: [join(workspaceSkills(), "alpha"), join(workspaceSkills(), "beta")],
+			});
+			expect(workspaceEntries()).toEqual(["alpha", "beta"]);
+			expect(await listed()).toEqual(["alpha", "beta"]);
+			expect(existsSync(join(root, "home", ".agents"))).toBe(false);
+			expect((await app.request("/api/skills/alpha", { method: "DELETE" })).status).toBe(200);
+			expect(await listed()).toEqual(["beta"]);
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"refuses the whole repository when one of its skill names is taken",
+		async () => {
+			process.env.SKILLS_FIXTURE = "alpha beta";
+			mkdirSync(join(workspaceSkills(), "beta"), { recursive: true });
+			writeFileSync(join(workspaceSkills(), "beta", "SKILL.md"), "# Mine\n");
+
+			const res = await install("acme/skills", "acme/skills");
+
+			expect(res.status).toBe(500);
+			expect(await res.json()).toEqual({
+				success: false,
+				error: "A skill named beta is already installed. Remove it first: signet skill uninstall beta",
+			});
+			expect(workspaceEntries()).toEqual(["beta"]);
+			expect(readFileSync(join(workspaceSkills(), "beta", "SKILL.md"), "utf8")).toBe("# Mine\n");
+		},
+	);
+
+	it.skipIf(process.platform === "win32").each([
+		["alpha two..dots", "two..dots"],
+		["alpha .hidden", ".hidden"],
+		["alpha a\\b", "a\\b"],
+		["real linked", "linked is not a folder"],
+		["alpha plainfile", "plainfile is not a folder"],
+	])("refuses the whole batch %s before placing anything", async (fixture, named) => {
+		process.env.SKILLS_FIXTURE = fixture;
+
+		const res = await install("acme/skills", "acme/skills");
+
+		expect(res.status).toBe(500);
+		expect(((await res.json()) as { error: string }).error).toContain(named);
+		expect(workspaceEntries()).toEqual([]);
+	});
+
+	it.skipIf(process.platform === "win32" || existsSync(tmpdir().toUpperCase()))(
+		"refuses two skills whose names differ only in letter case",
+		async () => {
+			process.env.SKILLS_FIXTURE = "Alpha alpha";
+
+			const res = await install("acme/skills", "acme/skills");
+
+			expect(res.status).toBe(500);
+			expect(((await res.json()) as { error: string }).error).toContain("two skills are named alpha");
+			expect(workspaceEntries()).toEqual([]);
+		},
+	);
+
+	it.skipIf(process.platform === "win32")("takes back what it placed when a later skill cannot be placed", async () => {
+		process.env.SKILLS_FIXTURE = "alpha beta zeta";
+		mkdirSync(workspaceSkills(), { recursive: true });
+		symlinkSync(join(root, "missing"), join(workspaceSkills(), "zeta"));
+
+		const res = await install("acme/skills", "acme/skills");
+
+		expect(res.status).toBe(500);
+		expect(workspaceEntries()).toEqual(["zeta"]);
+	});
+
+	it("applies one name rule to list, show and remove", async () => {
+		for (const name of ["kept", "two..dots", ".hidden"]) {
+			mkdirSync(join(workspaceSkills(), name), { recursive: true });
+			writeFileSync(join(workspaceSkills(), name, "SKILL.md"), "---\ndescription: d\n---\n");
+		}
+
+		expect(await listed()).toEqual(["kept"]);
+		for (const name of ["two..dots", ".hidden", "a\ntwo..dots"].map(encodeURIComponent)) {
+			expect((await app.request(`/api/skills/${name}`)).status).toBe(400);
+			expect((await app.request(`/api/skills/${name}`, { method: "DELETE" })).status).toBe(400);
+		}
+	});
+
+	it.skipIf(process.platform === "win32").each([
+		["the installer fails after writing", "alpha", "exit 1", ""],
+		["the installer writes nothing", "", "exit 0", "produced no skill"],
+		["one skill is not installable", "alpha broken", "exit 0", "SKILL.md"],
+	])("leaves the workspace untouched when %s", async (_name, fixture, exit, error) => {
+		process.env.SKILLS_FIXTURE = fixture;
+		writeFileSync(join(root, "npm"), fakeSkillsRunner(calls, exit), { mode: 0o755 });
+		for (const name of ["pnpm", "yarn", "bun", "bunx"]) {
+			writeFileSync(join(root, name), fakeSkillsRunner(calls, exit), { mode: 0o755 });
+		}
+
+		const res = await install("acme/skills", "acme/skills");
+
+		expect(res.status).toBe(500);
+		expect(((await res.json()) as { error: string }).error).toContain(error);
+		expect(workspaceEntries()).toEqual([]);
 	});
 
 	it("refuses a ClawHub id whose name is already installed and keeps the existing skill", async () => {

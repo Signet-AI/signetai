@@ -1,8 +1,6 @@
 import {
-	cpSync,
 	createWriteStream,
 	existsSync,
-	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -10,6 +8,7 @@ import {
 	renameSync,
 	rmSync,
 } from "node:fs";
+import { cp, lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -27,6 +26,7 @@ import { type DbAccessor, getDbAccessor } from "../../db/owner/accessor.js";
 import { logger } from "../../runtime/logging/logger.js";
 import { type EmbeddingConfig, loadMemoryConfig, readRuntimeConfig } from "../../config/memory-config.js";
 import { uninstallSkillNode } from "../../workers/skills/graph.js";
+import { isSkillName } from "../../workers/skills/names.js";
 import {
 	type ReconcilerDeps,
 	reconcileSkillFile,
@@ -230,7 +230,7 @@ export function listInstalledSkills() {
 	if (!existsSync(getSkillsDir())) return [];
 
 	return readdirSync(getSkillsDir(), { withFileTypes: true })
-		.filter((d) => d.isDirectory())
+		.filter((d) => d.isDirectory() && isSkillName(d.name))
 		.flatMap((d) => {
 			const skillMdPath = join(getSkillsDir(), d.name, "SKILL.md");
 			if (!existsSync(skillMdPath)) return [];
@@ -453,7 +453,7 @@ export function buildSkillInstallPlan(name: string, source?: string): SkillInsta
 	}
 
 	const pkg = source || name;
-	const args = ["add", pkg, "--global", "--yes"];
+	const args = ["add", pkg, "--project", "--agent", "universal", "--copy", "--yes"];
 	if (source && source !== name && /^[\w-]+\/[\w.-]+$/.test(source)) {
 		args.push("--skill", name);
 	}
@@ -505,30 +505,30 @@ export function validateClawhubZipEntryMetadata(
 	return { ok: false, error: "ClawHub zip contains unsupported entry types" };
 }
 
-export function validateExtractedSkillTree(root: string): { ok: true } | { ok: false; error: string } {
-	const skillMd = join(root, "SKILL.md");
-	if (!existsSync(skillMd)) {
-		return { ok: false, error: "ClawHub package did not contain a root SKILL.md" };
+export async function validateExtractedSkillTree(root: string): Promise<{ ok: true } | { ok: false; error: string }> {
+	const skillMd = await lstat(join(root, "SKILL.md")).catch(() => undefined);
+	if (!skillMd) {
+		return { ok: false, error: "Skill package did not contain a root SKILL.md" };
 	}
-	if (!lstatSync(skillMd).isFile()) {
-		return { ok: false, error: "ClawHub package root SKILL.md must be a regular file" };
+	if (!skillMd.isFile()) {
+		return { ok: false, error: "Skill package root SKILL.md must be a regular file" };
 	}
 
 	const stack = [root];
 	while (stack.length > 0) {
 		const dir = stack.pop();
 		if (!dir) continue;
-		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		for (const entry of await readdir(dir, { withFileTypes: true })) {
 			const path = join(dir, entry.name);
 			if (entry.isSymbolicLink()) {
-				return { ok: false, error: "ClawHub package contains symbolic links" };
+				return { ok: false, error: "Skill package contains symbolic links" };
 			}
 			if (entry.isDirectory()) {
 				stack.push(path);
 				continue;
 			}
 			if (!entry.isFile()) {
-				return { ok: false, error: "ClawHub package contains non-regular files" };
+				return { ok: false, error: "Skill package contains non-regular files" };
 			}
 		}
 	}
@@ -688,47 +688,119 @@ async function writeResponseBodyToFileWithLimit(
 	}
 }
 
-const clawhubInstallLocks = new Map<string, Promise<unknown>>();
+type SkillInstallResult = { success: true; output: string; paths: string[] } | { success: false; error: string };
 
-export async function withClawhubInstallLock<T>(slug: string, fn: () => Promise<T>): Promise<T> {
-	const prev = clawhubInstallLocks.get(slug) ?? Promise.resolve();
-	const next = prev.catch(() => undefined).then(fn);
-	clawhubInstallLocks.set(slug, next);
-	try {
-		return await next;
-	} finally {
-		if (clawhubInstallLocks.get(slug) === next) {
-			clawhubInstallLocks.delete(slug);
+async function placeSkills(sources: readonly { name: string; dir: string }[]): Promise<string[]> {
+	const seen = new Set<string>();
+	for (const source of sources) {
+		if (!isSkillName(source.name)) {
+			throw new Error(`Nothing was installed: Signet cannot manage a skill named ${source.name}`);
 		}
+		const folded = source.name.normalize("NFC").toLowerCase();
+		if (seen.has(folded)) {
+			throw new Error(`Nothing was installed: two skills are named ${folded} apart from letter case`);
+		}
+		seen.add(folded);
+		if (!(await lstat(source.dir)).isDirectory()) {
+			throw new Error(`Nothing was installed: ${source.name} is not a folder`);
+		}
+		const validation = await validateExtractedSkillTree(source.dir);
+		if (!validation.ok) throw new Error(validation.error);
 	}
-}
-
-function placeSkillDirectory(sourceDir: string, targetDir: string): void {
-	const name = basename(targetDir);
-	if (existsSync(targetDir)) {
-		throw new Error(`A skill named ${name} is already installed. Remove it first: signet skill uninstall ${name}`);
-	}
-	const stagingDir = join(dirname(targetDir), `.${name}.${crypto.randomUUID()}.tmp`);
+	const skillsDir = getSkillsDir();
+	await mkdir(skillsDir, { recursive: true });
+	const staging = await mkdtemp(join(skillsDir, ".install-"));
 	try {
-		cpSync(sourceDir, stagingDir, { recursive: true });
-		renameSync(stagingDir, targetDir);
-	} catch (err) {
-		rmSync(stagingDir, { recursive: true, force: true });
-		throw err;
+		for (const source of sources) await cp(source.dir, join(staging, source.name), { recursive: true });
+		const taken = sources.find((source) => existsSync(join(skillsDir, source.name)))?.name;
+		if (taken !== undefined) {
+			throw new Error(`A skill named ${taken} is already installed. Remove it first: signet skill uninstall ${taken}`);
+		}
+		const placed: string[] = [];
+		try {
+			for (const { name } of sources) {
+				renameSync(join(staging, name), join(skillsDir, name));
+				placed.push(name);
+			}
+		} catch (err) {
+			for (const name of placed) {
+				await rename(join(skillsDir, name), join(staging, name)).catch((error: unknown) => {
+					logger.warn("skills", "A skill of a failed install could not be taken back", { name, error: String(error) });
+				});
+			}
+			throw err;
+		}
+		return placed.map((name) => join(skillsDir, name));
+	} finally {
+		await rm(staging, { recursive: true, force: true });
 	}
 }
 
-async function installClawhubSkill(
-	slug: string,
-): Promise<{ success: true; output: string } | { success: false; error: string }> {
-	if (!/^[\w.-]+$/.test(slug)) {
+function runSkillsInstaller(
+	command: string,
+	args: readonly string[],
+	cwd: string,
+): Promise<{ ok: true; output: string } | { ok: false; error: string }> {
+	return new Promise((done) => {
+		const proc = spawn(command, args, { cwd, env: { ...process.env }, timeout: 60000 });
+		let stdout = "";
+		let stderr = "";
+		proc.stdout.on("data", (d: Buffer) => {
+			stdout += d.toString();
+		});
+		proc.stderr.on("data", (d: Buffer) => {
+			stderr += d.toString();
+		});
+		proc.on("close", (code) => {
+			if (code === 0) done({ ok: true, output: stdout });
+			else done({ ok: false, error: stderr || stdout || `Install exited with code ${code}` });
+		});
+		proc.on("error", (err: Error) => done({ ok: false, error: err.message }));
+	});
+}
+
+async function installRepositorySkills(args: string[]): Promise<SkillInstallResult> {
+	const packageManager = resolvePrimaryPackageManager({
+		agentsDir: getAgentsDir(),
+		agentConfig: readRuntimeConfig(getAgentsDir()).yaml,
+		env: process.env,
+	});
+	const command = getSkillsRunnerCommand(packageManager.family, args);
+
+	logger.info("skills", "Using package manager", {
+		command: `${command.command} ${command.args.join(" ")}`,
+		family: packageManager.family,
+		source: packageManager.source,
+		reason: packageManager.reason,
+	});
+
+	const staging = await mkdtemp(join(tmpdir(), "signet-skills-"));
+	try {
+		const installed = join(staging, ".agents", "skills");
+		await mkdir(installed, { recursive: true });
+		const run = await runSkillsInstaller(command.command, command.args, staging);
+		if (!run.ok) return { success: false, error: run.error };
+		const names = (await readdir(installed)).sort();
+		if (names.length === 0) {
+			return { success: false, error: `The skills installer produced no skill. ${run.output}`.trim() };
+		}
+		const paths = await placeSkills(names.map((name) => ({ name, dir: join(installed, name) })));
+		return { success: true, output: `Installed ${names.join(", ")} to ${getSkillsDir()}`, paths };
+	} catch (err) {
+		return { success: false, error: err instanceof Error ? err.message : String(err) };
+	} finally {
+		await rm(staging, { recursive: true, force: true });
+	}
+}
+
+async function installClawhubSkill(slug: string): Promise<SkillInstallResult> {
+	if (!/^(?!\.{1,2}$)[\w.-]+$/.test(slug)) {
 		return { success: false, error: "Invalid ClawHub skill slug" };
 	}
 
 	const tempRoot = mkdtempSync(join(tmpdir(), "signet-clawhub-skill-"));
 	const zipPath = join(tempRoot, `${slug}.zip`);
 	const extractDir = join(tempRoot, "extract");
-	const targetDir = join(getSkillsDir(), slug);
 
 	try {
 		const url = new URL(CLAWHUB_DOWNLOAD_BASE);
@@ -749,21 +821,8 @@ async function installClawhubSkill(
 			return { success: false, error: extracted.error };
 		}
 
-		const validation = validateExtractedSkillTree(extractDir);
-		if (!validation.ok) {
-			return { success: false, error: validation.error };
-		}
-
-		mkdirSync(getSkillsDir(), { recursive: true });
-		const resolvedTarget = resolve(targetDir);
-		const resolvedSkillsDir = resolve(getSkillsDir());
-		const targetRelative = relative(resolvedSkillsDir, resolvedTarget);
-		if (!targetRelative || targetRelative.startsWith("..") || isAbsolute(targetRelative)) {
-			return { success: false, error: "Invalid ClawHub install target" };
-		}
-
-		await withClawhubInstallLock(slug, async () => placeSkillDirectory(extractDir, targetDir));
-		return { success: true, output: `Installed ClawHub skill ${slug}` };
+		const paths = await placeSkills([{ name: slug, dir: extractDir }]);
+		return { success: true, output: `Installed ClawHub skill ${slug}`, paths };
 	} catch (err) {
 		return { success: false, error: err instanceof Error ? err.message : String(err) };
 	} finally {
@@ -970,7 +1029,7 @@ export function mountSkillsRoutes(app: Hono, _authMode: AuthMode = "local"): voi
 	});
 	app.get("/api/skills/:name", async (c) => {
 		const name = c.req.param("name");
-		if (!name || name.includes("..") || name.includes("/") || name.includes("\\")) {
+		if (!isSkillName(name)) {
 			return c.json({ error: "Invalid skill name" }, 400);
 		}
 		const skillMdPath = join(getSkillsDir(), name, "SKILL.md");
@@ -1062,80 +1121,33 @@ export function mountSkillsRoutes(app: Hono, _authMode: AuthMode = "local"): voi
 		const plan = buildSkillInstallPlan(name, source);
 		logger.info("skills", "Installing skill", { name, source, plan });
 
-		if (plan.kind === "clawhub") {
-			const result = await installClawhubSkill(plan.slug);
-			if (!result.success) {
-				logger.error("skills", "ClawHub skill install failed", undefined, {
-					slug: plan.slug,
-					error: result.error,
-				});
-				return c.json({ success: false, error: result.error }, 500);
-			}
-
-			logger.info("skills", "ClawHub skill installed", { name, slug: plan.slug });
-			onSkillInstalled(plan.slug).catch((e) => {
-				logger.error("skills", "Post-install graph hook failed", e as Error);
-			});
-			return c.json({ success: true, name: plan.slug, output: result.output });
-		}
-
-		if (process.env.SIGNET_TEST_DISABLE_SKILLS_INSTALL === "1") {
+		if (plan.kind === "skills-cli" && process.env.SIGNET_TEST_DISABLE_SKILLS_INSTALL === "1") {
 			return c.json({ success: false, error: "Skill installation disabled for test" }, 503);
 		}
 
-		const packageManager = resolvePrimaryPackageManager({
-			agentsDir: getAgentsDir(),
-			agentConfig: readRuntimeConfig(getAgentsDir()).yaml,
-			env: process.env,
-		});
-		const skillsCommand = getSkillsRunnerCommand(packageManager.family, plan.args);
+		const result =
+			plan.kind === "clawhub" ? await installClawhubSkill(plan.slug) : await installRepositorySkills(plan.args);
+		if (!result.success) {
+			logger.error("skills", "Skill install failed", undefined, { name, source, error: result.error });
+			return c.json({ success: false, error: result.error }, 500);
+		}
 
-		logger.info("skills", "Using package manager", {
-			command: `${skillsCommand.command} ${skillsCommand.args.join(" ")}`,
-			family: packageManager.family,
-			source: packageManager.source,
-			reason: packageManager.reason,
-		});
-
-		return new Promise<Response>((resolve) => {
-			const proc = spawn(skillsCommand.command, skillsCommand.args, {
-				env: { ...process.env },
-				timeout: 60000,
+		logger.info("skills", "Skill installed", { name, paths: result.paths });
+		for (const path of result.paths) {
+			onSkillInstalled(basename(path)).catch((e) => {
+				logger.error("skills", "Post-install graph hook failed", e as Error);
 			});
-
-			let stdout = "";
-			let stderr = "";
-			proc.stdout.on("data", (d: Buffer) => {
-				stdout += d.toString();
-			});
-			proc.stderr.on("data", (d: Buffer) => {
-				stderr += d.toString();
-			});
-
-			proc.on("close", (code) => {
-				if (code === 0) {
-					logger.info("skills", "Skill installed", { name });
-					onSkillInstalled(name).catch((e) => {
-						logger.error("skills", "Post-install graph hook failed", e as Error);
-					});
-					resolve(c.json({ success: true, name, output: stdout }));
-				} else {
-					const errMsg = stderr || stdout || `Install exited with code ${code}`;
-					logger.error("skills", "Skill install failed", undefined, {
-						stderr,
-					});
-					resolve(c.json({ success: false, error: errMsg }, 500));
-				}
-			});
-
-			proc.on("error", (err: Error) => {
-				resolve(c.json({ success: false, error: err.message }, 500));
-			});
+		}
+		return c.json({
+			success: true,
+			name: plan.kind === "clawhub" ? plan.slug : name,
+			output: result.output,
+			paths: result.paths,
 		});
 	});
 	app.delete("/api/skills/:name", async (c) => {
 		const name = c.req.param("name");
-		if (!name || name.includes("..") || name.includes("/") || name.includes("\\")) {
+		if (!isSkillName(name)) {
 			return c.json({ error: "Invalid skill name" }, 400);
 		}
 

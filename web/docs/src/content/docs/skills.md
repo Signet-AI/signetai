@@ -24,7 +24,9 @@ signet skill show browser-use
 signet skill uninstall browser-use
 ```
 
-Installed skills go to `~/.agents/skills/`, the skills folder of the default workspace. If your workspace is elsewhere, move them to its `skills/` folder.
+`signet skill install` needs the running daemon. Skills go into the `skills/` folder of the workspace the daemon uses, and the command prints each skill's path. If a skill in the repository has the name of an installed skill, nothing is installed. Remove that skill first, or install one skill with `owner/repository@skill`. To update a skill, remove it with `signet skill uninstall <name>`, then install it again.
+
+Earlier versions installed GitHub skills into the global `~/.agents/skills/` folder. Those skills stay there; Signet does not move or delete them. If your workspace is elsewhere, install them again or copy them into its `skills/` folder. Rename a folder first if its name starts with a dot or contains `..`; Signet ignores such names.
 
 Some connectors link your workspace skills into the harness. After you add a skill, run `signet sync` to update the links.
 

@@ -1114,6 +1114,7 @@ export interface SkillInstallResult {
 	readonly success: boolean;
 	readonly name: string;
 	readonly output?: string;
+	readonly paths?: readonly string[];
 	readonly error?: string;
 }
 
