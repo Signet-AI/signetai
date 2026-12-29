@@ -75,6 +75,9 @@ pub(super) struct Entry {
     pub project: Option<String>,
     pub compartment: Option<i64>,
     pub version: Option<u64>,
+    pub author: Option<String>,
+    pub revision_at: Option<String>,
+    pub premises: Vec<Key>,
     pub unlink: Vec<Key>,
 }
 
@@ -106,7 +109,7 @@ const REACHABLE: &str = "
      EXISTS(SELECT 1 FROM v_transcript t WHERE t.agent_id=v_summary.agent_id AND t.speaker_user_id=ctx.author AND v_summary.session_key IN (t.session_key,'session:'||t.session_key))
    UNION ALL SELECT 'transcript',session_key,agent_id FROM v_transcript,ctx WHERE ctx.author IS NULL OR speaker_user_id=ctx.author
    UNION ALL SELECT CASE target_kind WHEN 'session' THEN 'transcript' ELSE target_kind END,target_id,agent_id FROM audit_events,ctx
-      WHERE action IN ('session.purged','summary.purged','memory.purged','artifact.purged') AND json_extract(detail_json,'$.jobId')=ctx.job
+      WHERE action IN ('session.purged','summary.purged','memory.purged','artifact.purged')
         AND json_extract(detail_json,'$.offboardUserId')=ctx.author
    LIMIT 1001
  ),
@@ -129,6 +132,8 @@ const REACHABLE: &str = "
    CASE x.kind WHEN 'memory' THEN m.project WHEN 'summary' THEN s.project WHEN 'document' THEN d.project WHEN 'artifact' THEN a.project WHEN 'cold' THEN c.project END AS project,
    CASE x.kind WHEN 'memory' THEN m.compartment_id WHEN 'summary' THEN s.compartment_id WHEN 'document' THEN d.compartment_id WHEN 'artifact' THEN a.compartment_id WHEN 'cold' THEN c.compartment_id END AS compartment,
    m.version,m.pinned,m.source_type,m.source_id,
+   CASE x.kind WHEN 'memory' THEN m.author_user_id WHEN 'summary' THEN s.author_user_id WHEN 'document' THEN d.author_user_id WHEN 'artifact' THEN a.author_user_id WHEN 'cold' THEN c.author_user_id END AS author,
+   CASE x.kind WHEN 'memory' THEN m.updated_at WHEN 'summary' THEN s.created_at WHEN 'document' THEN d.updated_at WHEN 'artifact' THEN a.updated_at WHEN 'cold' THEN c.archived_at END AS revision_at,
    (m.id IS NOT NULL OR s.id IS NOT NULL OR d.id IS NOT NULL OR a.source_path IS NOT NULL OR c.archive_id IS NOT NULL) AS present
  FROM affected x
  LEFT JOIN v_memory m ON x.kind='memory' AND x.id=m.id AND x.agent=m.agent_id
@@ -137,7 +142,7 @@ const REACHABLE: &str = "
  LEFT JOIN v_artifact a ON x.kind='artifact' AND x.id=a.source_path AND x.agent=a.agent_id
  LEFT JOIN v_cold c ON x.kind='cold' AND x.id=c.archive_id AND x.agent=c.agent_id";
 
-const PREMISES: &str = "WITH targets AS (SELECT value AS id FROM json_each(?))
+pub(super) const PREMISES: &str = "WITH targets AS (SELECT value AS id FROM json_each(?))
  SELECT derived_memory_id AS id,agent_id,source_kind,source_id FROM derived_memory_sources WHERE derived_memory_id IN (SELECT id FROM targets)
  UNION SELECT aggregate_memory_id,agent_id,source_kind,source_id FROM aggregate_evidence_sources WHERE aggregate_memory_id IN (SELECT id FROM targets)
  UNION SELECT aggregate_memory_id,agent_id,'memory',source_memory_id FROM aggregate_memory_sources WHERE aggregate_memory_id IN (SELECT id FROM targets)
@@ -148,7 +153,7 @@ struct Candidate {
     entry: Entry,
     pinned: bool,
     provenance: Option<Key>,
-    premises: Vec<Key>,
+    other_support: bool,
 }
 
 type Affected = BTreeSet<(Kind, String, String)>;
@@ -226,11 +231,8 @@ pub(super) fn build(
     admission: &Admission,
 ) -> Result<Plan> {
     let scope = permit.scope()?;
-    let mut params = vec![
-        input.author_user_id.as_deref().into(),
-        admission.job.as_deref().into(),
-    ];
-    let mut sql = String::from("WITH RECURSIVE ctx(author,job) AS (VALUES(?,?)),");
+    let mut params = vec![input.author_user_id.as_deref().into()];
+    let mut sql = String::from("WITH RECURSIVE ctx(author) AS (VALUES(?)),");
     for &kind in TABLES {
         let (table, _) = kind.table();
         let clause = visibility(
@@ -286,17 +288,20 @@ pub(super) fn build(
         if rows.value(index, "present").and_then(Value::as_i64) != Some(1) {
             continue;
         }
-        let provenance = field("source_id")
-            .zip(field("source_type"))
-            .map(|(id, kind)| Key {
-                kind: if matches!(kind, "session" | "session_summary" | "checkpoint") {
-                    Kind::Transcript
-                } else {
-                    Kind::parse(kind).unwrap_or(Kind::Artifact)
-                },
+        let original = field("source_id").zip(field("source_type"));
+        let provenance = original.and_then(|(id, kind)| {
+            let kind = if matches!(kind, "session" | "session_summary" | "checkpoint") {
+                Some(Kind::Transcript)
+            } else {
+                Kind::parse(kind)
+            }?;
+            Some(Key {
+                kind,
                 id: id.into(),
                 agent: key.agent.clone(),
-            });
+            })
+        });
+        let other_support = original.is_some() && provenance.is_none();
         candidates.push(Candidate {
             entry: Entry {
                 key,
@@ -306,11 +311,14 @@ pub(super) fn build(
                     .value(index, "version")
                     .and_then(Value::as_i64)
                     .and_then(|v| u64::try_from(v).ok()),
+                author: field("author").map(str::to_owned),
+                revision_at: field("revision_at").map(str::to_owned),
+                premises: Vec::new(),
                 unlink: Vec::new(),
             },
             pinned: rows.value(index, "pinned").and_then(Value::as_i64) == Some(1),
             provenance,
-            premises: Vec::new(),
+            other_support,
         });
     }
     let ids: Vec<_> = candidates
@@ -318,53 +326,29 @@ pub(super) fn build(
         .filter(|c| c.entry.key.kind == Kind::Memory)
         .map(|c| c.entry.key.id.as_str())
         .collect();
-    let ids = serde_json::to_string(&ids).map_err(|_| Error::AuthorityChanged)?;
-    let rows = tx.query(PREMISES, Params::Positional(&[ids.into()]))?;
-    if rows.len() > 4000 {
-        return Err(Error::LimitExceeded(
-            "Too many authored purge premises".into(),
-        ));
-    }
-    let mut premises: BTreeMap<(String, String), Vec<Key>> = BTreeMap::new();
-    for index in 0..rows.len() {
-        let field = |column| {
-            rows.value(index, column)
-                .and_then(Value::as_str)
-                .ok_or(Error::AuthorityChanged)
-        };
-        let (id, agent) = (field("id")?, field("agent_id")?);
-        let Some(kind) = Kind::parse(field("source_kind")?) else {
-            continue;
-        };
-        premises
-            .entry((id.into(), agent.into()))
-            .or_default()
-            .push(Key {
-                kind,
-                id: field("source_id")?.into(),
-                agent: agent.into(),
-            });
-    }
+    let mut premises = load_premises(tx, &ids)?;
     for candidate in &mut candidates {
         let key = &candidate.entry.key;
-        if key.kind == Kind::Memory {
-            candidate.premises = premises
-                .remove(&(key.id.clone(), key.agent.clone()))
-                .unwrap_or_default();
+        if let Some((sources, unknown)) = premises.remove(&(key.id.clone(), key.agent.clone())) {
+            candidate.entry.premises = sources;
+            candidate.other_support |= unknown;
         }
     }
     loop {
         let mut changed = false;
         for candidate in &candidates {
-            if candidate.premises.is_empty() || !affected.contains(&identity(&candidate.entry.key))
+            if (candidate.entry.premises.is_empty() && !candidate.other_support)
+                || !affected.contains(&identity(&candidate.entry.key))
             {
                 continue;
             }
-            if candidate
-                .premises
-                .iter()
-                .chain(candidate.provenance.as_ref())
-                .any(|key| !affected.contains(&identity(key)))
+            if candidate.other_support
+                || candidate
+                    .entry
+                    .premises
+                    .iter()
+                    .chain(candidate.provenance.as_ref())
+                    .any(|key| !affected.contains(&identity(key)))
             {
                 changed |= affected.remove(&identity(&candidate.entry.key));
             }
@@ -381,8 +365,10 @@ pub(super) fn build(
             entries.push(candidate.entry);
         } else {
             candidate.entry.unlink = candidate
+                .entry
                 .premises
-                .into_iter()
+                .iter()
+                .cloned()
                 .filter(|key| affected.contains(&identity(key)))
                 .collect();
             if !candidate.entry.unlink.is_empty() {
@@ -402,4 +388,35 @@ pub(super) fn build(
         hidden: hidden_material(tx, input, admission)?,
         blocked,
     })
+}
+
+type Premises = BTreeMap<(String, String), (Vec<Key>, bool)>;
+
+pub(super) fn load_premises(tx: &mut Tx<'_>, ids: &[&str]) -> Result<Premises> {
+    let ids = serde_json::to_string(ids).map_err(|_| Error::AuthorityChanged)?;
+    let rows = tx.query(PREMISES, Params::Positional(&[ids.into()]))?;
+    if rows.len() > 4000 {
+        return Err(Error::LimitExceeded(
+            "Too many authored purge premises".into(),
+        ));
+    }
+    let mut sources = Premises::new();
+    for index in 0..rows.len() {
+        let field = |column| {
+            rows.value(index, column)
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)
+        };
+        let (id, agent) = (field("id")?, field("agent_id")?);
+        let bucket = sources.entry((id.into(), agent.into())).or_default();
+        match Kind::parse(field("source_kind")?) {
+            Some(kind) => bucket.0.push(Key {
+                kind,
+                id: field("source_id")?.into(),
+                agent: agent.into(),
+            }),
+            None => bucket.1 = true,
+        }
+    }
+    Ok(sources)
 }

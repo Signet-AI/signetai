@@ -57,6 +57,7 @@ fn admit(
         {
             return Err(Error::AuthorityChanged);
         }
+        crate::domain_authority::require_writable_agent_in_tx(tx, scope)?;
         return Ok(Admission {
             reader: None,
             job: None,
@@ -289,30 +290,23 @@ fn remove_evidence(
     }
     match entry.key.kind {
         Kind::Document => {
-            if !tx
-                .query(
-                    "SELECT 1 FROM document_memories WHERE document_id=? LIMIT 1",
-                    Params::Positional(&[id.into()]),
-                )?
-                .is_empty()
-            {
-                return Err(Error::Conflict("Document still owns memory".into()));
-            }
-            tx.execute("DELETE FROM memory_jobs WHERE id IN (SELECT id FROM memory_jobs WHERE document_id=? LIMIT 100)",Params::Positional(&[id.into()]))?;
-            if !tx
-                .query(
-                    "SELECT 1 FROM memory_jobs WHERE document_id=? LIMIT 1",
-                    Params::Positional(&[id.into()]),
-                )?
-                .is_empty()
-            {
-                return Err(Error::LimitExceeded(
-                    "Too many document jobs in purge page".into(),
-                ));
-            }
-            tx.execute(
-                "DELETE FROM documents WHERE id=? AND agent_id=?",
-                Params::Positional(&[id.into(), agent.into()]),
+            let jobs = tx.query("SELECT COALESCE(MAX(lease_generation),0) AS generation FROM (SELECT lease_generation FROM memory_jobs WHERE document_id=? LIMIT 101)", Params::Positional(&[id.into()]))?;
+            let generation = jobs
+                .first("generation")
+                .and_then(Value::as_i64)
+                .and_then(|value| u64::try_from(value).ok())
+                .ok_or(Error::AuthorityChanged)?;
+            crate::jobs::purge_document_in_tx(
+                tx,
+                permit,
+                &DocumentDeletion {
+                    document_id: id.into(),
+                    generation,
+                    page: DomainPage {
+                        limit: 100,
+                        cursor: None,
+                    },
+                },
             )?;
         }
         Kind::Artifact => {
@@ -366,6 +360,25 @@ fn apply(
             return Ok(());
         }
         return Err(Error::AuthorityChanged);
+    }
+    let clock = match entry.key.kind {
+        Kind::Cold => "archived_at",
+        Kind::Summary => "created_at",
+        _ => "updated_at",
+    };
+    if row.first("author_user_id").and_then(Value::as_str) != entry.author.as_deref()
+        || row.first(clock).and_then(Value::as_str) != entry.revision_at.as_deref()
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    if let Some(version) = entry.version {
+        super::check_version(
+            &row,
+            &MemoryVersion {
+                id: entry.key.id.clone(),
+                version,
+            },
+        )?;
     }
     if !entry.unlink.is_empty() {
         unlink_mixed(tx, &row_permit, entry)?;
@@ -472,6 +485,31 @@ fn page(
         .take(input.page.limit as usize)
         .take_while(|entry| entry.key.agent == scope.agent_id)
         .count();
+    if admission.job.is_none() && count != plan.entries.len() {
+        return Err(Error::LimitExceeded(
+            "A multi-page authored purge requires a durable job".into(),
+        ));
+    }
+    let memory_ids: Vec<_> = plan.entries[..count]
+        .iter()
+        .filter(|entry| entry.key.kind == Kind::Memory && entry.unlink.is_empty())
+        .map(|entry| entry.key.id.as_str())
+        .collect();
+    if !memory_ids.is_empty() {
+        let current = plan::load_premises(tx, &memory_ids)?;
+        for entry in &plan.entries[..count] {
+            if entry.key.kind == Kind::Memory
+                && entry.unlink.is_empty()
+                && current
+                    .get(&(entry.key.id.clone(), entry.key.agent.clone()))
+                    .is_some_and(|(keys, unknown)| {
+                        *unknown || keys.iter().any(|key| !entry.premises.contains(key))
+                    })
+            {
+                return Err(Error::AuthorityChanged);
+            }
+        }
+    }
     for entry in plan.entries.drain(..count) {
         apply(tx, permit, input, &entry, &admission, parent, &mut output)?;
     }
