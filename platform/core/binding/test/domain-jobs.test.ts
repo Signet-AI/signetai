@@ -12,6 +12,69 @@ const principal = { kind: "local" } as const;
 const target = { kind: "agent", scope } as const;
 const head = { now, deadlineMs: 1_000 };
 
+test("native retention pages prune only expired terminal jobs in the requested agent scope", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const old = "2020-01-01T00:00:00.000Z";
+		const parent = db.prepare(
+			"INSERT INTO documents(id,source_type,agent_id,status,created_at,updated_at) VALUES (?,'text',?,'done',?,?)",
+		);
+		parent.run("owned", scope.agentId, old, old);
+		parent.run("foreign-doc", "other", old, old);
+		const memory = db.prepare(`INSERT INTO memory_jobs
+			(id,document_id,job_type,status,created_at,updated_at,completed_at,failed_at)
+			VALUES (?,?,'document_ingest',?,?,?,?,?)`);
+		memory.run("a", "owned", "completed", old, old, old, null);
+		memory.run("b", "owned", "completed", old, old, old, null);
+		memory.run("c", "owned", "dead", old, old, null, old);
+		memory.run("fresh", "owned", "completed", now, now, now, null);
+		memory.run("foreign", "foreign-doc", "completed", old, old, old, null);
+		const capture = db.prepare(`INSERT INTO transcript_capture_jobs
+			(id,agent_id,harness,session_key,session_id,transcript,captured_at,created_at,updated_at,status,completed_at)
+			VALUES (?,?,'codex','s','s','',?,?,?,?,?)`);
+		capture.run("completed", scope.agentId, old, old, old, "completed", old);
+		capture.run("dead", scope.agentId, old, old, old, "dead", null);
+		capture.run("dropped", scope.agentId, old, old, old, "dropped", null);
+		capture.run("pending", scope.agentId, old, old, old, "pending", null);
+		capture.run("foreign", "other", old, old, old, "dead", null);
+		const run = (
+			requestId: string,
+			phase: "completed_jobs" | "dead_jobs" | "completed_captures" | "dead_captures",
+			cursor: string | null = null,
+		) =>
+			domainCall(handle, "memory.retentionPage", {
+				...head,
+				requestId,
+				actor: { kind: "scheduler" },
+				target: {
+					kind: "agent",
+					scope: { ...scope, project: null, sessionKey: phase.endsWith("_captures") ? "s" : null },
+				},
+				input: { cutoff: now, phase, page: { limit: 1, cursor } },
+			});
+		const first = run("retention-1", "completed_jobs");
+		expect(first).toEqual({ progress: { changed: 1, cursor: "a", complete: false }, completedJobsPurged: 1 });
+		expect(run("retention-1", "completed_jobs")).toEqual(first);
+		expect(run("retention-2", "completed_jobs", first.progress.cursor)).toMatchObject({
+			progress: { changed: 1, cursor: null, complete: true },
+		});
+		expect(run("retention-3", "dead_jobs").deadJobsPurged).toBe(1);
+		expect(run("retention-4", "completed_captures").completedTranscriptCaptureJobsPurged).toBe(1);
+		const dead = run("retention-5", "dead_captures");
+		expect(dead.completedTranscriptCaptureJobsPurged).toBeUndefined();
+		expect(dead.deadTranscriptCaptureJobsPurged).toBe(1);
+		expect(run("retention-6", "dead_captures", dead.progress.cursor).deadTranscriptCaptureJobsPurged).toBe(1);
+		expect(db.prepare("SELECT id FROM memory_jobs ORDER BY id").all()).toEqual([{ id: "foreign" }, { id: "fresh" }]);
+		expect(db.prepare("SELECT id FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
+			{ id: "foreign" },
+			{ id: "pending" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("native document deletion tombstones only its last scoped reference and revokes the lease", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {

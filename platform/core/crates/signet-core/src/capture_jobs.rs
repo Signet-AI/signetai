@@ -9,8 +9,93 @@ use crate::{Error, Params, Result, Value};
 use sha2::{Digest, Sha256};
 
 parent_kernels! {
-    "capture.purgeSession", purge_capture_session_in_tx, TranscriptDeletion, DomainProgress, "purge_capture_session";
+    "capture.purgeSession", purge_capture_session_in_tx, TranscriptDeletion, DomainProgress, "purge_capture_session", purge_session;
     "capture.requeueQuarantined", requeue_quarantined_in_tx, RequeueQuarantinedCapturesPayload, JobRepairResult, "requeue_quarantined", requeue_quarantined_parent;
+}
+
+fn purge_session(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &TranscriptDeletion,
+) -> Result<DomainProgress> {
+    validate_page(&input.page)?;
+    let scope = permit.scope()?;
+    let session = scope
+        .session_key
+        .as_deref()
+        .ok_or(Error::AuthorityChanged)?;
+    if session != input.session_key
+        || session.starts_with("session:")
+        || input.page.cursor.is_some()
+        || input.admit_hard.is_some()
+    {
+        return Err(Error::AuthorityChanged);
+    }
+    require_job_project(permit, scope.project.as_deref())?;
+    let generation = i64::try_from(input.generation).map_err(|_| Error::AuthorityChanged)?;
+    let agent = scope.agent_id.as_str();
+    let project = scope.project.as_deref();
+    let receipt = tx.query(
+        "SELECT hard FROM session_transcript_deletions WHERE agent_id=?1 AND session_key=?2
+         AND generation=?3 AND receipt_generation=?3 AND project IS ?4 AND blocked=1 AND phase='cleanup'",
+        Params::Positional(&[agent.into(), session.into(), generation.into(), project.into()]),
+    )?;
+    let hard = receipt
+        .first("hard")
+        .and_then(Value::as_i64)
+        .ok_or(Error::AuthorityChanged)?
+        == 1;
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
+    if !permit.transcript_purge() {
+        use crate::isolation_contract::IsolationPermission::{Admin, Forget};
+        crate::isolation_authorization::require_permission(
+            actor,
+            if hard { Admin } else { Forget },
+        )?;
+    }
+    let rows = tx.query(
+        "SELECT id,audit_path,project,compartment_id FROM transcript_capture_jobs
+         WHERE agent_id=?1 AND session_key IN (?2,'session:'||?2)
+           AND (project IS ?3 OR (?4 AND project IS NULL)) AND (?5 IS NULL OR compartment_id IS ?5)
+         ORDER BY id LIMIT ?6",
+        Params::Positional(&[
+            agent.into(),
+            session.into(),
+            project.into(),
+            i64::from(actor.allowed_projects().is_none()).into(),
+            scope.compartment_id.into(),
+            i64::from(input.page.limit + 1).into(),
+        ]),
+    )?;
+    let limit = input.page.limit as usize;
+    for index in 0..rows.len().min(limit) {
+        let id = rows
+            .value(index, "id")
+            .and_then(Value::as_str)
+            .ok_or(Error::AuthorityChanged)?;
+        permit.for_transcript_memory(
+            tx,
+            rows.value(index, "project")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            rows.value(index, "compartment_id").and_then(Value::as_i64),
+        )?;
+        if let Some(path) = rows
+            .value(index, "audit_path")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO session_transcript_delete_files(agent_id,session_key,generation,path) VALUES (?,?,?,?)",
+                Params::Positional(&[agent.into(), session.into(), generation.into(), path.into()]),
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM transcript_capture_jobs WHERE id=? AND agent_id=?",
+            Params::Positional(&[id.into(), agent.into()]),
+        )?;
+    }
+    Ok(maintenance_progress(&rows, input.page.limit, None))
 }
 
 fn authorize_retry_dead(

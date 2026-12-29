@@ -466,6 +466,7 @@ function detachTranscriptLineage(
 	deadlineAt: number,
 	admitHard?: boolean,
 	cleanup?: boolean,
+	operation: "lineage.detachTranscript" | "capture.purgeSession" = "lineage.detachTranscript",
 ) {
 	const actor = input.principal
 		? ({ kind: "principal", principal: input.principal } as const)
@@ -474,7 +475,7 @@ function detachTranscriptLineage(
 		throw new Error("Transcript deletion requires an authenticated principal");
 	return domainParentCall(
 		db,
-		"lineage.detachTranscript",
+		operation,
 		{
 			requestId: crypto.randomUUID(),
 			now: new Date().toISOString(),
@@ -675,17 +676,19 @@ export function deleteSessionTranscriptInTx(
 		}
 	}
 	if (phase === "cleanup" && budget > 0) {
-		const jobs = prepareTypedStatement<{ audit_path: string | null }>(
+		const jobs = detachTranscriptLineage(
 			db,
-			"DELETE FROM transcript_capture_jobs WHERE id IN (SELECT id FROM transcript_capture_jobs WHERE agent_id = ? AND session_key IN (?,?) LIMIT ?) RETURNING audit_path",
-		).all(input.agentId, ...keys, budget);
-		for (const job of jobs)
-			if (job.audit_path)
-				db.prepare(
-					"INSERT OR IGNORE INTO session_transcript_delete_files (agent_id,session_key,generation,path) VALUES (?,?,?,?)",
-				).run(...scope, job.audit_path);
-		add("captureJobs", jobs.length);
-		budget -= jobs.length;
+			input,
+			row.project,
+			generation,
+			budget,
+			deadlineAt,
+			undefined,
+			undefined,
+			"capture.purgeSession",
+		);
+		add("captureJobs", jobs.changed);
+		budget -= jobs.changed;
 		if (budget > 0) {
 			const items = prepareTypedStatement<{ id: string }>(
 				db,

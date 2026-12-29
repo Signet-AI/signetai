@@ -1094,6 +1094,125 @@ fn repair_cutoff(
         .transpose()
 }
 
+pub fn authorize_job_retention(
+    _: &mut Tx<'_>,
+    _: &Permit,
+    input: &RetainMemoryPagePayload,
+) -> Result<()> {
+    if !matches!(
+        input.phase,
+        RetentionPhase::CompletedJobs
+            | RetentionPhase::DeadJobs
+            | RetentionPhase::CompletedCaptures
+            | RetentionPhase::DeadCaptures
+    ) || input.cold.is_some()
+        || !(1..=10_000).contains(&input.page.limit)
+        || input
+            .page
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.is_empty() || cursor.len() > 4096)
+    {
+        return Err(invalid("Invalid job retention page"));
+    }
+    chrono::DateTime::parse_from_rfc3339(&input.cutoff)
+        .map_err(|_| invalid("Invalid job retention cutoff"))?;
+    Ok(())
+}
+
+pub fn retain_job_page(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    input: &RetainMemoryPagePayload,
+) -> Result<RetentionPageResult> {
+    use RetentionPhase::{CompletedCaptures, CompletedJobs, DeadCaptures, DeadJobs};
+    let (from, agent, project, compartment, session) = if matches!(
+        input.phase,
+        CompletedJobs | DeadJobs
+    ) {
+        (
+            "memory_jobs j LEFT JOIN documents d ON j.job_type='document_ingest' AND d.id=j.document_id
+              LEFT JOIN memories m ON j.job_type<>'document_ingest' AND m.id=j.memory_id",
+            "COALESCE(d.agent_id,m.agent_id)", "COALESCE(d.project,m.project)",
+            "COALESCE(d.compartment_id,m.compartment_id)", "NULL",
+        )
+    } else {
+        (
+            "transcript_capture_jobs j",
+            "j.agent_id",
+            "j.project",
+            "j.compartment_id",
+            "j.session_key",
+        )
+    };
+    let predicate = match input.phase {
+        CompletedJobs | CompletedCaptures => "j.status='completed' AND j.completed_at<?1",
+        DeadJobs => "j.status='dead' AND j.failed_at<?1",
+        DeadCaptures => "j.status IN ('dead','dropped') AND j.updated_at<?1",
+        _ => return Err(invalid("Invalid job retention phase")),
+    };
+    let scope = permit.scope_or_workspace()?;
+    let rows = tx.query(
+        &format!("SELECT j.id FROM {from} WHERE {predicate} AND j.id>COALESCE(?2,'')
+           AND trim({agent})<>'' AND (?3 IS NULL OR ({agent}=?3 AND {project} IS ?4 AND {compartment} IS ?5 AND {session} IS ?6))
+           AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id={agent})
+           AND NOT EXISTS(SELECT 1 FROM session_transcript_deletions s WHERE s.agent_id={agent}
+               AND s.session_key IN ({session}, CASE WHEN substr({session},1,8)='session:' THEN substr({session},9) END)
+               AND s.blocked=1 AND s.phase<>'complete')
+           ORDER BY j.id LIMIT ?7"),
+        Params::Positional(&[
+            input.cutoff.as_str().into(), input.page.cursor.as_deref().into(),
+            scope.map(|scope| scope.agent_id.as_str()).into(), scope.and_then(|scope| scope.project.as_deref()).into(),
+            scope.and_then(|scope| scope.compartment_id).into(), scope.and_then(|scope| scope.session_key.as_deref()).into(),
+            i64::from(input.page.limit + 1).into(),
+        ]),
+    )?;
+    let limit = input.page.limit as usize;
+    let ids = rows
+        .rows
+        .iter()
+        .take(limit)
+        .map(|row| {
+            row.first()
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let changed =
+        u32::try_from(ids.len()).map_err(|_| invalid("Invalid job retention page size"))?;
+    if !ids.is_empty() {
+        let ids_json = serde_json::to_string(&ids).map_err(|err| invalid(&err.to_string()))?;
+        let table = if matches!(input.phase, CompletedJobs | DeadJobs) {
+            "memory_jobs"
+        } else {
+            "transcript_capture_jobs"
+        };
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE id IN (SELECT value FROM json_each(?))"),
+            Params::Positional(&[ids_json.into()]),
+        )?;
+    }
+    let complete = rows.len() <= limit;
+    let count = u64::from(changed);
+    Ok(RetentionPageResult {
+        progress: DomainProgress {
+            changed,
+            cursor: ids.last().filter(|_| !complete).map(|id| (*id).to_owned()),
+            complete,
+        },
+        completed_jobs_purged: matches!(input.phase, CompletedJobs).then_some(count),
+        dead_jobs_purged: matches!(input.phase, DeadJobs).then_some(count),
+        completed_transcript_capture_jobs_purged: matches!(input.phase, CompletedCaptures)
+            .then_some(count),
+        dead_transcript_capture_jobs_purged: matches!(input.phase, DeadCaptures).then_some(count),
+        session_recall_events_purged: None,
+        graph_links_purged: None,
+        embeddings_purged: None,
+        tombstones_purged: None,
+        history_purged: None,
+    })
+}
+
 fn repair_cursor(page: &DomainPage) -> Result<Option<(String, String)>> {
     page.cursor
         .as_deref()

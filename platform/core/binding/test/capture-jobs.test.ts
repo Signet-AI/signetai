@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type DomainWriteHeader, domainCall, open } from "@signet/core-binding";
+import { type DomainWriteHeader, domainCall, domainParentCall, open } from "@signet/core-binding";
 
 const now = "2026-12-27T00:00:00.000Z";
 const header = {
@@ -12,6 +12,51 @@ const header = {
 		scope: { agentId: "capture-agent", project: "/repo", compartmentId: null, sessionKey: "session" },
 	},
 } satisfies DomainWriteHeader;
+
+test("capture purge pages delete both session aliases and journal audit files inside the parent transaction", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,project,phase)
+			VALUES ('capture-agent','session',?,'/repo','cleanup')`).run(now);
+		const insert = db.prepare(`INSERT INTO transcript_capture_jobs
+			(id,agent_id,harness,project,session_key,session_id,transcript,source_identity,captured_at,created_at,updated_at,audit_path)
+			VALUES (?,?,'codex',?,?,?,'evidence',?,?,?,?,?)`);
+		for (const [id, agent, project, session] of [
+			["a", "capture-agent", "/repo", "session"],
+			["b", "capture-agent", "/repo", "session:session"],
+			["other-agent", "other", "/repo", "session"],
+			["other-project", "capture-agent", "/other", "session"],
+			["other-session", "capture-agent", "/repo", "different"],
+		])
+			insert.run(id, agent, project, session, session, id, now, now, now, `/audit/${id}`);
+		const purge = (generation: number) =>
+			domainParentCall(db, "capture.purgeSession", header, {
+				sessionKey: "session",
+				generation,
+				page: { limit: 1, cursor: null },
+			});
+		const audit = () => db.prepare("SELECT path FROM session_transcript_delete_files ORDER BY path").all();
+		db.exec("BEGIN IMMEDIATE");
+		expect(() => purge(2)).toThrow(/authority.changed/i);
+		expect(purge(1)).toEqual({ changed: 1, cursor: null, complete: false });
+		expect(audit()).toEqual([{ path: "/audit/a" }]);
+		db.exec("ROLLBACK");
+		expect(audit()).toEqual([]);
+		db.exec("BEGIN IMMEDIATE");
+		expect(purge(1)).toEqual({ changed: 1, cursor: null, complete: false });
+		expect(purge(1)).toEqual({ changed: 1, cursor: null, complete: true });
+		db.exec("COMMIT");
+		expect(audit()).toEqual([{ path: "/audit/a" }, { path: "/audit/b" }]);
+		expect(db.prepare("SELECT id FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
+			{ id: "other-agent" },
+			{ id: "other-project" },
+			{ id: "other-session" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
 
 test("native quarantine repair previews and requeues only its exact scope", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
