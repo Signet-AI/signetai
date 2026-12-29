@@ -78,6 +78,13 @@ Trap: if the `memory_artifact_tombstones` table is missing, native source reinde
 
 Owner: `platform/daemon/src/sources/lifecycle/memory-lineage.ts`.
 
+The replay fence of a session stored as rows is built in a worker from pages
+(`platform/daemon/src/transcripts/content/deletion-fence.ts`), so that neither the
+daemon's event loop nor its memory depends on the session. It repeats the turn rules of
+`evidenceTurns` on a stream. The two must change together: a fence with other hashes lets
+deleted text back in. Only a line that starts with `{` or `[` is held as a whole, because
+JSON can be parsed only complete.
+
 ## Dependency history belongs to triggers
 
 SQLite triggers on `entity_dependencies` (insert, update, delete) write `entity_dependency_history`. Application code must not write those rows. Application code removes them in two places: history compaction, which prunes trigger-written delete-and-recreate pairs that changed nothing, and agent purge, which deletes every row of the purged agent (`platform/daemon/src/agents/identity/removal.ts`).
