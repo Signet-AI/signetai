@@ -5,7 +5,12 @@ import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { expandScopeSlots } from "./statement-scope";
 import { resolveWorkspaceLayout } from "@signet/core";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
-import { type AgentRemovalInput, type AgentRemovalResult, removeAgentInTx } from "../../agents/identity/removal";
+import {
+	drainAgentTranscriptRows,
+	type AgentRemovalInput,
+	type AgentRemovalResult,
+	removeAgentInTx,
+} from "../../agents/identity/removal";
 import type { WriteAuthor } from "../../auth/audit-owner";
 import { type PurgeBatchResult, purgeAuthoredMemoryBatchInTx } from "../../auth/organization-purge";
 import type { DbAccessor, ReadDb, WriteDb } from "./accessor";
@@ -1188,6 +1193,7 @@ export async function dbOwnerAgentRemove(
 	options: DbOwnerSqlOptions,
 ): Promise<AgentRemovalResult> {
 	const owner = await getDbOwner();
+	if (input.mode === "purge") await drainAgentTranscriptRows(owner, input, Date.now() + (options.deadlineMs ?? 60_000));
 	return await submitWithAdmission<AgentRemovalResult>(
 		owner,
 		{ kind: "agent_remove", input },

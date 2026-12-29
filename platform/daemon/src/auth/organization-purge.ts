@@ -79,7 +79,7 @@ function planAuthoredMemoryPurgeInTx(
 	).all(...(agentId ? [agentId] : [userId, userId, userId, ...transcriptScope.args]), ...memoryScope.args, rootLimit);
 	const transcripts = prepareTypedStatement<{ agent_id: string; session_key: string }>(
 		db,
-		`SELECT t.agent_id,t.session_key FROM session_transcripts t WHERE t.${agentId ? "agent_id" : "speaker_user_id"}=?${transcriptScope.sql} LIMIT ?`,
+		`SELECT t.agent_id,t.session_key FROM session_transcripts t WHERE t.${agentId ? "agent_id" : "speaker_user_id"}=?${options.preview ? " AND t.turn_storage<>2" : ""}${transcriptScope.sql} LIMIT ?`,
 	).all(agentId ?? userId, ...transcriptScope.args, rootLimit);
 	const documents = prepareTypedStatement<{ id: string; agent_id: string }>(
 		db,
@@ -495,25 +495,26 @@ export async function runOffboardPurge(
 		if (!batch.length) break;
 		for (const row of batch) {
 			if (Date.now() >= deadline) break;
-			const result = await dbOwnerTranscriptOperation<TranscriptDeleteResult>(
-				await getDbOwner(),
-				{
-					kind: "session_transcript_delete",
-					input: {
-						basePath,
-						readScope: scope,
-						agentId: row.agent_id,
-						sessionKey: row.session_key,
-						hard: true,
-						changedBy: `user:${p.userId}`,
-					},
+			const owner = await getDbOwner();
+			const request = {
+				kind: "session_transcript_delete",
+				input: {
+					basePath,
+					readScope: scope,
+					agentId: row.agent_id,
+					sessionKey: row.session_key,
+					hard: true,
+					changedBy: `user:${p.userId}`,
 				},
-				{
+			} as const;
+			let result: TranscriptDeleteResult;
+			do {
+				result = await dbOwnerTranscriptOperation<TranscriptDeleteResult>(owner, request, {
 					operation: "organization.offboard-transcript",
 					lane: "write",
-					deadlineMs: Math.min(60_000, deadline - Date.now()),
-				},
-			);
+					deadlineMs: Math.min(10_000, Math.max(1, deadline - Date.now())),
+				});
+			} while (result.status === "pending" && !result.pendingReason && Date.now() < deadline);
 			if (result.status !== "complete") throw new Error(`Transcript purge did not complete: ${result.status}`);
 			removed.session_transcripts = (removed.session_transcripts ?? 0) + 1;
 			for (const table of ["session_claims", "memory_thread_heads", "session_memories"]) {

@@ -270,6 +270,30 @@ export async function commitTranscriptImportOwned(
 				});
 			const stage = await transact((db) => {
 				insertSessionTranscriptIfMissing(db, commit);
+				const item = input.commits[0];
+				if (!item) throw new Error("Missing staged transcript import record");
+				db.prepare(`INSERT INTO transcript_import_conversations
+					(agent_id,external_identity,canonical_key,conversation_fingerprint,canonical_id,owner_source_id,owner_record_id,state,content_hash,harness,timestamp,compartment_id)
+					SELECT ?,?,?,?,?,?,?,'committing',?,?,?,? WHERE NOT EXISTS (
+						SELECT 1 FROM transcript_import_conversations WHERE agent_id=? AND canonical_key=?
+					)`).run(
+					commit.agentId,
+					commit.externalIdentity,
+					commit.canonicalKey,
+					item.contentHash,
+					commit.canonicalId,
+					commit.sourceId,
+					commit.sourceRecordId,
+					commit.contentHash,
+					commit.harness,
+					commit.capturedAt,
+					compartmentForWrite(db, { agentId: commit.agentId, sourceId: commit.sourceId }),
+					commit.agentId,
+					commit.canonicalKey,
+				);
+				db.prepare(
+					"UPDATE source_import_records SET canonical_key=? WHERE id=? AND job_id=? AND agent_id=? AND source_id=? AND status='pending'",
+				).run(commit.canonicalKey, commit.sourceRecordId, input.jobId, commit.agentId, commit.sourceId);
 				if (!isTranscriptReadDb(db)) throw new Error("Transcript import requires an owner transaction");
 				return beginTurnStage(db, scope, revision);
 			});

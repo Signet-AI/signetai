@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { prepareTypedStatement } from "../../db/owner/accessor";
+import { sessionKeyForms } from "../../sessions/end-state";
 import type { TranscriptTurn } from "./jsonl";
 import {
 	BATCH_BYTES,
@@ -340,6 +341,18 @@ export function cleanTurnRowsBatch(
 		for (const head of heads) {
 			const { agentId, sessionKey } = head;
 			const unpublished = isUnpublished(head);
+			if (
+				head.turn_storage === 2 &&
+				!unpublished &&
+				!db
+					.prepare(
+						`SELECT 1 FROM session_transcript_deletions WHERE agent_id=?1 AND session_key IN (?2,?3) AND phase<>'complete'
+				 UNION ALL SELECT 1 FROM transcript_import_conversations WHERE agent_id=?1 AND canonical_key IN (?2,?3) AND state<>'removed' LIMIT 1`,
+					)
+					.get(agentId, ...sessionKeyForms(sessionKey))
+			) {
+				if (deleteTurnRows(db, head)) return { done: false, next };
+			}
 			if (head.turn_storage === 1 || unpublished) {
 				let active = false;
 				if (head.turn_staging !== null) {
