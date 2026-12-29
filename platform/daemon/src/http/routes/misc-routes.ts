@@ -5,7 +5,7 @@ import { resolveAgentMemoryPolicy } from "@signet/core";
 import type { Hono } from "hono";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id.js";
 import { purgeAndRemoveAgent } from "../../agents/identity/purge.js";
-import { archiveAndRemoveAgent } from "../../agents/identity/removal.js";
+import { archiveAndRemoveAgent, retiredAgentPurgeTarget } from "../../agents/identity/removal.js";
 import { hintConfigRetry } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
 import { localTransportIdentity } from "../server/local-endpoint";
@@ -426,26 +426,27 @@ export function registerMiscRoutes(app: Hono): void {
 			{ sql: "SELECT id FROM agents WHERE name = ?", params: [name], result: "get" },
 			{ operation: "agents.get_for_delete", lane: "read", deadlineMs: DB_OWNER_READ_DEADLINE_MS },
 		);
-		if (!agent) return c.json({ error: "Agent not found" }, 404);
+		const target = agent ?? (purge && (await retiredAgentPurgeTarget(name)) ? { id: name } : null);
+		if (!target) return c.json({ error: "Agent not found" }, 404);
 		const p = c.get("principal");
 		if (!p) return c.json({ error: "Authentication required" }, 401);
-		const scoped = resolveScopedAgentId(c, agent.id);
+		const scoped = resolveScopedAgentId(c, target.id);
 		if (scoped.error) return c.json({ error: scoped.error }, 403);
 		if (c.get("auth")?.claims?.scope.project || p.boundAgentId !== null || p.allowedProjects !== null) {
 			return c.json({ error: "Agent removal requires an unscoped administrator" }, 403);
 		}
 		let result: Awaited<ReturnType<typeof archiveAndRemoveAgent>>;
 		try {
-			result = purge ? await purgeAndRemoveAgent(p, agent.id) : await archiveAndRemoveAgent(p, agent.id);
+			result = purge ? await purgeAndRemoveAgent(p, target.id) : await archiveAndRemoveAgent(p, target.id);
 		} catch (error) {
 			if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
 			logger.error("api", "Agent removal failed", error instanceof Error ? error : new Error(String(error)), {
-				agentId: agent.id,
+				agentId: target.id,
 				purge,
 			});
 			return c.json({ error: error instanceof Error ? error.message : "Agent removal failed" }, 500);
 		} finally {
-			invalidateAgentScopeCache(agent.id);
+			invalidateAgentScopeCache(target.id);
 		}
 		if (result.status === "not_found") return c.json({ error: "Agent not found" }, 404);
 		try {
@@ -455,7 +456,7 @@ export function registerMiscRoutes(app: Hono): void {
 				"api",
 				"Agent removed but roster projection was not updated",
 				error instanceof Error ? error : undefined,
-				{ agentId: agent.id },
+				{ agentId: target.id },
 			);
 			return c.json({ error: "Agent removed, but its roster projection could not be updated", removed: true }, 503);
 		}
