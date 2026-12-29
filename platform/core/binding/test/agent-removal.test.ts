@@ -2,7 +2,14 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { domainCall, migrate, open, openConnection, type DomainWriteHeader } from "@signet/core-binding";
+import {
+	domainCall,
+	migrate,
+	open,
+	openConnection,
+	type DomainWriteHeader,
+	type IsolationPrincipal,
+} from "@signet/core-binding";
 
 const now = "2026-12-28T00:00:00.000Z";
 const scope = { agentId: "fixture-agent", project: null, compartmentId: null, sessionKey: null };
@@ -103,7 +110,11 @@ test("legacy removal archives memory, removes roster, and refuses stale registra
 
 function purgeToCompletion(core: ReturnType<typeof open>) {
 	const jobId = "purge-fixture";
-	let progress = domainCall(core, "agent.purgeBegin", { ...header, requestId: "begin", input: { jobId, removeRoster: true } });
+	let progress = domainCall(core, "agent.purgeBegin", {
+		...header,
+		requestId: "begin",
+		input: { jobId, removeRoster: true },
+	});
 	for (let index = 0; index < 30 && progress.phase !== "complete"; index++) {
 		progress = domainCall(core, "agent.purgeNext", {
 			...header,
@@ -132,12 +143,18 @@ test("a permanently removed agent can be purged without recreating its roster", 
 	try {
 		const db = core.connection();
 		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
-		db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('erase',?,'body',?,?)").run(scope.agentId, now, now);
+		db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('erase',?,'body',?,?)").run(
+			scope.agentId,
+			now,
+			now,
+		);
 		domainCall(core, "agent.archiveAndRemove", { ...header, input: { changedBy: "agents-api" } });
 		purgeToCompletion(core);
 		expect(db.prepare("SELECT id FROM memories WHERE id='erase'").get()).toBeNull();
 		expect(db.prepare("SELECT id FROM agents WHERE id=?").get(scope.agentId)).toBeNull();
-		expect(() => db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now)).toThrow("agent_write_fenced");
+		expect(() =>
+			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now),
+		).toThrow("agent_write_fenced");
 	} finally {
 		core.close();
 	}
@@ -148,14 +165,27 @@ test("purging a reply removes its evidence but preserves the peer's thread and p
 	try {
 		const db = core.connection();
 		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
-		db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('erase',?,'body',?,?)").run(scope.agentId, now, now);
-		db.prepare("INSERT INTO board_topics(slug,created_by_agent_id,created_at,updated_at) VALUES ('topic','board-peer',?1,?1)").run(now);
-		db.prepare("INSERT INTO board_threads(id,topic_slug,title,author_agent_id,post_count,created_at,updated_at,last_post_at) VALUES ('thread','topic','peer title','board-peer',2,?1,?1,?1)").run(now);
-		db.prepare("INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at) VALUES ('root',1,'thread','board-peer','preserve',?2),('reply',2,'thread',?1,'erase',?2)").run(scope.agentId, now);
+		db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('erase',?,'body',?,?)").run(
+			scope.agentId,
+			now,
+			now,
+		);
+		db.prepare(
+			"INSERT INTO board_topics(slug,created_by_agent_id,created_at,updated_at) VALUES ('topic','board-peer',?1,?1)",
+		).run(now);
+		db.prepare(
+			"INSERT INTO board_threads(id,topic_slug,title,author_agent_id,post_count,created_at,updated_at,last_post_at) VALUES ('thread','topic','peer title','board-peer',2,?1,?1,?1)",
+		).run(now);
+		db.prepare(
+			"INSERT INTO board_posts(id,seq,thread_id,author_agent_id,body,created_at) VALUES ('root',1,'thread','board-peer','preserve',?2),('reply',2,'thread',?1,'erase',?2)",
+		).run(scope.agentId, now);
 		const posts = db.prepare("SELECT id,body FROM board_posts ORDER BY seq");
 		purgeToCompletion(core);
 		expect(posts.all()).toEqual([{ id: "root", body: "preserve" }]);
-		expect(db.prepare("SELECT title,post_count FROM board_threads WHERE id='thread'").get()).toEqual({ title: "peer title", post_count: 1 });
+		expect(db.prepare("SELECT title,post_count FROM board_threads WHERE id='thread'").get()).toEqual({
+			title: "peer title",
+			post_count: 1,
+		});
 		expect(db.prepare("SELECT id FROM memories WHERE id='erase'").get()).toBeNull();
 	} finally {
 		core.close();
@@ -167,12 +197,80 @@ test("purging an agent retires its staged upload without requiring a transcript 
 	try {
 		const db = core.connection();
 		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
-		db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('erase',?,'body',?,?)").run(scope.agentId, now, now);
-		db.prepare("INSERT INTO hook_transcript_uploads(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256) VALUES ('upload',?,'fixture','local','fixture','codex','upload-only',?)").run(scope.agentId, "a".repeat(64));
+		db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('erase',?,'body',?,?)").run(
+			scope.agentId,
+			now,
+			now,
+		);
+		db.prepare(
+			"INSERT INTO hook_transcript_uploads(id,agent_id,principal_id,credential_kind,credential_id,harness,session_key,sha256) VALUES ('upload',?,'fixture','local','fixture','codex','upload-only',?)",
+		).run(scope.agentId, "a".repeat(64));
 		const receipt = purgeToCompletion(core);
 		expect(receipt?.rows).toHaveProperty("hook_transcript_uploads", 1);
 		expect(db.prepare("SELECT id FROM hook_transcript_uploads WHERE id='upload'").get()).toBeNull();
 		expect(db.prepare("SELECT id FROM memories WHERE id='erase'").get()).toBeNull();
+	} finally {
+		core.close();
+	}
+});
+
+test("purge refuses a foreign credential dependency before fencing or erasing the agent", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
+		db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('kept',?,'body',?,?)").run(
+			scope.agentId,
+			now,
+			now,
+		);
+		db.prepare(
+			"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,agent_id,parent_key_id) VALUES ('parent','parent','fixture','a',?2,?1,NULL),('child','child','fixture','b',?2,'peer','parent')",
+		).run(scope.agentId, now);
+		expect(() =>
+			domainCall(core, "agent.purgeBegin", {
+				...header,
+				input: { jobId: "conflicting-purge", removeRoster: true },
+			}),
+		).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+		expect(db.prepare("SELECT id FROM memories WHERE id='kept'").get()).toEqual({ id: "kept" });
+		expect(db.prepare("SELECT agent_id FROM agent_write_fence WHERE agent_id=?").get(scope.agentId)).toBeNull();
+	} finally {
+		core.close();
+	}
+});
+
+test("legacy purge reports every swept table in its sparse receipt", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		for (const sql of [
+			"INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)",
+			"INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('erase',?1,'fixture',?2,?2)",
+			"INSERT INTO documents(id,agent_id,source_type,created_at,updated_at) VALUES ('document',?1,'text',?2,?2)",
+			"INSERT INTO api_keys(id,prefix,name,key_hash,created_at,agent_id) VALUES ('key','prefix','fixture','digest',?2,?1)",
+			"INSERT INTO session_context_epochs(session_key,agent_id,reason,created_at) VALUES ('fixture',?1,'compaction-complete',?2)",
+			"INSERT INTO session_claims(agent_id,session_key,claimed_at,expires_at) VALUES (?1,'fixture',?2,?2)",
+			"INSERT INTO evidence_citations(derived_kind,derived_id,agent_id,evidence_kind,evidence_id) VALUES ('entity','fixture',?1,'transcript',?2)",
+			"INSERT INTO skill_invocations(id,agent_id,skill_name,source,latency_ms) VALUES ('skill',?1,?2,'agent',1)",
+			"INSERT INTO embedding_usage(day,agent_id,source_kind,provider,requests,tokens) VALUES (substr(?2,1,10),?1,'recall','a',1,1),(substr(?2,1,10),?1,'recall','b',1,1)",
+		])
+			db.prepare(sql).run(scope.agentId, now);
+		const receipt = purgeToCompletion(core);
+		expect(receipt?.rows).toEqual({
+			agents: 1,
+			api_keys: 1,
+			documents: 1,
+			embedding_usage: 2,
+			evidence_citations: 1,
+			fts_shard_pending: 1,
+			fts_shard_pending_rows: 1,
+			memories: 1,
+			"memory_history.purged": 1,
+			session_claims: 1,
+			session_context_epochs: 1,
+			skill_invocations: 1,
+		});
 	} finally {
 		core.close();
 	}
@@ -197,6 +295,34 @@ test("the migration fences late inserts in every write family on the owner conne
 		[
 			"transcript recovery frontier",
 			"INSERT INTO transcript_recovery_frontiers(agent_id,harness,root_path,updated_at) VALUES (?1,'codex','fixture',?2)",
+		],
+		[
+			"ontology entity",
+			"INSERT INTO entities(id,agent_id,name,entity_type,created_at,updated_at) VALUES (?1||'-entity',?1,'Fixture','concept',?2,?2)",
+		],
+		[
+			"ontology proposal",
+			"INSERT INTO ontology_proposals(id,agent_id,operation,payload,created_at) VALUES (?1||'-proposal',?1,'create_entity','{}',?2)",
+		],
+		[
+			"compaction epoch",
+			"INSERT INTO session_context_epochs(session_key,agent_id,context_epoch,reason,created_at) VALUES ('session',?1,1,'compaction-complete',?2)",
+		],
+		[
+			"embedding usage",
+			"INSERT INTO embedding_usage(day,agent_id,source_kind,provider,requests,tokens) VALUES (substr(?2,1,10),?1,'recall','fixture',1,1)",
+		],
+		[
+			"cross-agent sender",
+			"INSERT INTO cross_agent_messages(id,from_agent_id,broadcast,message_type,content,delivery_path,delivery_status,created_at,expires_at) VALUES (?1||'-new-sender',?1,1,'info','fixture','local','delivered',?2,?2)",
+		],
+		[
+			"cross-agent recipient",
+			"INSERT INTO cross_agent_messages(id,from_agent_id,to_agent_id,message_type,content,delivery_path,delivery_status,created_at,expires_at) VALUES (?1||'-new-recipient','other-agent',?1,'info','fixture','local','delivered',?2,?2)",
+		],
+		[
+			"cross-agent recipient session",
+			"INSERT INTO cross_agent_messages(id,from_agent_id,to_session_agent_id,to_session_key,message_type,content,delivery_path,delivery_status,created_at,expires_at) VALUES (?1||'-new-session','other-agent',?1,'fixture','info','fixture','local','delivered',?2,?2)",
 		],
 		[
 			"cross-agent receipt",
@@ -483,11 +609,22 @@ test("a different unrestricted admin resumes the original purge after its creato
 		db.exec(`UPDATE organization SET claimed_at='${now}',organization_agent_id='org-agent' WHERE id=1;
 			INSERT INTO users(id,username,display_name,role,status) VALUES('creator','creator','Creator','admin','deactivated'),('other','other','Other','admin','active');
 			INSERT INTO auth_sessions(id,user_id,kind,token_hash,access_expires_at) VALUES('other-session','other','browser','fake','2027-01-01T00:00:00.000Z');`);
-		db.prepare("INSERT INTO agents(id,name,archived_at,created_at,updated_at) VALUES (?1,?1,?2,?2,?2)").run(scope.agentId, now);
+		db.prepare("INSERT INTO agents(id,name,archived_at,created_at,updated_at) VALUES (?1,?1,?2,?2,?2)").run(
+			scope.agentId,
+			now,
+		);
 		const jobId = "other-admin-purge";
-		db.prepare("INSERT INTO org_jobs(id,kind,status,created_by,params_json,progress_json) VALUES (?,'agent_purge','incomplete','creator',?,?)").run(jobId, JSON.stringify({ agentId: scope.agentId, removeRoster: true }), JSON.stringify({ resumePhase: "transcripts" }));
-		db.prepare("INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,cursor,updated_at) VALUES (?,?,1,'failed','old-session',?)").run(scope.agentId, jobId, now);
-		const principal = {
+		db.prepare(
+			"INSERT INTO org_jobs(id,kind,status,created_by,params_json,progress_json) VALUES (?,'agent_purge','incomplete','creator',?,?)",
+		).run(
+			jobId,
+			JSON.stringify({ agentId: scope.agentId, removeRoster: true }),
+			JSON.stringify({ resumePhase: "transcripts" }),
+		);
+		db.prepare(
+			"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,cursor,updated_at) VALUES (?,?,1,'failed','old-session',?)",
+		).run(scope.agentId, jobId, now);
+		const principal: IsolationPrincipal = {
 			kind: "user",
 			userId: "other",
 			credential: { kind: "session", id: "other-session" },
@@ -498,9 +635,20 @@ test("a different unrestricted admin resumes the original purge after its creato
 			sourceKeyId: null,
 			boundAgentId: null,
 			allowedProjects: null,
-		} as const;
-		expect(core.call("recovery.agentPurgeRetryPlan", { agentId: scope.agentId, now, principal })).toEqual({ jobId, phase: "failed", removeRoster: true });
-		expect(domainCall(core, "agent.purgeBegin", { ...header, requestId: "retry-other-admin", actor: { kind: "principal", principal }, input: { jobId, removeRoster: true } })).toMatchObject({ jobId, generation: 2, phase: "transcripts", cursor: "old-session" });
+		};
+		expect(core.call("recovery.agentPurgeRetryPlan", { agentId: scope.agentId, now, principal })).toEqual({
+			jobId,
+			phase: "failed",
+			removeRoster: true,
+		});
+		expect(
+			domainCall(core, "agent.purgeBegin", {
+				...header,
+				requestId: "retry-other-admin",
+				actor: { kind: "principal", principal },
+				input: { jobId, removeRoster: true },
+			}),
+		).toMatchObject({ jobId, generation: 2, phase: "transcripts", cursor: "old-session" });
 		expect(db.prepare("SELECT created_by FROM org_jobs WHERE id=?").get(jobId)).toEqual({ created_by: "creator" });
 	} finally {
 		core.close();
@@ -629,12 +777,40 @@ test("agent purge drains its graph, including legacy unscoped relations", () => 
 		expect(progress.phase).toBe("complete");
 		expect(domainCall(core, "agent.purgeStatus", statusRequest)).toHaveProperty("rows", {
 			agents: 1,
+			classification_assignments: 1,
+			daily_reflections: 1,
+			dreaming_attention: 1,
+			dreaming_classification_epoch: 1,
+			dreaming_evidence_consumption: 1,
+			dreaming_evidence_exclusions: 1,
+			dreaming_evidence_leases: 1,
+			dreaming_evidence_reviews: 1,
+			dreaming_history_nodes: 1,
+			dreaming_pass_classification_epochs: 1,
+			dreaming_passes: 1,
+			dreaming_state: 1,
+			dreaming_tool_calls: 1,
 			entities: 2,
+			entity_aliases: 1,
 			entity_aspects: 1,
 			entity_attributes: 1,
+			entity_dependencies: 1,
+			entity_dependency_history: 2,
+			epistemic_assertions: 1,
+			evidence_citations: 1,
+			fts_shard_pending: 2,
+			fts_shard_pending_rows: 3,
 			memories: 1,
+			memory_artifact_tombstones: 1,
 			"memory_history.purged": 1,
 			relations: 1,
+			session_claims: 1,
+			skill_invocations: 1,
+			summary_jobs: 1,
+			temporal_edges: 1,
+			transcript_recovery_files: 1,
+			transcript_recovery_frontiers: 1,
+			vector_repair_checkpoints: 1,
 		});
 		expect(tables.map((table) => ({ table, remaining: rows(table, scope.agentId).length }))).toEqual(
 			tables.map((table) => ({ table, remaining: 0 })),
