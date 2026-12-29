@@ -30,7 +30,6 @@ const dynamic = "__signet_dynamic_sql__";
 const isUpdateFlag = 0x04;
 
 const memoryInsertSites: Readonly<Record<string, { readonly count: number; readonly reason: string }>> = {
-
 	"platform/core/crates/signet-core/src/migrations/legacy.rs": {
 		count: 2,
 		reason: "faithful Rust port of the legacy schema import writers",
