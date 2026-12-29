@@ -9,6 +9,8 @@ import type { Permission, TokenRole, TokenScope } from "../../auth";
 import { legacyPrincipal } from "../../auth/principal";
 import { localTestReadScope } from "../../recall/scope/test-support/local-read-scope";
 
+let transcriptTextSql: typeof import("../../transcripts/store/transcript-reader").transcriptTextSql;
+
 const previousSignetPath = process.env.SIGNET_PATH;
 let agentsDir: string;
 let appFactory: typeof import("hono").Hono;
@@ -126,6 +128,7 @@ beforeAll(async () => {
 	appFactory = (await import("hono")).Hono;
 	({ createAuthMiddleware, createToken } = await import("../../auth"));
 	({ registerSessionRoutes } = await import("./session-routes"));
+	({ transcriptTextSql } = await import("../../transcripts/store/transcript-reader"));
 	({ registerHooksRoutes } = await import("./hooks-routes"));
 	({ closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
 	presence = await import("../../agents/cross-agent/messages");
@@ -1332,7 +1335,7 @@ describe("session control permissions in team mode", () => {
 			expect({ name, status: res.status }).toEqual({ name, status: 403 });
 		}
 		const row = await readOne(
-			"SELECT project, content FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
+			`SELECT project, ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
 			"sess-a",
 			"agent-a",
 		);
@@ -1357,7 +1360,7 @@ describe("session control permissions in team mode", () => {
 			expect({ name, body, status: res.status }).toEqual({ name, body, status: 403 });
 		}
 		const row = await readOne(
-			"SELECT project, content FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
+			`SELECT project, ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
 			"sess-a",
 			"agent-a",
 		);
@@ -1388,7 +1391,7 @@ describe("session control permissions in team mode", () => {
 			failedRead.mockRestore();
 		}
 		const row = await readOne(
-			"SELECT project, content FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
+			`SELECT project, ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
 			"sess-a",
 			"agent-a",
 		);
@@ -1511,7 +1514,7 @@ describe("session control permissions in team mode", () => {
 			]);
 			expect(
 				await readOne(
-					"SELECT project, content FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
+					`SELECT project, ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE session_key = ? AND agent_id = ?`,
 					"golden-local",
 					"agent-a",
 				),

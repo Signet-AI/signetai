@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Hono } from "hono";
 
+let transcriptTextSql: typeof import("../../transcripts/store/transcript-reader").transcriptTextSql;
+
 const previousSignetPath = process.env.SIGNET_PATH;
 const NOW = "2026-07-06T00:00:00.000Z";
 let agentsDir: string;
@@ -119,6 +121,7 @@ beforeAll(async () => {
 	({ closeDbAccessor, getDbAccessor } = await import("../../db/owner/accessor"));
 	({ invalidateAgentScopeCache } = await import("../../agents/identity/agent-id"));
 	({ registerMemoryRoutes } = await import("./memory-routes"));
+	({ transcriptTextSql } = await import("../../transcripts/store/transcript-reader"));
 	({ createToken } = await import("../../auth"));
 	({ createIdentityMiddleware } = await import("../../auth/identity-middleware"));
 	state = await import("./state.js");
@@ -912,7 +915,7 @@ describe("scope boundaries around memory routes", () => {
 			(db) =>
 				db
 					.prepare(
-						"SELECT project, content FROM session_transcripts WHERE agent_id = 'alpha' AND session_key = 'race-session'",
+						`SELECT project, ${transcriptTextSql("t")} AS content FROM session_transcripts t WHERE agent_id = 'alpha' AND session_key = 'race-session'`,
 					)
 					.get() as { project: string; content: string },
 		);
@@ -945,7 +948,7 @@ describe("scope boundaries around memory routes", () => {
 			(db) =>
 				db
 					.prepare(
-						"SELECT content, completed_at FROM session_transcripts WHERE agent_id = 'alpha' AND session_key = 'replayed-session'",
+						`SELECT ${transcriptTextSql("t")} AS content, completed_at FROM session_transcripts t WHERE agent_id = 'alpha' AND session_key = 'replayed-session'`,
 					)
 					.get() as { content: string; completed_at: string | null },
 		);
