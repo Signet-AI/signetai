@@ -1,11 +1,10 @@
-import { spawnHidden as spawn } from "@signet/core";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { getSkillsRunnerCommand, resolvePrimaryPackageManager } from "@signet/core";
 import chalk from "chalk";
 import type { Command } from "commander";
 import ora from "ora";
 import type { DaemonFetchResult } from "../lib/daemon.js";
+import { isSkillName } from "../../../../platform/daemon/src/workers/skills/names.js";
 
 interface SkillMeta {
 	name: string;
@@ -48,7 +47,7 @@ function parseFrontmatter(content: string): SkillMeta {
 function listLocalSkills(root: string): Array<SkillMeta & { dirName: string }> {
 	if (!existsSync(root)) return [];
 	return readdirSync(root, { withFileTypes: true })
-		.filter((entry) => entry.isDirectory())
+		.filter((entry) => entry.isDirectory() && isSkillName(entry.name))
 		.flatMap((entry) => {
 			const path = join(root, entry.name, "SKILL.md");
 			if (!existsSync(path)) return [];
@@ -75,6 +74,13 @@ const CATALOG_SEARCH_TIMEOUT_MS = 15_000;
 const INSTALL_TIMEOUT_MS = 75_000;
 const REPOSITORY_SKILL_ID = /^[\w-]+\/[\w.-]+@[\w\-./]+$/;
 const BARE_NAME = /^(?!\.{1,2}$)[\w.-]+$/;
+
+function refusedName(name: string): boolean {
+	if (isSkillName(name)) return false;
+	process.exitCode = 1;
+	console.error(chalk.red(`  '${name}' is not a skill name`));
+	return true;
+}
 
 export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 	const skillCmd = program.command("skill").description("Manage agent skills");
@@ -112,65 +118,38 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 				process.exitCode = 1;
 				return;
 			}
-			const spinner = ora(`Installing ${chalk.cyan(name)}...`).start();
-			if (await deps.isDaemonRunning()) {
-				const result = await deps.fetchDaemonResult<{ success: boolean }>("/api/skills/install", {
-					method: "POST",
-					timeout: INSTALL_TIMEOUT_MS,
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify(
-						name.includes("@") ? { name: name.slice(name.lastIndexOf("@") + 1), source: name } : { name },
-					),
-				});
-				if (result.ok) {
-					spinner.succeed(`Installed ${chalk.cyan(name)} to ${deps.SKILLS_DIR}`);
-					return;
-				}
+			if (!(await deps.isDaemonRunning())) {
 				process.exitCode = 1;
-				if (result.ok === false && result.reason === "timeout") {
-					spinner.warn(`Stopped waiting for ${name}; the result is unknown`);
-					console.error(chalk.dim("  The daemon may still finish. Check: signet skill list"));
-					return;
-				}
-				spinner.fail(`Failed to install ${name}`);
-				if (result.ok === false && result.error) {
-					console.error(chalk.dim(`  ${result.error}`));
-					return;
-				}
-				console.log(chalk.dim("\n  Tip: provide full GitHub path: signet skill install owner/repo"));
+				console.error(chalk.red("  Installing a skill needs the Signet daemon"));
+				console.error(chalk.dim("  Start it with: signet daemon start"));
 				return;
 			}
-
-			const pm = resolvePrimaryPackageManager({ agentsDir: deps.AGENTS_DIR, env: process.env });
-			const cmd = getSkillsRunnerCommand(pm.family, ["add", name, "--global", "--yes"]);
-			spinner.text = `Installing ${chalk.cyan(name)} (daemon offline, running ${cmd.command} skills)...`;
-			if (pm.source === "fallback") console.log(chalk.dim(`  ${pm.reason}`));
-			await new Promise<void>((resolve) => {
-				const proc = spawn(cmd.command, cmd.args, {
-					stdio: ["ignore", "pipe", "pipe"],
-					env: { ...process.env },
-				});
-				let stderr = "";
-				proc.stderr.on("data", (buf: Buffer) => {
-					stderr += buf.toString();
-				});
-				proc.on("close", (code) => {
-					if (code === 0) {
-						spinner.succeed(`Installed ${chalk.cyan(name)}`);
-					} else {
-						process.exitCode = 1;
-						spinner.fail(`Failed to install ${name}`);
-						if (stderr) console.error(chalk.dim(`  ${stderr.trim()}`));
-						console.log(chalk.dim("\n  Tip: provide full GitHub path: signet skill install owner/repo"));
-					}
-					resolve();
-				});
-				proc.on("error", () => {
-					process.exitCode = 1;
-					spinner.fail(`${cmd.command} is not available`);
-					resolve();
-				});
+			const spinner = ora(`Installing ${chalk.cyan(name)}...`).start();
+			const result = await deps.fetchDaemonResult<{ success: boolean; paths?: string[] }>("/api/skills/install", {
+				method: "POST",
+				timeout: INSTALL_TIMEOUT_MS,
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(
+					name.includes("@") ? { name: name.slice(name.lastIndexOf("@") + 1), source: name } : { name },
+				),
 			});
+			if (result.ok) {
+				const paths = result.data?.paths ?? [];
+				spinner.succeed(`Installed ${chalk.cyan(name)}${paths.length > 0 ? ` to ${paths.join(", ")}` : ""}`);
+				return;
+			}
+			process.exitCode = 1;
+			if (result.ok === false && result.reason === "timeout") {
+				spinner.warn(`Stopped waiting for ${name}; the result is unknown`);
+				console.error(chalk.dim("  The daemon may still finish. Check: signet skill list"));
+				return;
+			}
+			spinner.fail(`Failed to install ${name}`);
+			if (result.ok === false && result.error) {
+				console.error(chalk.dim(`  ${result.error}`));
+				return;
+			}
+			console.log(chalk.dim("\n  Tip: provide full GitHub path: signet skill install owner/repo"));
 		});
 
 	skillCmd
@@ -178,6 +157,7 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 		.alias("remove")
 		.description("Remove an installed skill")
 		.action(async (name: string) => {
+			if (refusedName(name)) return;
 			const dir = join(deps.SKILLS_DIR, name);
 			if (!existsSync(dir)) {
 				console.log(chalk.yellow(`  Skill '${name}' is not installed`));
@@ -274,6 +254,7 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 		.command("show <name>")
 		.description("Display SKILL.md content for an installed skill")
 		.action(async (name: string) => {
+			if (refusedName(name)) return;
 			const data = await deps.fetchFromDaemon<{ content?: string; error?: string }>(
 				`/api/skills/${encodeURIComponent(name)}`,
 			);

@@ -1,6 +1,6 @@
 import "../../../../tests/support/connector-safety.js";
 import { expect, spyOn, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -129,12 +129,12 @@ test("skill install accepts an id printed by skill search", async () => {
 	const stderr = spyOn(process.stderr, "write").mockReturnValue(true);
 	const { requests } = await run(["install", "clawhub@browser-use"], null, {
 		ok: true,
-		data: undefined as never,
+		data: { success: true, paths: ["/daemon/skills/browser-use"] } as never,
 	});
 	const shown = Bun.stripANSI(stderr.mock.calls.map(([chunk]) => String(chunk)).join(""));
 	stderr.mockRestore();
 
-	expect(shown).toContain("Installed clawhub@browser-use to /nonexistent\n");
+	expect(shown).toContain("Installed clawhub@browser-use to /daemon/skills/browser-use\n");
 	expect(requests[0]?.body).toBe(JSON.stringify({ name: "browser-use", source: "clawhub@browser-use" }));
 });
 
@@ -159,13 +159,24 @@ test.each([true, false])(
 	},
 );
 
-test.each([
-	["a failing skills runner", "#!/bin/sh\nexit 1\n"],
-	["a missing skills runner", null],
-])("skill install without a daemon exits nonzero for %s", async (_name, script) => {
+test.each([["show"], ["uninstall"]])("skill %s refuses a path as a name before touching anything", async (command) => {
+	const stderr = spyOn(console, "error").mockImplementation(() => {});
+	try {
+		const { requests, exitCode } = await run([command, ".."], null);
+
+		expect(requests).toEqual([]);
+		expect(exitCode).toBe(1);
+		expect(Bun.stripANSI(stderr.mock.calls.flat().join("\n"))).toContain("not a skill name");
+	} finally {
+		stderr.mockRestore();
+	}
+});
+
+test("skill install without a daemon runs no installer and says to start one", async () => {
 	const bin = mkdtempSync(join(tmpdir(), "signet-skill-runner-"));
-	for (const command of script ? ["bun", "bunx", "npm", "npx", "pnpm", "yarn"] : []) {
-		writeFileSync(join(bin, command), script ?? "");
+	const ran = join(bin, "ran");
+	for (const command of ["bun", "bunx", "npm", "npx", "pnpm", "yarn"]) {
+		writeFileSync(join(bin, command), `#!/bin/sh\necho "$@" >> "${ran}"\n`);
 		chmodSync(join(bin, command), 0o755);
 	}
 	const stderr = spyOn(console, "error").mockImplementation(() => {});
@@ -173,9 +184,12 @@ test.each([
 	const path = process.env.PATH;
 	process.env.PATH = bin;
 	try {
-		const { exitCode } = await run(["install", "owner/repo"], null, undefined, false);
+		const { exitCode, requests } = await run(["install", "owner/repo"], null, undefined, false);
 
 		expect(exitCode).toBe(1);
+		expect(requests).toEqual([]);
+		expect(existsSync(ran)).toBe(false);
+		expect(Bun.stripANSI(stderr.mock.calls.flat().join("\n"))).toContain("signet daemon start");
 	} finally {
 		process.env.PATH = path;
 		rmSync(bin, { recursive: true, force: true });

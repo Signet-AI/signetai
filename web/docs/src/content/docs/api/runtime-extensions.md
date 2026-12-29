@@ -203,18 +203,22 @@ query (`owner/repo@skill`) names its repository.
 
 ### POST /api/skills/install
 
-Install a skill.
+Install a skill into the workspace's `skills/` directory. A repository with
+several skills installs all of them, or none if one fails or its name is taken.
+If the daemon stops during the install, some of them can remain; check
+`GET /api/skills` before you retry.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `name` | string | yes | Letters, digits, `_`, `-`, `.`, and `/`. |
 | `source` | string | no | Package to install, for example a `fullName` from browse. `clawhub@<slug>` installs from ClawHub. |
 
-**Response:** `{ "success": true, "name": "...", "output": "..." }`.
+**Response:** `{ "success": true, "name": "...", "output": "...", "paths": ["..."] }`.
+`paths` lists the installed skill directories.
 
 **Errors:** `400` for invalid JSON, a missing `name`, or an invalid `name`.
 `500` with `{ "success": false, "error" }` if the install fails or times out,
-or if a ClawHub skill has the name of a skill that is already installed.
+or if a skill has the name of a skill that is already installed.
 
 ### DELETE /api/skills/:name
 
