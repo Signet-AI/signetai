@@ -190,6 +190,18 @@ Replay dedupe: a prompt row replays only when the session's trailing JSONL recor
 
 Owner: `platform/daemon/src/transcripts/capture/owner.ts` (`record-turn`, `plan-turn`, `commit-turn`, `defer-turn`, `abandon-turn`), `platform/daemon/src/transcripts/store/lifecycle.ts` (`commitLiveTurns`), `platform/daemon/src/transcripts/store/jsonl.ts` (gaps, fills, tail scan), `platform/daemon/src/transcripts/capture/worker.ts` (lease order).
 
+## A session is stored one row per turn
+
+New sessions keep their text in `session_transcript_turns`; `session_transcripts` is the head. `turn_storage` on the head says where the text is: `0` in `content` (sessions stored before turn rows, still written that way), `1` in rows, `2` hidden. A head is hidden while it is being deleted, and also from the first stage of a new session until that stage publishes (`turn_revision` 0). Hiding is what keeps a capture that never finished from showing up as an empty session. A retry takes the hidden head over; maintenance removes it when its job is gone. Deleting a hidden head must first raise its revision, otherwise an open stage could publish what the deletion left.
+
+A live turn is appended in the transaction that deletes its capture row. If it does not fit one bounded write, or a filled gap moves it into the middle, its rows are staged at the next revision, and the publish transaction deletes the capture row. An end snapshot is always planned in the content worker, staged, and published in the transaction that completes its capture row. A stage belongs to one capture lease and one deletion generation. A live turn that commits meanwhile wins: the snapshot is planned again, three times at most, and then waits like a contended capture.
+
+Trap: the search copy, the audit file, and the skill scan of an end snapshot run before the publish, because the publish completes the capture. If one of them fails, the turns are still published, without completing the capture, so a broken derived copy never holds back the evidence.
+
+Trap: rows left by an abandoned stage carry the next revision. A live append must check for them even when no stage is recorded on the head, because cleanup clears the stage before it has removed all its rows.
+
+Owner: `platform/daemon/src/transcripts/store/turn-rows.ts`, `platform/daemon/src/transcripts/store/session-transcripts.ts` (`openRowTranscriptInTx`, `commitLiveTurnRowsInTx`), `platform/daemon/src/transcripts/capture/turn-stage.ts`, `platform/daemon/src/transcripts/capture/owner.ts` (`transitionTurnCaptureStageInTx`).
+
 ## A stored session is never merged with itself
 
 A session that ends without a transcript file is finished from its stored text. That text is not a new snapshot: the row keeps its content unchanged, and only its completion is recorded. Normalizing it and merging it back made the two copies differ in one turn, and the merge then stored both. The session doubled on every end.
