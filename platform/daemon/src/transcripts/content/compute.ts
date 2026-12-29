@@ -10,7 +10,7 @@ import type { Batch, PlanSummary } from "../store/turn-rows";
 
 export type TurnPlanMessage =
 	| { readonly kind: "read"; readonly request: Exclude<TranscriptReadRequest, { action: "metadata" }> }
-	| { readonly kind: "batch"; readonly batch: Batch; readonly index: number };
+	| { readonly kind: "stage"; readonly batch: Batch; readonly index: number };
 export type TurnPlanExchange = (message: TurnPlanMessage) => Promise<TranscriptReadResult | undefined>;
 export type TurnPlanResult = PlanSummary;
 export type TurnConversionResult = { readonly turns: number; readonly refusal: string | null };

@@ -58,7 +58,7 @@ export async function computeTurnConversion(
 	let index = 0;
 	for (const insert of partBatches(parts(), ({ content }) => Buffer.byteLength(content))) {
 		signal.throwIfAborted();
-		await exchange({ kind: "batch", batch: { retire: [], insert }, index: index++ });
+		await exchange({ kind: "stage", batch: { retire: [], insert }, index: index++ });
 	}
 	const staged = { ...pin, revision: pin.revision + 1 };
 	const equal = await eachPage(staged, exchange, signal, (page, offset) =>

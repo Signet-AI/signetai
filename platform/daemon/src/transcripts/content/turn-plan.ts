@@ -20,7 +20,7 @@ export async function computeTurnPlan(
 		const { batches, ...summary } = result;
 		for (const [index, batch] of batches.entries()) {
 			signal.throwIfAborted();
-			await exchange({ kind: "batch", batch, index });
+			await exchange({ kind: "stage", batch, index });
 		}
 		return { ...summary, batchCount: batches.length };
 	} catch (error) {
