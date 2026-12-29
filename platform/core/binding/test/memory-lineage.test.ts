@@ -89,12 +89,41 @@ test("compaction persists one scoped summary and replays without rewriting it", 
 });
 
 const now = "2026-12-27T00:00:00.000Z";
-const header = (agentId: string, project = "alpha", sessionKey: string | null = null): DomainWriteHeader => ({
+const header = (agentId: string, project: string | null = "alpha", sessionKey: string | null = null): DomainWriteHeader => ({
 	requestId: "lineage-parent",
 	now,
 	deadlineMs: 5000,
 	actor: { kind: "principal", principal: { kind: "local" } },
 	target: { kind: "agent", scope: { agentId, project, compartmentId: null, sessionKey } },
+});
+
+test.each([
+	["project omitted", "alpha", false],
+	["forgotten", null, true],
+	["superseded", null, false],
+])("feedback accepts a recorded rating: %s", (label, project, forgotten) => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at)
+			VALUES ('shared','writer',?,'codex','evidence',?,?)`).run(project, now, now);
+		const insert = db.prepare(`INSERT INTO memories(id,agent_id,project,content,type,created_at,updated_at)
+			VALUES (?,'writer',?,?,'fact',?,?)`);
+		for (const id of ["hit", "replacement"]) insert.run(id, project, id, now, now);
+		expect(domainCall(handle, "lineage.trackFts", {
+			...header("writer", project, "shared"), requestId: "hits", input: { memoryIds: ["hit"] },
+		})).toEqual({ changed: 1 });
+		if (forgotten) db.exec("UPDATE memories SET is_deleted=1 WHERE id='hit'");
+		if (label === "superseded") db.exec("UPDATE memories SET superseded_by='replacement' WHERE id='hit'");
+		expect(domainCall(handle, "lineage.sessionFeedback", {
+			...header("writer", null, "shared"), requestId: "rating", input: { feedback: { hit: 1, replacement: 1 } },
+		})).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT memory_id,agent_feedback_count FROM session_memories").all()).toEqual([
+			{ memory_id: "hit", agent_feedback_count: 1 },
+		]);
+	} finally {
+		handle.close();
+	}
 });
 
 test("lineage invalidation stales only dependents in its exact scope", () => {
