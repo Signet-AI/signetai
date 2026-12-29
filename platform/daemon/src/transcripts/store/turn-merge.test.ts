@@ -99,6 +99,15 @@ describe("transcript turn merge", () => {
 		expect(mergeTranscriptContent(merged, snapshot)).toBe(merged);
 	});
 
+	it.each([
+		["User: xUser: b\nUser: b\nc", "User: b"],
+		["User: ab\nUser: a\nc", "User: a"],
+		["User: q\nAssistant: alpha\nAssistant: beta", "User: q\nAssistant: alpha\nbeta"],
+		["User: q\nAssistant: alpha\nbeta", "User: q\nAssistant: alpha\nAssistant: beta"],
+	])("keeps the stored text %j, which already holds %j", (stored, snapshot) => {
+		expect(mergeTranscriptContent(stored, snapshot)).toBe(stored);
+	});
+
 	it("does not change the stored text for line breaks at the end of a snapshot", () => {
 		const snapshot = "Assistant: b\nUser: ab\nAssistant: a\nb\n";
 		const merged = mergeTranscriptContent("Assistant: b\n\n\nUser: ab", snapshot);
@@ -111,7 +120,8 @@ describe("transcript turn merge", () => {
 			seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
 			return Math.floor((seed / 2_147_483_648) * limit);
 		};
-		const text = (): string => ["a", "b", "c", "a b", "a\nb", "a\n\nb", "b\nc", "b c", "", "ab"][next(10)] ?? "";
+		const text = (): string =>
+			["a", "b", "c", "a b", "a\nb", "a\n\nb", "b\nc", "b c", "", "ab", "aUser: b", "b\nUser"][next(12)] ?? "";
 		const copy = (): string =>
 			[
 				...Array.from({ length: next(3) }, () => ["x", "y", "x\n\ny"][next(3)]),

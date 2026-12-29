@@ -259,6 +259,7 @@ describe("session transcript live turns", () => {
 			live: "User: first\nAssistant: Let me check.\ndone",
 			snapshot: split,
 			one: true,
+			keepsLive: true,
 		},
 		{ name: "a multi-line answer it repeats exactly", live: code, snapshot: `User: hello\n${code}`, one: true },
 		{
@@ -291,7 +292,7 @@ describe("session transcript live turns", () => {
 		},
 	])(
 		"keeps one copy only when the snapshot holds the live turns: $name",
-		async ({ live, snapshot, one, adds = snapshot }) => {
+		async ({ live, snapshot, one, adds = snapshot, keepsLive = false }) => {
 			const accessor = await init();
 			for (const transcript of [live, snapshot])
 				await upsertSessionTranscriptAsync(
@@ -305,7 +306,7 @@ describe("session transcript live turns", () => {
 					{ preserveExistingContent: true },
 				);
 			expect((await getStoredSessionTranscriptInfoAsync("live-session", "agent-a", accessor))?.content).toBe(
-				one ? snapshot : `${live}\n${adds}`,
+				one ? (keepsLive ? live : snapshot) : `${live}\n${adds}`,
 			);
 		},
 	);
