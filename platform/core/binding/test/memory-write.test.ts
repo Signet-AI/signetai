@@ -67,6 +67,43 @@ test("remember registers the exact local agent only if its memory write commits"
 	}
 });
 
+test("remember stores raw structured evidence without applying graph mutations", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const structured = {
+			entities: [{ source: "planet", relationship: "orbits", target: "star", note: "context" }],
+			aspects: [
+				{ entity: "planet", aspect: "surface", value: "rocky" },
+				{ entityName: "planet", aspect: "orbit" },
+			],
+		};
+		expect(
+			handle.call(
+				"memory.remember",
+				{
+					...header("structured-evidence"),
+					operation: {
+						op: "memory.remember",
+						input: {
+							maxContentChars: 100,
+							chunkTargetChars: 50,
+							input: { content: "Structured astronomical observation", structured },
+						},
+					},
+				},
+				"structured-evidence",
+			),
+		).toMatchObject({ structured: true });
+		const db = handle.connection();
+		const saved = db.prepare("SELECT evidence_meta FROM memories WHERE agent_id='writer'").get();
+		if (typeof saved?.evidence_meta !== "string") throw new Error("Missing structured evidence");
+		expect(JSON.parse(saved.evidence_meta)).toEqual(structured);
+		expect(db.prepare("SELECT COUNT(*) AS count FROM entities").get()).toEqual({ count: 0 });
+	} finally {
+		handle.close();
+	}
+});
+
 test("legacy agent registration is limited to scheduler-owned agent-only requests", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
