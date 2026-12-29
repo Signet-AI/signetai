@@ -428,6 +428,35 @@ describe("readers return the same for a session stored as text and as rows", () 
 		});
 });
 
+test("full-text search finds the same sessions, and the owner finishes the index work", async () => {
+	const search = async (agent: string, query: string) => {
+		const { result } = await contentRead(scopeReader(scopeFor(agent)), {
+			op: "transcripts",
+			mode: "search",
+			sessionKey: null,
+			query,
+			excludeSessionKey: null,
+			limit: 20,
+		});
+		if (result.mode !== "search") throw new Error("Wrong answer mode");
+		return result.hits.map(({ transcript }) => transcript.sessionKey).sort();
+	};
+	const compare = async () => {
+		for (const { needle } of [...Object.values(conversations), { needle: "response" }]) {
+			const text = await search(TEXT, needle);
+			expect([needle, await search(ROWS, needle)]).toEqual([needle, text]);
+		}
+		expect(await search(ROWS, "classified")).toEqual([]);
+		expect(await search(ROWS, "tombstone")).toEqual([]);
+	};
+	await compare();
+	const waiting = () =>
+		inDb((db) => db.prepare("SELECT 1 FROM fts_shard_dirty WHERE base='session_transcript_turns_fts'").get());
+	for (let i = 0; (await waiting()) && i < 400; i++) await Bun.sleep(50);
+	expect(await waiting()).toBeFalsy();
+	await compare();
+});
+
 test("counts, session scopes and stale sessions agree and leave out a tombstone", async () => {
 	const count = (agent: string) =>
 		inDb((db) => countEpisodicDreamingEvidenceSources(db, agent, ["transcript"], 100, { readScope: scopeFor(agent) }));
