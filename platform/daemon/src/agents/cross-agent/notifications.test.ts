@@ -4,7 +4,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeCrossAgentFixture, createAgentMessage } from "./__tests__/cross-agent-fixture";
-import { acknowledgeAgentMessage, resetCrossAgentStateForTest } from "./messages";
+import {
+	acknowledgeAgentMessage,
+	removeAgentPresence,
+	resetCrossAgentStateForTest,
+	upsertAgentPresence,
+} from "./messages";
 
 import {
 	appendNotificationInject,
@@ -65,6 +70,27 @@ describe("cross-agent hook notifications", () => {
 		expect(appendNotificationInject("base context", notifications)).toContain(
 			"base context\n\n## Cross-agent notifications",
 		);
+	});
+
+	it("names the original session when an inactive session's message reaches another one", async () => {
+		upsertAgentPresence({ sessionKey: "sess-gone", agentId: "beta", harness: "openclaw" });
+		await createAgentMessage({
+			fromAgentId: "alpha",
+			toSessionKey: "sess-gone",
+			toAgentId: "beta",
+			content: "Left behind.",
+		});
+		const collect = (sessionKey: string) =>
+			collectCrossAgentNotifications({
+				readScope: { reach: { kind: "all" }, compartments: "all", projects: null },
+				harness: "claude-code",
+				hook: "PreToolUse",
+				agentId: "beta",
+				sessionKey,
+			});
+		expect(collect("sess-gone")?.inject).not.toContain("Addressed to session");
+		removeAgentPresence("sess-gone", "beta");
+		expect(collect("sess-next")?.inject).toContain("Addressed to session sess-gone, which is not active.");
 	});
 
 	it("neutralizes control characters in peer content and sender labels", async () => {
