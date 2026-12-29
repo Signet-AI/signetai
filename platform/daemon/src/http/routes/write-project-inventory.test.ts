@@ -30,7 +30,6 @@ const dynamic = "__signet_dynamic_sql__";
 const isUpdateFlag = 0x04;
 
 const memoryInsertSites: Readonly<Record<string, { readonly count: number; readonly reason: string }>> = {
-	"platform/daemon/src/memory/transactions.ts": { count: 1, reason: "txIngestEnvelope requires a WriteProject" },
 	"platform/daemon/src/transcripts/store/session-transcripts.ts": {
 		count: 1,
 		reason: "commitCompactionSummaryInTx revalidates the WriteProject message the owner receives",
