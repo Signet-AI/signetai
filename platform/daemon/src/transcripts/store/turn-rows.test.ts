@@ -235,6 +235,47 @@ test("revision and token are checked independently", () => {
 	}
 });
 
+test("a live batch replaces interim replies and advances one revision", () => {
+	const f = fixture();
+	try {
+		f.merge("Assistant: a");
+		const revision = f.head().turn_revision;
+		expect(
+			appendTranscriptTurn(
+				f.owner,
+				scope,
+				revision,
+				[
+					{ role: "assistant", content: "a\nb" },
+					{ role: "assistant", content: "a\nb\nc" },
+					{ role: "user", content: "ok" },
+				],
+				now,
+			),
+		).toBe(true);
+		expect(f.head().turn_revision).toBe(revision + 1);
+		expect(f.render()).toBe("Assistant: a\nb\nc\nUser: ok");
+		expect(f.head().turn_count).toBe(2);
+		expect(f.head().content_bytes).toBe(Buffer.byteLength(f.render()));
+		expect(() =>
+			appendTranscriptTurn(
+				f.owner,
+				scope,
+				revision + 1,
+				[
+					{ role: "assistant", content: "untouched" },
+					{ role: "user", content: oversized },
+				],
+				now,
+			),
+		).toThrow(RangeError);
+		expect(f.head().turn_revision).toBe(revision + 1);
+		expect(f.render()).toBe("Assistant: a\nb\nc\nUser: ok");
+	} finally {
+		f.handle.close();
+	}
+});
+
 test("live retries, oversized staging, and scoped pages respect visible turns", () => {
 	const f = fixture();
 	try {

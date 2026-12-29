@@ -136,7 +136,7 @@ test("live replacement fits the shared part budget even near preferred split poi
 		expect(
 			Number(f.db.prepare("SELECT count(*) AS n FROM session_transcript_turns WHERE agent_id='alice'").get()?.n),
 		).toBeLessThanOrEqual(BATCH_ROWS);
-		expect(() => append(`${old}\nmore!`)).toThrow("requires staging");
+		expect(() => append(`${old}\nmore\n${shape.slice(0, PART_BYTES * 4)}`)).toThrow("require staging");
 		expect(f.render()).toBe(`Assistant: ${old}\nmore`);
 	} finally {
 		f.handle.close();

@@ -6,10 +6,11 @@ import {
 	BATCH_ROWS,
 	encodeTurn,
 	LABEL,
-	LIVE_BYTES,
 	liveTurnAction,
+	type LiveTurnTail,
 	normalizeTurn,
 	PART_BYTES,
+	TRANSCRIPT_BYTES,
 	type TurnPart,
 	turnParts,
 } from "./turn-parts";
@@ -45,6 +46,12 @@ export function visibleTurnSql(part: string, revision: string, canceled: string)
 const VISIBLE = visibleTurnSql("", "?", "?");
 
 export class StaleTranscriptWrite extends Error {}
+
+export class TurnStageRequired extends RangeError {
+	constructor() {
+		super("Transcript turns require staging");
+	}
+}
 
 function key(scope: TurnScope): [string, string] {
 	return [scope.agentId, scope.sessionKey];
@@ -368,24 +375,62 @@ export function appendTranscriptTurn(
 	db: TurnDb,
 	scope: TurnScope,
 	revision: number,
-	raw: TranscriptTurn,
+	raw: TranscriptTurn | readonly TranscriptTurn[],
 	at: string,
 	exact = false,
 ) {
 	return db.transaction(() => {
 		const head = requireHead(db, scope, revision);
-		const turn = normalizeTurn(raw);
-		const next = encodeTurn(turn);
-		if (next.bytes > LIVE_BYTES) throw new RangeError("Transcript turn requires staging");
+		const requireBudget = (rows: number, bytes: number) => {
+			if (rows > BATCH_ROWS || bytes > BATCH_BYTES) throw new TurnStageRequired();
+		};
+		const turns = "role" in raw ? [raw] : raw;
+		let inputBytes = 0;
+		const encoded = turns.map((rawTurn) => {
+			const turn = normalizeTurn(rawTurn);
+			inputBytes += 1 + LABEL[turn.role].length + Buffer.byteLength(turn.content);
+			requireBudget(turns.length, inputBytes);
+			return { turn, next: encodeTurn(turn) };
+		});
+		requireBudget(
+			encoded.reduce((n, { next }) => n + next.parts.length, 0),
+			inputBytes,
+		);
 		const tail = tailKey(db, scope, head);
-		const page =
-			!exact && turn.role === "assistant" && tail?.role === turn.role && tail.digest !== next.digest
-				? readPage(db, scope, head, false, LIVE_BYTES + 1, null, tail.position)
-				: undefined;
-		const content = page?.bytes.toString().slice(LABEL.assistant.length);
-		const action = liveTurnAction(turn, next.digest, tail && { ...tail, content }, exact ? at : undefined);
-		if (action === "nothing") return false;
-		const oldBytes = action === "replace" && page ? page.bytes.length + 1 : 0;
+		let previous: LiveTurnTail | undefined = tail;
+		let storedPage: ReturnType<typeof readPage> | undefined;
+		let retired: PartSize[] = [];
+		const pending: ReturnType<typeof encodeTurn>[] = [];
+		for (const { turn, next } of encoded) {
+			if (
+				tail &&
+				previous === tail &&
+				!exact &&
+				turn.role === "assistant" &&
+				tail.role === turn.role &&
+				tail.digest !== next.digest
+			) {
+				storedPage ??= readPage(db, scope, head, false, BATCH_BYTES, null, tail.position);
+				previous = { ...tail, content: storedPage.bytes.toString().slice(LABEL.assistant.length) };
+			}
+			const action = liveTurnAction(turn, next.digest, previous, exact ? at : undefined);
+			if (action === "nothing") continue;
+			if (action === "replace") {
+				if (pending.length) pending.pop();
+				else if (tail && storedPage) {
+					if (storedPage.cursor) throw new TurnStageRequired();
+					retired = partSizes(db, scope, head, false, undefined, tail.position);
+				}
+			}
+			pending.push(next);
+			previous = { ...turn, digest: next.digest, capturedAt: null };
+		}
+		if (!pending.length) return false;
+		const oldBytes = retired.reduce((n, part) => n + part.bytes, 0);
+		const newBytes = pending.reduce((n, next) => n + next.bytes, 0);
+		requireBudget(retired.length + pending.reduce((n, next) => n + next.parts.length, 0), oldBytes + newBytes);
+		const bytes = head.content_bytes + newBytes - oldBytes - Number(!tail);
+		if (bytes > TRANSCRIPT_BYTES) throw new RangeError("Live transcript exceeds conversation limit");
 		const nextRevision = revision + 1;
 		const abandoned =
 			head.turn_staging !== null &&
@@ -399,21 +444,24 @@ export function appendTranscriptTurn(
 			db,
 			`SELECT position,part FROM session_transcript_turns INDEXED BY idx_session_transcript_turns_position WHERE ${KEY} ORDER BY position DESC,part DESC LIMIT 1`,
 		).get(...key(scope));
-		const [position] = positionsBetween(end?.position ?? null, null, 1);
-		if (!position) throw new Error("Missing append position");
-		if (oldBytes && tail)
+		const parts = positionsBetween(end?.position ?? null, null, pending.length).flatMap((position, i) => {
+			const next = pending[i];
+			if (!next) throw new Error("Missing append turn");
+			return turnParts(next, position);
+		});
+		if (retired.length && tail)
 			db.prepare(
 				`UPDATE session_transcript_turns INDEXED BY idx_session_transcript_turns_position SET retired=? WHERE ${KEY} AND position=? AND ${VISIBLE}`,
 			).run(now, ...key(scope), tail.position, ...visible(head));
-		insert(db, scope, now, turnParts(next, position), at);
+		insert(db, scope, now, parts, at);
 		advance(
 			db,
 			scope,
 			head,
 			now,
-			head.turn_count + Number(!oldBytes),
-			head.content_bytes + next.bytes - oldBytes - Number(!tail),
-			next.digest,
+			head.turn_count + pending.length - Number(retired.length > 0),
+			bytes,
+			pending.map(({ digest }) => digest).join(""),
 			at,
 			abandoned ? nextRevision : head.turn_canceled,
 		);
