@@ -1907,31 +1907,34 @@ export async function getStoredSessionTranscriptInfoStrictAsync(
 ): Promise<StoredTranscriptInfo | undefined> {
 	if (sessionKey.trim().length === 0 || agentId.trim().length === 0) return undefined;
 	const owner = await getDbOwnerForAccessor(accessor);
-	for (const key of new Set([sessionKey, canonicalizeTranscriptLookup(sessionKey)])) {
-		const reader = await openStoredTranscriptReader(owner, agentId, key, signal);
-		if (!reader) continue;
-		const { metadata, page } = reader;
+	const reader = await openStoredTranscriptReader(
+		owner,
+		agentId,
+		sessionKey,
+		signal,
+		canonicalizeTranscriptLookup(sessionKey),
+	);
+	if (!reader) return undefined;
+	const { metadata, page } = reader;
+	const parts: string[] = [];
+	if (includeContent) {
 		const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-		const parts: string[] = [];
-		if (includeContent) {
-			for await (const bytes of readTranscriptPages(page, "forward", metadata.pin.bytes)) {
-				parts.push(decoder.decode(bytes, { stream: true }));
-			}
-			parts.push(decoder.decode());
+		for await (const bytes of readTranscriptPages(page, "forward", metadata.pin.bytes)) {
+			parts.push(decoder.decode(bytes, { stream: true }));
 		}
-		return {
-			sessionKey: key,
-			agentId,
-			content: parts.join(""),
-			harness: metadata.harness,
-			project: metadata.project,
-			createdAt: metadata.createdAt,
-			updatedAt: metadata.updatedAt,
-			completedAt: metadata.completedAt,
-			contentHash: metadata.changeMarker,
-		};
+		parts.push(decoder.decode());
 	}
-	return undefined;
+	return {
+		sessionKey: metadata.pin.scope.sessionKey,
+		agentId,
+		content: parts.join(""),
+		harness: metadata.harness,
+		project: metadata.project,
+		createdAt: metadata.createdAt,
+		updatedAt: metadata.updatedAt,
+		completedAt: metadata.completedAt,
+		contentHash: metadata.changeMarker,
+	};
 }
 
 export interface StoredSessionRef {

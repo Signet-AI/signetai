@@ -441,12 +441,14 @@ async function commitLiveTurns(
 		const superseded = outcome === "superseded";
 		let present = false;
 		if (outcome === "unchanged" && capture.input.exact !== true) {
-			for (const key of new Set([sessionKey, canonicalizeTranscriptLookup(sessionKey)])) {
-				const reader = await openStoredTranscriptReader(owner, capture.input.agentId, key);
-				if (!reader) continue;
-				present = await transcriptEndsWith(reader, projection.transcript);
-				break;
-			}
+			const reader = await openStoredTranscriptReader(
+				owner,
+				capture.input.agentId,
+				sessionKey,
+				undefined,
+				canonicalizeTranscriptLookup(sessionKey),
+			);
+			present = reader !== undefined && (await transcriptEndsWith(reader, projection.transcript));
 		}
 		const at = new Date().toISOString();
 		const target = {

@@ -3697,7 +3697,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 2041,
+      "line": 2044,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -3705,7 +3705,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 2074,
+      "line": 2077,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",

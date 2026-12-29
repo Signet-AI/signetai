@@ -17,10 +17,11 @@ type Head = {
 	updated_at: string | null;
 	completed_at: string | null;
 	content_hash: string | null;
-	turn_storage: 0 | 1;
+	turn_storage: 0 | 1 | 2;
 	turn_revision: number;
 	bytes: number;
 	generation: number;
+	blocked: number;
 };
 
 export type TranscriptReadPin = {
@@ -57,21 +58,22 @@ export function readTranscriptMetadata(
 	db: Pick<TurnDb, "prepare">,
 	agentId: string,
 	sessionKey: string,
+	alias = sessionKey,
 ): TranscriptMetadata | undefined {
-	if (!agentId.trim() || !sessionKey.trim()) throw new TypeError("Transcript identity is required");
+	if (!agentId.trim() || !sessionKey.trim() || !alias.trim()) throw new TypeError("Transcript identity is required");
 	const row = prepareTypedStatement<Head>(
 		db,
 		`SELECT t.rowid,t.agent_id,t.session_key,t.compartment_id,t.project,t.source_id,t.harness,t.created_at,
 		 t.updated_at,t.completed_at,t.content_hash,t.turn_storage,t.turn_revision,
-		 CASE t.turn_storage WHEN 1 THEN t.content_bytes ELSE octet_length(t.content) END AS bytes,
-		 COALESCE(d.generation,0) AS generation
+		 CASE t.turn_storage WHEN 0 THEN octet_length(t.content) ELSE t.content_bytes END AS bytes,
+		 COALESCE(d.generation,0) AS generation,COALESCE(d.blocked,0) AS blocked
 		 FROM session_transcripts t LEFT JOIN session_transcript_deletions d USING (agent_id,session_key)
-		 WHERE t.agent_id=? AND t.session_key=? AND t.turn_storage IN (0,1) AND COALESCE(d.blocked,0)=0`,
-	).get(agentId, sessionKey);
-	if (!row) return undefined;
+		 WHERE t.agent_id=? AND t.session_key IN (?,?) ORDER BY t.session_key=? DESC LIMIT 1`,
+	).get(agentId, sessionKey, alias, sessionKey);
+	if (!row || row.blocked !== 0 || (row.turn_storage !== 0 && row.turn_storage !== 1)) return undefined;
 	return {
 		pin: {
-			scope: { agentId, sessionKey, compartmentId: row.compartment_id },
+			scope: { agentId, sessionKey: row.session_key, compartmentId: row.compartment_id },
 			revision: row.turn_revision,
 			mode: row.turn_storage,
 			bytes: row.bytes,
@@ -164,7 +166,7 @@ export function seekPinnedTranscriptByte(db: TurnDb, pin: TranscriptReadPin, ski
 type WireCursor = number | (Omit<RowCursor, "position"> & { position: string });
 
 export type TranscriptReadRequest =
-	| { action: "metadata"; agentId: string; sessionKey: string }
+	| { action: "metadata"; agentId: string; sessionKey: string; alias?: string }
 	| { action: "page"; pin: TranscriptReadPin; direction: Direction; limit: number; cursor: WireCursor | null };
 
 function encodeCursor(cursor: PageCursor | null): WireCursor | null {
@@ -186,7 +188,10 @@ type ReadResult =
 
 export function executeTranscriptRead(db: TurnDb, request: TranscriptReadRequest): ReadResult {
 	if (request.action === "metadata")
-		return { action: "metadata", metadata: readTranscriptMetadata(db, request.agentId, request.sessionKey) };
+		return {
+			action: "metadata",
+			metadata: readTranscriptMetadata(db, request.agentId, request.sessionKey, request.alias),
+		};
 	try {
 		const page = readPinnedTranscriptPage(
 			db,
@@ -219,10 +224,11 @@ export async function openStoredTranscriptReader(
 	agentId: string,
 	sessionKey: string,
 	signal?: AbortSignal,
+	alias?: string,
 ) {
 	const read = (request: TranscriptReadRequest) =>
 		dbOwnerReadTranscript(owner, request, { operation: "transcripts.lookup", signal });
-	const result = await read({ action: "metadata", agentId, sessionKey });
+	const result = await read({ action: "metadata", agentId, sessionKey, alias });
 	if (result.action !== "metadata") throw new Error("Expected transcript metadata");
 	if (!result.metadata) return undefined;
 	return { metadata: result.metadata, page: transcriptPageReader(read, result.metadata.pin) };

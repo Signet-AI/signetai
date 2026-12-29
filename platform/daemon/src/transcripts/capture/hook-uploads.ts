@@ -984,26 +984,12 @@ export async function readHookUploadTranscript(
 		}
 		if (snapshot.base_offset > 0) {
 			if (snapshot.canonical_base) {
-				for (let offset = 0; offset < snapshot.base_offset; ) {
-					signal.throwIfAborted();
-					const length = Math.min(65536, snapshot.base_offset - offset);
-					const canonical = await dbOwnerQuery<{ content: string }>(
-						{
-							sql: "SELECT COALESCE(hex(substr(CAST(content AS BLOB),?,?)),'') AS content FROM session_transcripts WHERE agent_id = ? AND session_key = ?",
-							params: [offset + 1, length, agentId, row.session_key],
-							result: "get",
-							readonly: true,
-						},
-						read,
-					);
-					if (!canonical) throw new TranscriptBaseMismatchError();
-					const bytes = Buffer.from(canonical.content, "hex");
-					if (bytes.length !== length && !(bytes.length + 1 === length && offset + length === snapshot.base_offset))
-						throw new TranscriptBaseMismatchError();
-					append(bytes);
-					if (bytes.length !== length) append(Buffer.from("\n"));
-					offset += length;
-				}
+				const reader = await openStoredTranscriptReader(await getDbOwner(), agentId, row.session_key, signal);
+				if (!reader) throw new TranscriptBaseMismatchError();
+				const available = Math.min(reader.metadata.pin.bytes, snapshot.base_offset);
+				if (snapshot.base_offset - available > 1) throw new TranscriptBaseMismatchError();
+				for await (const bytes of readTranscriptPages(reader.page, "forward", available)) append(Buffer.from(bytes));
+				if (available < snapshot.base_offset) append(Buffer.from("\n"));
 			} else if (typeof snapshot.base_upload_id === "string") {
 				const parent = await dbOwnerQuery<Snapshot>(
 					{

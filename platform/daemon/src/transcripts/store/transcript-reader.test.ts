@@ -46,6 +46,30 @@ test("reads mixed formats in bounded pages, with matching bytes and SHA-256", as
 	}
 });
 
+test("does not follow an alias past a tombstoned exact head", () => {
+	const { handle, db, owner } = fixture();
+	try {
+		db.prepare("INSERT INTO session_transcripts(agent_id,session_key,content,created_at) VALUES(?,?,?,?)").run(
+			scope.agentId,
+			"alias",
+			"User: alias",
+			now,
+		);
+		expect(readTranscriptMetadata(owner, scope.agentId, "absent", "alias")?.pin.scope.sessionKey).toBe("alias");
+		expect(readTranscriptMetadata(owner, scope.agentId, scope.sessionKey, "alias")?.pin.scope.sessionKey).toBe(
+			scope.sessionKey,
+		);
+		db.prepare("UPDATE session_transcripts SET turn_storage=2 WHERE agent_id=? AND session_key=?").run(
+			scope.agentId,
+			scope.sessionKey,
+		);
+		expect(readTranscriptMetadata(owner, scope.agentId, scope.sessionKey, "alias")).toBeUndefined();
+		expect(readTranscriptMetadata(owner, scope.agentId, "alias")?.pin.scope.sessionKey).toBe("alias");
+	} finally {
+		handle.close();
+	}
+});
+
 test("rejects another scope and both revisions of a changed transcript", () => {
 	const { handle, db, owner, merge } = fixture();
 	try {
