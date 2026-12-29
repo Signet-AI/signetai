@@ -48,7 +48,7 @@ Open the setup URL from your own computer. Enter the setup token, the organizati
 - The token works once. Keep it private.
 - A daemon started by a service manager does not print the token. Read it from `runtime/setup-token` in the workspace on the server. Claiming removes the file.
 - Restarting an unclaimed daemon replaces the token.
-- Keep the administrator password until [SSO](/organization/people/#single-sign-on) works.
+- Keep the administrator password until [SSO](/organization/people/#single-sign-on) works and you have [linked your account](/organization/people/#link-your-account).
 
 Usernames use lowercase letters, numbers, dots, or dashes, start and end with a letter or number, and have at most 64 characters. Passwords need at least 12 characters.
 

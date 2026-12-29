@@ -126,7 +126,7 @@ behave as described here.
 | GET | `/api/auth/whoami` | Open | Organization (with `solo`), user (with `ssoManaged`), groups (each with `managedBy`: `idp` or `signet`), credential, permissions, default read and write agents, providers, `hybridProxyDetected`, and `accessMode` (`open`, `authenticated`, or `none`). |
 | POST | `/api/auth/login` | Open | `{ username, password, client?: "browser" }`. Sets session cookies. Returns `{ user, expiresAt, csrf }`. |
 | GET | `/api/auth/sso/start` | Open | Redirects to the OIDC provider. Optional `continuation` code from an invitation; never an invitation token. |
-| GET | `/api/auth/sso/callback` | Open | Completes OIDC sign-in and redirects to `/`. |
+| GET | `/api/auth/sso/callback` | Open | Completes OIDC sign-in and redirects to `/`. For an answer to `POST /api/auth/identity/link`, links the identity instead and redirects to `/#settings/profile/<outcome>`. |
 | POST | `/api/auth/logout` | User | `{ all?: boolean }`. Revokes this session, or all of your sessions. Connector keys stay. |
 | GET | `/api/auth/sessions` | User | Your sessions. |
 | DELETE | `/api/auth/sessions/:id` | User session, or admin | Revoke your session. An admin can revoke anyone's. API keys and sessions made from one need the `admin` permission. |
@@ -141,11 +141,33 @@ behave as described here.
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | POST | `/api/auth/password` | Password session | `{ currentPassword, password }`, new password at least 12 characters. Returns `{ userId, revokedSessions }`; every other session of yours is revoked, API keys are not. Errors: `401 invalid_credential` (wrong current password), `403` for keys, `409 password_login_unavailable` for SSO-only accounts, `429 rate_limit`. |
-| GET | `/api/auth/profile` | User | Your user record, `identityProvider`, and `editableFields`. |
+| GET | `/api/auth/profile` | User | Your user record, `identityProvider`, `editableFields`, `passwordSet`, and `singleSignOn: { status, canUnlink }`. `status` is `unavailable`, `unlinked`, `linked`, or `other_provider` (linked to an issuer that is no longer configured). |
 | PATCH | `/api/auth/profile` | User session | `{ displayName? }`. Any `email` field returns `403 email_change_requires_admin`. Names managed by SSO return `403 org_policy`. |
 | PATCH | `/api/auth/preferences` | User session | `{ defaultReadAgentId }`. Changes only your default read agent. |
 | GET | `/api/auth/onboarding` | Unrestricted user session | `{ version, acknowledged, complete }`. |
 | POST | `/api/auth/onboarding` | Unrestricted user session | `{ action: "acknowledge", version: "organization-visibility-v1" }`, then `{ action: "complete" }`. Completing first returns `409 visibility_acknowledgement_required`. |
+
+### Link single sign-on
+
+People link their own identity. Both routes need an unrestricted user session;
+API keys and sessions made from one get `403 permission`. Wrong passwords share
+the limit of `POST /api/auth/password`.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/auth/identity/link` | `{ password }`. Returns `{ url }`, the provider address to open in the same browser, and sets the state cookie. The answer counts once, within ten minutes, and only in the session that asked. |
+| POST | `/api/auth/identity/unlink` | `{ password }`. Removes the identity and the memberships the provider manages. Returns the profile. |
+
+Errors: `403 wrong_password`, `403 org_policy` (SSO is not configured),
+`409 password_login_unavailable` (the account has no password),
+`409 already_linked`, `409 not_linked`, `409 sso_required` (unlinking would
+remove the only way in), `429 rate_limit`.
+
+The outcome in the callback redirect is `linked`, or why nothing was linked:
+`link_expired` (too late, or another session), `identity_in_use`,
+`already_linked`, `email_unverified`, `email_domain_not_allowed`, or another
+reason when the provider did not confirm the sign-in. The audit log records
+`user.sso_linked` and `user.sso_unlinked`.
 
 ### Password reset by email
 
@@ -413,6 +435,13 @@ compliance officer. Missing and unreadable IDs look the same.
 | GET | `/api/org/settings` | Admin | Policy and OIDC settings. Never returns client secrets. |
 | PATCH | `/api/org/settings` | Admin | Name, agent model, self-service, login policy, lifetimes, legacy key deadline, retention, public URL, and OIDC. |
 | POST | `/api/org/sso` | Unrestricted admin session | Issuer, client ID, and at most one of `clientSecretRef` or `clientSecret`. Without either, the reference already set for this issuer stays, and a first setup uses `SIGNET_OIDC_CLIENT_SECRET`. Changing the issuer requires one of them. Answers `409 settings_changed` if the SSO settings changed during the request. Optional `allowedDomains`, `scopes`, `groupClaim`, and `groupMap` keep their value when omitted; `PATCH /api/org/settings` replaces `oidc` as a whole. Never returns the secret. |
+
+When SSO is the only way to sign in (`requireSso: true` or `passwordLogin: false`),
+an active administrator must be linked to the configured issuer. Turning that on,
+or changing the issuer while it is on, fails with
+`409 sso_administrator_required` until one is. Demoting or deactivating the last
+linked administrator, including the dry run, fails with
+`409 last_sso_administrator`.
 
 `publicUrl` must be an `https://` origin, or `http://` on a loopback host, with
 no credentials, path, query, or fragment (`400 invalid_public_url`). A stored

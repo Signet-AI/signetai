@@ -53,7 +53,7 @@ Offboarding and bulk key revocation run as tracked jobs. If tracking stops respo
 
 - **Access** (administrators and compliance officers) explains what one person can reach: their role, teams, the agents they can use and why, and their readable classifications. **Check one agent** tests a single agent. Results only cover what you can read yourself.
 - **API keys** lists your own keys. Administrators also see **All keys**, filtered by person, agent, or harness, with **Revoke all … shown** for bulk revocation.
-- **Security** (administrators) sets sign-in methods: single sign-on (OIDC issuer, client ID, client secret, group claim, allowed email domains), password sign-in, and **Require single sign-on**. It also sets browser session length and connector key lifetime, and maps identity-provider groups to Signet teams. Store the OIDC client secret in **Secrets** first, then choose its name; the value is never entered here. Copy the **Redirect URI** into your identity provider.
+- **Security** (administrators) sets sign-in methods: single sign-on (OIDC issuer, client ID, client secret, group claim, allowed email domains), password sign-in, and **Require single sign-on**, which needs [a linked administrator](/organization/people/#require-sso). It also sets browser session length and connector key lifetime, and maps identity-provider groups to Signet teams. Store the OIDC client secret in **Secrets** first, then choose its name; the value is never entered here. Copy the **Redirect URI** into your identity provider.
 - **Audit log** (administrators and compliance officers) filters events by person, action, target, and time range, and exports the filtered events as NDJSON. Administrators can set retention.
 
 ## Instance health
