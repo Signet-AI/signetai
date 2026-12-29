@@ -530,6 +530,9 @@ impl Store<'_, '_> {
         item: &ContentRow,
         compartment: Option<i64>,
     ) -> Result<()> {
+        if item.table == "transcript_capture_jobs" {
+            return crate::capture_jobs::relabel_job(self.tx, item.rowid, compartment);
+        }
         let embedding = item.table == "embeddings" || item.table == "embeddings_staging";
         if embedding {
             self.run(

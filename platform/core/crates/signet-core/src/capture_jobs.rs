@@ -264,6 +264,18 @@ fn maintenance_progress(
     }
 }
 
+pub(crate) fn relabel_job(tx: &mut Tx<'_>, rowid: i64, compartment: Option<i64>) -> Result<()> {
+    tx.execute(
+        "UPDATE transcript_capture_jobs SET compartment_id=?1,
+         status=CASE WHEN status='processing' THEN 'pending' ELSE status END,
+         attempts=CASE WHEN status='processing' THEN MAX(0,attempts-1) ELSE attempts END,
+         lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL
+         WHERE rowid=?2 AND compartment_id IS NOT ?1",
+        Params::Positional(&[compartment.into(), rowid.into()]),
+    )?;
+    Ok(())
+}
+
 fn recover(
     tx: &mut Tx<'_>,
     permit: &Permit,

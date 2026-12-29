@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	domainCall,
 	isolationCall,
 	open,
 	type ClassificationImportRequest,
@@ -223,6 +224,62 @@ function count(db: Db, sql: string, ...args: string[]): number {
 const memory = (id: string, agentId: string): ClassificationTarget => ({ kind: "memory", id, agentId });
 
 describe("classification transitions", () => {
+	test("relabeling retires the capture lease without losing the admitted turn", () => {
+		const { handle, db } = workspace();
+		const scope = { agentId: "agent-a", project: null, compartmentId: null, sessionKey: "capture" };
+		const request = { now, deadlineMs: 1_000 };
+		const admitted = domainCall(handle, "capture.recordLivePrompt", {
+			...request,
+			requestId: "capture-prompt",
+			actor: { kind: "principal", principal: alice },
+			target: { kind: "agent", scope },
+			input: {
+				input: {
+					author: { userId: "alice", credential: "browser" },
+					basePath: root,
+					harness: "codex",
+					userMessage: "admitted turn",
+				},
+			},
+		});
+		const lease = (token: string) =>
+			domainCall(handle, "capture.lease", {
+				...request,
+				requestId: token,
+				actor: { kind: "scheduler" },
+				target: { kind: "workspace" },
+				input: { lease: { token, expiresAt: "2026-12-19T12:01:00.000Z" } },
+			});
+		const old = lease("capture-before-label");
+		if (!admitted || !old) throw new Error("Expected a durable prompt and lease");
+		const classification = create(handle);
+		const jobId = enqueue(handle, carol, classification, { kind: "agent", id: "agent-a", agentId: "agent-a" });
+		expect(drive(handle, jobId, "agent-a")).toBe("complete");
+		expect(labels(db, "transcript_capture_jobs", admitted.id)).toEqual([classification]);
+		expect(
+			code(() =>
+				domainCall(handle, "capture.release", {
+					...request,
+					requestId: "capture-stale-release",
+					actor: {
+						kind: "continuation",
+						continuation: { kind: "capture", lease: old.lease, lifecycleToken: old.lifecycleToken, source: old.source },
+					},
+					target: { kind: "agent", scope: old.scope },
+					input: {},
+				}),
+			),
+		).toBe("AUTHORITY_CHANGED");
+		const replacement = lease("capture-after-label");
+		expect(replacement?.lease.jobId).toBe(admitted.id);
+		expect(replacement?.lease.generation).toBe(old.lease.generation + 1);
+		expect(replacement?.scope.compartmentId).toBeNumber();
+		expect(db.prepare("SELECT transcript,attempts FROM transcript_capture_jobs WHERE id=?").get(admitted.id)).toEqual({
+			transcript: "User: admitted turn",
+			attempts: 1,
+		});
+	});
+
 	test("a costly classification fence yields before its row cap and resumes from committed progress", () => {
 		const { handle, db } = workspace();
 		const rowCount = 300;
