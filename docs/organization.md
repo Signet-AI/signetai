@@ -75,3 +75,13 @@ Links and tokens:
 Trap: email identity ignores letter case, but `users.email` keeps the typed case and its `UNIQUE` constraint compares bytes. Every check that treats an address as an account goes through `EMAIL_MATCH_SQL` / `emailInUseSql` in `organization-store.ts`, and writes repeat it inside their own statement. A database written before this rule can already hold case-variant duplicates; they are left as they are, and reset mails each matching active account.
 
 Owner: `platform/daemon/src/auth/organization-email.ts` (settings, outbox, reset), `platform/daemon/src/auth/smtp.ts` (transport and presets), `platform/daemon/src/auth/organization-store.ts` (public URL and email matching).
+
+## Single sign-on is linked by the person, never by email
+
+An SSO identity is `(oidc_issuer, oidc_subject)`. A password account gets one only when its owner confirms the password in a session and then answers at the provider in that same session. Email never links, and an administrator cannot link someone else, because either would hand an account to whoever controls an address or a role. The provider has one registered redirect URI, so linking and signing in share the callback; the purpose stored with the state decides which one an answer completes, and the session that asked must be the one that returns. The CLI therefore opens a signed-in browser instead of printing a provider address: an address that worked in any browser would let someone link a victim's identity to their own account.
+
+While SSO is the only way in, one active administrator must be linked to the configured issuer. The check is SQL inside the transaction that changes the policy, the role, or the status (`linkedAdministratorInDb`, `lastLinkedAdministratorSql`), because a check before the transaction lets two changes at once pass. Claiming and converting switch password sign-in back on, since a revert keeps the old policy and the new claimant has only a password.
+
+Trap: the provider's email is not stored, so the check cannot see that a change to the allowed domains excludes the last linked administrator. It also counts password sign-in as a way in without checking that an administrator has a password; accounts created through SSO have none and can never link another identity, so a provider change needs an administrator with a password first. There is no host command that turns the requirement off.
+
+Owner: `platform/daemon/src/auth/oidc.ts` (attempts, linking), `platform/daemon/src/auth/organization-operations.ts` (unlinking), `platform/daemon/src/auth/organization-store.ts` (administrator check), `platform/daemon/src/runtime/operator/jobs-owner.ts` (policy changes).
