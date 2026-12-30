@@ -77,7 +77,7 @@ const freshness = new Map([
 		"session_transcripts_head_freshness_au",
 		{
 			current:
-				"(OLD.completed_at IS NOT NULL AND (NEW.completed_at IS NULL OR CASE WHEN OLD.turn_storage=0 AND NEW.turn_storage=0 THEN OLD.content IS NOT NEW.content ELSE NEW.turn_storage=1 AND OLD.content_hash IS NOT NEW.content_hash END))",
+				"(OLD.completed_at IS NOT NULL AND (NEW.completed_at IS NULL OR (NEW.turn_storage=2 AND OLD.turn_storage<>2) OR CASE WHEN OLD.turn_storage=0 AND NEW.turn_storage=0 THEN OLD.content IS NOT NEW.content ELSE NEW.turn_storage=1 AND OLD.content_hash IS NOT NEW.content_hash END))",
 			reference: "(OLD.completed_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.completed_at IS NULL))",
 		},
 	],
