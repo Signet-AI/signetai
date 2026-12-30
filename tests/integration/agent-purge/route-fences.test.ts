@@ -137,6 +137,35 @@ test("agent purge finishes a session with more than 64 transcript cleanup pages"
 	}
 }, 90_000);
 
+test("retired-agent pin, feedback, and upload routes refuse permanently without a retry hint", async () => {
+	const daemon = await personalDaemon();
+	try {
+		const agentId = "retired-writer";
+		const sessionKey = "feedback-session";
+		success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create");
+		success(await request(daemon.origin, `/api/agents/${agentId}`, {}, "DELETE"), "retire");
+		const paths = [
+			[`/api/knowledge/entities/entity-fixture/pin?agent_id=${agentId}`, "POST", {}],
+			[`/api/knowledge/entities/entity-fixture/pin?agent_id=${agentId}`, "DELETE", undefined],
+			["/api/memory/feedback", "POST", { agentId, sessionKey, feedback: { "memory-fixture": 1 } }],
+			[
+				"/api/hooks/session-end/uploads",
+				"POST",
+				{ agentId, sessionKey, harness: "codex", totalBytes: 1, sha256: "a".repeat(64) },
+			],
+		] as const;
+		const replies = [];
+		for (const [path, method, body] of paths) {
+			const reply = await request(daemon.origin, path, {}, method, body);
+			const payload = record(reply.body);
+			replies.push([reply.status, payload.error, payload.retryable === true]);
+		}
+		expect(replies).toEqual(paths.map(() => [409, "agent_write_fenced", false]));
+	} finally {
+		await daemon.dispose();
+	}
+}, 90_000);
+
 test("real ontology, compaction and cross-agent writers refuse a purged identity", async () => {
 	const daemon = await personalDaemon();
 	try {
