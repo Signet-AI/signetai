@@ -2011,6 +2011,10 @@ describe("DB owner client", () => {
 				() => {
 					const hardDeadlinePassed = active.job.deadlineAt + DB_OWNER_HARD_DEADLINE_GRACE_MS + 5;
 					while (Date.now() < hardDeadlinePassed) {}
+					if (owned.health().generation !== 1) {
+						reject(new Error("The owner retired before the write was queued"));
+						return;
+					}
 					const handle = owned.submit(
 						{
 							kind: "query",
