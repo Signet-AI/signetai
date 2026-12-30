@@ -20,6 +20,7 @@ export const SYNC_APIS = [
 	"existsSync",
 	"mkdirSync",
 	"copyFileSync",
+	"cpSync",
 	"unlinkSync",
 	"renameSync",
 	"rmSync",

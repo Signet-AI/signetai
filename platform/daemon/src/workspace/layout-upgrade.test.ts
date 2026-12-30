@@ -429,6 +429,65 @@ describe("upgradeWorkspaceLayout", () => {
 		expect(logAside && readFileSync(join(root, "runtime/logs", logAside), "utf8")).toBe(".daemon/logs/signet.log");
 	});
 
+	function linkedRuntime(): { root: string; linked: string } {
+		const { root } = v1Workspace();
+		const linked = join(workspace(), "runtime-elsewhere");
+		renameSync(join(root, ".daemon"), linked);
+		symlinkSync(linked, join(root, ".daemon"), "junction");
+		crashAfterRuntimeRename(root);
+		return { root, linked };
+	}
+
+	it("finishes an interrupted run through the startup gate when .daemon was a link (#2790)", () => {
+		const { root, linked } = linkedRuntime();
+		const previous = process.env.SIGNET_PATH;
+		process.env.SIGNET_PATH = root;
+		try {
+			const env = { ...process.env, SIGNET_DAEMON_ENTRYPOINT: "1" };
+			expect(startLayout(env, ["bun", "daemon.ts"], 0)).toMatchObject({ status: "upgraded", resumed: true });
+			expect(startLayout(env, ["bun", "daemon.ts"], 0)).toMatchObject({ status: "current" });
+		} finally {
+			if (previous === undefined) delete process.env.SIGNET_PATH;
+			else process.env.SIGNET_PATH = previous;
+		}
+		expect(existsSync(join(root, ".daemon"))).toBe(false);
+		expect(lstatSync(join(root, "runtime")).isSymbolicLink()).toBe(true);
+		expect(readFileSync(join(linked, "logs/signet.log"), "utf8")).toBe(".daemon/logs/signet.log");
+	});
+
+	it.each([false, true])("merges a recreated .daemon into a linked runtime, on another disk: %p", (otherDisk) => {
+		const { root, linked } = linkedRuntime();
+		write(root, ".daemon/logs/startup.log", "this launch");
+		write(root, ".daemon/telemetry/events.jsonl", "{}\n");
+		write(root, ".daemon/pid", "999");
+		write(root, ".daemon/daemon.lock", "");
+		const recreated = join(root, ".daemon");
+		const rename = (from: string, to: string): void => {
+			if (otherDisk && from.startsWith(recreated))
+				throw Object.assign(new Error("EXDEV: cross-device link not permitted"), { code: "EXDEV" });
+			renameSync(from, to);
+		};
+
+		expect(upgradeWorkspaceLayout(root, { rename })).toMatchObject({ status: "upgraded", resumed: true });
+
+		expect(resolveWorkspaceLayout(root).version).toBe(2);
+		expect(existsSync(recreated)).toBe(false);
+		expect(readFileSync(join(linked, "pid"), "utf8")).toBe("999");
+		expect(readFileSync(join(linked, "logs/startup.log"), "utf8")).toBe("this launch");
+		expect(readFileSync(join(linked, "logs/signet.log"), "utf8")).toBe(".daemon/logs/signet.log");
+		expect(readFileSync(join(linked, "telemetry/events.jsonl"), "utf8")).toBe("{}\n");
+		const aside = readdirSync(linked).find((name) => name.startsWith("pid.before-"));
+		expect(aside && readFileSync(join(linked, aside), "utf8")).toBe("123");
+	});
+
+	it("still refuses when the link leads nowhere", () => {
+		const { root, linked } = linkedRuntime();
+		rmSync(linked, { recursive: true });
+		write(root, ".daemon/pid", "999");
+		expect(() => upgradeWorkspaceLayout(root)).toThrow("runtime already exists");
+		expect(readFileSync(join(root, ".daemon/pid"), "utf8")).toBe("999");
+	});
+
 	it("resumes after interruption between preserving and replacing a runtime collision", () => {
 		const { root } = v1Workspace();
 		crashAfterRuntimeRename(root);
