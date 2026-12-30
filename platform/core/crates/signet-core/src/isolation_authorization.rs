@@ -27,6 +27,7 @@ pub struct Authority {
     group_ids: Vec<String>,
     bound_agent_id: Option<String>,
     allowed_projects: Option<Vec<String>>,
+    project_required: bool,
     organization_agent_id: Option<String>,
     job_id: Option<String>,
 }
@@ -78,6 +79,10 @@ impl Authority {
 
     pub fn allowed_projects(&self) -> Option<&[String]> {
         self.allowed_projects.as_deref()
+    }
+
+    pub(crate) fn project_required(&self) -> bool {
+        self.project_required
     }
 
     pub fn organization_mode(&self) -> bool {
@@ -288,6 +293,7 @@ fn legacy_authority(
 ) -> Result<Authority> {
     let id = identifier(&credential.id)?;
     let organization_agent_id = organization_agent_in_tx(tx)?;
+    let project_claimed = allowed_projects.is_some();
     let mut legacy_author_user_id = None;
     let mut bound_agent_id = bound_agent_id.map(str::to_owned);
     let (role, allowed_projects, stored_permissions) = match credential.kind {
@@ -345,6 +351,8 @@ fn legacy_authority(
         compliance: false,
         group_ids: Vec::new(),
         bound_agent_id,
+        project_required: project_claimed
+            || (organization_agent_id.is_some() && allowed_projects.is_some()),
         allowed_projects,
         organization_agent_id,
         job_id: None,
@@ -880,6 +888,7 @@ fn user_authority(tx: &mut Tx<'_>, claims: UserClaims<'_>, now: Option<&str>) ->
         compliance: claims.compliance && current_compliance,
         group_ids: texts(&groups, "group_id"),
         bound_agent_id,
+        project_required: allowed_projects.is_some(),
         allowed_projects,
         organization_agent_id: Some(organization_agent_id),
         job_id: None,
@@ -921,6 +930,7 @@ fn job_authority(tx: &mut Tx<'_>, job_id: &str, agent_id: &str) -> Result<Author
         group_ids: Vec::new(),
         bound_agent_id: Some(agent_id.into()),
         allowed_projects: None,
+        project_required: false,
         organization_agent_id: organization_agent_in_tx(tx)?,
         job_id: Some(job_id.into()),
     })
@@ -943,6 +953,7 @@ fn host_authority(
         group_ids: Vec::new(),
         bound_agent_id: None,
         allowed_projects: None,
+        project_required: false,
         organization_agent_id: organization_agent_in_tx(tx)?,
         job_id: None,
     })

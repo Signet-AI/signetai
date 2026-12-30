@@ -196,6 +196,42 @@ test("project token records and rates only its project before transcript capture
 	}
 });
 
+test.each([null, "alpha"])("a project-listed key records and rates projectless memories in session project %p", (project) => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const actor = listedKey(db, "agent", ["recall"]);
+		db.exec(`INSERT INTO memories(id,agent_id,project,content,type,created_at,updated_at) VALUES
+			('listed','writer','alpha','target','fact','now','now'),
+			('projectless','writer',NULL,'no project','fact','now','now'),
+			('foreign','writer','beta','other project','fact','now','now'),
+			('peer','neighbor',NULL,'other agent','fact','now','now');`);
+		db.prepare(`INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at)
+			VALUES ('shared','writer',?,'codex','evidence',?,?)`).run(project, now, now);
+		const request = { ...header("writer", project, "shared"), actor };
+		const reader = reading(actor, null);
+		const ids = ["listed", "projectless", "foreign", "peer"];
+		const candidates = ids.map((id) => ({ id, source: "effective", effScore: 0.5 }) as const);
+		expect(
+			domainCall(handle, "lineage.recordSessionCandidates", {
+				...request,
+				requestId: "candidates",
+				input: { candidates, injectedIds: ids, reader },
+			}),
+		).toEqual({ changed: 2 });
+		const feedback = Object.fromEntries(ids.map((id) => [id, 1]));
+		expect(
+			domainCall(handle, "lineage.sessionFeedback", { ...request, requestId: "rating", input: { feedback, reader } }),
+		).toEqual({ changed: 2 });
+		expect(db.prepare("SELECT memory_id FROM session_memories ORDER BY memory_id").all()).toEqual([
+			{ memory_id: "listed" },
+			{ memory_id: "projectless" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("an unrestricted session records and rates across a project change", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
@@ -792,6 +828,26 @@ const legacy = (
 	},
 });
 
+const listedKey = (
+	db: ReturnType<ReturnType<typeof open>["connection"]>,
+	role: "admin" | "agent",
+	permissions: ("admin" | "forget" | "recall")[],
+): Extract<DomainActor, { readonly kind: "principal" }> => {
+	db.prepare(`INSERT INTO api_keys(id,prefix,name,key_hash,role,scope_json,permissions_json,allowed_projects_json,created_at)
+		VALUES ('listed-key','listed','Listed','hash',?,'{"agent":"writer"}','[]','["alpha"]',?)`).run(role, now);
+	return {
+		kind: "principal",
+		principal: {
+			kind: "legacy",
+			credential: { kind: "api_key", id: "listed-key" },
+			role,
+			permissions,
+			boundAgentId: "writer",
+			allowedProjects: null,
+		},
+	};
+};
+
 const reading = (
 	actor: Extract<DomainActor, { readonly kind: "principal" }>,
 	projects: string[] | null,
@@ -800,6 +856,43 @@ const reading = (
 	requestedReach: { kind: "own", agentId: "writer" },
 	projects,
 	now,
+});
+
+test("a project-listed key deletes a projectless session with everything derived from it", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const actor = listedKey(db, "admin", ["admin", "forget"]);
+		db.exec(`INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at) VALUES ('sess','writer',NULL,'codex','evidence','now','now');
+			INSERT INTO session_transcript_deletions(agent_id,session_key,project,watermark,hard,phase) VALUES ('writer','sess',NULL,'2026-12-27T00:00:00.000Z',1,'memories');
+			INSERT INTO session_transcript_deleted_sources(agent_id,session_key,generation,kind,id) VALUES ('writer','sess',1,'transcript','sess');
+			INSERT INTO memories(id,agent_id,content,type,project,source_type,source_id,created_at,updated_at) VALUES
+			('derived','writer','derived','fact',NULL,'transcript','sess','now','now'),
+			('peer','neighbor','derived','fact',NULL,'transcript','sess','now','now');
+			INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved)
+			VALUES ('cold','cold','archived','writer',NULL,'session:sess','now','now','fixture','{}',1);
+			INSERT INTO session_summaries(id,project,depth,kind,content,token_count,earliest_at,latest_at,session_key,harness,agent_id,created_at)
+			VALUES ('summary',NULL,0,'session','summary',1,'now','now','sess','test','writer','now');`);
+		const detach = (input: { admitHard: true } | { changedBy: string; cleanup?: true }) =>
+			db
+				.transaction(() =>
+					domainParentCall(
+						db,
+						"lineage.detachTranscript",
+						{ ...header("writer", null, "sess"), actor },
+						{ sessionKey: "sess", generation: 1, page: { limit: 64, cursor: null }, ...input },
+					),
+				)
+				.immediate();
+		expect(detach({ admitHard: true })).toEqual({ changed: 0, complete: true, cursor: null });
+		expect(detach({ changedBy: "fixture" })).toEqual({ changed: 1, complete: true, cursor: null });
+		expect(detach({ changedBy: "fixture", cleanup: true })).toEqual({ changed: 2, complete: true, cursor: null });
+		expect(db.prepare("SELECT id FROM memories").all()).toEqual([{ id: "peer" }]);
+		expect(db.prepare("SELECT archive_id FROM memories_cold").all()).toEqual([]);
+		expect(db.prepare("SELECT id FROM session_summaries").all()).toEqual([]);
+	} finally {
+		handle.close();
+	}
 });
 
 test("a member deleting a session erases a colleague's private derivative", () => {

@@ -199,7 +199,7 @@ impl Permit<'_> {
             && (project.is_some()
                 || self
                     .principal()
-                    .is_some_and(|actor| actor.allowed_projects().is_none()));
+                    .is_some_and(|actor| !actor.project_required()));
         self.admit_row(tx, project, compartment_id, session_derived)
     }
     fn admit_row(
@@ -972,7 +972,7 @@ fn resolve_memory_object(
         return Ok(None);
     };
     scope_shape(&scope)?;
-    if scope.project.is_none() && authority.allowed_projects().is_some() {
+    if scope.project.is_none() && authority.project_required() {
         return Ok(None);
     }
     let checked = require_project(authority, scope.project.as_deref())

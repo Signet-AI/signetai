@@ -22,7 +22,7 @@ pub(crate) fn require_job_project(permit: &Permit, project: Option<&str>) -> Res
     if project.is_none()
         && permit
             .principal()
-            .is_some_and(|actor| actor.allowed_projects().is_some())
+            .is_some_and(crate::isolation_authorization::Authority::project_required)
     {
         return Err(Error::Isolation(
             crate::isolation_contract::IsolationErrorCode::ProjectNotPermitted,

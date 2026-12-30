@@ -212,8 +212,8 @@ fn purge_cold_evidence(tx: &mut Tx<'_>, permit: &Permit, source: &str) -> Result
     let scope = permit.scope()?;
     let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
     let archives = tx.query(
-        "SELECT archive_id,memory_id FROM memories_cold WHERE agent_id=?1 AND (source_id=?2 OR cold_source_id=?2)
-         AND (?3 IS NULL OR project IN (SELECT value FROM json_each(?3))) AND compartment_id IS ?4 LIMIT 257",
+        &format!("SELECT archive_id,memory_id FROM memories_cold WHERE agent_id=?1 AND (source_id=?2 OR cold_source_id=?2)
+         AND {} AND compartment_id IS ?4 LIMIT 257", project_grant_sql("project", 3)),
         Params::Positional(&[
             scope.agent_id.as_str().into(),
             source.into(),
@@ -653,7 +653,7 @@ fn validate_premise(
         return Err(not_found());
     }
     let project = rows.first("project").and_then(Value::as_str);
-    if project.is_none() && actor.allowed_projects().is_some() {
+    if project.is_none() && actor.project_required() {
         return Err(not_found());
     }
     crate::isolation_authorization::require_project(actor, project)?;
@@ -967,9 +967,8 @@ fn compaction_witness(
         WHERE agent_id=?1 AND session_key IN (?2,?3,'session:'||?3) ORDER BY session_key=?2 DESC LIMIT 2",
         Params::Positional(&[scope.agent_id.as_str().into(), session.into(), canonical.into()]))?;
     let project = scope.project.as_deref();
-    let matches_project = |stored: Option<&str>| {
-        stored == project || (stored.is_none() && actor.allowed_projects().is_none())
-    };
+    let matches_project =
+        |stored: Option<&str>| stored == project || (stored.is_none() && !actor.project_required());
     if !deletion.is_empty() {
         if deletion.len() > 1 || !matches_project(deletion.first("project").and_then(Value::as_str))
         {
@@ -1284,13 +1283,25 @@ fn erase_source_projections(
 }
 
 pub(crate) fn project_grant(actor: &crate::isolation_authorization::Authority) -> Result<Value> {
-    actor
-        .allowed_projects()
-        .map_or(Ok(Value::Null), |projects| {
-            serde_json::to_string(projects)
-                .map(Value::from)
-                .map_err(|error| Error::Invalid(error.to_string()))
-        })
+    let Some(projects) = actor.allowed_projects() else {
+        return Ok(Value::Null);
+    };
+    let projectless = (!actor.project_required()).then_some(None);
+    let granted: Vec<Option<&str>> = projects
+        .iter()
+        .map(|project| Some(project.as_str()))
+        .chain(projectless)
+        .collect();
+    serde_json::to_string(&granted)
+        .map(Value::from)
+        .map_err(|error| Error::Invalid(error.to_string()))
+}
+
+pub(crate) fn project_grant_sql(column: &str, grant: usize) -> String {
+    format!(
+        "(?{grant} IS NULL OR {column} IN (SELECT value FROM json_each(?{grant}))
+          OR ({column} IS NULL AND EXISTS(SELECT 1 FROM json_each(?{grant}) WHERE type='null')))"
+    )
 }
 
 fn authorize_transcript_derivatives(
@@ -1328,7 +1339,7 @@ fn authorize_transcript_derivatives(
             .value(i, "project")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        if project.is_none() && actor.allowed_projects().is_some() {
+        if project.is_none() && actor.project_required() {
             return Err(Error::Isolation(IsolationErrorCode::ProjectNotPermitted));
         }
         permit.for_transcript_memory(
@@ -1363,7 +1374,10 @@ fn cleanup_transcript_projections(
                  AND NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=m.classification_id
                     AND ((a.principal_kind='user' AND a.principal_id=?7) OR (a.principal_kind='group'
                     AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?7))))))";
-    let partition = "t.agent_id=?1 AND (?3 IS NULL OR t.project IN (SELECT value FROM json_each(?3))) AND (?5 IS NULL OR t.compartment_id IS ?5)";
+    let partition = format!(
+        "t.agent_id=?1 AND {} AND (?5 IS NULL OR t.compartment_id IS ?5)",
+        project_grant_sql("t.project", 3)
+    );
     let cold = tx.query(&format!("SELECT t.archive_id,t.memory_id,t.project,t.compartment_id FROM memories_cold t
         WHERE {partition} AND (t.source_id IN (?2,'session:'||?2) OR t.cold_source_id IN (?2,'session:'||?2))
         {audience} ORDER BY t.archive_id LIMIT ?4"),Params::Positional(&args))?;
@@ -1592,6 +1606,7 @@ fn detach_transcript(
         user.into(),
         i64::from(actor.audience_user().is_none()).into(),
     ];
+    let project = project_grant_sql("m.project", 4);
     let mut changed = 0;
     for _ in 0..limit {
         let candidate = tx.query(&format!("WITH lost AS (SELECT kind,id FROM session_transcript_deleted_sources WHERE agent_id=?1 AND session_key=?2 AND generation=?3 AND outcome='deleted'),
@@ -1615,7 +1630,7 @@ fn detach_transcript(
                      OR EXISTS (SELECT 1 FROM aggregate_evidence_sources a WHERE a.agent_id=?1 AND a.aggregate_memory_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE (kind,id)=(a.source_kind,a.source_id)))
                      OR EXISTS (SELECT 1 FROM aggregate_memory_sources a WHERE a.agent_id=?1 AND a.aggregate_memory_id=m.id AND NOT EXISTS (SELECT 1 FROM lost WHERE kind='memory' AND id=a.source_memory_id)) AS independent
                 FROM memories m LEFT JOIN session_transcript_deleted_sources previous ON previous.agent_id=?1 AND previous.session_key=?2 AND previous.generation=?3 AND previous.kind='memory' AND previous.id=m.id
-                WHERE m.agent_id=?1 AND (?4 IS NULL OR m.project IN (SELECT value FROM json_each(?4))) AND (?6 IS NULL OR m.compartment_id IS ?6)
+                WHERE m.agent_id=?1 AND {project} AND (?6 IS NULL OR m.compartment_id IS ?6)
                 AND (COALESCE(m.visibility,'global') IN ('global','project') OR ?7 OR m.author_user_id=?8)
                 AND (?9 OR NOT EXISTS (SELECT 1 FROM (SELECT value AS label FROM json_each({labels}) UNION SELECT classification_id FROM compartment_members WHERE compartment_id=m.compartment_id) required
                     WHERE NOT EXISTS (SELECT 1 FROM classification_audience a WHERE a.classification_id=required.label AND ((a.principal_kind='user' AND a.principal_id=?8) OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?8))))))
