@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import { cli, convert, invite, login, password, personalDaemon, waitConverted } from "./conversion-support";
-import { record, request, text } from "./http";
+import { record, request, success, text } from "./http";
 
 const replacement = "a brand new passphrase for the solo owner";
 
@@ -75,13 +75,38 @@ test("solo password reset works only on the private socket while one user exists
 		}
 
 		await invite(daemon, fresh, "bob", "member");
-		const refused = await cli(
-			daemon,
-			["org", "password", "reset", "--password-stdin", "--json"],
-			`${replacement} again`,
+		const refusal = async () => {
+			const refused = await cli(
+				daemon,
+				["org", "password", "reset", "--password-stdin", "--json"],
+				`${replacement} again`,
+			);
+			expect(refused.code).not.toBe(0);
+			const output = refused.stdout + refused.stderr;
+			expect(output).toContain("password_reset_requires_single_user");
+			expect(output).not.toContain("ask another admin");
+			return output;
+		};
+		expect(await refusal()).toContain("can set it up in Settings > Email");
+
+		success(
+			await request(daemon.origin, "/api/org/settings", fresh, "PATCH", { publicUrl: daemon.origin }),
+			"public URL",
 		);
-		expect(refused.code).not.toBe(0);
-		expect(refused.stdout + refused.stderr).toContain("password_reset_requires_single_user");
+		success(
+			await request(daemon.origin, "/api/org/email", fresh, "PUT", {
+				preset: "other",
+				host: "127.0.0.1",
+				port: 9,
+				security: "none",
+				username: null,
+				fromName: "Signet",
+				fromAddress: "signet@example.test",
+				passwordReset: true,
+			}),
+			"email settings",
+		);
+		expect(await refusal()).toContain("Forgot password?");
 		await login(daemon, "alice", replacement);
 	} finally {
 		await daemon.dispose();

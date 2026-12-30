@@ -1063,7 +1063,9 @@ export async function resetSoloPassword(p: Principal, input: unknown) {
 		throw new IdentityError(
 			409,
 			"password_reset_requires_single_user",
-			"Password reset on the host works only while you are the only user; ask another admin to reset it",
+			(await passwordResetOffered(org))
+				? 'Password reset on the host works only while you are the only user. If your account has an email address, use "Forgot password?" on the sign-in page'
+				: "Password reset on the host works only while you are the only user, and password reset by email is not available. An administrator who can still sign in can set it up in Settings > Email",
 		);
 	const now = new Date().toISOString();
 	const hash = await passwordHash(data.password);
