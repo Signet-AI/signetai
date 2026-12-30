@@ -40,6 +40,10 @@ impl RepairTurn {
         self.remaining() > 0 && (self.used == 0 || !self.expired())
     }
 
+    pub(crate) fn spend(&mut self, rows: i64) {
+        self.used += rows;
+    }
+
     pub(crate) fn take(&mut self) -> bool {
         if !self.has_work() {
             return false;

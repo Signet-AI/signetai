@@ -156,6 +156,7 @@ async function retireTranscriptFiles(
 async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () => boolean): Promise<void> {
 	const { agentId, jobId, generation } = checkpoint;
 	let { cursor } = checkpoint;
+	let planned: PurgeProgress | null = null;
 	try {
 		while (!shouldStop()) {
 			const op = "agent.purgeNext";
@@ -164,14 +165,18 @@ async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () =
 				phase,
 				cursor: advanced,
 				artifacts,
-			} = await (await getDbOwner()).submit<PurgeProgress>(
+			}: PurgeProgress = planned ??
+			(await (
+				await getDbOwner()
+			).submit<PurgeProgress>(
 				{
 					kind: "domain",
 					ownerKind: "operator_job",
-					command: { op, payload: { ...header, input: { jobId, generation, page: { limit: 128, cursor } } } },
+					command: { op, payload: { ...header, input: { jobId, generation, page: { limit: 4096, cursor } } } },
 				},
 				{ operation: op, lane: "maintenance", deadlineMs: header.deadlineMs },
-			).result;
+			).result);
+			planned = null;
 			if (phase === "complete") {
 				invalidateAgentScopeCache(agentId);
 				return;
@@ -193,6 +198,7 @@ async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () =
 					{ operation: finish, lane: "maintenance", deadlineMs: ack.deadlineMs },
 				).result;
 				cursor = committed.cursor;
+				if (committed.artifacts.length > 0) planned = committed;
 			} else if (phase === "transcripts" && cursor !== null && !cursor.startsWith("purge-transcripts/v2:")) {
 				await retireAgentTranscript(
 					{

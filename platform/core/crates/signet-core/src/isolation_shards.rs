@@ -816,6 +816,8 @@ pub(crate) fn retire_empty_vector_partition_in_tx(
 }
 
 fn delete_vectors(tx: &mut Tx<'_>, ids: &[String], only: Option<&str>) -> Result<()> {
+    let ids = serde_json::json!(ids).to_string();
+    let ids = ids.as_str();
     for name in vector_tables(tx, "vec_embeddings*")? {
         let admission = name
             .strip_suffix("__admission_0")
@@ -825,15 +827,13 @@ fn delete_vectors(tx: &mut Tx<'_>, ids: &[String], only: Option<&str>) -> Result
                 if ["vec_embeddings", "vec_embeddings_staging"].contains(&projection)
                     && only.is_none_or(|expected| expected == projection) =>
             {
-                for id in ids {
-                    run(
-                        tx,
-                        &format!(
-                            "DELETE FROM {name} WHERE id IN (SELECT json_array(embedding_id,generation) FROM vector_shard_members WHERE projection=? AND embedding_id=?)"
-                        ),
-                        &[projection.into(), id.as_str().into()],
-                    )?;
-                }
+                run(
+                    tx,
+                    &format!(
+                        "DELETE FROM {name} WHERE id IN (SELECT json_array(embedding_id,generation) FROM vector_shard_members WHERE projection=? AND embedding_id IN (SELECT value FROM json_each(?)))"
+                    ),
+                    &[projection.into(), ids.into()],
+                )?;
             }
             Some(_) => {}
             None if name == "vec_embeddings"
@@ -845,20 +845,11 @@ fn delete_vectors(tx: &mut Tx<'_>, ids: &[String], only: Option<&str>) -> Result
                 )?
                 .is_empty() =>
             {
-                for id in ids {
-                    let parent = query(
-                        tx,
-                        "SELECT rowid FROM embeddings WHERE id=?",
-                        &[id.as_str().into()],
-                    )?;
-                    if let Some(rowid) = parent.first("rowid").and_then(Value::as_i64) {
-                        run(
-                            tx,
-                            "DELETE FROM vec_embeddings WHERE rowid=?",
-                            &[rowid.into()],
-                        )?;
-                    }
-                }
+                run(
+                    tx,
+                    "DELETE FROM vec_embeddings WHERE rowid IN (SELECT e.rowid FROM embeddings e WHERE e.id IN (SELECT value FROM json_each(?)))",
+                    &[ids.into()],
+                )?;
             }
             None if ["vec_embeddings", "vec_embeddings_staging"].contains(&name.as_str())
                 && only.is_none_or(|expected| expected == name)
@@ -866,25 +857,21 @@ fn delete_vectors(tx: &mut Tx<'_>, ids: &[String], only: Option<&str>) -> Result
                     only.is_none_or(|expected| expected == projection)
                 }) =>
             {
-                for id in ids {
-                    run(
-                        tx,
-                        &format!("DELETE FROM {name} WHERE id=?"),
-                        &[id.as_str().into()],
-                    )?;
-                }
+                run(
+                    tx,
+                    &format!("DELETE FROM {name} WHERE id IN (SELECT value FROM json_each(?))"),
+                    &[ids.into()],
+                )?;
             }
             None => {}
         }
     }
     if exists(tx, "vector_shard_members")? {
-        for id in ids {
-            run(
-                tx,
-                "DELETE FROM vector_shard_members WHERE projection IN ('vec_embeddings','vec_embeddings_staging') AND embedding_id=?1 AND (?2 IS NULL OR projection=?2)",
-                &[id.as_str().into(), only.into()],
-            )?;
-        }
+        run(
+            tx,
+            "DELETE FROM vector_shard_members WHERE projection IN ('vec_embeddings','vec_embeddings_staging') AND embedding_id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR projection=?2)",
+            &[ids.into(), only.into()],
+        )?;
     }
     Ok(())
 }

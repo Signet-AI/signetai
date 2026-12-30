@@ -4,6 +4,7 @@ use crate::shard_ops::Step;
 use crate::{Error, Params, Result, Rows, Value};
 
 const PAGE: i64 = 100;
+const PURGE_PAGE: i64 = 256;
 
 fn invalid(message: &str) -> Error {
     Error::Invalid(message.into())
@@ -987,50 +988,50 @@ pub(super) fn repair(tx: &mut Tx<'_>, base: &str) -> Result<Step> {
     repair_step(tx, base, &mut RepairTurn::rows(PAGE), None)
 }
 
-fn purge_agent_pending_page(tx: &mut Tx<'_>, agent: &str, limit: i64) -> Result<bool> {
-    let rows = query(
-        &mut *tx.conn,
-        "SELECT base,rowid,fingerprint FROM fts_shard_pending_rows WHERE agent_id=? LIMIT ?",
-        &[agent.into(), limit.into()],
-    )?;
-    for index in 0..rows.len() {
-        let base = base_name(
-            rows.value(index, "base")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid("invalid_fts_dirty_row"))?,
+fn purge_agent_pending_page(tx: &mut Tx<'_>, agent: &str, limit: i64) -> Result<i64> {
+    for base in c::FTS_BASES {
+        let page = query(
+            &mut *tx.conn,
+            "SELECT json_group_array(rowid) AS ids,count(*) AS n FROM (SELECT DISTINCT rowid FROM fts_shard_pending_rows WHERE base=? AND agent_id=? ORDER BY rowid LIMIT ?)",
+            &[base.into(), agent.into(), limit.into()],
         )?;
-        let rowid = rows
-            .value(index, "rowid")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| invalid("invalid_fts_dirty_row"))?;
-        let fingerprint = rows
-            .value(index, "fingerprint")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("invalid_fts_dirty_row"))?;
-        if !query(&mut *tx.conn, "SELECT 1 FROM fts_shard_pending WHERE base=?1 AND fingerprint=?2 AND agent_id IS NOT ?3", &[base.into(), fingerprint.into(), agent.into()])?.is_empty() {
+        let count = number(&page, "n")?;
+        if count == 0 {
+            continue;
+        }
+        let ids = page.first("ids").cloned().unwrap_or(Value::Null);
+        if !query(
+            &mut *tx.conn,
+            "SELECT 1 FROM fts_shard_pending_rows r JOIN fts_shard_pending p ON p.base=r.base AND p.fingerprint=r.fingerprint
+             WHERE r.base=?1 AND r.agent_id=?2 AND r.rowid IN (SELECT value FROM json_each(?3)) AND p.agent_id IS NOT ?2 LIMIT 1",
+            &[base.into(), agent.into(), ids.clone()],
+        )?
+        .is_empty()
+        {
             return Err(invalid("invalid_fts_pending_owner"));
         }
         run(
             &mut *tx.conn,
-            "DELETE FROM fts_shard_pending_rows WHERE base=?1 AND rowid=?2 AND fingerprint=?3 AND agent_id=?4",
-            &[base.into(), rowid.into(), fingerprint.into(), agent.into()],
+            "DELETE FROM fts_shard_pending_rows WHERE base=?1 AND agent_id=?2 AND rowid IN (SELECT value FROM json_each(?3))",
+            &[base.into(), agent.into(), ids.clone()],
         )?;
         let (table, _) = c::fts_source(base)?;
         run(
             &mut *tx.conn,
             &format!(
-                "DELETE FROM fts_shard_dirty WHERE base=?1 AND rowid=?2 AND NOT EXISTS(SELECT 1 FROM {table} WHERE rowid=?2) AND NOT EXISTS(SELECT 1 FROM fts_shard_pending_rows WHERE base=?1 AND rowid=?2)"
+                "DELETE FROM fts_shard_dirty WHERE base=?1 AND rowid IN (SELECT value FROM json_each(?2))
+                 AND NOT EXISTS(SELECT 1 FROM {table} s WHERE s.rowid=fts_shard_dirty.rowid AND s.agent_id IS NOT ?3)
+                 AND NOT EXISTS(SELECT 1 FROM fts_shard_pending_rows p WHERE p.base=?1 AND p.rowid=fts_shard_dirty.rowid)"
             ),
-            &[base.into(), rowid.into()],
+            &[base.into(), ids, agent.into()],
         )?;
+        return Ok(count);
     }
-    if !rows.is_empty() {
-        return Ok(true);
-    }
-    Ok(tx.execute(
+    let orphaned = tx.execute(
         "DELETE FROM fts_shard_pending WHERE agent_id=?1 AND (base,fingerprint) IN (SELECT base,fingerprint FROM fts_shard_pending WHERE agent_id=?1 LIMIT ?2)",
         Params::Positional(&[agent.into(), limit.into()]),
-    )?.changes != 0)
+    )?;
+    i64::try_from(orphaned.changes).map_err(|_| Error::AuthorityChanged)
 }
 
 fn purge_agent_page(tx: &mut Tx<'_>, agent: &str, limit: i64) -> Result<Option<bool>> {
@@ -1053,21 +1054,30 @@ fn purge_agent_page(tx: &mut Tx<'_>, agent: &str, limit: i64) -> Result<Option<b
     )?;
     let members = query(
         &mut *tx.conn,
-        "SELECT generation,rowid FROM fts_shard_members WHERE partition_id=? AND base=? LIMIT ?",
+        "SELECT json_group_array(rowid) AS ids,count(*) AS n FROM (SELECT rowid FROM fts_shard_members WHERE partition_id=? AND base=? ORDER BY rowid LIMIT ?)",
         &[id.into(), base.into(), limit.into()],
     )?;
-    for index in 0..members.len() {
-        let generation = members
-            .value(index, "generation")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-        let rowid = members
-            .value(index, "rowid")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| invalid("invalid_fts_admission_key"))?;
-        remove(tx, base, generation, rowid)?;
-    }
-    if !members.is_empty() {
+    let count = number(&members, "n")?;
+    if count != 0 {
+        let ids = members.first("ids").cloned().unwrap_or(Value::Null);
+        run(
+            &mut *tx.conn,
+            &format!(
+                "DELETE FROM {} WHERE rowid IN (SELECT value FROM json_each(?))",
+                partition(base, id)?
+            ),
+            std::slice::from_ref(&ids),
+        )?;
+        run(
+            &mut *tx.conn,
+            "DELETE FROM fts_shard_members WHERE partition_id=? AND rowid IN (SELECT value FROM json_each(?))",
+            &[id.into(), ids],
+        )?;
+        run(
+            &mut *tx.conn,
+            "UPDATE fts_shard_keys SET row_count=row_count-? WHERE id=?",
+            &[count.into(), id.into()],
+        )?;
         return Ok(Some(false));
     }
     if !query(
@@ -1320,6 +1330,20 @@ impl Tx<'_> {
         synchronize(self, None, &mut RepairTurn::rows(PAGE), None)
     }
 
+    pub(crate) fn fts_forget_agent_writes(&mut self, agent: &str) -> Result<()> {
+        if !query(
+            &mut *self.conn,
+            "SELECT 1 FROM temp.sqlite_schema WHERE type='table' AND name='fts_admission_turn_dirty'",
+            &[],
+        )?
+        .is_empty()
+        {
+            run(&mut *self.conn, "DELETE FROM fts_admission_turn_dirty", &[])?;
+        }
+        while purge_agent_pending_page(self, agent, PURGE_PAGE)? != 0 {}
+        Ok(())
+    }
+
     pub(crate) fn fts_reconcile_removed_rows(&mut self, base: &str, rows: &Rows) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
@@ -1352,10 +1376,39 @@ impl Tx<'_> {
         Ok(partitions)
     }
 
-    pub(crate) fn fts_purge_agent_page(&mut self, agent: &str, limit: u32) -> Result<bool> {
-        let limit = i64::from(limit);
-        Ok(purge_agent_pending_page(self, agent, limit)?
-            || purge_agent_page(self, agent, limit)?.is_some())
+    pub(crate) fn fts_purge_agent_page(
+        &mut self,
+        agent: &str,
+        turn: &mut RepairTurn,
+    ) -> Result<bool> {
+        let mut progressed = false;
+        while turn.has_work() {
+            let limit = turn.remaining().min(PURGE_PAGE);
+            let purged = purge_agent_pending_page(self, agent, limit)?;
+            if purged == 0 && purge_agent_page(self, agent, limit)?.is_none() {
+                break;
+            }
+            turn.spend(if purged == 0 { limit } else { purged });
+            progressed = true;
+        }
+        Ok(progressed)
+    }
+
+    pub(crate) fn fts_drain_agent_pending(
+        &mut self,
+        agent: &str,
+        turn: &mut RepairTurn,
+    ) -> Result<bool> {
+        loop {
+            let purged = purge_agent_pending_page(self, agent, PURGE_PAGE)?;
+            if purged == 0 {
+                return Ok(true);
+            }
+            turn.spend(purged);
+            if purged == PURGE_PAGE && !turn.has_work() {
+                return Ok(false);
+            }
+        }
     }
 
     pub(crate) fn fts_prepare_fence(&mut self, job: &str, turn: &mut RepairTurn) -> Result<bool> {
