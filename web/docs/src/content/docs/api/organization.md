@@ -13,7 +13,7 @@ permissions, and rate limits, see [Authentication](/auth/).
 
 - These routes answer only after the organization is claimed, unless a route
   says otherwise.
-- Bodies are JSON. Errors are `{ "error": "...", "reason": "..." }`. A missing
+- Bodies are JSON. Errors include `error` and usually `reason`. A missing
   permission can add `required`.
 - Browser sessions use cookies. Cookie-authenticated `POST`, `PUT`, `PATCH`, and
   `DELETE` requests need the `x-signet-csrf` header. Bearer requests do not.
@@ -36,8 +36,8 @@ session cookies. Returns `{ user, expiresAt, csrf }`. A wrong token returns
 
 ### POST /api/org/bootstrap
 
-Prepares operator bootstrap on an unclaimed `team` instance. Takes the setup
-nonce and a [public URL](#organization-settings).
+Prepares operator bootstrap on an unclaimed `team` instance. Takes
+`setupToken` and a [public URL](#organization-settings).
 
 ### Convert a personal workspace
 
@@ -51,7 +51,7 @@ calling them directly. See
 | GET | `/api/org/convert/browser` | Prepares a browser on the host for conversion. Returns `{ csrf, suggestedUsername, suggestedDisplayName }`. |
 | GET | `/api/org/convert` | Latest conversion as `{ conversion }`, or `{ conversion: null }`. |
 | GET | `/api/org/convert/:id` | One conversion. |
-| POST | `/api/org/convert/prepare` | Writes the backup and returns `{ jobId, phase, snapshot, inventory }`. |
+| POST | `/api/org/convert/prepare` | Prepares the backup and returns `{ jobId, phase, snapshot, inventory }`. |
 | POST | `/api/org/convert/:id/commit` | `{ setupToken, organizationName, admin: { username, displayName, email?, password }, harnesses, legacyKeys?, hostFeatures?, deviceName? }`. Creates the organization and its first administrator. |
 | POST | `/api/org/convert/:id/ack` | `{ keyIds, sessionStored }`. Revokes keys not listed. |
 | POST | `/api/org/convert/:id/cutover` | Moves identity files, sets `auth.mode: team`, and switches the running daemon. |
@@ -79,7 +79,7 @@ behave as described here.
 
 | Method | Path | Who | Notes |
 |---|---|---|---|
-| GET | `/api/auth/methods` | Open | `{ mode, organization: { name, claimed }, providers }`. |
+| GET | `/api/auth/methods` | Open, also before claim | `{ mode, organization: { name, claimed }, providers }`. |
 | GET | `/api/auth/whoami` | Open | Organization (with `solo`), user (with `ssoManaged`), groups (each with `managedBy`: `idp` or `signet`), credential, permissions, default read and write agents, providers, `hybridProxyDetected`, and `accessMode` (`open`, `authenticated`, or `none`). |
 | POST | `/api/auth/login` | Open | `{ username, password, client?: "browser" }`. Sets session cookies. Returns `{ user, expiresAt, csrf }`. |
 | GET | `/api/auth/sso/start` | Open | Redirects to the OIDC provider. Optional `continuation` code from an invitation; never an invitation token. |
@@ -298,9 +298,9 @@ Definitions are visible to their audience. Compliance officers with the
 | PUT | `/api/classifications/:id/audience` | `classify` | Array of `{ kind, id }`. Replaces the audience. |
 | PUT | `/api/classifications/:id/appliers` | `classify` | Array of `{ kind, id }`. Replaces the appliers. |
 | POST | `/api/classifications/:id/preview` | Anyone who can act as the target agent | `{ target }`. Returns `{ evidence, derived }` counts you can read. |
-| POST | `/api/classifications/:id/apply` | Target owner or `classify` | `{ target }`. Returns `202 { jobId }`. |
+| POST | `/api/classifications/:id/apply` | [Who can apply](/classifications/#who-can-apply-and-remove) | `{ target }`. Returns `202 { jobId }`. |
 | POST | `/api/classifications/:id/remove` | Usually `classify` | `{ target }`. Returns `202 { jobId }`. |
-| GET | `/api/classifications/jobs` | Job creator or admin, with no project restriction | Queued, running, and failed jobs, newest first: `{ jobs, nextCursor }`. `limit` is 1 to 100 (default 50). Admins see every job; other people see jobs they started. |
+| GET | `/api/classifications/jobs` | Job creator or admin, with no project restriction | Queued, running, and failed jobs, newest first: `{ jobs, nextCursor }`. `limit` is 1 to 100 (default 50). |
 | POST | `/api/classifications/jobs/:jobId/cancel` | `classify`, with no project restriction | On a failed job this retries a removal or undoes a partial application. Returns `202 { jobId, status }`, or `200` with `?wait=1`. |
 | GET | `/api/classifications/:id/items` | Member | `{ items, nextCursor }`, up to 100 assignments you can read. |
 | POST | `/api/classifications/:id/purge-author` | Compliance with `classify`, in the audience | `{ userId, dryRun? }` for a deactivated author. Previews counts by default. Running it returns `202 { jobId }`. Preview and purge cover only material the caller can read; if other material remains, the job finishes `incomplete`. |
@@ -308,8 +308,6 @@ Definitions are visible to their audience. Compliance officers with the
 A target is `{ kind: "memory" | "session" | "source" | "agent", id, agentId }`.
 For an agent target, `id` and `agentId` must match.
 
-- Applying needs ownership of the target and a place on the appliers list. An
-  empty list admits owners.
 - Applying an archived definition returns `409`.
 - Add `?wait=1` to apply or remove to return only after the job finishes.
   Without it, `202` means accepted, not done.

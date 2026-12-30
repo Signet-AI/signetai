@@ -71,7 +71,7 @@ A bounded, resumable scan finds rows with more than one published membership, le
 
 Trap: a completed scan never reruns, which is sound only while nothing creates new duplicates. Every journaled write must remove all of a row's live memberships before it admits one.
 
-Trap: the scan's cursor shares the `fts_shard_repairs` table, so every query of that table must keep its `base` filter.
+Trap: the scan's cursor shares the `fts_shard_repairs` table, so every query of it must filter by `base` or `job_id`.
 
 Owner: `fts_writer.rs`.
 

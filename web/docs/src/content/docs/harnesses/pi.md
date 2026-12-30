@@ -31,7 +31,7 @@ The connector writes two files:
 | File | Purpose |
 |---|---|
 | `<agent dir>/extensions/signet-pi.js` | The extension. Signet rewrites it on `signet connect` and `signet sync`. Do not edit it. |
-| `~/.config/signet/pi.json` | Records the Pi agent directory Signet installed into. |
+| `pi.json`, in `~/.config/signet` by default | Records the agent directory. |
 
 The agent directory is `PI_CODING_AGENT_DIR` when set, then the directory recorded in `pi.json`, then `~/.pi/agent`. Other Pi extensions are left alone.
 
@@ -112,7 +112,7 @@ To turn Signet off for every Pi session, create `<agent dir>/extensions/signet.j
 signet disconnect pi
 ```
 
-Disconnect removes the extension and `~/.config/signet/pi.json`. It leaves `<agent dir>/extensions/signet.json`, your other Pi extensions, and everything stored in Signet.
+Disconnect removes the extension and `pi.json`. It leaves `<agent dir>/extensions/signet.json`, your other Pi extensions, and everything stored in Signet.
 
 ## Troubleshooting
 

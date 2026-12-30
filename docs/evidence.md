@@ -128,7 +128,7 @@ Owner: `platform/daemon/src/transcripts/capture/owner.ts` (recovery, quarantine,
 
 ## Background agent runs are not evidence
 
-Harnesses write a session file for the agent runs the daemon starts itself, in the same directories transcript recovery reads. The only proof that a session is one of those runs is the exact directory the daemon creates for them: `acpx-background` in the current runtime directory, or in the older `.daemon` directory of the same workspace. Recovery and the operator purge must match only on that recorded directory, and both keep a session without one, even when it was a background run.
+Harnesses write a session file for agent runs the daemon starts itself, in the same directories transcript recovery reads. The only proof that a session is one of those runs is the exact directory the daemon creates for them: `acpx-background` in the current runtime directory, or in the older `.daemon` directory of the same workspace. Recovery and the operator purge must match only on those directories and their resolved paths. Both keep a session with no recorded directory, even a background run.
 
 Do not match on the last part of a path, on a harness's folder name for it, on prompt text, or on `entrypoint` and `originator`: a person's own sessions can share all of them, and the purge is permanent. Keep every session that is in doubt.
 

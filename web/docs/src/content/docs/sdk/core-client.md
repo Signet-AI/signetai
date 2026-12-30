@@ -148,7 +148,7 @@ const status = await transport.outbox.status();
 
 `createNodeClient(target, options)` builds the transport and client in one call. `NodeTransportOptions` accepts `env`, `fetch`, `timeoutMs`, `retries`, `retryDelayMs`, `headers`, `deliveryPaths` (extra POST paths to deliver durably), `hookLifecycle`, and `onTranscriptFailure`.
 
-- `onTranscriptFailure(message, details)` is called when a hook call that carries a transcript fails, or when its transcript file is gone or empty. `details` has `route`, `agentId`, `sessionKey`, `byteSize`, and `error`. Without it, the transport logs a warning.
+- `onTranscriptFailure(message, details)` reports transcript delivery failures from hook calls. `details` has `route`, `agentId`, `sessionKey`, `byteSize`, and `error`. Without it, the transport logs a warning.
 - `hookLifecycle` maps native hook event names to a `turn` or `final` boundary for session-end calls. A `final` call closes the session. A `turn` call keeps it open: it uploads the transcript to a remote daemon, or sends `lastAssistantMessage` to `/api/hooks/stop`. `nativeHookBoundary(mapping, event)` returns the boundary for an event.
 
 ### Delivery

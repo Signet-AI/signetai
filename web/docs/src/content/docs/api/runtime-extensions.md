@@ -8,7 +8,7 @@ description: "Retired connector, agent, skill, marketplace review, harness, Grap
 ## Permissions on this page
 
 Route permissions depend on the [authentication mode](/auth/#modes) and the
-caller's [role and scope](/auth/#roles-and-scopes). A denied request returns
+caller's [role and scope](/auth/#roles-and-scopes). A missing permission returns
 `403` with `{ "error", "reason": "permission", "required" }`.
 
 In a claimed organization, routes marked **host route** run only through the
@@ -85,7 +85,7 @@ cannot be changed (`400`).
 | `memory` or `read_policy` | string | New read policy. Defaults to the current value. |
 | `group` or `policy_group` | string or null | New group. Defaults to the current value. |
 
-Changing from `group` to another policy requires sending `group: null`.
+Changing from `group` to another policy requires clearing the group.
 
 **Response:** the updated agent record plus `effective_scope`.
 
@@ -394,7 +394,7 @@ those files instead. Files Signet did not generate are left unchanged.
 were left out. `skipped` lists harnesses installed for another workspace.
 
 **Errors:** `404` if there is no `AGENTS.md` to build from. `409` if `agent.yaml` is
-invalid. `500` if a file could not be updated; `error` names it.
+invalid. `500` if regeneration fails.
 
 ## GraphIQ
 

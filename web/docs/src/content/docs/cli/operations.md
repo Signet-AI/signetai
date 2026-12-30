@@ -194,9 +194,9 @@ Earlier versions could capture Signet's own background agent runs, such as Dream
 | `--apply` | off | Purge. Without it, the command previews. |
 | `--json` | off | Print the daemon response, including session keys in a preview. |
 
-A session matches when it is stored with this workspace's `acpx-background` directory or its older `.daemon` location. If either is a symlink, check that you do not work in its target.
+A session matches when it is stored with this workspace's current or older `acpx-background` directory, or the path either resolves to. If one is a symlink, check that you do not work in its target.
 
-Each run with `--apply` says how many sessions remain. Repeat it until none do.
+Repeat the command with `--apply` until no sessions remain.
 
 ```bash
 signet repair background-sessions

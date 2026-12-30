@@ -121,7 +121,7 @@ The job line shows one of:
 | `queued…` | The job is waiting to start. |
 | A percentage, then a path or `scanning` | The job is running. |
 | `indexed N` | The last job finished. |
-| `paused · …` | The last vault scan was incomplete. Signet scans again on its own. |
+| `paused · …` | Indexing is paused, for the reason shown. |
 | `error` | The last job had a problem. Check the expanded row for details. |
 | `no job` | There is no recent job to show. This is normal. |
 
