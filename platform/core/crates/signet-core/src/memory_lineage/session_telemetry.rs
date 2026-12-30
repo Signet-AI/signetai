@@ -27,20 +27,21 @@ fn session<'a>(tx: &mut Tx<'_>, permit: &'a Permit<'_>) -> Result<&'a str> {
             WHERE agent_id=?1 AND session_key IN (?2,'session:'||?2) LIMIT 5",
         Params::Positional(&[scope.agent_id.as_str().into(), canonical.into()]),
     )?;
-    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
-    if authority.allowed_projects().is_some() && scope.project.is_none() {
+    let restricted = permit
+        .principal()
+        .ok_or(Error::AuthorityChanged)?
+        .allowed_projects()
+        .is_some();
+    if restricted && scope.project.is_none() {
         return Err(Error::AuthorityChanged);
     }
-    let unrestricted = authority.allowed_projects().is_none();
-    let mut project = scope.project.as_deref();
     for row in 0..rows.len() {
         let stored = rows.value(row, "project").and_then(Value::as_str);
-        if (stored != project && (!unrestricted || (stored.is_some() && project.is_some())))
+        if (restricted && stored != scope.project.as_deref())
             || rows.value(row, "blocked").and_then(Value::as_i64) != Some(0)
         {
             return Err(Error::AuthorityChanged);
         }
-        project = project.or(stored);
         if let Some(compartment) = rows.value(row, "compartment_id").and_then(Value::as_i64) {
             permit.for_transcript_memory(tx, stored.map(str::to_owned), Some(compartment))?;
         }
@@ -121,7 +122,7 @@ fn write(
     let mut args = vec![
         session.into(),
         permit.scope()?.agent_id.as_str().into(),
-        permit.scope()?.project.as_deref().into(),
+        super::project_grant(authority)?,
         permit.now().into(),
         input.into(),
         auxiliary,
@@ -133,7 +134,7 @@ fn write(
         SELECT c.key,c.value,m.id FROM json_each(?5) c JOIN memories m ON m.id={memory_reference}
         WHERE m.is_deleted=0 AND m.stale_at IS NULL AND m.superseded_by IS NULL
           AND COALESCE(m.visibility,'global')<>'archived' AND (COALESCE(m.visibility,'global')<>'private' OR ?8 OR m.author_user_id=?7)
-          AND (?3 IS NULL OR m.project IS NULL OR m.project=?3){sql}) {statement} RETURNING memory_id"), Params::Positional(&args))
+          AND (?3 IS NULL OR m.project IS NULL OR m.project IN (SELECT value FROM json_each(?3))){sql}) {statement} RETURNING memory_id"), Params::Positional(&args))
 }
 
 fn count(rows: Rows) -> ChangedRows {
@@ -239,7 +240,6 @@ fn feedback_rows(
         encode(&input.feedback)?.into(),
     ];
     let restricted = !authority.local()
-        || scope.project.is_some()
         || input.reader.as_ref().is_some_and(|reader| {
             reader.projects.is_some()
                 || reader.restrictions.is_some()
@@ -248,14 +248,14 @@ fn feedback_rows(
     let guard = if restricted || require_read_scope {
         let ScopePredicate { sql, params } = predicate(tx, permit, input.reader.as_ref())?;
         args.extend([
-            scope.project.as_deref().into(),
+            super::project_grant(authority)?,
             authority.user_id().into(),
             i64::from(authority.uses_agent_audience()).into(),
         ]);
         args.extend(params);
         format!(
             " AND EXISTS(SELECT 1 FROM memories m WHERE m.id=s.memory_id
-            AND (?4 IS NULL OR m.project IS NULL OR m.project=?4)
+            AND (?4 IS NULL OR m.project IS NULL OR m.project IN (SELECT value FROM json_each(?4)))
             AND COALESCE(m.visibility,'global')<>'archived'
             AND (COALESCE(m.visibility,'global')<>'private' OR ?6 OR m.author_user_id=?5){sql})"
         )

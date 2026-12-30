@@ -196,6 +196,43 @@ test("project token records and rates only its project before transcript capture
 	}
 });
 
+test("an unrestricted session records and rates across a project change", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at)
+			VALUES ('shared','writer','alpha','codex','evidence',?,?)`).run(now, now);
+		db.exec(`INSERT INTO memories(id,agent_id,project,content,type,created_at,updated_at) VALUES
+			('alpha-note','writer','alpha','first project','fact','now','now'),
+			('beta-note','writer','beta','second project','fact','now','now'),
+			('peer','neighbor','beta','other agent','fact','now','now');`);
+		const request = header("writer", "beta", "shared");
+		const ids = ["alpha-note", "beta-note", "peer"];
+		expect(
+			domainCall(handle, "lineage.recordSessionCandidates", {
+				...request,
+				requestId: "candidates",
+				input: {
+					candidates: ids.map((id) => ({ id, source: "effective", effScore: 0.5 }) as const),
+					injectedIds: ids,
+				},
+			}),
+		).toEqual({ changed: 2 });
+		expect(
+			domainCall(handle, "lineage.trackFts", { ...request, requestId: "hits", input: { memoryIds: ids } }),
+		).toEqual({ changed: 2 });
+		expect(
+			domainCall(handle, "lineage.sessionFeedback", {
+				...request,
+				requestId: "rating",
+				input: { feedback: { "alpha-note": 1, "beta-note": 1, peer: 1 } },
+			}),
+		).toEqual({ changed: 2 });
+	} finally {
+		handle.close();
+	}
+});
+
 test("legacy token rates recorded private memories without author matching", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
@@ -489,6 +526,7 @@ test("session lineage preserves candidate rank and accumulates hits and feedback
 		expect(() =>
 			domainCall(handle, "lineage.trackFts", {
 				...header("writer", "beta", "shared"),
+				actor: legacy("agent", ["recall"], ["beta"]),
 				requestId: "foreign-project",
 				input: { memoryIds: ["hit"] },
 			}),
