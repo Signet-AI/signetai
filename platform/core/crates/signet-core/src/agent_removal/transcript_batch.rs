@@ -1,5 +1,5 @@
 use super::{
-    MAX_TURN_ROWS, PURGE_TURN, TRANSCRIPT_PROJECTION, agent_only, canonical_artifact_session,
+    ARTIFACT_SESSION_KEY, MAX_TURN_ROWS, PURGE_TURN, TRANSCRIPT_PROJECTION, agent_only,
     set_progress,
 };
 use crate::domain_authority::Permit;
@@ -45,16 +45,15 @@ fn select_page(tx: &mut Tx<'_>, agent: &str, limit: u32, position: &Position) ->
                 Params::Positional(&[agent.into(), n.into(), after.as_deref().into()]))
         }
         Position::Projections(after) => {
-            let session = canonical_artifact_session();
             let bound = if after.is_some() { "source_path>?3" } else { "?3 IS NULL" };
-            tx.query(&format!("SELECT rowid AS id, source_path AS position, {session} AS session_key,
+            tx.query(&format!("SELECT rowid AS id, source_path AS position, {ARTIFACT_SESSION_KEY} AS session_key,
                 CASE WHEN {TRANSCRIPT_PROJECTION} THEN COALESCE(harness,'unknown') END AS harness,
                 CASE WHEN {TRANSCRIPT_PROJECTION} THEN source_path END AS path, octet_length(content) AS bytes
                 FROM memory_artifacts WHERE agent_id=?1 AND {bound} ORDER BY source_path LIMIT ?2"),
                 Params::Positional(&[agent.into(), n.into(), after.as_deref().into()]))
         }
         Position::Captures => tx.query(
-            "SELECT j.rowid AS id, j.id AS position, j.harness, j.audit_path AS path, COALESCE(NULLIF(trim(j.session_key),''),trim(j.session_id)) AS session_key, octet_length(j.transcript) AS bytes
+            "SELECT j.rowid AS id, j.id AS position, j.harness, j.audit_path AS path, COALESCE(j.session_key,j.session_id) AS session_key, octet_length(j.transcript) AS bytes
              FROM transcript_capture_jobs j WHERE j.agent_id=?1 ORDER BY j.session_key,j.created_at,j.rowid LIMIT ?2",
             Params::Positional(&[agent.into(), n.into()]),
         ),
@@ -156,11 +155,7 @@ fn plan_page(
                 PurgeArtifact {
                     key,
                     kind: PurgeArtifactKind::Transcript,
-                    path: serde_json::json!([
-                        path,
-                        session.strip_prefix("session:").unwrap_or(session)
-                    ])
-                    .to_string(),
+                    path: serde_json::json!([path, session]).to_string(),
                 },
             );
         }

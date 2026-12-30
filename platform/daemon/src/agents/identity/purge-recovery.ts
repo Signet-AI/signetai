@@ -97,7 +97,7 @@ async function retireAgentTranscript(
 	}
 }
 
-const projectionPath = z.tuple([z.string().min(1), z.string().min(1)]);
+const projectionPath = z.tuple([z.string().min(1), z.string()]);
 
 async function retireTranscriptFiles(
 	checkpoint: NativePurgeCheckpoint,
@@ -134,6 +134,7 @@ async function retireTranscriptFiles(
 					path: target,
 					agentId: checkpoint.agentId,
 					sessionKey,
+					exactSessionKey: true,
 					generation: checkpoint.generation,
 					checkpoint: resume,
 					maintenance: true,

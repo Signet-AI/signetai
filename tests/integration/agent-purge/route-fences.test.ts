@@ -98,6 +98,50 @@ test("agent purge erases compaction files and rows even without a captured trans
 	}
 }, 90_000);
 
+test.each(["key\t", "key\n", "key\u00a0", " padded-key ", "session:session:abc", "session:"])(
+	"purge preserves the exact stored association for %j",
+	async (sessionKey) => {
+		const daemon = await personalDaemon();
+		const agentId = "literal-key";
+		try {
+			success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create");
+			success(
+				await request(daemon.origin, "/api/hooks/compaction-complete", {}, "POST", {
+					agentId,
+					harness: "codex",
+					sessionKey,
+					summary: "Compaction with a literal session key",
+				}),
+				"compact",
+			);
+			const dbPath = join(daemon.workspace, "data", "signet.db");
+			const paths = () => {
+				const db = new Database(dbPath, { readonly: true });
+				try {
+					return db
+						.query<{ source_path: string; session_key: string }, [string]>(
+							"SELECT source_path,session_key FROM memory_artifacts WHERE agent_id=?",
+						)
+						.all(agentId);
+				} finally {
+					db.close();
+				}
+			};
+			const before = paths();
+			expect(before.map((row) => row.session_key)).toEqual([sessionKey, sessionKey]);
+			const files = before.map((row) => join(daemon.workspace, row.source_path));
+			expect(files.every((file) => existsSync(file))).toBe(true);
+			const result = await request(daemon.origin, `/api/agents/${agentId}?purge=true`, {}, "DELETE");
+			expect(result.status, JSON.stringify(result.body)).toBe(200);
+			expect(paths()).toEqual([]);
+			expect(files.some((file) => existsSync(file))).toBe(false);
+		} finally {
+			await daemon.dispose();
+		}
+	},
+	90_000,
+);
+
 test("agent purge finishes a session with more than 64 transcript cleanup pages", async () => {
 	const daemon = await personalDaemon();
 	const agentId = "artifact-heavy-session";

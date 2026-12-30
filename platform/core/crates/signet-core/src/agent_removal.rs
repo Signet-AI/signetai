@@ -18,7 +18,7 @@ use std::time::Duration;
 const OWNED_RELATIONS: &str = "relations.agent_id IS ?1 OR (relations.agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))";
 const TRANSCRIPT_PROJECTION: &str =
     "source_kind IN ('transcript','summary','compaction','manifest')";
-const ARTIFACT_SESSION_KEY: &str = "COALESCE(NULLIF(session_key,''),session_id)";
+const ARTIFACT_SESSION_KEY: &str = "COALESCE(session_key,session_id)";
 mod transcript_batch;
 use transcript_batch::{TRANSCRIPT_CURSOR, TRANSCRIPT_ROWS, purge_transcript_batch};
 
@@ -716,12 +716,6 @@ fn increment_legacy_count(tx: &mut Tx<'_>, job: &str, name: &str, count: usize) 
         Params::Positional(&[job.into(), name.into(), (count as i64).into()]),
     )?;
     Ok(())
-}
-
-fn canonical_artifact_session() -> String {
-    format!(
-        "CASE WHEN {ARTIFACT_SESSION_KEY} GLOB 'session:*' THEN substr({ARTIFACT_SESSION_KEY},9) ELSE {ARTIFACT_SESSION_KEY} END"
-    )
 }
 
 fn head_checkpoint(permit: &Permit, status: &PurgeStatus) -> Result<HeadRetirement> {
@@ -1540,22 +1534,10 @@ fn validate_purge_dependencies(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
             "SELECT 1 FROM dreaming_passes p JOIN dreaming_pass_classification_epochs e ON e.pass_id=p.id WHERE (p.agent_id=?1 AND e.agent_id IS NOT ?1) OR (e.agent_id=?1 AND p.agent_id IS NOT ?1) LIMIT 1",
             "a Dreaming pass is shared with another agent",
         ),
-        (
-            "WITH captures AS (SELECT COALESCE(NULLIF(trim(session_key),''),trim(session_id)) AS key FROM transcript_capture_jobs WHERE agent_id=?1), canonical AS (SELECT CASE WHEN key GLOB 'session:*' THEN substr(key,9) ELSE key END AS key FROM captures) SELECT 1 FROM canonical WHERE key IS NULL OR key='' OR key GLOB 'session:*' OR length(CAST(key AS BLOB))>4096 LIMIT 1",
-            "a transcript capture has no canonical session",
-        ),
     ] {
         if !tx.query(query, Params::Positional(&args))?.is_empty() {
             return Err(Error::Conflict(format!("Agent purge blocked: {reason}")));
         }
-    }
-    let key = canonical_artifact_session();
-    if !tx.query(
-        &format!("WITH artifacts AS (SELECT {key} AS key FROM memory_artifacts WHERE agent_id=?1 AND {TRANSCRIPT_PROJECTION})
-         SELECT 1 FROM artifacts WHERE key='' OR key<>trim(key) OR key GLOB 'session:*' OR length(CAST(key AS BLOB))>4096 LIMIT 1"),
-        Params::Positional(&args),
-    )?.is_empty() {
-        return Err(Error::Conflict("Agent purge blocked: repair the invalid session key on the transcript artifact before retrying".into()));
     }
     for column in ["source_entity_id", "target_entity_id"] {
         if !tx.query(
