@@ -240,6 +240,8 @@ const remoteCommands = new Set([
 	"api-key list",
 	"api-key revoke",
 	"auth sso set",
+	"auth sso link",
+	"auth sso unlink",
 	"auth devices",
 	"auth devices revoke",
 	"auth devices rename",

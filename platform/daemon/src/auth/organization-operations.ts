@@ -5,6 +5,7 @@ import { requireConversionSettled } from "../workspace/conversion-owner";
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { principalAccess, resolveReadAgent, resolveWriteAgent } from "./agent-access";
+import { oidcSchema } from "./organization-settings-contract";
 import { inviteEmailStatements, inviteLink, kickEmailOutbox, passwordResetOffered } from "./organization-email";
 import {
 	activeUser,
@@ -24,7 +25,9 @@ import {
 	usernameSchema,
 	displayNameSchema,
 	emailInUseSql,
+	lastLinkedAdministratorSql,
 	organizationLink,
+	passwordSignInAvailable,
 	personalAgentStatements,
 	readBoundKey,
 	readOrganization,
@@ -32,6 +35,7 @@ import {
 	sourceSessionBinding,
 	readUser,
 	requireEmailFree,
+	requireOtherLinkedAdministrator,
 	type SessionRow,
 	secret,
 	sessionMaterial,
@@ -168,14 +172,14 @@ export async function updatePreferences(p: Principal, input: unknown) {
 }
 
 export const ORGANIZATION_VISIBILITY_VERSION = "organization-visibility-v1";
-function onboardingIdentity(p: Principal) {
+function unrestrictedSession(p: Principal) {
 	const identity = requireUser(p);
 	if (p.credential.kind !== "session" || p.sourceKeyId || p.boundAgentId || p.allowedProjects)
 		throw new IdentityError(403, "permission", "Requires an unrestricted signed-in user session");
 	return identity;
 }
 export async function onboardingStatus(p: Principal) {
-	const identity = onboardingIdentity(p);
+	const identity = unrestrictedSession(p);
 	const acknowledged = await organizationQuery<{ id: string } | null>(
 		statement(
 			"SELECT id FROM audit_events WHERE actor_user_id=? AND action='user.visibility_acknowledged' AND json_extract(detail_json,'$.version')=? LIMIT 1",
@@ -199,7 +203,7 @@ export async function onboardingStatus(p: Principal) {
 	};
 }
 export async function updateOnboarding(p: Principal, input: unknown) {
-	const identity = onboardingIdentity(p);
+	const identity = unrestrictedSession(p);
 	const data = z
 		.discriminatedUnion("action", [
 			z.object({ action: z.literal("acknowledge"), version: z.literal(ORGANIZATION_VISIBILITY_VERSION) }).strict(),
@@ -225,11 +229,63 @@ export async function updateOnboarding(p: Principal, input: unknown) {
 export async function profile(p: Principal) {
 	const identity = requireUser(p);
 	const user = await activeUser(identity.userId, p.deviceId);
+	const org = await readOrganization();
+	const configured = org.oidc_json ? oidcSchema.parse(JSON.parse(org.oidc_json)).issuer : null;
 	return {
 		user: userView(user),
 		identityProvider: user.oidc_issuer ? { kind: "oidc", issuer: user.oidc_issuer } : null,
 		editableFields: user.oidc_issuer ? [] : ["displayName"],
+		passwordSet: Boolean(user.password_hash),
+		singleSignOn: {
+			status: user.oidc_issuer
+				? user.oidc_issuer === configured
+					? "linked"
+					: "other_provider"
+				: configured
+					? "unlinked"
+					: "unavailable",
+			canUnlink: Boolean(user.oidc_issuer && user.password_hash) && passwordSignInAvailable(org),
+		},
 	};
+}
+export async function confirmPassword(p: Principal, input: unknown): Promise<UserRow> {
+	const identity = unrestrictedSession(p);
+	const { password } = z
+		.object({ password: z.string().min(1).max(1024) })
+		.strict()
+		.parse(input);
+	const user = await activeUser(identity.userId, p.deviceId);
+	if (!user.password_hash)
+		throw new IdentityError(409, "password_login_unavailable", "This account signs in with single sign-on");
+	if (!(await verifyUserPassword(password, user.password_hash)))
+		throw new IdentityError(403, "wrong_password", "The password is wrong");
+	return user;
+}
+export async function unlinkIdentity(p: Principal, input: unknown) {
+	const user = await confirmPassword(p, input);
+	if (!user.oidc_issuer)
+		throw new IdentityError(409, "not_linked", "Your account is not linked to a single sign-on identity");
+	if (!passwordSignInAvailable(await readOrganization()))
+		throw new IdentityError(
+			409,
+			"sso_required",
+			"Single sign-on is the only way to sign in, so unlinking would lock you out. Ask an administrator to turn password sign-in on and Require single sign-on off first",
+		);
+	await organizationWrite(
+		[
+			{
+				...statement(
+					"UPDATE users SET oidc_issuer=NULL,oidc_subject=NULL,updated_at=? WHERE id=? AND oidc_issuer IS NOT NULL AND password_hash IS NOT NULL AND EXISTS (SELECT 1 FROM organization WHERE id=1 AND password_login=1 AND require_sso=0)",
+					[new Date().toISOString(), user.id],
+				),
+				requireChanges: true,
+			},
+			statement("DELETE FROM group_members WHERE user_id=? AND managed_by='idp'", [user.id]),
+			auditStatement(p, "user.sso_unlinked", "user", user.id, { issuer: user.oidc_issuer }),
+		],
+		409,
+	);
+	return profile(p);
 }
 export async function updateProfile(p: Principal, input: unknown) {
 	const identity = requireUser(p);
@@ -262,7 +318,7 @@ export async function passwordLogin(input: unknown) {
 		.object({ username: text, password: z.string().min(1).max(1024), client: z.literal("browser").optional() })
 		.parse(input);
 	const org = await readOrganization();
-	if (!org.password_login || org.require_sso) throw new IdentityError(403, "org_policy");
+	if (!passwordSignInAvailable(org)) throw new IdentityError(403, "org_policy");
 	const user = await organizationQuery<UserRow | null>(
 		statement(
 			"SELECT * FROM users WHERE username IN (?, ?) ORDER BY username = ? DESC LIMIT 1",
@@ -277,9 +333,7 @@ export async function passwordLogin(input: unknown) {
 }
 export function authProviders(org: OrganizationRow, passwordReset = false) {
 	return [
-		...(org.password_login && !org.require_sso
-			? [{ id: "password", ...(passwordReset ? { passwordReset: true } : {}) }]
-			: []),
+		...(passwordSignInAvailable(org) ? [{ id: "password", ...(passwordReset ? { passwordReset: true } : {}) }] : []),
 		...(org.oidc_json ? [{ id: "oidc", label: "Single sign-on", startPath: "/api/auth/sso/start" }] : []),
 	];
 }
@@ -795,6 +849,12 @@ export async function acceptInvite(input: unknown) {
 	const invite = await readInvite(data.token);
 	const org = await readOrganization();
 	if (org.require_sso || !data.password) return { ssoStartPath: invitationContinuation(data.token) };
+	if (!org.password_login)
+		throw new IdentityError(
+			403,
+			"password_login_disabled",
+			"Password sign-in is off in this organization, so you could not sign in again. Join with single sign-on instead, or ask an administrator to turn on password sign-in",
+		);
 	const userId = id("usr"),
 		agentId = `personal-${userId.slice(4)}`,
 		now = new Date().toISOString();
@@ -915,6 +975,8 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 	const claimed = data.email && addressChanged ? data.email : null;
 	if (claimed) await requireEmailFree(claimed, userId);
 	const free = emailInUseSql(claimed, userId);
+	const demotes = data.role !== undefined && data.role !== "admin";
+	const last = lastLinkedAdministratorSql(userId);
 	await organizationWrite(
 		[
 			...(addressChanged
@@ -922,7 +984,7 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 				: []),
 			{
 				...statement(
-					`UPDATE users SET role = COALESCE(?,role),compliance = COALESCE(?,compliance),display_name = COALESCE(?,display_name),email = CASE WHEN ? THEN ? ELSE email END,updated_at = ? WHERE id = ? AND NOT ${free.sql}`,
+					`UPDATE users SET role = COALESCE(?,role),compliance = COALESCE(?,compliance),display_name = COALESCE(?,display_name),email = CASE WHEN ? THEN ? ELSE email END,updated_at = ? WHERE id = ? AND NOT ${free.sql} AND NOT (? AND ${last.sql})`,
 					[
 						data.role ?? null,
 						data.compliance === undefined ? null : Number(data.compliance),
@@ -932,6 +994,8 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 						new Date().toISOString(),
 						userId,
 						...free.args,
+						Number(demotes),
+						...last.args,
 					],
 				),
 				requireChanges: true,
@@ -939,7 +1003,10 @@ export async function updateUser(p: Principal, userId: string, input: unknown) {
 			auditStatement(p, "user.updated", "user", userId),
 		],
 		409,
-	);
+	).catch(async (error: unknown) => {
+		if (demotes) await requireOtherLinkedAdministrator(userId);
+		throw error;
+	});
 	return { user: await readUser(userId).then((u) => (u ? userView(u) : null)) };
 }
 export async function changePassword(principal: Principal | undefined, input: unknown) {

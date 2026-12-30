@@ -67,6 +67,8 @@ Signet records a contradiction when two active values in the same claim slot con
 | Links | `create_link`, `update_link`, `archive_link` |
 | Policies and interfaces | `create_policy`, `create_action_type`, `create_interface`, `attach_interface` |
 
+Recall, impact analysis and community detection ignore archived links and links to archived entities.
+
 Pins and [aliases](/api/knowledge-ontology/#entity-aliases) have their own API routes.
 
 ### Modes
@@ -122,7 +124,7 @@ Settings live under `memory.pipelineV2.traversal` in `agent.yaml`:
 | `maxAttributesPerAspect` | 50 | 1–200 | Memories taken per aspect |
 | `minDependencyStrength` | 0.3 | 0–1 | Minimum `confidence * strength` for a link to be followed |
 | `minConfidence` | 0.5 | 0–1 | Minimum link confidence |
-| `maxBranching` | 4 | 1–50 | Scales how many links traversal follows |
+| `maxBranching` | 4 | 1–50 | Links traversal follows from each focal entity |
 | `maxTraversalPaths` | 50 | 1–500 | Total memories collected |
 | `timeoutMs` | 500 | 50–5000 | Deadline in milliseconds |
 | `boostWeight` | 0.2 | 0–1 | Weight of traversal hits in recall scores |

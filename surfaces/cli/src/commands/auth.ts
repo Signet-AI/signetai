@@ -1,4 +1,5 @@
-import { readSecretFromStdin } from "../lib/stdin-secret.js";
+import { password as passwordPrompt } from "../lib/prompts.js";
+import { readPasswordFromStdin, readPasswordLines, readSecretFromStdin } from "../lib/stdin-secret.js";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import { hostname, platform } from "node:os";
 import { CommanderError, type Command } from "commander";
@@ -17,6 +18,7 @@ import {
 	type ResolveTargetOptions,
 	type ResolvedTarget,
 } from "../../../../libs/sdk/src/node.js";
+import { dashboardHandoffUrl } from "../lib/dashboard-handoff.js";
 import { createCliNodeTransport } from "../lib/socket-transport.js";
 import { cliTransportContext, cliTarget, cliTransport } from "../lib/organization-target.js";
 
@@ -24,6 +26,7 @@ export interface AuthCommandDeps extends ResolveTargetOptions {
 	readonly print?: (value: string) => void;
 	readonly openBrowser?: (url: string) => Promise<unknown>;
 	readonly saveUrl?: (url: string) => Promise<void>;
+	readonly pollMs?: number;
 	readonly afterLogin?: (context: LoginOnboardingContext) => Promise<unknown>;
 }
 export interface LoginOnboardingContext {
@@ -53,6 +56,11 @@ interface DeviceStart {
 	verificationUriComplete: string;
 	interval: number;
 	expiresIn: number;
+}
+interface SingleSignOnProfile {
+	identityProvider: { issuer: string } | null;
+	passwordSet: boolean;
+	singleSignOn: { status: "unavailable" | "unlinked" | "linked" | "other_provider"; canUnlink: boolean };
 }
 interface DeviceToken {
 	accessToken: string;
@@ -98,6 +106,23 @@ export async function authTransport(options: AuthOptions, deps: AuthCommandDeps 
 	if (selected) return selected;
 	const target = cliTarget() ?? (await resolveTarget({ ...deps, flagUrl: options.url ?? deps.flagUrl }));
 	return createCliNodeTransport(target, cliTransportContext(target), { env: deps.env });
+}
+async function readSingleSignOn(transport: NodeTransport): Promise<SingleSignOnProfile> {
+	const profile = await transport.get<Omit<SingleSignOnProfile, "singleSignOn"> & Partial<SingleSignOnProfile>>(
+		"/api/auth/profile",
+	);
+	if (!profile.singleSignOn)
+		throw new SignetError(
+			"This Signet server is too old to link single sign-on from an account. Ask its administrator to update it",
+			"server_outdated",
+		);
+	return { ...profile, singleSignOn: profile.singleSignOn };
+}
+function formerProviderHelp({ passwordSet, singleSignOn }: SingleSignOnProfile): string {
+	if (singleSignOn.canUnlink) return "Run `signet auth sso unlink` first";
+	return passwordSet
+		? "Ask an administrator to turn password sign-in on and Require single sign-on off, then run `signet auth sso unlink`"
+		: "It has no password, so it can't be linked again. Before your session ends, ask an administrator to clear this account's email address and send you a new invitation. You then join as a new account";
 }
 function loginTarget(options: AuthOptions, deps: AuthCommandDeps): { url: string; origin: string } {
 	const env = deps.env ?? process.env;
@@ -275,7 +300,72 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 		}),
 	);
 	const auth = program.command("auth").description("Manage your devices and sessions");
-	options(auth.command("sso").command("set").description("Configure organization SSO without putting a secret in argv"))
+	const sso = auth.command("sso").description("Link your single sign-on identity, or configure the provider");
+	options(sso.command("link").description("Link your single sign-on identity to your account, in the browser"))
+		.option("--non-interactive", "Refuse, because linking needs a browser")
+		.action(
+			action(async (opts) => {
+				if (opts.nonInteractive || program.opts().nonInteractive)
+					throw new SignetError(
+						"Linking single sign-on needs a browser. Omit --non-interactive",
+						"interactive_required",
+					);
+				const transport = await authTransport(opts, deps);
+				const target = cliTarget() ?? (await resolveTarget({ ...deps, flagUrl: opts.url ?? deps.flagUrl }));
+				const say = (line: string) => (opts.json ? process.stderr.write(`${line}\n`) : print(line));
+				const report = (profile: SingleSignOnProfile) =>
+					print(
+						opts.json
+							? JSON.stringify({ linked: true, issuer: profile.identityProvider?.issuer })
+							: `Linked to ${profile.identityProvider?.issuer}. You can sign in with single sign-on now.`,
+					);
+				const current = await readSingleSignOn(transport);
+				if (current.singleSignOn.status === "linked") return report(current);
+				if (current.singleSignOn.status === "unavailable")
+					throw new SignetError("This organization has no single sign-on provider", "sso_unavailable");
+				if (current.singleSignOn.status === "other_provider")
+					throw new SignetError(
+						`Your account is linked to ${current.identityProvider?.issuer}, which this organization no longer uses. ${formerProviderHelp(current)}`,
+						"already_linked",
+					);
+				const url = await dashboardHandoffUrl(transport, target.url, "settings/profile");
+				say(
+					`Open ${url}\nThe address works once, for one minute. Choose Continue, then under Single sign-on choose Link, confirm your password, and sign in at your identity provider.`,
+				);
+				try {
+					await (deps.openBrowser ?? open)(url);
+				} catch {
+					say("Browser unavailable; open the address above.");
+				}
+				const deadline = Date.now() + 600_000;
+				while (Date.now() < deadline) {
+					await new Promise<void>((resolve) => setTimeout(resolve, deps.pollMs ?? 2000));
+					const profile = await readSingleSignOn(transport);
+					if (profile.singleSignOn.status === "linked") return report(profile);
+				}
+				throw new SignetError(
+					"Signet saw no link within ten minutes. If the browser showed a problem, solve it there and run `signet auth sso link` again",
+					"link_expired",
+				);
+			}),
+		);
+	options(sso.command("unlink").description("Unlink your single sign-on identity and sign in with your password"))
+		.option("--password-stdin", "Read your password from stdin")
+		.option("--non-interactive", "Never prompt")
+		.action(
+			action(async (opts) => {
+				if (!opts.passwordStdin && (opts.nonInteractive || program.opts().nonInteractive || !process.stdin.isTTY))
+					throw new SignetError("Pass --password-stdin in non-interactive mode", "interactive_required");
+				const transport = await authTransport(opts, deps);
+				await readSingleSignOn(transport);
+				const password = opts.passwordStdin
+					? await readPasswordFromStdin()
+					: await passwordPrompt({ message: "Password" });
+				const profile = await transport.post("/api/auth/identity/unlink", { password });
+				print(opts.json ? JSON.stringify(profile) : "Unlinked. Sign in with your password from now on.");
+			}),
+		);
+	options(sso.command("set").description("Configure organization SSO without putting a secret in argv"))
 		.requiredOption("--issuer <url>", "OIDC issuer")
 		.requiredOption("--client-id <id>", "OIDC client ID")
 		.option(
@@ -377,7 +467,7 @@ export function registerAuthCommands(program: Command, deps: AuthCommandDeps = {
 				let currentPassword: string;
 				let password: string;
 				if (opts.passwordStdin) {
-					const [current = "", next = ""] = (await readSecretFromStdin(4096)).split(/\r?\n/);
+					const [current = "", next = ""] = await readPasswordLines(2);
 					currentPassword = current;
 					password = next;
 				} else {

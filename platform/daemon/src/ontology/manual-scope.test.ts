@@ -311,6 +311,28 @@ describe("manual ontology compartment boundaries", () => {
 		expect(result.proposals).toEqual([]);
 	});
 
+	it("requires an attention reference to name the cited attention row", async () => {
+		getDbAccessor().withWriteTx((db) =>
+			db.exec(
+				"INSERT INTO dreaming_attention(id,agent_id,kind,subject_ref,details_json) VALUES('attention-open','team','hygiene','entity:open','{}')",
+			),
+		);
+		const propose = (source_ref: string) =>
+			createOntologyProposal(getDbAccessor(), {
+				agentId: "team",
+				readScope: hiddenScope,
+				operation: "create_entity",
+				payload: { name: `Cited by ${source_ref}` },
+				evidence: [
+					{ source_ref, source_kind: "attention", source_id: "attention-open", source_root: "dreaming_attention" },
+				],
+				author,
+			});
+		await expect(propose("attention:missing")).rejects.toThrow("Evidence source_ref must name");
+		await propose("attention:attention-open");
+		await propose("attention:$0");
+	});
+
 	it("does not use hidden attention ids as manual evidence authorization", async () => {
 		getDbAccessor().withWriteTx((db) =>
 			db.exec(

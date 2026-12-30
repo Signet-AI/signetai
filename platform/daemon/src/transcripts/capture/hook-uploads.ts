@@ -407,6 +407,7 @@ const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resol
 const comparisonDeadline = () => new TranscriptCapturePressureError("transcript_capture_queue_deadline");
 const comparisonQueueFull = () => new TranscriptCapturePressureError("transcript_capture_queue_full");
 const uploadWorkShutdown = new AbortController();
+export const hookUploadShutdown = uploadWorkShutdown.signal;
 export function hookUploadWorkSignal(timeoutMs: number): AbortSignal {
 	return AbortSignal.any([AbortSignal.timeout(timeoutMs), uploadWorkShutdown.signal]);
 }
@@ -937,6 +938,7 @@ export async function readHookUploadTranscript(
 	agentId: string,
 	jobId: string,
 	uploadId: string,
+	stopping?: AbortSignal,
 ): Promise<{ raw: string; sha256: string; sizeBytes: number; everFinalized: boolean }> {
 	type Snapshot = HookUploadRow & {
 		readonly base_upload_id: string | null;
@@ -958,7 +960,8 @@ export async function readHookUploadTranscript(
 	if (size === null || size > HOOK_TRANSCRIPT_BYTES) throw new HookUploadMissing();
 	const parts: Buffer[] = [];
 	const hash = createHash("sha256");
-	const signal = hookUploadWorkSignal(60_000);
+	const timeout = AbortSignal.timeout(60_000);
+	const signal = stopping ? AbortSignal.any([timeout, stopping]) : timeout;
 	let sizeBytes = 0;
 	const append = (bytes: Buffer) => {
 		sizeBytes += bytes.length;

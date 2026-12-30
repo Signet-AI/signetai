@@ -719,7 +719,9 @@ ISO timestamp; malformed values return `400`. `agentId` and `cwd` are
 optional.
 
 The project comes from the session's stored transcript when one exists, then
-from `project`. Send `project` when compaction can precede transcript capture.
+from `project`, then from the active session, and last from `cwd`. With
+authentication, the active session comes before `project`. A `cwd` in `/tmp` is
+ignored. `cwd` never replaces the project of the session or of the credential.
 
 After a session key's transcript was deleted and the key reused, a summary
 that is undated or dated before the new session is not saved, and the response
@@ -1028,7 +1030,13 @@ Searches stored session transcripts. Requires `recall` permission.
 ```
 
 `query` is required. `limit` defaults to 10 and is clamped to 1–20.
-`session_key` and `agent_id` are aliases. A query equal to a session key
+`session_key` and `agent_id` are aliases.
+
+`currentSessionKey` names the caller's own session. When it is a sub-agent key
+(`agent:<id>:subagent:<name>`) and no `sessionKey` is given, the search covers
+only the parent session `agent:<id>:main`. Any other key changes nothing.
+
+A query equal to a session key
 returns that session with the first 1,000 characters as `excerpt`; otherwise
 the query words are matched against the transcript keyword index.
 

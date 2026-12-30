@@ -55,6 +55,15 @@ async function readPid(path: string): Promise<number> {
 	throw new Error(`No process id was written to ${path}`);
 }
 
+async function finishedChildScan(worker: { readonly childPid: number | null }, counterPath: string): Promise<void> {
+	const deadline = Date.now() + 10_000;
+	while (Date.now() < deadline) {
+		if (existsSync(counterPath) && worker.childPid === null) return;
+		await Bun.sleep(5);
+	}
+	throw new Error(`No recovery child scan finished and wrote ${counterPath}`);
+}
+
 async function exited(pid: number): Promise<boolean> {
 	for (let attempt = 0; attempt < 200; attempt++) {
 		try {
@@ -864,20 +873,29 @@ describe("transcript recovery worker", () => {
 		};
 		writeFileSync(
 			childPath,
-			`require("node:fs").appendFileSync(${JSON.stringify(counterPath)}, "x"); process.stdout.write(${JSON.stringify(`${JSON.stringify({ type: "result", result })}\\n`)}); process.exit(0);`,
+			`require("node:fs").appendFileSync(${JSON.stringify(counterPath)}, "x"); process.stdout.write(${JSON.stringify(`${JSON.stringify({ type: "result", result })}\n`)}); process.exit(0);`,
 		);
 		const handle = startTranscriptRecoveryWorker(getDbAccessor(), dir, "agent-a", {
 			roots: { claudeCode: claudeRoot, codex: codexRoot },
 			intervalMs: 10,
 			childPath,
 		});
-		await Bun.sleep(100);
-		await handle.stop();
-		expect(readFileSync(counterPath, "utf8")).toBe("x");
+		try {
+			await finishedChildScan(handle, counterPath);
+			await Bun.sleep(100);
+			expect(handle.childPid).toBeNull();
+			expect(readFileSync(counterPath, "utf8")).toBe("x");
+		} finally {
+			await handle.stop();
+		}
 	});
 	it("treats a clean exit without a protocol payload as a terminal success", async () => {
 		const childPath = join(dir, "empty-success-child.js");
-		writeFileSync(childPath, "process.exit(0);");
+		const counterPath = join(dir, "empty-success-runs.txt");
+		writeFileSync(
+			childPath,
+			`require("node:fs").appendFileSync(${JSON.stringify(counterPath)}, "x"); process.exit(0);`,
+		);
 		const warnings: string[] = [];
 		const originalWarn = logger.warn;
 		logger.warn = ((category, message) => {
@@ -889,8 +907,11 @@ describe("transcript recovery worker", () => {
 			childPath,
 		});
 		try {
+			await finishedChildScan(handle, counterPath);
 			await Bun.sleep(100);
 			expect(warnings).toEqual([]);
+			expect(handle.childPid).toBeNull();
+			expect(readFileSync(counterPath, "utf8")).toBe("x");
 		} finally {
 			await handle.stop();
 			logger.warn = originalWarn;

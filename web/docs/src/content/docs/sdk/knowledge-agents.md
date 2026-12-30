@@ -32,7 +32,7 @@ const attributes = await client.getAspectAttributes("entity-id", "aspect-id", {
 | `getTraversalStatus()` | `GET /api/knowledge/traversal/status` | none |
 | `getConstellation()` | `GET /api/knowledge/constellation` | none |
 
-`listKnowledgeEntities` returns `{ items, limit, offset }`. `getPinnedEntities` returns an array of `{ id, name, pinnedAt }`. `minComparisons` defaults to 3.
+`listKnowledgeEntities` returns `{ items, limit, offset }`. `getPinnedEntities` returns an array of `{ id, name, pinnedAt }`. `getEntityHealth` returns an array of `{ entityId, entityName, comparisonCount, winRate, avgMargin, trend }`. `minComparisons` defaults to 3.
 
 ## Cross-agent coordination
 

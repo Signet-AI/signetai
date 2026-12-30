@@ -29,14 +29,14 @@ if (import.meta.main) {
 		const path = join(root, `${sequence++}.db`);
 		const db = repairFixture(size, path, template);
 		try {
-			const started = performance.now();
+			const started = process.threadCpuUsage();
 			db.migrate({ targetVersion: 183, now: new Date().toISOString() });
-			const elapsed = performance.now() - started;
+			const used = process.threadCpuUsage(started);
 			assert.deepEqual(
 				db.query("SELECT unresolved FROM legacy_child_scope_repairs WHERE table_name='embeddings'").get(),
 				{ unresolved: size },
 			);
-			return elapsed;
+			return used.user + used.system;
 		} finally {
 			db.close();
 			rmSync(path, { force: true });
@@ -44,9 +44,8 @@ if (import.meta.main) {
 	};
 	try {
 		measure(1000);
-		const small = [measure(20000), measure(20000), measure(20000)].sort((a, b) => a - b)[1] ?? 0;
-		const large = [measure(40000), measure(40000), measure(40000)].sort((a, b) => a - b)[1] ?? Infinity;
-		console.log(JSON.stringify({ small, large }));
+		const ratios = [0, 1, 2].map(() => measure(40000) / measure(20000)).sort((a, b) => a - b);
+		console.log(JSON.stringify({ ratio: ratios[1] ?? Infinity }));
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

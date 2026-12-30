@@ -1,6 +1,7 @@
 import { readPointerMiddleware } from "../../recall/scope/pointers";
 import type { Hono } from "hono";
 import { resolveAgentId } from "../../agents/identity/agent-id.js";
+import { parentSessionKeyFromOpenClaw } from "../../agents/cross-agent/subagent-context";
 import { requirePermission, requirePermissionWithRateLimit } from "../../auth";
 
 import {
@@ -207,13 +208,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRoutesDeps): void 
 		if (resolved instanceof Response) return resolved;
 		const raw = typeof body.limit === "number" ? body.limit : Number(c.req.query("limit") ?? 10);
 		const limit = Number.isFinite(raw) ? Math.max(1, Math.min(20, Math.trunc(raw))) : 10;
+		const currentSessionKey = parseOptionalString(body.currentSessionKey);
+		const parentSessionKey = currentSessionKey && parentSessionKeyFromOpenClaw(normalizeSessionKey(currentSessionKey));
 		const { result } = await contentRead(
 			scopeReader(resolved.scope),
 			{
 				op: "transcripts",
 				mode: "search",
 				query,
-				sessionKey: parseOptionalString(body.sessionKey) ?? parseOptionalString(body.session_key) ?? null,
+				sessionKey:
+					parseOptionalString(body.sessionKey) ?? parseOptionalString(body.session_key) ?? (parentSessionKey || null),
 				excludeSessionKey: null,
 				limit,
 			},

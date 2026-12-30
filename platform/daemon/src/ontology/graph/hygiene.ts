@@ -8,6 +8,7 @@ import { z } from "zod";
 import { dbOwnerQuery, DB_OWNER_READ_DEADLINE_MS, getDbOwner } from "../../db/owner/runtime";
 import type { DbOwnerParameter } from "../../db/owner/protocol";
 import { readScopeSql, scopeReader, type ReadScope } from "../../recall/scope/read-scope";
+import { followableSql } from "../../recall/graph/traversal";
 import { ownerContentRead } from "../../recall/scope/content-read";
 import { createHash } from "node:crypto";
 import { attempt, redactCredentials, SOURCE_NATIVE_TOPOLOGY_ENTITY_TYPES } from "@signet/core";
@@ -1319,7 +1320,7 @@ function knowledgeReadableProjection(table: string, scope: ReadScope): { sql: st
 				const one = members("COUNT(*)"),
 					two = members("COUNT(*)"),
 					three = members("COUNT(*)");
-				return `CASE WHEN ${one}<2 THEN 0.0 ELSE (SELECT COUNT(DISTINCT json_array(min(edge.source_entity_id,edge.target_entity_id),max(edge.source_entity_id,edge.target_entity_id))) FROM entity_dependencies edge JOIN main.entities source ON source.id=edge.source_entity_id JOIN main.entities target ON target.id=edge.target_entity_id WHERE edge.agent_id=r.agent_id AND source.community_id=r.id AND target.community_id=r.id AND source.id!=target.id AND COALESCE(edge.status,'active')='active')*2.0/(${two}*(${three}-1)) END AS cohesion`;
+				return `CASE WHEN ${one}<2 THEN 0.0 ELSE (SELECT COUNT(DISTINCT json_array(min(edge.source_entity_id,edge.target_entity_id),max(edge.source_entity_id,edge.target_entity_id))) FROM entity_dependencies edge JOIN main.entities source ON source.id=edge.source_entity_id JOIN main.entities target ON target.id=edge.target_entity_id WHERE edge.agent_id=r.agent_id AND source.community_id=r.id AND target.community_id=r.id AND source.id!=target.id AND ${followableSql("edge", "source", "target")})*2.0/(${two}*(${three}-1)) END AS cohesion`;
 			}
 		}
 		if (table === "entity_attributes" && column === "status") {

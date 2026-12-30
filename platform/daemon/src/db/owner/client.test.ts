@@ -1991,10 +1991,13 @@ describe("DB owner client", () => {
 					readonly: true,
 				},
 			},
-			{ operation: "test.stuck-read", lane: "read", deadlineMs: 100 },
+			{ operation: "test.stuck-read", lane: "read", deadlineMs: 2_000 },
 		);
 		const expired = rejected(stuck.result);
-		const waiting = client.submit(
+		const owned = client;
+		while (owned.health().activeJobId !== stuck.job.id && Date.now() < stuck.job.deadlineAt) await Bun.sleep(5);
+		expect(owned.health().activeJobId).toBe(stuck.job.id);
+		const waiting = owned.submit(
 			{ kind: "query", statement: { sql: "SELECT 1 AS value", result: "all" } },
 			{ operation: "test.waiting-write", lane: "write", deadlineMs: 10_000 },
 		);
@@ -2020,15 +2023,22 @@ describe("DB owner client", () => {
 					readonly: true,
 				},
 			},
-			{ operation: "test.retirement-runaway", lane: "read", deadlineMs: 100 },
+			{ operation: "test.retirement-runaway", lane: "read", deadlineMs: 2_000 },
 		);
 		const expired = active.result.catch((error: unknown) => error);
 		const owned = client;
+		while (owned.health().activeJobId !== active.job.id && Date.now() < active.job.deadlineAt) await Bun.sleep(5);
+		expect(owned.health().activeJobId).toBe(active.job.id);
+		const stuckOwner = owned.health().pid;
 		const result = await new Promise<unknown>((resolve, reject) => {
 			setTimeout(
 				() => {
 					const hardDeadlinePassed = active.job.deadlineAt + DB_OWNER_HARD_DEADLINE_GRACE_MS + 5;
 					while (Date.now() < hardDeadlinePassed) {}
+					if (owned.health().pid !== stuckOwner) {
+						reject(new Error("The owner retired before the write was queued"));
+						return;
+					}
 					const handle = owned.submit(
 						{
 							kind: "query",

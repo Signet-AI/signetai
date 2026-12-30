@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import { runMigrations } from "../../../platform/core/binding/test/migrations/fixture.ts";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
-import { reservePort } from "./daemon";
+import { reservePort } from "../../support/reserve-port";
 
 function cookieToken(response: Response): string {
 	return (

@@ -3,22 +3,13 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
-import { createServer } from "node:net";
 import { Database } from "bun:sqlite";
 import { LATEST_SCHEMA_VERSION } from "@signet/core";
 import { z } from "zod";
-
-async function unusedPort(): Promise<number> {
-	const server = createServer();
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("No test port");
-	await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
-	return address.port;
-}
+import { reservePort } from "../../../../../tests/support/reserve-port";
 
 async function launchFixture(root: string, entrypoint: string, budgetMs: number) {
-	const port = await unusedPort();
+	const port = await reservePort();
 	const endpoint = `http://127.0.0.1:${port}`;
 	const env: NodeJS.ProcessEnv = {
 		...process.env,

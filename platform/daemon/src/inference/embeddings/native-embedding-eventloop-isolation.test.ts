@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { type Server, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { reservePort } from "../../../../../tests/support/reserve-port";
 
 type TestChild = ChildProcessByStdio<null, Readable, Readable>;
 
@@ -118,19 +119,6 @@ function tempDir(): string {
 	const dir = mkdtempSync(join(tmpdir(), "signet-embedding-isolation-"));
 	tempDirs.push(dir);
 	return dir;
-}
-
-async function freePort(): Promise<number> {
-	return new Promise((resolve, reject) => {
-		const server = createServer();
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const address = server.address();
-			if (address === null || typeof address === "string") return reject(new Error("no port"));
-			const port = address.port;
-			server.close((err) => (err ? reject(err) : resolve(port)));
-		});
-	});
 }
 
 type BlackholeEndpoint = {
@@ -252,7 +240,7 @@ describe("native embedding event-loop isolation (e2e)", () => {
 			].join("\n"),
 		);
 
-		const [port, blackhole] = await Promise.all([freePort(), blackholeOrigin()]);
+		const [port, blackhole] = await Promise.all([reservePort(), blackholeOrigin()]);
 		const origin = `http://127.0.0.1:${port}`;
 
 		const child = spawn(process.execPath, [daemonScript], {

@@ -24,7 +24,7 @@ Commands that only make sense on the host, such as `signet daemon start`, stop w
 
 ### Commands that work against a remote organization
 
-After `signet login` on another device, these organization commands work: `org users list|invite|role|reactivate|deactivate`, `org teams ...`, `org access <user>`, `org jobs`, `org agents list`, `org remote-features list`, `audit`, `classification ...`, `classify`, `agent ...`, `auth sso set`, `auth devices`, and `auth sessions`.
+After `signet login` on another device, these organization commands work: `org users list|invite|role|reactivate|deactivate`, `org teams ...`, `org access <user>`, `org jobs`, `org agents list`, `org remote-features list`, `audit`, `classification ...`, `classify`, `agent ...`, `auth sso set|link|unlink`, `auth devices`, and `auth sessions`.
 
 ## Private host socket
 
@@ -231,7 +231,7 @@ signet org settings set --session-ttl 86400 --password-login on
 | `--session-ttl <seconds>` | Browser session lifetime. |
 | `--connector-key-ttl <seconds>` | Connector key lifetime. |
 | `--password-login <on\|off>` | Allow username and password sign-in. |
-| `--require-sso <on\|off>` | Require single sign-on. |
+| `--require-sso <on\|off>` | Require single sign-on. Turning it on needs [a linked administrator](/organization/people/#require-sso). |
 
 Pass at least one option. Numbers must be whole numbers.
 
@@ -376,6 +376,8 @@ Account commands for organization members. To sign in and out, see [`signet logi
 | `signet auth approve <code> [--deny]` | Approve or deny a sign-in code shown on another device. |
 | `signet auth profile [--display-name <name>]` | Show your profile, or change your display name. |
 | `signet auth password` | Change your password. |
+| `signet auth sso link` | Link your single sign-on identity to your account, in the browser. |
+| `signet auth sso unlink` | Unlink it and sign in with your password. |
 | `signet auth sso set` | Configure single sign-on (administrators). |
 
 All of them accept `--url` and `--json`.
@@ -385,6 +387,14 @@ All of them accept `--url` and `--json`.
 Prompts for your current password and a new one of 12 or more characters. In scripts, pass `--password-stdin` with the current password on the first line and the new one on the second. Without a terminal, `--password-stdin` is required.
 
 It signs out your other sessions on every device and keeps the one that made the change. API keys keep working; manage them with `signet api-key list` and `signet api-key revoke`.
+
+### `signet auth sso link`
+
+Prints an address and opens it in your browser. The address works once, for one minute. Choose **Continue** to sign in there as you, then **Link…**, confirm your password, and sign in at your identity provider. The command waits up to ten minutes and ends when your account is linked. It does not see why a link failed; the browser shows that. It needs a login, not an API key, and refuses `--non-interactive`.
+
+### `signet auth sso unlink`
+
+Prompts for your password. In scripts, pass `--password-stdin`. It is refused while single sign-on is the only way to sign in.
 
 ### `signet auth sso set`
 
@@ -411,4 +421,4 @@ Some organization and account commands, such as `org settings` and `auth passwor
 
 ### New people cannot sign in with SSO
 
-Without allowed email domains, SSO admits only linked accounts and invited people: invite the person. With allowed domains, everyone needs an address in one of them: add the domain with `--allowed-domain`, together with the ones to keep.
+Without allowed email domains, SSO admits only linked accounts and invited people: invite the person, or have them [link their account](/organization/people/#link-your-account). With allowed domains, everyone needs an address in one of them: add the domain with `--allowed-domain`, together with the ones to keep.

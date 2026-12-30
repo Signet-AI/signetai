@@ -147,6 +147,8 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 					.get("agent-a", "pending-session"),
 			),
 		).toEqual({ closed: 0 });
+		const stopped = AbortSignal.abort(new Error("The capture worker stopped"));
+		await expect(readHookUploadTranscript("agent-a", jobId, id, stopped)).rejects.toBe(stopped.reason);
 		expect(await readHookUploadTranscript("agent-a", jobId, id)).toEqual({
 			everFinalized: false,
 			raw: base,

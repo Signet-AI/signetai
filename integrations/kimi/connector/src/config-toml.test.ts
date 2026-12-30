@@ -18,11 +18,8 @@ import { configDirectory } from "@signet/core/private-state";
 import { KimiConnector, buildKimiHookEntries, removeSignetKimiHookBlocks } from "./index.js";
 
 class TempConnector extends KimiConnector {
-	constructor(private home: string) {
-		super();
-	}
-	protected override getKimiHome(): string {
-		return join(this.home, ".kimi-code");
+	constructor(home: string) {
+		super(join(home, ".kimi-code"));
 	}
 }
 

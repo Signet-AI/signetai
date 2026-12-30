@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildProductionDb, type ProductionDbResult } from "./build-db";
 import { evaluateStability, percentile, type StabilityMeasurements } from "./criteria";
+import { reserveClosedPort, reservePort } from "../../support/reserve-port";
 
 const harnessDir = import.meta.dir;
 const repoRoot = resolve(harnessDir, "..", "..", "..");
@@ -84,19 +84,6 @@ async function timedFetch(
 	}
 }
 
-function listenOnEphemeralPort(server: Server): Promise<number> {
-	return new Promise((resolvePort, reject) => {
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const address = server.address();
-			if (!address || typeof address === "string") {
-				reject(new Error("no server address"));
-				return;
-			}
-			resolvePort(address.port);
-		});
-	});
-}
 function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
 	if (signal.aborted) return Promise.resolve();
 	return new Promise((resolveSleep) => {
@@ -109,13 +96,6 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
 		signal.addEventListener("abort", done, { once: true });
 	});
 }
-async function reserveDeadPort(): Promise<number> {
-	const holder = createServer();
-	const port = await listenOnEphemeralPort(holder);
-	await new Promise<void>((done) => holder.close(() => done()));
-	return port;
-}
-
 function childExited(child: ChildProcess | null): {
 	exited: boolean;
 	code: number | null;
@@ -233,7 +213,7 @@ async function main(): Promise<number> {
 		});
 		const dbMb = (statSync(dbResult.dbPath).size / (1024 * 1024)).toFixed(1);
 		console.error(`[phase-d] db built in ${Date.now() - buildStarted}ms (${dbMb} MB) at ${dbResult.dbPath}`);
-		deadEmbeddingPort = await reserveDeadPort();
+		deadEmbeddingPort = await reserveClosedPort();
 		writeFileSync(
 			join(agentsDir, "agent.yaml"),
 			[
@@ -296,14 +276,10 @@ async function main(): Promise<number> {
 			)}\n`,
 		);
 		markPhase("daemon-startup");
-		const portHolder = createServer();
-		const daemonPort = await listenOnEphemeralPort(portHolder);
-		await new Promise<void>((done) => portHolder.close(() => done()));
+		const daemonPort = await reservePort();
 		const origin = `http://127.0.0.1:${daemonPort}`;
 
-		const probePortHolder = createServer();
-		const probePort = await listenOnEphemeralPort(probePortHolder);
-		await new Promise<void>((done) => probePortHolder.close(() => done()));
+		const probePort = await reservePort();
 		const probeOrigin = `http://127.0.0.1:${probePort}`;
 
 		const daemonHome = join(workspace, "daemon-home");

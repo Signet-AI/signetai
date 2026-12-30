@@ -1,24 +1,15 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDbAccessor, initDbAccessor } from "../../db/owner/accessor";
+import { reservePort } from "../../../../../tests/support/reserve-port";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-
-async function freePort(): Promise<number> {
-	const server = createServer();
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const address = server.address();
-	await new Promise((resolve) => server.close(resolve));
-	if (address === null || typeof address === "string") throw new Error("no port");
-	return address.port;
-}
 
 async function until(condition: () => boolean, timeoutMs: number): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
@@ -57,7 +48,7 @@ async function startInbox(drop: (inbox: string) => void): Promise<{
 			HOME: home,
 			TMPDIR: root,
 			SIGNET_PATH: workspace,
-			SIGNET_PORT: String(await freePort()),
+			SIGNET_PORT: String(await reservePort()),
 			SIGNET_HOST: "127.0.0.1",
 			SIGNET_BIND: "127.0.0.1",
 			SIGNET_TELEMETRY_OPTOUT: "1",

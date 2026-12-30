@@ -165,7 +165,7 @@ export function recordAgentFeedbackInner(
 	sessionKey: string,
 	feedback: Readonly<Record<string, number>>,
 	agentId = "default",
-): void {
+): number {
 	const stmt = db.prepare(`
 		UPDATE session_memories
 		SET agent_relevance_score = CASE
@@ -176,30 +176,35 @@ export function recordAgentFeedbackInner(
 		WHERE session_key = ? AND agent_id = ? AND memory_id = ?
 	`);
 
+	let written = 0;
 	for (const [memoryId, score] of Object.entries(feedback)) {
-		stmt.run(score, score, sessionKey, agentId, memoryId);
+		if (stmt.run(score, score, sessionKey, agentId, memoryId).changes > 0) written++;
 	}
+	return written;
 }
 export function recordAgentFeedback(
 	sessionKey: string | undefined,
 	feedback: Readonly<Record<string, number>>,
 	agentId = "default",
-): void {
-	if (!sessionKey || Object.keys(feedback).length === 0 || !existsSync(getMemoryDbPath())) return;
+): number {
+	if (!sessionKey || Object.keys(feedback).length === 0 || !existsSync(getMemoryDbPath())) return 0;
 
+	let written = 0;
 	try {
 		// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 		getDbAccessor().withWriteTx((db: import("../../db/owner/accessor").WriteDb) => {
-			recordAgentFeedbackInner(db, sessionKey, feedback, agentId);
-		}, "recall/search/session-memories.ts:192");
+			written = recordAgentFeedbackInner(db, sessionKey, feedback, agentId);
+		}, "recall/search/session-memories.ts:195");
 
 		logger.debug("session-memories", "Recorded agent feedback", {
 			sessionKey,
-			memoryCount: Object.keys(feedback).length,
+			memoryCount: written,
 		});
+		return written;
 	} catch (e) {
 		logger.warn("session-memories", "Failed to record agent feedback", {
 			error: e instanceof Error ? e.message : String(e),
 		});
+		return 0;
 	}
 }

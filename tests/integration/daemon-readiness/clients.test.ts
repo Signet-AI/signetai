@@ -1,21 +1,12 @@
 import { afterAll, beforeAll, expect, mock, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { reservePort } from "../../support/reserve-port";
 
 const root = join(import.meta.dir, "..", "..", "..");
 const fixtureEntry = join(root, "platform/daemon/src/db/owner/__tests__/migration-startup-daemon.ts");
-
-async function unusedPort(): Promise<number> {
-	const server = createServer();
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("No test port");
-	await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
-	return address.port;
-}
 
 async function status(url: string): Promise<number> {
 	try {
@@ -35,7 +26,7 @@ let output = "";
 beforeAll(async () => {
 	dir = mkdtempSync(join(tmpdir(), "signet-readiness-"));
 	workspace = join(dir, "workspace");
-	port = await unusedPort();
+	port = await reservePort();
 	endpoint = `http://127.0.0.1:${port}`;
 	const env: NodeJS.ProcessEnv = {
 		...process.env,

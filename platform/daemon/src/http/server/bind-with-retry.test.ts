@@ -1,21 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { type Server, createServer } from "node:net";
 import { bindWithRetry } from "./bind-with-retry";
-
-function freePort(): Promise<number> {
-	return new Promise((resolve) => {
-		const srv = createServer();
-		srv.listen(0, () => {
-			const addr = srv.address();
-			const port = typeof addr === "object" && addr ? addr.port : 0;
-			srv.close(() => resolve(port));
-		});
-	});
-}
+import { reservePort } from "../../../../../tests/support/reserve-port";
 
 describe("bindWithRetry", () => {
 	it("binds successfully on first attempt when port is free", async () => {
-		const port = await freePort();
+		const port = await reservePort();
 		let bound: Server | null = null;
 		let listened = false;
 
@@ -40,7 +30,7 @@ describe("bindWithRetry", () => {
 	});
 
 	it("retries on EADDRINUSE and succeeds when port is released", async () => {
-		const port = await freePort();
+		const port = await reservePort();
 		const blocker = createServer();
 		await new Promise<void>((resolve) => {
 			blocker.listen(port, "127.0.0.1", () => resolve());
@@ -83,7 +73,7 @@ describe("bindWithRetry", () => {
 	});
 
 	it("retries indefinitely on persistent EADDRINUSE without crashing", async () => {
-		const port = await freePort();
+		const port = await reservePort();
 
 		const blocker = createServer();
 		await new Promise<void>((resolve) => {
@@ -126,7 +116,7 @@ describe("bindWithRetry", () => {
 	});
 
 	it("caps delay at maxDelayMs with exponential backoff", async () => {
-		const port = await freePort();
+		const port = await reservePort();
 
 		const blocker = createServer();
 		await new Promise<void>((resolve) => {
@@ -194,7 +184,7 @@ describe("bindWithRetry", () => {
 	});
 
 	it("stops retrying when signal is aborted", async () => {
-		const port = await freePort();
+		const port = await reservePort();
 
 		const blocker = createServer();
 		await new Promise<void>((resolve) => {

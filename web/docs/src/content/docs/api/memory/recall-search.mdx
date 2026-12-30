@@ -654,8 +654,11 @@ curl -s http://localhost:3850/api/memory/feedback \
 
 - `recorded` is the number of valid entries in `feedback`. `accepted` counts those whose memory ID is recorded for this session and agent; `rejected` is the rest.
 
+If graph path feedback fails, Signet still saves the ratings and answers `{ "ok": true, "recorded": n, "fallback": true }`. `recorded` then counts the ratings that were written.
+
 | Status | `error` | When |
 |---|---|---|
+| 503 | `Feedback could not be stored` | No rating could be written. The body has `code: "unavailable"`. |
 | 400 | `Invalid JSON body` | The body is not a JSON object. |
 | 400 | `sessionKey and feedback required` | `sessionKey` or `feedback` is missing. |
 | 400 | `Invalid feedback format — expected map of ID to number (-1 to 1)` | `feedback` is not an object with numeric entries. |

@@ -128,7 +128,7 @@ signet sources remove obsidian:...
 
 This deletes the source's settings and everything Signet indexed from it. Your original files are never touched.
 
-If the CLI or dashboard says the removal is still in progress, run `remove` again later.
+If the CLI or dashboard says the removal is still in progress, you don't need to do anything. The daemon keeps trying until it finishes, also after a restart. Run `remove` again to try at once. If it does not finish, `signet daemon logs --level warn` shows why.
 
 ## Permissions
 

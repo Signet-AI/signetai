@@ -4,10 +4,12 @@ import { CONVERSION_SETTLED_SQL, requireConversionSettled } from "../workspace/c
 import { z } from "zod";
 import type { DbOwnerStatement } from "../db/owner/protocol";
 import { getSecret } from "../secrets/secrets";
-import { readInvite } from "./organization-operations";
+import { logger } from "../runtime/logging/logger";
+import { confirmPassword, readInvite } from "./organization-operations";
 import {
 	auditStatement,
 	digest,
+	EMAIL_MATCH_SQL,
 	emailInUseSql,
 	IdentityError,
 	id,
@@ -16,6 +18,7 @@ import {
 	organizationLink,
 	organizationQuery,
 	organizationWrite,
+	passwordSignInAvailable,
 	personalAgentStatements,
 	readOrganization,
 	readUser,
@@ -23,6 +26,7 @@ import {
 	statement,
 	type UserRow,
 } from "./organization-store";
+import type { Principal } from "./principal";
 
 const configSchema = z.object({
 	issuer: z.url(),
@@ -39,14 +43,25 @@ const discoverySchema = z.object({
 	token_endpoint: z.url(),
 	jwks_uri: z.url(),
 });
+interface LinkPurpose {
+	readonly kind: "link";
+	readonly userId: string;
+	readonly sessionId: string | null;
+}
+type OidcPurpose = { readonly kind: "sign-in"; readonly invite: string | null } | LinkPurpose;
 interface OidcState {
 	nonceHash: string;
 	verifier: string;
 	redirectUri: string;
 	issuer: string;
 	clientId: string;
-	invite: string | null;
+	purpose: OidcPurpose;
 	expiresAt: number;
+}
+interface OidcAnswer {
+	readonly state: string;
+	readonly code: string;
+	readonly cookieState: string | undefined;
 }
 const states = new Map<string, OidcState>();
 function permittedUrl(raw: string): URL {
@@ -114,8 +129,23 @@ async function discover(issuer: string) {
 	}
 }
 export async function oidcStart(origin: string, invite?: string) {
-	const { org, config } = await configuration();
 	if (invite) await readInvite(invite);
+	return startAttempt(origin, { kind: "sign-in", invite: invite ?? null });
+}
+export async function oidcLinkStart(p: Principal, input: unknown, origin: string) {
+	const user = await confirmPassword(p, input);
+	if (user.oidc_issuer) throw alreadyLinked();
+	return startAttempt(origin, { kind: "link", userId: user.id, sessionId: p.sessionId });
+}
+function alreadyLinked(): IdentityError {
+	return new IdentityError(
+		409,
+		"already_linked",
+		"Your account is already linked to a single sign-on identity. Unlink it before you link another",
+	);
+}
+async function startAttempt(origin: string, purpose: OidcPurpose) {
+	const { org, config } = await configuration();
 	const now = Date.now();
 	for (const [key, value] of states) if (value.expiresAt <= now) states.delete(key);
 	if (states.size >= 1024) throw new IdentityError(429, "rate_limit");
@@ -130,7 +160,7 @@ export async function oidcStart(origin: string, invite?: string) {
 		redirectUri,
 		issuer: config.issuer,
 		clientId: config.clientId,
-		invite: invite ?? null,
+		purpose,
 		expiresAt: now + 600_000,
 	});
 	const url = new URL(discovery.authorization_endpoint);
@@ -146,12 +176,7 @@ export async function oidcStart(origin: string, invite?: string) {
 	}).toString();
 	return { url: url.toString(), state };
 }
-export async function oidcCallback(
-	input: { state: string; code: string; cookieState: string | undefined },
-	origin: string,
-) {
-	const entry = states.get(digest(input.state));
-	states.delete(digest(input.state));
+async function verifyAnswer(entry: OidcState | undefined, input: OidcAnswer, origin: string) {
 	if (
 		!entry ||
 		entry.expiresAt <= Date.now() ||
@@ -204,45 +229,140 @@ export async function oidcCallback(
 	if (Array.isArray(claims.aud) && claims.aud.length > 1 && claims.azp !== config.clientId)
 		throw new IdentityError(401, "invalid_credential");
 	const email = z.email().parse(claims.email).toLowerCase();
-	if (claims.email_verified !== true)
-		throw new IdentityError(403, "org_policy", "Your identity provider has not verified your email address");
 	const domain = email.split("@")[1];
+	const refusal =
+		claims.email_verified !== true
+			? { reason: "email_unverified", message: "Your identity provider has not verified your email address" }
+			: config.allowedDomains.length > 0 && !config.allowedDomains.some((allowed) => allowed.toLowerCase() === domain)
+				? { reason: "email_domain_not_allowed", message: "Your email domain is not allowed" }
+				: null;
+	return { org, config, claims, subject: claims.sub, email, refusal };
+}
+export async function oidcLinkCallback(
+	p: Principal | undefined,
+	input: OidcAnswer,
+	origin: string,
+): Promise<string | null> {
+	const key = digest(input.state);
+	const entry = states.get(key);
+	if (entry?.purpose.kind !== "link") return null;
+	states.delete(key);
+	try {
+		await linkIdentity(p, entry, entry.purpose, input, origin);
+		return "linked";
+	} catch (error) {
+		if (error instanceof IdentityError) return error.reason;
+		logger.warn("auth", "Linking a single sign-on identity failed", {
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return "link_failed";
+	}
+}
+async function linkIdentity(
+	p: Principal | undefined,
+	entry: OidcState,
+	{ userId, sessionId }: LinkPurpose,
+	input: OidcAnswer,
+	origin: string,
+): Promise<void> {
+	if (
+		p?.credential.kind !== "session" ||
+		p.userId !== userId ||
+		p.sessionId !== sessionId ||
+		entry.expiresAt <= Date.now()
+	)
+		throw new IdentityError(401, "link_expired");
+	const { config, subject, refusal } = await verifyAnswer(entry, input, origin);
+	if (refusal) throw new IdentityError(403, refusal.reason, refusal.message);
+	const taken = "EXISTS (SELECT 1 FROM users WHERE oidc_issuer=? AND oidc_subject=?)";
+	const configured = "EXISTS (SELECT 1 FROM organization WHERE id=1 AND json_extract(oidc_json,'$.issuer')=?)";
+	await organizationWrite(
+		[
+			{
+				...statement(
+					`UPDATE users SET oidc_issuer=?,oidc_subject=?,updated_at=? WHERE id=? AND status='active' AND password_hash IS NOT NULL AND oidc_issuer IS NULL AND NOT ${taken} AND ${configured} AND EXISTS (SELECT 1 FROM auth_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL)`,
+					[
+						config.issuer,
+						subject,
+						new Date().toISOString(),
+						userId,
+						config.issuer,
+						subject,
+						config.issuer,
+						sessionId,
+						userId,
+					],
+				),
+				requireChanges: true,
+			},
+			auditStatement(p, "user.sso_linked", "user", userId, { issuer: config.issuer }),
+		],
+		409,
+	).catch(async (error: unknown) => {
+		if ((await readUser(userId))?.oidc_issuer) throw alreadyLinked();
+		const now = await organizationQuery<{ configured: number; taken: number }>(
+			statement(`SELECT ${configured} AS configured,${taken} AS taken`, [config.issuer, config.issuer, subject], "get"),
+		);
+		if (!now.configured) throw new IdentityError(401, "link_expired");
+		if (now.taken) throw new IdentityError(409, "identity_in_use");
+		throw error;
+	});
+}
+export async function oidcCallback(input: OidcAnswer, origin: string) {
+	const key = digest(input.state);
+	const entry = states.get(key);
+	states.delete(key);
+	const purpose = entry?.purpose;
+	if (purpose?.kind !== "sign-in") throw new IdentityError(401, "invalid_credential", "Invalid SSO state");
+	const { org, config, claims, subject, email, refusal } = await verifyAnswer(entry, input, origin);
+	if (refusal) throw new IdentityError(403, "org_policy", refusal.message);
 	const open = config.allowedDomains.length === 0;
-	if (!open && !config.allowedDomains.some((allowed) => allowed.toLowerCase() === domain))
-		throw new IdentityError(403, "org_policy", "Your email domain is not allowed");
-	const invite = entry.invite ? await readInvite(entry.invite) : null;
+	const invite = purpose.invite ? await readInvite(purpose.invite) : null;
 	if (invite?.email && invite.email.toLowerCase() !== email)
 		throw new IdentityError(403, "org_policy", "Invitation email does not match");
 	let user = await organizationQuery<UserRow | null>(
-		statement("SELECT * FROM users WHERE oidc_issuer = ? AND oidc_subject = ?", [config.issuer, claims.sub], "get"),
+		statement("SELECT * FROM users WHERE oidc_issuer = ? AND oidc_subject = ?", [config.issuer, subject], "get"),
 	);
 	const now = new Date().toISOString();
 	const writes: DbOwnerStatement[] = [];
 	const userId = user?.id ?? id("usr");
 	if (!user) {
+		const linkStep = passwordSignInAvailable(org)
+			? "sign in with your password and link single sign-on in Settings > Profile"
+			: "ask an administrator to turn password sign-in on and Require single sign-on off, then sign in with your password and link single sign-on in Settings > Profile";
+		const existing = await organizationQuery<Pick<UserRow, "status" | "password_hash"> | null>(
+			statement(
+				`SELECT status,password_hash FROM users WHERE ${EMAIL_MATCH_SQL} ORDER BY status,password_hash IS NULL LIMIT 1`,
+				[email],
+				"get",
+			),
+		);
+		if (existing)
+			throw new IdentityError(
+				403,
+				"org_policy",
+				`An account with this email already exists, but this sign-in is not linked to it; ${
+					existing.status !== "active"
+						? "ask an administrator to reactivate it"
+						: existing.password_hash
+							? linkStep
+							: "that account uses another single sign-on identity. An administrator can clear its email address with PATCH /api/org/users/:id, so that you can join with this one"
+				}`,
+			);
 		if (!invite && open)
 			throw new IdentityError(
 				403,
 				"org_policy",
-				"No account is linked to this sign-in; ask an administrator for an invitation",
+				`No account is linked to this sign-in. If you have a Signet account, ${linkStep}. If you are new, ask an administrator for an invitation`,
 			);
 		await requireConversionSettled();
 		const taken = emailInUseSql(email);
-		const existing = await organizationQuery<{ taken: number } | null>(
-			statement(`SELECT ${taken.sql} AS taken`, [...taken.args], "get"),
-		);
-		if (existing?.taken)
-			throw new IdentityError(
-				403,
-				"org_policy",
-				"An account with this email already exists; ask an administrator to link it",
-			);
 		const name = typeof claims.name === "string" ? claims.name.slice(0, 128) : email;
 		const username = `${suggestUsername(email.split("@")[0], "user").slice(0, 55)}-${userId.slice(-8).toLowerCase()}`;
 		writes.push({
 			...statement(
 				`INSERT INTO users (id,username,email,display_name,role,oidc_issuer,oidc_subject,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,? WHERE ${CONVERSION_SETTLED_SQL} AND NOT ${taken.sql}`,
-				[userId, username, email, name, invite?.role ?? "member", config.issuer, claims.sub, now, now, ...taken.args],
+				[userId, username, email, name, invite?.role ?? "member", config.issuer, subject, now, now, ...taken.args],
 			),
 			requireChanges: true,
 		});
@@ -290,7 +410,13 @@ export async function oidcCallback(
 		);
 	}
 	writes.push(
-		statement("UPDATE users SET last_active_at = ? WHERE id = ?", [now, userId]),
+		{
+			...statement(
+				"UPDATE users SET last_active_at = ? WHERE id = ? AND status = 'active' AND oidc_issuer = ? AND oidc_subject = ?",
+				[now, userId, config.issuer, subject],
+			),
+			requireChanges: true,
+		},
 		auditStatement(null, "user.sso_login", "user", userId),
 	);
 	await organizationWrite(writes, 409);

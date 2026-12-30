@@ -1229,6 +1229,7 @@ export function registerPipelineRoutes(app: Hono): void {
 					payload: asRecord(operation.payload),
 					reason: readString(operation, "reason") ?? readString(operation, "rationale"),
 					evidence: readArray(operation, "evidence"),
+					provenance: readString(operation, "provenance"),
 					confidence: readNumber(operation, "confidence"),
 					risk: readString(operation, "risk") ?? null,
 				};

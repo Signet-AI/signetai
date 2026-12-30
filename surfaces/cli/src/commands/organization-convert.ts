@@ -28,7 +28,7 @@ import { connectorRegistryKey } from "@signet/connector-base";
 import { sameWorkspace } from "../lib/host-target.js";
 import { cliTransportContext, resolveCliTarget } from "../lib/organization-target.js";
 import { createCliNodeTransport } from "../lib/socket-transport.js";
-import { readSecretFromStdin } from "../lib/stdin-secret.js";
+import { readPasswordFromStdin } from "../lib/stdin-secret.js";
 import { saveSnapshotProtection } from "../lib/workspace-protection.js";
 import { reportCommandError } from "./auth.js";
 
@@ -234,7 +234,7 @@ export async function claimantIdentity(
 }
 
 async function claimantPassword(options: ConvertOptions): Promise<string> {
-	if (options.passwordStdin) return readSecretFromStdin(1024);
+	if (options.passwordStdin) return readPasswordFromStdin();
 	if (!interactive(options))
 		throw new SignetError("Pass --password-stdin in non-interactive mode", "interactive_required");
 	const first = await passwordPrompt({ message: "Password (12 or more characters)" });

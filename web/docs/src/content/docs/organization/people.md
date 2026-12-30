@@ -28,7 +28,7 @@ signet org invites resend <id>   # email a new link; every earlier link stops wo
 signet org invites revoke <id>
 ```
 
-When the person accepts, a username someone already has is refused with `409 username_taken`. The invitation stays usable and the form asks for another username. In an organization that requires SSO, the invitation sends the person to SSO, and the invitation's email must match their SSO identity.
+When the person accepts, a username someone already has is refused with `409 username_taken`. The invitation stays usable and the form asks for another username. In an organization that requires SSO, the invitation sends the person to SSO, and the invitation's email must match their SSO identity. If only password sign-in is off, accepting with a password is refused: the person chooses the SSO button on the same page, or an administrator turns on password sign-in. The invitation stays usable.
 
 ## Set up email
 
@@ -235,10 +235,56 @@ How sign-in behaves:
 - Every sign-in needs an email address the provider has verified.
 - With allowed domains set, everyone needs an address in one of them, including linked accounts and invited people. A new person with such an address can join on first sign-in.
 - With no allowed domains, only linked accounts and invited people get in.
-- Accounts are linked by issuer and subject. An existing account with the same email is not linked automatically; that sign-in is refused.
+- Accounts are linked by issuer and subject. An existing account with the same email is not linked automatically; that sign-in is refused until the person [links it](#link-your-account).
 - Mapped provider groups sync at each sign-in. The provider is the source of truth for the memberships it manages, including team owners. Memberships you added by hand stay. **Everyone** is never synced.
 
-Signet refuses to turn off password sign-in until OIDC is configured. **Require SSO** (`signet org settings set --require-sso on`) stops password sign-in. Changing sign-in policy does not end existing sessions; revoke sessions or devices if you need to.
+### Link your account
+
+If you joined with a password, link your SSO identity to your account yourself. An administrator cannot do it for you.
+
+1. Sign in, open **Settings → Profile**, and choose **Link…** under **Single sign-on**.
+2. Confirm your password.
+3. Sign in at your identity provider within ten minutes, in the same browser.
+
+From a terminal, run `signet auth sso link` and choose **Continue** in the browser. It opens the same page.
+
+- The email address at the provider can differ from the one on your account. It must be verified and in an allowed domain.
+- An identity that already belongs to another account is refused. If that account was deactivated, reactivate it. Its owner then uses it, or signs in with its password and unlinks the identity.
+- Your password keeps working while password sign-in is on and **Require single sign-on** is off. You can no longer change your display name yourself.
+- To link a different identity, unlink the current one first: **Unlink…** on the same page, or `signet auth sso unlink`. This needs your password and works while password sign-in is on and **Require single sign-on** is off. You leave the teams the provider manages.
+
+Accounts created through SSO are already linked.
+
+### Require SSO
+
+**Require single sign-on** in **Settings → Security** stops password sign-in. Signet keeps a way in for administrators. While SSO is the only way to sign in, at least one active administrator must be linked to the configured provider:
+
+- Turning on **Require single sign-on**, or turning off password sign-in, is refused until an administrator has linked their account.
+- Changing the issuer is refused. Follow the steps in [Change the provider](#change-the-provider).
+- Demoting or offboarding the last linked administrator is refused.
+
+Signet does not check whether the allowed domains still include that administrator, or whether a new client ID or secret works. Test an SSO sign-in in a private window before you sign out.
+
+Changing sign-in policy does not end existing sessions; revoke sessions or devices if you need to.
+
+### Change the provider
+
+An identity belongs to one issuer. After you change the issuer, nobody can sign in with their old identity, and only people with a password can link a new one. Accounts created through SSO have no password. Signet does not check whether an administrator has one, so prepare the change:
+
+1. Turn password sign-in on and **Require single sign-on** off, in one change.
+2. Make sure an active administrator can sign in with a password. If every administrator joined through SSO, invite a new one without an email address and accept that invitation with a password.
+3. Save the new issuer, client ID, and secret.
+4. That administrator signs in with the password, unlinks the old identity if there is one, and [links the new one](#link-your-account). Test an SSO sign-in in a private window.
+5. Everyone else moves. People with a password do the same as in step 4. People without a password need a new account, as described below.
+6. Turn **Require single sign-on** back on. From then on, passwords no longer work, and nobody can unlink an old identity.
+
+To give someone without a password a new account:
+
+1. Clear the email address on the old account with [`PATCH /api/org/users/:id`](/api/organization/#people).
+2. Invite them again. With allowed domains, anyone with an address in one of them can join without an invitation.
+3. Once they have joined, [offboard](#offboard-someone) the old account with `transfer` to move its personal agents to the new one.
+
+If you already changed the issuer and no administrator has a password, act while an administrator is still signed in: turn password sign-in on and **Require single sign-on** off, invite a new administrator without an email address, and accept the invitation with a password in a private window. Then continue with step 4.
 
 ## Copy personal memories
 
@@ -299,4 +345,23 @@ The message names the reason:
 
 - "Your identity provider has not verified your email address": verify the address there. Domains and invitations do not help.
 - "Your email domain is not allowed": add the domain in **Settings → Security**.
-- "No account is linked to this sign-in; ask an administrator for an invitation": invite the person. If they already have an account, an invitation cannot link it ([#2676](https://github.com/Signet-AI/signetai/issues/2676)). They can still use their password, if they have one and password sign-in is on.
+- "An account with this email already exists": the person signs in with their password and [links their account](#link-your-account). If password sign-in is off, turn it on first. A deactivated account has to be reactivated.
+- "No account is linked to this sign-in": people with an account link it. Invite everyone else.
+
+An account created through SSO has no password, so it cannot be linked to another identity. If the provider now sends a different identity for that person, clear the email address on the old account with [`PATCH /api/org/users/:id`](/api/organization/#people) and invite the person again. With allowed domains, they can join without an invitation. They get a new account.
+
+### Nobody can sign in because SSO is required
+
+Organizations that required SSO before Signet checked for a linked administrator can be locked out. Existing sessions and keys still work:
+
+- An administrator who is signed in to the dashboard links their account under **Settings → Profile**. Or they turn password sign-in on and **Require single sign-on** off in **Settings → Security**; both are needed.
+- An administrator who is signed in to the CLI runs `signet auth sso link`.
+- An active API key with the `admin` permission, owned by an administrator and not limited to an agent or project, makes both changes:
+
+  ```bash
+  curl -X PATCH https://signet.example.com/api/org/settings \
+    -H "Authorization: Bearer $SIGNET_API_KEY" -H "Content-Type: application/json" \
+    -d '{"requireSso": false, "passwordLogin": true}'
+  ```
+
+There is no command on the instance host that turns the requirement off. `signet org password reset` works only while you are the only user, and password sign-in stays refused while SSO is required.

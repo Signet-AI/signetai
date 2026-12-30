@@ -2632,7 +2632,6 @@ describe("organization HTTP flows", () => {
 		try {
 			await call("/api/org/settings", "PATCH", {
 				oidc: { issuer: provider.url.origin, clientId: "fixture", allowedDomains: [] },
-				requireSso: true,
 			});
 			const invite = await (await call("/api/org/invites", "POST", { role: "member", groupIds: [] })).json();
 			const token = new URL(invite.inviteUrl).pathname.split("/").pop();

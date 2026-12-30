@@ -108,6 +108,29 @@ export async function requireEmailFree(email: string, exceptUserId: string | nul
 	);
 	if (row?.taken) throw emailInUseError();
 }
+const LINKED_ADMINISTRATOR_SQL = "a.status='active' AND a.role='admin' AND a.oidc_subject IS NOT NULL";
+export function linkedAdministratorInDb(db: ReadDb, issuer: string): boolean {
+	return (
+		db.prepare(`SELECT 1 FROM users a WHERE ${LINKED_ADMINISTRATOR_SQL} AND a.oidc_issuer=? LIMIT 1`).get(issuer) !=
+		null
+	);
+}
+const LAST_LINKED_ADMINISTRATOR_SQL = `EXISTS (SELECT 1 FROM organization o JOIN users a ON a.id=? WHERE o.id=1 AND (o.password_login=0 OR o.require_sso=1) AND ${LINKED_ADMINISTRATOR_SQL} AND a.oidc_issuer=json_extract(o.oidc_json,'$.issuer') AND (SELECT count(*) FROM users a WHERE ${LINKED_ADMINISTRATOR_SQL} AND a.oidc_issuer=json_extract(o.oidc_json,'$.issuer'))=1)`;
+export function lastLinkedAdministratorSql(userId: string): OwnerSql {
+	return { sql: LAST_LINKED_ADMINISTRATOR_SQL, args: [userId] };
+}
+export async function requireOtherLinkedAdministrator(userId: string): Promise<void> {
+	const last = lastLinkedAdministratorSql(userId);
+	const row = await organizationQuery<{ last: number } | null>(
+		statement(`SELECT ${last.sql} AS last`, [...last.args], "get"),
+	);
+	if (row?.last)
+		throw new IdentityError(
+			409,
+			"last_sso_administrator",
+			"This is the last active administrator who can sign in, because single sign-on is the only way in. Link your own account in Settings > Profile first, or turn password sign-in on and Require single sign-on off in Settings > Security.",
+		);
+}
 export function requirePublicUrl(raw: string): string {
 	const origin = normalizePublicUrl(raw);
 	if (!origin) throw new IdentityError(400, "invalid_public_url", PUBLIC_URL_RULE);
@@ -217,6 +240,9 @@ export async function readOrganization(): Promise<OrganizationRow> {
 	return organizationFromRow(
 		await organizationQuery<StoredOrganizationRow>(statement("SELECT * FROM organization WHERE id = 1", [], "get")),
 	);
+}
+export function passwordSignInAvailable(org: Pick<OrganizationRow, "password_login" | "require_sso">): boolean {
+	return Boolean(org.password_login) && !org.require_sso;
 }
 const TEAM_MODE_PHASES = ["cutover", "labeling", "complete", "reverting"] as const;
 export async function organizationRequiresTeamMode(): Promise<boolean> {
@@ -671,7 +697,7 @@ export async function claimOrganization(input: z.infer<typeof claimSchema>, agen
 		[
 			{
 				...statement(
-					`UPDATE organization SET name = ?,claimed_at = ?,claimed_by = ?,setup_token_hash = NULL,legacy_key_deadline = ?,updated_at = ? WHERE id = 1 AND claimed_at IS NULL AND setup_token_hash = ? AND NOT ${OWNING_CONVERSION_SQL}`,
+					`UPDATE organization SET name = ?,claimed_at = ?,claimed_by = ?,setup_token_hash = NULL,password_login = 1,require_sso = 0,legacy_key_deadline = ?,updated_at = ? WHERE id = 1 AND claimed_at IS NULL AND setup_token_hash = ? AND NOT ${OWNING_CONVERSION_SQL}`,
 					[
 						input.organizationName,
 						now,

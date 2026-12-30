@@ -467,7 +467,7 @@ export class SignetClient extends SignetClientHelpers {
 		},
 		control?: RequestControl,
 	): Promise<string> {
-		return this.transport.get<string>(
+		const body = await this.transport.get<string | undefined>(
 			"/api/telemetry/memory-search/export",
 			{
 				agent_id: opts?.agentId,
@@ -480,6 +480,7 @@ export class SignetClient extends SignetClientHelpers {
 			},
 			control,
 		);
+		return body ?? "";
 	}
 	async listConfig(control?: RequestControl): Promise<ConfigListResponse> {
 		return this.transport.get<ConfigListResponse>("/api/config", undefined, control);

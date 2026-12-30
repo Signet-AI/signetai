@@ -18,7 +18,14 @@ The package also ships a standalone installer: `npx -y @signetai/connector-kimi 
 
 ## Kimi home
 
-The connector writes to the first of these that applies: `KIMI_SHARE_DIR`, `KIMI_CODE_HOME`, `~/.kimi` if it exists, `~/.kimi-code` if it exists, then `~/.kimi`. Set the same variable for `signet connect` that Kimi uses.
+The connector uses the first of these that applies:
+
+1. `KIMI_SHARE_DIR` (older Kimi CLI), then `KIMI_CODE_HOME` (Kimi Code CLI).
+2. The only one of `~/.kimi-code` and `~/.kimi` that exists.
+3. When both exist, the one that has Signet connected.
+4. `~/.kimi-code` if neither exists.
+
+If both exist and both or neither have Signet, an interactive `signet connect kimi` or `signet disconnect kimi` asks. Every other run changes nothing and names both paths. One run changes one home.
 
 ## Files it changes
 

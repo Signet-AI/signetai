@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { SignetSourceEntry } from "@signet/core";
 import { logger } from "../../runtime/logging/logger";
 
@@ -86,16 +87,21 @@ interface SourceSlot {
 	next?: AdmittedRun;
 	settled: Promise<void>;
 	holds: number;
+	released: Promise<void>;
 	history?: SourceRunHistory;
 }
 
+export type SourceRunDelay = (ms: number, signal: AbortSignal) => Promise<void>;
+
 export class SourceRuns {
 	private readonly slots = new Map<string, SourceSlot>();
-	private stopped = false;
+	private readonly shutdown = new AbortController();
 	private sequence = 0;
 
+	constructor(private readonly delay: SourceRunDelay = unreferencedDelay) {}
+
 	admit(request: SourceRunRequest): SourceIndexJob | undefined {
-		if (this.stopped) return undefined;
+		if (this.stopping) return undefined;
 		const slot = this.slot(request.agentId, request.source.id);
 		if (slot.holds > 0) return undefined;
 		const settings = settingsOf(request.source);
@@ -122,7 +128,7 @@ export class SourceRuns {
 			slot.live.controller.abort();
 			slot.next = run;
 		} else
-			slot.settled = drive(slot, run, () => this.stopped).then(() => this.prune(request.agentId, request.source.id));
+			slot.settled = drive(slot, run, () => this.stopping).then(() => this.prune(request.agentId, request.source.id));
 		return run.job;
 	}
 
@@ -132,6 +138,8 @@ export class SourceRuns {
 		cancel(slot);
 		const settled = slot.settled;
 		let released = false;
+		const holding = Promise.withResolvers<void>();
+		slot.released = Promise.all([slot.released, holding.promise]).then(() => undefined);
 		return {
 			settled,
 			drained: (timeoutMs) => settledWithin(settled, timeoutMs),
@@ -139,6 +147,7 @@ export class SourceRuns {
 				if (released) return;
 				released = true;
 				slot.holds--;
+				holding.resolve();
 				this.prune(agentId, sourceId);
 			},
 		};
@@ -161,14 +170,19 @@ export class SourceRuns {
 	}
 
 	get stopping(): boolean {
-		return this.stopped;
+		return this.shutdown.signal.aborted;
+	}
+
+	async wait(ms: number): Promise<boolean> {
+		await failureOf(() => this.delay(ms, this.shutdown.signal));
+		return !this.stopping;
 	}
 
 	async stop(): Promise<void> {
-		this.stopped = true;
+		this.shutdown.abort();
 		const slots = [...this.slots.values()];
 		for (const slot of slots) cancel(slot);
-		await Promise.all(slots.map((slot) => slot.settled));
+		await Promise.all(slots.flatMap((slot) => [slot.settled, slot.released]));
 	}
 
 	private prune(agentId: string, sourceId: string): void {
@@ -181,13 +195,17 @@ export class SourceRuns {
 		const key = slotKey(agentId, sourceId);
 		const existing = this.slots.get(key);
 		if (existing) return existing;
-		const created: SourceSlot = { settled: Promise.resolve(), holds: 0 };
+		const created: SourceSlot = { settled: Promise.resolve(), released: Promise.resolve(), holds: 0 };
 		this.slots.set(key, created);
 		return created;
 	}
 }
 
 export const sourceRuns = new SourceRuns();
+
+async function unreferencedDelay(ms: number, signal: AbortSignal): Promise<void> {
+	await sleep(ms, undefined, { signal, ref: false });
+}
 
 async function drive(slot: SourceSlot, first: AdmittedRun, stopping: () => boolean): Promise<void> {
 	for (let run: AdmittedRun | undefined = first; run; run = slot.next) {

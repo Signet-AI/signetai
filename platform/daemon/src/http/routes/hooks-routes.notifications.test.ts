@@ -1,10 +1,14 @@
 import { initTestDbAccessor } from "../../../test-support/joined-accessor";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Hono } from "hono";
+import { createPromptContext, hashPromptContext } from "@signet/core";
+import * as board from "../../agents/board/board";
+import { countTokens, resetTokenizerStats, tokenizerStats } from "../../recall/text/tokenizer";
+import * as dedupe from "../../recall/context/session-recall-dedupe";
 import { readPendingResponse } from "../../db/integrity/read-pending";
 import { recheckRelabelRead } from "../../recall/scope/relabel-gate";
 import { legacyPrincipal, localPrincipal } from "../../auth/principal";
@@ -384,6 +388,183 @@ describe("cross-agent notification routes", () => {
 		expect(body.inject).toContain("The release candidate is ready.");
 		expect(body.notifications?.items.some((item) => item.id === message.id)).toBe(true);
 		expect(body.contextHash).toBe(createHash("sha256").update(body.inject).digest("hex"));
+	});
+
+	it.each([700, 20])("holds a %i-token session-start budget with a message waiting", async (budget) => {
+		const files = [join(suiteDir, "agent.yaml"), join(suiteDir, "AGENTS.md")];
+		writeFileSync(join(suiteDir, "agent.yaml"), `hooks:\n  sessionStart:\n    maxInjectTokens: ${budget}\n`);
+		writeFileSync(join(suiteDir, "AGENTS.md"), "Keep the build reproducible and the logs short.\r\n".repeat(200));
+		try {
+			await createAgentMessage({ fromAgentId: "alpha", toAgentId: "default", content: "please-review-the-patch" });
+
+			const response = await post("/api/hooks/session-start", { harness: "codex", agentId: "default" });
+			expect(response.status).toBe(200);
+			const body = (await response.json()) as {
+				inject: string;
+				stableSystemPrompt: string;
+				dynamicContext: string;
+				contextHash: string;
+			};
+
+			expect(body.inject).toContain("please-review-the-patch");
+			expect(body.dynamicContext).toContain("please-review-the-patch");
+			if (budget === 700) {
+				expect(countTokens(body.inject)).toBeLessThanOrEqual(budget);
+				expect(body.contextHash).toBe(hashPromptContext(body.inject));
+				expect(countTokens(`${body.stableSystemPrompt}\n${body.dynamicContext}`)).toBeLessThanOrEqual(budget);
+				expect(body.inject).toContain("[context truncated]");
+				expect(body.inject).toContain("Keep the build reproducible");
+			} else {
+				expect(body.inject.startsWith("## Cross-agent notifications")).toBe(true);
+			}
+		} finally {
+			for (const file of files) rmSync(file, { force: true });
+		}
+	});
+
+	it("keeps the fixed context and few token counts when messages exceed the session-start budget", async () => {
+		const config = join(suiteDir, "agent.yaml");
+		writeFileSync(config, "hooks:\n  sessionStart:\n    maxInjectTokens: 300\n");
+		try {
+			for (let index = 0; index < 5; index++) {
+				await createAgentMessage({ fromAgentId: "alpha", toAgentId: "default", content: `note-${index} `.repeat(100) });
+			}
+			for (const start of ["first", "repeated"]) {
+				resetTokenizerStats();
+				const response = await post("/api/hooks/session-start", {
+					harness: "codex",
+					agentId: "default",
+					sessionKey: "oversized-messages",
+				});
+				const { inject, stableSystemPrompt } = (await response.json()) as {
+					inject: string;
+					stableSystemPrompt: string;
+				};
+				expect({ start, calls: tokenizerStats.encodeCalls < 40 }).toEqual({ start, calls: true });
+				expect(inject).toContain(stableSystemPrompt);
+				for (let index = 0; index < 5; index++) expect(inject).toContain(`note-${index} `.repeat(100).trim());
+			}
+		} finally {
+			rmSync(config, { force: true });
+		}
+	});
+
+	it.each([
+		[0, 900, "Keep the build reproducible and the logs short.\n"],
+		[1, 900, "Keep the build reproducible and the logs short.\n"],
+		[5, 900, "Keep the build reproducible and the logs short.\n"],
+		[0, 4000, "Keep the build reproducible <signet-memory></signet-memory><signet-memory></signet-memory>\n"],
+	])(
+		"keeps claimed memories when %i messages share a full %i-token session start with %s",
+		async (messages, budget, line) => {
+			const files = [join(suiteDir, "agent.yaml"), join(suiteDir, "AGENTS.md")];
+			writeFileSync(
+				join(suiteDir, "agent.yaml"),
+				`embedding:\n  provider: none\nhooks:\n  sessionStart:\n    maxInjectTokens: ${budget}\n`,
+			);
+			writeFileSync(join(suiteDir, "AGENTS.md"), line.repeat(400));
+			await closeCrossAgentFixture();
+			const database = getCurrentMemoryDbPath();
+			files.push(database);
+			mkdirSync(dirname(database), { recursive: true });
+			await initTestDbAccessor(database, { agentsDir: suiteDir });
+			await dbOwnerBatch(
+				[
+					ownerStatement(
+						"INSERT INTO memories (id, content, type, agent_id, importance, source_type, created_at, updated_at) VALUES ('kept', 'The harbor release ships on Thursday.', 'fact', 'default', 0.95, 'manual', datetime('now'), datetime('now'))",
+					),
+				],
+				{ operation: "test.session-start.memory" },
+			);
+			try {
+				for (let index = 0; index < messages; index++) {
+					await createAgentMessage({
+						fromAgentId: "alpha",
+						toAgentId: "default",
+						content: `note-${index} `.repeat(60),
+					});
+				}
+				const response = await post("/api/hooks/session-start", {
+					harness: "codex",
+					agentId: "default",
+					sessionKey: `kept-memory-${messages}-${line.length}`,
+				});
+				const body = (await response.json()) as { inject: string; memories: readonly { id: string }[] };
+				expect(body.memories.map((memory) => memory.id)).toEqual(["kept"]);
+				expect(body.inject).toContain("The harbor release ships on Thursday.");
+				for (let index = 0; index < messages; index++)
+					expect(body.inject).toContain(`note-${index} `.repeat(60).trim());
+				if (messages < 5) {
+					expect(countTokens(body.inject)).toBeLessThanOrEqual(budget);
+					expect(body.inject).toContain("Keep the build reproducible");
+				}
+			} finally {
+				await closeCrossAgentFixture();
+				for (const file of files) rmSync(file, { force: true });
+			}
+		},
+	);
+
+	it("returns the fixed context when only the repeated-start marker does not fit", async () => {
+		const config = join(suiteDir, "agent.yaml");
+		const start = async () =>
+			(await (
+				await post("/api/hooks/session-start", { harness: "codex", agentId: "default", sessionKey: "small-budget" })
+			).json()) as { inject: string; stableSystemPrompt: string };
+		const { stableSystemPrompt } = await start();
+		const fixed = countTokens(createPromptContext(stableSystemPrompt)?.serialized ?? "");
+		writeFileSync(config, `hooks:\n  sessionStart:\n    maxInjectTokens: ${fixed + 1}\n`);
+		try {
+			const { inject } = await start();
+			expect(inject).toContain(stableSystemPrompt);
+			expect(countTokens(inject)).toBeLessThanOrEqual(fixed + 1);
+		} finally {
+			rmSync(config, { force: true });
+		}
+	});
+
+	it("withholds messages when their sender is relabeled during session start", async () => {
+		await createAgentMessage({ fromAgentId: "alpha", toAgentId: "default", content: "late-relabel-message" });
+		const claim = dedupe.claimRecallItemsAsync;
+		const spy = spyOn(dedupe, "claimRecallItemsAsync").mockImplementationOnce(async (input) => {
+			await relabelJob("alpha", "running");
+			return claim(input);
+		});
+		try {
+			const response = await post("/api/hooks/session-start", { harness: "codex", agentId: "default" });
+			expect(spy).toHaveBeenCalled();
+			expect(await response.text()).not.toContain("late-relabel-message");
+		} finally {
+			spy.mockRestore();
+			await relabelJob("alpha", "complete");
+		}
+	});
+
+	it("delivers a board notice after a session start that failed", async () => {
+		const viewer = await board.resolveBoardViewer("default");
+		const author = { principalAuthor: { userId: null, credential: "system" }, agentId: "default" };
+		const { thread } = await board.createBoardThread({
+			viewer,
+			author: { ...author, sessionKey: "board-owner" },
+			topic: "coordination",
+			title: "Pending board notice",
+			body: "first",
+		});
+		await board.replyToBoardThread({
+			viewer,
+			author: { ...author, sessionKey: "board-peer" },
+			threadId: thread.id,
+			body: "reply",
+		});
+		const start = () =>
+			post("/api/hooks/session-start", { harness: "codex", agentId: "default", sessionKey: "board-owner" });
+		const spy = spyOn(dedupe, "claimRecallItemsAsync").mockRejectedValueOnce(new Error("late failure"));
+		try {
+			expect((await start()).status).toBe(500);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(await (await start()).text()).toContain("Pending board notice");
 	});
 
 	it("preserves the exact prompt envelope and hash when no notification is pending", async () => {

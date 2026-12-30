@@ -125,6 +125,7 @@ import {
 	parseModifyPatch,
 	parseOptionalBoolean,
 	parseOptionalBoundedFloat,
+	parseImportance,
 	parseOptionalBoundedInt,
 	parseOptionalInt,
 	parseOptionalString,
@@ -1676,6 +1677,10 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const raw = body.content?.trim();
 		if (!raw) return c.json({ error: "content is required" }, 400);
+		const requestedImportance = parseImportance(body.importance);
+		if (body.importance !== undefined && body.importance !== null && requestedImportance === undefined) {
+			return c.json({ error: "importance must be a finite number between 0 and 1" }, 400);
+		}
 		const requestedCreatedAt = parseOptionalIsoTimestamp(body.createdAt);
 		if (body.createdAt !== undefined && !requestedCreatedAt) {
 			return c.json({ error: "createdAt must be a valid ISO timestamp" }, 400);
@@ -1791,7 +1796,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			const sourceType = body.sourceType?.trim() || "manual";
 			const sourceId = body.sourceId?.trim() || null;
 			const parsedPrefixes = parsePrefixes(raw);
-			const importance = body.importance ?? parsedPrefixes.importance;
+			const importance = requestedImportance ?? parsedPrefixes.importance;
 			const pinned = (body.pinned ?? parsedPrefixes.pinned) ? 1 : 0;
 			const tags = hasBodyTags ? bodyTags : parsedPrefixes.tags;
 
@@ -2050,7 +2055,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 
 		const parsed = parsePrefixes(raw);
 
-		const importance = body.importance ?? parsed.importance;
+		const importance = requestedImportance ?? parsed.importance;
 		const pinned = (body.pinned ?? parsed.pinned) ? 1 : 0;
 		const tags = hasBodyTags ? bodyTags : parsed.tags;
 		const memType = bodyType ?? inferType(parsed.content);
@@ -3236,12 +3241,13 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				acceptanceRule: "accepted means the memory id was recorded for this session and agent",
 			});
 		} catch (error) {
-			recordAgentFeedback(sessionKey, parsed, agentId);
+			const written = recordAgentFeedback(sessionKey, parsed, agentId);
 			logger.warn("daemon", "Path feedback failed; fell back to legacy feedback", {
 				error: error instanceof Error ? error.message : String(error),
 				sessionKey,
 			});
-			return c.json({ ok: true, recorded: Object.keys(parsed).length, fallback: true });
+			if (written === 0) return c.json({ error: "Feedback could not be stored", code: "unavailable" }, 503);
+			return c.json({ ok: true, recorded: written, fallback: true });
 		}
 	});
 	app.post("/api/memory/forget", async (c) => {
@@ -3274,7 +3280,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 				}
 				parsedIds.push(value.trim());
 			}
-			if (c.get("organization") && parsedIds.length > MAX_MUTATION_BATCH)
+			if (parsedIds.length > MAX_MUTATION_BATCH)
 				return c.json({ error: `ids exceeds maximum batch size (${MAX_MUTATION_BATCH})` }, 400);
 			ids = c.get("organization") ? [...new Set(parsedIds)] : parsedIds;
 		}
@@ -3288,7 +3294,7 @@ export function registerMemoryRoutes(app: Hono, deps: MemoryRoutesDeps = {}): vo
 			since: parseOptionalString(payload.since) ?? "",
 			until: parseOptionalString(payload.until) ?? "",
 			scope: parseOptionalString(payload.scope) ?? null,
-			limit: c.get("organization") && ids.length ? ids.length : limit,
+			limit: ids.length || limit,
 		};
 
 		const hasQueryScope =
