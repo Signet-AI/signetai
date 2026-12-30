@@ -138,61 +138,70 @@ test.each([
 	}
 });
 
-test.each([true, false])("hard deletion removes project compaction (transcript first: %s)", (transcriptFirst) => {
-	const handle = open(":memory:", { networkFilesystem: false, now });
-	try {
-		const db = handle.connection();
-		const storeTranscript = () =>
-			db
-				.prepare(`INSERT INTO session_transcripts(session_key,agent_id,harness,content,created_at,updated_at)
-			VALUES ('shared','writer','codex','evidence',?,?)`)
-				.run(now, now);
-		if (transcriptFirst) storeTranscript();
-		const summary = "Project summary for a projectless transcript.";
-		const commit = (agent: string) =>
-			domainCall(handle, "memory.commitCompaction", {
-				...header(agent, "alpha", "shared"),
-				requestId: `compaction-${agent}`,
-				input: {
+test.each([
+	[true, null],
+	[false, null],
+	[false, "beta"],
+])(
+	"hard deletion removes session compaction (transcript first: %s, project: %s)",
+	(transcriptFirst, transcriptProject) => {
+		const handle = open(":memory:", { networkFilesystem: false, now });
+		try {
+			const db = handle.connection();
+			const storeTranscript = () =>
+				db
+					.prepare(`INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at)
+			VALUES ('shared','writer',?,'codex','evidence',?,?)`)
+					.run(transcriptProject, now, now);
+			if (transcriptFirst) storeTranscript();
+			const summary = "Project summary for a projectless transcript.";
+			const commit = (agent: string) =>
+				domainCall(handle, "memory.commitCompaction", {
+					...header(agent, "alpha", "shared"),
+					requestId: `compaction-${agent}`,
 					input: {
-						summaryId: `${agent}-summary`,
-						summary,
-						harness: "codex",
-						author: { credential: "local", userId: null },
+						input: {
+							summaryId: `${agent}-summary`,
+							summary,
+							harness: "codex",
+							author: { credential: "local", userId: null },
+						},
 					},
-				},
-			});
-		expect(commit("writer")).toBe(true);
-		expect(commit("neighbor")).toBe(true);
-		if (!transcriptFirst) storeTranscript();
-		expect(db.prepare("SELECT agent_id,project,content FROM session_summaries ORDER BY agent_id").all()).toEqual([
-			{ agent_id: "neighbor", project: "alpha", content: summary },
-			{ agent_id: "writer", project: "alpha", content: summary },
-		]);
-		db.exec(`INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,hard,phase) VALUES ('writer','shared','2026-12-27T00:00:00.000Z',1,'memories');
-			INSERT INTO session_transcript_deleted_sources(agent_id,session_key,generation,kind,id) VALUES ('writer','shared',1,'transcript','shared');
+				});
+			expect(commit("writer")).toBe(true);
+			expect(commit("neighbor")).toBe(true);
+			if (!transcriptFirst) storeTranscript();
+			expect(db.prepare("SELECT agent_id,project,content FROM session_summaries ORDER BY agent_id").all()).toEqual([
+				{ agent_id: "neighbor", project: "alpha", content: summary },
+				{ agent_id: "writer", project: "alpha", content: summary },
+			]);
+			db.prepare(
+				`INSERT INTO session_transcript_deletions(agent_id,session_key,project,watermark,hard,phase) VALUES ('writer','shared',?,'2026-12-27T00:00:00.000Z',1,'memories')`,
+			).run(transcriptProject);
+			db.exec(`INSERT INTO session_transcript_deleted_sources(agent_id,session_key,generation,kind,id) VALUES ('writer','shared',1,'transcript','shared');
 			INSERT INTO session_transcript_deleted_sources(agent_id,session_key,generation,kind,id) SELECT agent_id,session_key,1,'summary',id FROM session_summaries WHERE agent_id='writer'`);
-		const detach = (cleanup: boolean) =>
-			db
-				.transaction(() =>
-					domainParentCall(db, "lineage.detachTranscript", header("writer", null, "shared"), {
-						sessionKey: "shared",
-						generation: 1,
-						changedBy: "fixture",
-						cleanup,
-						page: { limit: 64, cursor: null },
-					}),
-				)
-				.immediate();
-		expect(detach(false).complete).toBe(true);
-		expect(detach(true).complete).toBe(true);
-		for (const table of ["memories", "session_summaries", "memory_thread_heads"]) {
-			expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+			const detach = (cleanup: boolean) =>
+				db
+					.transaction(() =>
+						domainParentCall(db, "lineage.detachTranscript", header("writer", transcriptProject, "shared"), {
+							sessionKey: "shared",
+							generation: 1,
+							changedBy: "fixture",
+							cleanup,
+							page: { limit: 64, cursor: null },
+						}),
+					)
+					.immediate();
+			expect(detach(false).complete).toBe(true);
+			expect(detach(true).complete).toBe(true);
+			for (const table of ["memories", "session_summaries", "memory_thread_heads"]) {
+				expect(db.prepare(`SELECT agent_id FROM ${table}`).all()).toEqual([{ agent_id: "neighbor" }]);
+			}
+		} finally {
+			handle.close();
 		}
-	} finally {
-		handle.close();
-	}
-});
+	},
+);
 
 test("lineage invalidation stales only dependents in its exact scope", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
@@ -597,6 +606,62 @@ test("a member deleting a session erases a colleague's private derivative", () =
 	}
 });
 
+test.each([
+	["summary", null, ["alpha"]],
+	["summary", "beta", ["alpha"]],
+	["memory", null, ["alpha"]],
+	["memory", "beta", ["alpha"]],
+	["linked", "beta", ["alpha"]],
+	["cold", "beta", ["alpha"]],
+	["capture", "beta", ["alpha"]],
+	["memory", "beta", ["alpha", "beta"]],
+	["memory", "beta", null],
+] as const)("deletion admits only callers who own every derivative: %s in %s for %j", (kind, project, projects) => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(`INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at)
+			VALUES ('sess','writer','alpha','codex','evidence','now','now')`);
+		if (kind === "summary")
+			db.prepare(`INSERT INTO session_summaries(id,project,depth,kind,content,token_count,earliest_at,latest_at,session_key,harness,agent_id,created_at)
+				VALUES ('row',?,0,'session','summary',1,'now','now','sess','test','writer','now')`).run(project);
+		else if (kind === "cold")
+			db.prepare(`INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved)
+				VALUES ('row','row','archived','writer',?,'session:sess','now','now','fixture','{}',1)`).run(project);
+		else if (kind === "capture")
+			db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_key,session_id,transcript,source_identity,captured_at,created_at,updated_at)
+				VALUES ('row','writer','codex',?,'sess','sess','evidence','row','now','now','now')`).run(project);
+		else {
+			db.prepare(`INSERT INTO memories(id,agent_id,content,type,project,source_type,source_id,created_at,updated_at)
+				VALUES ('row','writer','derived','fact',?,'transcript',?,'now','now')`).run(
+				project,
+				kind === "memory" ? "sess" : null,
+			);
+			if (kind === "linked")
+				db.exec(`INSERT INTO derived_memory_sources(derived_memory_id,source_kind,source_id,agent_id,created_at)
+					VALUES ('row','transcript','sess','writer','now')`);
+		}
+		const admit = () =>
+			db
+				.transaction(() =>
+					domainParentCall(
+						db,
+						"lineage.detachTranscript",
+						{
+							...header("writer", "alpha", "sess"),
+							actor: legacy("admin", ["admin"], projects === null ? null : [...projects]),
+						},
+						{ sessionKey: "sess", generation: 1, admitHard: true, page: { limit: 1, cursor: null } },
+					),
+				)
+				.immediate();
+		if (projects?.length === 1) expect(admit).toThrow("project_not_permitted");
+		else expect(admit()).toEqual({ changed: 0, complete: true, cursor: null });
+	} finally {
+		handle.close();
+	}
+});
+
 test("transcript detach checks generation and keeps mixed and out-of-scope rows", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
@@ -613,12 +678,17 @@ test("transcript detach checks generation and keeps mixed and out-of-scope rows"
 		const run = (generation: number) =>
 			db
 				.transaction(() =>
-					domainParentCall(db, "lineage.detachTranscript", header("writer", "alpha", "sess"), {
-						sessionKey: "sess",
-						generation,
-						changedBy: "fixture",
-						page: { limit: 2, cursor: null },
-					}),
+					domainParentCall(
+						db,
+						"lineage.detachTranscript",
+						{ ...header("writer", "alpha", "sess"), actor: legacy("admin", ["admin"], ["alpha"]) },
+						{
+							sessionKey: "sess",
+							generation,
+							changedBy: "fixture",
+							page: { limit: 2, cursor: null },
+						},
+					),
 				)
 				.immediate();
 		expect(() => run(2)).toThrow();
@@ -659,13 +729,18 @@ test("transcript cleanup pages cold projections and summaries only inside the re
 		const cleanup = (generation: number) =>
 			db
 				.transaction(() =>
-					domainParentCall(db, "lineage.detachTranscript", header("writer", "alpha", "sess"), {
-						sessionKey: "sess",
-						generation,
-						changedBy: "fixture",
-						cleanup: true,
-						page: { limit: 1, cursor: null },
-					}),
+					domainParentCall(
+						db,
+						"lineage.detachTranscript",
+						{ ...header("writer", "alpha", "sess"), actor: legacy("admin", ["admin"], ["alpha"]) },
+						{
+							sessionKey: "sess",
+							generation,
+							changedBy: "fixture",
+							cleanup: true,
+							page: { limit: 1, cursor: null },
+						},
+					),
 				)
 				.immediate();
 		expect(() => cleanup(2)).toThrow();
@@ -850,12 +925,12 @@ test("legacy deletion removes private cold projections of the admitted evidence"
 		const db = handle.connection();
 		db.exec(`INSERT INTO session_transcript_deletions(agent_id,session_key,project,watermark,hard,phase) VALUES ('writer','sess','alpha','2026-12-27T00:00:00.000Z',1,'cleanup');
 			INSERT INTO session_summaries(id,project,depth,kind,content,token_count,earliest_at,latest_at,session_key,harness,agent_id,created_at)
-			VALUES ('summary','alpha',0,'session','summary',1,'now','now','sess','test','writer','now');`);
+			VALUES ('summary','beta',0,'session','summary',1,'now','now','sess','test','writer','now');`);
 		for (const [id, agent, project, source] of [
-			["cold-session", "writer", "alpha", "session:sess"],
-			["cold-summary", "writer", "alpha", "summary"],
+			["cold-session", "writer", "beta", "session:sess"],
+			["cold-summary", "writer", "gamma", "summary"],
 			["cold-memory", "writer", "alpha", "another-session"],
-			["cold-peer", "neighbor", "alpha", "session:sess"],
+			["cold-peer", "neighbor", "beta", "session:sess"],
 		]) {
 			db.prepare(`INSERT INTO memories_cold(archive_id,memory_id,content,agent_id,project,cold_source_id,original_created_at,archived_at,archived_reason,original_row_json,provenance_resolved,author_user_id)
 				VALUES(?,?,'archived',?,?,?, ?,?,'fixture','{"visibility":"private"}',1,'fixture-user')`).run(
