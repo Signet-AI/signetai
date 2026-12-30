@@ -142,6 +142,25 @@ if (!process.env.SIGNET_SINGLE_SIGN_ON_TEST_CHILD) {
 		expect(visited).toEqual([authorizeUrl]);
 	});
 
+	test("going back from the provider shows the current state and can start again", async () => {
+		const restored = (persisted: boolean) =>
+			act(async () => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted })));
+		answer = () => Response.json({ url: authorizeUrl });
+		await show();
+		await confirm("Link…");
+		await restored(false);
+		expect(passwordField()).not.toBeNull();
+		await restored(true);
+		await settle();
+		expect(passwordField()).toBeNull();
+		await confirm("Link…");
+		expect(visited).toEqual([authorizeUrl, authorizeUrl]);
+		stored(LINKED);
+		await restored(true);
+		await settle();
+		expect(button("Unlink…")).toBeDefined();
+	});
+
 	test("nobody is sent to the provider after leaving the page", async () => {
 		let release = (_response: Response) => {};
 		answer = () =>

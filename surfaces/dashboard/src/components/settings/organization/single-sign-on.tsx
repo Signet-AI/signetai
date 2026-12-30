@@ -66,6 +66,18 @@ export function SingleSignOnGroup({
 	const [busy, setBusy] = useState(false);
 	const request = useRef<AbortController | null>(null);
 	useEffect(() => () => request.current?.abort(), []);
+	useEffect(() => {
+		const restore = (event: PageTransitionEvent) => {
+			if (!event.persisted) return;
+			request.current?.abort();
+			request.current = null;
+			setBusy(false);
+			setOpen(false);
+			onChanged();
+		};
+		window.addEventListener("pageshow", restore);
+		return () => window.removeEventListener("pageshow", restore);
+	}, [onChanged]);
 	const { status, canUnlink } = profile.singleSignOn;
 	if (status === "unavailable" || (!profile.passwordSet && status !== "other_provider")) return null;
 	const linking = status === "unlinked";

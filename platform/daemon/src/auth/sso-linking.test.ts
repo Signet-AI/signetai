@@ -15,6 +15,7 @@ import { authCookieSuffix } from "./cookies";
 import { createIdentityMiddleware } from "./identity-middleware";
 import { setOrganizationRequiresTeam } from "./organization-mode-guard";
 import * as secrets from "../secrets/secrets";
+import * as store from "./organization-store";
 import { ensureSetupToken, organizationQuery, organizationWrite, statement } from "./organization-store";
 import { generateSecret } from "./tokens";
 
@@ -258,6 +259,7 @@ describe("single sign-on stays a way in for an administrator", () => {
 			const body = await response.json();
 			expect(body.reason).toBe("last_sso_administrator");
 			expect(body.error).toContain("Settings > Profile");
+			expect(body.error).toContain("turn password sign-in on and Require single sign-on off");
 		}
 		expect((await linked.whoami()).user).toMatchObject({ id: linked.id, role: "admin" });
 		expect((await admin.send(`/api/org/users/${linked.id}`, "PATCH", { displayName: "Renamed" })).status).toBe(200);
@@ -582,6 +584,34 @@ describe("people link their own single sign-on identity", () => {
 		expect(await audited("user.sso_unlinked")).toEqual([{ actor: alice.id, target: alice.id }]);
 		expect((await alice.whoami()).user.groups.map((group: { id: string }) => group.id)).toEqual(["everyone"]);
 		expect(await (await unlink()).json()).toMatchObject({ reason: "not_linked" });
+	});
+
+	test("a sign-in that was under way when the person unlinked neither signs in nor restores provider teams", async () => {
+		await settings({ oidc: { ...oidc(), groupClaim: "groups", groupMap: { staff: "grp_staff" } } });
+		await link(alice);
+		const staff = { ...person, groups: ["staff"] };
+		const members = () =>
+			organizationQuery(statement("SELECT user_id AS id FROM group_members WHERE group_id='grp_staff'", [], "all"));
+		await new Browser().ssoSignIn(staff);
+		expect(await members()).toEqual([{ id: alice.id }]);
+
+		const late = new Browser();
+		const answer = provider.answer(await late.ssoStart(), staff);
+		const write = organizationWrite;
+		let unlinked = 0;
+		const writes = spyOn(store, "organizationWrite").mockImplementationOnce(async (...args) => {
+			unlinked = (await alice.send("/api/auth/identity/unlink", "POST", { password: PASSWORD })).status;
+			return write(...args);
+		});
+		try {
+			await late.send(answer);
+		} finally {
+			writes.mockRestore();
+		}
+		expect(unlinked).toBe(200);
+		expect(late.signedIn).toBe(false);
+		expect(await members()).toEqual([]);
+		expect(await identities()).toEqual([]);
 	});
 
 	test("after the provider changed, a person unlinks the old identity and links the new one", async () => {
