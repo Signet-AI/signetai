@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { type DomainActor, type DomainWriteHeader, domainCall, domainParentCall, open } from "@signet/core-binding";
+import {
+	type DomainActor,
+	type DomainWriteHeader,
+	type ReaderInput,
+	domainCall,
+	domainParentCall,
+	open,
+} from "@signet/core-binding";
 
 test("compaction persists one scoped summary and replays without rewriting it", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
@@ -133,6 +140,57 @@ test.each([
 		expect(db.prepare("SELECT memory_id,agent_feedback_count FROM session_memories").all()).toEqual([
 			{ memory_id: "hit", agent_feedback_count: 1 },
 		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test("project token records and rates only its project before transcript capture", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.exec(`INSERT INTO memories(id,agent_id,project,content,type,created_at,updated_at) VALUES
+			('hit','writer','alpha','target','fact','now','now'),
+			('foreign','writer','beta','other project','fact','now','now'),
+			('projectless','writer',NULL,'no project','fact','now','now'),
+			('peer','neighbor','alpha','other agent','fact','now','now');`);
+		const request = { ...header("writer", "alpha", "shared"), actor: legacy("agent", ["recall"], ["alpha"]) };
+		const ids = ["hit", "foreign", "projectless", "peer"];
+		const candidates = ids.map((id) => ({ id, source: "effective", effScore: 0.5 }) as const);
+		const reader = reading(request.actor, ["alpha"]);
+		expect(
+			domainCall(handle, "lineage.recordSessionCandidates", {
+				...request,
+				requestId: "candidates",
+				input: { candidates, injectedIds: ids, reader },
+			}),
+		).toEqual({ changed: 1 });
+		expect(
+			domainCall(handle, "lineage.trackFts", {
+				...request,
+				requestId: "hits",
+				input: { memoryIds: ids, reader },
+			}),
+		).toEqual({ changed: 1 });
+		expect(
+			domainCall(handle, "lineage.sessionFeedback", {
+				...request,
+				requestId: "rating",
+				input: { feedback: { hit: 1, foreign: 1, peer: 1, projectless: 1 }, reader },
+			}),
+		).toEqual({ changed: 1 });
+		expect(db.prepare("SELECT memory_id,fts_hit_count,agent_feedback_count FROM session_memories").all()).toEqual([
+			{ memory_id: "hit", fts_hit_count: 1, agent_feedback_count: 1 },
+		]);
+		db.prepare(`INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at)
+			VALUES ('shared','writer','beta','codex','foreign evidence',?,?)`).run(now, now);
+		expect(() =>
+			domainCall(handle, "lineage.trackFts", {
+				...request,
+				requestId: "foreign-hits",
+				input: { memoryIds: ids, reader },
+			}),
+		).toThrow("AUTHORITY_CHANGED");
 	} finally {
 		handle.close();
 	}
@@ -560,6 +618,16 @@ const legacy = (
 		boundAgentId: role === "agent" ? "writer" : null,
 		allowedProjects,
 	},
+});
+
+const reading = (
+	actor: Extract<DomainActor, { readonly kind: "principal" }>,
+	projects: string[] | null,
+): ReaderInput => ({
+	principal: actor.principal,
+	requestedReach: { kind: "own", agentId: "writer" },
+	projects,
+	now,
 });
 
 test("a member deleting a session erases a colleague's private derivative", () => {
