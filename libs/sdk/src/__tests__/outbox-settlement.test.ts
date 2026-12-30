@@ -19,6 +19,7 @@ test("failed settlement cannot replace a terminal credential error", async () =>
 		entered = resolve;
 	});
 	let holder = Promise.resolve();
+	const controller = new AbortController();
 	const failure = new SignetCredentialError(new Error("Provider unavailable"));
 	try {
 		await expect(
@@ -30,9 +31,10 @@ test("failed settlement cannot replace a terminal credential error", async () =>
 						await gate;
 					});
 					await ready;
+					setTimeout(() => controller.abort(new Error("cancelled")), 100);
 					throw failure;
 				},
-				{ timeoutMs: 250 },
+				{ signal: controller.signal },
 			),
 		).rejects.toBe(failure);
 	} finally {
