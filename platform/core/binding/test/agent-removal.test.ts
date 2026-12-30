@@ -266,6 +266,35 @@ test.each([2_000, 10_000])("agent purge admits %d sessions and artifacts within 
 	}
 });
 
+test("purge preflight compares managed import originals without scanning every pair", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
+		const seed = db.prepare(`WITH RECURSIVE batch(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM batch WHERE i<2000)
+			INSERT INTO import_admission_ledger(key,agent_id,file_name,status,original_path,sha256,size_bytes,created_at,updated_at)
+			SELECT ?1||i,?1,'fixture','imported',?1||'/file-'||i,'hash',1,?2,?2 FROM batch`);
+		for (const agent of [scope.agentId, "peer"]) seed.run(agent, now);
+		const request = {
+			...header,
+			deadlineMs: 200,
+			requestId: "bounded-import-preflight",
+			input: { jobId: "bounded-import-preflight", removeRoster: true },
+		};
+		db.prepare("UPDATE import_admission_ledger SET original_path=? WHERE key='peer2000'").run(
+			`${scope.agentId}/file-2000`,
+		);
+		expect(() => domainCall(core, "agent.purgeBegin", request)).toThrow(
+			expect.objectContaining({ code: "CONFLICT", message: expect.stringContaining("original is shared") }),
+		);
+		expect(db.prepare("SELECT archived_at FROM agents WHERE id=?").get(scope.agentId)).toEqual({ archived_at: null });
+		db.prepare("UPDATE import_admission_ledger SET original_path='peer/file-2000' WHERE key='peer2000'").run();
+		expect(domainCall(core, "agent.purgeBegin", request).phase).toBe("fenced");
+	} finally {
+		core.close();
+	}
+});
+
 test("purging an agent retires its staged upload without requiring a transcript row", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
 	try {

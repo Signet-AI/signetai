@@ -1588,11 +1588,12 @@ fn validate_purge_dependencies(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
             "credential ancestry contains a cycle",
         ),
         (
-            "SELECT 1 FROM import_admission_ledger l JOIN import_admission_ledger p ON (p.key=l.key OR p.original_path=l.original_path) WHERE l.agent_id=?1 AND p.agent_id IS NOT ?1 LIMIT 1",
+            "SELECT 1 FROM import_admission_ledger WHERE agent_id IS NOT ?1 AND key IN (SELECT key FROM import_admission_ledger WHERE agent_id=?1)
+             UNION ALL SELECT 1 FROM import_admission_ledger WHERE agent_id IS NOT ?1 AND original_path IN (SELECT original_path FROM import_admission_ledger WHERE agent_id=?1) LIMIT 1",
             "a managed import original is shared with another agent",
         ),
         (
-            "SELECT 1 FROM source_import_files f JOIN source_import_files p ON p.managed_path=f.managed_path WHERE f.agent_id=?1 AND f.managed_path<>'' AND p.agent_id IS NOT ?1 LIMIT 1",
+            "SELECT 1 FROM source_import_files WHERE agent_id IS NOT ?1 AND managed_path IN (SELECT managed_path FROM source_import_files WHERE agent_id=?1 AND managed_path<>'') LIMIT 1",
             "a managed import file is shared with another agent",
         ),
         (
