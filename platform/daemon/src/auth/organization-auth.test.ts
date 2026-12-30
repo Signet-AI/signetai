@@ -491,6 +491,27 @@ describe("organization credential boundary", () => {
 			),
 		).toEqual({ speaker_user_id: userId, compartment_id: expect.any(Number) });
 	});
+	test("a hook binds its speaker to a stored session that has no turns", async () => {
+		const agentId = `personal-${userId.slice(4)}`;
+		await organizationWrite([
+			statement(
+				"INSERT INTO session_transcripts(agent_id,session_key,content,harness,created_at,turn_storage) VALUES(?,'empty-rows','','test','now',1)",
+				[agentId],
+			),
+		]);
+		app.post("/api/hooks/session-start", (c) => c.json({ ok: true }));
+		const response = await app.request("/api/hooks/session-start", {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify({ sessionKey: "empty-rows", harness: "test" }),
+		});
+		expect(response.status).toBe(200);
+		expect(
+			await organizationQuery(
+				statement("SELECT speaker_user_id FROM session_transcripts WHERE session_key='empty-rows'", [], "get"),
+			),
+		).toEqual({ speaker_user_id: userId });
+	});
 	test("R2 compaction binds the session speaker before the handler", async () => {
 		app.post("/api/hooks/compaction-complete", (c) => c.json({ ok: true }));
 		const response = await app.request("/api/hooks/compaction-complete", {
