@@ -24,6 +24,7 @@ jobs:
           workspaces: platform/core
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run --filter @signet/core build
+      - run: bun scripts/build-core-binding.ts
       - run: bun scripts/run-hermetic-tests.ts --jobs 1 platform/daemon/src/dreaming/head/publication.test.ts platform/daemon/src/dreaming/head/retirement.test.ts
 
   rust-core:
