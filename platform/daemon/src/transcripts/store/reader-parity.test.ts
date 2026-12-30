@@ -496,6 +496,8 @@ test("converting stored sessions changes no reader, no marker and no Dreaming st
 			classified: await getDreamingEpisodicTokenBacklogInDb(db, OLD, hidden),
 			eligible: countEpisodicDreamingEvidenceSources(db, OLD, ["transcript"], 100, { readScope: scopeFor(OLD) }),
 			consumed: db.prepare("SELECT * FROM dreaming_evidence_consumption WHERE agent_id=? ORDER BY source_id").all(OLD),
+			memoryHead: db.prepare("SELECT revision,is_current FROM memory_md_heads WHERE agent_id=?").get(OLD),
+			pass: db.prepare("SELECT head_base_revision FROM dreaming_passes WHERE id='during-conversion'").get(),
 			heads: db
 				.prepare(
 					"SELECT rowid,session_key,harness,project,created_at,updated_at,completed_at,content_hash,speaker_user_id,source_id,compartment_id FROM session_transcripts WHERE agent_id=? ORDER BY session_key",
@@ -508,8 +510,15 @@ test("converting stored sessions changes no reader, no marker and no Dreaming st
 		db.prepare(
 			"UPDATE dreaming_evidence_consumption SET delivered_offset=source_length WHERE agent_id=? AND source_id<>'large'",
 		).run(OLD);
+		db.prepare(
+			"INSERT INTO memory_md_heads(agent_id,revision,updated_at,is_current) VALUES(?,4,'now',1) ON CONFLICT(agent_id) DO UPDATE SET revision=4,is_current=1",
+		).run(OLD);
+		db.prepare(
+			"INSERT INTO dreaming_passes(id,agent_id,mode,status,head_base_revision) VALUES('during-conversion',?,'incremental-content','running',4)",
+		).run(OLD);
 	});
 	const before = await observe();
+	expect(before.at(-1)).toContain('"memoryHead":{"revision":4,"is_current":1}');
 	const owner = await getDbOwner();
 	const text = () =>
 		inDb((db) =>

@@ -383,3 +383,36 @@ test("an older build that reads a session as empty keeps the artifact of that se
 		db.close();
 	}
 });
+
+const finished = "finished";
+for (const [change, sql, stale] of [
+	["a text rewrite", "content='other'", true],
+	["a conversion", "content='',turn_storage=1,turn_revision=1,turn_count=1,content_bytes=4", false],
+	["a published change", "turn_revision=3,content_hash='h3'", true],
+	["a reopened session", "completed_at=NULL", true],
+	["a new label", "harness='other'", false],
+	["a stage", "turn_staging='stage:0'", false],
+	["a hidden session", "turn_storage=2", true],
+] as const)
+	test(`the memory head of an agent after ${change} of a completed session is ${stale ? "stale" : "current"}`, () => {
+		const db = createMigrationDb();
+		try {
+			db.migrate({ now });
+			const rows = !["a text rewrite", "a conversion"].includes(change);
+			db.prepare(
+				"INSERT INTO session_transcripts(agent_id,session_key,content,created_at,completed_at,content_hash,turn_storage,turn_revision) VALUES('alice',?,?,'now','now','h',?,?)",
+			).run(finished, rows ? "" : "text", rows ? 1 : 0, rows ? 2 : 0);
+			db.exec(
+				"INSERT INTO memory_md_heads(agent_id,revision,updated_at,is_current) VALUES('alice',4,'now',1); INSERT INTO dreaming_passes(id,agent_id,mode,status,head_base_revision) VALUES('pass','alice','incremental-content','running',4)",
+			);
+			db.exec(`UPDATE session_transcripts SET ${sql} WHERE session_key='${finished}'`);
+			expect(db.prepare("SELECT is_current,revision FROM memory_md_heads").get()).toEqual(
+				stale ? { is_current: 0, revision: 5 } : { is_current: 1, revision: 4 },
+			);
+			expect(db.prepare("SELECT head_base_revision AS base FROM dreaming_passes").get()).toEqual({
+				base: stale ? -1 : 4,
+			});
+		} finally {
+			db.close();
+		}
+	});
