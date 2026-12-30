@@ -6,6 +6,19 @@ export interface ProjectionFileInfo {
 	readonly regular: boolean;
 }
 
+export interface RetainedFile {
+	info(): Promise<ProjectionFileInfo>;
+	read(bytes: Buffer, offset: number): Promise<number>;
+	close(): Promise<void>;
+}
+
+export interface RetainedDirectory {
+	entries(): AsyncIterable<string>;
+	open(name: string): Promise<RetainedFile | null>;
+	unlink(name: string, expected: string, beforeUnlink: () => void): Promise<void>;
+	sync(): Promise<void>;
+}
+
 export interface ProjectionFilesystem {
 	root(path: string): number;
 	open(parent: number, name: string, mode: ProjectionOpen): number | null;

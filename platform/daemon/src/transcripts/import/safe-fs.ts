@@ -302,13 +302,19 @@ export async function removeContainedTranscriptPath(
 		await closeQuietly(parent);
 	}
 }
+const retainedStamp = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.ctimeNs}:${info.size}`;
+
 export async function withRetainedDirectory<T>(
 	root: string,
 	candidate: string,
 	run: (directory: {
 		entries(): AsyncIterable<string>;
-		open(name: string): Promise<FileHandle>;
-		unlink(name: string, expected: BigIntStats, beforeUnlink: () => void): Promise<void>;
+		open(name: string): Promise<{
+			info(): Promise<{ readonly stamp: string; readonly size: number; readonly regular: boolean }>;
+			read(bytes: Buffer, offset: number): Promise<number>;
+			close(): Promise<void>;
+		} | null>;
+		unlink(name: string, expected: string, beforeUnlink: () => void): Promise<void>;
 		sync(): Promise<void>;
 	}) => Promise<T>,
 ): Promise<T> {
@@ -331,8 +337,27 @@ export async function withRetainedDirectory<T>(
 					for await (const entry of entries) yield entry.name;
 				}
 			},
-			open: (name) =>
-				openContainedChild(parent, checked(name), fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | NOFOLLOW),
+			async open(name) {
+				const file = await openContainedChild(
+					parent,
+					checked(name),
+					fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | NOFOLLOW,
+				).catch((error: unknown) => {
+					if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+					throw error;
+				});
+				if (file === null) return null;
+				return {
+					async info() {
+						const info = await file.stat({ bigint: true });
+						return { stamp: retainedStamp(info), size: Number(info.size), regular: info.isFile() };
+					},
+					async read(bytes, offset) {
+						return (await file.read(bytes, offset, bytes.length - offset, offset)).bytesRead;
+					},
+					close: () => file.close(),
+				};
+			},
 			async unlink(name, expected, beforeUnlink) {
 				checked(name);
 				const current = await openContainedDirectory(root, parts);
@@ -349,12 +374,7 @@ export async function withRetainedDirectory<T>(
 				const file = await openContainedChild(parent, name, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | NOFOLLOW);
 				try {
 					const actual = await file.stat({ bigint: true });
-					if (
-						!actual.isFile() ||
-						actual.dev !== expected.dev ||
-						actual.ino !== expected.ino ||
-						actual.ctimeNs !== expected.ctimeNs
-					)
+					if (!actual.isFile() || retainedStamp(actual) !== expected)
 						throw new UnsafeManagedTranscriptPathError("managed file changed during inspection");
 					beforeUnlink();
 					const api = loadDarwinFileSystem();
