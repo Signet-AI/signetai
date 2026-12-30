@@ -22,78 +22,87 @@ test.each([
 	"symlinked workspace",
 	"authored legacy marker",
 	"missing completed projection",
-])(
-	"head publication handles %s without losing bytes",
-	(kind) => {
-		const root = mkdtempSync(join(tmpdir(), "head-publish-"));
-		const handle = open(":memory:", { networkFilesystem: false, now });
-		try {
-			const db = handle.connection();
-			const workspace = join(root, "workspace");
-			const agent = join(workspace, "agents", "writer");
-			const target = join(agent, "MEMORY.md");
-			const outside = join(root, "outside");
-			mkdirSync(outside);
-			mkdirSync(agent, { recursive: true });
-			db.prepare(`INSERT INTO memories(id,agent_id,memory_kind,type,visibility,content,created_at,updated_at)
+	"Windows publication",
+])("head publication handles %s without losing bytes", (kind) => {
+	const root = mkdtempSync(join(tmpdir(), "head-publish-"));
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const workspace = join(root, "workspace");
+		const agent = join(workspace, "agents", "writer");
+		const target = join(agent, "MEMORY.md");
+		const outside = join(root, "outside");
+		mkdirSync(outside);
+		mkdirSync(agent, { recursive: true });
+		db.prepare(`INSERT INTO memories(id,agent_id,memory_kind,type,visibility,content,created_at,updated_at)
 				VALUES ('memo','writer','episodic','fact','private','Meeting is Tuesday.',?,?)`).run(now, now);
-			db.exec(
-				"INSERT INTO dreaming_passes(id,agent_id,mode,status,scope_key) VALUES('pass','writer','incremental-content','running','writer')",
-			);
-			expect(
-				domainCall(handle, "head.commit", {
-					requestId: "commit",
-					now,
-					deadlineMs: 5000,
-					actor: { kind: "principal", principal: { kind: "local" } },
-					target: { kind: "agent", scope: { agentId: "writer", project: null, compartmentId: null, sessionKey: null } },
+		db.exec(
+			"INSERT INTO dreaming_passes(id,agent_id,mode,status,scope_key) VALUES('pass','writer','incremental-content','running','writer')",
+		);
+		expect(
+			domainCall(handle, "head.commit", {
+				requestId: "commit",
+				now,
+				deadlineMs: 5000,
+				actor: { kind: "principal", principal: { kind: "local" } },
+				target: { kind: "agent", scope: { agentId: "writer", project: null, compartmentId: null, sessionKey: null } },
+				input: {
 					input: {
-						input: {
-							passId: "pass",
-							entries: [
-								{
-									entryId: "entry",
-									text: "Meeting is Tuesday.",
-									support: [{ source_ref: "memory:memo", quote: "Tuesday" }],
-								},
-							],
-						},
+						passId: "pass",
+						entries: [
+							{
+								entryId: "entry",
+								text: "Meeting is Tuesday.",
+								support: [{ source_ref: "memory:memo", quote: "Tuesday" }],
+							},
+						],
 					},
-				}),
-			).toMatchObject({ ok: true, revision: 1 });
-			if (kind === "symlinked workspace") {
-				const alias = join(root, "alias");
-				symlinkSync(workspace, alias, process.platform === "win32" ? "junction" : "dir");
-				expect(publishMemoryHead(db, handle, alias, "writer")).toMatchObject({ ok: true, publication: "completed" });
-				expect(readFileSync(target, "utf8")).toContain("- Meeting is Tuesday.");
-				return;
-			}
-			const publish = () => publishMemoryHead(db, handle, workspace, "writer");
-			const authored = "<!-- generated 2026-01-01 by my script -->\nHand-maintained notes\n";
-			if (kind === "missing completed projection") {
-				expect(publish()).toMatchObject({ ok: true, publication: "completed" });
-				const original = readFileSync(target, "utf8");
-				rmSync(target);
-				expect(publish()).toMatchObject({ ok: true, publication: "completed" });
-				expect(readFileSync(target, "utf8")).toBe(original);
-				return;
-			}
-			if (kind === "dangling target") symlinkSync(join(outside, "missing"), target);
-			if (kind === "symlinked parent") {
-				rmSync(agent, { recursive: true });
-				symlinkSync(outside, agent, "dir");
-			}
-			if (kind === "authored legacy marker") writeFileSync(target, authored);
-			expect(publish()).toMatchObject({ ok: false, publication: "pending" });
-			expect(db.prepare("SELECT status FROM memory_head_publications WHERE agent_id='writer'").get()).toEqual({
-				status: "pending",
-			});
-			if (kind === "dangling target") expect(lstatSync(target).isSymbolicLink()).toBe(true);
-			if (kind === "symlinked parent") expect(existsSync(join(outside, "MEMORY.md"))).toBe(false);
-			if (kind === "authored legacy marker") expect(readFileSync(target, "utf8")).toBe(authored);
-		} finally {
-			handle.close();
-			rmSync(root, { recursive: true, force: true });
+				},
+			}),
+		).toMatchObject({ ok: true, revision: 1 });
+		if (kind === "symlinked workspace") {
+			const alias = join(root, "alias");
+			symlinkSync(workspace, alias, process.platform === "win32" ? "junction" : "dir");
+			expect(publishMemoryHead(db, handle, alias, "writer")).toMatchObject({ ok: true, publication: "completed" });
+			expect(readFileSync(target, "utf8")).toContain("- Meeting is Tuesday.");
+			return;
 		}
-	},
-);
+		const publish = () => publishMemoryHead(db, handle, workspace, "writer");
+		if (kind === "Windows publication") {
+			const platform = process.platform;
+			try {
+				Object.defineProperty(process, "platform", { value: "win32" });
+				expect(publish()).toMatchObject({ ok: true, publication: "completed" });
+				expect(readFileSync(target, "utf8")).toContain("- Meeting is Tuesday.");
+			} finally {
+				Object.defineProperty(process, "platform", { value: platform });
+			}
+			return;
+		}
+		const authored = "<!-- generated 2026-01-01 by my script -->\nHand-maintained notes\n";
+		if (kind === "missing completed projection") {
+			expect(publish()).toMatchObject({ ok: true, publication: "completed" });
+			const original = readFileSync(target, "utf8");
+			rmSync(target);
+			expect(publish()).toMatchObject({ ok: true, publication: "completed" });
+			expect(readFileSync(target, "utf8")).toBe(original);
+			return;
+		}
+		if (kind === "dangling target") symlinkSync(join(outside, "missing"), target);
+		if (kind === "symlinked parent") {
+			rmSync(agent, { recursive: true });
+			symlinkSync(outside, agent, process.platform === "win32" ? "junction" : "dir");
+		}
+		if (kind === "authored legacy marker") writeFileSync(target, authored);
+		expect(publish()).toMatchObject({ ok: false, publication: "pending" });
+		expect(db.prepare("SELECT status FROM memory_head_publications WHERE agent_id='writer'").get()).toEqual({
+			status: "pending",
+		});
+		if (kind === "dangling target") expect(lstatSync(target).isSymbolicLink()).toBe(true);
+		if (kind === "symlinked parent") expect(existsSync(join(outside, "MEMORY.md"))).toBe(false);
+		if (kind === "authored legacy marker") expect(readFileSync(target, "utf8")).toBe(authored);
+	} finally {
+		handle.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
