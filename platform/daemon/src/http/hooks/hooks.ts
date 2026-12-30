@@ -4,6 +4,7 @@ import {
 	hookUploadScope,
 	hookUploadStaging,
 	hookUploadResult,
+	hookUploadShutdown,
 	hookUploadWorkSignal,
 	type HookUploadRow,
 	type HookUploadEndState,
@@ -215,7 +216,7 @@ function scheduleDeferredSessionEndWork(params: {
 	const work = deferredSessionEndWorkTail.then(async () => {
 		await yieldToEventLoop();
 		try {
-			await runTranscriptCaptureOnce(dbAccessor, basePath, undefined, () => params.workspaces);
+			await runTranscriptCaptureOnce(dbAccessor, basePath, hookUploadShutdown, () => params.workspaces);
 		} catch (error) {
 			logger.warn("hooks", "Deferred transcript capture job failed", {
 				error: error instanceof Error ? error.message : String(error),
