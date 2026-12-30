@@ -217,5 +217,7 @@ export function listStaleEmbeddingRows(
 		   ))
 		 ORDER BY m.updated_at DESC, m.id
 		 LIMIT ?`,
-	).all(...params);
+	)
+		.all(...params)
+		.map((row) => ({ ...row, project: row.project?.trim() ? row.project : null }));
 }

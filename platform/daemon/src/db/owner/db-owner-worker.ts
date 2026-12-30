@@ -1232,20 +1232,23 @@ export function runDbOwnerWorker(): void {
 			}
 			embedded++;
 		}
-		const prefix = `${input.sourceId}:${input.sourceExternalId ?? input.sourcePath}#`;
-		const stale = database
-			.prepare(
-				"SELECT id, content_hash, source_type FROM embeddings WHERE source_type IN (?, ?) AND source_id LIKE ? AND agent_id = ?",
-			)
-			.all("source_chunk", "obsidian_chunk", `${prefix}%`, input.agentId) as Array<{
-			id: string;
-			content_hash: string;
-			source_type: string;
-		}>;
-		const staleIds = stale
-			.filter((row) => row.source_type !== "obsidian_chunk" && !currentHashes.has(row.content_hash))
-			.map((row) => row.id);
-		if (staleIds.length > 0) withBusyRetry(() => deleteEmbeddingsInTx(database, staleIds), context);
+		const fileKey = `${input.sourceId}:${input.sourceExternalId ?? input.sourcePath}`;
+		withBusyRetry(() => {
+			const stale = database
+				.prepare(
+					"SELECT id, content_hash FROM embeddings WHERE source_type = ? AND source_id >= ? AND source_id < ? AND agent_id = ?",
+				)
+				.all<{ readonly id: string; readonly content_hash: string }>(
+					"source_chunk",
+					`${fileKey}#`,
+					`${fileKey}$`,
+					input.agentId,
+				);
+			deleteEmbeddingsInTx(
+				database,
+				stale.filter((row) => !currentHashes.has(row.content_hash)).map((row) => row.id),
+			);
+		}, context);
 		return { embedded, skipped, providerUnavailable: false };
 	}
 

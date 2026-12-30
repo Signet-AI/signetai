@@ -178,7 +178,10 @@ describe("startEmbeddingTracker admission", () => {
 				"INSERT INTO classifications(id,name,created_at,updated_at) VALUES ('cls_tracker','Tracker','now','now')",
 			).run();
 			const compartment = compartmentFor(db, ["cls_tracker"]);
-			db.prepare("UPDATE memories SET compartment_id = ? WHERE id = 'fresh-a'").run(compartment);
+			db.prepare("UPDATE memories SET compartment_id = ?, project = '' WHERE id = 'fresh-a'").run(compartment);
+			insert.run("refused", "Rejected by storage.", "hash-refused", "default", now, "2099-01-01", null);
+			db.exec(`CREATE TRIGGER reject_test_embedding BEFORE INSERT ON embeddings
+			 WHEN NEW.source_id = 'refused' BEGIN SELECT RAISE(ABORT, 'test embedding refusal'); END`);
 			insert.run(
 				"stale-model",
 				"A memory embedded by an older model.",
@@ -223,8 +226,18 @@ describe("startEmbeddingTracker admission", () => {
 			const deadline = Date.now() + 3_000;
 			while (embedded.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
 			await new Promise((resolve) => setTimeout(resolve, 200));
-			expect([...embedded].sort()).toEqual(["A fresh derived memory.", "Another fresh derived memory."]);
+			expect([...embedded].sort()).toEqual([
+				"A fresh derived memory.",
+				"Another fresh derived memory.",
+				"Rejected by storage.",
+			]);
 			await accessor.withReadDbAsync((db) => {
+				expect(db.prepare("SELECT id FROM embeddings WHERE source_id = 'refused'").get()).toBeNull();
+				const backoff = db
+					.prepare("SELECT attempts, retry_at FROM embedding_repair_backoff WHERE memory_id = 'refused'")
+					.get();
+				expect(backoff?.attempts).toBe(1);
+				expect(String(backoff?.retry_at) > new Date().toISOString()).toBe(true);
 				const compartment = db
 					.prepare("SELECT compartment_id FROM memories WHERE id = 'fresh-a'")
 					.get()?.compartment_id;

@@ -8,7 +8,13 @@ import {
 } from "@signet/core-binding";
 import { projectEmbeddingRows, repairVectorAdmissionThroughOwner } from "../vectors/projection";
 import { randomUUID } from "node:crypto";
-import { type DbAccessor, DbWriteQueueFullError, type ReadDb, type WriteDb } from "../../db/owner/accessor";
+import {
+	type DbAccessor,
+	DbWriteQueueFullError,
+	prepareTypedStatement,
+	type ReadDb,
+	type WriteDb,
+} from "../../db/owner/accessor";
 import {
 	DB_OWNER_SURVIVABLE_CODES,
 	DbOwnerError,
@@ -40,8 +46,10 @@ import { awaitEmbeddingProviderAvailable } from "../../inference/embeddings/circ
 const STAGING_VECTOR_TABLE = "vec_embeddings_staging";
 const ACTIVE_VECTOR_TABLE = "vec_embeddings";
 const NOT_ERASING = "NOT EXISTS (SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=e.agent_id)";
-const MIGRATION_ELIGIBLE = `e.agent_id IS NOT NULL AND trim(e.agent_id) <> '' AND ${NOT_ERASING}`;
-const ACTIVE_COUNTS = `SELECT COUNT(*) AS n FROM embeddings e WHERE ${NOT_ERASING}`;
+const OWNERLESS =
+	"COALESCE(trim(e.agent_id,char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)), '') = ''";
+const MIGRATION_ELIGIBLE = `NOT (${OWNERLESS}) AND ${NOT_ERASING}`;
+const ACTIVE_COUNTS = `SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE ${OWNERLESS}) AS ownerless FROM embeddings e WHERE ${NOT_ERASING}`;
 const MISSING_COUNTS = `SELECT COUNT(*) AS n FROM embeddings e
  LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id
  WHERE s.id IS NULL AND ${NOT_ERASING}`;
@@ -66,7 +74,19 @@ export interface EmbeddingMigrationCoverage {
 	readonly missing: number;
 	readonly wrongDimensions: number;
 	readonly quarantined: number;
+	readonly ownerless?: number;
 	readonly ready: boolean;
+}
+
+function canPromoteCoverage(coverage: Omit<EmbeddingMigrationCoverage, "ready">, skipOwnerless = false): boolean {
+	const ownerless = coverage.ownerless ?? 0;
+	return (
+		(skipOwnerless || ownerless === 0) &&
+		coverage.missing === coverage.quarantined + ownerless &&
+		coverage.wrongDimensions === 0 &&
+		coverage.active === coverage.staged + coverage.quarantined + ownerless &&
+		(coverage.active === ownerless || coverage.staged > 0)
+	);
 }
 
 export interface EmbeddingIndexMigrationStats {
@@ -607,7 +627,9 @@ export function stagingCoverage(
 	dimensions: number,
 	targetFingerprint?: string,
 ): EmbeddingMigrationCoverage {
-	const active = (db.prepare(ACTIVE_COUNTS).get() as { n: number } | undefined)?.n ?? 0;
+	const totals = prepareTypedStatement<{ readonly n: number; readonly ownerless: number }>(db, ACTIVE_COUNTS).get();
+	const active = totals?.n ?? 0;
+	const ownerless = totals?.ownerless ?? 0;
 	const staged =
 		(db.prepare("SELECT COUNT(*) AS n FROM embeddings_staging").get() as { n: number } | undefined)?.n ?? 0;
 	const missing = (db.prepare(MISSING_COUNTS).get() as { n: number } | undefined)?.n ?? 0;
@@ -618,18 +640,8 @@ export function stagingCoverage(
 				| undefined
 		)?.n ?? 0;
 	const quarantined = migrationFailureCount(db, targetFingerprint);
-	return {
-		active,
-		staged,
-		missing,
-		wrongDimensions,
-		quarantined,
-		ready:
-			missing === quarantined &&
-			wrongDimensions === 0 &&
-			active === staged + quarantined &&
-			(active === 0 || staged > 0),
-	};
+	const coverage = { active, staged, missing, wrongDimensions, quarantined, ...(ownerless > 0 ? { ownerless } : {}) };
+	return { ...coverage, ready: canPromoteCoverage(coverage) };
 }
 
 async function ownerStagingCoverage(
@@ -637,15 +649,14 @@ async function ownerStagingCoverage(
 	dimensions: number,
 	targetFingerprint?: string,
 ): Promise<EmbeddingMigrationCoverage> {
-	const active =
-		(
-			await ownerReadOne<{ readonly n: number }>(
-				owner,
-				ACTIVE_COUNTS,
-				[],
-				ownerMaintenanceOptions("embedding-index.coverage"),
-			)
-		)?.n ?? 0;
+	const totals = await ownerReadOne<{ readonly n: number; readonly ownerless: number }>(
+		owner,
+		ACTIVE_COUNTS,
+		[],
+		ownerMaintenanceOptions("embedding-index.coverage"),
+	);
+	const active = totals?.n ?? 0;
+	const ownerless = totals?.ownerless ?? 0;
 	const staged =
 		(
 			await ownerReadOne<{ readonly n: number }>(
@@ -687,18 +698,8 @@ async function ownerStagingCoverage(
 				)
 			)?.n ?? 0;
 	}
-	return {
-		active,
-		staged,
-		missing,
-		wrongDimensions,
-		quarantined,
-		ready:
-			missing === quarantined &&
-			wrongDimensions === 0 &&
-			active === staged + quarantined &&
-			(active === 0 || staged > 0),
-	};
+	const coverage = { active, staged, missing, wrongDimensions, quarantined, ...(ownerless > 0 ? { ownerless } : {}) };
+	return { ...coverage, ready: canPromoteCoverage(coverage) };
 }
 
 function stagingPayload(
@@ -993,22 +994,19 @@ export async function stageEmbeddingBatch(input: {
 	return { staged, coverage };
 }
 
-async function promoteStagingIndexThroughOwner(
-	_accessor: DbAccessor,
-	owner: DbOwnerClient,
-	_options?: { readonly vectorBatchSize?: number; readonly shouldContinue?: () => boolean },
-): Promise<boolean> {
+async function promoteStagingIndexThroughOwner(owner: DbOwnerClient, skipOwnerless = false): Promise<boolean> {
 	const state = await ownerReadState(owner);
 	if (state?.state !== "building" || !state.staging || state.staging.projectionRebuild) return false;
 	const coverage = await ownerStagingCoverage(owner, state.staging.dimensions, state.staging.fingerprint);
-	if (!coverage.ready) return false;
+	if (!canPromoteCoverage(coverage, skipOwnerless)) return false;
+	const ownerless = coverage.ownerless ?? 0;
 	const stagingVectorTable = vectorTableForSlot(state.staging.projectionSlot);
 	const activeVectorTable = vectorTableForSlot(state.active.projectionSlot);
 	if (!(await ownerTableExists(owner, stagingVectorTable))) return false;
 	await ownerUpdateProgress(owner, {
 		migration_phase: "promoting",
 		progress_staged: coverage.staged,
-		progress_total: coverage.active,
+		progress_total: coverage.active - ownerless,
 		provider_endpoint: state.staging.baseUrl,
 	});
 	const rebuildVectorIndex =
@@ -1051,6 +1049,7 @@ async function promoteStagingIndexThroughOwner(
 		...(rebuildVectorIndex ? {} : { vectorShardSwap: { active: activeVectorTable, staging: stagingVectorTable } }),
 	});
 
+	if (ownerless > 0) logger.warn("embedding", "Skipped ownerless vectors during model migration", { ownerless });
 	await ownerRun(owner, "PRAGMA incremental_vacuum", [], ownerMaintenanceOptions("embedding-index.incremental-vacuum"));
 	return true;
 }
@@ -1183,7 +1182,7 @@ export async function promoteStagingIndex(
 	},
 ): Promise<boolean> {
 	if (options?.shouldContinue && !options.shouldContinue()) return false;
-	if (options?.owner) return promoteStagingIndexThroughOwner(accessor, options.owner, options);
+	if (options?.owner) return promoteStagingIndexThroughOwner(options.owner);
 	const plan = await withQueuedWrite(accessor, (db) => {
 		const state = readEmbeddingIndexState(db);
 		if (state?.state !== "building" || !state.staging) return null;
@@ -1348,6 +1347,13 @@ export async function startEmbeddingIndexMigration(input: {
 				consecutiveFailures = 0;
 				return;
 			}
+			const skipOwnerless = configured.skipOwnerlessMigrationRows === true;
+			const wasBlocked = state.lastError?.startsWith("blocked-ownerless:") ?? false;
+			if (wasBlocked && skipOwnerless && running && (await promoteStagingIndexThroughOwner(migrationOwner, true))) {
+				running = false;
+				input.onPromoted?.();
+				return;
+			}
 			const providerCfg = configForProfile(state.staging, configured);
 			const providerKey = `${providerCfg.provider}:${providerCfg.model}:${providerCfg.base_url ?? ""}`;
 			const gate = await awaitEmbeddingProviderAvailable(
@@ -1359,7 +1365,7 @@ export async function startEmbeddingIndexMigration(input: {
 			if (!gate.available) {
 				consecutiveFailures++;
 				failed++;
-				if (consecutiveFailures >= MAX_CONSECUTIVE_PROVIDER_FAILURES) {
+				if (!wasBlocked && consecutiveFailures >= MAX_CONSECUTIVE_PROVIDER_FAILURES) {
 					const message = `Embedding provider unavailable after ${consecutiveFailures} consecutive checks; aborting the build`;
 					logger.error("embedding", message);
 					const nextAttemptAt = new Date(
@@ -1384,14 +1390,20 @@ export async function startEmbeddingIndexMigration(input: {
 			const result = await stageEmbeddingBatch({ ...input, owner: migrationOwner });
 			staged += result.staged;
 			coverage = result.coverage;
-			if (coverage !== null && !coverage.ready && result.staged === 0) {
+			const ownerless = coverage?.ownerless ?? 0;
+			const blocked = !skipOwnerless && ownerless > 0 && coverage !== null && canPromoteCoverage(coverage, true);
+			const promotable = coverage !== null && canPromoteCoverage(coverage, skipOwnerless);
+			if (coverage !== null && !blocked && !promotable && result.staged === 0) {
 				noProgressTicks++;
 			} else {
 				noProgressTicks = 0;
 			}
 			if (coverage !== null) {
 				await ownerUpdateProgress(migrationOwner, {
-					migration_phase: "staging",
+					migration_phase: blocked ? "blocked-ownerless" : "staging",
+					last_error: blocked
+						? `blocked-ownerless: ${ownerless} ownerless vectors; set embedding.skipOwnerlessMigrationRows to true in agent.yaml to skip them.`
+						: null,
 					progress_staged: coverage.staged,
 					progress_total: coverage.active,
 					no_progress_ticks: noProgressTicks,
@@ -1409,10 +1421,8 @@ export async function startEmbeddingIndexMigration(input: {
 				running = false;
 				return;
 			}
-			if (
-				coverage?.ready &&
-				(await promoteStagingIndex(input.accessor, { shouldContinue: () => running, owner: migrationOwner }))
-			) {
+			if (blocked) nextDelayMs = Math.max(input.pollMs, 1_000);
+			if (promotable && running && (await promoteStagingIndexThroughOwner(migrationOwner, skipOwnerless))) {
 				running = false;
 				input.onPromoted?.();
 			}

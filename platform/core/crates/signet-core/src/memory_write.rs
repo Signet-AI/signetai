@@ -698,7 +698,8 @@ fn apply_embedding_with_writer(
                      AND e.agent_id=m.agent_id AND e.compartment_id IS m.compartment_id ORDER BY e.id LIMIT 1),lower(hex(randomblob(16)))),
                    'memory',m.id,{key},
                    ?8,?9,m.content,?10,m.agent_id,m.compartment_id
-              FROM memories m WHERE m.id=?1 AND m.version=?2 AND m.content_hash=?3 AND m.agent_id=?4 AND m.project IS ?5
+              FROM memories m WHERE m.id=?1 AND m.version=?2 AND m.content_hash=?3 AND m.agent_id=?4
+                AND CASE WHEN trim(m.project,char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))='' THEN NULL ELSE m.project END IS ?5
                 AND m.compartment_id IS ?6 AND m.is_deleted=0
                 AND ((?12 IS NULL AND (m.visibility='global' OR ?7 OR m.author_user_id IS ?11))
                   OR (?12 IS NOT NULL AND m.source_type='document' AND m.type='document_chunk' AND m.source_id=?12 AND m.author_user_id IS ?11))

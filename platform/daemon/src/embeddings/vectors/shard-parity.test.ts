@@ -79,16 +79,20 @@ afterEach(async () => {
 	rmSync(directory, { recursive: true, force: true });
 });
 
-function chunks(...entries: readonly (readonly [name: string, text: string])[]) {
-	return entries.map(([name, text]) => ({ id: `${SOURCE}:note.md#${name}`, chunkText: text }));
+function fileChunks(file: string, ...entries: readonly (readonly [name: string, text: string])[]) {
+	return entries.map(([name, text]) => ({ id: `${SOURCE}:${file}#${name}`, chunkText: text }));
 }
 
-async function workerIndex(entries: ReturnType<typeof chunks>): Promise<void> {
+function chunks(...entries: readonly (readonly [name: string, text: string])[]) {
+	return fileChunks("note.md", ...entries);
+}
+
+async function workerIndex(entries: ReturnType<typeof chunks>, file = "note.md"): Promise<void> {
 	const content = entries.map((entry) => entry.chunkText).join("\n");
 	const result = await dbOwnerSourceNativeMemoryIndex(
 		{
 			agentId: AGENT,
-			sourcePath: FILE,
+			sourcePath: `${ROOT}/${file}`,
 			sourceHash: Bun.hash(content).toString(16),
 			sourceKind: "source_obsidian_markdown",
 			harness: "obsidian",
@@ -96,7 +100,7 @@ async function workerIndex(entries: ReturnType<typeof chunks>): Promise<void> {
 			sourceMtimeMs: 1,
 			sourceId: SOURCE,
 			sourceRoot: ROOT,
-			sourceExternalId: "note.md",
+			sourceExternalId: file,
 			sourceParentPath: "",
 			sourceMetaJson: null,
 			displayName: "Parity",
@@ -140,6 +144,36 @@ for (const [name, index] of [
 		await index(chunks(["a", "first edited"]));
 		expect(await parity()).toEqual(intact(1));
 	}, 30_000);
+
+test("worker reindex prunes only chunks of the exact file", async () => {
+	await workerIndex(fileChunks("aXb.md", ["a", "wildcard neighbor"]), "aXb.md");
+	await workerIndex(fileChunks("A_b.md", ["a", "case neighbor"]), "A_b.md");
+	await workerIndex(fileChunks("a_b.md", ["a", "current"], ["b", "obsolete"]), "a_b.md");
+	await workerIndex(fileChunks("a_b.md", ["a", "current"]), "a_b.md");
+	expect(
+		await getDbAccessor().withReadDbAsync((db) =>
+			db.prepare("SELECT source_id FROM embeddings WHERE source_type = 'source_chunk' ORDER BY source_id").all(),
+		),
+	).toEqual([
+		{ source_id: `${SOURCE}:A_b.md#a` },
+		{ source_id: `${SOURCE}:aXb.md#a` },
+		{ source_id: `${SOURCE}:a_b.md#a` },
+	]);
+	expect(await parity()).toEqual(intact(3));
+}, 30_000);
+
+test("worker rolls back the vector removal when deleting a stale chunk fails", async () => {
+	await workerIndex(chunks(["a", "current"], ["b", "obsolete"]));
+	await write((db) => {
+		db.exec(`CREATE TRIGGER reject_test_chunk DELETE ON embeddings
+		 WHEN OLD.source_id LIKE '%#b' BEGIN SELECT RAISE(ABORT, 'test stale chunk refusal'); END`);
+	});
+	await expect(workerIndex(chunks(["a", "current"]))).rejects.toThrow("test stale chunk refusal");
+	expect(await parity()).toEqual(intact(2));
+	await write((db) => db.exec("DROP TRIGGER reject_test_chunk"));
+	await workerIndex(chunks(["a", "current"]));
+	expect(await parity()).toEqual(intact(1));
+}, 30_000);
 
 for (const [name, purge] of [
 	[

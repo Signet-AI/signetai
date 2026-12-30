@@ -236,65 +236,80 @@ export function startEmbeddingTracker(
 				}
 
 				const successful: Array<{ id: string; contentHash: string }> = [];
+				const failedRows = [...cycle.failedRows];
+				let settlementError: string | undefined;
 				if (cycle.results.length > 0) {
 					const owner = await getDbOwnerForAccessor(accessor);
 					const deadlineMs = 5_000;
 					for (const { row, vector, contentHash } of cycle.results) {
-						if (vector.length !== embeddingCfg.dimensions) continue;
-						const result = await owner.submit<MemoryEmbeddingResult>(
-							{
-								kind: "domain",
-								ownerKind: "memory_write",
-								command: {
-									op: "memory.applyEmbedding",
-									payload: {
-										requestId: randomUUID(),
-										now: new Date().toISOString(),
-										deadlineMs,
-										actor: { kind: "principal", principal: { kind: "local" } },
-										target: {
-											kind: "agent",
-											scope: {
-												agentId: row.agentId,
-												project: row.project,
-												compartmentId: row.compartmentId,
-												sessionKey: null,
-											},
-										},
-										input: {
-											items: [
-												{
-													memory: { id: row.id, version: row.version },
-													contentHash,
-													storeId,
-													profileId,
-													model: embeddingCfg.model,
-													vector: [...vector],
+						try {
+							if (vector.length !== embeddingCfg.dimensions) throw new Error("Unexpected embedding dimensions");
+							const result = await owner.submit<MemoryEmbeddingResult>(
+								{
+									kind: "domain",
+									ownerKind: "memory_write",
+									command: {
+										op: "memory.applyEmbedding",
+										payload: {
+											requestId: randomUUID(),
+											now: new Date().toISOString(),
+											deadlineMs,
+											actor: { kind: "principal", principal: { kind: "local" } },
+											target: {
+												kind: "agent",
+												scope: {
+													agentId: row.agentId,
+													project: row.project,
+													compartmentId: row.compartmentId,
+													sessionKey: null,
 												},
-											],
+											},
+											input: {
+												items: [
+													{
+														memory: { id: row.id, version: row.version },
+														contentHash,
+														storeId,
+														profileId,
+														model: embeddingCfg.model,
+														vector: [...vector],
+													},
+												],
+											},
 										},
 									},
 								},
-							},
-							{ lane: "write", operation: "memory.applyEmbedding", deadlineMs },
-						).result;
-						if (result.written !== 1) continue;
-						successful.push({ id: row.id, contentHash });
-						processed++;
+								{ lane: "write", operation: "memory.applyEmbedding", deadlineMs },
+							).result;
+							if (result.written !== 1) continue;
+							successful.push({ id: row.id, contentHash });
+							processed++;
+						} catch (error) {
+							failed++;
+							failedRows.push(row);
+							settlementError = "embedding refresh could not be persisted";
+							logger.warn("embedding-tracker", settlementError, {
+								memoryId: row.id,
+								agentId: row.agentId,
+								error: error instanceof Error ? error.message : String(error),
+							});
+						}
 					}
 				}
 
 				await finishEmbeddingRepairLease(accessor, admission.lease, {
 					successful,
-					failed: cycle.failedRows.map((row) => ({ id: row.id, contentHash: row.contentHash })),
+					failed: failedRows,
 					agentId,
 					model: embeddingCfg.model,
 					pollMs: trackerCfg.pollMs,
 					budgeted,
 					eligibility: successful.length > 0 || ((db) => isActiveEmbeddingConfig(db, embeddingCfg)),
-					...(successful.length === cycle.results.length
-						? {}
-						: { error: "embedding witness changed before persistence" }),
+					...(settlementError !== undefined
+						? { error: settlementError }
+						: successful.length === cycle.results.length
+							? {}
+							: { error: "embedding witness changed before persistence" }),
 				});
 				logger.debug("embedding-tracker", `Refreshed ${successful.length} embeddings`);
 				return successful.length > 0 && !budgeted && staleRows.length >= trackerCfg.batchSize;
