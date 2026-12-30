@@ -446,50 +446,77 @@ describe("maintenance-worker", () => {
 		}
 	});
 
-	it("converts stored sessions and returns free pages without any repair to run", async () => {
-		const directory = mkdtempSync(join(tmpdir(), "signet-maintenance-conversion-"));
-		try {
-			const dbPath = join(directory, "maintenance.db");
-			await initTestDbAccessor(dbPath);
-			const maintenance = createDbOwnerMaintenance({ dbPath, owner: await getDbOwner(dbPath) });
-			registerDbOwnerMaintenance(maintenance);
-			const accessor = getDbAccessor();
-			const seed = "db:test.maintenance.stale-lease.seed";
-			await accessor.withWriteTxAsync(
-				(db) => {
-					db.prepare(
-						"INSERT INTO session_transcripts(agent_id,session_key,content,created_at) VALUES('a','stored',?,?)",
-					).run(`User: ${"many words ".repeat(1_000_000)}`, now);
-				},
-				{ siteToken: seed },
-			);
-			const free = () =>
-				accessor.withReadDbAsync(
-					async (db) => Number(db.prepare("SELECT freelist_count AS n FROM pragma_freelist_count").get()?.n),
+	it.each([
+		["without any repair to run", false],
+		["when the turn index cannot be merged", true],
+	])(
+		"converts stored sessions and returns free pages %s",
+		async (_name, stalled) => {
+			const directory = mkdtempSync(join(tmpdir(), "signet-maintenance-conversion-"));
+			try {
+				const dbPath = join(directory, "maintenance.db");
+				await initTestDbAccessor(dbPath);
+				const client = await getDbOwner(dbPath);
+				let merges = 0;
+				const owner: typeof client = {
+					...client,
+					submit(request, options) {
+						if (request.kind === "transcript_index_merge") {
+							merges++;
+							if (stalled) throw new Error("fts_merge_stalled");
+						}
+						return client.submit(request, options);
+					},
+				};
+				const maintenance = createDbOwnerMaintenance({ dbPath, owner });
+				registerDbOwnerMaintenance(maintenance);
+				const accessor = getDbAccessor();
+				const seed = "db:test.maintenance.stale-lease.seed";
+				await accessor.withWriteTxAsync(
+					(db) => {
+						db.prepare(
+							"INSERT INTO session_transcripts(agent_id,session_key,content,created_at) VALUES('a','stored',?,?)",
+						).run(`User: ${"many words ".repeat(1_000_000)}`, now);
+					},
 					{ siteToken: seed },
 				);
-			const stored = () =>
-				accessor.withReadDbAsync(
-					async (db) => db.prepare("SELECT turn_storage,content FROM session_transcripts").get(),
-					{ siteToken: seed },
+				const free = () =>
+					accessor.withReadDbAsync(
+						async (db) => Number(db.prepare("SELECT freelist_count AS n FROM pragma_freelist_count").get()?.n),
+						{ siteToken: seed },
+					);
+				const stored = () =>
+					accessor.withReadDbAsync(
+						async (db) => db.prepare("SELECT turn_storage,content FROM session_transcripts").get(),
+						{ siteToken: seed },
+					);
+				const handle = startMaintenanceWorker(
+					accessor,
+					BASE_CFG,
+					createProviderTracker(),
+					null,
+					undefined,
+					maintenance,
 				);
-			const handle = startMaintenanceWorker(accessor, BASE_CFG, createProviderTracker(), null, undefined, maintenance);
-			const rows = { turn_storage: 1, content: "" };
-			for (let i = 0; JSON.stringify(await stored()) !== JSON.stringify(rows) && i < 300; i++) await Bun.sleep(100);
-			expect(await stored()).toEqual(rows);
-			const before = await free();
-			expect(before).toBeGreaterThan(1000);
-			const result = await handle.tick();
-			handle.stop();
-			expect(result.recommendations).toEqual([]);
-			expect(await free()).toBeLessThan(before / 10);
-		} finally {
-			await closeRegisteredDbOwnerMaintenance();
-			await closeDbAccessor();
-			await closeDbOwner();
-			rmSync(directory, { recursive: true, force: true });
-		}
-	}, 60_000);
+				const rows = { turn_storage: 1, content: "" };
+				for (let i = 0; JSON.stringify(await stored()) !== JSON.stringify(rows) && i < 300; i++) await Bun.sleep(100);
+				expect(await stored()).toEqual(rows);
+				const before = await free();
+				expect(before).toBeGreaterThan(1000);
+				const result = await handle.tick();
+				handle.stop();
+				expect(result.recommendations).toEqual([]);
+				expect(await free()).toBeLessThan(before / 10);
+				expect(merges).toBe(1);
+			} finally {
+				await closeRegisteredDbOwnerMaintenance();
+				await closeDbAccessor();
+				await closeDbOwner();
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+		60_000,
+	);
 
 	it("calls retention sweep when tombstone ratio is high", async () => {
 		const db = freshDb();
