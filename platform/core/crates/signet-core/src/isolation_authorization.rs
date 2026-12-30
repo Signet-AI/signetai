@@ -40,6 +40,10 @@ impl Authority {
         self.kind == AuthorityKind::Local
     }
 
+    pub(crate) fn uses_agent_audience(&self) -> bool {
+        self.local() || (self.kind == AuthorityKind::Legacy && !self.organization_mode())
+    }
+
     pub fn user_id(&self) -> Option<&str> {
         self.user_id.as_deref()
     }

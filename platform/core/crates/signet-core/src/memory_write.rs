@@ -2127,7 +2127,7 @@ fn mutation_rows(
 ) -> Result<crate::Rows> {
     let audience = actor.and_then(|actor| actor.audience_user());
     let author = actor.and_then(|actor| actor.write_author_user_id());
-    let local = actor.is_none_or(|actor| actor.local());
+    let agent_audience = actor.is_none_or(|actor| actor.uses_agent_audience());
     let organization_member =
         actor.is_some_and(|actor| actor.organization_mode() && actor.user_id().is_some());
     let labels = if audience.is_some() {
@@ -2150,7 +2150,7 @@ fn mutation_rows(
           WHERE a.classification_id=label.classification_id AND ((a.principal_kind='user' AND a.principal_id=?6)
           OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?6)))))"), Params::Positional(&[
         id.into(),text(filter.agent_id),text(filter.project.flatten()),nullable_compartment(filter.compartment_id.flatten()),
-        i64::from(local).into(),text(audience.flatten()),i64::from(filter.compartment_id.is_some()).into(),
+        i64::from(agent_audience).into(),text(audience.flatten()),i64::from(filter.compartment_id.is_some()).into(),
         i64::from(filter.project.is_some()).into(),text(author),i64::from(organization_member).into(),
     ]))
 }

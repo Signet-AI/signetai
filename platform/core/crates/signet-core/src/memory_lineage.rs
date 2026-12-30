@@ -98,7 +98,7 @@ fn erase_cold_rows(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> R
         Params::Positional(&[
             input.id.as_str().into(), scope.agent_id.as_str().into(),
             scope.project.as_deref().map_or(Value::Null, Value::from), scope.compartment_id.map_or(Value::Null, Value::from),
-            i64::from(actor.is_some_and(crate::isolation_authorization::Authority::local)).into(), actor.and_then(crate::isolation_authorization::Authority::user_id).into(),
+            i64::from(actor.is_some_and(crate::isolation_authorization::Authority::uses_agent_audience)).into(), actor.and_then(crate::isolation_authorization::Authority::user_id).into(),
             scope.session_key.as_deref().map_or(Value::Null, Value::from),
             i64::try_from(input.version).map_err(|_| Error::Invalid("Invalid memory version".into()))?.into(),
             i64::from(permit.agent_erasure()).into(),
@@ -505,7 +505,7 @@ fn purge_summary(tx: &mut Tx<'_>, permit: &Permit, input: &SummaryDeletion) -> R
         purge_dependents(tx, permit, "summary", id, 0)?;
         let cold = tx.query("SELECT archive_id,memory_id FROM memories_cold WHERE (source_id=?1 OR cold_source_id=?1) AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4 AND provenance_resolved=1
         AND (COALESCE(json_extract(original_row_json,'$.visibility'),'global') IN ('global','project') OR ?5 OR author_user_id=?6) LIMIT 257",
-        Params::Positional(&[id.into(),agent.into(),scope.project.as_deref().into(),scope.compartment_id.into(),i64::from(actor.local()).into(),actor.user_id().into()]))?;
+        Params::Positional(&[id.into(),agent.into(),scope.project.as_deref().into(),scope.compartment_id.into(),i64::from(actor.uses_agent_audience()).into(),actor.user_id().into()]))?;
         if cold.len() > 256 {
             return Err(Error::LimitExceeded(
                 "Too many summary archives to purge atomically".into(),
@@ -1247,6 +1247,7 @@ fn cleanup_transcript_projections(
     tx: &mut Tx<'_>,
     permit: &Permit,
     session: &str,
+    owns_private: bool,
     limit: u32,
 ) -> Result<(u32, u32)> {
     let scope = permit.scope()?;
@@ -1260,6 +1261,7 @@ fn cleanup_transcript_projections(
         i64::from(actor.audience_user().is_none()).into(),
         actor.audience_user().flatten().into(),
         i64::from(limit).into(),
+        i64::from(owns_private).into(),
     ];
     let audience = "AND (?6 OR NOT EXISTS(SELECT 1 FROM compartment_members m WHERE m.compartment_id=t.compartment_id
                  AND NOT EXISTS(SELECT 1 FROM classification_audience a WHERE a.classification_id=m.classification_id
@@ -1268,7 +1270,7 @@ fn cleanup_transcript_projections(
     let partition = "t.agent_id=?1 AND (t.project IS ?3 OR (?4 AND (?3 IS NULL OR t.project IS NULL))) AND (?5 IS NULL OR t.compartment_id IS ?5)";
     let cold = tx.query(&format!("SELECT t.archive_id,t.memory_id,t.project,t.compartment_id FROM memories_cold t
         WHERE {partition} AND (t.source_id IN (?2,'session:'||?2) OR t.cold_source_id IN (?2,'session:'||?2))
-          AND t.provenance_resolved=1 AND (COALESCE(json_extract(t.original_row_json,'$.visibility'),'global') IN ('global','project') OR ?6 OR t.author_user_id=?7)
+          AND (?9 OR (t.provenance_resolved=1 AND (COALESCE(json_extract(t.original_row_json,'$.visibility'),'global') IN ('global','project') OR t.author_user_id=?7)))
         {audience} ORDER BY t.archive_id LIMIT ?8"),Params::Positional(&args))?;
     for i in 0..cold.len() {
         let archive = cold
@@ -1447,9 +1449,13 @@ fn detach_transcript(
             .ok_or(Error::AuthorityChanged)?,
     )
     .map_err(|err| Error::Invalid(err.to_string()))?;
+    let owns_private = !matches!(
+        input.purge,
+        Some(TranscriptPurgeAuthority::UserOffboard { .. })
+    );
     if input.cleanup == Some(true) {
         let (archived, summaries) =
-            cleanup_transcript_projections(tx, permit, session, input.page.limit)?;
+            cleanup_transcript_projections(tx, permit, session, owns_private, input.page.limit)?;
         if archived != 0 {
             *counts.entry("coldMemories".into()).or_default() += u64::from(archived);
         }
@@ -1486,7 +1492,7 @@ fn detach_transcript(
         scope_args[3].clone(),
         i64::from(hard).into(),
         scope.compartment_id.into(),
-        i64::from(actor.local()).into(),
+        i64::from(owns_private).into(),
         user.into(),
         i64::from(actor.audience_user().is_none()).into(),
         i64::from(actor.allowed_projects().is_none()).into(),
