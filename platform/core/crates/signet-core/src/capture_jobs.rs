@@ -1224,7 +1224,7 @@ fn authorize_live_capture(
     require_job_project(permit, scope.project.as_deref())?;
     let session = live_session(scope)?;
     let author = permit.principal().ok_or(Error::AuthorityChanged)?;
-    if author.user_id() != evidence_author.user_id.as_deref()
+    if author.write_author_user_id() != evidence_author.user_id.as_deref()
         || (evidence_author.credential == "local" && !author.local())
     {
         return Err(Error::Isolation(IsolationErrorCode::Permission));

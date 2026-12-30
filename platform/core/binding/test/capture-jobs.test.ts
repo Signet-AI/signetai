@@ -257,6 +257,44 @@ test("native prompt admission persists evidence before returning and replays onc
 	}
 });
 
+test("live capture stores a legacy token's attribution and refuses another author", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const record = (requestId: string, userId: string) =>
+			domainCall(handle, "capture.recordLivePrompt", {
+				...header,
+				requestId,
+				actor: {
+					kind: "principal",
+					principal: {
+						kind: "legacy",
+						credential: { kind: "token", id: "capture-token" },
+						authorUserId: "token-user",
+						role: "agent",
+						permissions: ["remember"],
+						boundAgentId: "capture-agent",
+						allowedProjects: null,
+					},
+				},
+				input: {
+					input: {
+						author: { userId, credential: "token:capture-token" },
+						basePath: "/scratch",
+						harness: "codex",
+						userMessage: "question",
+					},
+				},
+			});
+		expect(() => record("forged", "someone-else")).toThrow("permission");
+		expect(record("prompt", "token-user")?.captured).toBe("pending");
+		expect(handle.connection().prepare("SELECT transcript FROM transcript_capture_jobs").all()).toEqual([
+			{ transcript: "User: question" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("native promotion admits deferred live work ahead of newer turns", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {

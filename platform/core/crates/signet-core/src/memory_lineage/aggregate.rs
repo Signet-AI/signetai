@@ -127,7 +127,7 @@ pub(super) fn authorize(
 ) -> Result<()> {
     let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
     if !actor.local()
-        && (input.author.user_id.as_deref() != actor.user_id()
+        && (input.author.user_id.as_deref() != actor.write_author_user_id()
             || input.author.credential != actor.credential())
     {
         return Err(Error::AuthorityChanged);
@@ -205,11 +205,12 @@ pub(super) fn save(
     let key = input.key.as_str();
     let hash = input.content_hash.as_str();
     let agent = scope.agent_id.as_str();
+    let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
     let existing = tx.query("SELECT * FROM memories WHERE agent_id=?1 AND project IS ?2 AND compartment_id IS ?3 AND visibility=?4
-        AND (visibility<>'private' OR author_user_id IS ?5) AND scope IS NULL AND is_deleted=0 AND superseded_by IS NULL
+        AND (visibility<>'private' OR ?8 OR author_user_id IS ?5) AND scope IS NULL AND is_deleted=0 AND superseded_by IS NULL
         AND (idempotency_key=?6 OR content_hash=?7) ORDER BY
         CASE WHEN source_type='aggregate-recall' AND idempotency_key=?6 THEN 0 WHEN content_hash=?7 THEN 1 ELSE 2 END,id LIMIT 1",
-        Params::Positional(&[agent.into(), scope.project.as_deref().into(), compartment.into(), visibility(input).into(), input.author.user_id.as_deref().into(), key.into(), hash.into()]))?;
+        Params::Positional(&[agent.into(), scope.project.as_deref().into(), compartment.into(), visibility(input).into(), authority.user_id().into(), key.into(), hash.into(), i64::from(authority.uses_agent_audience()).into()]))?;
     let (id, created_at, source_id, refreshed, deduplicated, memory) = if let Some(id) =
         existing.first("id").and_then(Value::as_str)
     {

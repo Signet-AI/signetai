@@ -1,4 +1,5 @@
 import { isolationPolicy, type IsolationPrincipal } from "@signet/core-binding";
+import type { WriteAuthor } from "./audit-owner";
 import type { Permission, TokenClaims, TokenRole } from "./types";
 import { PERMISSIONS } from "./types";
 
@@ -63,6 +64,10 @@ export function legacyPrincipal(claims: TokenClaims): Principal {
 		boundAgentId: claims.scope.agent ?? null,
 		allowedProjects: claims.scope.project ? [claims.scope.project] : null,
 	};
+}
+
+export function legacyAuthor(p: Principal): WriteAuthor {
+	return { userId: p.legacyAuthorUserId ?? null, credential: `${p.credential.kind}:${p.credential.id}` };
 }
 
 export function unrestrictedAdministratorSession(p: Principal): boolean {

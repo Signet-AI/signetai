@@ -289,6 +289,64 @@ test("aggregate saves link admitted evidence and reject another agent's evidence
 	}
 });
 
+test("legacy aggregate recall retains its writer attribution and reuses a private saved answer", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO memories(id,type,content,agent_id,visibility,project,created_at,updated_at)
+			VALUES ('claim-source','fact','Launch detail','writer','global','alpha',?,?)`).run(now, now);
+		db.prepare(`INSERT INTO entities(id,name,entity_type,agent_id,created_at,updated_at)
+			VALUES ('rocket','Rocket','concept','writer',?,?)`).run(now, now);
+		db.exec(`INSERT INTO entity_aspects(id,entity_id,agent_id,name,canonical_name)
+			VALUES ('launch','rocket','writer','Launch','launch');
+			INSERT INTO entity_attributes(id,aspect_id,agent_id,memory_id,kind,content,normalized_content)
+			VALUES ('launch-claim','launch','writer','claim-source','fact','The launch is on Tuesday','the launch is on tuesday')`);
+		const save = (requestId: string, userId: string | null, authorId = userId) => {
+			const principal = {
+				kind: "legacy",
+				credential: { kind: "token", id: userId ?? "plain" },
+				authorUserId: userId ?? undefined,
+				role: "agent",
+				permissions: ["recall", "remember"],
+				boundAgentId: "writer",
+				allowedProjects: null,
+			} satisfies Extract<DomainActor, { kind: "principal" }>["principal"];
+			return domainCall(handle, "memory.saveAggregate", {
+				...header("writer", "alpha"),
+				requestId,
+				actor: { kind: "principal", principal },
+				input: {
+					id: requestId,
+					query: "When is the launch?",
+					key: "launch-answer",
+					contentHash: "launch-answer-hash",
+					normalizedContent: "the launch is on tuesday",
+					input: { content: "The launch is on Tuesday", visibility: "private" },
+					sourceUses: [{ sourceKind: "ontology_claim", sourceId: "launch-claim", sourcePath: null }],
+					scope: { principal, now, requestedReach: { kind: "own", agentId: "writer" }, projects: ["alpha"] },
+					author: { userId: authorId, credential: `token:${principal.credential.id}` },
+				},
+			});
+		};
+		expect(() => save("forged-author", "token-user", "someone-else")).toThrow("AUTHORITY_CHANGED");
+		expect(save("first-answer", "token-user")).toMatchObject({
+			saved: true,
+			deduplicated: false,
+			memory: { id: "first-answer" },
+		});
+		expect(save("retry-answer", null)).toMatchObject({
+			saved: true,
+			deduplicated: true,
+			memory: { id: "first-answer" },
+		});
+		expect(
+			db.prepare("SELECT author_user_id, visibility FROM memories WHERE source_type='aggregate-recall'").all(),
+		).toEqual([{ author_user_id: "token-user", visibility: "private" }]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("session lineage preserves candidate rank and accumulates hits and feedback once per receipt", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
@@ -417,6 +475,49 @@ test("only the matching fenced agent purge can admit transcript erasure", () => 
 		expect(db.prepare("SELECT agent_id FROM session_transcripts ORDER BY agent_id").all()).toEqual([
 			{ agent_id: "neighbor" },
 			{ agent_id: "writer" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
+test.each(["token", "api_key"] as const)("compaction stores a legacy %s's attribution", (kind) => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO api_keys(id,prefix,name,key_hash,role,scope_json,permissions_json,agent_id,created_at)
+			VALUES ('writer-key','writer','Writer','hash','agent','{"agent":"writer","user":"token-user"}','["remember"]','writer',?)`).run(
+			now,
+		);
+		const commit = (requestId: string, userId: string) =>
+			domainCall(handle, "memory.commitCompaction", {
+				...header("writer", "alpha", "shared"),
+				requestId,
+				actor: {
+					kind: "principal",
+					principal: {
+						kind: "legacy",
+						credential: { kind, id: "writer-key" },
+						...(kind === "token" ? { authorUserId: "token-user" } : {}),
+						role: "agent",
+						permissions: ["remember"],
+						boundAgentId: "writer",
+						allowedProjects: null,
+					},
+				},
+				input: {
+					input: {
+						summaryId: requestId,
+						summary: "Committed compaction evidence.",
+						harness: "test",
+						author: { userId, credential: `${kind}:writer-key` },
+					},
+				},
+			});
+		expect(() => commit("forged", "someone-else")).toThrow("AUTHORITY_CHANGED");
+		expect(commit("summary", "token-user")).toBe(true);
+		expect(db.prepare("SELECT id,author_user_id FROM memories").all()).toEqual([
+			{ id: "summary", author_user_id: "token-user" },
 		]);
 	} finally {
 		handle.close();

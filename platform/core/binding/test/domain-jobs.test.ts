@@ -710,6 +710,54 @@ test("expired prospective hint leases cannot settle after reallocation", () => {
 	}
 });
 
+test("document admission stores a legacy token's attribution and refuses another author", () => {
+	const handle = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const legacy = {
+			kind: "legacy",
+			credential: { kind: "token", id: "document-token" },
+			authorUserId: "token-user",
+			role: "agent",
+			permissions: ["documents", "recall", "remember"],
+			boundAgentId: scope.agentId,
+			allowedProjects: null,
+		} satisfies IsolationPrincipal;
+		const admit = (id: string, userId: string) =>
+			domainCall(handle, "job.admitDocument", {
+				...head,
+				requestId: id,
+				target,
+				actor: { kind: "principal", principal: legacy },
+				input: {
+					input: {
+						id,
+						source: { sourceType: "text", url: null, content: "stored text" },
+						title: null,
+						connectorId: null,
+						contentType: "text/plain",
+						metadataJson: null,
+						author: { userId, credential: "token:document-token" },
+						writeScope: { agentId: scope.agentId, sessionKey: null, sourceId: id },
+						scope: {
+							principal: legacy,
+							now,
+							requestedReach: { kind: "own", agentId: scope.agentId },
+							projects: ["project-a"],
+						},
+						attemptCap: 1,
+					},
+				},
+			});
+		expect(() => admit("forged", "someone-else")).toThrow("AUTHORITY_CHANGED");
+		expect(admit("doc", "token-user")).toMatchObject({ id: "doc", status: "queued" });
+		expect(handle.connection().prepare("SELECT id,author_user_id FROM documents").all()).toEqual([
+			{ id: "doc", author_user_id: "token-user" },
+		]);
+	} finally {
+		handle.close();
+	}
+});
+
 for (const cap of [1, 2, 3]) {
 	test(`document admission and settlement honor the persisted attempt cap ${cap}`, () => {
 		const handle = open(":memory:", { now, networkFilesystem: false });

@@ -901,7 +901,7 @@ fn compaction_witness(
     let scope = permit.scope()?;
     let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
     if !actor.local()
-        && (input.author.user_id.as_deref() != actor.user_id()
+        && (input.author.user_id.as_deref() != actor.write_author_user_id()
             || input.author.credential != actor.credential())
     {
         return Err(Error::AuthorityChanged);
