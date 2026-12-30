@@ -31,7 +31,6 @@ import {
 	readTranscriptMetadata,
 	readTranscriptPrefix,
 	transcriptFilledSql,
-	transcriptRangeSql,
 	transcriptReadableSql,
 	isTranscriptReadDb,
 	type TranscriptReadPin,

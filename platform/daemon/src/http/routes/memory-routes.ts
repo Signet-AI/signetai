@@ -23,7 +23,7 @@ import { type AgentRosterReadPolicy, applyRecallScoreThreshold, redactCredential
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { readPendingResponse } from "../../db/integrity/read-pending";
 import { ensureAgentRegistered, getAgentScope, resolveDaemonAgentId } from "../../agents/identity/agent-id";
-import { resolveHookReadScope, resolvePrincipalReadScope } from "../hooks/read-scope";
+import { resolveHookReadScope } from "../hooks/read-scope";
 import {
 	aggregateRecall,
 	parseAggregateRecallBudget,
@@ -35,12 +35,11 @@ import {
 	type ConcurrencyAdmission,
 	createConcurrencyAdmission,
 } from "../../runtime/concurrency/admission";
-import { normalizeAndHashContent } from "../../recall/text/content-normalization";
 import { getDatabaseIntegrityStatus } from "../../db/integrity/integrity";
-import { getDbAccessor, prepareTypedStatement, type ReadDb, runWriteTxAsync } from "../../db/owner/accessor";
+import { getDbAccessor } from "../../db/owner/accessor";
 import { requireWriteAuthor } from "../../auth/audit-owner";
 import type { DbOwnerClient } from "../../db/owner/client";
-import { DB_OWNER_MAX_WORK_UNITS, type DbOwnerParameter, type DbOwnerStatement } from "../../db/owner/protocol";
+import { type DbOwnerParameter, type DbOwnerStatement } from "../../db/owner/protocol";
 import { hybridRecallResponseThroughDbOwner, hybridRecallThroughDbOwner } from "../../db/owner/recall";
 import { dbOwnerQuery, dbOwnerRedactedQuery, getDbOwner } from "../../db/owner/runtime";
 import { contentRead, type ContentReadAnswer } from "../../recall/scope/content-read";
@@ -94,7 +93,6 @@ import {
 	authModifyLimiter,
 	authRecallLlmLimiter,
 	embeddingTrackerHandle,
-	PROJECTION_ERROR_TTL_MS,
 } from "./state";
 
 import {

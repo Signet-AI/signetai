@@ -10,7 +10,6 @@ import { resolveAgentId, resolveDaemonAgentId } from "../../agents/identity/agen
 import { requirePermission } from "../../auth";
 import { getDbAccessor, getDbAccessorPath } from "../../db/owner/accessor";
 import { getDbOwner } from "../../db/owner/runtime";
-import { resolveHookReadScope } from "../hooks/read-scope";
 import { walkImpact } from "../../ontology/graph/impact";
 import { expandKnowledgeGraphViaOwner } from "../../recall/graph/knowledge-expansion";
 import {

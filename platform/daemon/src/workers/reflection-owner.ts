@@ -2,7 +2,6 @@ import { compartmentFor, type IsolationPrincipal } from "@signet/core-binding";
 
 import { getDbOwner, dbOwnerQuery, ownerStatement } from "../db/owner/runtime";
 import { z } from "zod";
-import { ownerReadAll } from "../db/owner/sql";
 import type { ReflectionSourceContext } from "./reflection";
 import type { WriteAuthor } from "../auth/audit-owner";
 import type { ReadDb, WriteDb } from "../db/owner/accessor";

@@ -5,8 +5,6 @@ import { resolveKnowledgeReadScope } from "./read-scope";
 import type { Context, Hono } from "hono";
 import { requirePermission } from "../../auth";
 import { getDbAccessor } from "../../db/owner/accessor";
-import { audienceSubjectFromPrincipal, resolveReadScope } from "../../recall/scope/read-scope";
-import type { Principal } from "../../auth/principal";
 import { listEntityAliases } from "../../ontology/graph/knowledge-graph";
 import { getInferenceProviderOrNull } from "../../inference/router/llm";
 import { graphWriteCaps, loadMemoryConfig } from "../../config/memory-config";

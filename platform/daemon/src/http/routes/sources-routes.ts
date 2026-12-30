@@ -32,7 +32,7 @@ import type { Context, Hono } from "hono";
 import { resolveDaemonAgentId } from "../../agents/identity/agent-id";
 import { type Permission, requirePermission } from "../../auth";
 import { getPeerAddress } from "../../auth/middleware";
-import { type dbOwnerQuery, dbOwnerSourceEvidenceEligibility } from "../../db/owner/runtime";
+import { dbOwnerSourceEvidenceEligibility } from "../../db/owner/runtime";
 import { type ImportExtractionOutcome, readImportedSourceOutcome } from "../../sources/lifecycle/imported-outcome";
 import { logger } from "../../runtime/logging/logger";
 import {

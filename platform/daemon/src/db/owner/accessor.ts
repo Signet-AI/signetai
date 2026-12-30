@@ -32,14 +32,7 @@ import {
 	unlink as unlinkAsync,
 	writeFile as writeFileAsync,
 } from "node:fs/promises";
-import {
-	open,
-	openConnection,
-	type Connection,
-	type Status,
-	LATEST_SCHEMA_VERSION,
-	type MigrationProgress,
-} from "@signet/core-binding";
+import { open, openConnection, type Connection, type Status, type MigrationProgress } from "@signet/core-binding";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {

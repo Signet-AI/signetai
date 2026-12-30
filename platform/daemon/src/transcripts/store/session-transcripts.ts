@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 import { dirname, join } from "node:path";
-import { attempt, resolveWorkspaceLayout, redactCredentials } from "@signet/core";
+import { resolveWorkspaceLayout, redactCredentials } from "@signet/core";
 import { finishDeletionPass, recordDeletionFailure } from "./deletion-failures";
 import { FENCE_HASHES, FENCE_REWIND } from "../content/deletion-fence";
 import type { DeletionFenceStep } from "../content/compute";
@@ -76,7 +76,6 @@ import {
 	turnContentDigest,
 	transcriptTextToTurns,
 } from "./jsonl";
-import { normalizeSessionTranscript, withoutLineBreaks } from "./normalization";
 import { decodeEvidenceTurns, evidenceTurns, type EvidenceTurn } from "./evidence-turns";
 import { oversizedTranscript } from "../capture/client-file";
 import type { LaterTurn } from "./later-turns";

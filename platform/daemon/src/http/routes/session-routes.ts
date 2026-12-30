@@ -2,7 +2,6 @@ import { isAgentWriteFenced } from "../../agents/identity/removal";
 import { isolationPrincipal } from "../../auth/principal";
 import { readPointerMiddleware } from "../../recall/scope/pointers";
 import type { Hono } from "hono";
-import { resolveAgentId } from "../../agents/identity/agent-id.js";
 import { parentSessionKeyFromOpenClaw } from "../../agents/cross-agent/subagent-context";
 import { requirePermission, requirePermissionWithRateLimit } from "../../auth";
 
@@ -15,7 +14,6 @@ import type { TranscriptRow } from "@signet/core-binding";
 import { contentRead } from "../../recall/scope/content-read";
 import { scopeReader, type ReadScope } from "../../recall/scope/read-scope";
 import { resolveRouteReadScope } from "./read-scope";
-import { getDbAccessor } from "../../db/owner/accessor.js";
 import { jsonBody } from "../server/request-body";
 import { reportReadResult } from "../server/request-read";
 import {
