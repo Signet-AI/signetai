@@ -1,8 +1,12 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { OpenClawConnector } from "@signet/connector-openclaw";
 import {
 	hasExistingLegacyWorkspaceState,
 	hasExistingWorkspaceState,
 	resolveWorkspaceLayout,
+	updateYamlText,
 	WORKSPACE_LAYOUT_V2,
 } from "@signet/core";
 import type { SetupDetection } from "../lib/setup-detection.js";
@@ -234,6 +238,18 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function readRecord(value: unknown): Record<string, unknown> {
 	return isRecord(value) ? value : {};
+}
+
+export function writeExistingManifest(
+	basePath: string,
+	current: Record<string, unknown>,
+	desired: Record<string, unknown>,
+): void {
+	if (isDeepStrictEqual(current, desired)) return;
+	const path = join(basePath, "agent.yaml");
+	const { text, commentsLost } = updateYamlText(readFileSync(path, "utf-8"), desired);
+	writeFileSync(path, text);
+	if (commentsLost) console.log(chalk.yellow("  ⚠ Some comments in agent.yaml could not be kept"));
 }
 
 export function readString(value: unknown): string | null {

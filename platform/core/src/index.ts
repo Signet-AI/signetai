@@ -621,6 +621,7 @@ export {
 	parseYamlDocument,
 	stringifyYamlDocument,
 	yamlProblemAt,
+	updateYamlText,
 	type YamlConfigEditor,
 } from "./yaml";
 export {

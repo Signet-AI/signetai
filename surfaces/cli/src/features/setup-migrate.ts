@@ -37,6 +37,7 @@ import {
 	readHarnesses,
 	readRecord,
 	readString,
+	writeExistingManifest,
 } from "./setup-shared.js";
 import { withSetupPrompt } from "./setup-terminal.js";
 import { installGitignore } from "./sync.js";
@@ -144,7 +145,8 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 						...readRecord(settings.memory),
 					},
 				};
-		writeFileSync(join(basePath, "agent.yaml"), formatYaml(config));
+		if (detection.agentYaml) writeExistingManifest(basePath, existing, config);
+		else writeFileSync(join(basePath, "agent.yaml"), formatYaml(config));
 
 		writeSetupCorePluginRegistry(basePath, { signetSecretsEnabled, graphiqEnabled });
 		if (graphiqEnabled) {
