@@ -126,10 +126,16 @@ const member = (projects: string[] | null = null): ReaderInput => ({
 	now,
 });
 
-function search(handle: CoreHandle, query: string, reader: ReaderInput = local(), limit = 20) {
+function search(
+	handle: CoreHandle,
+	query: string,
+	reader: ReaderInput = local(),
+	limit = 20,
+	{ only = null, except = null }: { readonly only?: string | null; readonly except?: string | null } = {},
+) {
 	const answer = isolationCall(handle, "content.read", {
 		reader,
-		read: { op: "transcripts", mode: "search", sessionKey: null, query, excludeSessionKey: null, limit },
+		read: { op: "transcripts", mode: "search", sessionKey: only, query, excludeSessionKey: except, limit },
 	});
 	if (answer.op !== "transcripts" || answer.result.mode !== "search") throw new Error("Wrong answer mode");
 	return answer.result.hits.map(({ transcript, rank, excerpt }) => ({
@@ -1147,15 +1153,19 @@ describe("life cycle", () => {
 		}
 	});
 
-	test("unindexed text above the scan limit is reported as pending, only to readers of that scope", () => {
+	test("unindexed text above the scan limit is reported as pending, only to searches it belongs to", () => {
 		const f = fixture();
 		try {
 			storeRows(f, at("small", "bob"), "User: zephyrine");
+			storeRows(f, at("other"), "User: zephyrine");
 			storeRows(f, at("huge"), `User: ${"lorem ipsum ".repeat(1_500_000)}zephyrine`);
 			expect(() => search(f.handle, "zephyrine")).toThrow("fts_shard_repair_pending");
+			expect(() => search(f.handle, "zephyrine", local(), 20, { only: "huge" })).toThrow("fts_shard_repair_pending");
+			expect(keys(search(f.handle, "zephyrine", local(), 20, { only: "other" }))).toEqual(["other"]);
+			expect(keys(search(f.handle, "zephyrine", local(), 20, { except: "huge" }))).toEqual(["other"]);
 			expect(keys(search(f.handle, "zephyrine", local("bob")))).toEqual(["small"]);
 			drain(f.db);
-			expect(keys(search(f.handle, "zephyrine"))).toEqual(["huge"]);
+			expect(keys(search(f.handle, "zephyrine"))).toEqual(["huge", "other"]);
 		} finally {
 			f.handle.close();
 		}

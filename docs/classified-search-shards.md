@@ -173,7 +173,8 @@ Readers do not fail while a session of up to 16 MiB waits for its index work:
 same text and the same tokenizer as the index, so the answer does not change when the
 work is done. The limit is on text only: a turn has at least six bytes, which bounds
 the number of parts. Above that they get `fts_shard_repair_pending` like readers of
-the other bases. A job that
+the other bases. A search that names one session, or leaves one out, counts only the text it
+asks for. A job that
 converts stored sessions to rows must wait for the index to drain before it takes the
 next session, so that a normal workspace does not reach this limit.
 
@@ -187,6 +188,9 @@ saturation and length damping are applied once, with the length of the session, 
 a whole text. The excerpt comes from the best part. FTS5 does not report a term frequency to SQL, so `signet-core-sqlite/src/phrase_counts.rs`
 registers an FTS5 function that does. One query per partition asks for all words of a
 prompt at once.
+
+Recall matches the text of a stored transcript copy, not its path: path words such as `transcript`
+matched every session.
 
 Common words match most turns, and recall runs for every prompt, so the search must not
 do any work per match that reads the turn or its session:

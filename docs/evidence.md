@@ -93,9 +93,10 @@ statement, so "complete" covers the index. This holds only for statements of at 
 the background journal. A search stops finding removed words at once, but their terms, never the
 text, stay in FTS5 segments until the next maintenance cycle merges them away: 30 minutes by
 default plus the merge, longer under system pressure, and for as long as autonomous maintenance is
-off or frozen. After that no segment holds them. The older index of whole-text sessions,
-`session_transcripts_fts`, has no such step and keeps its terms until FTS5 happens to merge that
-segment. Freed pages are not overwritten in either case (`secure_delete` is off).
+off or frozen. After that no segment holds them. The older indexes of whole-text sessions
+and of artifacts, `session_transcripts_fts` and `memory_artifacts_fts`, have no such step and keep
+their terms until FTS5 happens to merge that segment. This includes text that moved to turn rows.
+Freed pages are not overwritten in either case (`secure_delete` is off).
 
 ## Dependency history belongs to triggers
 

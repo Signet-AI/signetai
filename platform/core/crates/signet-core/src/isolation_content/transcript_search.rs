@@ -511,6 +511,7 @@ pub(super) fn rank(
     tx: &mut Tx<'_>,
     scope: &ReadScope,
     filter: &ScopePredicate,
+    asked: &ScopePredicate,
     copies: Option<&ScopePredicate>,
     words: &[&str],
 ) -> Result<Vec<Found>> {
@@ -541,7 +542,7 @@ pub(super) fn rank(
         bytes += copies.unstored_bytes as f64;
     }
     let average_bytes = (bytes / sessions.max(1.0)).max(1.0);
-    let mut matches = unindexed(tx, filter, &mut words)?;
+    let mut matches = unindexed(tx, asked, &mut words)?;
     matches.append(&mut turn_parts(tx, &turns, &words)?);
     matches.sort_by_key(|found| found.part);
     matches.dedup_by_key(|found| found.part);

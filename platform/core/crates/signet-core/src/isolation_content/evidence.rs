@@ -1263,7 +1263,11 @@ fn transcripts(
             sql: scoped,
             params: access.params,
         };
-        let mut found = transcript_search::rank(tx, &reader.scope, &filter, None, &words)?;
+        let asked = ScopePredicate {
+            sql: format!("{}{key_sql}{exclude_sql}", filter.sql),
+            params: [&filter.params[..], &keys, &excludes].concat(),
+        };
+        let mut found = transcript_search::rank(tx, &reader.scope, &filter, &asked, None, &words)?;
         if !keys.is_empty() {
             let wanted = heads_with_key(tx, &keys)?;
             found.retain(|found| wanted.contains(&found.head));
@@ -1355,7 +1359,14 @@ fn transcript_fts_candidates(
         .map(|word| transcript_search::tokens(tokenizer.as_mut(), word))
         .collect::<Result<Vec<_>>>()?;
     let wanted: Vec<&str> = words.iter().map(String::as_str).collect();
-    let mut found = transcript_search::rank(tx, &reader.scope, &sessions, Some(&copies), &wanted)?;
+    let mut found = transcript_search::rank(
+        tx,
+        &reader.scope,
+        &sessions,
+        &sessions,
+        Some(&copies),
+        &wanted,
+    )?;
     found.sort_by(|a, b| a.rank.total_cmp(&b.rank).then_with(|| b.head.cmp(&a.head)));
     let by_head: HashMap<i64, &transcript_search::Found> =
         found.iter().map(|found| (found.head, found)).collect();
