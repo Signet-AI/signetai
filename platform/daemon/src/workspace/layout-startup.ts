@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, renameSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { WORKSPACE_LAYOUT_V2, preflightWorkspace, resolveWorkspacePath, resolveWorkspaceLayout } from "@signet/core";
 import type { StartupLock } from "@signet/core-binding";
@@ -30,6 +30,23 @@ function isDaemonProcess(env: NodeJS.ProcessEnv, argv: readonly string[]): boole
 const LOCK_WAIT_MS = 10_000;
 const LOCK_RETRY_MS = 100;
 
+export function waitUntilClosed(
+	path: string,
+	deadline: number,
+	rename = (from: string, to: string): void => renameSync(from, to),
+): void {
+	for (;;) {
+		try {
+			rename(path, path);
+			return;
+		} catch (error) {
+			const open = error instanceof Error && "code" in error && error.code === "EBUSY";
+			if (!open || Date.now() >= deadline) return;
+			Bun.sleepSync(LOCK_RETRY_MS);
+		}
+	}
+}
+
 export function runWorkspaceLayoutStartup(
 	env: NodeJS.ProcessEnv = process.env,
 	argv: readonly string[] = process.argv,
@@ -57,7 +74,11 @@ export function runWorkspaceLayoutStartup(
 		const deadline = Date.now() + lockWaitMs;
 		for (;;) {
 			lock = acquireWorkspaceStartupLock(root);
-			if (lock !== null) return { layout: upgradeWorkspaceLayout(root), lock };
+			if (lock !== null) {
+				if (process.platform === "win32")
+					waitUntilClosed(resolveWorkspaceLayout(root).database, Date.now() + lockWaitMs);
+				return { layout: upgradeWorkspaceLayout(root), lock };
+			}
 			if (Date.now() >= deadline)
 				return unlocked({ status: "skipped", reason: "another daemon holds the workspace lock" });
 			Bun.sleepSync(LOCK_RETRY_MS);
