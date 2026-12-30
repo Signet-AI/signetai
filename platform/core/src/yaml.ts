@@ -13,7 +13,9 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import YAML from "yaml";
+import { attempt } from "./attempt";
 export function parseSimpleYaml(text: string): Record<string, unknown> {
 	try {
 		const parsed = YAML.parse(text);
@@ -79,6 +81,35 @@ export function formatYaml(obj: Record<string, unknown>, _indent = 0): string {
 		indent: 2,
 		simpleKeys: true,
 	});
+}
+
+function setDifferences(document: YAML.Document, path: readonly string[], current: unknown, desired: unknown): void {
+	if (isDeepStrictEqual(current, desired)) return;
+	if (isYamlRecord(current) && isYamlRecord(desired)) {
+		for (const [key, value] of Object.entries(desired)) setDifferences(document, [...path, key], current[key], value);
+	} else {
+		document.setIn(path, desired);
+	}
+}
+
+function countYamlComments(text: string): number {
+	return [...new YAML.Lexer().lex(text)].filter((token) => token.startsWith("#")).length;
+}
+
+export function updateYamlText(
+	text: string,
+	desired: Record<string, unknown>,
+): { readonly text: string; readonly commentsLost: boolean } {
+	const rewritten = formatYaml(desired);
+	const edited = attempt(() => {
+		const document = YAML.parseDocument(text, { prettyErrors: false });
+		setDifferences(document, [], parseRuntimeYaml(text), desired);
+		const printed = document.toString({ lineWidth: 0 });
+		const next = text.includes("\r\n") ? printed.replace(/\r?\n/g, "\r\n") : printed;
+		return isDeepStrictEqual(parseRuntimeYaml(next), parseRuntimeYaml(rewritten)) ? next : undefined;
+	});
+	const next = edited ?? rewritten;
+	return { text: next, commentsLost: countYamlComments(next) < countYamlComments(text) };
 }
 
 export interface YamlConfigEditor {

@@ -2,6 +2,8 @@ import "../../../../tests/support/connector-safety.js";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+	statSync,
+	chmodSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -752,6 +754,83 @@ describe("settings that were not given", () => {
 		await headless();
 		expect(manifest()).toMatchObject(original);
 		expect(started).toEqual([]);
+	});
+
+	const written = [
+		"# why this workspace exists",
+		"name: Original # keep the name",
+		"x-mine:",
+		"  # nothing in Signet reads this",
+		"  note: a long value that a printer would fold onto a second line if it were allowed to wrap at eighty columns",
+		"harnesses:",
+		"  - pi",
+		"capabilities:",
+		"  identity:",
+		"    mode: managed",
+		"memory:",
+		"  # tuned by hand",
+		"  session_budget: 10",
+		"",
+	].join("\r\n");
+	const own = () => readdirSync(workspace).filter((entry) => entry.startsWith("agent.yaml"));
+	const edits: readonly [string, Branch, SetupWizardOptions][] = [
+		["installed", "installed", { enableDreaming: true, harness: ["codex"] }],
+		["adopted", "fresh", { harness: ["codex"] }],
+	];
+	for (const [name, branch, options] of edits) {
+		const prepare = () => {
+			branches[branch]();
+			writeFileSync(join(workspace, "agent.yaml"), written);
+		};
+
+		it(`keeps comments, order, unknown keys and line endings in an ${name} manifest`, async () => {
+			prepare();
+			chmodSync(join(workspace, "agent.yaml"), 0o660);
+			await headless(options);
+			const text = readFileSync(join(workspace, "agent.yaml"), "utf8");
+			const added = new Set(written.split("\r\n"));
+			expect(text.split("\r\n").filter((line) => added.has(line))).toEqual(written.split("\r\n"));
+			expect(text.replaceAll("\r\n", "")).not.toContain("\n");
+			expect(manifest().harnesses).toEqual(name === "adopted" ? ["pi", "codex"] : ["pi"]);
+			if (name === "installed") expect(manifest().memory).toMatchObject({ dreaming: { enabled: true } });
+			expect(statSync(join(workspace, "agent.yaml")).mode & 0o777).toBe(0o660);
+			expect(own()).toEqual(["agent.yaml"]);
+		});
+
+		it.skipIf(process.getuid?.() === 0)(`leaves a read-only ${name} manifest alone`, async () => {
+			prepare();
+			chmodSync(join(workspace, "agent.yaml"), 0o400);
+			await headless(options).then(
+				() => {
+					throw new Error("setup did not refuse the write");
+				},
+				() => {},
+			);
+			expect(readFileSync(join(workspace, "agent.yaml"), "utf8")).toBe(written);
+			expect(own()).toEqual(["agent.yaml"]);
+			expect(started).toEqual([]);
+		});
+	}
+
+	it("keeps an inherited merge value and says comments were lost", async () => {
+		branches.fresh();
+		writeFileSync(
+			join(workspace, "agent.yaml"),
+			"%YAML 1.1\n---\n# note\ndefaults: &d {dreaming: {enabled: false, interval: 91}}\nmemory: {<<: *d}\n",
+		);
+		const printed = spyOn(console, "log");
+		try {
+			await headless({ enableDreaming: true });
+			expect(
+				printed.mock.calls
+					.flat()
+					.join("\n")
+					.match(/Some comments in agent.yaml could not be kept/g),
+			).toHaveLength(1);
+		} finally {
+			printed.mockRestore();
+		}
+		expect(manifest().memory).toMatchObject({ dreaming: { enabled: true, interval: 91 } });
 	});
 
 	it("are not guessed from a manifest that cannot be read", async () => {

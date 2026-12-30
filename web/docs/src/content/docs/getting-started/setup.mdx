@@ -159,7 +159,9 @@ signet setup --non-interactive --harness codex
 
 Besides `--harness`, it applies `--identity-mode`, `--enable-dreaming`, `--disable-signet-secrets`, `--with-graphiq`, and `--disable-graphiq`. Your other settings stay as they are. Change the agent name, providers, and other settings in the dashboard or in [`agent.yaml`](/configuration/).
 
-Setup refuses any other setting flag, names it, and changes nothing. The same applies to a directory that has an `agent.yaml` but no database yet. A directory with identity files and no `agent.yaml` still accepts them.
+Setup refuses any other setting flag, names it, and changes nothing. The same applies to a directory that has an `agent.yaml` but no database yet. A directory with identity files and no `agent.yaml` also accepts the name, description, identity preset, deployment, network, remote URL, embedding, and extraction flags.
+
+When setup edits an existing `agent.yaml` in place, it keeps comments, key order, unknown keys, and line endings; indentation and spacing may be normalized. Comments inside a list that setup changes, such as `harnesses`, are not kept. Files that use anchors, merge keys, or several documents may be rewritten in full. A full rewrite drops comments and uses LF line endings. Setup says when comments could not be kept.
 
 ### Organization setup
 
