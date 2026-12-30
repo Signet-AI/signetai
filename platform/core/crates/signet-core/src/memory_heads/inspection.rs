@@ -17,6 +17,7 @@ use crate::read_scope::{ScopeColumns, read_scope_sql};
 use crate::{Error, Params, Result, Value};
 
 use super::evidence::{Cache, quote_valid, source_id_candidates, trim};
+use super::quotes::stored_support;
 
 const MAX_FILE_BYTES: usize = 262144;
 const MAX_INSPECT_ENTRIES: usize = 1600;
@@ -207,13 +208,6 @@ fn authored_readable(tx: &mut Tx<'_>, agent: &str, scope: &ReadScope) -> Result<
         .is_empty())
 }
 
-fn support_ref(item: &Json) -> &str {
-    item.get("source_ref")
-        .and_then(Json::as_str)
-        .or_else(|| item.get("sourceRef").and_then(Json::as_str))
-        .unwrap_or_default()
-}
-
 fn body(
     tx: &mut Tx<'_>,
     agent: &str,
@@ -255,7 +249,7 @@ fn body(
             let Some(items) = rows
                 .value(i, "support")
                 .and_then(Value::as_str)
-                .and_then(|s| serde_json::from_str::<Vec<Json>>(s).ok())
+                .and_then(stored_support)
             else {
                 continue;
             };
@@ -263,7 +257,7 @@ fn body(
                 continue;
             }
             for item in &items {
-                if let Some((kind, source)) = support_ref(item).split_once(':')
+                if let Some((kind, source)) = item.source_ref.split_once(':')
                     && matches!(kind, "memory" | "artifact" | "transcript" | "summary")
                 {
                     dependencies.extend(
@@ -275,8 +269,7 @@ fn body(
             }
             let mut valid = true;
             for item in &items {
-                let quote = item.get("quote").and_then(Json::as_str).unwrap_or_default();
-                if quote_valid(tx, agent, scope, support_ref(item), quote, &mut cache)?
+                if quote_valid(tx, agent, scope, &item.source_ref, &item.quote, &mut cache)?
                     != Some(true)
                 {
                     valid = false;
