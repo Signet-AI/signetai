@@ -283,6 +283,10 @@ Return one source, its stats, and its health diagnostics.
 }
 ```
 
+`purge.orphanChunks` counts chunks whose artifact is gone. When
+`purge.orphanChunksIsMinimum` is `true`, the source was too large to count them
+all and the real number can be higher.
+
 The first matching row applies:
 
 | `health.status` | When |
