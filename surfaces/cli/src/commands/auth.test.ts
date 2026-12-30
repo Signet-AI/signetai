@@ -1,11 +1,15 @@
 import "../../../../tests/support/connector-safety.js";
 import { afterEach, expect, test, spyOn } from "bun:test";
 import { Command } from "commander";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { tmpdir } from "node:os";
 import { LoginStore } from "../../../../libs/sdk/src/node.js";
 import { registerOrganizationTarget } from "../lib/organization-target.js";
+import * as inquirer from "@inquirer/prompts";
+import * as prompts from "../lib/prompts.js";
+import { inTerminal } from "../lib/test-support/pty.js";
 import { registerAuthCommands } from "./auth.js";
 import { reserveClosedPort } from "../../../../tests/support/reserve-port";
 
@@ -571,3 +575,154 @@ test("auth sso unlink sends the password from stdin and link refuses without a b
 		server.stop(true);
 	}
 }, 60_000);
+
+for (const [kind, ask] of [
+	["confirm", () => prompts.confirm({ message: "?" })],
+	["input", () => prompts.input({ message: "?" })],
+	["password", () => prompts.password({ message: "?" })],
+	["select", () => prompts.select({ message: "?", choices: [] })],
+] as const) {
+	test(`a ${kind} prompt closed with Ctrl-C is a cancellation`, async () => {
+		const closed = new Error("User force closed the prompt with SIGINT");
+		closed.name = "ExitPromptError";
+		const prompt = spyOn(inquirer, kind).mockRejectedValue(closed);
+		try {
+			await expect(ask()).rejects.toMatchObject({ code: "canceled" });
+		} finally {
+			prompt.mockRestore();
+		}
+	});
+}
+
+for (const { args, marker } of [
+	{ args: ["auth", "password"], marker: "Current password" },
+	{ args: ["auth", "password", "--json"], marker: "Current password" },
+	{ args: ["secret", "put", "NAME"], marker: "Enter value for" },
+	{ args: ["workspace", "set"], marker: "Select a workspace path" },
+	{ args: ["remote", "enable"], marker: "personal workspace" },
+	{ args: ["desktop", "install"], marker: "bun upgrade" },
+	{ args: ["setup"], marker: "How would you like" },
+	{ args: ["import", "evidence.txt", "--as-evidence", "--agent", "a", "--url"], marker: "Which classification" },
+]) {
+	test.skipIf(process.platform === "win32")(
+		`Ctrl-C at the prompt of signet ${args.join(" ")} cancels with 130`,
+		async () => {
+			const home = await mkdtemp(join(tmpdir(), "signet-cancel-"));
+			homes.push(home);
+			const bin = join(home, "bin");
+			await mkdir(bin);
+			await writeFile(join(bin, "bun"), "#!/bin/sh\necho 1.3.14\n");
+			await chmod(join(bin, "bun"), 0o755);
+			await writeFile(join(home, "evidence.txt"), "a note\n");
+			const writes: string[] = [];
+			const daemon = Bun.serve({
+				port: 0,
+				hostname: "127.0.0.1",
+				fetch: (request) => {
+					if (request.method === "HEAD") return new Response();
+					if (request.method !== "GET") writes.push(`${request.method} ${new URL(request.url).pathname}`);
+					return Response.json(request.url.endsWith("/api/classifications") ? [] : { mode: "local" });
+				},
+			});
+			try {
+				const command = [process.execPath, join(import.meta.dir, "../cli.ts"), ...args];
+				if (args.at(-1) === "--url") command.push(daemon.url.origin);
+				const child = Bun.spawn(inTerminal(command, { cols: 120, rows: 40, interruptAt: marker }), {
+					cwd: home,
+					env: {
+						PATH: args[0] === "desktop" ? `${bin}:${process.env.PATH}` : process.env.PATH,
+						HOME: home,
+						TERM: "xterm",
+						SIGNET_PATH: join(home, "workspace"),
+						SIGNET_DAEMON_URL: daemon.url.origin,
+						SIGNET_TELEMETRY_OPTOUT: "1",
+						...(args[0] === "import" ? { SIGNET_API_KEY: "fixture-key" } : {}),
+					},
+					stdout: "pipe",
+					timeout: 100_000,
+				});
+				const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+
+				const lines = stripVTControlCharacters(output).split(/\r?\n|\r/);
+				const results = lines.filter((line) =>
+					args.includes("--json") ? line.startsWith("{") : /canceled/i.test(line),
+				);
+				expect(results).toHaveLength(1);
+				if (args.includes("--json")) expect(JSON.parse(results[0] ?? "")).toMatchObject({ reason: "canceled" });
+				expect(output).not.toContain("force closed");
+				expect(output).not.toContain("failed");
+				expect(code).toBe(130);
+				expect(writes).toEqual([]);
+			} finally {
+				await daemon.stop(true);
+			}
+		},
+		110_000,
+	);
+}
+
+test.skipIf(process.platform === "win32")(
+	"Ctrl-C at the onboarding question keeps the login and exits 130",
+	async () => {
+		const home = await mkdtemp(join(tmpdir(), "signet-onboard-cancel-"));
+		homes.push(home);
+		await mkdir(join(home, ".claude"));
+		await writeFile(join(home, ".claude", "settings.json"), "{}");
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request) {
+				const path = new URL(request.url).pathname;
+				if (request.method === "HEAD") return new Response();
+				if (path.endsWith("/start"))
+					return Response.json({
+						deviceCode: "private-device-code",
+						userCode: "ABCD-EFGH",
+						verificationUriComplete: new URL("/approve", request.url).href,
+						interval: 0,
+						expiresIn: 60,
+					});
+				if (path.endsWith("/token"))
+					return Response.json({
+						accessToken: "fixture-access",
+						refreshToken: "fixture-refresh",
+						accessExpiresAt: new Date(Date.now() + 60000).toISOString(),
+						refreshExpiresAt: new Date(Date.now() + 120000).toISOString(),
+					});
+				return Response.json({ mode: "team", agents: { defaultRead: "a", defaultWrite: "a" } });
+			},
+		});
+		try {
+			const command = [process.execPath, join(import.meta.dir, "../cli.ts"), "login", "--device-code"];
+			const child = Bun.spawn(inTerminal(command, { cols: 120, rows: 40, interruptAt: "Connect claude-code " }), {
+				env: {
+					PATH: process.env.PATH,
+					HOME: home,
+					TERM: "xterm",
+					SIGNET_PATH: join(home, "workspace"),
+					SIGNET_DAEMON_URL: server.url.origin,
+					SIGNET_KEYRING_NATIVE_MODULE_PATH: join(home, "no-keyring"),
+					SIGNET_TELEMETRY_OPTOUT: "1",
+				},
+				stdout: "pipe",
+				timeout: 100_000,
+			});
+			const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+			const lines = stripVTControlCharacters(output).split(/\r?\n|\r/);
+
+			expect(lines.filter((line) => /canceled|cancelled|no further harnesses/i.test(line))).toEqual([
+				expect.stringContaining("Login saved; no further harnesses were changed"),
+			]);
+			expect(code).toBe(130);
+			const keyring = {
+				get: async () => ({ state: "unsupported" as const }),
+				set: async () => ({ state: "unsupported" as const }),
+			};
+			const stored = await new LoginStore(server.url.origin, { env: { HOME: home }, keyring }).load();
+			expect(stored?.credential.refreshToken).toBe("fixture-refresh");
+		} finally {
+			server.stop(true);
+		}
+	},
+	110_000,
+);
