@@ -1,11 +1,9 @@
 import { openOfflineCoreHost, offlineCoreOptions } from "./lib/offline-core";
-import {
-	acquireSingleInstanceLock,
-	releaseSingleInstanceLock,
-} from "../../../platform/daemon/src/runtime/service/single-instance-lock";
+import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../tests/support/legacy-startup-lock";
+import { reserveClosedPort } from "../../../tests/support/reserve-port";
 import { expect, test } from "bun:test";
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -139,6 +137,34 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 			expect(existsSync(join(root, ".daemon"))).toBe(false);
 		} finally {
 			chmodSync(memory, 0o700);
+			rmSync(root, { recursive: true, force: true });
+		}
+	},
+);
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+	"a workspace that cannot be locked is not reported as held by another process (#2502)",
+	async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-unlockable-"));
+		const lock = join(root, ".daemon", "daemon.lock");
+		mkdirSync(join(root, "memory"));
+		mkdirSync(join(root, ".daemon"));
+		writeFileSync(lock, "", { mode: 0 });
+		open(join(root, "memory", "memories.db"), { networkFilesystem: false, now }).close();
+		const daemonUrl = process.env.SIGNET_DAEMON_URL;
+		process.env.SIGNET_DAEMON_URL = `http://127.0.0.1:${await reserveClosedPort()}`;
+		try {
+			for (const [access, online] of [
+				["write", "refuse"],
+				["read", "prefer"],
+			] as const)
+				await expect(openOfflineCoreHost(offlineCoreOptions(root, access, online))).rejects.toMatchObject({
+					code: "WORKSPACE_LOCK_UNAVAILABLE",
+					message: expect.stringMatching(/^Signet cannot lock this workspace: .*Permission denied/),
+				});
+		} finally {
+			if (daemonUrl === undefined) delete process.env.SIGNET_DAEMON_URL;
+			else process.env.SIGNET_DAEMON_URL = daemonUrl;
 			rmSync(root, { recursive: true, force: true });
 		}
 	},

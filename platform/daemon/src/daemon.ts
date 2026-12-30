@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { workspaceLayoutStartup } from "./workspace/layout-startup";
+import { workspaceLayoutStartup, workspaceStartupLock } from "./workspace/layout-startup";
 import { admitDaemonStart } from "./runtime/shutdown/start-admission";
 import type { ListenPlan } from "@signet/core";
 import { stopProjectionWorkers } from "./embeddings/vectors/projection-worker-client";
@@ -324,7 +324,7 @@ import {
 import { restoreTranscriptBypasses } from "./transcripts/store/lifecycle";
 import { createTtlEvictionHandler } from "./sessions/ttl-finalizer";
 import { createSingleFlightRunner } from "./runtime/concurrency/single-flight-runner";
-import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "./runtime/service/single-instance-lock";
+import { acquireWorkspaceStartupLock } from "./workspace/startup-lock";
 import { cleanupSourceDeletionTombstones } from "./sources/lifecycle/source-removal";
 import { sourceRuns } from "./sources/lifecycle/source-runs";
 import { startSourceSchedule } from "./sources/lifecycle/source-schedule";
@@ -2272,24 +2272,21 @@ async function main() {
 		logger.info("daemon", "Workspace upgraded in place to layout v2", workspaceLayoutStartup);
 	if (workspaceLayoutStartup.status === "blocked" || workspaceLayoutStartup.status === "skipped")
 		logger.warn("daemon", "Workspace layout upgrade did not run", workspaceLayoutStartup);
-	let lock: ReturnType<typeof acquireSingleInstanceLock>;
+	let lock = workspaceStartupLock;
 	await awaitReplacedDaemon(process.env, isPidAlive, (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
 	try {
-		lock = acquireSingleInstanceLock(join(DAEMON_DIR, "daemon.lock"));
+		lock ??= acquireWorkspaceStartupLock(AGENTS_DIR);
 	} catch (error) {
-		console.error(`Signet cannot start: ${error instanceof Error ? error.message : String(error)}`);
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
+		return refuseStart(error instanceof Error ? error.message : String(error));
 	}
 	if (lock === null) {
-		logger.error("daemon", "Another daemon instance is already running or the lock is unavailable. Exiting.");
+		logger.error("daemon", "Another Signet process is already using this workspace. Exiting.");
 		logger.shutdown(false);
 		process.exitCode = 1;
 		return;
 	}
 	process.on("exit", () => {
-		releaseSingleInstanceLock(lock);
+		lock.release();
 	});
 
 	const previousLifecycle = readDaemonLifecycle(AGENTS_DIR);

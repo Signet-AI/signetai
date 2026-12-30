@@ -6,10 +6,7 @@ import { workspaceSocketPath } from "@signet/core/local-endpoint";
 import { open } from "@signet/core-binding";
 import { Command } from "commander";
 import { LoginStore, type LoginKeyring } from "../../../../libs/sdk/src/node.js";
-import {
-	acquireSingleInstanceLock,
-	releaseSingleInstanceLock,
-} from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
+import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../../tests/support/legacy-startup-lock";
 import { createDaemonClient } from "./daemon.js";
 import { offlineCoreOptions, openOfflineCoreHost } from "./offline-core.js";
 import { writePortableExport } from "./portable-streams.js";
