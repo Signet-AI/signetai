@@ -101,8 +101,8 @@ memory into an existing conversation.
 instructions. A truncated record keeps its full `id`; fetch it with the
 `memory_get` MCP tool or `GET /api/memory/:id`.
 
-A repeated start for the same session returns a minimal response with the stable
-prefix and no memories, until a `clear` or a compaction.
+A repeated start for the same session can return a minimal response with the
+stable prefix and no memories.
 
 When `notifications` is present, its text is also appended to `inject` and
 `dynamicContext`. See
@@ -434,7 +434,7 @@ session-end. A base that does not match the session's stored snapshot returns
 `409 transcript_base_mismatch`. A `turn` upload for a closed session returns
 `409 session_closed`.
 
-An open turn-boundary session closes on its own after 12 hours without a new
+By default, an open turn-boundary session closes after 12 hours without a new
 snapshot.
 
 Repeating a declaration returns the same upload.
@@ -667,7 +667,7 @@ optional.
 { "success": true, "memoryId": "uuid", "contextEpoch": 1, "dedupeDegraded": false }
 ```
 
-`memoryId` is `null` when no summary is saved. `dedupeDegraded` is `true` when
+`memoryId` is set only when the summary is saved. `dedupeDegraded` is `true` when
 earlier memories might not be recalled again. A bypassed session returns
 `{ "success": true, "bypassed": true }` and saves nothing. **Errors:** `400`, `403`, `500`.
 
@@ -772,9 +772,9 @@ instead. For other agents' sessions use
 
 ### GET /api/sessions/:key
 
-Returns one session: the list item shape above for a live session, or the
-[transcript fields](#get-apisessionskeytranscript) without `content` for a
-session with a stored transcript. Any other session returns `404`.
+Returns one session, as the list item shape above or as the
+[transcript fields](#get-apisessionskeytranscript) without `content`. Returns
+`404` when the caller can see no such session.
 
 ### GET /api/sessions/:key/transcript
 

@@ -25,7 +25,7 @@ signet --local org remote-features deny git.sync
 
 Changes take effect immediately. Administrators can see the list from anywhere in **Settings → Instance health**.
 
-An allowed feature works remotely only for an administrator signed in through a device or SSO session, not with an API key.
+An allowed feature works remotely only for a signed-in administrator, not with an API key.
 
 | Feature | What it covers |
 | --- | --- |
@@ -54,7 +54,7 @@ Run this when commands fail, credentials look wrong, or a connector stops workin
 signet doctor --org
 ```
 
-It checks your sign-in, the instance database, the clocks, and the harnesses connected on your machine. Each finding includes a suggested fix, such as `signet connect <harness>` or `signet login`.
+It checks your sign-in, the instance database, the clocks, and the harnesses connected on your machine. Findings can include a suggested fix, such as `signet connect <harness>` or `signet login`.
 
 You need the `diagnostics` permission. In the dashboard, **Settings → Instance health → Diagnostics → Run check** checks only the database and server status.
 
@@ -111,7 +111,7 @@ signet restart --org --wait
 
 Use this when the instance needs a restart and you are not on the server. The daemon must run as a systemd service or Signet's launchd job. Otherwise the command refuses with `supervisor_required`, and you restart it on the server.
 
-You need an administrator device or SSO session, not an API key. In the dashboard, use **Restart** under **Settings → Instance health → Diagnostics**.
+You must be signed in as an administrator, not using an API key. In the dashboard, use **Restart** under **Settings → Instance health → Diagnostics**.
 
 ## Export organization evidence
 

@@ -4,7 +4,7 @@ Signet connector for [OpenCode](https://github.com/anomalyco/opencode).
 
 - Installs the `signet.mjs` plugin in `~/.config/opencode/plugins/`
 - Registers the plugin and Signet's MCP server in your OpenCode configuration
-- Generates `AGENTS.md` from the identity files in your workspace
+- Generates `AGENTS.md` when Signet manages your identity
 - Links your workspace skills
 
 ## Installation

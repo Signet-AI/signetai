@@ -13,7 +13,7 @@ In **Settings → People**, choose **Invite people**. Pick a role and, optionall
 signet org users invite --email bob@example.com --role member --team grp_engineering
 ```
 
-You always get a one-use link to copy. If [email is set up](#set-up-email) and the invitation has an address, Signet also emails a one-use link. The first link used accepts the invitation and ends both.
+You always get a one-use link to copy. With [email](#set-up-email) and a public URL set, Signet also emails one to the invitation's address. The first link used accepts the invitation and ends both.
 
 - Invitations expire after seven days.
 - Set a [public URL](/organization/setup/#run-behind-a-reverse-proxy) first. Without one, the copied link only works on the server itself.
