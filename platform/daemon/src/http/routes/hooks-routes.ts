@@ -154,7 +154,10 @@ import {
 	renewSession,
 } from "../../sessions/tracker.js";
 import { updateTranscriptLifecycle } from "../../transcripts/store/lifecycle";
-import { readTranscriptCaptureJobScopeAsync } from "../../transcripts/store/session-transcripts";
+import {
+	COMPACTION_SESSION_SCOPE_SQL,
+	readTranscriptCaptureJobScopeAsync,
+} from "../../transcripts/store/session-transcripts";
 import { ensureAgentRegistered } from "../../agents/identity/agent-id";
 import { reportSkillInvocation } from "../../transcripts/capture/skill-invocations";
 import { openBoundedSse } from "../server/sse-stream.js";
@@ -1722,12 +1725,22 @@ function registerCompactionComplete(app: Hono): void {
 				return c.json({ error: scopedAgent.error }, 403);
 			}
 			const agentId = scopedAgent.agentId;
-			if (await isAgentWriteFenced(agentId)) return c.json({ error: "agent_write_fenced" }, 409);
 			const compactionBinding = await validateSessionControl(c, body.sessionKey, agentId, {
 				context: "sessionKey",
 				project: parseOptionalString(body.project),
 			});
 			if (!compactionBinding.ok) return c.json({ error: compactionBinding.error }, 403);
+			const principal = c.get("principal");
+			if (!principal) return c.json({ error: "Principal required" }, 403);
+			const owner = await getDbOwnerForAccessor(getDbAccessor());
+			const sessionScope = await ownerReadOne<{ readonly fenced: number; readonly project: string | null }>(
+				owner,
+				COMPACTION_SESSION_SCOPE_SQL,
+				[agentId, body.sessionKey || null],
+				{ operation: "hooks.compaction.scope.read" },
+			);
+			if (sessionScope === null) throw new Error("Compaction scope unavailable");
+			if (sessionScope.fenced === 1) return c.json({ error: "agent_write_fenced" }, 409);
 			const duplicate = claimAutomaticSessionOrSkip(
 				body.sessionKey,
 				runtimePath,
@@ -1749,20 +1762,7 @@ function registerCompactionComplete(app: Hono): void {
 			}
 
 			const now = new Date().toISOString();
-			const principal = c.get("principal");
-			if (!principal) return c.json({ error: "Principal required" }, 403);
-			const accessor = getDbAccessor();
-			const owner = await getDbOwnerForAccessor(accessor);
-			const transcriptRow = body.sessionKey
-				? await ownerReadOne<{ readonly project: string | null }>(
-						owner,
-						"SELECT project FROM session_transcripts WHERE session_key = ? AND agent_id = ?",
-						[body.sessionKey, agentId],
-						{ operation: "hooks.session-transcript.project.read" },
-					)
-				: null;
-			const requestedProject = transcriptRow?.project ?? compactionBinding.project;
-			const scopedProject = resolveWriteProject(c, requestedProject ?? undefined);
+			const scopedProject = resolveWriteProject(c, sessionScope.project ?? compactionBinding.project);
 			if (scopedProject.error !== undefined) {
 				return c.json({ error: scopedProject.error }, 403);
 			}

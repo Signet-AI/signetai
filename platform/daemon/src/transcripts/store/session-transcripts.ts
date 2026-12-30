@@ -1768,6 +1768,10 @@ export async function getStoredSessionTranscriptInfoStrictAsync(
 	);
 }
 
+export const COMPACTION_SESSION_SCOPE_SQL = `SELECT
+	EXISTS (SELECT 1 FROM agent_write_fence WHERE agent_id = ?1) AS fenced,
+	(SELECT project FROM session_transcripts WHERE agent_id = ?1 AND session_key = ?2) AS project`;
+
 export interface StoredSessionRef {
 	readonly sessionKey: string;
 	readonly agentId: string;
