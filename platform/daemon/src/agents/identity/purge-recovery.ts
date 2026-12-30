@@ -97,7 +97,7 @@ async function retireAgentTranscript(
 	}
 }
 
-const projectionPath = z.tuple([z.string().min(1), z.string()]);
+const transcriptPath = z.tuple([z.string().min(1), z.string()]);
 
 async function retireTranscriptFiles(
 	checkpoint: NativePurgeCheckpoint,
@@ -108,15 +108,15 @@ async function retireTranscriptFiles(
 	const basePath = resolveWorkspacePath().path;
 	for (const file of files) {
 		if (file.kind !== "transcript") throw new Error("Invalid transcript purge file kind");
+		const shared = file.key.startsWith("shared-log:");
 		const [path, sessionKey] = file.key.startsWith("canonical:")
 			? [canonicalTranscriptPath(basePath, file.path), null]
-			: file.key.startsWith("shared-log:")
-				? [file.path, null]
-				: projectionPath.parse(JSON.parse(file.path));
+			: transcriptPath.parse(JSON.parse(file.path));
 		const target = resolve(basePath, path.split("#")[0] ?? path);
 		const within = relative(basePath, target);
 		if (!within || within.startsWith("..") || isAbsolute(within))
 			throw new Error("Transcript cleanup target escapes workspace");
+		if (shared && sessionKey !== null && target === canonicalTranscriptPath(basePath, sessionKey)) continue;
 		if (retiredLogs.has(target)) continue;
 		try {
 			await lstat(target);
@@ -133,14 +133,14 @@ async function retireTranscriptFiles(
 					basePath,
 					path: target,
 					agentId: checkpoint.agentId,
-					sessionKey,
+					sessionKey: shared ? null : sessionKey,
 					exactSessionKey: true,
 					generation: checkpoint.generation,
 					checkpoint: resume,
 					maintenance: true,
 				});
 				if (batch.done) {
-					if (sessionKey === null) retiredLogs.add(target);
+					if (shared || sessionKey === null) retiredLogs.add(target);
 					break;
 				}
 				resume = batch.checkpoint;
@@ -189,7 +189,12 @@ async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () =
 			cursor = advanced;
 			const deadline = Date.now() + 60_000;
 			if (phase === "transcripts" && artifacts.length > 0) {
-				const removedArtifacts = await retireTranscriptFiles(checkpoint, artifacts, retiredLogs, shouldStop);
+				const removedArtifacts = await retireTranscriptFiles(
+					checkpoint,
+					artifacts.slice(0, 1),
+					retiredLogs,
+					shouldStop,
+				);
 				if (shouldStop()) return;
 				const finish = "agent.purgeFinish";
 				const ack = purgeWorkerHeader(agentId, 5_000);

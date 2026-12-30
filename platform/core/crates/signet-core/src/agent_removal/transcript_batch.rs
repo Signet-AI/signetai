@@ -23,10 +23,12 @@ enum Position {
     Captures,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Pending {
     rows: usize,
     limit: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_file: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -134,7 +136,7 @@ fn plan_page(
                 files.entry(key.clone()).or_insert_with(|| PurgeArtifact {
                     key,
                     kind: PurgeArtifactKind::Transcript,
-                    path: physical.into(),
+                    path: serde_json::json!([physical, harness]).to_string(),
                 });
                 continue;
             }
@@ -209,7 +211,10 @@ pub(super) fn purge_transcript_batch(
     if acknowledged.is_some() && cursor.pending.is_none() {
         return Err(Error::AuthorityChanged);
     }
-    let limit = cursor.pending.map_or(limit, |pending| pending.limit);
+    let limit = cursor
+        .pending
+        .as_ref()
+        .map_or(limit, |pending| pending.limit);
     let generation = i64::try_from(status.generation).map_err(|_| Error::AuthorityChanged)?;
     let mut turn = RepairTurn::new(tx, i64::from(limit), PURGE_TURN)?;
     if status.cursor.is_none()
@@ -230,7 +235,7 @@ pub(super) fn purge_transcript_batch(
     }
     loop {
         let mut page = select_page(tx, agent, limit.min(TRANSCRIPT_ROWS), &cursor.position)?;
-        if let Some(pending) = cursor.pending {
+        if let Some(pending) = &cursor.pending {
             page.rows.truncate(pending.rows);
         }
         if page.is_empty() {
@@ -259,15 +264,29 @@ pub(super) fn purge_transcript_batch(
             Position::Projections(_) => "memory_artifacts",
             Position::Captures => "transcript_capture_jobs",
         };
-        let plan = plan_page(tx, &status.job_id, generation, table, &page)?;
+        let mut plan = plan_page(tx, &status.job_id, generation, table, &page)?;
+        if let Some(after) = cursor
+            .pending
+            .as_ref()
+            .and_then(|pending| pending.after_file.as_ref())
+        {
+            plan.files.retain(|file| &file.key > after);
+        }
         match acknowledged.take() {
             Some(keys) => {
-                if !keys.iter().eq(plan.files.iter().map(|file| &file.key)) {
+                let Some(last) = keys.last() else {
+                    return Err(Error::AuthorityChanged);
+                };
+                if !keys
+                    .iter()
+                    .eq(plan.files.iter().take(keys.len()).map(|file| &file.key))
+                {
                     return Err(Error::AuthorityChanged);
                 }
                 let shared: Vec<_> = plan
                     .files
                     .iter()
+                    .take(keys.len())
                     .filter(|file| shared_log(&file.key))
                     .map(|file| [&file.key, &file.path])
                     .collect();
@@ -278,11 +297,19 @@ pub(super) fn purge_transcript_batch(
                         Params::Positional(&[status.job_id.as_str().into(),generation.into(),serde_json::json!(shared).to_string().into(),permit.now().into()]),
                     )?;
                 }
+                if keys.len() < plan.files.len() {
+                    let pending = cursor.pending.as_mut().ok_or(Error::AuthorityChanged)?;
+                    pending.after_file = Some(last.clone());
+                    let mut response = progress_cursor(tx, permit, status, &cursor)?;
+                    response.artifacts = plan.files.split_off(keys.len());
+                    return Ok(response);
+                }
             }
             None if !plan.files.is_empty() => {
-                cursor.pending = Some(Pending {
+                cursor.pending.get_or_insert(Pending {
                     rows: page.len(),
                     limit,
+                    after_file: None,
                 });
                 let mut response = progress_cursor(tx, permit, status, &cursor)?;
                 response.artifacts = plan.files;

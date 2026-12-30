@@ -701,7 +701,7 @@ test("agent erasure removes pinned project memories one page at a time and prese
 	}
 });
 
-test("a fenced purge erases multiple transcript rows after one shared file acknowledgement", () => {
+test("a fenced purge acknowledges shared files independently before erasing the transcript page", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
 	try {
 		const db = core.connection();
@@ -712,8 +712,8 @@ test("a fenced purge erases multiple transcript rows after one shared file ackno
 		);
 		for (const key of ["s1", "s2", "s3", "s4"]) {
 			db.prepare(
-				"INSERT INTO session_transcripts(session_key,agent_id,content,created_at,harness) VALUES (?,?,'evidence',?,'claude-code')",
-			).run(key, scope.agentId, now);
+				"INSERT INTO session_transcripts(session_key,agent_id,content,created_at,harness) VALUES (?,?,'evidence',?,?)",
+			).run(key, scope.agentId, now, key === "s3" ? "codex" : "claude-code");
 		}
 		const jobId = "batched-transcript-purge";
 		domainCall(core, "agent.purgeBegin", { ...header, requestId: "admit-batch", input: { jobId, removeRoster: true } });
@@ -727,7 +727,10 @@ test("a fenced purge erases multiple transcript rows after one shared file ackno
 		let progress = next("first-batch", null);
 		for (let i = 0; progress.phase === "fenced" && i < 40; i++) progress = next(`counts-${i}`, progress.cursor);
 		const plan = next("plan-file", progress.cursor);
-		expect(plan.artifacts).toMatchObject([{ kind: "transcript", path: "claude-code" }]);
+		expect(plan.artifacts).toMatchObject([
+			{ kind: "transcript", path: "claude-code" },
+			{ kind: "transcript", path: "codex" },
+		]);
 		expect(
 			db
 				.prepare("SELECT session_key FROM session_transcripts WHERE agent_id=? ORDER BY session_key")
@@ -740,10 +743,15 @@ test("a fenced purge erases multiple transcript rows after one shared file ackno
 				input: { jobId, generation: 1, removedArtifacts },
 			});
 		expect(() => finish("wrong-file", ["not-planned"])).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
-		finish(
-			"file-erased",
-			plan.artifacts.map((item) => item.key),
+		expect(() => finish("out-of-order-file", ["canonical:codex"])).toThrow(
+			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
 		);
+		const partial = finish("first-file-erased", ["canonical:claude-code"]);
+		expect(next("recover-plan", partial.cursor).artifacts).toMatchObject([{ kind: "transcript", path: "codex" }]);
+		expect(db.prepare("SELECT COUNT(*) AS n FROM session_transcripts WHERE agent_id=?").get(scope.agentId)).toEqual({
+			n: 4,
+		});
+		finish("second-file-erased", ["canonical:codex"]);
 		expect(
 			db
 				.prepare("SELECT session_key FROM session_transcripts WHERE agent_id=? ORDER BY session_key")
