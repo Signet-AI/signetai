@@ -49,6 +49,103 @@ describe("Bug 7: /api/update/run accepts targetVersion in body", () => {
 	});
 });
 
+describe("POST /api/update/run without a target version", () => {
+	const reason = "npm registry lookup failed (503)";
+	const run = (npm: string, pending?: string): Record<string, unknown> => {
+		const script = `
+			import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+			import { tmpdir } from "node:os";
+			import { join } from "node:path";
+			import { Hono } from "hono";
+			const workspace = mkdtempSync(join(tmpdir(), "signet-update-run-"));
+			process.env.SIGNET_PATH = workspace;
+			writeFileSync(join(workspace, "agent.yaml"), "updates:\\n  channel: nightly\\n");
+			globalThis.fetch = async () => ${npm};
+			const update = await import(${JSON.stringify(join(__dirname, "system.ts"))});
+			const { registerMiscRoutes } = await import(${JSON.stringify(join(__dirname, "../../http/routes/misc-routes.ts"))});
+			update.initUpdateSystem("1.0.0", workspace);
+			const pending = ${JSON.stringify(pending ?? null)};
+			if (pending) {
+				await update.finalizeSuccessfulUpdateInstall(
+					pending,
+					"",
+					{ installMethod: "native", activeExecutablePath: "/signet" },
+					{
+						syncWorkspaceSourceRepoAsync: async () => ({ status: "current", path: workspace, message: "" }),
+						updateDesktopInstallAfterUpdate: async () => ({ status: "skipped", message: "" }),
+					},
+				);
+			}
+			const app = new Hono();
+			registerMiscRoutes(app);
+			const response = await app.request("/api/update/run", { method: "POST" });
+			console.log(JSON.stringify(await response.json()));
+			rmSync(workspace, { recursive: true, force: true });
+			process.exit(0);
+		`;
+		const output = execFileSync(process.execPath, ["--eval", script], {
+			cwd: __dirname,
+			encoding: "utf8",
+			timeout: 20_000,
+		});
+		return JSON.parse(output.trim().split("\n").at(-1) ?? "");
+	};
+	const failed = `new Response("", { status: 503 })`;
+	const latest = (version: string): string => `Response.json({ version: "${version}" })`;
+
+	it("does not install a release older than the one waiting for a restart", () => {
+		expect(run(latest("1.1.0"), "1.2.0")).toMatchObject({
+			success: true,
+			restartRequired: true,
+			installedVersion: "1.2.0",
+		});
+	}, 30_000);
+
+	it("reports the running version when it is newer than the release", () => {
+		expect(run(latest("0.9.9"))).toMatchObject({ success: true, restartRequired: false, installedVersion: "1.0.0" });
+	}, 30_000);
+
+	it("reports a failed check with its reason and no installed update (#2566)", () => {
+		expect(run(failed)).toMatchObject({
+			success: false,
+			errorCode: "check_failed",
+			message: `Could not check for updates: ${reason}`,
+		});
+	}, 30_000);
+
+	it.each([undefined, "1.1.0"])(
+		"treats an unusable version as a failed check (pending %s)",
+		(pending) => {
+			const result = run(latest("0.9"), pending);
+
+			expect(result).toMatchObject(
+				pending ? { success: true, installedVersion: pending } : { errorCode: "check_failed" },
+			);
+			expect(result.message).toContain("unusable version '0.9'");
+		},
+		30_000,
+	);
+
+	it("reports the current version", () => {
+		expect(run(latest("1.0.0"))).toMatchObject({ success: true, restartRequired: false, installedVersion: "1.0.0" });
+	}, 30_000);
+
+	it.each([
+		["is the latest", latest("1.1.0"), "Update 1.1.0 installed. Restart daemon to apply."],
+		[
+			"cannot be compared",
+			failed,
+			`Update 1.1.0 installed. Restart daemon to apply. Could not check for a newer version: ${reason}`,
+		],
+	])(
+		"keeps an installed update waiting for restart when it %s",
+		(_name, npm, message) => {
+			expect(run(npm, "1.1.0")).toMatchObject({ success: true, restartRequired: true, message });
+		},
+		30_000,
+	);
+});
+
 describe("update settings and the config lock", () => {
 	const module = (path: string) => JSON.stringify(join(__dirname, path));
 	const run = (body: string): Record<string, unknown> => {
@@ -238,7 +335,7 @@ describe("Bug 1: CLI gives update/run enough time for desktop refresh", () => {
 	});
 
 	it("CLI sends targetVersion in request body", () => {
-		const callSite = mustMatch(CLI_SRC, /fetchFromDaemon[\s\S]*?\/api\/update\/run[\s\S]*?\);/);
+		const callSite = mustMatch(CLI_SRC, /"\/api\/update\/run"[\s\S]*?fetchDaemonResult[\s\S]*?\);/);
 
 		expect(callSite).toContain("targetVersion");
 		expect(callSite).toContain("JSON.stringify");
