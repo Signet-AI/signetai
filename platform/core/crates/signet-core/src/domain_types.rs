@@ -1786,6 +1786,7 @@ pub struct AgentRemovalResult {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentRemovalStatus {
+    InProgress,
     Removed,
     NotFound,
 }

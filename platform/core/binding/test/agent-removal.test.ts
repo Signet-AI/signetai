@@ -108,6 +108,61 @@ test("legacy removal archives memory, removes roster, and refuses stale registra
 	}
 });
 
+test("legacy archive resumes after reopening without repeating the audit or admitting purge early", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agent-archive-"));
+	const path = join(dir, "signet.db");
+	const options = { now, networkFilesystem: false };
+	const remove = { ...header, requestId: "archive-resume-1", input: { changedBy: "fixture" } };
+	const count = 257;
+	try {
+		const initial = open(path, options);
+		try {
+			domainCall(initial, "agent.ensureLegacyRegistration", {
+				...header,
+				actor: { kind: "scheduler" },
+				requestId: "register-archive",
+				input: {},
+			});
+			initial
+				.connection()
+				.prepare(`WITH RECURSIVE batch(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM batch WHERE i<?2)
+				INSERT INTO memories(id,agent_id,content,created_at,updated_at)
+				SELECT 'archive-'||i,?1,'fixture',?3,?3 FROM batch`)
+				.run(scope.agentId, count, now);
+			expect(domainCall(initial, "agent.archiveAndRemove", remove).status).toBe("in_progress");
+			expect(() =>
+				domainCall(initial, "agent.purgeBegin", {
+					...header,
+					requestId: "early-purge",
+					input: { jobId: "early-purge", removeRoster: true },
+				}),
+			).toThrow("retry agent remove to finish the archive first");
+		} finally {
+			initial.close();
+		}
+		const resumed = open(path, options);
+		try {
+			expect(domainCall(resumed, "agent.archiveAndRemove", remove).status).toBe("in_progress");
+			let result = domainCall(resumed, "agent.archiveAndRemove", { ...remove, requestId: "archive-resume-2" });
+			for (let step = 3; result.status === "in_progress" && step <= count; step++) {
+				result = domainCall(resumed, "agent.archiveAndRemove", { ...remove, requestId: `archive-resume-${step}` });
+			}
+			expect(result).toEqual({
+				status: "removed",
+				mode: "archive",
+				rows: { agents: 1, memories: count, "memory_history.archived": count },
+			});
+			const db = resumed.connection();
+			expect(db.prepare("SELECT COUNT(*) AS n FROM memories WHERE visibility='archived'").get()).toEqual({ n: count });
+			expect(db.prepare("SELECT COUNT(*) AS n FROM memory_history WHERE event='archived'").get()).toEqual({ n: count });
+		} finally {
+			resumed.close();
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 function purgeToCompletion(core: ReturnType<typeof open>) {
 	const jobId = "purge-fixture";
 	let progress = domainCall(core, "agent.purgeBegin", {

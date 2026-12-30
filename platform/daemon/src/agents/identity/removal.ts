@@ -53,13 +53,17 @@ export function agentLifecycleHeader(p: Principal, agentId: string, deadlineMs =
 
 export async function archiveAndRemoveAgent(p: Principal, agentId: string): Promise<NativeRemovalResult> {
 	const op = "agent.archiveAndRemove";
-	const header = agentLifecycleHeader(p, agentId);
-	return await (await getDbOwner()).submit<NativeRemovalResult>(
-		{
-			kind: "domain",
-			ownerKind: "agent_remove",
-			command: { op, payload: { ...header, input: { changedBy: "agents-api" } } },
-		},
-		{ operation: op, lane: "write", deadlineMs: header.deadlineMs },
-	).result;
+	const owner = await getDbOwner();
+	for (;;) {
+		const header = agentLifecycleHeader(p, agentId);
+		const result = await owner.submit<NativeRemovalResult>(
+			{
+				kind: "domain",
+				ownerKind: "agent_remove",
+				command: { op, payload: { ...header, input: { changedBy: "agents-api" } } },
+			},
+			{ operation: op, lane: "maintenance", deadlineMs: header.deadlineMs },
+		).result;
+		if (result.status !== "in_progress") return result;
+	}
 }

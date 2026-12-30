@@ -246,19 +246,35 @@ fn authorize_remove(
     Ok(())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ArchiveCursor {
+    table: usize,
+    after: Option<i64>,
+    changed_by: String,
+    reason: String,
+    rows: std::collections::BTreeMap<String, u64>,
+}
+
+impl ArchiveCursor {
+    fn count(&mut self, key: &str, changes: u64) {
+        if changes > 0 {
+            *self.rows.entry(key.to_owned()).or_default() += changes;
+        }
+    }
+}
+
 fn archive_and_remove(
     tx: &mut Tx<'_>,
     permit: &Permit,
     input: &ArchiveAndRemoveAgentPayload,
 ) -> Result<AgentRemovalResult> {
     let id = agent_only(permit)?;
-    if tx
-        .query(
-            "SELECT 1 FROM agents WHERE id=?",
-            Params::Positional(&[id.into()]),
-        )?
-        .is_empty()
-    {
+    let job = format!("legacy-archive:{id}");
+    let state = tx.query(
+        "SELECT p.job_id,p.cursor FROM agents a LEFT JOIN agent_purge_progress p ON p.agent_id=a.id WHERE a.id=?1",
+        Params::Positional(&[id.into()]),
+    )?;
+    if state.is_empty() {
         return Ok(AgentRemovalResult {
             status: AgentRemovalStatus::NotFound,
             mode: None,
@@ -266,50 +282,93 @@ fn archive_and_remove(
         });
     }
     let now = permit.now();
-    let changed_by = input.changed_by.as_str();
-    install_fence(tx, id, &format!("legacy-archive:{id}"), now)?;
-    let metadata = serde_json::json!({ "agentId": id, "mode": "archive" }).to_string();
-    let reason = input
-        .reason
-        .clone()
-        .unwrap_or_else(|| format!("agent {id} archived"));
-    let mut rows = std::collections::BTreeMap::new();
-    let mut count = |key: &str, changes: u64| {
-        if changes > 0 {
-            rows.insert(key.to_owned(), changes);
+    let mut progress = match state.first("job_id").and_then(Value::as_str) {
+        Some(current) if current == job => serde_json::from_str::<ArchiveCursor>(
+            state
+                .first("cursor")
+                .and_then(Value::as_str)
+                .ok_or(Error::AuthorityChanged)?,
+        )
+        .map_err(|_| Error::AuthorityChanged)?,
+        Some(_) => {
+            return Err(Error::Conflict(
+                "Agent removal is already in progress".into(),
+            ));
+        }
+        None => {
+            install_fence(tx, id, &job, now)?;
+            tx.execute(
+                "UPDATE agents SET archived_at=COALESCE(archived_at,?2),updated_at=?2 WHERE id=?1",
+                Params::Positional(&[id.into(), now.into()]),
+            )?;
+            ArchiveCursor {
+                table: 0,
+                after: None,
+                changed_by: input.changed_by.clone(),
+                reason: input
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| format!("agent {id} archived")),
+                rows: Default::default(),
+            }
         }
     };
-    count("memory_history.archived", tx.execute(
-        "INSERT INTO memory_history(id,memory_id,event,changed_by,reason,metadata,created_at,actor_type)
-         SELECT lower(hex(randomblob(16))),id,'archived',?2,?3,?4,?5,'operator' FROM memories
-         WHERE agent_id=?1 AND COALESCE(visibility,'global')<>'archived'",
-        Params::Positional(&[id.into(), changed_by.into(), reason.into(), metadata.into(), now.into()]),
-    )?.changes);
-    count("memories", tx.execute(
-        "UPDATE memories SET visibility='archived',updated_at=?2,updated_by=?3,version=version+1
-         WHERE agent_id=?1 AND COALESCE(visibility,'global')<>'archived'",
-        Params::Positional(&[id.into(), now.into(), changed_by.into()]),
-    )?.changes);
-    for table in [
+    let tables = [
+        "memories",
         "entities",
         "entity_aspects",
         "entity_attributes",
         "entity_dependencies",
-    ] {
-        count(table, tx.execute(
-            &format!("UPDATE {table} SET status='archived',archived_at=?2,archived_by=?3,archive_reason='agent archived',updated_at=?2 WHERE agent_id=?1 AND status='active'"),
-            Params::Positional(&[id.into(), now.into(), changed_by.into()]),
-        )?.changes);
-    }
-    count(
         "classification_assignments",
-        tx.execute(
-            "DELETE FROM classification_assignments WHERE agent_id=?",
-            Params::Positional(&[id.into()]),
-        )?
-        .changes,
-    );
-    count(
+    ];
+    let mut remaining = 128_i64;
+    while let Some(table) = tables.get(progress.table) {
+        let deleting = *table == "classification_assignments";
+        let bound = if progress.after.is_some() {
+            "rowid>?2"
+        } else {
+            "?2 IS NULL"
+        };
+        let order = if deleting { "" } else { "ORDER BY rowid" };
+        let page = tx.query(
+            &format!(
+                "SELECT rowid AS id FROM {table} WHERE agent_id=?1 AND {bound} {order} LIMIT ?3"
+            ),
+            Params::Positional(&[
+                id.into(),
+                progress.after.map_or(Value::Null, Value::from),
+                remaining.into(),
+            ]),
+        )?;
+        let ids = (0..page.len())
+            .map(|i| {
+                page.value(i, "id")
+                    .and_then(Value::as_i64)
+                    .ok_or(Error::AuthorityChanged)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let size = ids.len() as i64;
+        if size > 0 {
+            archive_rows(tx, &mut progress, id, now, table, &ids)?;
+        }
+        if size == remaining {
+            progress.after = if deleting { None } else { ids.last().copied() };
+            let cursor = serde_json::to_string(&progress).map_err(|_| Error::AuthorityChanged)?;
+            tx.execute(
+                "UPDATE agent_purge_progress SET cursor=?2,updated_at=?3 WHERE agent_id=?1",
+                Params::Positional(&[id.into(), cursor.into(), now.into()]),
+            )?;
+            return Ok(AgentRemovalResult {
+                status: AgentRemovalStatus::InProgress,
+                mode: Some(AgentRemovalMode::Archive),
+                rows: None,
+            });
+        }
+        remaining -= size;
+        progress.table += 1;
+        progress.after = None;
+    }
+    progress.count(
         "agents",
         tx.execute(
             "DELETE FROM agents WHERE id=?",
@@ -317,11 +376,56 @@ fn archive_and_remove(
         )?
         .changes,
     );
+    tx.execute(
+        "UPDATE agent_purge_progress SET cursor=NULL,updated_at=?2 WHERE agent_id=?1",
+        Params::Positional(&[id.into(), now.into()]),
+    )?;
     Ok(AgentRemovalResult {
         status: AgentRemovalStatus::Removed,
         mode: Some(AgentRemovalMode::Archive),
-        rows: Some(rows),
+        rows: Some(progress.rows),
     })
+}
+
+fn archive_rows(
+    tx: &mut Tx<'_>,
+    progress: &mut ArchiveCursor,
+    agent: &str,
+    now: &str,
+    table: &str,
+    ids: &[i64],
+) -> Result<()> {
+    let ids = serde_json::json!(ids).to_string();
+    let args: [Value; 4] = [
+        agent.into(),
+        ids.into(),
+        now.into(),
+        progress.changed_by.as_str().into(),
+    ];
+    let selection = "agent_id=?1 AND rowid IN (SELECT value FROM json_each(?2))";
+    let sql = match table {
+        "memories" => {
+            let metadata = serde_json::json!({ "agentId": agent, "mode": "archive" }).to_string();
+            let history = tx.execute(&format!(
+                "INSERT INTO memory_history(id,memory_id,event,changed_by,reason,metadata,created_at,actor_type)
+                 SELECT lower(hex(randomblob(16))),id,'archived',?4,?5,?6,?3,'operator' FROM memories
+                 WHERE {selection} AND COALESCE(visibility,'global')<>'archived'"),
+                Params::Positional(&[args[0].clone(), args[1].clone(), args[2].clone(), args[3].clone(),
+                    progress.reason.as_str().into(), metadata.into()]),
+            )?.changes;
+            progress.count("memory_history.archived", history);
+            format!("UPDATE memories SET visibility='archived',updated_at=?3,updated_by=?4,version=version+1
+                     WHERE {selection} AND COALESCE(visibility,'global')<>'archived'")
+        }
+        "classification_assignments" => {
+            progress.count(table, tx.execute(&format!("DELETE FROM {table} WHERE {selection}"), Params::Positional(&args[..2]))?.changes);
+            return Ok(());
+        }
+        _ => format!("UPDATE {table} SET status='archived',archived_at=?3,archived_by=?4,archive_reason='agent archived',updated_at=?3
+                     WHERE {selection} AND status='active'"),
+    };
+    progress.count(table, tx.execute(&sql, Params::Positional(&args))?.changes);
+    Ok(())
 }
 
 fn install_fence(tx: &mut Tx<'_>, agent: &str, job: &str, now: &str) -> Result<()> {
@@ -409,6 +513,12 @@ fn begin_purge(
     )?;
     if running.len() >= 2 {
         return Err(Error::LimitExceeded("capacity".into()));
+    }
+    if !tx.query(
+        "SELECT 1 FROM agent_purge_progress WHERE agent_id=?1 AND job_id='legacy-archive:'||?1 AND cursor IS NOT NULL",
+        Params::Positional(&[agent.into()]),
+    )?.is_empty() {
+        return Err(Error::Conflict("Agent purge blocked: retry agent remove to finish the archive first".into()));
     }
     validate_purge_dependencies(tx, agent)?;
     if let Some(status) = purge_status(tx, permit, &ReadAgentPurgePayload { job_id: job.into() })? {
