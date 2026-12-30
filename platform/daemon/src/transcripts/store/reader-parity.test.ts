@@ -35,7 +35,7 @@ import { knowledgeReadDb, readKnowledgeTraceSource } from "../../ontology/graph/
 import { contentRead, type ContentReadOf } from "../../recall/scope/content-read";
 import { type ReadScope, scopeReader } from "../../recall/scope/read-scope";
 import { recoverMissingSessionEndOnClearStart } from "../recovery/session-end";
-import { fixture, now } from "./fixtures/turn-rows";
+import { fixture, now } from "./__tests__/turn-rows";
 import { canonicalTranscriptPath } from "./jsonl";
 import {
 	ensureCanonicalTranscriptHistory,

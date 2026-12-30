@@ -52,7 +52,13 @@ export async function conversionWorkspace() {
 		kind: TranscriptCopyKind,
 		sessionKey: string,
 		text: string,
-		{ agentId = "alice", compartmentId = null, project = "/repo", id = `${agentId}-${sessionKey}`, sourceId = null }: SeededCopy = {},
+		{
+			agentId = "alice",
+			compartmentId = null,
+			project = "/repo",
+			id = `${agentId}-${sessionKey}`,
+			sourceId = null,
+		}: SeededCopy = {},
 	) {
 		const body = { type: "bytes", base64: Buffer.from(text).toString("base64") } as const;
 		const sha = new Bun.CryptoHasher("sha256").update(text).digest("hex");
@@ -84,7 +90,8 @@ export async function conversionWorkspace() {
 			);
 	}
 	const seedCopies = async (sessionKey: string, text: string, options: SeededCopy = {}) => {
-		for (const kind of ["artifact", "summary"] as const) await seedCopy(kind, sessionKey, copyText(kind, text), options);
+		for (const kind of ["artifact", "summary"] as const)
+			await seedCopy(kind, sessionKey, copyText(kind, text), options);
 	};
 	const copies = () =>
 		all<{ kind: string; id: string; text: string; kept: number }>(
@@ -195,7 +202,14 @@ export async function conversionWorkspace() {
 			now: at,
 			restrictions: { compartments },
 		} as const;
-		const read = { op: "transcripts", mode: "search", sessionKey: null, query, excludeSessionKey: null, limit } as const;
+		const read = {
+			op: "transcripts",
+			mode: "search",
+			sessionKey: null,
+			query,
+			excludeSessionKey: null,
+			limit,
+		} as const;
 		const answer = await owner.submit<{ result: { hits: { transcript: { sessionKey: string } }[] } }>(
 			{ kind: "content_read", command: { op: "content.read", payload: { reader, read } } },
 			{ ...options, lane: "read", deadlineMs: 60_000 },

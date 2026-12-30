@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { fixture, now, scope } from "./fixtures/turn-rows";
+import { fixture, now, scope } from "./__tests__/turn-rows";
 import { planLiveTurnBatch, planTurnSnapshot } from "./turn-row-merge";
 import { BATCH_BYTES, BATCH_ROWS, LIVE_BYTES, PART_BYTES, liveTurnAction } from "./turn-parts";
 import type { TranscriptTurn } from "./jsonl";

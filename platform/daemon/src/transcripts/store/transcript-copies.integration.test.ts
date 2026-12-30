@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { conversionWorkspace } from "./fixtures/conversion";
+import { conversionWorkspace } from "./__tests__/conversion";
 import { copyText } from "./transcript-copy";
 import { readConversionStatus, startTranscriptConversion } from "./turn-conversion";
 
@@ -232,7 +232,7 @@ test("the job converts sessions and empties their copies without marking heads s
 test("a Markdown transcript that is indexed again does not bring its text back", async () => {
 	const { upsertMemoryArtifactInTx } = await import("../../sources/lifecycle/memory-lineage");
 	await w.owner.close();
-	const { fixture } = await import("./fixtures/turn-rows");
+	const { fixture } = await import("./__tests__/turn-rows");
 	const { handle, db } = fixture(w.path, false);
 	const index = (content: string, sourceSha256: string, sourceKind = "transcript") =>
 		upsertMemoryArtifactInTx(db as never, {

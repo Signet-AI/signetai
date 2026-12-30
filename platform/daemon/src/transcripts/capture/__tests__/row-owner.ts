@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDbOwnerClient, type DbOwnerClient } from "../../../db/owner/client";
-import { dbOwnerCaptureTransition, dbOwnerConvertTranscript, dbOwnerReadTranscript, dbOwnerTranscriptOperation } from "../../../db/owner/runtime";
+import {
+	dbOwnerCaptureTransition,
+	dbOwnerConvertTranscript,
+	dbOwnerReadTranscript,
+	dbOwnerTranscriptOperation,
+} from "../../../db/owner/runtime";
 import type { DbOwnerRequest } from "../../../db/owner/protocol";
 import type { TranscriptDeleteResult } from "../../store/lifecycle";
 import { canonicalSessionText, type TranscriptTurn, type TurnRebuild } from "../../store/jsonl";
@@ -195,12 +200,12 @@ export async function rowOwner() {
 				completedAt,
 				result: completes
 					? {
-					auditPath: "audit.json",
-					sourceFormat: "normalized",
-					sourceSha256: createHash("sha256").update(text).digest("hex"),
-					sourceSizeBytes: null,
-					sourceMtimeMs: null,
-				}
+							auditPath: "audit.json",
+							sourceFormat: "normalized",
+							sourceSha256: createHash("sha256").update(text).digest("hex"),
+							sourceSizeBytes: null,
+							sourceMtimeMs: null,
+						}
 					: null,
 			},
 		});

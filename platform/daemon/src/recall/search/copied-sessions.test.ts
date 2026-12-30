@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { conversionWorkspace } from "../../transcripts/store/fixtures/conversion";
+import { conversionWorkspace } from "../../transcripts/store/__tests__/conversion";
 
 type Workspace = Awaited<ReturnType<typeof conversionWorkspace>>;
 type Candidate = { readonly sessionId: string; readonly transcriptKey: string | null; readonly rank: number };

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mergeTranscriptContent } from "./turn-merge";
 import { planLiveTurnBatch } from "./turn-row-merge";
-import { fixture, now, P, scope } from "./fixtures/turn-rows";
+import { fixture, now, P, scope } from "./__tests__/turn-rows";
 import {
 	appendTranscriptTurn,
 	beginTurnStage,

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mergeTranscriptContent } from "../store/turn-merge";
 import { snapshotTurns } from "../store/turn-row-merge";
 import { canonicalSessionText, type TranscriptTurn } from "../store/jsonl";
-import { type Cut, isBatch, isPublish, type Job, rowOwner } from "./fixtures/row-owner";
+import { type Cut, isBatch, isPublish, type Job, rowOwner } from "./__tests__/row-owner";
 
 const session = { agentId: "agent-a", sessionKey: "key" };
 const big = "metric ".repeat(300_000).trimEnd();

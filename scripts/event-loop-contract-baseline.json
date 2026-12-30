@@ -753,63 +753,63 @@
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 181,
+      "line": 182,
       "api": "readFileSync",
       "source": "return readFileSync(cancellationRegistryPath, \"utf8\").includes(`${jobId}\\n`);",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 410,
+      "line": 411,
       "api": "writeFileSync",
       "source": "writeFileSync(startupStarted, \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 412,
+      "line": 413,
       "api": "existsSync",
       "source": "while (!existsSync(startupRelease)) Atomics.wait(signal, 0, 0, 5);",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 456,
+      "line": 457,
       "api": "writeFileSync",
       "source": "if (commitMarker !== undefined) writeFileSync(commitMarker, commitPauseMs > 0 ? \"waiting\\n\" : \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 464,
+      "line": 465,
       "api": "writeFileSync",
       "source": "writeFileSync(commitMarker, \"completed\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 471,
+      "line": 472,
       "api": "existsSync",
       "source": "existsSync(commitResultGate)",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 473,
+      "line": 474,
       "api": "rmSync",
       "source": "rmSync(commitResultGate, { force: true });",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 475,
+      "line": 476,
       "api": "writeFileSync",
       "source": "if (commitMarker !== undefined) writeFileSync(commitMarker, \"result-wait\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1401,
+      "line": 1402,
       "api": "withReadDbAsync",
       "source": "const embedding = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -817,28 +817,28 @@
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1447,
+      "line": 1448,
       "api": "writeFileSync",
       "source": "writeFileSync(startedMarker, \"started\\n\");",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1448,
+      "line": 1449,
       "api": "existsSync",
       "source": "while (!existsSync(releaseMarker)) await new Promise((resolve) => setTimeout(resolve, 5));",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 1593,
+      "line": 1594,
       "api": "existsSync",
       "source": "return staleEpoch || (retirementPath !== undefined && existsSync(retirementPath));",
       "category": "hot-path"
     },
     {
       "path": "db/owner/db-owner-worker.ts",
-      "line": 2156,
+      "line": 2162,
       "api": "writeFileSync",
       "source": "if (activeFile) writeFileSync(activeFile, `${Date.now()}\\n`);",
       "category": "hot-path"
@@ -3268,20 +3268,6 @@
       "category": "hot-path"
     },
     {
-      "path": "transcripts/capture/fixtures/row-owner.ts",
-      "line": 45,
-      "api": "mkdirSync",
-      "source": "mkdirSync(join(root, \"memory\"));",
-      "category": "hot-path"
-    },
-    {
-      "path": "transcripts/capture/fixtures/row-owner.ts",
-      "line": 323,
-      "api": "rmSync",
-      "source": "rmSync(root, { recursive: true, force: true });",
-      "category": "hot-path"
-    },
-    {
       "path": "transcripts/capture/worker.ts",
       "line": 436,
       "api": "withReadDbAsync",
@@ -3375,20 +3361,6 @@
       "source": "dbAccessor.withReadDbAsync(",
       "category": "hot-path",
       "siteToken": "db:transcript-recovery.scan.capture-receipt"
-    },
-    {
-      "path": "transcripts/store/fixtures/conversion.ts",
-      "line": 27,
-      "api": "mkdirSync",
-      "source": "mkdirSync(join(root, \"memory\"));",
-      "category": "hot-path"
-    },
-    {
-      "path": "transcripts/store/fixtures/conversion.ts",
-      "line": 230,
-      "api": "rmSync",
-      "source": "rmSync(root, { recursive: true, force: true });",
-      "category": "hot-path"
     },
     {
       "path": "transcripts/store/health.ts",

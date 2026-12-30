@@ -11,8 +11,8 @@ import {
 	withFtsAdmissionWrites,
 } from "@signet/core";
 import { type CoreHandle, isolationCall, maintenanceCall, type ReaderInput } from "@signet/core-binding";
-import { fixture as turnFixture, now } from "./fixtures/turn-rows";
-import { TURN_INDEX_TABLES, variedTurns, wordInTable } from "./fixtures/varied-text";
+import { fixture as turnFixture, now } from "./__tests__/turn-rows";
+import { TURN_INDEX_TABLES, variedTurns, wordInTable } from "./__tests__/varied-text";
 import { PART_BYTES } from "./turn-parts";
 import { planTurnSnapshot } from "./turn-row-merge";
 import {

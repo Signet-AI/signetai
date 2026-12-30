@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { fixture, now, scope } from "./fixtures/turn-rows";
+import { fixture, now, scope } from "./__tests__/turn-rows";
 import {
 	executeTranscriptRead,
 	readPinnedTranscriptPage,

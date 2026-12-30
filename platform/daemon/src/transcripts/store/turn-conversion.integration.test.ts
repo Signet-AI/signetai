@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { dbOwnerCleanTurnRows } from "../../db/owner/runtime";
-import { at, conversionWorkspace } from "./fixtures/conversion";
-import { fixture } from "./fixtures/turn-rows";
+import { at, conversionWorkspace } from "./__tests__/conversion";
+import { fixture } from "./__tests__/turn-rows";
 import { readConversionStatus, startTranscriptConversion } from "./turn-conversion";
 import { mergeTranscriptContent } from "./turn-merge";
 
