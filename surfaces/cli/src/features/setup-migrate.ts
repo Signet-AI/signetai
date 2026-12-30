@@ -28,7 +28,12 @@ import { openSetupDashboard, startSetupDaemon } from "./setup-dashboard.js";
 import { ensureGitRepo } from "./setup-fresh.js";
 import { buildSetupInference, buildSetupPipeline } from "./setup-pipeline.js";
 import { resolveCorePlugins, writeSetupCorePluginRegistry } from "./setup-plugins.js";
-import { enforceSetupProtection, printSetupProtectionSummary, refreshSnapshotProtection } from "./setup-protection.js";
+import {
+	askSetupProtection,
+	enforceSetupProtection,
+	printSetupProtectionSummary,
+	refreshSnapshotProtection,
+} from "./setup-protection.js";
 import {
 	SETUP_HARNESS_CHOICES,
 	formatDetectionSummary,
@@ -80,6 +85,7 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 
 	console.log(formatDetectionSummary(detection, detectedHarnesses));
 	console.log();
+	const choice = await askSetupProtection(basePath, interactive);
 	const spinner = setupSpinner("Setting up Signet for existing workspace...");
 	let graphiqInstalled = false;
 
@@ -209,6 +215,7 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 				nonInteractive: !interactive,
 				allowUnprotectedWorkspace: flags.allowUnprotectedWorkspace === true,
 				createLocalBackup: flags.createLocalBackup === true,
+				choice,
 			}),
 		);
 
@@ -318,7 +325,11 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 		printSetupProtectionSummary(protection);
 		console.log();
 		const shouldOpenDashboard = interactive
-			? await withSetupPrompt(spinner, () => confirm({ message: "Open the dashboard?", default: true }))
+			? await confirm({ message: "Open the dashboard?", default: true }).catch((error: unknown) => {
+					if (!isPromptCanceled(error)) throw error;
+					console.log(chalk.dim("  Setup is complete. The dashboard was not opened."));
+					return false;
+				})
 			: flags.openDashboard === true;
 		if (shouldOpenDashboard) await openSetupDashboard(basePath, remoteUrl, interactive ? "setup" : "dashboard", deps);
 
@@ -335,10 +346,7 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 			console.log(chalk.red("    Backup warning: this workspace is still unprotected."));
 		}
 	} catch (err) {
-		if (isPromptCanceled(err)) {
-			spinner.stop();
-			throw err;
-		}
+		if (isPromptCanceled(err)) throw err;
 		spinner.fail(chalk.red("Setup failed"));
 		console.error(err);
 		process.exit(1);

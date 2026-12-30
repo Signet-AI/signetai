@@ -23,11 +23,9 @@ export async function withSetupPrompt<T>(spinner: SetupSpinner, prompt: () => Pr
 		spinner.stop();
 	}
 
-	try {
-		return await prompt();
-	} finally {
-		if (wasSpinning) {
-			spinner.start();
-		}
+	const answer = await prompt();
+	if (wasSpinning) {
+		spinner.start();
 	}
+	return answer;
 }

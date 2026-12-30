@@ -840,20 +840,54 @@ describe("settings that were not given", () => {
 	});
 });
 
-it("reports a prompt canceled during adoption as canceled, not as a failed setup", async () => {
+it("reports Ctrl-C after a refused origin as canceled, not as a failed setup", async () => {
 	branches.adopt();
+	mkdirSync(join(root, ".openclaw"), { recursive: true });
+	writeFileSync(join(root, homes.openclaw), JSON.stringify({ agents: { defaults: { workspace } } }));
 	const canceled = new Error("User force closed the prompt with SIGINT");
 	canceled.name = "ExitPromptError";
-	const confirm = spyOn(prompts, "confirm").mockRejectedValue(canceled);
+	const action = spyOn(prompts, "select")
+		.mockResolvedValueOnce("remote")
+		.mockImplementation(() => Object.assign(Promise.reject(canceled), { cancel: () => {} }));
+	const url = spyOn(prompts, "input").mockResolvedValue("--refused");
 	try {
 		const outcome = await interactive(() => setupWizard({ path: workspace }, deps())).then(
 			() => "finished",
 			(error: unknown) => error,
 		);
 		expect(outcome).toMatchObject({ code: "canceled" });
-		expect(shownErrors()).not.toContain("User force closed");
+		expect(action).toHaveBeenCalledTimes(2);
+		expect(shownErrors()).not.toContain("force closed");
 	} finally {
+		action.mockRestore();
+		url.mockRestore();
+	}
+});
+
+it("applies the protection answer and treats Ctrl-C at the dashboard question as not opening it", async () => {
+	branches.adopt();
+	mkdirSync(join(root, ".openclaw"), { recursive: true });
+	writeFileSync(join(root, homes.openclaw), JSON.stringify({ agents: { defaults: { workspace } } }));
+	const canceled = new Error("User force closed the prompt with SIGINT");
+	canceled.name = "ExitPromptError";
+	const action = spyOn(prompts, "select").mockResolvedValue("bypass");
+	const confirm = spyOn(prompts, "confirm").mockImplementation((question) =>
+		Object.assign(question.message === "Open the dashboard?" ? Promise.reject(canceled) : Promise.resolve(true), {
+			cancel: () => {},
+		}),
+	);
+	const printed = spyOn(console, "log");
+	try {
+		await interactive(() => setupWizard({ path: workspace }, deps()));
+		const text = printed.mock.calls.flat().join("\n");
+		expect(text).toContain("Setup is complete. The dashboard was not opened.");
+		expect(text).toContain("Workspace protection bypassed");
+		expect(action).toHaveBeenCalledTimes(1);
+		expect(started).toEqual([workspace]);
+	} finally {
+		action.mockRestore();
 		confirm.mockRestore();
+		printed.mockRestore();
 	}
 });
 

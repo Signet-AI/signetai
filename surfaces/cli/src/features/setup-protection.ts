@@ -10,12 +10,18 @@ import {
 	setOriginRemote,
 } from "../lib/workspace-protection.js";
 
+export type ProtectionChoice =
+	| { readonly action: "remote"; readonly url: string }
+	| { readonly action: "snapshot" }
+	| { readonly action: "bypass" };
+
 export interface SetupProtectionOptions {
 	readonly basePath: string;
 	readonly nonInteractive: boolean;
 	readonly allowUnprotectedWorkspace: boolean;
 	readonly createLocalBackup: boolean;
 	readonly assumeOpenClawLinked?: boolean;
+	readonly choice?: ProtectionChoice;
 }
 
 export interface SetupProtectionResult {
@@ -88,6 +94,44 @@ export function assertSetupProtection(
 	if (!currentProtection(basePath, assumeOpenClawLinked)) throw new Error(UNPROTECTED);
 }
 
+async function chooseProtection(): Promise<ProtectionChoice> {
+	while (true) {
+		const action = await select({
+			message: "Protect this workspace before setup completes:",
+			choices: [
+				{ value: "remote", name: "Set git origin now (recommended)" },
+				{ value: "snapshot", name: "Create local snapshot backup now" },
+				{ value: "bypass", name: "Continue anyway (I understand the risk)" },
+			],
+		});
+
+		if (action === "remote") {
+			const url = await input({
+				message: "Origin URL (ssh or https):",
+				validate: (value) => (value.trim().length > 0 ? true : "Origin URL is required"),
+			});
+			return { action, url: url.trim() };
+		}
+
+		if (action === "snapshot") return { action };
+
+		const proceed = await confirm({
+			message: "Continue without remote or snapshot backup?",
+			default: false,
+		});
+		if (proceed) return { action: "bypass" };
+	}
+}
+
+export async function askSetupProtection(
+	basePath: string,
+	interactive: boolean,
+): Promise<ProtectionChoice | undefined> {
+	if (!interactive || currentProtection(basePath)) return undefined;
+	printRisk(basePath);
+	return chooseProtection();
+}
+
 export async function enforceSetupProtection(opts: SetupProtectionOptions): Promise<SetupProtectionResult> {
 	const current = currentProtection(opts.basePath, opts.assumeOpenClawLinked);
 	if (current) return current;
@@ -114,28 +158,19 @@ export async function enforceSetupProtection(opts: SetupProtectionOptions): Prom
 		throw new Error(UNPROTECTED);
 	}
 
-	printRisk(opts.basePath);
+	if (!opts.choice) printRisk(opts.basePath);
+	let choice = opts.choice;
 
 	while (true) {
-		const action = await select({
-			message: "Protect this workspace before setup completes:",
-			choices: [
-				{ value: "remote", name: "Set git origin now (recommended)" },
-				{ value: "snapshot", name: "Create local snapshot backup now" },
-				{ value: "bypass", name: "Continue anyway (I understand the risk)" },
-			],
-		});
+		choice ??= await chooseProtection();
 
-		if (action === "remote") {
-			const url = await input({
-				message: "Origin URL (ssh or https):",
-				validate: (value) => (value.trim().length > 0 ? true : "Origin URL is required"),
-			});
+		if (choice.action === "remote") {
 			try {
-				setOriginRemote(opts.basePath, url.trim());
+				setOriginRemote(opts.basePath, choice.url);
 			} catch (err) {
 				const message = err instanceof Error ? err.message : String(err);
 				console.log(chalk.red(`  Could not set origin: ${message}`));
+				choice = undefined;
 				continue;
 			}
 			const updated = getGitRemoteState(opts.basePath);
@@ -148,10 +183,11 @@ export async function enforceSetupProtection(opts: SetupProtectionOptions): Prom
 				};
 			}
 			console.log(chalk.yellow("  Could not verify origin. Please try again."));
+			choice = undefined;
 			continue;
 		}
 
-		if (action === "snapshot") {
+		if (choice.action === "snapshot") {
 			const snap = await createWorkspaceSnapshot(opts.basePath);
 			saveSnapshotProtection(opts.basePath, snap.path);
 			console.log(chalk.green(`  ✓ Snapshot created at ${snap.path}`));
@@ -163,13 +199,6 @@ export async function enforceSetupProtection(opts: SetupProtectionOptions): Prom
 			};
 		}
 
-		const proceed = await confirm({
-			message: "Continue without remote or snapshot backup?",
-			default: false,
-		});
-		if (!proceed) {
-			continue;
-		}
 		return {
 			state: "bypass",
 			openclawLinked: true,
