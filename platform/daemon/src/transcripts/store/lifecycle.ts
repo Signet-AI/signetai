@@ -596,7 +596,13 @@ export async function deleteSessionTranscript(
 					kind: "session_transcript_delete",
 					input: { ...input, basePath: resolveWorkspacePath().path },
 				},
-				{ operation: "transcripts.delete", lane: "write", deadlineMs: 10_000, signal },
+				{
+					operation: "transcripts.delete",
+					lane: "write",
+					workloadClass: input.purge?.kind === "agentPurge" ? "maintenance" : "foreground",
+					deadlineMs: 10_000,
+					signal,
+				},
 			),
 		);
 		if (result.status === "complete" || result.status === "pending")

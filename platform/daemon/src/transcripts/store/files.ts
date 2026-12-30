@@ -163,8 +163,9 @@ function feed(scan: Scan, bytes: Uint8Array, start: number, end: number): void {
 	}
 }
 
-function owns(scan: Scan, agentId: string, sessionKey: string): boolean {
+function owns(scan: Scan, agentId: string, sessionKey: string | null): boolean {
 	if (scan.root !== 1 || scan.kinds[0] !== TEXT || scan.texts[0] !== agentId) return false;
+	if (sessionKey === null) return true;
 	const index = scan.kinds[1] === ABSENT || scan.kinds[1] === NULLISH ? 2 : 1;
 	return scan.kinds[index] === TEXT && sessionKeyForms(sessionKey).some((key) => key === scan.texts[index]);
 }
@@ -230,7 +231,7 @@ function decodeLine(value: string): LineState | null {
 function deletionTemp(input: {
 	readonly path: string;
 	readonly agentId: string;
-	readonly sessionKey: string;
+	readonly sessionKey: string | null;
 	readonly generation: number;
 }): string {
 	const token = createHash("sha256")
@@ -258,9 +259,11 @@ export async function redactTranscriptFileBatch(input: {
 	readonly basePath: string;
 	readonly path: string;
 	readonly agentId: string;
-	readonly sessionKey: string;
+	readonly sessionKey: string | null;
 	readonly generation: number;
 	readonly checkpoint: TranscriptFileCheckpoint | null;
+	readonly maintenance?: true;
+	readonly signal?: AbortSignal;
 	readonly onReplace?: () => Promise<void>;
 	readonly onPrefix?: (
 		positions: readonly { readonly position: number; readonly hash: string }[],
@@ -308,6 +311,7 @@ export async function redactTranscriptFileBatch(input: {
 						metadata === null ||
 						!("agent_id" in metadata) ||
 						metadata.agent_id !== input.agentId ||
+						input.sessionKey === null ||
 						typeof claimed !== "string" ||
 						!sessionKeyForms(input.sessionKey).includes(claimed)
 					)
@@ -352,6 +356,7 @@ export async function redactTranscriptFileBatch(input: {
 					constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | constants.O_NOFOLLOW,
 					0o600,
 				);
+				let unchanged = false;
 				try {
 					const output = await target.stat();
 					if (!output.isFile()) throw new Error("Transcript cleanup output is not a regular file");
@@ -383,7 +388,8 @@ export async function redactTranscriptFileBatch(input: {
 								prefixHash: TRANSCRIPT_PREFIX_SEED,
 							};
 					const open = intact ? carried : null;
-					const buffer = Buffer.alloc(Math.min(BATCH_BYTES, stat.size - base.offset));
+					const bytes = input.maintenance ? 256 * 1024 : BATCH_BYTES;
+					const buffer = Buffer.alloc(Math.min(bytes, stat.size - base.offset));
 					let length = 0;
 					while (length < buffer.length) {
 						const { bytesRead } = await source.read(buffer, length, buffer.length - length, base.offset + length);
@@ -440,6 +446,11 @@ export async function redactTranscriptFileBatch(input: {
 							line = JSON.stringify({ outStart: lineOut, scan });
 						}
 					}
+					if (eof && records === 0) {
+						await input.onPrefix?.([], !intact);
+						unchanged = true;
+						return { done: true, checkpoint: null };
+					}
 					if (output.size > writeAt) await target.truncate(writeAt);
 					let written = 0;
 					while (written < keptLength) {
@@ -472,11 +483,12 @@ export async function redactTranscriptFileBatch(input: {
 					};
 				} finally {
 					await target.close();
+					if (unchanged) await removeContainedTranscriptPath(input.basePath, tmp, { force: true });
 				}
 			} finally {
 				await source.close();
 			}
 		},
-		{ timeoutMs: 250 },
+		{ timeoutMs: 250, signal: input.signal },
 	);
 }

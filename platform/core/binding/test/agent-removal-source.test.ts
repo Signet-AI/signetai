@@ -93,10 +93,18 @@ test("agent purge drains shared-source projections by page without deleting a pe
 		const principal = { kind: "workspaceMaintenance", operatorId: "test-recovery", local: true };
 		expect(core.call(recovery, { principal })).toEqual([{ agentId: "victim", jobId, generation: 1, cursor: null }]);
 		expect(() => core.call(recovery, { principal: { ...principal, local: false } })).toThrow();
-		expect(next(null).phase).toBe("authoredEvidence");
-		expect(next(null).phase).toBe("sources");
 		const rows = () =>
 			db.prepare("SELECT agent_id,source_path FROM memory_artifacts ORDER BY agent_id,source_path").all();
+		const untouched = rows();
+		let transcripts = next(null);
+		for (let page = 0; transcripts.phase === "transcripts" && page < untouched.length; page++) {
+			expect(transcripts.artifacts).toEqual([]);
+			expect(rows()).toEqual(untouched);
+			transcripts = next(transcripts.cursor);
+		}
+		expect(transcripts.phase).toBe("authoredEvidence");
+		expect(rows()).toEqual(untouched);
+		expect(next(null).phase).toBe("sources");
 		const first = next(null);
 		expect(first.cursor).toBe("source:shared-source");
 		expect(rows()).toHaveLength(4);

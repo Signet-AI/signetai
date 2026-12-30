@@ -9,6 +9,7 @@ import {
 	readdirSync,
 	renameSync,
 	rmSync,
+	statSync,
 	truncateSync,
 	writeFileSync,
 } from "node:fs";
@@ -69,6 +70,68 @@ async function drain(
 function tmpFiles(): string[] {
 	return readdirSync(join(root, "transcripts")).filter((name) => name.includes(".delete-"));
 }
+
+test("acknowledges a file with no owned records without replacing it", async () => {
+	const content = record(AGENT, "other-session", 20, 1) + record("agent-b", KEY, 20, 2);
+	writeFileSync(path, content);
+	const inode = statSync(path).ino;
+	const result = await step(null);
+	expect(result.done).toBe(true);
+	expect(statSync(path).ino).toBe(inode);
+	expect(readFileSync(path, "utf8")).toBe(content);
+	expect(tmpFiles()).toEqual([]);
+});
+
+test("agent-wide cleanup can restart after a process dies mid-rewrite", async () => {
+	const peer = record("agent-b", KEY, 350_000, 1);
+	const original = peer + record(AGENT, KEY, 350_000, 2) + record(AGENT, "another-session", 350_000, 3);
+	writeFileSync(path, original);
+	const input = {
+		basePath: root,
+		path: REL,
+		agentId: AGENT,
+		sessionKey: null,
+		generation: 1,
+		maintenance: true,
+	} as const;
+	const module = new URL("./files.ts", import.meta.url).href;
+	const child = Bun.spawn(
+		[
+			process.execPath,
+			"-e",
+			`const { redactTranscriptFileBatch } = await import(${JSON.stringify(module)});
+		console.log(JSON.stringify(await redactTranscriptFileBatch(${JSON.stringify({ ...input, checkpoint: null })})));
+		await Bun.sleep(60_000);`,
+		],
+		{ stdout: "pipe", stderr: "inherit" },
+	);
+	const stdout = child.stdout.getReader();
+	try {
+		const decoder = new TextDecoder();
+		let line = "";
+		while (!line.includes("\n")) {
+			const next = await stdout.read();
+			if (next.done) throw new Error("File owner exited before checkpointing a partial rewrite");
+			line += decoder.decode(next.value, { stream: true });
+		}
+		expect(JSON.parse(line)).toMatchObject({ done: false, checkpoint: { offset: 256 * 1024, ready: false } });
+		expect(readFileSync(path, "utf8")).toBe(original);
+		expect(tmpFiles()).toHaveLength(1);
+	} finally {
+		child.kill("SIGKILL");
+		await child.exited;
+		await stdout.cancel();
+	}
+	expect(child.signalCode).toBe("SIGKILL");
+	let checkpoint: TranscriptFileCheckpoint | null = null;
+	for (let turn = 0; turn < 8; turn++) {
+		const result: TranscriptFileBatch = await redactTranscriptFileBatch({ ...input, checkpoint });
+		if (result.done) break;
+		checkpoint = result.checkpoint;
+	}
+	expect(readFileSync(path, "utf8")).toBe(peer);
+	expect(tmpFiles()).toEqual([]);
+}, 15_000);
 
 function mixed(): { readonly content: string; readonly expected: string } {
 	let content = "";

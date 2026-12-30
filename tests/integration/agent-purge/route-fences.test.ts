@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { convertOverSocket, invite, login, personalDaemon } from "../org-mode/conversion-support.ts";
 import { record, request, success, text, until } from "../org-mode/http.ts";
@@ -57,6 +58,109 @@ test("retired local agent can be purged without restoring it", async () => {
 	} catch (error) {
 		console.error(daemon.stderr.slice(-12000));
 		throw error;
+	} finally {
+		await daemon.dispose();
+	}
+}, 90_000);
+
+test("agent purge erases compaction files and rows even without a captured transcript", async () => {
+	const daemon = await personalDaemon();
+	try {
+		const agentId = "compaction-only";
+		success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create");
+		success(
+			await request(daemon.origin, "/api/hooks/compaction-complete", {}, "POST", {
+				agentId,
+				harness: "codex",
+				sessionKey: "compaction-only-session",
+				summary: "Compaction evidence fixture",
+			}),
+			"compact",
+		);
+		const db = new Database(join(daemon.workspace, "data", "signet.db"), { readonly: true });
+		try {
+			expect(db.query("SELECT 1 FROM session_transcripts WHERE agent_id=?").get(agentId)).toBeNull();
+			const artifacts = db.query<{ source_path: string }, [string]>(
+				"SELECT source_path FROM memory_artifacts WHERE agent_id=?",
+			);
+			const files = artifacts.all(agentId).map(({ source_path }) => join(daemon.workspace, source_path));
+			expect(files).toHaveLength(2);
+			expect(files.every((path) => existsSync(path))).toBe(true);
+			const result = await request(daemon.origin, `/api/agents/${agentId}?purge=true`, {}, "DELETE");
+			expect(result.status, JSON.stringify(result.body)).toBe(200);
+			expect(artifacts.all(agentId)).toEqual([]);
+			expect(files.filter((path) => existsSync(path))).toEqual([]);
+		} finally {
+			db.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 90_000);
+
+test("agent purge finishes a session with more than 64 transcript cleanup pages", async () => {
+	const daemon = await personalDaemon();
+	const agentId = "artifact-heavy-session";
+	const path = join(daemon.workspace, "data", "signet.db");
+	try {
+		success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create");
+		await daemon.stop();
+		const seed = new Database(path);
+		try {
+			seed
+				.query(
+					"INSERT INTO session_transcripts(agent_id,session_key,content,created_at,harness) VALUES (?,'seed','fixture',datetime('now'),'codex')",
+				)
+				.run(agentId);
+			seed
+				.query(`WITH RECURSIVE batch(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM batch WHERE i<1200)
+				INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_key,session_token,captured_at,updated_at)
+				SELECT ?,'transcripts/cleanup-fixture-'||i||'.md','hash','compaction','seed','seed','seed',datetime('now'),datetime('now') FROM batch`)
+				.run(agentId);
+		} finally {
+			seed.close();
+		}
+		await daemon.start();
+		const result = await request(daemon.origin, `/api/agents/${agentId}?purge=true`, {}, "DELETE");
+		expect(result.status, JSON.stringify(result.body)).toBe(200);
+		expect(result.body).toMatchObject({ rows: { memory_artifacts: 1200, session_transcripts: 1 } });
+		await daemon.stop();
+		const read = new Database(path, { readonly: true });
+		try {
+			expect(read.query("SELECT 1 FROM memory_artifacts WHERE agent_id=?").get(agentId)).toBeNull();
+			expect(read.query("SELECT 1 FROM session_transcript_delete_files WHERE agent_id=?").get(agentId)).toBeNull();
+		} finally {
+			read.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 90_000);
+
+test("retired-agent pin, feedback, and upload routes refuse permanently without a retry hint", async () => {
+	const daemon = await personalDaemon();
+	try {
+		const agentId = "retired-writer";
+		const sessionKey = "feedback-session";
+		success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create");
+		success(await request(daemon.origin, `/api/agents/${agentId}`, {}, "DELETE"), "retire");
+		const paths = [
+			[`/api/knowledge/entities/entity-fixture/pin?agent_id=${agentId}`, "POST", {}],
+			[`/api/knowledge/entities/entity-fixture/pin?agent_id=${agentId}`, "DELETE", undefined],
+			["/api/memory/feedback", "POST", { agentId, sessionKey, feedback: { "memory-fixture": 1 } }],
+			[
+				"/api/hooks/session-end/uploads",
+				"POST",
+				{ agentId, sessionKey, harness: "codex", totalBytes: 1, sha256: "a".repeat(64) },
+			],
+		] as const;
+		const replies = [];
+		for (const [path, method, body] of paths) {
+			const reply = await request(daemon.origin, path, {}, method, body);
+			const payload = record(reply.body);
+			replies.push([reply.status, payload.error, payload.retryable === true]);
+		}
+		expect(replies).toEqual(paths.map(() => [409, "agent_write_fenced", false]));
 	} finally {
 		await daemon.dispose();
 	}

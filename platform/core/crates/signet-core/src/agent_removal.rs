@@ -13,9 +13,12 @@ use crate::memory_heads::{
 };
 use crate::{Error, Params, Result, Value};
 
-const OWNED_RELATIONS: &str = "agent_id=?1 OR (agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))";
-const MANAGED_IMPORT_PROJECTION: &str =
-    "source_id IS NOT NULL AND source_kind GLOB 'source_import_*'";
+const OWNED_RELATIONS: &str = "relations.agent_id IS ?1 OR (relations.agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))";
+const TRANSCRIPT_PROJECTION: &str =
+    "source_kind IN ('transcript','summary','compaction','manifest')";
+const ARTIFACT_SESSION_KEY: &str = "COALESCE(NULLIF(session_key,''),session_id)";
+mod transcript_batch;
+use transcript_batch::{TRANSCRIPT_CURSOR, TRANSCRIPT_ROWS, purge_transcript_batch};
 
 const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
     ("fts_shard_keys", "fts_shard_keys", "agent_id=?1"),
@@ -498,11 +501,13 @@ fn exact_progress(
 
 fn authorize_next(tx: &mut Tx<'_>, permit: &Permit, input: &NextAgentPurgePayload) -> Result<()> {
     if !(1..=500).contains(&input.page.limit)
-        || input
-            .page
-            .cursor
-            .as_ref()
-            .is_some_and(|value| value.strip_prefix("source:").unwrap_or(value).len() > 4096)
+        || input.page.cursor.as_ref().is_some_and(|value| {
+            if value.starts_with(TRANSCRIPT_CURSOR) {
+                value.len() > 32_768
+            } else {
+                value.strip_prefix("source:").unwrap_or(value).len() > 4096
+            }
+        })
     {
         return Err(Error::Invalid("Invalid agent purge page".into()));
     }
@@ -523,12 +528,21 @@ fn next_purge(
     match status.phase {
         PurgePhase::Fenced => count_legacy_purge_page(tx, permit, status, input.page.limit),
         PurgePhase::Transcripts => {
+            if status
+                .cursor
+                .as_deref()
+                .is_some_and(|cursor| cursor.starts_with(TRANSCRIPT_CURSOR))
+            {
+                return purge_transcript_batch(
+                    tx,
+                    permit,
+                    status,
+                    input.page.limit.min(TRANSCRIPT_ROWS),
+                    None,
+                );
+            }
             let pending = tx.query(
-                "SELECT session_key FROM (
-                   SELECT session_key FROM session_transcripts WHERE agent_id=?1
-                   UNION ALL
-                   SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete'
-                 ) ORDER BY session_key LIMIT 1",
+                "SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete' ORDER BY session_key LIMIT 1",
                 Params::Positional(&[id.into()]),
             )?;
             let session = pending
@@ -545,24 +559,12 @@ fn next_purge(
                     session,
                     None,
                 )
-            } else if let Some(session) = journal_capture_only_erasure(tx, permit, id)? {
-                set_progress(
-                    tx,
-                    permit,
-                    status,
-                    "transcripts",
-                    PurgePhase::Transcripts,
-                    Some(session),
-                    None,
-                )
             } else {
-                set_progress(
+                purge_transcript_batch(
                     tx,
                     permit,
                     status,
-                    "authored_evidence",
-                    PurgePhase::AuthoredEvidence,
-                    None,
+                    input.page.limit.min(TRANSCRIPT_ROWS),
                     None,
                 )
             }
@@ -716,64 +718,10 @@ fn increment_legacy_count(tx: &mut Tx<'_>, job: &str, name: &str, count: usize) 
     Ok(())
 }
 
-fn journal_capture_only_erasure(
-    tx: &mut Tx<'_>,
-    permit: &Permit,
-    agent: &str,
-) -> Result<Option<String>> {
-    let rows = tx.query(
-        "SELECT id,harness,project,audit_path,COALESCE(NULLIF(trim(session_key),''),trim(session_id)) AS session_key
-         FROM transcript_capture_jobs WHERE agent_id=?1 ORDER BY id LIMIT 1",
-        Params::Positional(&[agent.into()]),
-    )?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let id = rows
-        .first("id")
-        .and_then(Value::as_str)
-        .ok_or(Error::AuthorityChanged)?;
-    let session = rows
-        .first("session_key")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .ok_or(Error::AuthorityChanged)?;
-    let session = session.strip_prefix("session:").unwrap_or(session);
-    if session.is_empty() || session.len() > 4096 || session.starts_with("session:") {
-        return Err(Error::Conflict(
-            "Capture-only evidence has no canonical session".into(),
-        ));
-    }
-    let receipt = tx.query(
-        "INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,harness,project,hard,ended,phase,counts)
-         VALUES (?1,?2,?3,?4,?5,1,1,'files',json_object('captureJobs',1))
-         ON CONFLICT(agent_id,session_key) DO UPDATE SET phase='files',receipt_generation=generation,hard=1,blocked=1,ended=1,
-         counts=json_set(counts,'$.captureJobs',COALESCE(json_extract(counts,'$.captureJobs'),0)+1)
-         WHERE phase='complete' RETURNING receipt_generation",
-        Params::Positional(&[agent.into(),session.into(),permit.now().into(),rows.first("harness").cloned().unwrap_or(Value::Null),rows.first("project").cloned().unwrap_or(Value::Null)]),
-    )?;
-    let generation = receipt
-        .first("receipt_generation")
-        .and_then(Value::as_i64)
-        .ok_or(Error::AuthorityChanged)?;
-    if let Some(path) = rows.first("audit_path").and_then(Value::as_str) {
-        tx.execute(
-            "INSERT INTO session_transcript_delete_files(agent_id,session_key,generation,path) VALUES (?1,?2,?3,?4)
-             ON CONFLICT(agent_id,session_key,generation,path) DO UPDATE SET done=0,checkpoint=NULL",
-            Params::Positional(&[agent.into(),session.into(),generation.into(),path.into()]),
-        )?;
-    }
-    if tx
-        .execute(
-            "DELETE FROM transcript_capture_jobs WHERE id=?1 AND agent_id=?2",
-            Params::Positional(&[id.into(), agent.into()]),
-        )?
-        .changes
-        != 1
-    {
-        return Err(Error::AuthorityChanged);
-    }
-    Ok(Some(session.into()))
+fn canonical_artifact_session() -> String {
+    format!(
+        "CASE WHEN {ARTIFACT_SESSION_KEY} GLOB 'session:*' THEN substr({ARTIFACT_SESSION_KEY},9) ELSE {ARTIFACT_SESSION_KEY} END"
+    )
 }
 
 fn head_checkpoint(permit: &Permit, status: &PurgeStatus) -> Result<HeadRetirement> {
@@ -832,7 +780,10 @@ fn authorize_finish(
     permit: &Permit,
     input: &FinishAgentPurgePayload,
 ) -> Result<()> {
-    if !permit.agent_purge_worker() || input.removed_artifacts.len() != 1 {
+    if !permit.agent_purge_worker()
+        || input.removed_artifacts.is_empty()
+        || input.removed_artifacts.len() > (2 * TRANSCRIPT_ROWS) as usize
+    {
         return Err(Error::AuthorityChanged);
     }
     exact_progress(tx, permit, &input.job_id, input.generation)?;
@@ -845,6 +796,18 @@ fn acknowledge_artifact(
     input: &FinishAgentPurgePayload,
 ) -> Result<PurgeProgress> {
     let status = exact_progress(tx, permit, &input.job_id, input.generation)?;
+    if matches!(status.phase, PurgePhase::Transcripts) {
+        return purge_transcript_batch(
+            tx,
+            permit,
+            status,
+            TRANSCRIPT_ROWS,
+            Some(&input.removed_artifacts),
+        );
+    }
+    if input.removed_artifacts.len() != 1 {
+        return Err(Error::AuthorityChanged);
+    }
     let checkpoint = head_checkpoint(permit, &status)?;
     let plan = admit_head_retirement(tx, &checkpoint)?;
     if input.removed_artifacts.first().map(String::as_str) != Some(plan.artifact_key) {
@@ -1227,6 +1190,7 @@ fn purge_scoped_reference_page(
         "session_context_epochs",
         "session_checkpoints",
         "session_recall_events",
+        "session_memories",
         "session_scores",
         "path_feedback_events",
         "path_feedback_sessions",
@@ -1389,7 +1353,7 @@ fn purge_scoped_reference_page(
         );
     }
     if tx.execute(
-        &format!("DELETE FROM memory_artifacts WHERE rowid IN (SELECT rowid FROM memory_artifacts WHERE agent_id=?1 AND {MANAGED_IMPORT_PROJECTION} LIMIT ?2)"),
+        &format!("DELETE FROM memory_artifacts WHERE rowid IN (SELECT rowid FROM memory_artifacts WHERE agent_id=?1 AND NOT ({TRANSCRIPT_PROJECTION}) LIMIT ?2)"),
         Params::Positional(&[agent.into(), i64::from(limit).into()]),
     )?.changes != 0 {
         return set_progress(tx, permit, status, "references", PurgePhase::References, Some("reference:memory_artifacts".into()), None);
@@ -1557,11 +1521,12 @@ fn validate_purge_dependencies(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
             "credential ancestry contains a cycle",
         ),
         (
-            "SELECT 1 FROM import_admission_ledger l JOIN import_admission_ledger p ON (p.key=l.key OR p.original_path=l.original_path) WHERE l.agent_id=?1 AND p.agent_id IS NOT ?1 LIMIT 1",
+            "SELECT 1 FROM import_admission_ledger WHERE agent_id IS NOT ?1 AND key IN (SELECT key FROM import_admission_ledger WHERE agent_id=?1)
+             UNION ALL SELECT 1 FROM import_admission_ledger WHERE agent_id IS NOT ?1 AND original_path IN (SELECT original_path FROM import_admission_ledger WHERE agent_id=?1) LIMIT 1",
             "a managed import original is shared with another agent",
         ),
         (
-            "SELECT 1 FROM source_import_files f JOIN source_import_files p ON p.managed_path=f.managed_path WHERE f.agent_id=?1 AND f.managed_path<>'' AND p.agent_id IS NOT ?1 LIMIT 1",
+            "SELECT 1 FROM source_import_files WHERE agent_id IS NOT ?1 AND managed_path IN (SELECT managed_path FROM source_import_files WHERE agent_id=?1 AND managed_path<>'') LIMIT 1",
             "a managed import file is shared with another agent",
         ),
         (
@@ -1581,21 +1546,21 @@ fn validate_purge_dependencies(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
             return Err(Error::Conflict(format!("Agent purge blocked: {reason}")));
         }
     }
-    let external = crate::memory_lineage::EXTERNAL_SOURCE_FILE_PROJECTION;
+    let key = canonical_artifact_session();
     if !tx.query(
-        &format!("SELECT 1 FROM memory_artifacts a WHERE a.agent_id=?1 AND a.source_kind<>'board_post'
-         AND NOT (a.source_id IS NOT NULL AND ({external})) AND NOT ({MANAGED_IMPORT_PROJECTION}) AND NOT (
-           a.source_kind IN ('transcript','summary','compaction','manifest') AND EXISTS(
-             SELECT 1 FROM (
-               SELECT session_key FROM session_transcripts WHERE agent_id=?1
-               UNION ALL SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete'
-             ) s WHERE (s.session_key=COALESCE(NULLIF(a.session_key,''),a.session_id)
-              OR s.session_key='session:'||COALESCE(NULLIF(a.session_key,''),a.session_id)
-              OR 'session:'||s.session_key=COALESCE(NULLIF(a.session_key,''),a.session_id))
-           )) LIMIT 1"),
+        &format!("WITH artifacts AS (SELECT {key} AS key FROM memory_artifacts WHERE agent_id=?1 AND {TRANSCRIPT_PROJECTION})
+         SELECT 1 FROM artifacts WHERE key='' OR key<>trim(key) OR key GLOB 'session:*' OR length(CAST(key AS BLOB))>4096 LIMIT 1"),
         Params::Positional(&args),
     )?.is_empty() {
-        return Err(Error::Conflict("Agent purge blocked: a memory artifact has no source or transcript owner".into()));
+        return Err(Error::Conflict("Agent purge blocked: repair the invalid session key on the transcript artifact before retrying".into()));
+    }
+    for column in ["source_entity_id", "target_entity_id"] {
+        if !tx.query(
+            &format!("SELECT 1 FROM entities p JOIN relations ON relations.{column}=p.id WHERE p.agent_id=?1 AND NOT ({OWNED_RELATIONS}) LIMIT 1"),
+            Params::Positional(&args),
+        )?.is_empty() {
+            return Err(Error::Conflict("Agent purge blocked: remove the cross-agent graph relation before retrying".into()));
+        }
     }
     for &(parent, child, column) in GRAPH_DEPENDENCIES {
         if !tx.query(
@@ -1642,7 +1607,7 @@ fn purge_board_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&
         ),
         (
             "board_projection_recipients",
-            "recipient_agent_id=?1 OR EXISTS(SELECT 1 FROM board_posts p JOIN board_threads t ON t.id=p.thread_id WHERE p.id=post_id AND (p.author_agent_id=?1 OR t.author_agent_id=?1))",
+            "recipient_agent_id=?1 OR EXISTS(SELECT 1 FROM board_posts p WHERE p.id=post_id AND p.author_agent_id=?1)",
         ),
         ("board_reads", "agent_id=?1"),
         ("board_notices", "agent_id=?1"),
@@ -1677,7 +1642,22 @@ fn purge_board_page(tx: &mut Tx<'_>, agent: &str, limit: u32) -> Result<Option<&
                 "UPDATE board_threads SET post_count=(SELECT COUNT(*) FROM board_posts WHERE thread_id=?1),last_post_at=COALESCE((SELECT MAX(created_at) FROM board_posts WHERE thread_id=?1),created_at) WHERE id=?1",
                 Params::Positional(&[thread.into()]),
             )?;
+            tx.execute(
+                "DELETE FROM board_threads WHERE id=?1 AND post_count=0 AND title='[removed]' AND status='archived'
+                 AND EXISTS(SELECT 1 FROM agent_purge_progress p WHERE p.agent_id=board_threads.author_agent_id AND p.phase='complete')",
+                Params::Positional(&[thread.into()]),
+            )?;
         }
+        return Ok(Some("board_posts"));
+    }
+    let changed = tx.execute(
+        "UPDATE board_posts SET projected_at=NULL,lease_token=NULL,lease_expires_at=NULL,settled_request_id=NULL,
+         lease_generation=lease_generation+1,projection_next_attempt_at=NULL,projection_error=NULL
+         WHERE rowid IN (SELECT p.rowid FROM board_posts p JOIN board_threads t ON t.id=p.thread_id
+            WHERE t.author_agent_id=?1 AND (p.projected_at IS NOT NULL OR p.lease_token IS NOT NULL OR p.projection_next_attempt_at IS NOT NULL) LIMIT ?2)",
+        Params::Positional(&args),
+    )?.changes;
+    if changed != 0 {
         return Ok(Some("board_posts"));
     }
     for (table, owner, empty, redact) in [

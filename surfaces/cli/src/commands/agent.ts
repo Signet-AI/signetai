@@ -332,13 +332,43 @@ export function registerAgentCommands(program: Command, deps: AgentDeps): void {
 
 			const spinner = ora(`Purging agent ${chalk.cyan(name)}...`).start();
 
-			const result = await deps.fetchFromDaemon<{ success?: boolean; error?: string }>(
-				`/api/agents/${encodeURIComponent(name)}?purge=true`,
-				{ method: "DELETE" },
-			);
-			if (!result?.success) {
-				spinner.fail(result?.error ?? "Agent purge was not confirmed by the daemon");
-				process.exitCode = 1;
+			const result = await deps.fetchFromDaemon<{
+				readonly success?: boolean;
+				readonly jobId?: string;
+				readonly agentId?: string;
+			}>(`/api/agents/${encodeURIComponent(name)}?purge=true`, {
+				method: "DELETE",
+				headers: { Prefer: "respond-async" },
+			});
+			if (typeof result?.jobId === "string" && typeof result.agentId === "string") {
+				const statusPath = `/api/agents/${encodeURIComponent(result.agentId)}?purgeJob=${encodeURIComponent(result.jobId)}`;
+				spinner.info(`Agent purge accepted (${result.jobId}); waiting for completion`);
+				spinner.start("Agent purge in progress...");
+				let unavailable = 0;
+				for (;;) {
+					const status = await deps.fetchFromDaemon<{
+						readonly jobId: string;
+						readonly phase: string;
+						readonly error: string | null;
+					}>(statusPath);
+					if (status?.jobId === result.jobId) {
+						unavailable = 0;
+						if (status.phase === "complete") break;
+						if (status.phase === "failed") {
+							spinner.fail(`Agent purge incomplete (${result.jobId}): ${status.error ?? "cleanup failed"}`);
+							process.exitCode = 1;
+							return;
+						}
+					} else if (++unavailable >= 20) {
+						spinner.warn(`Purge was accepted, but its status is unavailable. Check GET ${statusPath}.`);
+						process.exitCode = 2;
+						return;
+					}
+					await new Promise<void>((resolve) => setTimeout(resolve, 500));
+				}
+			} else if (!result?.success) {
+				spinner.warn("Agent purge admission was not confirmed by the daemon; its outcome is unknown");
+				process.exitCode = 2;
 				return;
 			}
 

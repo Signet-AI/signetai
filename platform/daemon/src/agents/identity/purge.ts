@@ -77,16 +77,18 @@ export async function startAgentPurge(
 	const reconciled = reconcileAgentSources([agentId, headerAgent]);
 	if (!reconciled.ok) throw new IdentityError(reconciled.error.status, reconciled.error.reason);
 	if (p.kind !== "user") throw new IdentityError(403, "permission");
+	return scheduleAgentPurge(p, agentId);
+}
+
+export async function scheduleAgentPurge(p: Principal, agentId: string): Promise<{ readonly jobId: string }> {
 	const checkpoint = await admitAgentPurge(p, agentId);
 	void resumeAgentPurge({ ...checkpoint, agentId }, () => false);
 	return { jobId: checkpoint.jobId };
 }
 
-export async function purgeAndRemoveAgent(p: Principal, agentId: string) {
-	const checkpoint = await admitAgentPurge(p, agentId);
-	await resumeAgentPurge({ ...checkpoint, agentId }, () => false);
+export async function readAgentPurge(p: Principal, agentId: string, jobId: string): Promise<PurgeStatus | null> {
 	const op = "agent.purgeStatus";
-	const status = await (await getDbOwner()).submit<PurgeStatus | null>(
+	return (await getDbOwner()).submit<PurgeStatus | null>(
 		{
 			kind: "domain",
 			ownerKind: "operator_job",
@@ -100,12 +102,18 @@ export async function purgeAndRemoveAgent(p: Principal, agentId: string) {
 						projects: null,
 					},
 					target: agentScope(agentId),
-					input: { jobId: checkpoint.jobId },
+					input: { jobId },
 				},
 			},
 		},
 		{ operation: op, lane: "read", deadlineMs: 5_000 },
 	).result;
+}
+
+export async function purgeAndRemoveAgent(p: Principal, agentId: string) {
+	const checkpoint = await admitAgentPurge(p, agentId);
+	await resumeAgentPurge({ ...checkpoint, agentId }, () => false);
+	const status = await readAgentPurge(p, agentId, checkpoint.jobId);
 	if (status?.phase !== "complete" || !status.rows)
 		throw new IdentityError(503, "purge_incomplete", `Agent purge ${checkpoint.jobId} did not complete`);
 	return { status: "removed", mode: "purge", rows: status.rows } as const;
