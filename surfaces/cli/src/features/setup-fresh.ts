@@ -22,7 +22,6 @@ import { installGraphiqPlugin } from "./graphiq.js";
 import { openSetupDashboard, startSetupDaemon } from "./setup-dashboard.js";
 import {
 	applyAggregateRecallRoute,
-	applySetupInferenceRoute,
 	buildSetupAggregateRecall,
 	buildSetupInference,
 	buildSetupPipeline,
@@ -221,7 +220,7 @@ export async function runFreshSetup(plan: SetupPlan, context: SetupApplyContext,
 			context.acpxBin,
 			plan.extractionEndpoint,
 		);
-		applySetupInferenceRoute(config, inference);
+		if (inference) config.inference = inference;
 		if (plan.aggregateRecallProvider) {
 			applyAggregateRecallRoute(
 				config,

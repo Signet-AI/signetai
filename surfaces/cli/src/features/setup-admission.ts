@@ -100,7 +100,7 @@ export function admitSetup(options: SetupWizardOptions, deps: SetupDeps): SetupA
 		return admitAdopt(workspace, {});
 	}
 	const installed = existing.memoryDb && existing.agentYaml;
-	refuseUnsupportedFlags(options, installed ? "installed" : "adopt");
+	refuseUnsupportedFlags(options, installed ? "installed" : existing.agentYaml ? "manifest" : "adopt");
 	const config = existing.agentYaml ? readManifest(basePath) : {};
 	if (!installed) return admitAdopt(workspace, config);
 	assertSetupProtection(basePath, flags);

@@ -27,7 +27,7 @@ import { installGraphiqPlugin } from "./graphiq.js";
 import { identitySection, probeExtractionEnvironment, resolveExtraction } from "./setup-compile.js";
 import { openSetupDashboard, startSetupDaemon } from "./setup-dashboard.js";
 import { ensureGitRepo } from "./setup-fresh.js";
-import { applySetupInferenceRoute, buildSetupInference, buildSetupPipeline } from "./setup-pipeline.js";
+import { buildSetupInference, buildSetupPipeline } from "./setup-pipeline.js";
 import { resolveCorePlugins, writeSetupCorePluginRegistry } from "./setup-plugins.js";
 import { enforceSetupProtection, printSetupProtectionSummary, refreshSnapshotProtection } from "./setup-protection.js";
 import {
@@ -128,6 +128,7 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 					...(identityMode === "managed" ? { identity: identitySection("openclaw") } : {}),
 					...settings,
 					capabilities,
+					...(inference ? { inference } : {}),
 					agent: {
 						name: agentName,
 						description: "Personal AI assistant",
@@ -143,7 +144,6 @@ export async function runExistingSetupWizard(setup: AdoptAdmission, deps: SetupD
 						...readRecord(settings.memory),
 					},
 				};
-		if (extraction) applySetupInferenceRoute(config, inference);
 		writeFileSync(join(basePath, "agent.yaml"), formatYaml(config));
 
 		writeSetupCorePluginRegistry(basePath, { signetSecretsEnabled, graphiqEnabled });

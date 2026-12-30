@@ -221,7 +221,7 @@ describe("harnesses found while adopting a workspace", () => {
 	it("also connects the ones the manifest already lists", async () => {
 		writeFileSync(join(workspace, "agent.yaml"), "harnesses:\n  - pi\n");
 		install("kimi");
-		await headless(NO_PROVIDERS);
+		await headless();
 		expect(connected).toEqual(["kimi", "pi"]);
 	});
 });
@@ -696,41 +696,34 @@ describe("--identity-mode off on an installed workspace", () => {
 
 describe("settings that were not given", () => {
 	const EMBEDDING = { provider: "ollama", model: "bge-m3", dimensions: 1024, base_url: "http://box.test:11434" };
-	const MEMORY = {
-		dreaming: { enabled: true },
-		pipelineV2: { enabled: false, extractionProvider: "ollama", writeGate: { threshold: 0.4 } },
-	};
-	const adopted: readonly [string, SetupWizardOptions, Record<string, unknown>][] = [
-		["the same embedding provider", { embeddingProvider: "ollama" }, { embedding: EMBEDDING, memory: MEMORY }],
-		["the same embedding model", { embeddingModel: "bge-m3" }, { embedding: EMBEDDING, memory: MEMORY }],
-		[
-			"a new embedding model",
-			{ embeddingModel: "replacement" },
-			{ embedding: { ...EMBEDDING, model: "replacement", dimensions: 768 }, memory: MEMORY },
-		],
-		[
-			"another embedding provider",
-			{ embeddingProvider: "openai" },
-			{ embedding: { provider: "openai", model: "text-embedding-3-small", dimensions: 1536 }, memory: MEMORY },
-		],
-		["no embeddings", { embeddingProvider: "none" }, { embedding: { provider: "none" }, memory: MEMORY }],
-		[
-			"an extraction provider",
-			{ extractionProvider: "none" },
-			{ embedding: EMBEDDING, memory: { ...MEMORY, pipelineV2: { enabled: false, writeGate: { threshold: 0.4 } } } },
-		],
-		[
-			"Dreaming",
-			{ enableDreaming: true },
-			{ embedding: EMBEDDING, memory: { ...MEMORY, pipelineV2: { ...MEMORY.pipelineV2, enabled: true } } },
-		],
+	const refused: readonly [string, SetupWizardOptions][] = [
+		["--extraction-provider, --extraction-model", { extractionProvider: "ollama", extractionModel: "other" }],
+		["--extraction-provider", { extractionProvider: "none" }],
+		["--embedding-provider", { embeddingProvider: "openai" }],
+		["--embedding-model", { embeddingModel: "replacement" }],
+		["--name, --description", { name: "Other", description: "Other" }],
 	];
-	for (const [name, options, expected] of adopted) {
-		it(`stay when an adopted manifest gets ${name}`, async () => {
-			writeFileSync(join(workspace, "agent.yaml"), formatYaml({ embedding: EMBEDDING, memory: MEMORY }));
-			await headless(options);
-			const { embedding, memory } = manifest();
-			expect({ embedding, memory }).toEqual(expected);
+	for (const [flag, options] of refused) {
+		it(`refuses ${flag} for a manifest without a database`, async () => {
+			const original = formatYaml({
+				embedding: EMBEDDING,
+				inference: {
+					defaultPolicy: "mine",
+					accounts: { key: { kind: "api", providerFamily: "openrouter", credentialRef: "KEY" } },
+					targets: {
+						mine: { executor: "ollama", models: { default: { model: "m" } } },
+						other: { executor: "openrouter", account: "key", models: { default: { model: "n" } } },
+					},
+					policies: { mine: { mode: "automatic", defaultTargets: ["mine/default"] } },
+					workloads: { memoryExtraction: { target: "other/default" } },
+					agents: { helper: { defaultPolicy: "mine" } },
+				},
+			});
+			writeFileSync(join(workspace, "agent.yaml"), original);
+			expect(await refusal(() => headless(options))).toContain(`not supported on an existing workspace: ${flag}.`);
+			expect(readFileSync(join(workspace, "agent.yaml"), "utf8")).toBe(original);
+			expect(readdirSync(workspace)).toEqual(["agent.yaml"]);
+			expect(started).toEqual([]);
 		});
 	}
 
@@ -756,8 +749,8 @@ describe("settings that were not given", () => {
 			inference,
 		};
 		writeFileSync(join(workspace, "agent.yaml"), formatYaml(original));
-		await headless({ description: "New" });
-		expect(manifest()).toMatchObject({ ...original, agent: { description: "New" } });
+		await headless();
+		expect(manifest()).toMatchObject(original);
 		expect(started).toEqual([]);
 	});
 
@@ -831,13 +824,14 @@ describe("a daemon on the workspace being adopted", () => {
 		it(`stops setup before it changes ${name}`, async () => {
 			prepare();
 			execFileSync("git", ["init", "-q", workspace]);
+			const options = name === "agent.yaml only" ? {} : NO_PROVIDERS;
 			const release = holdLock(workspace);
 			try {
-				expect(await refusal(() => headless(NO_PROVIDERS))).toContain("signet daemon stop");
+				expect(await refusal(() => headless(options))).toContain("signet daemon stop");
 			} finally {
 				release();
 			}
-			await headless(NO_PROVIDERS);
+			await headless(options);
 			expect(started).toEqual([workspace]);
 		});
 	}

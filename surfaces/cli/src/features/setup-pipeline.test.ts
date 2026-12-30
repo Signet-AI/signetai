@@ -1,9 +1,8 @@
 import "../../../../tests/support/connector-safety.js";
 import { describe, expect, it } from "bun:test";
-import { MODEL_DEFAULTS, parseRoutingConfig, resolveRoutingDecision, validateRoutingReferences } from "@signet/core";
+import { MODEL_DEFAULTS, parseRoutingConfig, resolveRoutingDecision } from "@signet/core";
 import {
 	applyAggregateRecallRoute,
-	applySetupInferenceRoute,
 	buildSetupAggregateRecall,
 	buildSetupInference,
 	buildSetupPipeline,
@@ -139,142 +138,6 @@ describe("buildSetupInference", () => {
 	});
 	it("does not emit ACPX routing without a resolved launcher", () => {
 		expect(buildSetupInference("acpx", "haiku", ["codex"], ["acpx"])).toBeUndefined();
-	});
-
-	it("removes generated ACPX routing when setup switches to another provider", () => {
-		const config: Record<string, unknown> = {
-			inference: buildSetupInference("acpx", "haiku", ["codex"], ["acpx"], "/usr/local/bin/bunx"),
-		};
-
-		applySetupInferenceRoute(config, undefined);
-
-		expect(config).not.toHaveProperty("inference");
-	});
-
-	it("removes generated direct routing when setup switches extraction off", () => {
-		const config: Record<string, unknown> = {
-			inference: buildSetupInference("ollama", "qwen3:4b"),
-		};
-
-		applySetupInferenceRoute(config, undefined);
-
-		expect(config).not.toHaveProperty("inference");
-	});
-
-	it("preserves aggregate recall when removing generated direct routing", () => {
-		const config: Record<string, unknown> = {
-			inference: {
-				...buildSetupInference("ollama", "qwen3:4b"),
-				targets: {
-					background: { executor: "ollama" },
-					aggregation: { executor: "ollama" },
-				},
-				workloads: {
-					memoryExtraction: { target: "background/default", taskClass: "memory_extraction" },
-					aggregateRecall: { target: "aggregation/default" },
-				},
-			},
-		};
-
-		applySetupInferenceRoute(config, undefined);
-
-		expect(config.inference).toMatchObject({
-			targets: { aggregation: { executor: "ollama" } },
-			workloads: { aggregateRecall: { target: "aggregation/default" } },
-		});
-	});
-
-	for (const [name, user] of [
-		["a workload", { workloads: { interactive: { target: "background/default" } } }],
-		["an agent", { agents: { reviewer: { pinnedTargets: { default: "background/default" } } } }],
-		["a policy", { policies: { mine: { mode: "automatic", defaultTargets: ["background/default"] } } }],
-		["a task class", { taskClasses: { review: { preferredTargets: ["background/default"] } } }],
-		["a workload that uses its policy", { workloads: { interactive: { policy: "background" } } }],
-		["a workload without a target or policy", { workloads: { interactive: {} } }],
-		[
-			"a workload that uses its task class",
-			{ workloads: { interactive: { target: "aggregation/default", taskClass: "memory_extraction" } } },
-		],
-	] as const) {
-		it(`keeps the generated target while ${name} points to it`, () => {
-			const generated = buildSetupInference("ollama", "qwen3:4b");
-			if (!generated) throw new Error("no generated route");
-			const inference: Record<string, unknown> = { ...generated };
-			for (const [section, entries] of Object.entries(user)) {
-				inference[section] = { ...Reflect.get(generated, section), ...entries };
-			}
-			const config: Record<string, unknown> = { inference };
-			applyAggregateRecallRoute(config, buildSetupAggregateRecall("ollama", "qwen3:4b"));
-
-			applySetupInferenceRoute(config, undefined);
-
-			const parsed = parseRoutingConfig(config);
-			if ("error" in parsed) throw new Error(parsed.error.message);
-			expect(Object.keys(parsed.value.targets).sort()).toEqual(["aggregation", "background"]);
-			expect(validateRoutingReferences(parsed.value)).toEqual([]);
-			expect(parsed.value.defaultPolicy).toBe("background");
-			expect(parsed.value.taskClasses).toHaveProperty("memory_extraction");
-			expect(parsed.value.workloads).not.toHaveProperty("memoryExtraction");
-		});
-	}
-
-	it("preserves custom inference routing when removing generated ACPX setup routing", () => {
-		const config: Record<string, unknown> = {
-			inference: {
-				defaultPolicy: "custom",
-				targets: { custom: { executor: "local" } },
-			},
-		};
-
-		applySetupInferenceRoute(config, undefined);
-
-		expect(config.inference).toEqual({
-			defaultPolicy: "custom",
-			targets: { custom: { executor: "local" } },
-		});
-	});
-
-	it("preserves custom inference task classes when removing generated ACPX setup routing", () => {
-		const config: Record<string, unknown> = {
-			inference: {
-				...buildSetupInference("acpx", "haiku", ["codex"], ["acpx"], "/usr/local/bin/bunx"),
-				taskClasses: {
-					memory_extraction: { reasoning: "medium", toolsRequired: true, privacy: "restricted_remote" },
-					custom_review: { reasoning: "high", toolsRequired: true, privacy: "local" },
-				},
-			},
-		};
-
-		applySetupInferenceRoute(config, undefined);
-
-		expect(config.inference).toEqual({
-			taskClasses: {
-				custom_review: { reasoning: "high", toolsRequired: true, privacy: "local" },
-			},
-		});
-	});
-
-	it("removes generated ACPX task classes from legacy target-only workloads", () => {
-		const config: Record<string, unknown> = {
-			inference: {
-				...buildSetupInference("acpx", "haiku", ["codex"], ["acpx"], "/usr/local/bin/bunx"),
-				workloads: {
-					memoryExtraction: { target: "background-acpx/default" },
-				},
-				taskClasses: {
-					memory_extraction: { reasoning: "medium", toolsRequired: true, privacy: "restricted_remote" },
-					custom_review: { reasoning: "high", toolsRequired: true, privacy: "local" },
-				},
-			},
-		};
-
-		applySetupInferenceRoute(config, undefined);
-
-		expect(config.inference).toEqual({
-			taskClasses: {
-				custom_review: { reasoning: "high", toolsRequired: true, privacy: "local" },
-			},
-		});
 	});
 });
 
