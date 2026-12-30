@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { rename } from "node:fs/promises";
@@ -39,10 +40,14 @@ let root = "";
 let owner: DbOwnerClient;
 const releases: (() => void)[] = [];
 let worker: ManualInboxWorkerHandle | undefined;
+let runs: SourceRuns;
 let previousPath: string | undefined;
 let previousAgent: string | undefined;
 
 beforeEach(async () => {
+	runs = new SourceRuns(async (_ms, signal) => {
+		await once(signal, "abort");
+	});
 	root = mkdtempSync(join(tmpdir(), "signet-inbox-removal-"));
 	previousPath = process.env.SIGNET_PATH;
 	previousAgent = process.env.SIGNET_AGENT_ID;
@@ -65,6 +70,7 @@ afterEach(async () => {
 	for (const release of releases.splice(0)) release();
 	await worker?.stop();
 	worker = undefined;
+	await runs.stop();
 	if (previousPath === undefined) Reflect.deleteProperty(process.env, "SIGNET_PATH");
 	else process.env.SIGNET_PATH = previousPath;
 	if (previousAgent === undefined) Reflect.deleteProperty(process.env, "SIGNET_AGENT_ID");
@@ -142,13 +148,24 @@ async function importOnce(): Promise<SignetSourceEntry> {
 }
 
 const remove = (source: SignetSourceEntry): Promise<SourceRemoval> =>
-	removeConfiguredSource({ source, agentId: AGENT, agentsDir: root, runs: new SourceRuns() });
+	removeConfiguredSource({ source, agentId: AGENT, agentsDir: root, runs });
 
 function holdPurges(): () => void {
 	const gate = Promise.withResolvers<void>();
 	void withTranscriptImportOperationLock("transcript-import", () => gate.promise);
 	releases.push(gate.resolve);
 	return gate.resolve;
+}
+
+async function setOriginalPath(key: string, path: string): Promise<void> {
+	await dbOwnerQuery(
+		{
+			sql: "UPDATE import_admission_ledger SET original_path = ? WHERE key = ? AND agent_id = ?",
+			params: [path, key, AGENT],
+			result: "run",
+		},
+		{ operation: "test.inbox", lane: "write" },
+	);
 }
 
 async function expectImportedAgain(name = "notes.md"): Promise<void> {
@@ -195,14 +212,16 @@ test("a file dropped while its removal waits for a retry is kept, then imported 
 	const source = await importOnce();
 	const [row] = await ledger().list("imported");
 	if (!row) throw new Error("no ledger row");
-	chmodSync(dirname(row.originalPath), 0o500);
+	const outside = join(root, "outside.md");
+	copyFileSync(row.originalPath, outside);
+	await setOriginalPath(row.key, outside);
 	expect(await remove(source)).toMatchObject({ status: "pending" });
 	drop();
 	const inbox = await start();
 	await keptOrGone(inbox);
-	chmodSync(dirname(row.originalPath), 0o700);
 	expect(existsSync(dropped())).toBe(true);
 
+	await setOriginalPath(row.key, row.originalPath);
 	expect(await remove(source)).toMatchObject({ status: "removed" });
 	await expectImportedAgain();
 }, 40_000);
