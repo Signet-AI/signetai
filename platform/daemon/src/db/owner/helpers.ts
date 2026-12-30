@@ -268,14 +268,6 @@ export function readSessionFinalizerAuthorInTx(
 	).get(sessionKey, agentId);
 	return { userId: row?.speaker_user_id ?? null, credential: "system" };
 }
-export function pruneSessionRecallEventsInTx(db: WriteDb, cutoff: string, limit: number): number {
-	return db
-		.prepare(
-			"DELETE FROM session_recall_events WHERE rowid IN (SELECT rowid FROM session_recall_events WHERE created_at < ? ORDER BY rowid LIMIT ?) RETURNING rowid",
-		)
-		.all(cutoff, limit).length;
-}
-
 export function resetCommunityProjectionInTx(db: WriteDb, agentId: string): void {
 	db.prepare("DELETE FROM evidence_citations WHERE derived_kind='community' AND agent_id=?").run(agentId);
 	db.prepare("DELETE FROM entity_communities WHERE agent_id=?").run(agentId);
