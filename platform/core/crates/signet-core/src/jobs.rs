@@ -582,6 +582,11 @@ fn delete_document(
     let id = payload.document_id.as_str();
     let now = permit.now();
     let reason = format!("Document deleted: {}", payload.reason);
+    let project_bound = permit
+        .principal()
+        .ok_or(Error::AuthorityChanged)?
+        .allowed_projects()
+        .is_some();
     tx.execute(
         "UPDATE documents SET status='deleted',error=?,updated_at=? WHERE id=?",
         Params::Positional(&[payload.reason.as_str().into(), now.into(), id.into()]),
@@ -596,8 +601,8 @@ fn delete_document(
         "WITH candidates AS MATERIALIZED (
            SELECT linked.id FROM document_memories dm JOIN documents d ON d.id=dm.document_id
            JOIN memories linked ON linked.id=dm.memory_id
-           WHERE d.id=?1 AND linked.agent_id=d.agent_id AND linked.project IS d.project
-             AND linked.compartment_id IS d.compartment_id AND linked.author_user_id IS d.author_user_id
+           WHERE d.id=?1 AND linked.agent_id=d.agent_id AND (NOT ?4 OR linked.project IS d.project)
+             AND linked.compartment_id IS d.compartment_id
              AND linked.is_deleted=0 AND linked.visibility<>'archived'
          ) UPDATE memories SET is_deleted=1,deleted_at=?2,updated_at=?2,updated_by=?3,version=version+1
          WHERE id IN (
@@ -605,7 +610,7 @@ fn delete_document(
            EXCEPT SELECT other.memory_id FROM document_memories other JOIN documents live ON live.id=other.document_id
            WHERE live.id<>?1 AND live.status<>'deleted' AND other.memory_id IN (SELECT id FROM candidates)
          ) RETURNING id",
-        Params::Positional(&[id.into(), now.into(), payload.changed_by.as_str().into()]),
+        Params::Positional(&[id.into(), now.into(), payload.changed_by.as_str().into(), i64::from(project_bound).into()]),
     )?;
     let ids = (0..rows.len())
         .map(|index| {

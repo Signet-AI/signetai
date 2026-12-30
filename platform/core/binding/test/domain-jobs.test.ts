@@ -188,10 +188,18 @@ test("native document deletion tombstones only its last scoped reference and rev
 			input: { lease: { token: "old-token", expiresAt } },
 		});
 		if (!grant) throw new Error("Expected document lease");
+		const scopedPrincipal: IsolationPrincipal = {
+			kind: "legacy",
+			credential: { kind: "token", id: "document-project-key" },
+			role: "admin",
+			permissions: ["documents"],
+			boundAgentId: scope.agentId,
+			allowedProjects: ["project-a"],
+		};
 		const deletion = {
 			...head,
 			requestId: "delete-one",
-			actor: { kind: "principal", principal } as const,
+			actor: { kind: "principal", principal: scopedPrincipal } as const,
 			target,
 			input: { documentId: "delete-me", changedBy: "document-api", reason: "fixture" },
 		};
