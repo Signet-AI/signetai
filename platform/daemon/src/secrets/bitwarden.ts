@@ -244,12 +244,11 @@ export async function migrateLocalSecretsToBitwarden(options: {
 }
 
 export async function defaultBitwardenClientFactory(session: string): Promise<BitwardenClient> {
-	const trimmedSession = session.trim();
-	if (!trimmedSession)
+	if (!session)
 		throw new Error(
 			"Bitwarden session token is required. Run `bw login` then `bw unlock --raw` and connect the session to Signet.",
 		);
-	return new BwCliClient(trimmedSession);
+	return new BwCliClient(session);
 }
 
 class BwCliClient implements BitwardenClient {

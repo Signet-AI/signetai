@@ -659,7 +659,7 @@ Validate and store a Bitwarden CLI session token (from `bw unlock --raw`).
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `session` | string | yes | |
+| `session` | string | yes | Stored as sent. |
 | `activate` | boolean | no | `true` makes Bitwarden the active provider for new secret writes. Default `false`. |
 | `folderId` | string | no | Bitwarden folder for Signet-managed items. Omitting it clears a stored folder. |
 

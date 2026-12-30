@@ -2,7 +2,10 @@ import { SignetError } from "../../../../libs/sdk/src/index.js";
 const PASSWORD_LINE_BYTES = 1024 * 3 + 8;
 
 export async function readSecretFromStdin(maxBytes = 65536): Promise<string> {
-	return nonEmpty((await readStdin(maxBytes)).trim());
+	const input = await readStdin(maxBytes + 2);
+	const secret = input.replace(/^\ufeff/, "").replace(/[\r\n]+$/, "");
+	if (Buffer.byteLength(secret) > maxBytes) throw stdinLimit();
+	return nonEmpty(secret);
 }
 
 export async function readPasswordFromStdin(): Promise<string> {
@@ -16,6 +19,10 @@ export async function readPasswordLines(count: number): Promise<readonly string[
 	while (lines.at(-1) === "") lines.pop();
 	nonEmpty(lines.join(""));
 	return lines;
+}
+
+function stdinLimit(): SignetError {
+	return new SignetError("Secret stdin exceeds the byte limit", "stdin_limit");
 }
 
 function nonEmpty(value: string): string {
@@ -44,7 +51,7 @@ async function readStdin(maxBytes: number): Promise<string> {
 			const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
 			bytes += chunk.length;
 			if (bytes > maxBytes) {
-				error(new SignetError("Secret stdin exceeds the byte limit", "stdin_limit"));
+				error(stdinLimit());
 				return;
 			}
 			chunks.push(chunk);
