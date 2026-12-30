@@ -845,9 +845,16 @@
     },
     {
       "path": "dreaming/head/publication.ts",
-      "line": 137,
+      "line": 36,
+      "api": "existsSync",
+      "source": ": existsSync(\"/etc/alpine-release\")",
+      "category": "hot-path"
+    },
+    {
+      "path": "dreaming/head/publication.ts",
+      "line": 90,
       "api": "writeFileSync",
-      "source": "writeFileSync(fd, projection, \"utf8\");",
+      "source": "write: (fd, bytes) => writeFileSync(fd, bytes),",
       "category": "hot-path"
     },
     {
@@ -992,7 +999,7 @@
     },
     {
       "path": "embeddings/index/migration.ts",
-      "line": 290,
+      "line": 296,
       "api": "withReadDbAsync",
       "source": "return accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -1000,7 +1007,7 @@
     },
     {
       "path": "embeddings/index/migration.ts",
-      "line": 447,
+      "line": 453,
       "api": "withReadDbAsync",
       "source": "const rows = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -1008,7 +1015,7 @@
     },
     {
       "path": "embeddings/index/migration.ts",
-      "line": 925,
+      "line": 922,
       "api": "withReadDbAsync",
       "source": "const state = await input.accessor.withReadDbAsync(async (db) => readEmbeddingIndexState(db), {",
       "category": "hot-path",
@@ -1016,7 +1023,7 @@
     },
     {
       "path": "embeddings/index/migration.ts",
-      "line": 934,
+      "line": 931,
       "api": "withReadDbAsync",
       "source": "const rows = await input.accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -1024,7 +1031,7 @@
     },
     {
       "path": "embeddings/index/migration.ts",
-      "line": 992,
+      "line": 989,
       "api": "withReadDbAsync",
       "source": "const coverage = await input.accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -1032,7 +1039,7 @@
     },
     {
       "path": "embeddings/index/migration.ts",
-      "line": 1213,
+      "line": 1210,
       "api": "incrementalVacuumAsync",
       "source": "await accessor.incrementalVacuumAsync({ siteToken: \"db:embedding.index.promote-incremental-vacuum\" });",
       "category": "hot-path",
@@ -1400,7 +1407,7 @@
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1747,
+      "line": 1760,
       "api": "existsSync",
       "source": "if (!existsSync(getCurrentMemoryDbPath())) {",
       "category": "hot-path"
@@ -3626,7 +3633,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1875,
+      "line": 1879,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -3634,7 +3641,7 @@
     },
     {
       "path": "transcripts/store/session-transcripts.ts",
-      "line": 1908,
+      "line": 1912,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
