@@ -18,8 +18,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { isSignetGitTrackedPath, persistWorkspaceLayout, resolveWorkspaceLayout } from "@signet/core";
-import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../runtime/service/single-instance-lock";
-import { runWorkspaceLayoutStartup } from "./layout-startup";
+import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../../tests/support/legacy-startup-lock";
+import { type WorkspaceLayoutStartup, runWorkspaceLayoutStartup } from "./layout-startup";
 import {
 	WORKSPACE_LAYOUT_UPGRADE_FILE,
 	readWorkspaceLayoutStatus,
@@ -28,6 +28,12 @@ import {
 } from "./layout-upgrade";
 
 const roots: string[] = [];
+
+function startLayout(...args: Parameters<typeof runWorkspaceLayoutStartup>): WorkspaceLayoutStartup {
+	const { layout, lock } = runWorkspaceLayoutStartup(...args);
+	lock?.release();
+	return layout;
+}
 
 afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -501,7 +507,7 @@ describe("upgradeWorkspaceLayout", () => {
 		const previous = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = root;
 		try {
-			expect(runWorkspaceLayoutStartup(env, ["bun", "daemon.ts"], 0)).toMatchObject({
+			expect(startLayout(env, ["bun", "daemon.ts"], 0)).toMatchObject({
 				status: "upgraded",
 				resumed: true,
 			});
@@ -929,9 +935,9 @@ describe("runWorkspaceLayoutStartup", () => {
 		process.env.SIGNET_PATH = root;
 		try {
 			const started = performance.now();
-			expect(
-				runWorkspaceLayoutStartup({ ...process.env, SIGNET_DAEMON_ENTRYPOINT: "1" }, ["bun", "daemon.ts"], 10000),
-			).toMatchObject({ status: "failed" });
+			expect(startLayout({ ...process.env, SIGNET_DAEMON_ENTRYPOINT: "1" }, ["bun", "daemon.ts"], 10000)).toMatchObject(
+				{ status: "failed" },
+			);
 			expect(performance.now() - started).toBeLessThan(1000);
 			const lock = acquireSingleInstanceLock(join(root, ".daemon", "daemon.lock"));
 			try {
@@ -946,7 +952,7 @@ describe("runWorkspaceLayoutStartup", () => {
 	});
 	it("does nothing outside the daemon process", () => {
 		const { root } = v1Workspace();
-		expect(runWorkspaceLayoutStartup({ SIGNET_PATH: root }, ["bun", "test.ts"])).toEqual({ status: "not-daemon" });
+		expect(startLayout({ SIGNET_PATH: root }, ["bun", "test.ts"])).toEqual({ status: "not-daemon" });
 		expect(resolveWorkspaceLayout(root).version).toBe(1);
 	});
 
@@ -958,13 +964,13 @@ describe("runWorkspaceLayoutStartup", () => {
 		const lock = acquireSingleInstanceLock(join(root, ".daemon", "daemon.lock"));
 		try {
 			expect(lock).not.toBeNull();
-			expect(runWorkspaceLayoutStartup(env, ["bun", "daemon.ts"], 0)).toEqual({
+			expect(startLayout(env, ["bun", "daemon.ts"], 0)).toEqual({
 				status: "skipped",
 				reason: "another daemon holds the workspace lock",
 			});
 			expect(resolveWorkspaceLayout(root).version).toBe(1);
 			if (lock) releaseSingleInstanceLock(lock);
-			expect(runWorkspaceLayoutStartup(env, ["bun", "daemon.ts"], 0)).toMatchObject({ status: "upgraded" });
+			expect(startLayout(env, ["bun", "daemon.ts"], 0)).toMatchObject({ status: "upgraded" });
 			expect(resolveWorkspaceLayout(root).version).toBe(2);
 		} finally {
 			if (lock) releaseSingleInstanceLock(lock);
@@ -984,7 +990,7 @@ describe("runWorkspaceLayoutStartup", () => {
 		const lock = acquireSingleInstanceLock(join(root, "runtime", "daemon.lock"));
 		try {
 			const started = performance.now();
-			expect(runWorkspaceLayoutStartup(env, ["bun", "daemon.ts"], 10_000)).toEqual({ status: "current" });
+			expect(startLayout(env, ["bun", "daemon.ts"], 10_000)).toEqual({ status: "current" });
 			expect(performance.now() - started).toBeLessThan(1_000);
 		} finally {
 			if (lock) releaseSingleInstanceLock(lock);
@@ -1013,7 +1019,7 @@ describe("runWorkspaceLayoutStartup", () => {
 		const previous = process.env.SIGNET_PATH;
 		process.env.SIGNET_PATH = root;
 		try {
-			expect(runWorkspaceLayoutStartup(env, ["bun", "daemon.ts"], 0).status).toBe("failed");
+			expect(startLayout(env, ["bun", "daemon.ts"], 0).status).toBe("failed");
 			expect(existsSync(join(outside, "escaped"))).toBe(false);
 		} finally {
 			if (previous === undefined) delete process.env.SIGNET_PATH;
@@ -1042,7 +1048,7 @@ describe("runWorkspaceLayoutStartup", () => {
 		const lock = acquireSingleInstanceLock(join(root, "runtime", "daemon.lock"));
 		try {
 			expect(lock).not.toBeNull();
-			expect(runWorkspaceLayoutStartup(env, ["bun", "daemon.ts"], 0)).toEqual({
+			expect(startLayout(env, ["bun", "daemon.ts"], 0)).toEqual({
 				status: "skipped",
 				reason: "another daemon holds the workspace lock",
 			});
@@ -1057,6 +1063,8 @@ describe("runWorkspaceLayoutStartup", () => {
 	it("loads before any daemon module that binds workspace paths", () => {
 		const source = readFileSync(join(import.meta.dir, "../daemon.ts"), "utf8");
 		const firstImport = source.split("\n").find((line) => line.startsWith("import "));
-		expect(firstImport).toBe('import { workspaceLayoutStartup } from "./workspace/layout-startup";');
+		expect(firstImport).toBe(
+			'import { workspaceLayoutStartup, workspaceStartupLock } from "./workspace/layout-startup";',
+		);
 	});
 });

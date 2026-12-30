@@ -14,6 +14,16 @@ Before the first rename, the daemon records the planned moves and each source it
 
 Owner: `platform/daemon/src/workspace/layout-upgrade.ts`.
 
+## The startup lock keeps the names older daemons use
+
+One daemon or offline host holds a workspace at a time, and the daemon keeps the lock from before the layout move until it exits. The lock covers the runtime directory of both layouts: on Linux and macOS a kernel lock on the directory and on its `daemon.lock`, on Windows mutexes named after the directory path and the file identity. The content of `daemon.lock` decides nothing.
+
+Why: a daemon of another version can still be running, and it excludes only a process that takes the same names. Renaming one lets two versions run on one workspace.
+
+Trap: Windows cannot rename a directory while a file inside it is open. The lock closes `daemon.lock` there and holds only the mutexes. Any other handle that a starting daemon holds or inherits inside `.daemon` stops the upgrade in the same way. A thread can take its own mutex again, so on Windows a second attempt in the same process is not refused.
+
+Owner: `platform/core/crates/signet-core-sqlite/src/startup_lock.rs`, `platform/daemon/src/workspace/startup-lock.ts`.
+
 ## Existing secret stores stay valid
 
 Existing `$SIGNET_WORKSPACE/.secrets/secrets.enc` files must keep working without migration, re-encryption, relocation, or user action. The secrets directory is `.secrets` in both layout versions.

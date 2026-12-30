@@ -21,9 +21,10 @@ import { resolveWorkspaceLayout } from "../../../core/src/workspace-layout";
 import { createDbOwnerClient } from "../db/owner/client";
 import { runIncrementalDatabaseIntegrityCheck } from "../db/integrity/incremental";
 import { repairVectorAdmissionThroughOwner } from "../embeddings/vectors/projection";
-import { isPidAlive } from "../runtime/shutdown/lifecycle";
+import { REPLACED_DAEMON_PID_ENV, isPidAlive } from "../runtime/shutdown/lifecycle";
 import { checkDaemonStart } from "../runtime/shutdown/start-check";
 import { upgradeWorkspaceLayout } from "./layout-upgrade";
+import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../../tests/support/legacy-startup-lock";
 import { reservePort } from "../../../../tests/support/reserve-port";
 
 const daemonScript = join(import.meta.dir, "../daemon.ts");
@@ -379,10 +380,10 @@ describe("daemon workspace startup preflight", () => {
 			const env = runtimeEnv(root, workspace, await reservePort());
 			const daemon = startDaemon(env);
 			try {
-				const refusal = await checkDaemonStart([process.execPath, daemonScript], env);
-				expect(refusal).toContain("duplicate key");
 				expect(await daemon.child.exited).toBe(1);
 				await daemon.stop();
+				const refusal = await checkDaemonStart([process.execPath, daemonScript], env);
+				expect(refusal).toContain("duplicate key");
 				expect(daemon.output()).toContain(`Signet cannot start: ${refusal?.split("could not start: ")[1]}`);
 			} finally {
 				chmodSync(target, 0o755);
@@ -397,6 +398,41 @@ describe("daemon workspace startup preflight", () => {
 		expect(await run("setInterval(() => {}, 1000)")).toContain("did not answer within 3 seconds");
 		expect(await run("process.exit(1)")).toBeUndefined();
 	}, 30_000);
+
+	it("keeps the startup lock from the layout move into its run (#2173)", async () => {
+		const root = mkdtempSync(join(tmpdir(), "signet-startup-handover-"));
+		tempDirs.push(root);
+		const workspace = join(root, "workspace");
+		mkdirSync(join(workspace, "memory"), { recursive: true });
+		mkdirSync(join(workspace, ".daemon", "logs"), { recursive: true });
+		writeFileSync(join(workspace, ".daemon", "logs", "signet.log"), "kept");
+		writeFileSync(join(workspace, "memory", "memories.db"), "");
+		writeFileSync(
+			join(workspace, "agent.yaml"),
+			"configVersion: 9\nembedding:\n  provider: none\nmemory:\n  pipelineV2:\n    enabled: false\n",
+		);
+		const olderDaemonTakes = (): boolean => {
+			const lock = acquireSingleInstanceLock(join(workspace, "runtime", "daemon.lock"));
+			if (lock !== null) releaseSingleInstanceLock(lock);
+			return lock !== null;
+		};
+		const replaced = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"]);
+		const daemon = startDaemon({
+			...runtimeEnv(root, workspace, await reservePort()),
+			[REPLACED_DAEMON_PID_ENV]: String(replaced.pid),
+		});
+		try {
+			await until(() => daemon.output().includes("Workspace upgraded in place to layout v2"), 60_000);
+			expect(olderDaemonTakes()).toBe(false);
+			replaced.kill();
+			await until(() => daemon.output().includes("Daemon ready"), 60_000);
+			expect(olderDaemonTakes()).toBe(false);
+		} finally {
+			replaced.kill();
+			await daemon.stop();
+		}
+		expect(olderDaemonTakes()).toBe(true);
+	}, 180_000);
 
 	it("fails closed when the configured workspace is moved aside", async () => {
 		const root = mkdtempSync(join(tmpdir(), "signet-workspace-startup-"));

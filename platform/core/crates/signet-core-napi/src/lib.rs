@@ -2,7 +2,8 @@ use napi::bindgen_prelude::*;
 use napi::{NapiRaw, NapiValue};
 use napi_derive::napi;
 use signet_core::{Params, Value};
-use signet_core_sqlite::{dispatch, instance::Instance};
+use signet_core_sqlite::{dispatch, instance::Instance, startup_lock};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 fn error(error: signet_core::Error) -> napi::Error {
@@ -578,4 +579,26 @@ pub fn pure(request: Uint8Array) -> Uint8Array {
 #[napi]
 pub fn migrate(request: Uint8Array) -> Uint8Array {
     Uint8Array::new(dispatch::migrate(&request))
+}
+
+#[napi]
+pub struct NativeStartupLock(Option<startup_lock::StartupLock>);
+
+#[napi]
+impl NativeStartupLock {
+    #[napi]
+    pub fn release(&mut self) {
+        self.0 = None;
+    }
+}
+
+#[napi]
+pub fn acquire_startup_lock(
+    directories: Vec<String>,
+    create: Option<String>,
+) -> napi::Result<Option<NativeStartupLock>> {
+    let directories: Vec<_> = directories.into_iter().map(PathBuf::from).collect();
+    startup_lock::acquire(&directories, create.as_deref().map(Path::new))
+        .map(|lock| lock.map(|lock| NativeStartupLock(Some(lock))))
+        .map_err(|error| napi::Error::from_reason(error.to_string()))
 }

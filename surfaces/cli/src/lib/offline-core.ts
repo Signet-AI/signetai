@@ -1,22 +1,21 @@
 import { randomUUID } from "node:crypto";
-import {
-	acquireSingleInstanceLock,
-	releaseSingleInstanceLock,
-} from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
+import { acquireWorkspaceStartupLock } from "../../../../platform/daemon/src/workspace/startup-lock";
 import { attemptAsync, resolveSqliteJournalConfig, resolveWorkspaceLayout } from "@signet/core";
 import {
 	LATEST_SCHEMA_VERSION,
 	MAINTENANCE_CAPS,
+	STARTUP_LOCK_UNAVAILABLE,
 	coreOperationMutates,
 	maintenanceCall,
 	open,
+	type StartupLock,
 	type MaintenanceOperation,
 	type MaintenanceRequests,
 	type MaintenanceResponses,
 	type OfflineCoreHost,
 	type OfflineCoreHostOptions,
 } from "@signet/core-binding";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { existsSync, realpathSync, statfsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createDaemonClient } from "./daemon.js";
@@ -41,10 +40,8 @@ export function offlineCoreOptions(
 }
 
 export function isWorkspaceInUse(workspace: string): boolean {
-	const path = join(resolveWorkspaceLayout(workspace).runtime, "daemon.lock");
-	if (!existsSync(path)) return false;
-	const lock = acquireSingleInstanceLock(path, { writeMetadata: false, create: false });
-	if (lock) releaseSingleInstanceLock(lock);
+	const lock = acquireWorkspaceStartupLock(workspace, false);
+	lock?.release();
 	return lock === null;
 }
 
@@ -119,18 +116,14 @@ export const openOfflineCoreHost = async (
 	const clientNonce = randomUUID();
 	const resourceIdleMs = options.resourceIdleMs ?? MAINTENANCE_CAPS.exportSnapshotTtlMs;
 	const readonly = options.access === "read" || options.access === "repairRead";
-	const layout = resolveWorkspaceLayout(workspace);
-	const database = layout.database;
+	const database = resolveWorkspaceLayout(workspace).database;
 	const releaseHost = await acquireHost(workspace);
-	let startupLock: ReturnType<typeof acquireSingleInstanceLock> = null;
+	let startupLock: StartupLock | null = null;
 	let handle: ReturnType<typeof open>;
 	try {
-		const startupPath = join(layout.runtime, "daemon.lock");
-		if (!readonly || existsSync(startupPath)) {
-			startupLock = acquireSingleInstanceLock(startupPath, { writeMetadata: false, create: !readonly });
-			if (!startupLock)
-				throw Object.assign(new Error("Workspace startup lock is owned or unavailable"), { code: "WORKSPACE_LOCK" });
-		}
+		startupLock = acquireWorkspaceStartupLock(workspace, !readonly);
+		if (!startupLock)
+			throw Object.assign(new Error("Another Signet process is using this workspace"), { code: "WORKSPACE_LOCK" });
 		handle = open(database, {
 			now: options.now,
 			networkFilesystem: options.networkFilesystem,
@@ -143,14 +136,14 @@ export const openOfflineCoreHost = async (
 			resourceIdleMs: options.resourceIdleMs,
 		});
 	} catch (error) {
-		if (startupLock) releaseSingleInstanceLock(startupLock);
+		startupLock?.release();
 		releaseHost();
 		if (
 			options.online === "refuse" ||
 			!existsSync(database) ||
 			!(error instanceof Error) ||
 			!("code" in error) ||
-			error.code !== "WORKSPACE_LOCK" ||
+			(error.code !== "WORKSPACE_LOCK" && error.code !== STARTUP_LOCK_UNAVAILABLE) ||
 			error.message.includes("workspace is read-only: cannot take the workspace lock")
 		)
 			throw error;
@@ -171,7 +164,9 @@ export const openOfflineCoreHost = async (
 			!existsSync(health.data.agentsDir) ||
 			realpathSync(resolve(health.data.agentsDir)) !== workspace
 		)
-			throw new Error("Workspace owner unavailable or belongs to another workspace");
+			throw error.code === STARTUP_LOCK_UNAVAILABLE
+				? error
+				: new Error("Workspace owner unavailable or belongs to another workspace");
 		const daemonPort = health.data.port;
 		const claimedOrigin =
 			client.transport === "socket" &&
@@ -372,7 +367,7 @@ export const openOfflineCoreHost = async (
 				try {
 					core.close();
 				} finally {
-					if (startupLock) releaseSingleInstanceLock(startupLock);
+					startupLock?.release();
 					releaseHost();
 				}
 			}

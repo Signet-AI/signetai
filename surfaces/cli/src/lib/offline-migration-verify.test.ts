@@ -16,10 +16,7 @@ import { resolveWorkspaceLayout } from "@signet/core";
 import { LATEST_SCHEMA_VERSION, migrate, openConnection } from "@signet/core-binding";
 import { migrationVerifyCheckpointKey } from "../../../../platform/daemon/src/db/integrity/migration-verify";
 import { createDbOwnerClient } from "../../../../platform/daemon/src/db/owner/client";
-import {
-	acquireSingleInstanceLock,
-	releaseSingleInstanceLock,
-} from "../../../../platform/daemon/src/runtime/service/single-instance-lock";
+import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../../tests/support/legacy-startup-lock";
 import { verifyParkedMigrationOffline } from "./offline-migration-verify.js";
 
 const PARKED = "degraded:integrity-unverified";
@@ -179,7 +176,7 @@ test("refuses while a daemon owns the workspace", async () => {
 	if (lock === null) throw new Error("Expected the fixture to take the daemon lock");
 	try {
 		await expect(verifyParkedMigrationOffline(workspace, { actor: "operator", reason: "held" })).rejects.toThrow(
-			"Workspace startup lock is owned or unavailable",
+			"Another Signet process is using this workspace",
 		);
 	} finally {
 		releaseSingleInstanceLock(lock);

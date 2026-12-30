@@ -174,28 +174,28 @@
     },
     {
       "path": "daemon.ts",
-      "line": 2549,
+      "line": 2546,
       "api": "writeFileSync",
       "source": "writeFileSync(PID_FILE, process.pid.toString());",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3225,
+      "line": 3222,
       "api": "existsSync",
       "source": "if (existsSync(healthStampPath)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3226,
+      "line": 3223,
       "api": "readFileSync",
       "source": "const prev = JSON.parse(readFileSync(healthStampPath, \"utf-8\"));",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3229,
+      "line": 3226,
       "api": "writeFileSync",
       "source": "writeFileSync(",
       "category": "hot-path"
@@ -2341,20 +2341,6 @@
       "category": "hot-path"
     },
     {
-      "path": "runtime/service/single-instance-lock.ts",
-      "line": 205,
-      "api": "readFileSync",
-      "source": "const fields = readFileSync(fd, \"utf8\").trim().split(/\\s+/);",
-      "category": "hot-path"
-    },
-    {
-      "path": "runtime/service/single-instance-lock.ts",
-      "line": 225,
-      "api": "mkdirSync",
-      "source": "if (options.create !== false) mkdirSync(dirname(path), { recursive: true });",
-      "category": "hot-path"
-    },
-    {
       "path": "runtime/service/which.ts",
       "line": 8,
       "api": "accessSync",
@@ -3868,30 +3854,16 @@
     },
     {
       "path": "workspace/layout-startup.ts",
-      "line": 35,
-      "api": "existsSync",
-      "source": "const existing = candidates.filter((directory) => existsSync(directory));",
-      "category": "hot-path"
-    },
-    {
-      "path": "workspace/layout-startup.ts",
-      "line": 67,
+      "line": 46,
       "api": "existsSync",
       "source": "const upgradeRecord = existsSync(root) ? readWorkspaceLayoutUpgradeRecord(root) : null;",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-startup.ts",
-      "line": 74,
+      "line": 53,
       "api": "existsSync",
       "source": "existsSync(root) &&",
-      "category": "hot-path"
-    },
-    {
-      "path": "workspace/layout-startup.ts",
-      "line": 78,
-      "api": "mkdirSync",
-      "source": "mkdirSync(root, { recursive: true });",
       "category": "hot-path"
     },
     {

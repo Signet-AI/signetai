@@ -27,10 +27,7 @@ import {
 	createHarnessConnector,
 	detectHarnesses,
 } from "../../../../platform/daemon/src/harness/install/registry.js";
-import {
-	acquireSingleInstanceLock,
-	releaseSingleInstanceLock,
-} from "../../../../platform/daemon/src/runtime/service/single-instance-lock.js";
+import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../../../../tests/support/legacy-startup-lock";
 import { registerAppCommands } from "../commands/app.js";
 import { gitAddAndCommit, gitInit, isGitRepo } from "../lib/git.js";
 import * as openUrl from "../lib/open-url.js";
