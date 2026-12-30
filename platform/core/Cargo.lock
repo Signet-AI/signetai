@@ -812,6 +812,7 @@ dependencies = [
 name = "signet-core-napi"
 version = "1.0.1"
 dependencies = [
+ "libc",
  "napi",
  "napi-build",
  "napi-derive",

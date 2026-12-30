@@ -1,5 +1,5 @@
 import type { HeadPublicationPlan } from "@signet/core-binding";
-import { coreCall } from "@signet/core-binding";
+import { coreCall, openRelativeDescriptor } from "@signet/core-binding";
 import { redactCredentials } from "@signet/core";
 import { randomUUID } from "node:crypto";
 import {
@@ -38,8 +38,7 @@ function unixProjectionFilesystem(): ProjectionFilesystem {
 			: "libc.so.6";
 	const library = dlopen(libc, {
 		[mac ? "__error" : "__errno_location"]: { args: [], returns: "ptr" },
-		openat: { args: ["i32", "cstring", "i32", "u32"], returns: "i32" },
-		mkdirat: { args: ["i32", "cstring", "u32"], returns: "i32" },
+		mkdirat: { args: ["i32", "cstring", mac ? "u16" : "u32"], returns: "i32" },
 		renameat: { args: ["i32", "cstring", "i32", "cstring"], returns: "i32" },
 		unlinkat: { args: ["i32", "cstring", "i32"], returns: "i32" },
 	});
@@ -58,9 +57,9 @@ function unixProjectionFilesystem(): ProjectionFilesystem {
 	return {
 		root: (path) => openSync(path, directory),
 		open(parent, name, mode) {
-			const fd = library.symbols.openat(parent, ptr(cstr(name)), flags[mode], 0o600);
+			const fd = openRelativeDescriptor(parent, name, flags[mode], 0o666);
 			if (fd >= 0) return fd;
-			const code = errno();
+			const code = -fd;
 			return code === osConstants.errno.ENOENT ? null : fail("open", code);
 		},
 		mkdir(parent: number, name: string): void {

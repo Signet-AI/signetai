@@ -65,6 +65,7 @@ test.each([
 			symlinkSync(workspace, alias, process.platform === "win32" ? "junction" : "dir");
 			expect(publishMemoryHead(db, handle, alias, "writer")).toMatchObject({ ok: true, publication: "completed" });
 			expect(readFileSync(target, "utf8")).toContain("- Meeting is Tuesday.");
+			if (process.platform !== "win32") expect(lstatSync(target).mode & 0o777).toBe(0o666 & ~process.umask());
 			return;
 		}
 		const publish = () => publishMemoryHead(db, handle, workspace, "writer");

@@ -2,6 +2,8 @@ import type { MigrateResult, OwnerAdmission } from "./generated/index.ts";
 export type * from "./generated/index.ts";
 import { ClassifiedDestinationError } from "./write-principal.ts";
 import { pack } from "msgpackr/pack";
+
+export { openRelativeDescriptor } from "./native.ts";
 import { Unpackr, unpack } from "msgpackr/unpack";
 import {
 	invoke,

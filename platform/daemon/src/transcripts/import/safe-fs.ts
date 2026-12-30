@@ -1,3 +1,4 @@
+import { openRelativeDescriptor } from "@signet/core-binding";
 import { constants as fsConstants, type BigIntStats } from "node:fs";
 import { lstat, open, opendir, rename, rm, rmdir, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
@@ -21,14 +22,12 @@ type DarwinFileSystem = {
 	readonly symbols: {
 		readonly __error: () => ReturnType<typeof ptr>;
 		readonly close: (fd: number) => number;
-		readonly fchmod: (fd: number, mode: number) => number;
 		readonly getdirentries: (
 			fd: number,
 			buffer: ReturnType<typeof ptr>,
 			length: number,
 			base: ReturnType<typeof ptr>,
 		) => number;
-		readonly openat: (dirfd: number, path: ReturnType<typeof ptr>, flags: number, mode: number) => number;
 		readonly unlinkat: (dirfd: number, path: ReturnType<typeof ptr>, flags: number) => number;
 		readonly renameat: (
 			fromfd: number,
@@ -48,9 +47,7 @@ function loadDarwinFileSystem(): DarwinFileSystem | null {
 		darwinFileSystem = requireFfi("bun:ffi").dlopen("/usr/lib/libSystem.B.dylib", {
 			__error: { args: [], returns: "ptr" },
 			close: { args: ["i32"], returns: "i32" },
-			fchmod: { args: ["i32", "u16"], returns: "i32" },
 			getdirentries: { args: ["i32", "ptr", "i32", "ptr"], returns: "i32" },
-			openat: { args: ["i32", "cstring", "i32", "i32"], returns: "i32" },
 			unlinkat: { args: ["i32", "cstring", "i32"], returns: "i32" },
 			renameat: { args: ["i32", "cstring", "i32", "cstring"], returns: "i32" },
 		}) as unknown as DarwinFileSystem;
@@ -60,8 +57,11 @@ function loadDarwinFileSystem(): DarwinFileSystem | null {
 	return darwinFileSystem;
 }
 
-function darwinError(operation: string, api: DarwinFileSystem): NodeJS.ErrnoException {
-	const errno = requireFfi("bun:ffi").read.i32(api.symbols.__error(), 0);
+function darwinError(
+	operation: string,
+	api: DarwinFileSystem,
+	errno = requireFfi("bun:ffi").read.i32(api.symbols.__error(), 0),
+): NodeJS.ErrnoException {
 	const code = Object.entries(osConstants.errno).find(([, value]) => value === errno)?.[0] ?? "EIO";
 	return Object.assign(new Error(`${operation} failed: ${code}`), { code, errno });
 }
@@ -69,26 +69,8 @@ function darwinError(operation: string, api: DarwinFileSystem): NodeJS.ErrnoExce
 function openAt(dirfd: number, path: string, flags: number, mode = CREATED_FILE_MODE): number {
 	const api = loadDarwinFileSystem();
 	if (!api) throw new Error("Darwin descriptor filesystem unavailable");
-	const name = Buffer.from(`${path}\0`);
-	const pointer = requireFfi("bun:ffi").ptr(name);
-	if ((flags & fsConstants.O_CREAT) === 0) {
-		const fd = api.symbols.openat(dirfd, pointer, flags, 0);
-		if (fd < 0) throw darwinError("openat", api);
-		return fd;
-	}
-	const created = api.symbols.openat(dirfd, pointer, flags | fsConstants.O_EXCL, 0);
-	if (created >= 0) {
-		if (api.symbols.fchmod(created, mode) < 0) {
-			const error = darwinError("fchmod", api);
-			api.symbols.close(created);
-			throw error;
-		}
-		return created;
-	}
-	const error = darwinError("openat", api);
-	if (error.code !== "EEXIST" || (flags & fsConstants.O_EXCL) !== 0) throw error;
-	const fd = api.symbols.openat(dirfd, pointer, flags & ~fsConstants.O_CREAT, 0);
-	if (fd < 0) throw darwinError("openat", api);
+	const fd = openRelativeDescriptor(dirfd, path, flags, mode);
+	if (fd < 0) throw darwinError("openat", api, -fd);
 	return fd;
 }
 
