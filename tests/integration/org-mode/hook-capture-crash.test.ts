@@ -206,9 +206,11 @@ test("a capture that keeps killing the daemon is quarantined with its evidence a
 			120_000,
 		);
 		expect(stored().job).toEqual({ status: "completed", attempts: 1, error: null });
+		await daemon.restart();
 		const transcript = new Database(dbPath, { readonly: true });
 		try {
-			expect(storedTranscript(transcript, "session_key = ?", "poison-session")?.slice(-14)).toBe("User: LASTTURN");
+			const content = storedTranscript(transcript, "session_key = ?", "poison-session");
+			assert(content === snapshot.slice(0, -1), "the retried capture differs from its uploaded snapshot");
 		} finally {
 			transcript.close();
 		}

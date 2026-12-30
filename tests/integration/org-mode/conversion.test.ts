@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { storedTranscripts } from "../../../platform/daemon/test-support/transcript-evidence";
+import { assertOnceInOrder, storedTranscripts } from "../../../platform/daemon/test-support/transcript-evidence";
 import { Database } from "bun:sqlite";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import {
@@ -349,9 +349,9 @@ test("a live turn still queued at conversion commits as the claimant's evidence 
 			"both turns committed after cutover",
 			60_000,
 		);
+		await daemon.restart();
 		const stored = content().content;
-		expect(stored.indexOf("localQueuedTurnQuokka")).toBeGreaterThanOrEqual(0);
-		expect(stored.indexOf("localQueuedTurnQuokka")).toBeLessThan(stored.indexOf("claimantTurnQuokka"));
+		assertOnceInOrder(stored, ["localQueuedTurnQuokka", "claimantTurnQuokka"]);
 		expect(stored).not.toContain("turn not captured");
 		expect(pending()).toEqual([]);
 	} finally {

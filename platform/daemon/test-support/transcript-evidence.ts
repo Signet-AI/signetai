@@ -145,3 +145,13 @@ export function transcriptPlaces(
 		places.add(`fts_shard_dirty:${base}:${rowid}`);
 	return [...places].sort();
 }
+
+export function assertOnceInOrder(content: string, turns: readonly string[]): void {
+	let from = 0;
+	for (const turn of turns) {
+		assert.equal(content.split(turn).length - 1, 1, `${turn}: not stored exactly once`);
+		const at = content.indexOf(turn);
+		assert(at >= from, `${turn}: stored out of order`);
+		from = at + turn.length;
+	}
+}

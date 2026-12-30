@@ -4,7 +4,11 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
-import { storedTranscript, storedTranscripts } from "../../../platform/daemon/test-support/transcript-evidence";
+import {
+	assertOnceInOrder,
+	storedTranscript,
+	storedTranscripts,
+} from "../../../platform/daemon/test-support/transcript-evidence";
 import { resolveWorkspaceLayout } from "../../../platform/core/src/workspace-layout";
 import {
 	bodyText,
@@ -249,7 +253,10 @@ test("turns in the same sessions keep landing across convert, revert and convert
 		).toEqual([]);
 		for (const [agentId, sessionKey] of sessions) {
 			const content = inDb((db) => storedTranscript(db, "agent_id = ? AND session_key = ?", agentId, sessionKey)) ?? "";
-			for (const text of sent.filter((entry) => entry.endsWith(sessionKey))) expect(content).toContain(text);
+			assertOnceInOrder(
+				content,
+				sent.filter((entry) => entry.endsWith(sessionKey)),
+			);
 		}
 	};
 	const speakers = () =>
@@ -300,6 +307,12 @@ test("turns in the same sessions keep landing across convert, revert and convert
 		await waitConverted(daemon);
 		await prompt("second organization", { bearer: await connectorKey(daemon, "claude-code") });
 		expect(speakers()).toEqual([claimant("carol")]);
+		await daemon.restart();
+		for (const [agentId, sessionKey] of sessions)
+			assertOnceInOrder(
+				inDb((db) => storedTranscript(db, "agent_id = ? AND session_key = ?", agentId, sessionKey)) ?? "",
+				sent.filter((entry) => entry.endsWith(sessionKey)),
+			);
 	} finally {
 		await daemon.dispose();
 	}
@@ -403,16 +416,15 @@ test("a turn admitted under the organization just before revert lands, and the s
 		expect(
 			query("SELECT status, error FROM transcript_capture_jobs WHERE source_identity LIKE 'live-turns:%'"),
 		).toEqual([]);
+		await daemon.restart();
 		const rows = inDb((db) => storedTranscripts(db, "agent_id='default' AND session_key='seam-session'"));
 		expect(rows.map((row) => row.speaker_user_id)).toEqual([null]);
 		const content = rows[0]?.content ?? "";
-		const order = [
+		assertOnceInOrder(content, [
 			"R17 seam turn admitted before the switch",
 			"R17 seam turn sent during the switch",
 			"R17 seam turn sent locally after the switch",
-		].map((text) => content.indexOf(text));
-		expect(order.every((index) => index >= 0)).toBe(true);
-		expect([...order].sort((a, b) => a - b)).toEqual(order);
+		]);
 		expect(content).not.toContain("turn not captured");
 		expect(query("SELECT count(*) AS n FROM session_transcripts WHERE speaker_user_id IS NOT NULL")).toEqual([
 			{ n: 0 },
