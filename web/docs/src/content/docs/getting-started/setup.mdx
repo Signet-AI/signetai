@@ -159,6 +159,8 @@ signet setup --non-interactive --harness codex
 
 Besides `--harness`, it applies `--identity-mode`, `--enable-dreaming`, `--disable-signet-secrets`, `--with-graphiq`, and `--disable-graphiq`. Your other settings stay as they are. Change the agent name, providers, and other settings in the dashboard or in [`agent.yaml`](/configuration/).
 
+Setup refuses any other setting flag, names it, and changes nothing. The same applies to a directory that has an `agent.yaml` but no database yet. A directory with identity files and no `agent.yaml` still accepts them.
+
 ### Organization setup
 
 `--join <url>` signs this computer in to an organization, and `--host` creates one on this machine. See [Set up an organization](/organization/setup/).
