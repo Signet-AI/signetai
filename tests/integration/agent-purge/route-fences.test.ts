@@ -98,6 +98,45 @@ test("agent purge erases compaction files and rows even without a captured trans
 	}
 }, 90_000);
 
+test("agent purge finishes a session with more than 64 transcript cleanup pages", async () => {
+	const daemon = await personalDaemon();
+	const agentId = "artifact-heavy-session";
+	const path = join(daemon.workspace, "data", "signet.db");
+	try {
+		success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create");
+		await daemon.stop();
+		const seed = new Database(path);
+		try {
+			seed
+				.query(
+					"INSERT INTO session_transcripts(agent_id,session_key,content,created_at,harness) VALUES (?,'seed','fixture',datetime('now'),'codex')",
+				)
+				.run(agentId);
+			seed
+				.query(`WITH RECURSIVE batch(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM batch WHERE i<1200)
+				INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_key,session_token,captured_at,updated_at)
+				SELECT ?,'transcripts/cleanup-fixture-'||i||'.md','hash','compaction','seed','seed','seed',datetime('now'),datetime('now') FROM batch`)
+				.run(agentId);
+		} finally {
+			seed.close();
+		}
+		await daemon.start();
+		const result = await request(daemon.origin, `/api/agents/${agentId}?purge=true`, {}, "DELETE");
+		expect(result.status, JSON.stringify(result.body)).toBe(200);
+		expect(result.body).toMatchObject({ rows: { memory_artifacts: 1200, session_transcripts: 1 } });
+		await daemon.stop();
+		const read = new Database(path, { readonly: true });
+		try {
+			expect(read.query("SELECT 1 FROM memory_artifacts WHERE agent_id=?").get(agentId)).toBeNull();
+			expect(read.query("SELECT 1 FROM session_transcript_delete_files WHERE agent_id=?").get(agentId)).toBeNull();
+		} finally {
+			read.close();
+		}
+	} finally {
+		await daemon.dispose();
+	}
+}, 90_000);
+
 test("real ontology, compaction and cross-agent writers refuse a purged identity", async () => {
 	const daemon = await personalDaemon();
 	try {

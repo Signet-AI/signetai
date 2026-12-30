@@ -11,7 +11,7 @@ import { purgeTranscriptBytes } from "../../transcripts/import/bytes";
 import { migrateTranscriptImportFile } from "../../transcripts/import/migration";
 import { withTranscriptImportOperationLock } from "../../transcripts/import/operation-lock";
 import { controlImport, createOwnerTranscriptImportStore } from "../../transcripts/import/store";
-import { purgeSessionTranscript } from "../../transcripts/store/purge";
+import { deleteSessionTranscript, type TranscriptDeleteInput } from "../../transcripts/store/lifecycle";
 import { invalidateAgentScopeCache } from "./agent-id";
 import { agentScope } from "./removal";
 
@@ -75,6 +75,24 @@ export function resumeAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: 
 	return execution;
 }
 
+async function retireAgentTranscript(
+	input: Omit<TranscriptDeleteInput, "basePath" | "hard">,
+	shouldStop: () => boolean,
+): Promise<void> {
+	let blocked = 0;
+	while (!shouldStop()) {
+		const result = await deleteSessionTranscript({ ...input, hard: true }, AbortSignal.timeout(10_000));
+		if (result.status === "complete") return;
+		if (result.status !== "pending") throw new Error(`Agent transcript cleanup: ${result.status}`);
+		if (result.pendingReason) {
+			if (++blocked >= 8) throw new Error(`Agent transcript cleanup blocked: ${result.pendingReason}`);
+			await new Promise<void>((resolve) => setTimeout(resolve, 50));
+		} else {
+			blocked = 0;
+		}
+	}
+}
+
 async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () => boolean): Promise<void> {
 	const { agentId, jobId, generation } = checkpoint;
 	let { cursor } = checkpoint;
@@ -102,16 +120,15 @@ async function runAgentPurge(checkpoint: NativePurgeCheckpoint, shouldStop: () =
 			cursor = advanced;
 			const deadline = Date.now() + 60_000;
 			if (phase === "transcripts" && cursor !== null) {
-				const removed = await purgeSessionTranscript(
+				await retireAgentTranscript(
 					{
 						agentId,
 						sessionKey: normalizeSessionKey(cursor),
 						changedBy: "daemon:agent-purge",
 						purge: { kind: "agentPurge", jobId, generation },
 					},
-					deadline,
+					shouldStop,
 				);
-				if (!removed) throw new Error("Agent transcript cleanup incomplete");
 			}
 			if (phase === "sources" && cursor?.startsWith("import:"))
 				await retireAgentImport(agentId, cursor.slice("import:".length), () => !shouldStop() && Date.now() < deadline);
