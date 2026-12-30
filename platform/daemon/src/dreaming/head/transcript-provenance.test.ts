@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { domainCall, open } from "@signet/core-binding";
-import { sanitizeTranscriptForDreaming } from "../evidence/evidence";
+import { sanitizeTranscriptForDreaming } from "../evidence/transcript-text";
 
 const now = "2026-12-27T00:00:00.000Z";
 const scope = { agentId: "default", project: null, compartmentId: null, sessionKey: null };

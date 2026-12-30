@@ -84,7 +84,6 @@ test("pending and failed hook snapshots retain each byte once until canonical co
 					source: { path: `signet-upload:${id}`, sizeBytes: Buffer.byteLength(delta), mtimeMs: 0 },
 					sourceIdentity: "pending-hook-session",
 					sourceSha256: hash(delta),
-					stored: null,
 					id: crypto.randomUUID(),
 					createdAt: at,
 					maxAttempts: 3,

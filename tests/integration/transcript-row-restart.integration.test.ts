@@ -125,7 +125,14 @@ test.each(["prefix", "evidence", "memories", "cleanup", "files"])(
 			};
 			const request = {
 				kind: "session_transcript_delete",
-				input: { basePath: workspace, agentId: "default", sessionKey: "same", hard: true, changedBy: "test" },
+				input: {
+					basePath: workspace,
+					agentId: "default",
+					sessionKey: "same",
+					hard: true,
+					changedBy: "test",
+					principal: { kind: "local" },
+				},
 			} as const;
 			const persisted = () =>
 				ownerReadOne<{ phase: string }>(

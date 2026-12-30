@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { transcriptTextSql } from "../../../platform/daemon/src/transcripts/store/transcript-reader";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createToken } from "../../../platform/daemon/src/auth/tokens";
@@ -45,7 +46,7 @@ test.each([
 					async () =>
 						db
 							.query(
-								"SELECT 1 FROM session_transcripts WHERE project IS NULL AND content LIKE '%The first turn%The reply%'",
+								`SELECT 1 FROM session_transcripts t WHERE project IS NULL AND ${transcriptTextSql("t")} LIKE '%The first turn%The reply%'`,
 							)
 							.all().length === 1,
 					"both turns captured",
