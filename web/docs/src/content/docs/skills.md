@@ -64,7 +64,7 @@ Skills can contain untrusted instructions. Install only sources you trust, read 
 
 ## How Signet indexes skills
 
-The daemon indexes each installed skill that has YAML frontmatter as a node in the [knowledge graph](/knowledge-graph/). When you edit the frontmatter, the daemon updates the node without a restart.
+The daemon indexes each installed skill that has YAML frontmatter as a node in the [knowledge graph](/knowledge-graph/). The daemon watches `SKILL.md` for changes, so edits don't need a restart.
 
 Indexing is on by default. These settings are under `memory.pipelineV2` in `agent.yaml`:
 

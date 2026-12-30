@@ -25,7 +25,7 @@ Do not call a provider inside a SQLite write transaction. Finish model calls, em
 The apply step is deliberately narrower than a database API:
 
 - Content operations must quote evidence from the same agent exactly.
-- Archives and entity merges must cite an `attention:<id>` record whose target matches the operation.
+- Archives and entity merges must cite matching hygiene attention.
 - Merging or renaming aspects needs only a reason.
 
 The applier checks agent scope, provenance, and operation schemas before it writes anything. Graph write caps apply to each operation.

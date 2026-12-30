@@ -156,11 +156,10 @@ optional.
 **Recall.** A prompt that names a known person or project, or an active
 alias, runs normal recall with the prompt as the query. Results that clear
 `hooks.userPromptSubmit.minScore` and fit `maxInjectChars` are injected, each
-once per session until compaction or a clear. A request without a `sessionKey`
-injects nothing, and a prompt with no entity hit returns `inject: ""`. With a
-project-scoped token, recall is limited to that project. To search
-transcripts, use `session_search` or
-[`POST /api/sessions/search`](#post-apisessionssearch).
+once per session until compaction or a clear. A prompt without a `sessionKey`
+or an entity hit adds no recalled memory. With a project-scoped
+token, recall is limited to that project. To search transcripts, use
+`session_search` or [`POST /api/sessions/search`](#post-apisessionssearch).
 
 **Response**
 
@@ -671,15 +670,13 @@ instructions. Signet's own integrations do not pass them to the harness.
 `project`, `transcriptPath` (or `transcript_path`), inline `transcript`, and
 `transcriptUpload` are optional. This call does not end the session.
 
-- With `transcriptUpload` (a completed `turn` [upload](#post-apihookssession-enduploads)
-  for the same agent, harness, and session; cannot be combined with
-  `transcript` or a path), the daemon queues the snapshot for capture and adds
-  `transcriptCaptureJobId` to the response. Poll
-  [`GET /api/hooks/transcript-capture/:jobId`](#get-apihookstranscript-capturejobid)
-  for completion. A replayed capture failure returns empty `summaryPrompt` and
-  `guidelines` with `queued: false` and `captureFailed: true`.
-- Without an upload, a local `transcriptPath`, or an inline `transcript` with a
-  `sessionKey`, only refreshes [skill usage](#skill-usage-scans).
+With `transcriptUpload` (a completed `turn` [upload](#post-apihookssession-enduploads)
+for the same agent, harness, and session; cannot be combined with
+`transcript` or a path), the daemon queues the snapshot for capture and adds
+`transcriptCaptureJobId` to the response. Poll
+[`GET /api/hooks/transcript-capture/:jobId`](#get-apihookstranscript-capturejobid)
+for completion. A replayed capture failure returns empty `summaryPrompt` and
+`guidelines` with `queued: false` and `captureFailed: true`.
 
 **Response**
 
@@ -1363,7 +1360,7 @@ remote agent over ACP.
 | `fromAgentId`, `fromSessionKey` | Sender. When auth scope is enforced, `fromSessionKey` must be an active session of the sender. |
 | `toAgentId` | Durable delivery to an agent. |
 | `toSessionKey` | Delivery to an active session. A key its harness has since replaced also works. An inactive or unreadable target session returns `400` with `target session is not active; use toAgentId for durable delivery`. |
-| `broadcast` | `true` to address every agent. Broadcasts never wake sessions. |
+| `broadcast` | `true` to address every other agent. Broadcasts never wake sessions. |
 | `via` | `local` (default) or `acp`. Local delivery needs `toAgentId`, `toSessionKey`, or `broadcast: true` (`400` otherwise). |
 | `acp` | For `via: "acp"`: `baseUrl` (alias `url`) and `targetAgentName` (alias `agentName`) are required; `timeoutMs` and `metadata` are optional. |
 

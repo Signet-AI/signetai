@@ -42,7 +42,7 @@ The operator full check and the parked verification follow the same rule. `JobWi
 
 Why: a slice that outlives the owner's hard deadline retires the owner, and every queued foreground job fails with it.
 
-Trap: a lookup can cost as much as reading the row. SQLite reaches a column stored after a large value through that value's overflow chain, so each index on such a column can walk the chain again. A copy made with `VACUUM INTO` does not reproduce this.
+Trap: a lookup can cost as much as reading the row. SQLite reaches a column stored after a large value through that value's overflow chain, so each index on such a column can walk the chain again.
 
 Trap: SQLite's progress handler does not bound `PRAGMA integrity_check`. It counts B-tree pages, not the overflow pages behind them, so one row with a long overflow chain is read to the end without a callback. `sqlite3_interrupt` is polled at the same points.
 

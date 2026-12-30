@@ -5,7 +5,7 @@ description: "What Signet does during an agent session: the context it adds, the
 
 Hooks are the points in a session where a [harness](/harnesses/) calls the Signet [daemon](/daemon/). Signet uses them to add context, record the conversation, and deliver messages from other agents.
 
-[Connecting a harness](/harnesses/#choose-a-harness) installs its hooks. Budgets and other settings are in [Hooks and context injection](/configuration/hooks/). Request and response fields are in the [Sessions and hooks API](/api/sessions-hooks/).
+[Connecting a harness](/harnesses/#choose-a-harness) installs the hooks it supports. Budgets and other settings are in [Hooks and context injection](/configuration/hooks/). Request and response fields are in the [Sessions and hooks API](/api/sessions-hooks/).
 
 ## The session lifecycle
 
@@ -28,7 +28,7 @@ This context has a token budget. When it is too long, Signet shortens instructio
 
 ### Prompt submit
 
-Prompt submit records every prompt but adds memory only when it has a reason to. See [Why automatic recall is narrow](#why-automatic-recall-is-narrow).
+Prompt submit records prompts and adds memory only when it has a reason to. See [Why automatic recall is narrow](#why-automatic-recall-is-narrow).
 
 ### Compaction
 
@@ -70,7 +70,7 @@ Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-sessio
 | Codex (`codex`) | `Stop` | `Stop` | Explicit Signet final reasons only |
 | Muse Code (`muse-code`) | `Stop` | `Stop` | Explicit Signet final reasons only |
 | Kimi (`kimi`) | `SessionEnd` | None | `SessionEnd` |
-| Hermes Agent (`hermes-agent`) | `on_session_end` | Each completed turn | `on_session_end` |
+| Hermes Agent (`hermes-agent`) | `on_session_end` | None | `on_session_end` |
 | OpenCode (`opencode`) | None | `session.idle` | `session.deleted` |
 | OpenClaw (`openclaw`) | None | `agent_end` | `session_end` |
 | Pi (`pi`) | None | `agent_end` | `session_shutdown`, `session_switch`, `session_fork` |
@@ -107,7 +107,7 @@ Agent sessions can send each other messages. A message can go to a session, an a
 
 | Sent to | Who sees it |
 |---|---|
-| A session | That session, and only it can acknowledge the message. If the session is gone, the agent's other sessions see the message and who it was for |
+| A session | That session. If it is gone, the agent's other sessions see the message and who it was for |
 | An agent | All of the agent's sessions, until one of them acknowledges it |
 | Everyone (broadcast) | Every other agent, until that agent acknowledges it. The sender's own agent does not see it |
 
@@ -128,7 +128,8 @@ An idle session normally sees a message only when you next use it. On some harne
 | [Pi](/harnesses/pi/) | Wakes in interactive and RPC modes | After its current tool calls |
 | [Codex](/harnesses/codex/) | Does not wake | By the end of its turn |
 | [OpenCode](/harnesses/opencode/) | Does not wake | At its next model call |
-| [OpenClaw](/harnesses/openclaw/), [Oh My Pi](/harnesses/oh-my-pi/), [Kimi Code](/harnesses/kimi/), [Muse Code](/harnesses/muse-code/) | Does not wake | With your next prompt |
+| [OpenClaw](/harnesses/openclaw/) | Does not wake | The next time OpenClaw builds a prompt |
+| [Oh My Pi](/harnesses/oh-my-pi/), [Kimi Code](/harnesses/kimi/), [Muse Code](/harnesses/muse-code/) | Does not wake | With your next prompt |
 | [Gemini CLI](/harnesses/gemini/), [ForgeCode](/harnesses/forge/) | Does not wake | When the agent checks `agent_message_inbox` |
 
 OpenClaw and Oh My Pi agents can see messages but have no Signet tools to send or acknowledge them.
@@ -145,7 +146,7 @@ Bypass turns off Signet's automatic work for one session: no added context, no r
 Connectors write a command that starts Signet into the harness's hooks or MCP entry. They choose it in this order:
 
 1. `SIGNET_HOOK_COMMAND`, then `SIGNET_CLI_PATH`, when set.
-2. The Signet command already in that harness's configuration, unless its file is gone.
+2. The Signet command already in that harness's configuration, unless Signet can confirm that its file is gone.
 3. The installed Signet package or runtime.
 4. `signet` from `PATH`.
 

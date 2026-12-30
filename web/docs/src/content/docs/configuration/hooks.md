@@ -51,7 +51,7 @@ hooks:
 | `sessionContinuityMaxTokens` | `3000` | at least 1 | Budget for the whole Session Continuity section |
 | `sessionContinuityEntryMaxTokens` | `250` | at least 1 | Budget for each continuity record preview |
 
-Session continuity, active constraints, inherited sub-agent context, and recovery checkpoints get room first. Instructions, identity files, `MEMORY.md`, peer sessions, and status are truncated to fit the space left. Agent messages and board notices are never cut, so they can push the response over the budget. See [Stable and dynamic context](/hooks/#stable-and-dynamic-context).
+Session continuity, active constraints, inherited sub-agent context, and recovery checkpoints get room first. Instructions, identity files, `MEMORY.md`, peer sessions, and status are truncated to fit the space left. Agent messages and board notices are not shortened to fit, so they can push the response over the budget. See [Stable and dynamic context](/hooks/#stable-and-dynamic-context).
 
 Identity files and their default budgets are described in [Workspace and identity](/configuration/workspace-identity/#identity-files).
 

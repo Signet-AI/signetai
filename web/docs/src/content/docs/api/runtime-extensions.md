@@ -7,11 +7,9 @@ description: "Retired connector, agent, skill, marketplace review, harness, Grap
 
 ## Permissions on this page
 
-A permission listed for a route applies in `team` mode and to credentialed
-requests in `hybrid` mode. In `local` mode, and for loopback requests without a
-credential in `hybrid` mode, permission checks pass. A denied request returns
-`403` with `{ "error", "reason": "permission", "required" }`. See
-[Roles and scopes](/auth/#roles-and-scopes).
+Route permissions depend on the [authentication mode](/auth/#modes) and the
+caller's [role and scope](/auth/#roles-and-scopes). A denied request returns
+`403` with `{ "error", "reason": "permission", "required" }`.
 
 In a claimed organization, routes marked **host route** run only through the
 instance host's private socket, unless an administrator allows the matching
@@ -204,8 +202,7 @@ query (`owner/repo@skill`) names its repository.
 
 ### POST /api/skills/install
 
-Install a skill into the workspace's `skills/` directory. A repository with
-several skills installs all of them, or none if one fails.
+Install a skill into the workspace's `skills/` directory.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
@@ -408,7 +405,7 @@ identity files that could not be read or checked and were left out. `skipped`
 lists harnesses installed for another workspace, each with `harness`, `path`,
 and `reason`.
 
-**Errors:** `404` if the workspace has no `AGENTS.md`. `409` if `agent.yaml` is
+**Errors:** `404` if there is no `AGENTS.md` to build from. `409` if `agent.yaml` is
 invalid; no file changes. `500` if a file could not be updated; `error` names it.
 
 ## GraphIQ

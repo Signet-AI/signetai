@@ -46,7 +46,7 @@ Open **Settings → Email**. Presets fill in the server:
 | Fastmail | `smtp.fastmail.com` | 465, TLS | Your full address | An app password |
 | Other SMTP | Any | TLS or STARTTLS | Optional | Optional |
 
-1. Verify your sending domain with your provider (SPF and DKIM), so mail is not marked as spam: [Resend](https://resend.com/docs/dashboard/domains/introduction), [Postmark](https://postmarkapp.com/support/article/1046-how-do-i-verify-a-domain), [Amazon SES](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html), [Mailgun](https://documentation.mailgun.com/docs/mailgun/user-manual/get-started/verify-domain), [Google Workspace](https://support.google.com/a/answer/174124), [Fastmail](https://www.fastmail.help/hc/en-us/articles/360060591153).
+1. Verify your sending domain with your provider (SPF and DKIM), so mail is not marked as spam: [Resend](https://resend.com/docs/dashboard/domains/introduction), [Postmark](https://postmarkapp.com/support/article/1046-how-do-i-verify-a-domain), [Amazon SES](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html), [Mailgun](https://documentation.mailgun.com/docs/mailgun/user-manual/domains/domains-verify), [Google Workspace](https://support.google.com/a/answer/174124), [Fastmail](https://www.fastmail.help/hc/en-us/articles/360060591153).
 2. Fill in a sender name and a from address on that domain.
 3. Choose **Turn on email**, then **Send test email**. The test goes to the address on your profile and shows what the server answered.
 
@@ -75,7 +75,7 @@ A retry sends a new link. If someone gets two emails, the newest one works.
 
 ### Password reset by email
 
-With email and a public URL set, the sign-in page offers **Forgot password?**. Signet emails a link to the account's address.
+When reset by email is available, choose **Forgot password?** on the sign-in page. Signet emails a link to the account's address.
 
 - A link works once and expires after 30 minutes. Repeated requests are rate-limited.
 - The answer is the same whether or not an account uses that address.
@@ -181,7 +181,7 @@ signet api-key revoke <id>
 - A personal key uses a subset of your permissions. The CLI defaults to your permissions and a 30-day expiry. The longest allowed expiry is 365 days.
 - `--agent <id>` asks for a shared-agent key. Only administrators and owners of the agent's team can create one.
 - The secret is printed once.
-- `signet api-key list --all` lists everyone's keys and needs an administrator. `signet org keys list` shows every API and connector key in the organization.
+- Administrators can list other people's keys with `signet api-key list --all` or `signet org keys list`.
 
 The desktop app cannot create keys or invitations from its window; use the browser dashboard or the CLI. It can list and revoke keys.
 
@@ -259,7 +259,7 @@ Accounts created through SSO are already linked.
 
 **Require single sign-on** in **Settings → Security** stops password sign-in. [Link your account](#link-your-account) first: while SSO is the only way to sign in, at least one active administrator must be linked to the provider. Signet refuses to turn the requirement on, change the issuer, or demote or offboard an administrator when that would leave none.
 
-Test an SSO sign-in in a private window before you sign out. Signet does not check that the client secret works or that the allowed domains include you.
+Test an SSO sign-in in a private window before you sign out.
 
 Changing sign-in policy does not end existing sessions; revoke sessions or devices if you need to.
 
@@ -270,7 +270,7 @@ After you change the issuer, nobody can sign in with their old identity, and onl
 1. Turn password sign-in on and **Require single sign-on** off, and save.
 2. Make sure an active administrator can sign in with a password. If every administrator joined through SSO, invite a new one without an email address and accept that invitation with a password.
 3. Save the new issuer, client ID, and secret.
-4. Have everyone with a password sign in with it, unlink the old identity, and [link the new one](#link-your-account).
+4. Have everyone with a password sign in with it, unlink any old identity, and [link the new one](#link-your-account).
 5. Test an SSO sign-in in a private window, then turn **Require single sign-on** back on. From then on, nobody can unlink an old identity.
 
 Someone without a password needs a new account:

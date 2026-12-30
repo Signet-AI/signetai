@@ -62,12 +62,9 @@ read.
 The in-flight read restriction (`inFlightClassification*` in
 `platform/core/src/read-scope.ts`, built in
 `platform/core/crates/signet-core/src/read_scope.rs`) hides matching content as
-soon as an apply job is pending or running. Index isolation between
-classifications holds once the job completes and its batches have moved the
-rows. While they move, base BM25 statistics and vec0 top-k can still include
-unmoved rows. A job that exhausts its batch retries after applying an assignment keeps the read
-restriction until the classification is retried or removed, rather than
-re-exposing unmoved evidence. It no longer holds the agent’s queue.
+soon as an apply job is pending or running. A job that exhausts its batch retries
+after applying an assignment keeps the read restriction until the classification
+is retried or removed. It no longer holds the agent’s queue.
 
 ## Label pages are not atomic, so reads wait
 
@@ -82,19 +79,18 @@ barrier, or evidence capture stops while a job runs.
   rearms a job with committed pages (`started_at` set) must leave it `running`;
   `pending` would open the barrier until the next worker turn.
 - Core search and content reads check the barrier themselves. Daemon reads that
-  run their own SQL do not: they must resolve their scope through
+  run their own SQL must resolve their scope through
   `resolveRouteReadScope` or `resolvePrincipalReadScope`, or call
   `gateRelabelRead`, `gateMessageRead`, or `watchRelabel`. A response assembled
   from several reads must compare the marker after its last read, because a whole
   job can run between two of them.
-- The daemon skips the marker read while the job event sequence carried by every
-  DB owner result has not moved. That is sound only because triggers on
+- The daemon can skip the marker read when the DB owner's reported job event
+  sequence is unchanged. That is sound only because triggers on
   `org_jobs` record every change that can start a barrier, and because job rows
   are written through the owner.
 - Admission triggers match rows against removals only while a removal or
   cancellation is unsettled. A transition that makes one unsettled must call
-  `sync_removal_writers_in_tx` in the same transaction, or outsiders see
-  relabeled rows early.
+  `sync_removal_writers_in_tx` in the same transaction.
 - An unfinished job holds reads until something drives it, and a route can lose
   the reply to a mutation that committed. `startClassificationResumption` sweeps
   for such jobs. It belongs to the daemon, not to the pipeline, which restarts on

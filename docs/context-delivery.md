@@ -52,7 +52,7 @@ Owner: `platform/daemon/src/agents/cross-agent/messages.ts`, `platform/daemon/sr
 
 ## A host's message queue is not delivery
 
-A harness can accept an injected message while a turn runs and hold it until the turn ends, which can take hours. A connector must not hand a busy session's message to such a queue: it delivers at the next tool boundary. An accepted injection does not show that the model saw the message, so the Hermes provider takes it back when the prompt or tool result that reached the model does not contain it.
+A harness can accept an injected message while a turn runs and hold it until the turn ends, which can take hours. The Hermes connector therefore gives a busy session its messages with tool results, not through the Hermes injection queue. An accepted injection does not show that the model saw the message, so the Hermes provider takes it back when the prompt or tool result that reached the model does not contain it.
 
 A session key can also outlive its session. Hermes replaces the key when it compresses a conversation, and a killed process never reports its end, so a send to either would succeed with nobody listening. The connector names the key it replaced (`continuesSessionKey`), and a client that polls for its whole life says so (`persistent`), so silence means it is gone.
 

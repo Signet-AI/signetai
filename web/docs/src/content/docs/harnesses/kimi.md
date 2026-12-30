@@ -20,9 +20,9 @@ signet connect kimi
 
 ### Kimi home
 
-Kimi Code uses `~/.kimi-code`, or [`KIMI_CODE_HOME`](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html). The older Kimi CLI uses `~/.kimi`, or [`KIMI_SHARE_DIR`](https://moonshotai.github.io/kimi-cli/en/configuration/env-vars.html). Signet uses the variable when one is set (`KIMI_SHARE_DIR` wins over `KIMI_CODE_HOME`), otherwise the folder that exists.
+Kimi Code uses `~/.kimi-code`, or [`KIMI_CODE_HOME`](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html). The older Kimi CLI uses `~/.kimi`, or [`KIMI_SHARE_DIR`](https://moonshotai.github.io/kimi-cli/en/configuration/env-vars.html). Signet uses the variable when one is set (`KIMI_SHARE_DIR` wins over `KIMI_CODE_HOME`), otherwise the folder that exists. If neither folder exists, it uses `~/.kimi-code`.
 
-If both folders exist, Signet uses the one that is already connected. If neither or both are, `signet connect kimi` and `signet disconnect kimi` ask which client you mean. To choose without the prompt, set the variable for that command:
+If both folders exist, Signet uses the one that is already connected. If that does not settle it, `signet connect kimi` and `signet disconnect kimi` ask which client you mean. To choose without the prompt, set the variable for that command:
 
 ```bash
 KIMI_CODE_HOME="$HOME/.kimi-code" signet connect kimi
@@ -91,4 +91,4 @@ Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill links it
 
 **Kimi shows no Signet hooks or tools.** They might be in the wrong Kimi home. Disconnect, then connect again with the variable for the right [Kimi home](#kimi-home).
 
-**Connect fails with "could not parse".** Signet could not read `mcp.json` as a JSON object, and connect changed nothing. Fix the file and connect again.
+**Connect fails with "could not parse".** Signet could not read `mcp.json` as a JSON object, so it did not add the MCP server. Fix the file and connect again.

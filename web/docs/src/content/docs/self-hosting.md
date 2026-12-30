@@ -37,7 +37,7 @@ docker compose up -d
 
 A later `docker compose pull` replaces a locally built image with the published one.
 
-On a fresh volume, the container creates an `agent.yaml` with `auth.mode: team` that trusts the bundled Caddy proxy, so browser sign-in works without extra setup. It does not change an existing `agent.yaml`. A volume from an older image is upgraded in place when the daemon starts.
+On a fresh volume, the container creates an `agent.yaml` with `auth.mode: team` that trusts the bundled Caddy proxy. It does not change an existing `agent.yaml`. A volume from an older image is upgraded in place when the daemon starts.
 
 ## Check health
 

@@ -43,7 +43,7 @@ After you change the embedding model and restart, the daemon builds a new index 
 ## Other workers
 
 - **Documents** splits each submitted document into chunks that recall can find. See [Documents](/documents/).
-- **Reflections** writes the [daily brief](/dashboard/#home) for each agent. See [Reflections](/configuration/pipeline/#reflections).
+- **Reflections** writes the [daily brief](/dashboard/#home). See [Reflections](/configuration/pipeline/#reflections).
 - **Skills** indexes installed skills. See [Skills](/skills/#how-signet-indexes-skills).
 
 ## Queue health and repair

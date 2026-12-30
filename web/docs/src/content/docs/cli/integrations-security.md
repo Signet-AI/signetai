@@ -47,7 +47,7 @@ signet remote disable
 |---|---|
 | `signet remote enable` | Share this Signet with `tailscale serve`, or through your own HTTPS proxy with `--public-url`. Prints the `signet setup --join` command for your other devices. |
 | `signet remote status` | Show whether remote access is on. |
-| `signet remote disable` | Turn remote access off and undo what `enable` set up. |
+| `signet remote disable` | Clear Signet's remote-access settings. |
 
 `enable` options:
 

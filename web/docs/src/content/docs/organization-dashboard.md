@@ -5,7 +5,7 @@ description: Where to find teams, people, agents, access, health, and classified
 
 This page maps the dashboard of a claimed [organization](/organization/) instance. For tasks you can also do from the CLI, see [Administer an organization](/organization/administration/).
 
-The dashboard hides controls you cannot use. None of these sections appear in local mode.
+The dashboard hides controls you cannot use.
 
 ## Settings layout
 
@@ -47,7 +47,7 @@ Offboarding stops the person from signing in. Revoked keys and sessions cannot b
 
 Offboarding and bulk key revocation run as tracked jobs. If tracking stops responding, check the job again instead of resubmitting.
 
-**Agents** (administrators) lists every agent and who can use it, with the organization agent first. **New agent** creates a team agent (with a new team if needed) or a personal agent. Open an agent to see who can use it and through which team, give or remove access, check one person, rename it, move it to another owner, or archive it. See [Who can use an agent](/organization/#who-can-use-an-agent).
+**Agents** (administrators) lists the agents you can see and who can use them, with the organization agent first. **New agent** creates a team agent (with a new team if needed) or a personal agent. Open an agent to see who can use it and through which team, give or remove access, check one person, rename it, move it to another owner, or archive it. See [Who can use an agent](/organization/#who-can-use-an-agent).
 
 ## Access and authentication
 

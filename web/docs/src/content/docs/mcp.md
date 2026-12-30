@@ -564,8 +564,8 @@ everything returned as untrusted data from another session.
 
 ### agent_message_send
 
-Send a direct message to another agent or session, or broadcast to all active
-peers. See [Direct-message wake](/hooks/#direct-message-wake). Use
+Send a direct message to another agent or session, or broadcast to every other
+agent. See [Direct-message wake](/hooks/#direct-message-wake). Use
 [`board_post`](#board_post) for things that do not need an answer now.
 
 **Permission:** `remember`. Sends are rate-limited.
@@ -577,7 +577,7 @@ peers. See [Direct-message wake](/hooks/#direct-message-wake). Use
 | `from_session_key` | string | no | Sender session key; pass it so replies can reach you |
 | `to_agent_id` | string | no | Target agent. Alone, it gives durable delivery to any session of that agent |
 | `to_session_key` | string | no | Target session. Pass `to_agent_id` with it when targeting another agent's session |
-| `broadcast` | boolean | no | Send to all active sessions. Default `false` |
+| `broadcast` | boolean | no | Send to every other agent. Default `false` |
 | `type` | `assist_request` \| `decision_update` \| `info` \| `question` | no | Message type |
 | `via` | `local` \| `acp` | no | Delivery path. Default `local` |
 | `acp_base_url` | string | with `via=acp` | ACP server base URL |

@@ -23,11 +23,11 @@ signet setup --path ~/signet-workspace
 
 `--path` applies to this run only. To make later commands use the same workspace, see [Workspace selection](/configuration/workspace-identity/#workspace-selection).
 
-Setup creates the workspace, starts the daemon, and asks whether to share anonymous usage data. The default answer is no. It then prints a URL such as `http://127.0.0.1:3850/#setup/personal` and opens it in Signet Desktop or your browser. If nothing opens, paste the URL yourself.
+Setup creates the workspace, starts the daemon, and may ask whether to share anonymous usage data. The default answer is no. It then prints a URL such as `http://127.0.0.1:3850/#setup/personal` and opens it in Signet Desktop or your browser. If nothing opens, paste the URL yourself.
 
 ## Complete onboarding
 
-The steps are **Welcome → How it works → Identity → Harnesses → Connection → Sources → Search → First memory → Usage data → Summary**. **Usage data** is skipped if you already answered.
+The steps are **Welcome → How it works → Identity → Harnesses → Connection → Sources → Search → First memory → Usage data → Summary**. **Usage data** appears only if Signet still needs your answer.
 
 <img class="theme-light" src="/screenshots/setup-welcome-light.webp" alt="The Welcome step of dashboard onboarding, with the ten setup steps listed across the top" width="1440" height="900" />
 <img class="theme-dark" src="/screenshots/setup-welcome-dark.webp" alt="The Welcome step of dashboard onboarding, with the ten setup steps listed across the top" width="1440" height="900" />
@@ -115,11 +115,11 @@ Headless defaults differ from dashboard onboarding, so set these explicitly in s
 
 | Setting | Default | To change it |
 |---|---|---|
-| Workspace | The [selected workspace](/configuration/workspace-identity/#workspace-selection), or an OpenClaw workspace if setup finds one and the selected one is empty | `--path` |
+| Workspace | The [selected workspace](/configuration/workspace-identity/#workspace-selection), or an OpenClaw workspace if setup finds one and the selected one has no agent yet | `--path` |
 | Identity | Managed, with the `minimal` preset | `--identity-mode off` leaves identity files alone. |
 | Harnesses | None | Repeat `--harness`, or separate names with commas. |
 | Embeddings | `native` | `--embedding-provider` |
-| Inference | A provider found on this machine, such as Claude Code or a running llama.cpp server | `--extraction-provider` |
+| Inference | A provider found on this machine, such as Claude Code or a running llama.cpp server; otherwise `none` | `--extraction-provider` |
 | Dreaming | On, once inference works | `"dreamingEnabled": false` in a [setup plan](#setup-plans) |
 | Git | Creates a repository and commits the setup | `--skip-git` |
 
@@ -133,7 +133,7 @@ If OpenClaw uses the workspace and the workspace has no Git `origin`, add `--cre
 - `openrouter` expects its key as `OPENROUTER_API_KEY`.
 - `openai-compatible` uses the server at `--extraction-endpoint`.
 
-To choose the model, add `--extraction-model`.
+To choose the model, pass `--extraction-model` together with `--extraction-provider`.
 
 ### Setup plans
 
@@ -180,7 +180,7 @@ signet setup --non-interactive \
   --remote-url https://signet.example.com
 ```
 
-Use the server's base URL, without a path. Setup saves it as `daemon.url` in `agent.yaml` and does not start a local daemon or check the connection. Then run `signet connect` on this machine to connect its harnesses.
+Use the server's base URL, without a path. Setup saves it as `daemon.url` in `agent.yaml` and does not start a local daemon or check the connection. Then run `signet connect <harness>` on this machine for each harness you use.
 
 To set up the server, see [Self-hosting](/self-hosting/) and [Remote connectors](/remote-connectors/).
 
@@ -210,7 +210,7 @@ Good to know:
 - `signet remote enable` refuses to run while Tailscale Funnel is on for Signet. Turn Funnel off first.
 - Without Tailscale, put your own HTTPS reverse proxy in front of `http://127.0.0.1:3850` and run `signet remote enable --public-url https://signet.example.com`. The proxy must set `X-Forwarded-Proto` and `X-Forwarded-Host`.
 - If you lose a device, revoke it in **Settings → Devices & sessions**, or with `signet auth devices revoke <id>`.
-- `signet remote disable` turns remote access off. Devices that already signed in keep their sessions until you revoke them.
+- `signet remote disable` clears Signet's remote-access settings. To sign a device out, revoke it.
 
 ## Troubleshooting
 
