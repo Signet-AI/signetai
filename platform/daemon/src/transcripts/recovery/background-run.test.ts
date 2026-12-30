@@ -226,7 +226,7 @@ describe("background agent sessions", () => {
 	});
 
 	it("counts bytes a purge kept once when a captured session names the same file twice", async () => {
-		const project = join(home, "project");
+		const project = join(workspace, "project");
 		await capture("agent-a", "first", claude("first", project, "private first"), project);
 		const torn = '{"content":"torn';
 		appendFileSync(canonicalTranscriptPath(workspace, "claude-code"), `${torn}\n`);
