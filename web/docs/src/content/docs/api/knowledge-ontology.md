@@ -818,8 +818,8 @@ and reviewed evidence, and pending attention for one agent.
 | `reviewedEvidence` | Source revisions a completed pass fully reviewed and found to contain no durable fact |
 
 `episodicTokensPending` is the last exact measurement for the agent, or `null`
-when there is none or the backlog is too large to measure exactly. A local
-caller can add `?measure=1` to take a new measurement.
+when there is none or the backlog is too large to measure exactly. In a personal
+workspace, a local caller can add `?measure=1` to measure again.
 
 Each pass has `agentId`, `id`, `mode`, `status`, `startedAt`, `completedAt`,
 token counters (`tokensConsumed`, `tokensInput`, `tokensOutput`,
