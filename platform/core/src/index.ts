@@ -268,6 +268,7 @@ export {
 export type { DaemonRuntime } from "./daemon-runtime";
 export {
 	LAUNCHD_DAEMON_LABEL,
+	daemonOutputLogs,
 	launchdDaemonLabel,
 	launchdDaemonLegacyPlistPath,
 	launchdDaemonPlistPath,

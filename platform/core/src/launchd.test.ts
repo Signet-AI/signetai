@@ -1,9 +1,17 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import { buildLaunchdEnvironment, buildLaunchdPlist, findLaunchdExecutable, resolveLaunchdExecutable } from "./launchd";
+import {
+	buildLaunchdEnvironment,
+	buildLaunchdPlist,
+	daemonOutputLogs,
+	findLaunchdExecutable,
+	launchdDaemonLabel,
+	resolveLaunchdExecutable,
+} from "./launchd";
+import { persistWorkspaceLayout } from "./workspace-layout";
 
 const temporaryDirectories: string[] = [];
 
@@ -133,5 +141,55 @@ describe("launchd environment", () => {
 
 		expect(plist).toContain("Work &amp; Projects");
 		expect(plist).not.toContain("Work & Projects");
+	});
+});
+
+describe("daemon output logs", () => {
+	function workspace(): string {
+		const root = mkdtempSync(join(tmpdir(), "signet-output-logs-"));
+		temporaryDirectories.push(root);
+		return root;
+	}
+
+	it("keeps every log outside the workspace on Windows, one set for each workspace", () => {
+		const root = workspace();
+		const local = join(root, "local");
+		const logs = daemonOutputLogs(root, "win32", join(root, "home"), local);
+		const label = launchdDaemonLabel(root);
+		expect(logs).toEqual({
+			startup: join(local, "Signet", "Logs", `${label}.startup.log`),
+			desktopOut: join(local, "Signet", "Logs", `${label}.out.log`),
+			desktopErr: join(local, "Signet", "Logs", `${label}.err.log`),
+		});
+		expect(daemonOutputLogs(join(root, "other"), "win32", root, local).startup).not.toBe(logs.startup);
+		for (const unset of ["", " "])
+			expect(dirname(daemonOutputLogs(root, "win32", root, unset).desktopErr)).toBe(
+				join(root, "AppData", "Local", "Signet", "Logs"),
+			);
+		persistWorkspaceLayout(root, { version: 2 });
+		expect(daemonOutputLogs(root, "win32", join(root, "home"), local)).toEqual(logs);
+	});
+
+	it("keeps only the launchd startup log outside the workspace on macOS", () => {
+		const root = workspace();
+		const logs = daemonOutputLogs(root, "darwin", "/Users/u");
+		expect(logs.startup).toBe(`/Users/u/Library/Logs/Signet/${launchdDaemonLabel(root)}.startup.log`);
+		expect(logs.desktopErr).toBe(join(root, ".daemon", "logs", "daemon.err.log"));
+	});
+
+	it("follows the workspace layout on Linux", () => {
+		const root = workspace();
+		for (const [version, runtime] of [
+			[1, ".daemon"],
+			[2, "runtime"],
+		] as const) {
+			persistWorkspaceLayout(root, { version });
+			const directory = join(root, runtime, "logs");
+			expect(daemonOutputLogs(root, "linux")).toEqual({
+				startup: join(directory, "startup.log"),
+				desktopOut: join(directory, "daemon.out.log"),
+				desktopErr: join(directory, "daemon.err.log"),
+			});
+		}
 	});
 });

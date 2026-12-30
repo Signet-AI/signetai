@@ -96,7 +96,7 @@ The command also works when the daemon is stopped.
 
 Logs are JSON lines in `logs/signet-YYYY-MM-DD.log` under the workspace runtime directory: `runtime/` in the workspace, or `.daemon/` in a workspace that still uses the v1 layout.
 
-If the daemon exits before it can log, check the startup output: `logs/startup.log` in the same directory, or `~/Library/Logs/Signet/<label>.startup.log` on macOS.
+If the daemon exits before it can log, check the startup output: `logs/startup.log` in the same directory, `~/Library/Logs/Signet/<label>.startup.log` on macOS, or `%LOCALAPPDATA%\Signet\Logs\<label>.startup.log` on Windows. On Windows, a `startup.log` in the workspace comes from an older version.
 
 If the daemon will not start, keep the exact error and preserve the workspace before changing data. Do not delete the database, the auth secret, or the PID file as a routine fix. See [The daemon does not start](/diagnostics/#the-daemon-does-not-start).
 

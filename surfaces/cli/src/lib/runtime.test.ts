@@ -15,7 +15,6 @@ import {
 	buildSystemdDaemonStartArgs,
 	didLaunchdDaemonStart,
 	didSystemdDaemonStart,
-	daemonStartupLogPath,
 	getDaemonStatus,
 	hasDaemonProcess,
 	inspectDaemonJsBundle,
@@ -1446,26 +1445,6 @@ describe("stopDaemon", () => {
 			expect(outcome).toMatchObject({ status: "failed", reason: expect.stringContaining("still answers") });
 		} finally {
 			server.stop(true);
-			rmSync(root, { recursive: true, force: true });
-		}
-	});
-});
-
-describe("daemonStartupLogPath", () => {
-	it("keeps the macOS LaunchAgent log outside the workspace runtime directory", () => {
-		const darwin = daemonStartupLogPath("/Users/u/.agents", "darwin", "/Users/u");
-		expect(darwin.startsWith("/Users/u/Library/Logs/Signet/")).toBe(true);
-		expect(darwin.endsWith(".startup.log")).toBe(true);
-		expect(darwin).not.toContain("/.agents/");
-	});
-
-	it("uses the resolved runtime log directory elsewhere", () => {
-		const root = mkdtempSync(join(tmpdir(), "signet-startup-log-"));
-		try {
-			expect(daemonStartupLogPath(root, "linux")).toBe(join(root, ".daemon", "logs", "startup.log"));
-			persistWorkspaceLayout(root, { version: 2 });
-			expect(daemonStartupLogPath(root, "linux")).toBe(join(root, "runtime", "logs", "startup.log"));
-		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});

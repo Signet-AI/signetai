@@ -40,7 +40,7 @@ In `local` mode nothing needs a credential. For the other modes, see [Authentica
 
 ## The daemon does not start
 
-When `signet daemon start` fails, it prints the exit code or signal and the last lines of startup output. The full startup log is `runtime/logs/startup.log` in the workspace, or `~/Library/Logs/Signet/ai.signet.daemon.<hash>.startup.log` on macOS.
+When `signet daemon start` fails, it prints the exit code or signal and the last lines of startup output. The full startup log is `runtime/logs/startup.log` in the workspace, `~/Library/Logs/Signet/ai.signet.daemon.<hash>.startup.log` on macOS, or `%LOCALAPPDATA%\Signet\Logs\ai.signet.daemon.<hash>.startup.log` on Windows.
 
 Fix the error the output names, then start again:
 
