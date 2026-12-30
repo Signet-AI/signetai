@@ -238,6 +238,48 @@ test("native document deletion tombstones only its last scoped reference and rev
 	}
 });
 
+test("a project-listed key deletes a projectless document chunk and keeps one outside its list", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		db.prepare(`INSERT INTO api_keys(id,prefix,name,key_hash,role,scope_json,permissions_json,allowed_projects_json,created_at)
+			VALUES ('listed-key','listed','Listed','hash','admin','{}','[]','["project-a"]',?)`).run(now);
+		db.prepare(`INSERT INTO documents(id,source_type,raw_content,status,agent_id,project,created_at,updated_at)
+			VALUES ('delete-me','text','text','done',?,'project-a',?,?)`).run(scope.agentId, now, now);
+		for (const [id, project] of [
+			["listed", "project-a"],
+			["projectless", null],
+			["foreign", "project-b"],
+		]) {
+			db.prepare(`INSERT INTO memories(id,type,content,agent_id,project,created_at,updated_at)
+				VALUES (?,'document_chunk','text',?,?,?,?)`).run(id, scope.agentId, project, now, now);
+			db.prepare("INSERT INTO document_memories(document_id,memory_id,chunk_index) VALUES ('delete-me',?,0)").run(id);
+		}
+		expect(
+			domainCall(handle, "job.deleteDocument", {
+				...head,
+				requestId: "listed-delete",
+				actor: {
+					kind: "principal",
+					principal: {
+						kind: "legacy",
+						credential: { kind: "api_key", id: "listed-key" },
+						role: "admin",
+						permissions: ["documents"],
+						boundAgentId: null,
+						allowedProjects: null,
+					},
+				},
+				target,
+				input: { documentId: "delete-me", changedBy: "document-api", reason: "fixture" },
+			}),
+		).toEqual({ changed: 2 });
+		expect(db.prepare("SELECT id FROM memories WHERE is_deleted=0").all()).toEqual([{ id: "foreign" }]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("project-bound authority cannot purge a projectless document and its job", () => {
 	const now = "2026-12-27T00:00:00.000Z";
 	const handle = open(":memory:", { now, networkFilesystem: false });
