@@ -1,8 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { acquireSingleInstanceLock } from "../tests/support/legacy-startup-lock";
 import { reservePort } from "../tests/support/reserve-port";
 
 const root = join(import.meta.dir, "..");
@@ -10,6 +21,7 @@ const enabled = process.env.SIGNET_NATIVE_FIRST_USE_SMOKE === "1";
 const CORE_SMOKE_DEADLINE_MS = 150_000;
 let smokeHome: string | null = null;
 let daemonChild: ChildProcess | null = null;
+let stopStarted: (() => void) | null = null;
 
 function nativeSmokeBinary(): string {
 	const override = process.env.SIGNET_NATIVE_SMOKE_BINARY;
@@ -112,11 +124,14 @@ async function removeSmokeHome(home: string): Promise<void> {
 }
 
 afterEach(async () => {
+	const stop = stopStarted;
+	stopStarted = null;
+	stop?.();
 	await stopDaemonChild();
 	if (smokeHome === null) return;
 	await removeSmokeHome(smokeHome);
 	smokeHome = null;
-}, 20_000);
+}, 90_000);
 
 describe("compiled native first use", () => {
 	const smoke = enabled ? test : test.skip;
@@ -343,5 +358,79 @@ process.stdout.write(JSON.stringify({ schemaVersion: native.latestSchemaVersion(
 			expect(daemonOutput).not.toContain("Transcript recovery scan failed");
 		},
 		4 * 60_000,
+	);
+
+	smoke(
+		"moves a populated old workspace at start and keeps an older daemon out",
+		async () => {
+			const binary = nativeSmokeBinary();
+			if (!existsSync(binary)) {
+				throw new Error(`native binary not found at ${binary}; build it first (bun run build:native-bun)`);
+			}
+			const home = mkdtempSync(join(tmpdir(), "signet-native-old-layout-"));
+			smokeHome = home;
+			const workspace = join(home, ".agents");
+			mkdirSync(join(workspace, "memory"), { recursive: true });
+			mkdirSync(join(workspace, ".daemon", "logs"), { recursive: true });
+			writeFileSync(join(workspace, "memory", "memories.db"), "");
+			writeFileSync(join(workspace, ".daemon", "logs", "old.log"), "kept");
+			writeFileSync(join(workspace, "agent.yaml"), "configVersion: 9\nembedding:\n  provider: none\n");
+			const cliEnv = (port: number): NodeJS.ProcessEnv => {
+				const env: NodeJS.ProcessEnv = {
+					...smokeEnv(home, workspace),
+					SIGNET_PORT: String(port),
+					SIGNET_HOST: "127.0.0.1",
+					SIGNET_BIND: "127.0.0.1",
+					USERPROFILE: home,
+					LOCALAPPDATA: join(home, "AppData", "Local"),
+				};
+				for (const key of ["SIGNET_DAEMON_URL", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]) delete env[key];
+				return env;
+			};
+			const start = (port: number): { readonly child: ChildProcess; readonly output: () => string } => {
+				const child = spawn(binary, [], {
+					detached: process.platform !== "win32",
+					env: { ...cliEnv(port), SIGNET_DAEMON_ENTRYPOINT: "1" },
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+				let output = "";
+				for (const stream of [child.stdout, child.stderr])
+					stream?.setEncoding("utf8").on("data", (chunk: string) => {
+						output += chunk;
+					});
+				return { child, output: () => output };
+			};
+			const port = await reservePort();
+			const origin = `http://127.0.0.1:${port}`;
+			if (process.platform === "darwin") {
+				const daemon = start(port);
+				daemonChild = daemon.child;
+				await waitForHealth(origin, daemon.child, daemon.output, workspace);
+			} else {
+				const cliLog = join(home, "daemon-start.log");
+				const log = openSync(cliLog, "w");
+				const started = spawnSync(binary, ["daemon", "start", "--local"], {
+					env: cliEnv(port),
+					stdio: ["ignore", log, log],
+					timeout: 120_000,
+				});
+				closeSync(log);
+				stopStarted = () => run(binary, ["daemon", "stop", "--local"], cliEnv(port), 60_000);
+				expect(started.status, readFileSync(cliLog, "utf8")).toBe(0);
+				const health: unknown = await (await fetch(`${origin}/health`)).json();
+				expect(health).toMatchObject({ agentsDir: workspace });
+			}
+			const layoutRecord = join(workspace, ".workspace-layout-upgrade.json");
+			expect(existsSync(layoutRecord) ? readFileSync(layoutRecord, "utf8") : "").toBe("");
+			expect(existsSync(join(workspace, ".daemon"))).toBe(false);
+			expect(readFileSync(join(workspace, "runtime", "logs", "old.log"), "utf8")).toBe("kept");
+			expect(existsSync(join(workspace, "data", "signet.db"))).toBe(true);
+			expect(acquireSingleInstanceLock(join(workspace, "runtime", "daemon.lock"))).toBeNull();
+			const second = start(await reservePort());
+			const exitCode = await new Promise((resolveExit) => second.child.once("close", resolveExit));
+			expect(exitCode, second.output()).toBe(1);
+			expect(second.output()).toContain("Another Signet process is already using this workspace");
+		},
+		3 * 60_000,
 	);
 });
