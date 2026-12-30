@@ -313,28 +313,6 @@ test("every mention in a session counts, wherever its turns are", () => {
 	}
 });
 
-test("the FTS5 size records behind the term frequency keep their format", () => {
-	const f = fixture();
-	try {
-		const words = [3, 300, 20_000];
-		for (const [i, count] of words.entries())
-			f.db.prepare(`INSERT INTO ${BASE}(rowid,content) VALUES(?,?)`).run(i + 1, "word ".repeat(count));
-		const varint = (n: number): string =>
-			(n > 127 ? [...Buffer.from(varint(Math.floor(n / 128)), "hex")].map((byte) => byte | 0x80) : [])
-				.concat(n % 128)
-				.map((byte) => byte.toString(16).padStart(2, "0"))
-				.join("");
-		expect(f.db.prepare(`SELECT id,lower(hex(sz)) sz FROM ${BASE}_docsize ORDER BY id`).all()).toEqual(
-			words.map((count, i) => ({ id: i + 1, sz: varint(count) })),
-		);
-		expect(f.db.prepare(`SELECT lower(hex(block)) block FROM ${BASE}_data WHERE id=1`).get()).toEqual({
-			block: varint(words.length) + varint(words.reduce((sum, count) => sum + count, 0)),
-		});
-	} finally {
-		f.handle.close();
-	}
-});
-
 const inPart = PART_BYTES - "\nUser: ".length;
 
 test("a word cut by a part boundary is one word, before and after its index work", () => {
@@ -679,6 +657,72 @@ describe("scope", () => {
 			expect(keys(search(f.handle, "secret", member()))).toEqual(["elsewhere"]);
 			expect(keys(search(f.handle, "secret", local("bob")))).toEqual(["same"]);
 			expect(keys(search(f.handle, "secret", local(null)))).toEqual(["classified", "elsewhere", "same"]);
+		} finally {
+			f.handle.close();
+		}
+	});
+
+	test.each([
+		["few", "zephyrine"],
+		["many", "ubiquitous"],
+	])("an index entry without a visible part in scope is dropped when %s parts match", (_, word) => {
+		const f = fixture();
+		try {
+			const turns = (words: string, count = 1) =>
+				Array.from({ length: count }, (_, i) => `User: ${words} ${i}`).join("\n");
+			storeRows(f, at("mine"), `User: zephyrine ubiquitous\n${turns("ubiquitous filler", 1400)}`, "/p");
+			storeRows(f, at("rest"), turns("nothing"), "/p");
+			const secret = "zephyrine ubiquitous secret";
+			storeRows(f, at("mine", "bob"), turns(secret), "/p");
+			storeRows(f, at("elsewhere"), turns(secret), "/q");
+			f.db.exec(
+				"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('session','classified','alice','cls_hidden')",
+			);
+			storeRows(f, at("classified", "alice", 41), turns(secret), "/p");
+			storeRows(f, at("purging"), turns(secret, 30), "/p");
+			insertHead(f.db, at("staged"), null, "/p");
+			stageRows(f.owner, at("staged"), turns(secret));
+			storeRows(f, at("retired"), `${turns(secret)}\nUser: visible`, "/p");
+			const revision = head(f.owner, at("retired")).turn_revision;
+			const stage = beginTurnStage(f.owner, at("retired"), revision);
+			while (cleanTurnRows(f.owner, at("retired"), stage)) {}
+			const retire = f.db
+				.prepare<{ position: Uint8Array; part: number }, []>(
+					"SELECT position,part FROM session_transcript_turns WHERE session_key='retired' AND content LIKE '%secret%'",
+				)
+				.all();
+			const batch = { retire, insert: [] };
+			stageTurnBatch(f.owner, at("retired"), stage, batch, 0, now);
+			publishTurnStage(f.owner, at("retired"), stage, { count: 1, bytes: 13, change: "x", batches: [batch] }, now);
+			drain(f.db);
+			expect(deleteTurnRows(f.owner, at("purging"), { rows: 5, bytes: PART_BYTES, until: null })).toBe(true);
+			const readers = [local("alice", ["/p"]), member(["/p"])];
+			const answers = () => readers.map((reader) => search(f.handle, word, reader));
+			const [own] = f.db
+				.prepare<{ id: number }, []>(
+					`SELECT id FROM fts_shard_keys WHERE base='${BASE}' AND agent_id='alice' AND project='/p' AND compartment_id IS NULL AND retired_generation IS NULL`,
+				)
+				.all();
+			const shard = `${BASE}__admission_${own?.id}`;
+			const hidden = "session_transcript_turns WHERE content LIKE '%secret%'";
+			f.db.exec(`DELETE FROM ${shard} WHERE rowid IN (SELECT id FROM ${hidden})`);
+			const clean = answers();
+			expect(clean.map(keys)).toEqual([["classified", "mine"], ["mine"]]);
+			const states = f.db
+				.prepare(`SELECT DISTINCT agent_id||'/'||session_key AS name FROM ${hidden} ORDER BY name`)
+				.all()
+				.map(({ name }) => name);
+			expect(states).toEqual([
+				"alice/classified",
+				"alice/elsewhere",
+				"alice/purging",
+				"alice/retired",
+				"alice/staged",
+				"bob/mine",
+			]);
+			f.db.exec(`INSERT INTO ${shard}(rowid,content) SELECT id,content FROM ${hidden}`);
+			f.db.exec(`INSERT INTO ${shard}(rowid,content) VALUES(999999,'zephyrine ubiquitous')`);
+			expect(answers()).toEqual(clean);
 		} finally {
 			f.handle.close();
 		}

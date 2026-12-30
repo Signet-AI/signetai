@@ -181,14 +181,30 @@ next session, so that a normal workspace does not reach this limit.
 
 `bm25()` of the two transcript bases cannot be compared: one counts sessions, the
 other parts, and a word is rarer among parts. The search therefore takes only the
-term frequency from FTS5, asks for each word separately, and computes the weight of
-a word from the sessions the reader may see. The frequency of a word is its sum over
-the visible parts of a session; saturation and length damping are applied once, with
-the length of the session, as for a whole text. The excerpt comes from the best part.
-During a relabel a part can be found both unindexed and in its old partition, so
-frequencies are kept per part before they are added. FTS5 does not report a term
-frequency, so it is recovered from `bm25()` and the size records of the partition
-(`_docsize` and the averages in `_data`); a test pins their format.
+term frequency from FTS5 and computes the weight of a word from the sessions the
+reader may see. The frequency of a word is its sum over the visible parts of a session;
+saturation and length damping are applied once, with the length of the session, as for
+a whole text. The excerpt comes from the best part. FTS5 does not report a term frequency to SQL, so `signet-core-sqlite/src/phrase_counts.rs`
+registers an FTS5 function that does. One query per partition asks for all words of a
+prompt at once.
+
+Common words match most turns, and recall runs for every prompt, so the search must not
+do any work per match that reads the turn or its session:
+
+- Index matches are only part ids and counts. Scope and visibility are decided once per
+  query, in one SQL statement over the sessions in scope, and a match that is not in its
+  result is dropped. A few matches are looked up by id with the same conditions. Do not
+  add a check outside that statement.
+- That pass stays off the turn text because `idx_session_transcript_turns_revision` ends
+  in `id, retired`. `id` must come before `retired`: the drain reads parts in the order
+  of revision and id.
+- During a relabel a part can be found both unindexed and in its old partition, so
+  matches are made unique by part before they are counted.
+- An index on an expression has no text affinity. Joining
+  `idx_memory_artifacts_transcript_session` with a column needs `+column`; without it
+  SQLite silently uses only the agent and reads every artifact for every candidate.
+
+`signet-core-sqlite/tests/vector_shard_plan.rs` holds these query plans.
 
 ## Duplicate memberships are repaired once, from evidence
 

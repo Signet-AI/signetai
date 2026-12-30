@@ -227,6 +227,12 @@ test.each(["fresh", "upgrade", "partial"])("turn row schema: %s", (mode) => {
 		expect(db.prepare("SELECT * FROM session_transcript_turns").all()).toEqual([]);
 		expect(
 			db
+				.prepare("SELECT name FROM pragma_index_info('idx_session_transcript_turns_revision') ORDER BY seqno")
+				.all()
+				.map(({ name }) => name),
+		).toEqual(["agent_id", "session_key", "revision", "id", "retired"]);
+		expect(
+			db
 				.prepare("SELECT content,turn_storage,turn_count,content_bytes FROM session_transcripts ORDER BY agent_id")
 				.all(),
 		).toEqual(

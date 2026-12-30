@@ -14,11 +14,11 @@ struct Fts5Tokenizer {
 fn failed(code: c_int) -> Error {
     Error::Sqlite {
         code,
-        message: "FTS5 tokenizer failed".into(),
+        message: "FTS5 call failed".into(),
     }
 }
 
-fn check(code: c_int) -> Result<()> {
+pub(crate) fn check(code: c_int) -> Result<()> {
     if code == ffi::SQLITE_OK {
         Ok(())
     } else {
@@ -26,7 +26,7 @@ fn check(code: c_int) -> Result<()> {
     }
 }
 
-unsafe fn fts5_api(db: *mut ffi::sqlite3) -> Result<*mut ffi::fts5_api> {
+pub(crate) unsafe fn fts5_api(db: *mut ffi::sqlite3) -> Result<*mut ffi::fts5_api> {
     let mut api: *mut ffi::fts5_api = std::ptr::null_mut();
     let mut statement = std::ptr::null_mut();
     unsafe {

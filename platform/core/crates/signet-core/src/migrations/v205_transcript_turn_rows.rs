@@ -113,7 +113,7 @@ pub(super) fn up(conn: &mut dyn Connection, _ctx: &super::Context) -> Result<()>
     conn.execute_batch(&format!(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_session_transcript_turns_position ON session_transcript_turns(agent_id,session_key,position,part);
         CREATE INDEX IF NOT EXISTS idx_session_transcript_turns_keys ON session_transcript_turns(agent_id,session_key,position,revision,retired,turn_hash) WHERE part=0;
-        CREATE INDEX IF NOT EXISTS idx_session_transcript_turns_revision ON session_transcript_turns(agent_id,session_key,revision);
+        CREATE INDEX IF NOT EXISTS idx_session_transcript_turns_revision ON session_transcript_turns(agent_id,session_key,revision,id,retired);
         CREATE INDEX IF NOT EXISTS idx_session_transcript_turns_retired ON session_transcript_turns(agent_id,session_key,retired) WHERE retired IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_session_transcripts_text ON session_transcripts(agent_id,session_key,updated_at,created_at,content_hash) WHERE turn_storage=0;
         DROP TRIGGER IF EXISTS session_transcript_turns_restrict_delete;

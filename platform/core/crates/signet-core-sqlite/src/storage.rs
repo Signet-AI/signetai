@@ -634,6 +634,7 @@ impl Sqlite {
             rusqlite::Connection::open_with_flags(path, flags).map_err(sqlite_error)?
         };
         db.set_prepared_statement_cache_capacity(256);
+        crate::phrase_counts::register(unsafe { db.handle() })?;
         Ok(Self {
             cursors: HashMap::new(),
             retained: HashMap::new(),
