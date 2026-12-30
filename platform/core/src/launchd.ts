@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, normalize } from "node:path";
+import { resolveWorkspaceLayout } from "./workspace-layout";
 
 export const LAUNCHD_DAEMON_LABEL = "ai.signet.daemon";
 export function launchdDaemonLabel(agentsDir: string): string {
@@ -16,6 +17,38 @@ export function launchdDaemonLegacyPlistPath(home: string = homedir()): string {
 }
 export function launchdDaemonPlistPath(agentsDir: string, home: string = homedir()): string {
 	return join(home, "Library", "LaunchAgents", `${launchdDaemonLabel(agentsDir)}.plist`);
+}
+
+export interface DaemonOutputLogs {
+	readonly startup: string;
+	readonly desktopOut: string;
+	readonly desktopErr: string;
+}
+
+export function daemonOutputLogs(
+	agentsDir: string,
+	platform: NodeJS.Platform = process.platform,
+	home: string = homedir(),
+	localAppData: string | undefined = process.env.LOCALAPPDATA,
+): DaemonOutputLogs {
+	const label = launchdDaemonLabel(agentsDir);
+	if (platform === "win32") {
+		const user = join(localAppData?.trim() || join(home, "AppData", "Local"), "Signet", "Logs");
+		return {
+			startup: join(user, `${label}.startup.log`),
+			desktopOut: join(user, `${label}.out.log`),
+			desktopErr: join(user, `${label}.err.log`),
+		};
+	}
+	const logs = join(resolveWorkspaceLayout(agentsDir).runtime, "logs");
+	return {
+		startup:
+			platform === "darwin"
+				? join(home, "Library", "Logs", "Signet", `${label}.startup.log`)
+				: join(logs, "startup.log"),
+		desktopOut: join(logs, "daemon.out.log"),
+		desktopErr: join(logs, "daemon.err.log"),
+	};
 }
 
 const CRITICAL_EXECUTABLES = ["git", "bun", "npx", "python3"] as const;
