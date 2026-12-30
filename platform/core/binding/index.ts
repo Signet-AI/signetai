@@ -94,7 +94,9 @@ export function hasPendingMigrations(connection: Connection): boolean {
 	return connection.hasPendingMigrations();
 }
 
-const wellFormed = (text: string) => text.replace(/[\ud800-\udfff]/gu, "\ufffd");
+function wellFormed(text: string): string {
+	return text.replace(/[\ud800-\udfff]/gu, "\ufffd");
+}
 
 function wirePayload(value: unknown, encodeText = wellFormed, exactQuotes = false): unknown {
 	if (typeof value === "string") return encodeText(value);
