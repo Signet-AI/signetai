@@ -145,10 +145,8 @@ test("a classified session stays hidden while its turns wait for the index", asy
 		["latelabeled", LABEL],
 	] as const) {
 		await w.seedCopy("artifact", key, "");
-		await w.write({
-			sessionKey: key,
-			transcript: `User: ${"filler words\n".repeat(1_100_000)}\nAssistant: ${key}secret`,
-		});
+		await w.seed(key, `User: ${"filler words\n".repeat(1_100_000)}\nAssistant: ${key}secret`);
+		expect(await w.convert()).toBe("converted");
 		await w.run("UPDATE session_transcripts SET compartment_id=? WHERE session_key=?", label, key);
 		const found = await find([`${key}secret`]);
 		const [{ waiting } = { waiting: 0 }] = await w.all<{ waiting: number }>(

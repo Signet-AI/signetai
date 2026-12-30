@@ -160,14 +160,17 @@ export async function conversionWorkspace() {
 			},
 		};
 	}
-	const write = (input: Omit<SessionTranscriptWriteInput, "harness" | "project" | "agentId">) =>
-		owner.submit(
+	const write = async (input: Omit<SessionTranscriptWriteInput, "harness" | "project" | "agentId">) => {
+		const result = await owner.submit<string>(
 			{
 				kind: "session_transcript_write",
 				input: { harness: "codex", project: "/repo", agentId: "alice", capturedAt: at, ...input },
 			},
 			{ ...options, lane: "write", deadlineMs: 5000 },
 		).result;
+		if (result === "stage") throw new Error("The write must be staged");
+		return result;
+	};
 	async function purge(sessionKey: string, agentId = "alice") {
 		const input = { basePath: root, agentId, sessionKey, hard: false, changedBy: "test" };
 		for (;;) {
