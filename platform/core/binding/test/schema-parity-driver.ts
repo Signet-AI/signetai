@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { migrate, open, openConnection, type Connection } from "../index.ts";
 import type { CatalogDb, Catalog } from "./schema-catalog.ts";
 import type { WorkloadStep } from "./reference-workload.ts";
@@ -67,7 +68,18 @@ const artifactFreshness = {
 		"OLD.is_deleted IS NOT NEW.is_deleted OR (OLD.ended_at IS NOT NULL AND (OLD.content IS NOT NEW.content OR NEW.ended_at IS NULL))",
 	reference: "OLD.content IS NOT NEW.content OR OLD.is_deleted IS NOT NEW.is_deleted",
 } as const;
+const erasureFence = {
+	type: "view",
+	name: "agent_erasure_fence",
+	tbl_name: "agent_erasure_fence",
+	sql: "CREATE VIEW agent_erasure_fence AS SELECT agent_id FROM agent_purge_progress WHERE job_id <> ('legacy-archive:' || agent_id)",
+} as const;
+
 export function referenceCatalog(actual: Catalog): Catalog {
+	assert.deepEqual(
+		actual.schema.find((object) => object.name === erasureFence.name),
+		erasureFence,
+	);
 	const data =
 		actual.data === undefined
 			? undefined
@@ -103,7 +115,7 @@ export function referenceCatalog(actual: Catalog): Catalog {
 					!owned.has(object.name) &&
 					!owned.has(object.tbl_name) &&
 					!(object.type === "trigger" && /^(authority_version|org_job_events|agent_write_fence)_/.test(object.name)) &&
-					!(object.type === "view" && object.name === "agent_write_fence"),
+					!(object.type === "view" && (object.name === "agent_write_fence" || object.name === erasureFence.name)),
 			)
 			.map((object) => {
 				if (object.name === "memory_artifacts_head_freshness_au")
