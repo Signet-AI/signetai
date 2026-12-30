@@ -1,8 +1,9 @@
 import "../../../../tests/support/connector-safety.js";
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { inTerminal } from "../lib/test-support/pty.js";
 import { withSetupPrompt } from "./setup-terminal.js";
 
@@ -76,7 +77,7 @@ describe("setup prompt terminal ownership", () => {
 		expect(spinner.isSpinning).toBe(false);
 	});
 
-	it("restores spinner ownership after a prompt throws", async () => {
+	it("leaves the spinner stopped after a prompt rejects", async () => {
 		const events: string[] = [];
 		const spinner = fakeSpinner(events);
 		const failure = new Error("prompt cancelled");
@@ -89,8 +90,8 @@ describe("setup prompt terminal ownership", () => {
 			}),
 		).rejects.toBe(failure);
 
-		expect(events).toEqual(["stop", "prompt", "start"]);
-		expect(spinner.isSpinning).toBe(true);
+		expect(events).toEqual(["stop", "prompt"]);
+		expect(spinner.isSpinning).toBe(false);
 	});
 });
 
@@ -163,6 +164,44 @@ it.skipIf(process.platform === "win32")(
 
 		expect(output).toContain("Finished");
 		expect(code).toBe(0);
+	},
+	110_000,
+);
+
+it.skipIf(process.platform === "win32")(
+	"leaves the directory as it was when Ctrl-C answers the workspace protection question",
+	async () => {
+		const root = mkdtempSync(join(tmpdir(), "setup-protect-"));
+		try {
+			const workspace = join(root, "workspace");
+			mkdirSync(workspace);
+			mkdirSync(join(root, ".openclaw"));
+			writeFileSync(join(workspace, "AGENTS.md"), "# Mine\n");
+			writeFileSync(join(root, ".openclaw", "openclaw.json"), JSON.stringify({ agents: { defaults: { workspace } } }));
+			const command = [process.execPath, join(import.meta.dir, "../cli.ts"), "setup", "--path", workspace];
+			const child = Bun.spawn(
+				inTerminal(command, { cols: 120, rows: 40, interruptAt: "Protect this workspace before" }),
+				{
+					env: {
+						PATH: process.env.PATH,
+						HOME: root,
+						TERM: "xterm",
+						SIGNET_DAEMON_URL: "http://127.0.0.1:9",
+						SIGNET_TELEMETRY_OPTOUT: "1",
+					},
+					stdout: "pipe",
+					timeout: 100_000,
+				},
+			);
+			const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+			const lines = stripVTControlCharacters(output).split(/\r?\n|\r/);
+
+			expect(lines.filter((line) => /canceled/i.test(line))).toHaveLength(1);
+			expect(code).toBe(130);
+			expect(readdirSync(workspace)).toEqual(["AGENTS.md"]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	},
 	110_000,
 );

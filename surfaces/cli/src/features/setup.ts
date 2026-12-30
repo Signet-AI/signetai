@@ -176,7 +176,7 @@ async function applyAdopt(setup: AdoptAdmission, deps: SetupDeps): Promise<void>
 	console.log(chalk.dim("    2. Preserve existing memory and transcript data for migration"));
 	console.log(chalk.dim("    3. Sync built-in skills + unify external skill sources"));
 	console.log(chalk.dim(`    4. Install connectors for ${flags.harnesses?.join(", ") ?? "detected harnesses"}`));
-	console.log(chalk.dim("    5. Keep all existing files unchanged"));
+	console.log(chalk.dim("    5. Keep your identity files unchanged (an existing agent.yaml is updated)"));
 	console.log();
 	await runExistingSetupWizard(setup, deps);
 }
