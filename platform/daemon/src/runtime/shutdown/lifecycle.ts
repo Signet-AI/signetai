@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { spawnHidden } from "@signet/core";
 import { logger } from "../logging/logger";
 import { removeLaunchdItems } from "../service/launchd";
+import { carriedDaemonEnvironment, startDaemonUnit } from "../service/systemd";
 import { cliSubprocessEnvironment } from "../update/install";
 import { type DaemonRestartMode, resolveDaemonRestartMode } from "./restart";
 import { checkDaemonStart, type DaemonCommand } from "./start-check";
@@ -12,6 +13,7 @@ export interface DaemonRestartPlan {
 	readonly mode: DaemonRestartMode;
 	readonly command: DaemonCommand;
 	readonly env: Readonly<NodeJS.ProcessEnv>;
+	readonly unit?: { readonly name: string; readonly environment: Readonly<Record<string, string>> };
 }
 
 export type DaemonLifecyclePlan = { readonly mode: "stop" } | DaemonRestartPlan;
@@ -32,6 +34,7 @@ export function planDaemonRestart(input: {
 	readonly pid: number;
 	readonly overrides: Readonly<Record<string, string>>;
 	readonly supervised: boolean;
+	readonly transientUnit: boolean;
 }): DaemonRestartPlan {
 	const mode = input.supervised ? "service-manager" : resolveDaemonRestartMode(input.env);
 	const usesInstalled = mode === "replacement" && input.env.SIGNET_DAEMON_RUNTIME !== "bun-js";
@@ -42,10 +45,20 @@ export function planDaemonRestart(input: {
 		SIGNET_DAEMON_ENTRYPOINT: "1",
 		[REPLACED_DAEMON_PID_ENV]: String(input.pid),
 	};
-	return { mode, command, env: { ...cliSubprocessEnvironment(input.env), ...settings } };
+	const plan = { mode, command, env: { ...cliSubprocessEnvironment(input.env), ...settings } };
+	if (mode !== "replacement" || !input.transientUnit) return plan;
+	const name = `signet-daemon-${input.pid}`;
+	return {
+		...plan,
+		unit: { name, environment: { ...carriedDaemonEnvironment(input.env), ...settings, SIGNET_DAEMON_UNIT: name } },
+	};
 }
 
-export async function launchReplacementDaemon({ command, env }: DaemonRestartPlan): Promise<void> {
+export async function launchReplacementDaemon(
+	{ command, env, unit }: DaemonRestartPlan,
+	logPath: string,
+): Promise<void> {
+	if (unit) return startDaemonUnit({ ...unit, logPath, command });
 	const [file, ...args] = command;
 	const child = spawnHidden(file, args, { detached: true, stdio: "ignore", env });
 	await once(child, "spawn");

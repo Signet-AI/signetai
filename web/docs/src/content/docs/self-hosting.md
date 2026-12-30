@@ -168,7 +168,7 @@ signet daemon status --json
 `signet daemon start` hands the daemon to the operating system's service manager when it can:
 
 - **macOS**: launchd restarts the daemon if it exits and starts it at login. After `signet daemon stop`, it stays stopped until you run `signet daemon start`.
-- **Linux**: the daemon runs as a systemd user unit. It is not restarted if it exits, and it is not started at boot.
+- **Linux**: the daemon runs as a systemd user unit. It is not restarted if it exits, and it is not started at boot. An automatic update or a restart through the [troubleshooting API](/api/operations/) moves the daemon to a new unit. An organization restart keeps the unit and its command.
 - **Otherwise**: the daemon runs as a detached process.
 
 For a supervised daemon that starts at boot on Linux, use the Docker stack. See [Daemon](/daemon/) and [Environment variables](/configuration/environment/).

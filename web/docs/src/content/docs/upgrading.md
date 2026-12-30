@@ -79,7 +79,9 @@ signet update disable
 
 The interval is in seconds, from 300 to 604800. The default is 21600 (6 hours).
 
-On Linux, an automatic update can leave Signet stopped ([#2567](https://github.com/Signet-AI/signetai/issues/2567)). Run `signet daemon start` if that happens, or leave automatic installation off.
+After an automatic install, the daemon restarts to run the new version. If the new version cannot start with the current `agent.yaml`, the running daemon stays up and `signet update status` shows the reason. The daemon tries again at the next update check, without installing a second time. A version you install yourself with `signet update install` waits until you restart.
+
+On Linux, versions before 1.0.2 can stay stopped after an automatic install, including the one that brings a newer version. Run `signet daemon start` once if that happens.
 
 Automatic installs do not update built-in skills or harness hooks. Run `signet sync` afterward. They also skip major versions, which you [install yourself](#check-and-install).
 

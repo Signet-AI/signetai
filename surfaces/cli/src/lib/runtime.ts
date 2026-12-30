@@ -60,6 +60,7 @@ import {
 } from "./daemon-launch-spec.js";
 import { resolveDaemonNetwork } from "./network.js";
 import { normalizeWorkspacePath, resolveAgentsDir } from "./workspace.js";
+import { daemonUnitArgs } from "../../../../platform/daemon/src/runtime/service/systemd.js";
 import {
 	launchdDomain,
 	launchdServiceTarget,
@@ -1628,17 +1629,12 @@ export function buildSystemdDaemonStartArgs(input: SystemdDaemonStartArgsInput):
 		BUN_OPTIONS: input.bunOptions ?? "",
 		...(input.unitName ? { SIGNET_DAEMON_UNIT: input.unitName } : {}),
 	};
-	return [
-		"--user",
-		"--quiet",
-		"--collect",
-		`--unit=${input.unitName ?? `signet-daemon-${process.pid}`}`,
-		`--property=WorkingDirectory=${process.cwd()}`,
-		"--property=StandardOutput=null",
-		`--property=StandardError=append:${input.startupLogPath}`,
-		...Object.entries(environment).map(([key, value]) => `--setenv=${key}=${value}`),
-		...input.command,
-	];
+	return daemonUnitArgs({
+		name: input.unitName ?? `signet-daemon-${process.pid}`,
+		logPath: input.startupLogPath,
+		environment,
+		command: input.command,
+	});
 }
 
 interface DaemonStartDiagnosticsDeps {
@@ -2421,6 +2417,10 @@ export async function stopDaemon(
 	const loginItemRemoved = launchd?.status === "removed";
 
 	for (const pid of pids) if (isOwnDaemonProcess(pid, agentsDir)) await stopManagedDaemonProcess(pid);
+	for (const replacement of pids.size > 0 ? findOwnDaemonPids(agentsDir) : []) {
+		pids.add(replacement);
+		await stopManagedDaemonProcess(replacement);
+	}
 	const survivors = [...pids].filter((pid) => isOwnDaemonProcess(pid, agentsDir));
 	if (survivors.length > 0) return { status: "failed", reason: `Process ${survivors.join(", ")} is still running.` };
 	if (own.length > 0) {
