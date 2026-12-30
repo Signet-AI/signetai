@@ -196,41 +196,44 @@ test("project token records and rates only its project before transcript capture
 	}
 });
 
-test.each([null, "alpha"])("a project-listed key records and rates projectless memories in session project %p", (project) => {
-	const handle = open(":memory:", { networkFilesystem: false, now });
-	try {
-		const db = handle.connection();
-		const actor = listedKey(db, "agent", ["recall"]);
-		db.exec(`INSERT INTO memories(id,agent_id,project,content,type,created_at,updated_at) VALUES
+test.each([null, "alpha"])(
+	"a project-listed key records and rates projectless memories in session project %p",
+	(project) => {
+		const handle = open(":memory:", { networkFilesystem: false, now });
+		try {
+			const db = handle.connection();
+			const actor = listedKey(db, "agent", ["recall"]);
+			db.exec(`INSERT INTO memories(id,agent_id,project,content,type,created_at,updated_at) VALUES
 			('listed','writer','alpha','target','fact','now','now'),
 			('projectless','writer',NULL,'no project','fact','now','now'),
 			('foreign','writer','beta','other project','fact','now','now'),
 			('peer','neighbor',NULL,'other agent','fact','now','now');`);
-		db.prepare(`INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at)
+			db.prepare(`INSERT INTO session_transcripts(session_key,agent_id,project,harness,content,created_at,updated_at)
 			VALUES ('shared','writer',?,'codex','evidence',?,?)`).run(project, now, now);
-		const request = { ...header("writer", project, "shared"), actor };
-		const reader = reading(actor, null);
-		const ids = ["listed", "projectless", "foreign", "peer"];
-		const candidates = ids.map((id) => ({ id, source: "effective", effScore: 0.5 }) as const);
-		expect(
-			domainCall(handle, "lineage.recordSessionCandidates", {
-				...request,
-				requestId: "candidates",
-				input: { candidates, injectedIds: ids, reader },
-			}),
-		).toEqual({ changed: 2 });
-		const feedback = Object.fromEntries(ids.map((id) => [id, 1]));
-		expect(
-			domainCall(handle, "lineage.sessionFeedback", { ...request, requestId: "rating", input: { feedback, reader } }),
-		).toEqual({ changed: 2 });
-		expect(db.prepare("SELECT memory_id FROM session_memories ORDER BY memory_id").all()).toEqual([
-			{ memory_id: "listed" },
-			{ memory_id: "projectless" },
-		]);
-	} finally {
-		handle.close();
-	}
-});
+			const request = { ...header("writer", project, "shared"), actor };
+			const reader = reading(actor, null);
+			const ids = ["listed", "projectless", "foreign", "peer"];
+			const candidates = ids.map((id) => ({ id, source: "effective", effScore: 0.5 }) as const);
+			expect(
+				domainCall(handle, "lineage.recordSessionCandidates", {
+					...request,
+					requestId: "candidates",
+					input: { candidates, injectedIds: ids, reader },
+				}),
+			).toEqual({ changed: 2 });
+			const feedback = Object.fromEntries(ids.map((id) => [id, 1]));
+			expect(
+				domainCall(handle, "lineage.sessionFeedback", { ...request, requestId: "rating", input: { feedback, reader } }),
+			).toEqual({ changed: 2 });
+			expect(db.prepare("SELECT memory_id FROM session_memories ORDER BY memory_id").all()).toEqual([
+				{ memory_id: "listed" },
+				{ memory_id: "projectless" },
+			]);
+		} finally {
+			handle.close();
+		}
+	},
+);
 
 test("an unrestricted session records and rates across a project change", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });

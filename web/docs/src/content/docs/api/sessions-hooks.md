@@ -446,7 +446,8 @@ that capture's scope. Send `agentId`, the exact `expectedReason` from the status
 receipt, and the capture's `project`, `sessionKey`, and `compartmentId` when
 set. Omitted scope fields match only rows where those fields are unset. Do not
 trim or otherwise change the reason, and do not send transcript content. A
-project-bound credential cannot retry a capture that has no project.
+credential with a project scope, or an organization credential with a project
+list, cannot retry a capture that has no project.
 
 A `200` means the retry was committed, not that the transcript was captured:
 
