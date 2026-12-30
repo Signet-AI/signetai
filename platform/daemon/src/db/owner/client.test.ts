@@ -2006,12 +2006,13 @@ describe("DB owner client", () => {
 		const owned = client;
 		while (owned.health().activeJobId !== active.job.id && Date.now() < active.job.deadlineAt) await Bun.sleep(5);
 		expect(owned.health().activeJobId).toBe(active.job.id);
+		const stuckOwner = owned.health().pid;
 		const result = await new Promise<unknown>((resolve, reject) => {
 			setTimeout(
 				() => {
 					const hardDeadlinePassed = active.job.deadlineAt + DB_OWNER_HARD_DEADLINE_GRACE_MS + 5;
 					while (Date.now() < hardDeadlinePassed) {}
-					if (owned.health().generation !== 1) {
+					if (owned.health().pid !== stuckOwner) {
 						reject(new Error("The owner retired before the write was queued"));
 						return;
 					}
