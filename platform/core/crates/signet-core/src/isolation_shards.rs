@@ -862,6 +862,7 @@ pub fn synchronize_fts_writes_in_tx(tx: &mut Tx<'_>) -> Result<usize> {
 pub const BRIDGE_MUTATING: &[&str] = &[
     "shards.project",
     "shards.fts_repair_step",
+    "shards.fts_forget_deleted_words",
     "shards.fts_synchronize",
     "shards.fts_prepare_writer",
     "shards.fts_purge_agent",
@@ -889,6 +890,13 @@ struct BridgeFts {
     limit: Option<i64>,
     agent_id: Option<String>,
     budget_micros: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BridgeForget {
+    from: i64,
+    budget_micros: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -963,6 +971,13 @@ pub fn bridge(tx: &mut Tx<'_>, op: &str, payload: &serde_json::Value) -> Result<
         "shards.fts_has_pending" => {
             let input: BridgeFts = decode(payload)?;
             encode(tx.fts_has_pending(fts_base_name(input.base), input.agent_id.as_deref())?)
+        }
+        "shards.fts_forget_deleted_words" => {
+            let input: BridgeForget = decode(payload)?;
+            encode(tx.fts_forget_deleted_words(
+                input.from,
+                std::time::Duration::from_micros(input.budget_micros),
+            )?)
         }
         "shards.fts_synchronize" => encode(synchronize_fts_writes_in_tx(tx)?),
         "shards.fts_prepare_writer" => encode(tx.prepare_fts_writer()?),

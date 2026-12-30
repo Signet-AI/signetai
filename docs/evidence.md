@@ -90,9 +90,12 @@ JSON can be parsed only complete.
 A purge of stored turns removes a row, its search entry, its member row and its journal row in one
 statement, so "complete" covers the index. This holds only for statements of at most 100 rows
 (`HIDDEN_DELETE.stepRows` in `turn-rows.ts`): `synchronize` in `fts_writer.rs` leaves larger ones to
-the background journal. The terms of removed entries, never the text, can stay in FTS5 segments
-until a merge, and freed pages are not overwritten (`secure_delete` is off). The older index of
-whole-text sessions, `session_transcripts_fts`, keeps its terms in the same way.
+the background journal. A search stops finding removed words at once, but their terms, never the
+text, stay in FTS5 segments until the next maintenance cycle merges them away: 30 minutes by
+default plus the merge, longer under system pressure, and for as long as autonomous maintenance is
+off or frozen. After that no segment holds them. The older index of whole-text sessions,
+`session_transcripts_fts`, has no such step and keeps its terms until FTS5 happens to merge that
+segment. Freed pages are not overwritten in either case (`secure_delete` is off).
 
 ## Dependency history belongs to triggers
 

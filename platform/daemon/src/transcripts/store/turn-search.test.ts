@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	FTS_BASES,
+	forgetDeletedTurnWordsInTx,
 	hasPendingFtsAdmissionRepair,
 	purgeFtsAgentPartitionsInTx,
 	repairFtsAdmissionStepInTx,
@@ -11,6 +12,7 @@ import {
 } from "@signet/core";
 import { type CoreHandle, isolationCall, maintenanceCall, type ReaderInput } from "@signet/core-binding";
 import { fixture as turnFixture, now } from "./fixtures/turn-rows";
+import { TURN_INDEX_TABLES, variedTurns, wordInTable } from "./fixtures/varied-text";
 import { PART_BYTES } from "./turn-parts";
 import { planTurnSnapshot } from "./turn-row-merge";
 import {
@@ -850,6 +852,123 @@ describe("scope", () => {
 			expect(found()).toEqual([["moving"], ["moving"]]);
 			expect(partitions()).toEqual([{ c: null, n: 140 }]);
 			expectIndexEqualsRebuild(f);
+		} finally {
+			f.handle.close();
+		}
+	});
+});
+
+describe("words of deleted turns", () => {
+	const holding = (db: Db, word: string) =>
+		db
+			.prepare<{ name: string }, []>(TURN_INDEX_TABLES)
+			.all()
+			.filter(({ name }) => db.prepare(wordInTable(name)).get(word)).length;
+	const forget = (db: Db, between = () => {}, budget?: number) => {
+		let steps = 0;
+		for (let from: number | null = 0; from !== null; steps++) {
+			if (steps > 2000) throw new Error("The merge does not end");
+			from = forgetDeletedTurnWordsInTx(db, from, budget);
+			between();
+		}
+	};
+	const changes = (db: Db) => db.prepare("SELECT total_changes() AS n").get()?.n;
+	const writer = (f: Fixture): TurnDb => {
+		const db = withFtsAdmissionWrites(f.db);
+		return { prepare: (sql) => db.prepare(sql), transaction: (work) => db.transaction(work) };
+	};
+	const purge = (f: Fixture, scope: TurnScope) => {
+		const owner = writer(f);
+		while (deleteTurnRows(owner, scope)) {}
+	};
+
+	test.each([
+		["nothing", 0],
+		["little text", 20],
+		["much text", 1500],
+	])("leave the index for good, and only then does the step write, when %s stays", (_, stay) => {
+		const f = fixture();
+		try {
+			if (stay) storeRows(f, at("live"), variedTurns(stay, 600, 9).join("\n"));
+			storeRows(f, at("gone"), [...variedTurns(1500, 600), "User: zephyrine"].join("\n"));
+			drain(f.db);
+			const idle = changes(f.db);
+			forget(f.db);
+			expect(changes(f.db)).toBe(idle);
+			expect(keys(search(f.handle, "zephyrine"))).toEqual(["gone"]);
+			purge(f, at("gone"));
+			expect(search(f.handle, "zephyrine")).toEqual([]);
+			const before = search(f.handle, "w1 w2");
+			expect(keys(before)).toEqual(stay ? ["live"] : []);
+			expect(holding(f.db, "phyrine")).toBeGreaterThan(0);
+			forget(f.db);
+			expect(holding(f.db, "phyrine")).toBe(0);
+			expect(search(f.handle, "w1 w2")).toEqual(before);
+			const done = changes(f.db);
+			forget(f.db);
+			expect(changes(f.db)).toBe(done);
+			expectIndexEqualsRebuild(f);
+		} finally {
+			f.handle.close();
+		}
+	});
+
+	test("leave the index although turns arrive between the steps", () => {
+		const f = fixture();
+		try {
+			storeRows(f, at("gone"), "User: zephyrine");
+			drain(f.db);
+			storeRows(f, at("live"), variedTurns(3000, 600, 9).join("\n"));
+			drain(f.db);
+			purge(f, at("gone"));
+			const owner = writer(f);
+			let live = 0;
+			forget(
+				f.db,
+				() => {
+					const content = variedTurns(1, 600, 100 + ++live).join("");
+					appendTranscriptTurn(
+						owner,
+						at("live"),
+						head(f.owner, at("live")).turn_revision,
+						{ role: "user", content },
+						now,
+					);
+				},
+				0,
+			);
+			expect(live).toBeGreaterThan(3);
+			expect(holding(f.db, "phyrine")).toBe(0);
+			drain(f.db);
+			expectIndexEqualsRebuild(f);
+		} finally {
+			f.handle.close();
+		}
+	});
+
+	test("wait for the step in every partition, also after a repair, and only in this index", () => {
+		const f = fixture();
+		try {
+			const settings = (base: string) =>
+				f.db
+					.prepare<{ name: string }, [string]>(
+						"SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB ?||'__admission_*_config' ORDER BY name",
+					)
+					.all(base)
+					.map(({ name }) => f.db.prepare(`SELECT k,v FROM ${name} WHERE k<>'version' ORDER BY k`).all());
+			const expected = [
+				{ k: "deletemerge", v: 0 },
+				{ k: "usermerge", v: 2 },
+			];
+			storeRows(f, at("rows"), "User: rows", "/p");
+			insertHead(f.db, at("text"), "User: text", "/p");
+			drain(f.db);
+			expect(settings(BASE)).toEqual([expected]);
+			expect(settings(TEXT_BASE).flat()).toEqual([]);
+			const [first] = shards(f.db);
+			rebuild(f);
+			expect(shards(f.db)).not.toContain(first);
+			expect(settings(BASE)).toEqual([expected]);
 		} finally {
 			f.handle.close();
 		}

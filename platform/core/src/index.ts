@@ -740,6 +740,7 @@ export {
 	bindVectorAdmissionWriters,
 	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,
+	forgetDeletedTurnWordsInTx,
 	syncEmbeddingCompartment,
 	resetVectorAdmissionProjection,
 	rebuildCompartmentFtsShards,

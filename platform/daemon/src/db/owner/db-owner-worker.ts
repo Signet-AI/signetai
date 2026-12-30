@@ -46,6 +46,7 @@ import {
 	FTS_BASES,
 	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,
+	forgetDeletedTurnWordsInTx,
 } from "@signet/core";
 import { removeAgentInTx } from "../../agents/identity/removal";
 import type { ReadDb, WriteDb } from "./accessor";
@@ -1936,6 +1937,11 @@ export function runDbOwnerWorker(): void {
 			const { after, open } = job.request;
 			const turns = db;
 			return withBusyRetry(() => cleanTurnRowsBatch(turns, after, open), context);
+		}
+		if (job.request.kind === "transcript_index_merge") {
+			if (job.lane !== "maintenance") throw new Error("Transcript index merge requires the maintenance lane");
+			const { from } = job.request;
+			return withBusyRetry(() => forgetDeletedTurnWordsInTx(db, from), context);
 		}
 		if (job.request.kind === "session_transcript_write")
 			return await executeSessionTranscriptWrite(job.request, context);

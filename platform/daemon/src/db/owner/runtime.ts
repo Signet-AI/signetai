@@ -3,7 +3,7 @@ import { coreCall, coreOperationMutates, type IsolationCommand } from "@signet/c
 import { cachedAuthority, cachedAuthorityQuery } from "../../auth/authority-cache";
 import { resolveWriteCompartmentParameterInTx } from "./helpers";
 import { expandScopeSlots } from "./statement-scope";
-import { resolveWorkspaceLayout } from "@signet/core";
+import { forgetDeletedTurnWordsInTx, resolveWorkspaceLayout } from "@signet/core";
 import { openTurnWrites } from "../../transcripts/store/open-turn-writes";
 import type { CaptureEnqueueInput } from "../../transcripts/capture/owner";
 import {
@@ -301,6 +301,12 @@ async function executeInlineOwnerRequest(
 		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
 			if (!isTranscriptReadDb(db)) throw new Error("Transcript cleanup requires an owner transaction");
 			return cleanTurnRowsBatch(db, request.after, request.open);
+		});
+	}
+	if (request.kind === "transcript_index_merge") {
+		return await invokeAccessorAsync(accessor, "withWriteTxAsync", (db) => {
+			if (!("exec" in db)) throw new Error("Transcript index merge requires owner write access");
+			return forgetDeletedTurnWordsInTx(db, request.from);
 		});
 	}
 	if (request.kind === "session_transcript_write") {
@@ -973,6 +979,14 @@ export async function dbOwnerCleanTurnRows(
 			operation: "transcripts.turn-cleanup",
 			lane: "maintenance",
 		},
+	);
+}
+
+export async function dbOwnerForgetDeletedWords(owner: DbOwnerClient, from: number): Promise<number | null> {
+	return submitWithAdmission(
+		owner,
+		{ kind: "transcript_index_merge", from },
+		{ operation: "transcripts.index-merge", lane: "maintenance" },
 	);
 }
 

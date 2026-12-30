@@ -138,6 +138,14 @@ export function repairFtsAdmissionStepInTx(
 		budgetMicros: deadline === undefined ? null : Math.max(0, Math.floor((deadline - performance.now()) * 1000)),
 	});
 }
+const FORGET_WORDS_MICROS = 8_000;
+export function forgetDeletedTurnWordsInTx(
+	db: MigrationDb,
+	from: number,
+	budgetMicros = FORGET_WORDS_MICROS,
+): number | null {
+	return coreCall(db, "shards.fts_forget_deleted_words", { from, budgetMicros });
+}
 const ftsSynchronizedConnections = new WeakMap<MigrationDb, () => void>();
 export function flushFtsAdmissionWrites(db: MigrationDb): void {
 	ftsSynchronizedConnections.get(db)?.();

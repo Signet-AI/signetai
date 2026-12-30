@@ -618,6 +618,7 @@ export type DbOwnerRequest =
 			readonly after: import("../../transcripts/store/turn-rows").TurnCleanupCursor | null;
 			readonly open?: readonly import("../../transcripts/store/turn-rows").TurnCleanupCursor[];
 	  }
+	| { readonly kind: "transcript_index_merge"; readonly from: number }
 	| {
 			readonly kind: "session_transcript_write";
 			readonly input: SessionTranscriptWriteInput;

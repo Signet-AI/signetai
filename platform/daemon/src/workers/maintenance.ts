@@ -3,7 +3,7 @@ import type { DbOwnerMaintenance } from "../db/maintenance/maintenance";
 import { resolveDaemonAgentId } from "../agents/identity/agent-id";
 import { getDreamingWorkerAgentIds } from "../dreaming/passes/worker";
 import { ownerQueryAll, ownerQueryOne } from "../db/maintenance/maintenance";
-import { dbOwnerCleanTurnRows } from "../db/owner/runtime";
+import { dbOwnerCleanTurnRows, dbOwnerForgetDeletedWords } from "../db/owner/runtime";
 import { resumeSessionTranscriptDeletions } from "../transcripts/store/session-transcripts";
 import { startTranscriptConversion } from "../transcripts/store/turn-conversion";
 import type { TurnCleanupCursor } from "../transcripts/store/turn-rows";
@@ -517,6 +517,12 @@ export function startMaintenanceWorker(
 		}
 	}
 
+	async function forgetDeletedWords(): Promise<void> {
+		if (!ownerMaintenance || !(await ownerMaintenance.queueIsHealthy())) return;
+		for (let from: number | null = 0; running && from !== null && !isSystemPressureHigh(); )
+			from = await dbOwnerForgetDeletedWords(ownerMaintenance.owner, from);
+	}
+
 	async function reclaimFreePages(): Promise<void> {
 		if (!ownerMaintenance || isSystemPressureHigh() || !(await ownerMaintenance.queueIsHealthy())) return;
 		const { owner } = ownerMaintenance;
@@ -536,6 +542,7 @@ export function startMaintenanceWorker(
 
 		const cycle = doTick().then(async (result) => {
 			if (!startupTurnCleanup) await cleanTranscriptTurns();
+			await forgetDeletedWords();
 			await reclaimFreePages();
 			return result;
 		});

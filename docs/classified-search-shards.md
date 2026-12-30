@@ -206,6 +206,24 @@ do any work per match that reads the turn or its session:
 
 `signet-core-sqlite/tests/vector_shard_plan.rs` holds these query plans.
 
+## Deleted words leave the turn index in a separate step
+
+FTS5 can rewrite segments while entries are deleted (`deletemerge`). With varied text that
+made a purge of 250 MB take two minutes, so partitions of `session_transcript_turns_fts` are
+created with it off, and the maintenance worker merges before it returns free pages
+(`forget_deleted_words` in `fts_writer.rs`). Nothing records that work is due: the structure
+record of a partition (`_data`, id 10) lists the tombstone pages of each segment, and the
+step ends when there are none.
+
+- `'merge'` with a negative number starts over whenever a write has added a segment, so
+  alone it need not end. A started merge is continued with the positive form, which needs
+  `usermerge=2` to get past small segments in lower levels.
+- FTS5 checks the page limit of a merge only when it writes a page. Where little text is
+  left, one call would read the whole deleted index, so a small partition is emptied and
+  indexed again from its member rows instead.
+- One deleted turn in the oldest segment costs a rewrite of the whole partition, at most once
+  per cycle.
+
 ## Duplicate memberships are repaired once, from evidence
 
 Rows with more than one published membership, left by an old SQLite null-miss

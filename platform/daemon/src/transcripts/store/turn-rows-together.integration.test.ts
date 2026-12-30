@@ -8,13 +8,19 @@ import {
 } from "../../db/maintenance/maintenance";
 import { closeDbAccessor, getDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import type { DbOwnerRequest } from "../../db/owner/protocol";
-import { dbOwnerAgentRemove, dbOwnerCleanTurnRows, dbOwnerConvertTranscript } from "../../db/owner/runtime";
+import {
+	dbOwnerAgentRemove,
+	dbOwnerCleanTurnRows,
+	dbOwnerConvertTranscript,
+	dbOwnerForgetDeletedWords,
+} from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
 import { createProviderTracker } from "../../telemetry/diagnostics/diagnostics";
 import { startMaintenanceWorker } from "../../workers/maintenance";
 import { stopContentCompute } from "../content/client";
 import { isPublish, rowOwner } from "../capture/fixtures/row-owner";
 import { buildCompletedTranscriptCommit } from "../import/commit";
+import { TURN_INDEX_TABLES, variedTurns, wordInTable } from "./fixtures/varied-text";
 import { getTranscriptHealthReport } from "./health";
 import { canonicalSessionText, type TranscriptTurn } from "./jsonl";
 import { countDeletionFailures } from "./deletion-failures";
@@ -306,10 +312,9 @@ for (const [size, killed] of [...purgeSizes.map((size) => [size, false] as const
 	test(`a complete purge of ${size} MB leaves nothing in the search index${killed ? " after an owner kill" : ""}`, async () => {
 		const target = session("s");
 		const peer = session("s", "agent-b");
-		const turn = `User: ${filler}\nAssistant: reply\n`;
-		await seed(peer, turn.repeat(50));
+		await seed(peer, variedTurns(100, 800, 9).join("\n"));
 		expect(await convert()).toBe("converted");
-		await seed(target, turn.repeat(Math.ceil((size * 1048576) / turn.length)));
+		await seed(target, variedTurns(Math.ceil((size * 1048576) / 810), 800).join("\n"));
 		expect(await convert()).toBe("converted");
 		await indexed();
 		const [left, kept] = [await indexOf(target), await indexOf(peer)];
@@ -333,9 +338,75 @@ for (const [size, killed] of [...purgeSizes.map((size) => [size, false] as const
 		expect(await rows.all("SELECT 1 FROM session_transcripts WHERE agent_id='agent-a'")).toEqual([]);
 	}, 300_000);
 
+const holding = async (word: string) => {
+	const tables = await rows.all<{ name: string }>(TURN_INDEX_TABLES);
+	return (await Promise.all(tables.map(({ name }) => rows.all(wordInTable(name), word)))).flat().length;
+};
+
+test.each(["finishes", "resumes after an owner kill"])(
+	"maintenance %s when words of a purged session leave the index",
+	async (how) => {
+		const [live, target] = [session("live"), session("gone")];
+		const text = variedTurns(6000, 600, 9).join("\n");
+		await seed(live, text);
+		expect(await convert()).toBe("converted");
+		await seed(target, [...variedTurns(1500, 600), "User: zephyrine"].join("\n"));
+		expect(await convert()).toBe("converted");
+		await indexed();
+		await rows.purge(target);
+		expect(await holding("phyrine")).toBeGreaterThan(0);
+		const [key] = await rows.all<{ id: number }>(`SELECT id FROM fts_shard_keys WHERE base='${TURNS_FTS}'`);
+		const table = `${TURNS_FTS}__admission_${key?.id}`;
+		const segments = () => rows.all(`SELECT hex(block) AS block FROM ${table}_data WHERE id=10`);
+		if (how !== "finishes") {
+			const from = await dbOwnerForgetDeletedWords(rows.owner, 0);
+			expect(from).toBe(key?.id);
+			const before = await segments();
+			const paused = await rows.restart("during");
+			const cut = dbOwnerForgetDeletedWords(rows.owner, from ?? 0).catch((error) => error);
+			await paused.kill();
+			expect(await cut).toBeInstanceOf(Error);
+			await rows.restart();
+			expect(await segments()).toEqual(before);
+			expect(await holding("phyrine")).toBeGreaterThan(0);
+		}
+		const worker = startMaintenance();
+		await worker.tick();
+		worker.stop();
+		expect(await holding("phyrine")).toBe(0);
+		const done = await segments();
+		expect(await dbOwnerForgetDeletedWords(rows.owner, 0)).toBeNull();
+		expect(await segments()).toEqual(done);
+		expect(await rows.text(live)).toBe(text);
+		await rows.run(`INSERT INTO ${table}(${table}) VALUES('integrity-check')`);
+	},
+	60_000,
+);
+
+test("a stopped worker leaves the rest of the merge to the next one", async () => {
+	await seed(session("gone"), "User: zephyrine");
+	expect(await convert()).toBe("converted");
+	await indexed();
+	await seed(session("live"), variedTurns(6000, 600, 9).join("\n"));
+	expect(await convert()).toBe("converted");
+	await indexed();
+	await rows.purge(session("gone"));
+	const stopped = startMaintenance();
+	let steps = 0;
+	rows.intercept(async ({ kind }) => {
+		if (kind === "transcript_index_merge" && ++steps === 2) stopped.stop();
+	});
+	await stopped.tick();
+	rows.intercept(undefined);
+	expect(steps).toBe(2);
+	expect(await holding("phyrine")).toBeGreaterThan(0);
+	for (let from: number | null = 0; from !== null; ) from = await dbOwnerForgetDeletedWords(rows.owner, from);
+	expect(await holding("phyrine")).toBe(0);
+}, 60_000);
+
 test("a purge right after a cleanup of many replaced turns leaves nothing in the search index", async () => {
 	const target = session("s");
-	await seed(target, `User: ${filler}\nAssistant: reply\n`.repeat(400));
+	await seed(target, variedTurns(800, 400).join("\n"));
 	expect(await convert()).toBe("converted");
 	await indexed();
 	const left = await indexOf(target);
@@ -355,7 +426,7 @@ test("an agent purge removes its index entries and keeps those of another agent 
 	const peer = session("s", "agent-b");
 	for (const agentId of ["agent-a", "agent-b"]) {
 		await rows.run("INSERT INTO agents(id,name,created_at,updated_at) VALUES(?1,?1,'2020','2020')", agentId);
-		await seed(session("s", agentId), `User: ${filler}\nAssistant: reply\n`.repeat(300));
+		await seed(session("s", agentId), variedTurns(600, 400).join("\n"));
 		expect(await convert()).toBe("converted");
 	}
 	await indexed();
