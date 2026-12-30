@@ -34,6 +34,7 @@ const wide = (text: string) => Buffer.from(`${text}\0`, "utf16le");
 const fileDispositionInformationEx = 64;
 const fileNamesInformation = 12;
 const noMoreFiles = 0x80000006;
+const noSuchFile = 0xc000000f;
 const listDirectory = 1;
 const deletePosix = 3;
 
@@ -50,17 +51,17 @@ function createWindowsProjectionFilesystem(): ProjectionFilesystem & {
 	const { dlopen, ptr } = requireFfi("bun:ffi");
 	const win = dlopen("kernel32.dll", {
 		CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "ptr"], returns: "i64" },
-		CloseHandle: { args: ["u64"], returns: "bool" },
+		CloseHandle: { args: ["u64"], returns: "i32" },
 		GetLastError: { args: [], returns: "u32" },
-		GetFileInformationByHandleEx: { args: ["u64", "i32", "ptr", "u32"], returns: "bool" },
-		ReadFile: { args: ["u64", "ptr", "u32", "ptr", "ptr"], returns: "bool" },
-		WriteFile: { args: ["u64", "ptr", "u32", "ptr", "ptr"], returns: "bool" },
-		FlushFileBuffers: { args: ["u64"], returns: "bool" },
+		GetFileInformationByHandleEx: { args: ["u64", "i32", "ptr", "u32"], returns: "i32" },
+		ReadFile: { args: ["u64", "ptr", "u32", "ptr", "ptr"], returns: "i32" },
+		WriteFile: { args: ["u64", "ptr", "u32", "ptr", "ptr"], returns: "i32" },
+		FlushFileBuffers: { args: ["u64"], returns: "i32" },
 	}).symbols;
 	const nt = dlopen("ntdll.dll", {
 		NtCreateFile: {
 			args: ["ptr", "u32", "ptr", "ptr", "ptr", "u32", "u32", "u32", "u32", "ptr", "u32"],
-			returns: "u32",
+			returns: "i32",
 		},
 		NtSetInformationFile: { args: ["u64", "ptr", "ptr", "u32", "u32"], returns: "i32" },
 		NtQueryDirectoryFile: {
@@ -113,19 +114,20 @@ function createWindowsProjectionFilesystem(): ProjectionFilesystem & {
 			? listDirectory | readAttributes
 			: genericRead + (mode === "read" || create ? genericWrite : 0) + (mode === "retire" || create ? deleteAccess : 0);
 		const options = directory ? directoryFile : nonDirectoryFile | (create ? writeThrough : 0);
-		const code = nt.NtCreateFile(
-			ptr(out),
-			(access | synchronize) >>> 0,
-			ptr(attributes),
-			ptr(status),
-			null,
-			0,
-			directory ? shareDirectoryWithoutDelete : mode === "retire" ? 1 : shareAll,
-			create ? fileCreate : fileOpen,
-			options | synchronousIo | openReparsePoint,
-			null,
-			0,
-		);
+		const code =
+			nt.NtCreateFile(
+				ptr(out),
+				(access | synchronize) >>> 0,
+				ptr(attributes),
+				ptr(status),
+				null,
+				0,
+				directory ? shareDirectoryWithoutDelete : mode === "retire" ? 1 : shareAll,
+				create ? fileCreate : fileOpen,
+				options | synchronousIo | openReparsePoint,
+				null,
+				0,
+			) >>> 0;
 		if ((!create && code === nameNotFound) || (createDirectory && code === nameCollision)) return null;
 		if (code !== 0) fail("open", code);
 		return check(Number(out.readBigUInt64LE()), directory);
@@ -225,7 +227,7 @@ function createWindowsProjectionFilesystem(): ProjectionFilesystem & {
 									null,
 									0,
 								) >>> 0;
-							if (code === noMoreFiles) return;
+							if (code === noMoreFiles || code === noSuchFile) return;
 							if (code !== 0) fail("list directory", code);
 							const used = Number(status.readBigUInt64LE(8));
 							if (used < 12 || used > data.length) throw new Error("Invalid MEMORY.md directory data");
@@ -270,8 +272,8 @@ function createWindowsProjectionFilesystem(): ProjectionFilesystem & {
 				for (const handle of held.reverse()) this.close(handle);
 			}
 		},
-		close: (handle) => {
-			win.CloseHandle(BigInt(handle));
+		close(handle) {
+			if (!win.CloseHandle(BigInt(handle))) fail("close");
 		},
 	};
 }

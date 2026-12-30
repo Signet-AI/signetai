@@ -35,7 +35,7 @@ type PosixApi = {
 
 type WindowsApi = {
 	readonly symbols: {
-		readonly CreateMutexA: (attributes: number, initialOwner: boolean, name: NativePointer) => NativePointer;
+		readonly CreateMutexA: (attributes: number, initialOwner: number, name: NativePointer) => NativePointer;
 		readonly WaitForSingleObject: (handle: NativePointer, milliseconds: number) => number;
 		readonly ReleaseMutex: (handle: NativePointer) => number;
 		readonly CloseHandle: (handle: NativePointer) => number;
@@ -93,7 +93,7 @@ function loadWindowsApi(): WindowsApi | null {
 
 	try {
 		windowsApi = requireFfi("bun:ffi").dlopen("kernel32.dll", {
-			CreateMutexA: { args: ["ptr", "bool", "ptr"], returns: "ptr" },
+			CreateMutexA: { args: ["ptr", "i32", "ptr"], returns: "ptr" },
 			WaitForSingleObject: { args: ["ptr", "u32"], returns: "u32" },
 			ReleaseMutex: { args: ["ptr"], returns: "i32" },
 			CloseHandle: { args: ["ptr"], returns: "i32" },
@@ -135,7 +135,7 @@ function acquireWindowsLock(path: string, fd: number): NativeLock | null {
 	const handles: NativePointer[] = [];
 	try {
 		for (const key of windowsMutexKeys(path, fd)) {
-			const handle = api.symbols.CreateMutexA(0, false, mutexName(key));
+			const handle = api.symbols.CreateMutexA(0, 0, mutexName(key));
 			if (handle === 0) {
 				closeWindowsHandles(api, handles, true);
 				return null;
