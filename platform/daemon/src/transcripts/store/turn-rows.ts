@@ -44,11 +44,12 @@ export type Batch = { retire: readonly PartKey[]; insert: readonly TurnPart[] };
 export type Stage = { revision: number; token: string };
 export type TurnCleanupCursor = { agentId: string; sessionKey: string };
 const HIDDEN_PAGE_ROWS = 512;
+const INDEXED_ROWS = 100;
 export const HIDDEN_DELETE = {
 	rows: 8192,
 	bytes: 64 * BATCH_BYTES,
 	ms: 100,
-	stepRows: 100,
+	stepRows: INDEXED_ROWS,
 	stepBytes: 4 * BATCH_BYTES,
 };
 type PartBudget = { rows: number; bytes: number };
@@ -328,9 +329,11 @@ export function cleanParts(
 		ids.push(row.id);
 	}
 	if (!ids.length) return false;
-	db.prepare(
+	const change = db.prepare(
 		`${reset ? "UPDATE session_transcript_turns SET retired=NULL" : "DELETE FROM session_transcript_turns"} WHERE id IN (SELECT value FROM json_each(?))`,
-	).run(JSON.stringify(ids));
+	);
+	for (let start = 0; start < ids.length; start += INDEXED_ROWS)
+		change.run(JSON.stringify(ids.slice(start, start + INDEXED_ROWS)));
 	return true;
 }
 

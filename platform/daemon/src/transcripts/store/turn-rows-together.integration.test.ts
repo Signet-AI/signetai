@@ -333,6 +333,23 @@ for (const [size, killed] of [...purgeSizes.map((size) => [size, false] as const
 		expect(await rows.all("SELECT 1 FROM session_transcripts WHERE agent_id='agent-a'")).toEqual([]);
 	}, 300_000);
 
+test("a purge right after a cleanup of many replaced turns leaves nothing in the search index", async () => {
+	const target = session("s");
+	await seed(target, `User: ${filler}\nAssistant: reply\n`.repeat(400));
+	expect(await convert()).toBe("converted");
+	await indexed();
+	const left = await indexOf(target);
+	expect((await left()).index).toBe(800);
+	await rows.run(
+		"UPDATE session_transcript_turns SET retired=2 WHERE id>(SELECT min(id)+1 FROM session_transcript_turns)",
+	);
+	await rows.run("UPDATE session_transcripts SET turn_revision=2,turn_count=2");
+	await rows.clean();
+	expect(await rows.all("SELECT count(*) AS n FROM session_transcript_turns")).toEqual([{ n: 2 }]);
+	await rows.purge(target);
+	expect(await left()).toEqual(NOTHING);
+}, 60_000);
+
 test("an agent purge removes its index entries and keeps those of another agent with the same key", async () => {
 	const target = session("s");
 	const peer = session("s", "agent-b");
