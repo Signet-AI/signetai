@@ -540,7 +540,7 @@ For ACP, the message's `deliveryState` is `pending`, `in_flight`,
 outcome is unknown. Signet does not resend on its own; use
 [`agent_message_retry`](#agent_message_retry).
 
-If a send times out, check [`agent_message_inbox`](#agent_message_inbox) with
+If a send fails or times out, check [`agent_message_inbox`](#agent_message_inbox) with
 `include_sent` before sending again.
 
 For the underlying route, see [Cross-agent message delivery](/api/sessions-hooks/#cross-agent-message-delivery).

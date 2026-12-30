@@ -103,8 +103,8 @@ Each `files` entry is either a path string or an object:
 | Field | Meaning |
 |---|---|
 | `path` | Required. A `.md` path relative to the workspace |
-| `maxTokens` | Token budget for this file |
-| `maxChars` | Character budget, used when `maxTokens` is not set |
+| `maxTokens` | Token budget for this file; must be positive |
+| `maxChars` | Character budget, used when `maxTokens` is not set; must be positive |
 | `header` | Section heading |
 | `enabled` | `false` skips the entry |
 

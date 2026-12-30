@@ -75,7 +75,7 @@ Both ask for an organization name, a username, a display name, and a password. T
 
 ### What conversion changes
 
-1. The daemon writes a snapshot of the workspace to `~/.signet/backups`, or to the directory you pass with `--backup-root`. To undo conversion, use [revert](#return-to-personal-mode), not the snapshot.
+1. The daemon writes a snapshot of the workspace to `~/.signet/backups`, or to the absolute directory outside the workspace that you pass with `--backup-root`. To undo conversion, use [revert](#return-to-personal-mode), not the snapshot.
 2. Every agent you have, including `default`, becomes your personal agent and keeps its ID. A new, empty organization agent is created for shared memory.
 3. Everything you already had is labeled **Private (your name)**. Nobody else can read it or see those agents, including other administrators.
 4. The CLI signs this machine in and keeps your harnesses connected. If you converted in the dashboard, run `signet connect` afterward for each harness.
