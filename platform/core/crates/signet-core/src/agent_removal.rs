@@ -14,8 +14,9 @@ use crate::memory_heads::{
 use crate::{Error, Params, Result, Value};
 
 const OWNED_RELATIONS: &str = "agent_id=?1 OR (agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))";
-const MANAGED_IMPORT_PROJECTION: &str =
-    "source_id IS NOT NULL AND source_kind GLOB 'source_import_*'";
+const TRANSCRIPT_PROJECTION: &str =
+    "source_kind IN ('transcript','summary','compaction','manifest')";
+const ARTIFACT_SESSION_KEY: &str = "COALESCE(NULLIF(session_key,''),session_id)";
 
 const LEGACY_PURGE_COUNTS: &[(&str, &str, &str)] = &[
     ("fts_shard_keys", "fts_shard_keys", "agent_id=?1"),
@@ -545,7 +546,10 @@ fn next_purge(
                     session,
                     None,
                 )
-            } else if let Some(session) = journal_capture_only_erasure(tx, permit, id)? {
+            } else if let Some(session) = match journal_capture_only_erasure(tx, permit, id)? {
+                Some(session) => Some(session),
+                None => journal_artifact_only_erasure(tx, permit, id)?,
+            } {
                 set_progress(
                     tx,
                     permit,
@@ -774,6 +778,32 @@ fn journal_capture_only_erasure(
         return Err(Error::AuthorityChanged);
     }
     Ok(Some(session.into()))
+}
+
+fn journal_artifact_only_erasure(
+    tx: &mut Tx<'_>,
+    permit: &Permit,
+    agent: &str,
+) -> Result<Option<String>> {
+    let key = canonical_artifact_session();
+    let receipt = tx.query(
+        &format!("INSERT INTO session_transcript_deletions(agent_id,session_key,watermark,harness,project,hard,ended,phase)
+         SELECT agent_id,{key},?2,harness,project,1,1,'evidence'
+         FROM memory_artifacts WHERE agent_id=?1 AND {TRANSCRIPT_PROJECTION} LIMIT 1
+         ON CONFLICT(agent_id,session_key) DO UPDATE SET phase='evidence',receipt_generation=generation,
+         hard=1,blocked=1,ended=1 WHERE phase='complete' RETURNING session_key"),
+        Params::Positional(&[agent.into(), permit.now().into()]),
+    )?;
+    Ok(receipt
+        .first("session_key")
+        .and_then(Value::as_str)
+        .map(str::to_owned))
+}
+
+fn canonical_artifact_session() -> String {
+    format!(
+        "CASE WHEN {ARTIFACT_SESSION_KEY} GLOB 'session:*' THEN substr({ARTIFACT_SESSION_KEY},9) ELSE {ARTIFACT_SESSION_KEY} END"
+    )
 }
 
 fn head_checkpoint(permit: &Permit, status: &PurgeStatus) -> Result<HeadRetirement> {
@@ -1390,7 +1420,7 @@ fn purge_scoped_reference_page(
         );
     }
     if tx.execute(
-        &format!("DELETE FROM memory_artifacts WHERE rowid IN (SELECT rowid FROM memory_artifacts WHERE agent_id=?1 AND {MANAGED_IMPORT_PROJECTION} LIMIT ?2)"),
+        &format!("DELETE FROM memory_artifacts WHERE rowid IN (SELECT rowid FROM memory_artifacts WHERE agent_id=?1 AND NOT ({TRANSCRIPT_PROJECTION}) LIMIT ?2)"),
         Params::Positional(&[agent.into(), i64::from(limit).into()]),
     )?.changes != 0 {
         return set_progress(tx, permit, status, "references", PurgePhase::References, Some("reference:memory_artifacts".into()), None);
@@ -1582,21 +1612,13 @@ fn validate_purge_dependencies(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
             return Err(Error::Conflict(format!("Agent purge blocked: {reason}")));
         }
     }
-    let external = crate::memory_lineage::EXTERNAL_SOURCE_FILE_PROJECTION;
+    let key = canonical_artifact_session();
     if !tx.query(
-        &format!("SELECT 1 FROM memory_artifacts a WHERE a.agent_id=?1 AND a.source_kind<>'board_post'
-         AND NOT (a.source_id IS NOT NULL AND ({external})) AND NOT ({MANAGED_IMPORT_PROJECTION}) AND NOT (
-           a.source_kind IN ('transcript','summary','compaction','manifest') AND EXISTS(
-             SELECT 1 FROM (
-               SELECT session_key FROM session_transcripts WHERE agent_id=?1
-               UNION ALL SELECT session_key FROM session_transcript_deletions WHERE agent_id=?1 AND phase<>'complete'
-             ) s WHERE (s.session_key=COALESCE(NULLIF(a.session_key,''),a.session_id)
-              OR s.session_key='session:'||COALESCE(NULLIF(a.session_key,''),a.session_id)
-              OR 'session:'||s.session_key=COALESCE(NULLIF(a.session_key,''),a.session_id))
-           )) LIMIT 1"),
+        &format!("WITH artifacts AS (SELECT {key} AS key FROM memory_artifacts WHERE agent_id=?1 AND {TRANSCRIPT_PROJECTION})
+         SELECT 1 FROM artifacts WHERE key='' OR key<>trim(key) OR key GLOB 'session:*' OR length(CAST(key AS BLOB))>4096 LIMIT 1"),
         Params::Positional(&args),
     )?.is_empty() {
-        return Err(Error::Conflict("Agent purge blocked: a memory artifact has no source or transcript owner".into()));
+        return Err(Error::Conflict("Agent purge blocked: repair the invalid session key on the transcript artifact before retrying".into()));
     }
     for &(parent, child, column) in GRAPH_DEPENDENCIES {
         if !tx.query(

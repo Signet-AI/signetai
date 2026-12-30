@@ -217,6 +217,55 @@ test("purging an agent erases shared recall records without erasing the peer's m
 	}
 });
 
+test.each(["source_github_issue", "native_memory_summary"])("purge erases agent-owned %s projections only", (kind) => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		for (const agent of [scope.agentId, "peer"]) {
+			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(agent, now);
+			db.prepare(
+				"INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,source_id,session_id,session_token,project,captured_at,updated_at) VALUES (?1,'shared-path','hash',?2,'source','session','session','project',?3,?3)",
+			).run(agent, kind, now);
+		}
+		expect(purgeToCompletion(core)?.rows).toMatchObject({ memory_artifacts: 1 });
+		expect(db.prepare("SELECT agent_id,source_kind FROM memory_artifacts").all()).toEqual([
+			{ agent_id: "peer", source_kind: kind },
+		]);
+	} finally {
+		core.close();
+	}
+});
+
+test.each([2_000, 10_000])("agent purge admits %d sessions and artifacts within the owner work budget", (count) => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
+		const batch = "WITH RECURSIVE batch(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM batch WHERE i<?3)";
+		db.prepare(`${batch}
+			INSERT INTO session_transcripts(agent_id,session_key,content,created_at)
+			SELECT ?1,'session-'||i,'fixture',?2 FROM batch`).run(scope.agentId, now, count);
+		db.prepare(`${batch}
+			INSERT INTO memory_artifacts(agent_id,source_path,source_sha256,source_kind,session_id,session_key,session_token,captured_at,updated_at)
+			SELECT ?1,'file-'||i,'hash','compaction','session-'||i,'session-'||i,'token-'||i,?2,?2 FROM batch`).run(
+			scope.agentId,
+			now,
+			count,
+		);
+		const started = performance.now();
+		const progress = domainCall(core, "agent.purgeBegin", {
+			...header,
+			deadlineMs: 200,
+			requestId: "bounded-admission",
+			input: { jobId: "bounded-admission", removeRoster: true },
+		});
+		console.log(`Agent purge admission (${count} sessions): ${(performance.now() - started).toFixed(1)}ms`);
+		expect(progress.phase).toBe("fenced");
+	} finally {
+		core.close();
+	}
+});
+
 test("purging an agent retires its staged upload without requiring a transcript row", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
 	try {
