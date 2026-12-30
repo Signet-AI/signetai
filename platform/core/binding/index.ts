@@ -2,6 +2,8 @@ import type { MigrateResult, OwnerAdmission } from "./generated/index.ts";
 export type * from "./generated/index.ts";
 import { ClassifiedDestinationError } from "./write-principal.ts";
 import { pack } from "msgpackr/pack";
+
+export { openRelativeDescriptor } from "./native.ts";
 import { Unpackr, unpack } from "msgpackr/unpack";
 import {
 	invoke,
@@ -490,9 +492,7 @@ export class Connection {
 		return decode(invoke(() => this.native.migrateConnection(options.now, options.targetVersion, progress)));
 	}
 	core<T>(op: string, payload: unknown): T {
-		const result = decode<T>(invoke(() => this.native.core(pack({ op, payload: wireRequestPayload(op, payload) }))));
-		if (op === "domain.parent") restoreHeadQuotes(result);
-		return result;
+		return decode<T>(invoke(() => this.native.core(pack({ op, payload: wireRequestPayload(op, payload) }))));
 	}
 	get inTransaction(): boolean {
 		return invoke(() => this.native.inTransaction);

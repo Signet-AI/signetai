@@ -22,6 +22,32 @@ fn error(error: signet_core::Error) -> napi::Error {
     )
 }
 
+#[cfg(unix)]
+#[napi]
+pub fn open_relative_descriptor(parent: i32, name: String, flags: i32, mode: u32) -> i32 {
+    if parent < 0 || name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return -libc::EINVAL;
+    }
+    let Ok(name) = std::ffi::CString::new(name) else {
+        return -libc::EINVAL;
+    };
+    let fd = unsafe {
+        libc::openat(
+            parent,
+            name.as_ptr(),
+            flags | libc::O_CLOEXEC,
+            mode as libc::c_int,
+        )
+    };
+    if fd >= 0 {
+        fd
+    } else {
+        -std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO)
+    }
+}
+
 #[napi]
 pub fn detect_schema_type(columns: Vec<String>) -> Uint8Array {
     Uint8Array::new(dispatch::encode(Ok(

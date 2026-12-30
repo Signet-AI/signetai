@@ -1,8 +1,11 @@
 import { coreCall, domainCall, dreamingPassPartition, type CoreHandle } from "@signet/core-binding";
 import { randomUUID } from "node:crypto";
-import type { BigIntStats } from "node:fs";
-import { dirname, join } from "node:path";
+import { realpath } from "node:fs/promises";
+import { type as kernel } from "node:os";
+import { join } from "node:path";
 import { writeProjection } from "./publication";
+import type { RetainedDirectory } from "./publication-filesystem";
+import { windowsProjectionFilesystem } from "./publication-windows";
 import type { WriteDb } from "../../db/owner/accessor";
 import { nativeHeadInput, type MemoryHeadCommitInput } from "./head";
 import { withRetainedDirectory } from "../../transcripts/import/safe-fs";
@@ -102,30 +105,32 @@ export async function retireMemoryHead(
 	const { path, artifactKey } = coreCall<{ path: string; artifactKey: string }>(db, "head.admitRetirement", checkpoint);
 	const expected = agentId === "default" ? "MEMORY.md" : `agents/${agentId}/MEMORY.md`;
 	if (path !== expected) throw new Error("Head retirement artifact path mismatch");
+	const workspace = await realpath(root);
+	const withDirectory = <T>(parts: readonly string[], run: (dir: RetainedDirectory) => Promise<T>): Promise<T> =>
+		kernel() === "Windows_NT"
+			? windowsProjectionFilesystem().withRetainedDirectory(workspace, parts, run)
+			: withRetainedDirectory(workspace, join(workspace, ...parts), run);
 	let entered = false;
 	const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 	try {
-		return await withRetainedDirectory(root, dirname(join(root, path)), async (dir) => {
+		return await withDirectory(agentId === "default" ? [] : ["agents", agentId], async (dir) => {
 			entered = true;
-			const inspect = async (name: string, temporary: boolean): Promise<BigIntStats | null> => {
-				const file = await dir.open(name).catch((error: unknown) => {
-					if (missing(error)) return null;
-					throw error;
-				});
-				if (!file) return null;
+			const inspect = async (name: string, temporary: boolean): Promise<string | null> => {
+				const file = await dir.open(name);
+				if (file === null) return null;
 				try {
-					const before = await file.stat({ bigint: true });
-					if (!before.isFile() || before.size > projectionBudget)
+					const before = await file.info();
+					if (!before.regular || before.size > projectionBudget)
 						throw new Error(`Cannot establish ownership of ${name}`);
-					const bytes = Buffer.alloc(Number(before.size) + 1);
+					const bytes = Buffer.alloc(before.size + 1);
 					let offset = 0;
 					while (offset < bytes.length) {
-						const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+						const bytesRead = await file.read(bytes, offset);
 						if (!bytesRead) break;
 						offset += bytesRead;
 					}
-					const after = await file.stat({ bigint: true });
-					if (BigInt(offset) !== before.size || before.ctimeNs !== after.ctimeNs)
+					const after = await file.info();
+					if (offset !== before.size || before.stamp !== after.stamp)
 						throw new Error(`Head retirement file changed during inspection: ${name}`);
 					const content = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, offset));
 					const ownership = coreCall<"owned" | "foreign" | "authored" | "uncertain">(db, "head.isOwnerProjection", {
@@ -133,14 +138,14 @@ export async function retireMemoryHead(
 						content,
 						retirement: true,
 					});
-					if (ownership === "owned") return after;
+					if (ownership === "owned") return after.stamp;
 					if (ownership === "foreign" || (ownership === "authored" && !temporary)) return null;
 					throw new Error(`Cannot establish ownership of ${name}`);
 				} finally {
 					await file.close();
 				}
 			};
-			const files = new Map<string, BigIntStats>();
+			const files = new Map<string, string>();
 			const canonical = await inspect("MEMORY.md", false);
 			if (canonical) files.set("MEMORY.md", canonical);
 			let scanned = 0;
@@ -159,7 +164,7 @@ export async function retireMemoryHead(
 		});
 	} catch (error) {
 		if (!entered && agentId !== "default" && missing(error)) {
-			await withRetainedDirectory(root, root, async (dir) => {
+			await withDirectory([], async (dir) => {
 				for await (const _entry of dir.entries()) break;
 				await dir.sync();
 			});

@@ -22,7 +22,7 @@ test.each([
 	"symlinked workspace",
 	"authored legacy marker",
 	"missing completed projection",
-	"Windows publication",
+	"native backend creates the agent directory",
 ])("head publication handles %s without losing bytes", (kind) => {
 	const root = mkdtempSync(join(tmpdir(), "head-publish-"));
 	const handle = open(":memory:", { networkFilesystem: false, now });
@@ -65,18 +65,14 @@ test.each([
 			symlinkSync(workspace, alias, process.platform === "win32" ? "junction" : "dir");
 			expect(publishMemoryHead(db, handle, alias, "writer")).toMatchObject({ ok: true, publication: "completed" });
 			expect(readFileSync(target, "utf8")).toContain("- Meeting is Tuesday.");
+			if (process.platform !== "win32") expect(lstatSync(target).mode & 0o777).toBe(0o666 & ~process.umask());
 			return;
 		}
 		const publish = () => publishMemoryHead(db, handle, workspace, "writer");
-		if (kind === "Windows publication") {
-			const platform = process.platform;
-			try {
-				Object.defineProperty(process, "platform", { value: "win32" });
-				expect(publish()).toMatchObject({ ok: true, publication: "completed" });
-				expect(readFileSync(target, "utf8")).toContain("- Meeting is Tuesday.");
-			} finally {
-				Object.defineProperty(process, "platform", { value: platform });
-			}
+		if (kind === "native backend creates the agent directory") {
+			rmSync(join(workspace, "agents"), { recursive: true });
+			expect(publish()).toMatchObject({ ok: true, publication: "completed" });
+			expect(readFileSync(target, "utf8")).toContain("- Meeting is Tuesday.");
 			return;
 		}
 		const authored = "<!-- generated 2026-01-01 by my script -->\nHand-maintained notes\n";

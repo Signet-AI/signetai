@@ -53,6 +53,7 @@ interface Addon {
 	detectSchemaType(columns: readonly string[]): Uint8Array;
 	migrate(request: Uint8Array): Uint8Array;
 	pure(request: Uint8Array): Uint8Array;
+	openRelativeDescriptor?(parent: number, name: string, flags: number, mode: number): number;
 }
 function isAddon(value: unknown): value is Addon {
 	return (
@@ -93,6 +94,11 @@ if (path === undefined)
 const loaded: unknown = createRequire(import.meta.url)(path);
 if (!isAddon(loaded)) throw new Error(`Invalid Signet core addon: ${path}`);
 export const native = loaded;
+
+export function openRelativeDescriptor(parent: number, name: string, flags: number, mode: number): number {
+	if (typeof native.openRelativeDescriptor !== "function") throw new Error("POSIX descriptor opening is unavailable");
+	return native.openRelativeDescriptor(parent, name, flags, mode);
+}
 
 export class SQLiteError extends Error {
 	readonly code: string;
