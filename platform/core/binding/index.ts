@@ -94,8 +94,10 @@ export function hasPendingMigrations(connection: Connection): boolean {
 	return connection.hasPendingMigrations();
 }
 
-function wirePayload(value: unknown, encodeText?: (text: string) => string): unknown {
-	if (typeof value === "string" && encodeText) return encodeText(value);
+const wellFormed = (text: string) => text.replace(/[\ud800-\udfff]/gu, "\ufffd");
+
+function wirePayload(value: unknown, encodeText = wellFormed): unknown {
+	if (typeof value === "string") return encodeText(value);
 	if (typeof value === "number")
 		return Number.isSafeInteger(value) && (value > 0xffff_ffff || value < -0x8000_0000) ? BigInt(value) : value;
 	if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
@@ -105,7 +107,7 @@ function wirePayload(value: unknown, encodeText?: (text: string) => string): unk
 	for (const key of Object.keys(value)) {
 		const item: unknown = Reflect.get(value, key);
 		if (item === undefined) continue;
-		const name = encodeText ? encodeText(key) : key;
+		const name = encodeText(key);
 		const entry = wirePayload(item, encodeText);
 		if (name === "__proto__")
 			Object.defineProperty(wired, name, { value: entry, enumerable: true, writable: true, configurable: true });
@@ -126,7 +128,7 @@ function pointerWirePayload(payload: unknown): { payload: unknown; escaped: bool
 			return utf16Escape + (match === utf16Escape ? match : String.fromCharCode(match.charCodeAt(0) + 0x800));
 		}),
 	);
-	const fields = Object.fromEntries(Object.entries(rest).map(([key, item]) => [key, wirePayload(item)]));
+	const fields = Object.fromEntries(Object.entries(rest).map(([key, item]) => [wellFormed(key), wirePayload(item)]));
 	return { payload: { ...fields, value: encoded }, escaped };
 }
 
