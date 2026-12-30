@@ -272,6 +272,13 @@
     },
     {
       "path": "db/integrity/restore-verification.ts",
+      "line": 244,
+      "api": "cpSync",
+      "source": "cpSync(input.snapshotRoot, root, { recursive: true, dereference: false, force: false });",
+      "category": "hot-path"
+    },
+    {
+      "path": "db/integrity/restore-verification.ts",
       "line": 322,
       "api": "existsSync",
       "source": "if (existsSync(root)) await rm(root, { recursive: true, force: true });",
@@ -3819,154 +3826,175 @@
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 87,
+      "line": 89,
       "api": "existsSync",
       "source": "if (!existsSync(path)) return null;",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 88,
+      "line": 90,
       "api": "readFileSync",
       "source": "const value: unknown = JSON.parse(readFileSync(path, \"utf8\"));",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 171,
+      "line": 173,
       "api": "renameSync",
       "source": "renameSync(temp, path);",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 177,
+      "line": 179,
       "api": "unlinkSync",
       "source": "unlinkSync(join(root, WORKSPACE_LAYOUT_UPGRADE_FILE));",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 202,
+      "line": 204,
       "api": "lstatSync",
       "source": "return lstatSync(path);",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 210,
+      "line": 212,
       "api": "lstatSync",
       "source": "const stat = lstatSync(path, { bigint: true });",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 244,
+      "line": 246,
       "api": "readdirSync",
       "source": "return !!existing && existing.isDirectory() && !existing.isSymbolicLink() && readdirSync(path).length === 0;",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 281,
+      "line": 283,
       "api": "readdirSync",
       "source": "!!existing?.isDirectory() && !existing.isSymbolicLink() && readdirSync(path).every((name) => name === \"daemon.lock\")",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 348,
+      "line": 350,
       "api": "readdirSync",
       "source": "for (const harness of readdirSync(v1.transcripts)) {",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 351,
+      "line": 353,
       "api": "readdirSync",
       "source": "for (const name of readdirSync(nested))",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 356,
+      "line": 358,
       "api": "readdirSync",
       "source": "for (const name of readdirSync(v1.transcripts))",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 374,
+      "line": 376,
       "api": "readdirSync",
       "source": "for (const name of readdirSync(v1.data)) {",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 390,
+      "line": 392,
       "api": "lstatSync",
       "source": "const source = lstatSync(move.from);",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 391,
+      "line": 393,
       "api": "statSync",
       "source": "if (source.dev !== statSync(base).dev)",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 395,
+      "line": 397,
       "api": "readlinkSync",
       "source": "if (source.isSymbolicLink() && !isAbsolute(readlinkSync(move.from)))",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 414,
+      "line": 416,
       "api": "readdirSync",
       "source": "if (existing && (!existing.isDirectory() || readdirSync(path).length > 0))",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 442,
+      "line": 444,
+      "api": "statSync",
+      "source": "return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;",
+      "category": "hot-path"
+    },
+    {
+      "path": "workspace/layout-upgrade.ts",
+      "line": 452,
+      "api": "cpSync",
+      "source": "cpSync(from, to, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });",
+      "category": "hot-path"
+    },
+    {
+      "path": "workspace/layout-upgrade.ts",
+      "line": 453,
+      "api": "rmSync",
+      "source": "rmSync(from, { recursive: true });",
+      "category": "hot-path"
+    },
+    {
+      "path": "workspace/layout-upgrade.ts",
+      "line": 458,
       "api": "readdirSync",
       "source": "for (const name of readdirSync(from)) {",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 445,
+      "line": 461,
       "api": "lstatSync",
       "source": "const sourceEntry = lstatSync(source);",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 448,
+      "line": 464,
       "api": "unlinkSync",
       "source": "unlinkSync(source);",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 505,
+      "line": 521,
       "api": "mkdirSync",
       "source": "mkdirSync(dirname(to), { recursive: true, mode: 0o700 });",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 525,
+      "line": 541,
       "api": "mkdirSync",
       "source": "const created = mkdirSync(dirname(from), { recursive: true, mode: 0o700 });",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-upgrade.ts",
-      "line": 566,
+      "line": 582,
       "api": "renameSync",
       "source": "const rename = deps.rename ?? ((from: string, to: string) => renameSync(from, to));",
       "category": "hot-path"

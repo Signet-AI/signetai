@@ -1,5 +1,6 @@
 import {
 	closeSync,
+	cpSync,
 	existsSync,
 	fsyncSync,
 	lstatSync,
@@ -9,6 +10,7 @@ import {
 	readdirSync,
 	readlinkSync,
 	renameSync,
+	rmSync,
 	rmdirSync,
 	statSync,
 	unlinkSync,
@@ -438,6 +440,20 @@ function assertNoSymlinkAncestors(base: string, path: string): void {
 	}
 }
 
+function leadsToDirectory(path: string): boolean {
+	return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+}
+
+function moveRecreated(from: string, to: string, rename: (from: string, to: string) => void): void {
+	try {
+		rename(from, to);
+	} catch (error) {
+		if (errorCode(error) !== "EXDEV") throw error;
+		cpSync(from, to, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+		rmSync(from, { recursive: true });
+	}
+}
+
 function mergeRecreatedRuntime(from: string, to: string, now: Date, rename: (from: string, to: string) => void): void {
 	for (const name of readdirSync(from)) {
 		const source = join(from, name);
@@ -457,7 +473,7 @@ function mergeRecreatedRuntime(from: string, to: string, now: Date, rename: (fro
 			if (entry(aside)) throw new UpgradeBlocked(`${aside} already exists`);
 			rename(target, aside);
 		}
-		rename(source, target);
+		moveRecreated(source, target, rename);
 	}
 	rmdirSync(from);
 }
@@ -488,7 +504,7 @@ function apply(
 		}
 		const target = entry(to);
 		if (target) {
-			if (resumed && from === runtime && source.isDirectory() && target.isDirectory() && !target.isSymbolicLink()) {
+			if (resumed && from === runtime && source.isDirectory() && leadsToDirectory(to)) {
 				const identity = move.identity;
 				if (!hasDurableMoveIdentity(identity))
 					throw new UpgradeBlocked(`cannot verify moved item at ${move.to}: upgrade record lacks a durable identity`);
