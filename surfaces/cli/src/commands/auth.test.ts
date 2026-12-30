@@ -487,6 +487,20 @@ for (const { name, profiles, says, late } of ssoLinkCases)
 		}
 	});
 
+test("two passwords of the longest size arrive from stdin unchanged", async () => {
+	const longest = ` ${"\u20ac".repeat(1022)} `;
+	const child = Bun.spawn(
+		[
+			process.execPath,
+			"-e",
+			`const { readPasswordFromStdin } = await import(${JSON.stringify(join(import.meta.dir, "../lib/stdin-secret.ts"))}); process.stdout.write(await readPasswordFromStdin(2));`,
+		],
+		{ stdin: Buffer.from(`${longest}\r\n${longest}\r\n`), stdout: "pipe", stderr: "pipe" },
+	);
+	expect(await new Response(child.stdout).text()).toBe(`${longest}\r\n${longest}`);
+	expect(await child.exited).toBe(0);
+});
+
 test("auth sso unlink sends the password from stdin and link refuses without a browser", async () => {
 	const cli = join(import.meta.dir, "../cli.ts");
 	const bodies: unknown[] = [];
@@ -528,6 +542,9 @@ test("auth sso unlink sends the password from stdin and link refuses without a b
 		expect(right, right.stderr).toMatchObject({ code: 0 });
 		expect(right.stdout).toContain("Unlinked");
 		expect(bodies).toEqual([{ password: "wrong password" }, { password: "right password" }]);
+		const longest = ` ${"\u20ac".repeat(1022)} `;
+		await run(["auth", "sso", "unlink", "--password-stdin"], `${longest}\r\n`);
+		expect(bodies.splice(2)).toEqual([{ password: longest }]);
 		outdated = true;
 		const old = await run(["auth", "sso", "unlink", "--password-stdin"], "right password\n");
 		expect(old.code).toBe(1);

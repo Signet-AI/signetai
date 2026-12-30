@@ -3,7 +3,7 @@ import type { Command } from "commander";
 import { SignetApiError, SignetError } from "../../../../libs/sdk/src/index.js";
 import { cliTransportContext, resolveCliTarget } from "../lib/organization-target.js";
 import { createCliNodeTransport } from "../lib/socket-transport.js";
-import { readSecretFromStdin } from "../lib/stdin-secret.js";
+import { readPasswordFromStdin } from "../lib/stdin-secret.js";
 import { reportCommandError } from "./auth.js";
 
 interface ResetOptions {
@@ -18,7 +18,7 @@ export interface PasswordResetDeps {
 }
 
 async function newPassword(options: ResetOptions, deps: PasswordResetDeps): Promise<string> {
-	if (options.passwordStdin) return readSecretFromStdin(1024);
+	if (options.passwordStdin) return readPasswordFromStdin();
 	if (options.nonInteractive || (!deps.prompt && !process.stdin.isTTY))
 		throw new SignetError("Pass --password-stdin in non-interactive mode", "interactive_required");
 	const ask = deps.prompt ?? ((message: string) => passwordPrompt({ message, mask: true }));

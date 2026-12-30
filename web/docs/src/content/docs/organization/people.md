@@ -356,7 +356,7 @@ Organizations that required SSO before Signet checked for a linked administrator
 
 - An administrator who is signed in to the dashboard links their account under **Settings → Profile**. Or they turn password sign-in on and **Require single sign-on** off in **Settings → Security**; both are needed.
 - An administrator who is signed in to the CLI runs `signet auth sso link`.
-- An API key with the `admin` permission, owned by an administrator, makes both changes:
+- An active API key with the `admin` permission, owned by an administrator and not limited to an agent or project, makes both changes:
 
   ```bash
   curl -X PATCH https://signet.example.com/api/org/settings \

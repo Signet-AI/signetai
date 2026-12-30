@@ -128,7 +128,7 @@ export async function requireOtherLinkedAdministrator(userId: string): Promise<v
 		throw new IdentityError(
 			409,
 			"last_sso_administrator",
-			"This is the last active administrator who can sign in, because single sign-on is the only way in. Link your own account in Settings > Profile first, or turn password sign-in back on in Settings > Security.",
+			"This is the last active administrator who can sign in, because single sign-on is the only way in. Link your own account in Settings > Profile first, or turn password sign-in on and Require single sign-on off in Settings > Security.",
 		);
 }
 export function requirePublicUrl(raw: string): string {

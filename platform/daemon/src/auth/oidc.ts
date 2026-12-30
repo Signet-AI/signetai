@@ -410,7 +410,13 @@ export async function oidcCallback(input: OidcAnswer, origin: string) {
 		);
 	}
 	writes.push(
-		statement("UPDATE users SET last_active_at = ? WHERE id = ?", [now, userId]),
+		{
+			...statement(
+				"UPDATE users SET last_active_at = ? WHERE id = ? AND status = 'active' AND oidc_issuer = ? AND oidc_subject = ?",
+				[now, userId, config.issuer, subject],
+			),
+			requireChanges: true,
+		},
 		auditStatement(null, "user.sso_login", "user", userId),
 	);
 	await organizationWrite(writes, 409);
