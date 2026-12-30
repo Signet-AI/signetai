@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:
 import type { ChildProcess } from "node:child_process";
 import EventEmitter from "node:events";
 import { join, resolve } from "node:path";
+import { daemonOutputLogs } from "@signet/core";
 mock.module("electron", () => ({
 	default: {
 		app: { getPath: (_name: string) => "/tmp/signet-test-userdata", isPackaged: false },
@@ -135,6 +136,36 @@ describe("DaemonManager dual-mode regressions (#606 / PR #615)", () => {
 		expect(madeDirs).toContain(runtimeLogs);
 		expect(openedPaths).toEqual([join(runtimeLogs, "daemon.out.log"), join(runtimeLogs, "daemon.err.log")]);
 	});
+	test("spawnBundled opens its logs outside the workspace on Windows (#2173)", async () => {
+		let spawned = false;
+		globalThis.fetch = async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
+			if (!spawned) throw new Error("ECONNREFUSED");
+			return healthyFetchResponse();
+		};
+		const fs = await import("node:fs");
+		const openedPaths: string[] = [];
+		spyOn(fs, "openSync").mockImplementation((path: fs.PathLike | number): number => {
+			openedPaths.push(String(path));
+			return 17;
+		});
+		spyOn(fs, "existsSync").mockImplementation(existsExceptLayoutFile);
+		spyOn(fs, "mkdirSync").mockReturnValue(undefined);
+		const cp = await import("node:child_process");
+		spyOn(cp, "spawn").mockImplementation(() => {
+			spawned = true;
+			return makeFakeChild();
+		});
+		const platform = process.platform;
+		Object.defineProperty(process, "platform", { value: "win32" });
+		try {
+			await makeDaemonManager("/tmp/signet-workspace").ensureStarted();
+			const { desktopOut, desktopErr } = daemonOutputLogs(resolve("/tmp/signet-workspace"), "win32");
+			expect(openedPaths).toEqual([desktopOut, desktopErr]);
+			expect(openedPaths.some((path) => path.startsWith(resolve("/tmp/signet-workspace")))).toBe(false);
+		} finally {
+			Object.defineProperty(process, "platform", { value: platform });
+		}
+	});
 	test("ensureStarted attaches when daemon healthy at :3850 (regression for #606 update-drift loop)", async () => {
 		globalThis.fetch = async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
 			healthyFetchResponse();
@@ -201,6 +232,8 @@ describe("DaemonManager dual-mode regressions (#606 / PR #615)", () => {
 		expect(spawnSpy).toHaveBeenCalledTimes(1);
 		expect(status.mode).toBe("bundled");
 		expect(manager.daemonMode).toBe("bundled");
+		expect(await manager.ensureStarted()).toMatchObject({ owned: true, mode: "bundled" });
+		expect(spawnSpy).toHaveBeenCalledTimes(1);
 	});
 
 	test("ENOENT from bundled runtime produces actionable startup state instead of an unhandled error", async () => {
