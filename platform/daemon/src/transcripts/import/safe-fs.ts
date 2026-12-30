@@ -1,6 +1,6 @@
 import { openRelativeDescriptor } from "@signet/core-binding";
 import { constants as fsConstants, type BigIntStats } from "node:fs";
-import { lstat, open, opendir, rename, rm, rmdir, unlink } from "node:fs/promises";
+import { lstat, open, opendir, realpath, rename, rm, rmdir, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import { createRequire } from "node:module";
@@ -175,11 +175,11 @@ async function assertFinalComponentIsNotSymlink(path: string): Promise<void> {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
 }
-async function openContainedDirectory(root: string, parts: readonly string[]): Promise<FileHandle> {
+async function openContainedDirectory(canonicalRoot: string, parts: readonly string[]): Promise<FileHandle> {
 	requireDescriptorFilesystem();
 	let current: FileHandle;
 	try {
-		current = await open(resolve(root), DIRECTORY_FLAGS);
+		current = await open(canonicalRoot, DIRECTORY_FLAGS);
 	} catch (error) {
 		throw normalizePathError(error);
 	}
@@ -205,7 +205,7 @@ export async function openContainedTranscriptFile(
 	const parts = containedParts(root, candidate);
 	const name = parts.pop();
 	if (name === undefined) throw new UnsafeManagedTranscriptPathError("managed file path is empty");
-	const parent = await openContainedDirectory(root, parts);
+	const parent = await openContainedDirectory(await realpath(root), parts);
 	try {
 		await beforeOpen?.();
 		return await openContainedChild(parent, name, flags | NOFOLLOW, mode);
@@ -221,9 +221,10 @@ export async function replaceContainedTranscriptFile(root: string, from: string,
 	const fromName = fromParts.pop();
 	const toName = toParts.pop();
 	if (!fromName || !toName) throw new UnsafeManagedTranscriptPathError("managed file path is empty");
-	const source = await openContainedDirectory(root, fromParts);
+	const workspace = await realpath(root);
+	const source = await openContainedDirectory(workspace, fromParts);
 	try {
-		const target = await openContainedDirectory(root, toParts);
+		const target = await openContainedDirectory(workspace, toParts);
 		try {
 			if (process.platform === "darwin") {
 				const api = loadDarwinFileSystem();
@@ -258,7 +259,7 @@ export async function removeContainedTranscriptPath(
 	const parts = containedParts(root, candidate);
 	const name = parts.pop();
 	if (name === undefined) throw new UnsafeManagedTranscriptPathError("managed path is empty");
-	const parent = await openContainedDirectory(root, parts);
+	const parent = await openContainedDirectory(await realpath(root), parts);
 	try {
 		if (process.platform === "darwin") {
 			const api = loadDarwinFileSystem();
@@ -276,7 +277,7 @@ export async function removeContainedTranscriptPath(
 				await rmdir(target).catch((error: unknown) => {
 					if (!(options.force && error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
 				});
-			else await rm(target, { force: options.force });
+			else await rm(target, { force: options.force ?? false });
 		}
 	} catch (error) {
 		throw normalizePathError(error);
@@ -380,7 +381,7 @@ export async function withRetainedDirectory<T>(
 }
 
 export async function* iterateContainedTranscriptDirectory(root: string, candidate: string): AsyncGenerator<string> {
-	const directory = await openContainedDirectory(root, containedParts(root, candidate, true));
+	const directory = await openContainedDirectory(await realpath(root), containedParts(root, candidate, true));
 	try {
 		if (process.platform === "darwin") {
 			const api = loadDarwinFileSystem();

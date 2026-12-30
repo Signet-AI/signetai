@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { constants, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { constants, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openContainedTranscriptFile, removeContainedTranscriptPath } from "./safe-fs";
@@ -30,6 +30,26 @@ describe("contained transcript files", () => {
 		await reopened.write("two\n", 4);
 		await reopened.close();
 		expect(Bun.file(path).size).toBe(8);
+	});
+
+	it("accepts a workspace alias but refuses one below it", async () => {
+		const root = makeRoot();
+		const alias = join(makeRoot(), "alias");
+		symlinkSync(root, alias, "dir");
+		const physical = join(root, "dir", "read.jsonl");
+		writeFileSync(physical, "inside\n");
+		const input = join(alias, "dir", "read.jsonl");
+		const file = await openContainedTranscriptFile(alias, input, constants.O_RDONLY);
+		try {
+			expect(await file.readFile("utf8")).toBe("inside\n");
+		} finally {
+			await file.close();
+		}
+		symlinkSync(join(root, "dir"), join(root, "linked"), "dir");
+		await expect(removeContainedTranscriptPath(alias, join(alias, "linked", "read.jsonl"))).rejects.toThrow();
+		expect(existsSync(physical)).toBe(true);
+		await removeContainedTranscriptPath(alias, input);
+		expect(existsSync(physical)).toBe(false);
 	});
 
 	it("removes an empty directory and keeps a non-empty one", async () => {
