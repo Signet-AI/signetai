@@ -1,6 +1,6 @@
 import "../../../../tests/support/connector-safety.js";
 import { expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -12,12 +12,13 @@ async function run(
 	reply: unknown,
 	installed: DaemonFetchResult<never> = { ok: false, reason: "offline" },
 	running = true,
+	skillsDir = "/nonexistent",
 ): Promise<{
 	output: string;
 	exitCode: typeof process.exitCode;
-	requests: { path: string; body?: BodyInit | null; timeout?: number }[];
+	requests: { path: string; method?: string; body?: BodyInit | null; timeout?: number }[];
 }> {
-	const requests: { path: string; body?: BodyInit | null; timeout?: number }[] = [];
+	const requests: { path: string; method?: string; body?: BodyInit | null; timeout?: number }[] = [];
 	const lines: string[] = [];
 	const log = spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
 		lines.push(parts.join(" "));
@@ -28,13 +29,13 @@ async function run(
 		const program = new Command();
 		registerSkillCommands(program, {
 			AGENTS_DIR: "/nonexistent",
-			SKILLS_DIR: "/nonexistent",
+			SKILLS_DIR: skillsDir,
 			fetchFromDaemon: async <T>(path: string, opts?: RequestInit) => {
 				requests.push({ path, body: opts?.body });
 				return reply as T;
 			},
 			fetchDaemonResult: async (path, opts) => {
-				requests.push({ path, body: opts?.body, timeout: opts?.timeout });
+				requests.push({ path, method: opts?.method, body: opts?.body, timeout: opts?.timeout });
 				return installed;
 			},
 			isDaemonRunning: async () => running,
@@ -69,8 +70,9 @@ test("skill search lists the daemon catalog", async () => {
 });
 
 test("skill search says when the catalog is not reachable", async () => {
-	const { output } = await run(["search", "browser"], null);
+	const { output, exitCode } = await run(["search", "browser"], null);
 
+	expect(exitCode).toBe(1);
 	expect(output).toContain("catalog is not reachable");
 	expect(output).not.toContain("No skills");
 });
@@ -196,4 +198,68 @@ test("skill install without a daemon runs no installer and says to start one", a
 		stderr.mockRestore();
 		progress.mockRestore();
 	}
+});
+
+async function uninstall(running: boolean, result: DaemonFetchResult<never>, locked = false) {
+	const skillsDir = mkdtempSync(join(tmpdir(), "signet-skill-uninstall-"));
+	const nested = join(skillsDir, "demo", "nested");
+	mkdirSync(nested, { recursive: true });
+	writeFileSync(join(nested, "file.txt"), "kept");
+	if (locked) chmodSync(nested, 0o000);
+	const stderr = spyOn(console, "error").mockImplementation(() => {});
+	const progress = spyOn(process.stderr, "write").mockReturnValue(true);
+	try {
+		const { exitCode, requests } = await run(["uninstall", "demo"], null, result, running, skillsDir);
+		const errors = Bun.stripANSI(stderr.mock.calls.flat().join("\n"));
+		const spun = Bun.stripANSI(progress.mock.calls.map(([chunk]) => String(chunk)).join(""));
+		return { exitCode, requests, output: `${spun}\n${errors}`, kept: existsSync(join(skillsDir, "demo")) };
+	} finally {
+		stderr.mockRestore();
+		progress.mockRestore();
+		if (locked) chmodSync(nested, 0o700);
+		rmSync(skillsDir, { recursive: true, force: true });
+	}
+}
+
+test.each<[string, DaemonFetchResult<never>, string]>([
+	[
+		"the daemon could not remove it",
+		{ ok: false, reason: "http", status: 500, error: "Failed to remove skill" },
+		"Failed to remove skill",
+	],
+	["the daemon refused", { ok: false, reason: "http", status: 403, error: "forbidden" }, "forbidden"],
+	["the daemon did not answer in time", { ok: false, reason: "timeout" }, "result is unknown"],
+])("skill uninstall fails and leaves the files alone when %s", async (_name, result, shown) => {
+	const { exitCode, requests, output, kept } = await uninstall(true, result);
+
+	expect(exitCode).toBe(1);
+	expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual(["DELETE /api/skills/demo"]);
+	expect(output).toContain(shown);
+	expect(kept).toBe(true);
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+	"skill uninstall without a daemon fails when the files cannot be removed",
+	async () => {
+		const { exitCode, output, kept } = await uninstall(false, { ok: false, reason: "offline" }, true);
+
+		expect(exitCode).toBe(1);
+		expect(output).toContain("Failed to remove demo");
+		expect(kept).toBe(true);
+	},
+);
+
+test("skill uninstall of an absent skill is not a failure", async () => {
+	const { exitCode, output, requests } = await run(["uninstall", "demo"], null);
+
+	expect(exitCode).toBe(0);
+	expect(output).toContain("is not installed");
+	expect(requests).toEqual([]);
+});
+
+test("skill show fails for a skill that is not installed", async () => {
+	const { exitCode, output } = await run(["show", "demo"], null);
+
+	expect(exitCode).toBe(1);
+	expect(output).toContain("is not installed");
 });

@@ -166,16 +166,23 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 
 			const spinner = ora(`Removing ${chalk.cyan(name)}...`).start();
 			if (await deps.isDaemonRunning()) {
-				const result = await deps.fetchFromDaemon<{ success: boolean; error?: string }>(
+				const result = await deps.fetchDaemonResult<{ success: boolean; error?: string }>(
 					`/api/skills/${encodeURIComponent(name)}`,
 					{ method: "DELETE" },
 				);
-				if (result?.success) {
+				if (result.ok && result.data.success) {
 					spinner.succeed(`Removed ${chalk.cyan(name)}`);
 					return;
 				}
+				process.exitCode = 1;
+				if (!result.ok && result.reason === "timeout") {
+					spinner.warn(`Stopped waiting for ${name}; the result is unknown`);
+					console.error(chalk.dim("  The daemon may still finish. Check: signet skill list"));
+					return;
+				}
 				spinner.fail(`Failed to remove ${name}`);
-				if (result?.error) console.error(chalk.dim(`  ${result.error}`));
+				const error = result.ok ? result.data.error : result.error;
+				if (error) console.error(chalk.dim(`  ${error}`));
 				return;
 			}
 
@@ -184,6 +191,7 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 				rmSync(dir, { recursive: true, force: true });
 				spinner.succeed(`Removed ${chalk.cyan(name)}`);
 			} catch (err) {
+				process.exitCode = 1;
 				spinner.fail(`Failed to remove ${name}`);
 				console.error(chalk.dim(`  ${err instanceof Error ? err.message : "Unknown error"}`));
 			}
@@ -218,6 +226,7 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 			}
 
 			if (!catalog) {
+				process.exitCode = 1;
 				console.log(chalk.yellow("  The skills catalog is not reachable. Check the daemon with `signet status`."));
 				return;
 			}
@@ -264,6 +273,7 @@ export function registerSkillCommands(program: Command, deps: SkillDeps): void {
 			}
 			const path = join(deps.SKILLS_DIR, name, "SKILL.md");
 			if (!existsSync(path)) {
+				process.exitCode = 1;
 				console.log(chalk.red(`  Skill '${name}' is not installed`));
 				console.log(chalk.dim(`  Run: signet skill search ${name}`));
 				return;

@@ -203,6 +203,8 @@ Manages the agent [skills](/skills/) in the workspace's `skills/` directory.
 | `signet skill search <query>` | Search installed skills and the catalog: bundled Signet skills, skills.sh, and ClawHub. The catalog needs the daemon. |
 | `signet skill show <name>` | Print an installed skill's `SKILL.md`. |
 
+`uninstall`, `show`, and `search` exit with status 1 when the skill could not be removed, is not installed (`show`), or the catalog is not reachable (`search`). Uninstalling a skill that is not installed is not a failure.
+
 While you are signed in to a remote organization, run these on the instance host, or pass `--local` to use this machine's daemon.
 
 ## `signet git`
