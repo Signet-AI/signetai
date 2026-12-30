@@ -517,7 +517,7 @@ describe("staging promotion", () => {
 					batchSize: 8,
 					fetchEmbedding: async () => [0, 1, 0],
 				});
-			expect(await step()).toMatchObject({ staged: 1, coverage: { ready: true } });
+			expect(await step()).toMatchObject({ staged: 1, coverage: { active: 2, missing: 1, ready: false } });
 			expect(
 				await accessor.withReadDbAsync((db) =>
 					db
@@ -528,7 +528,7 @@ describe("staging promotion", () => {
 				),
 			).toEqual([{ source_id: "artifact:one", agent_id: "default", vector: "000000000000803F00000000" }]);
 			await accessor.withWriteTxAsync((db) => db.prepare("DELETE FROM embeddings WHERE id='active-stage'").run());
-			expect(await step()).toMatchObject({ staged: 0, coverage: { active: 0, staged: 0, ready: true } });
+			expect(await step()).toMatchObject({ staged: 0, coverage: { active: 1, staged: 0, missing: 1, ready: false } });
 			expect(
 				await accessor.withReadDbAsync((db) => db.prepare("SELECT count(*) AS n FROM vec_embeddings_staging").get()),
 			).toEqual({ n: 0 });

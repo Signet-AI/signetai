@@ -111,18 +111,24 @@ function embeddingRepairBackoffFilter(
 	};
 }
 
-export function countUnembeddedMemories(db: ReadDb, agentId: string): number {
+function countUnembedded(db: ReadDb, agentId?: string): number {
+	const scoped = agentId !== undefined;
 	return count(
 		db,
 		`SELECT COUNT(*) AS n FROM memories m
 		 WHERE m.is_deleted = 0
-		   AND COALESCE(NULLIF(m.agent_id, ''), 'default') = ?
+		   AND ${NOT_ERASING}
+		   ${scoped ? "AND COALESCE(NULLIF(trim(m.agent_id), ''), 'default') = ?" : ""}
 		   AND NOT EXISTS (
 		     SELECT 1 FROM embeddings e
 		     WHERE e.source_type = 'memory' AND e.source_id = m.id
 		   )`,
-		agentId,
+		...(scoped ? [agentId] : []),
 	);
+}
+
+export function countUnembeddedMemories(db: ReadDb, agentId: string): number {
+	return countUnembedded(db, agentId);
 }
 
 export function listUnembeddedMemories(
@@ -139,7 +145,7 @@ export function listUnembeddedMemories(
 				0 AS knownCrossAgentHashConflict
 			 FROM memories m
 			 WHERE m.is_deleted = 0
-			   AND COALESCE(NULLIF(m.agent_id, ''), 'default') = ?
+			   AND COALESCE(NULLIF(trim(m.agent_id), ''), 'default') = ? AND ${NOT_ERASING}
 			   ${backoff.clause}
 			   AND NOT EXISTS (
 			     SELECT 1 FROM embeddings e
@@ -151,20 +157,10 @@ export function listUnembeddedMemories(
 		.all(agentId, ...backoff.params, limit) as UnembeddedRow[];
 }
 
-const REPAIRABLE_MEMORY = `m.agent_id IS NOT NULL AND trim(m.agent_id) <> ''
- AND NOT EXISTS (SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=m.agent_id)`;
+const NOT_ERASING = "NOT EXISTS (SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=m.agent_id)";
 
 export function countAllUnembeddedMemories(db: ReadDb): number {
-	return count(
-		db,
-		`SELECT COUNT(*) AS n FROM memories m
-		 WHERE m.is_deleted = 0
-		   AND ${REPAIRABLE_MEMORY}
-		   AND NOT EXISTS (
-		     SELECT 1 FROM embeddings e
-		     WHERE e.source_type = 'memory' AND e.source_id = m.id
-		   )`,
-	);
+	return countUnembedded(db);
 }
 
 export function listAllUnembeddedMemories(
@@ -180,7 +176,7 @@ export function listAllUnembeddedMemories(
 				0 AS knownCrossAgentHashConflict
 			 FROM memories m
 			 WHERE m.is_deleted = 0
-			   AND ${REPAIRABLE_MEMORY}
+			   AND ${NOT_ERASING}
 			   ${backoff.clause}
 			   AND NOT EXISTS (
 			     SELECT 1 FROM embeddings e

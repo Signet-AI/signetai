@@ -39,8 +39,12 @@ import { awaitEmbeddingProviderAvailable } from "../../inference/embeddings/circ
 
 const STAGING_VECTOR_TABLE = "vec_embeddings_staging";
 const ACTIVE_VECTOR_TABLE = "vec_embeddings";
-const MIGRATION_ELIGIBLE = `e.agent_id IS NOT NULL AND trim(e.agent_id) <> ''
- AND NOT EXISTS (SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=e.agent_id)`;
+const NOT_ERASING = "NOT EXISTS (SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=e.agent_id)";
+const MIGRATION_ELIGIBLE = `e.agent_id IS NOT NULL AND trim(e.agent_id) <> '' AND ${NOT_ERASING}`;
+const ACTIVE_COUNTS = `SELECT COUNT(*) AS n FROM embeddings e WHERE ${NOT_ERASING}`;
+const MISSING_COUNTS = `SELECT COUNT(*) AS n FROM embeddings e
+ LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id
+ WHERE s.id IS NULL AND ${NOT_ERASING}`;
 const VECTOR_REBUILD_BATCH_SIZE = 50;
 const VECTOR_REBUILD_RETRY_DELAY_MS = 100;
 const MAX_VECTOR_REBUILD_RETRIES_WITHOUT_CANCELLATION = 3;
@@ -603,24 +607,10 @@ export function stagingCoverage(
 	dimensions: number,
 	targetFingerprint?: string,
 ): EmbeddingMigrationCoverage {
-	const active =
-		(
-			db.prepare(`SELECT COUNT(*) AS n FROM embeddings e WHERE ${MIGRATION_ELIGIBLE}`).get() as
-				| { n: number }
-				| undefined
-		)?.n ?? 0;
+	const active = (db.prepare(ACTIVE_COUNTS).get() as { n: number } | undefined)?.n ?? 0;
 	const staged =
 		(db.prepare("SELECT COUNT(*) AS n FROM embeddings_staging").get() as { n: number } | undefined)?.n ?? 0;
-	const missing =
-		(
-			db
-				.prepare(
-					`SELECT COUNT(*) AS n FROM embeddings e
-				 LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id
-				 WHERE s.id IS NULL AND ${MIGRATION_ELIGIBLE}`,
-				)
-				.get() as { n: number } | undefined
-		)?.n ?? 0;
+	const missing = (db.prepare(MISSING_COUNTS).get() as { n: number } | undefined)?.n ?? 0;
 	const wrongDimensions =
 		(
 			db.prepare("SELECT COUNT(*) AS n FROM embeddings_staging WHERE dimensions != ?").get(dimensions) as
@@ -651,7 +641,7 @@ async function ownerStagingCoverage(
 		(
 			await ownerReadOne<{ readonly n: number }>(
 				owner,
-				`SELECT COUNT(*) AS n FROM embeddings e WHERE ${MIGRATION_ELIGIBLE}`,
+				ACTIVE_COUNTS,
 				[],
 				ownerMaintenanceOptions("embedding-index.coverage"),
 			)
@@ -669,7 +659,7 @@ async function ownerStagingCoverage(
 		(
 			await ownerReadOne<{ readonly n: number }>(
 				owner,
-				`SELECT COUNT(*) AS n FROM embeddings e LEFT JOIN embeddings_staging s ON s.content_hash = e.content_hash AND s.source_type IS e.source_type AND s.source_id IS e.source_id AND s.agent_id IS e.agent_id AND s.compartment_id IS e.compartment_id WHERE s.id IS NULL AND ${MIGRATION_ELIGIBLE}`,
+				MISSING_COUNTS,
 				[],
 				ownerMaintenanceOptions("embedding-index.coverage"),
 			)
