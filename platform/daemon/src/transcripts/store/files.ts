@@ -294,7 +294,7 @@ export async function redactTranscriptFileBatch(input: {
 				const stat = await source.stat();
 				if (!stat.isFile()) throw new Error("Transcript cleanup target is not a regular file");
 				if (path.endsWith(".md")) {
-					const head = Buffer.alloc(8192);
+					const head = Buffer.alloc(input.exactSessionKey ? 96 * 1024 : 8192);
 					const read = await source.read(head, 0, head.length, 0);
 					const text = head.subarray(0, read.bytesRead).toString("utf8").replaceAll("\r\n", "\n");
 					const end = text.indexOf("\n---\n", 4);

@@ -13,6 +13,7 @@ use crate::memory_heads::{
 };
 use crate::memory_lineage::agent_erasure::erase_agent_memories_in_tx;
 use crate::{Error, Params, Result, Value};
+use sha2::Digest;
 use std::time::Duration;
 
 const OWNED_RELATIONS: &str = "relations.agent_id IS ?1 OR (relations.agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))";
@@ -1877,7 +1878,7 @@ fn purge_evidence_page(
                 summary_id: id.into(),
             },
         )?;
-        cursor = Some(format!("summary:{id}"));
+        cursor = Some(format!("summary:{:x}", sha2::Sha256::digest(id.as_bytes())));
     }
     if summaries.is_empty() {
         let witness = permit.authorize_agent_erasure_in_tx(

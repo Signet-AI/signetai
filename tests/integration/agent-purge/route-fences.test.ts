@@ -142,6 +142,55 @@ test.each(["key\t", "key\n", "key\u00a0", " padded-key ", "session:session:abc",
 	90_000,
 );
 
+test("compaction accepts and can purge a 5000-byte legacy session key", async () => {
+	const daemon = await personalDaemon();
+	const agentId = "long-compaction-key";
+	const sessionKey = "k".repeat(5000);
+	try {
+		success(await request(daemon.origin, "/api/agents", {}, "POST", { name: agentId }), "create");
+		const compact = await request(daemon.origin, "/api/hooks/compaction-complete", {}, "POST", {
+			agentId,
+			harness: "codex",
+			sessionKey,
+			summary: "Compaction with a long session key",
+		});
+		expect(compact.status, JSON.stringify(compact.body)).toBe(200);
+		const oversized = await request(daemon.origin, "/api/hooks/compaction-complete", {}, "POST", {
+			agentId,
+			harness: "codex",
+			sessionKey: "q".repeat(8193),
+			summary: "Request beyond the write bound",
+		});
+		expect(oversized.status, JSON.stringify(oversized.body)).toBe(400);
+		const db = new Database(join(daemon.workspace, "data", "signet.db"), { readonly: true });
+		try {
+			const rows = db.query<{ source_path: string; session_key: string }, [string]>(
+				"SELECT source_path,session_key FROM memory_artifacts WHERE agent_id=?",
+			);
+			const before = rows.all(agentId);
+			expect(before.map((row) => row.session_key)).toEqual([sessionKey, sessionKey]);
+			const files = before.map((row) => join(daemon.workspace, row.source_path));
+			expect(files.every((file) => existsSync(file))).toBe(true);
+			success(await request(daemon.origin, `/api/agents/${agentId}?purge=true`, {}, "DELETE"), "purge");
+			expect(rows.all(agentId)).toEqual([]);
+			expect(files.some((file) => existsSync(file))).toBe(false);
+		} finally {
+			db.close();
+		}
+	} catch (error) {
+		console.error(
+			(daemon.stderr + daemon.stdout)
+				.split("\n")
+				.filter((line) => /Agent purge could not continue/.test(line))
+				.slice(-1)
+				.join("\n"),
+		);
+		throw error;
+	} finally {
+		await daemon.dispose();
+	}
+}, 90_000);
+
 test("agent purge finishes a session with more than 64 transcript cleanup pages", async () => {
 	const daemon = await personalDaemon();
 	const agentId = "artifact-heavy-session";

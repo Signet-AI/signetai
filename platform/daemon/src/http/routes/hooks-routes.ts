@@ -1710,6 +1710,12 @@ function registerCompactionComplete(app: Hono): void {
 			if (!body.harness || !body.summary) {
 				return c.json({ error: "harness and summary are required" }, 400);
 			}
+			if (
+				body.sessionKey != null &&
+				(typeof body.sessionKey !== "string" || Buffer.byteLength(body.sessionKey) > 6 * 1024)
+			) {
+				return c.json({ error: "sessionKey must be a string of at most 6144 UTF-8 bytes" }, 400);
+			}
 			const capturedAt = parseOptionalString(body.capturedAt);
 			if (body.capturedAt !== undefined && (capturedAt === undefined || Number.isNaN(Date.parse(capturedAt)))) {
 				return c.json({ error: "capturedAt must be an ISO timestamp" }, 400);
@@ -1856,6 +1862,9 @@ function registerCompactionComplete(app: Hono): void {
 			});
 		} catch (e) {
 			if (isAgentWriteFenceError(e)) return c.json({ error: "agent_write_fenced" }, 409);
+			if (e instanceof DbOwnerError && e.code === "INVALID_REQUEST") {
+				return c.json({ error: "Invalid compaction request", code: e.code }, 400);
+			}
 			logger.error("hooks", "Compaction complete failed", e as Error);
 			return c.json({ error: "Failed to save summary" }, 500);
 		}

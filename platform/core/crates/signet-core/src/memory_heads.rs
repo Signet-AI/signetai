@@ -77,7 +77,10 @@ fn finalize_heads(
 }
 
 fn thread_scope<'a>(permit: &'a Permit, node: &ThreadNode) -> Result<&'a DomainScope> {
-    if !matches!(node.kind, ThreadNodeKind::Summary) || node.id.is_empty() || node.id.len() > 4096 {
+    if !matches!(node.kind, ThreadNodeKind::Summary)
+        || node.id.is_empty()
+        || node.id.len() > 64 * 1024
+    {
         return Err(Error::Invalid("Thread head requires a summary node".into()));
     }
     let scope = permit.scope()?;

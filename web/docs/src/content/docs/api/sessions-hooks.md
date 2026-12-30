@@ -746,7 +746,8 @@ recalled again.
 
 `harness` and `summary` are required. `capturedAt` is the summary's original
 ISO timestamp; malformed values return `400`. `agentId` and `cwd` are
-optional.
+optional. `sessionKey` is preserved as provided and may be up to 6144 UTF-8
+bytes; longer keys return `400`.
 
 The project comes from the session's stored transcript when one exists, then
 from `project`. Send `project` when compaction can precede transcript capture.
