@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import {
 	type BitwardenClient,
 	type BitwardenItemDetails,
 	buildBitwardenManagedSecretName,
+	defaultBitwardenClientFactory,
 	isBitwardenReference,
 	migrateLocalSecretsToBitwarden,
 	readBitwardenReference,
@@ -128,4 +131,20 @@ describe("Bitwarden secrets provider", () => {
 		expect(source).toContain("password: readOptionalString(login.password)");
 		expect(source).toContain("value: readOptionalString(field.value)");
 	});
+});
+
+test.skipIf(process.platform === "win32")("the bw CLI gets the session exactly as supplied", async () => {
+	const bin = mkdtempSync(join(tmpdir(), "signet-bw-"));
+	const path = process.env.PATH;
+	try {
+		writeFileSync(join(bin, "bw"), '#!/bin/sh\nprintf \'{"userEmail":"%s"}\' "$BW_SESSION"\n');
+		chmodSync(join(bin, "bw"), 0o755);
+		process.env.PATH = `${bin}${delimiter}${path}`;
+		const client = await defaultBitwardenClientFactory(" session token ");
+
+		expect((await client.status()).userEmail).toBe(" session token ");
+	} finally {
+		process.env.PATH = path;
+		rmSync(bin, { recursive: true, force: true });
+	}
 });

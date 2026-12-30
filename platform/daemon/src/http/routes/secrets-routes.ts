@@ -134,7 +134,9 @@ export function registerSecretRoutes(app: Hono, host: PluginHostV1 = getDefaultP
 		try {
 			const body = await readOptionalJsonObject(c);
 			if (!body) return c.json({ error: "Invalid JSON body" }, 400);
-			const session = parseOptionalString(body.session) ?? parseOptionalString(body.token);
+			const session = [body.session, body.token].find(
+				(value): value is string => typeof value === "string" && value.trim() !== "",
+			);
 			if (!session) return c.json({ error: "session is required" }, 400);
 			const activate = parseOptionalBoolean(body.activate) ?? false;
 			const folderId = parseOptionalString(body.folderId);

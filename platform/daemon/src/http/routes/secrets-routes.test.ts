@@ -569,6 +569,22 @@ describe("secrets routes plugin capability enforcement", () => {
 		expect(await accepted.json()).toMatchObject({ success: true, connected: true, activeProvider: false });
 	});
 
+	test("Bitwarden connect passes the session through unchanged (#2738)", async () => {
+		const seen: string[] = [];
+		setBitwardenClientFactoryForTests(async (session) => {
+			seen.push(session);
+			throw new Error("stop after the handoff");
+		});
+
+		await adminRequest(makeApp(makeHost()), "/api/secrets/bitwarden/connect", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ session: " session token " }),
+		});
+
+		expect(seen).toEqual([" session token "]);
+	});
+
 	test("1Password compatibility status route does not require configured token", async () => {
 		const res = await adminRequest(makeApp(makeHost()), "/api/secrets/1password/status");
 		expect(res.status).toBe(200);
