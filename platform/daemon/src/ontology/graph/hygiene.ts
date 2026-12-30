@@ -688,8 +688,17 @@ const KNOWLEDGE_READ_COLUMNS: Readonly<Record<string, readonly string[]>> = {
 		"updated_at",
 		"evidence_cursor",
 		"last_failure_at",
+		"compartment_id",
 	],
-	derived_memory_sources: ["derived_memory_id", "source_kind", "source_id", "source_path", "agent_id", "created_at"],
+	derived_memory_sources: [
+		"derived_memory_id",
+		"source_kind",
+		"source_id",
+		"source_path",
+		"agent_id",
+		"created_at",
+		"compartment_id",
+	],
 	evidence_citations: ["derived_kind", "derived_id", "agent_id", "evidence_kind", "evidence_id"],
 
 	entities: [
@@ -1682,8 +1691,9 @@ export function scopedKnowledgeStatement<T extends { readonly sql: string; reado
 	if (tables.has("derived_memory_sources")) {
 		const source = referencePredicate("r.source_kind", "r.source_id", "r.agent_id");
 		const parent = knowledgeTargetSql("memories", "lineage_parent", readScope);
+		const columns = KNOWLEDGE_READ_COLUMNS.derived_memory_sources ?? [];
 		ctes.push(
-			`derived_memory_sources AS NOT MATERIALIZED (SELECT r.derived_memory_id,r.source_kind,r.source_id,r.source_path,r.agent_id,r.created_at FROM main.derived_memory_sources r WHERE EXISTS(SELECT 1 FROM main.memories lineage_parent WHERE lineage_parent.id=r.derived_memory_id AND lineage_parent.agent_id=r.agent_id${parent.sql}) AND ${source.sql})`,
+			`derived_memory_sources AS NOT MATERIALIZED (SELECT ${columns.map((column) => `r.${column}`).join(",")} FROM main.derived_memory_sources r WHERE EXISTS(SELECT 1 FROM main.memories lineage_parent WHERE lineage_parent.id=r.derived_memory_id AND lineage_parent.agent_id=r.agent_id${parent.sql}) AND ${source.sql})`,
 		);
 		args.push(...parent.args, ...source.args);
 	}
