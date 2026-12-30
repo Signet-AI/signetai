@@ -7,6 +7,25 @@ permissions:
   contents: read
 
 jobs:
+  windows-memory-head:
+    name: Windows memory head publication
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: platform/core
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run --filter @signet/core build
+      - run: bun scripts/run-hermetic-tests.ts platform/daemon/src/dreaming/head/publication.test.ts
+
   rust-core:
     runs-on: ubuntu-latest
     timeout-minutes: 25
