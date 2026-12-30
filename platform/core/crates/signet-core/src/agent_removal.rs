@@ -13,7 +13,7 @@ use crate::memory_heads::{
 };
 use crate::{Error, Params, Result, Value};
 
-const OWNED_RELATIONS: &str = "agent_id=?1 OR (agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))";
+const OWNED_RELATIONS: &str = "relations.agent_id IS ?1 OR (relations.agent_id IS NULL AND EXISTS(SELECT 1 FROM entities a JOIN entities b ON b.id=relations.target_entity_id WHERE a.id=relations.source_entity_id AND a.agent_id=?1 AND b.agent_id=?1))";
 const TRANSCRIPT_PROJECTION: &str =
     "source_kind IN ('transcript','summary','compaction','manifest')";
 const ARTIFACT_SESSION_KEY: &str = "COALESCE(NULLIF(session_key,''),session_id)";
@@ -1620,6 +1620,14 @@ fn validate_purge_dependencies(tx: &mut Tx<'_>, agent: &str) -> Result<()> {
         Params::Positional(&args),
     )?.is_empty() {
         return Err(Error::Conflict("Agent purge blocked: repair the invalid session key on the transcript artifact before retrying".into()));
+    }
+    for column in ["source_entity_id", "target_entity_id"] {
+        if !tx.query(
+            &format!("SELECT 1 FROM entities p JOIN relations ON relations.{column}=p.id WHERE p.agent_id=?1 AND NOT ({OWNED_RELATIONS}) LIMIT 1"),
+            Params::Positional(&args),
+        )?.is_empty() {
+            return Err(Error::Conflict("Agent purge blocked: remove the cross-agent graph relation before retrying".into()));
+        }
     }
     for &(parent, child, column) in GRAPH_DEPENDENCIES {
         if !tx.query(

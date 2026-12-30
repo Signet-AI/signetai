@@ -343,6 +343,89 @@ test("purge refuses a foreign credential dependency before fencing or erasing th
 	}
 });
 
+test("purge refuses a foreign legacy graph relation before fencing or erasing the agent", () => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		const peer = "graph-owner";
+		for (const agent of [scope.agentId, peer]) {
+			db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(agent, now);
+			db.prepare("INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES (?1,?1,'kept',?2,?2)").run(
+				agent,
+				now,
+			);
+			db.prepare(
+				"INSERT INTO entities(id,agent_id,name,entity_type,created_at,updated_at) VALUES (?1,?1,?1,'concept',?2,?2)",
+			).run(agent, now);
+		}
+		db.prepare(
+			"INSERT INTO relations(id,source_entity_id,target_entity_id,agent_id,relation_type,created_at) VALUES ('foreign-edge',?1,?2,?2,'related_to',?3)",
+		).run(scope.agentId, peer, now);
+		expect(() =>
+			domainCall(core, "agent.purgeBegin", {
+				...header,
+				requestId: "foreign-relation",
+				input: { jobId: "foreign-relation", removeRoster: true },
+			}),
+		).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+		expect(db.prepare("SELECT archived_at FROM agents WHERE id=?").get(scope.agentId)).toEqual({ archived_at: null });
+		expect(db.prepare("SELECT 1 FROM agent_purge_progress WHERE agent_id=?").get(scope.agentId)).toBeNull();
+		expect(db.prepare("SELECT content FROM memories WHERE id=?").get(scope.agentId)).toEqual({ content: "kept" });
+		db.prepare("DELETE FROM relations WHERE id='foreign-edge'").run();
+		purgeToCompletion(core);
+		expect(db.prepare("SELECT id FROM entities").all()).toEqual([{ id: peer }]);
+	} finally {
+		core.close();
+	}
+});
+
+test.each([
+	[
+		"a shared managed import file",
+		`INSERT INTO source_import_jobs(id,kind,agent_id,schema_id,adapter_version,state) VALUES ('own','import',?1,'fixture',1,'staging'),('other','import','peer','fixture',1,'staging');
+		 INSERT INTO source_import_files(id,job_id,source_id,agent_id,ordinal,name,managed_path,state)
+		 VALUES ('own-file','own','own-source',?1,0,'fixture','shared/fixture','staging'),('other-file','other','peer-source','peer',0,'fixture','shared/fixture','staging')`,
+		"managed import file is shared",
+	],
+	[
+		"a cross-agent Dreaming pass",
+		`INSERT INTO dreaming_passes(id,agent_id) VALUES ('shared-pass',?1);
+		 INSERT INTO dreaming_pass_classification_epochs(pass_id,agent_id,epoch) VALUES ('shared-pass','peer',0)`,
+		"Dreaming pass is shared",
+	],
+	[
+		"a malformed capture",
+		`INSERT INTO transcript_capture_jobs(id,agent_id,harness,session_id,transcript,captured_at,created_at,updated_at)
+		 VALUES ('capture',?1,'codex','session:','fixture',?2,?2,?2)`,
+		"capture has no canonical session",
+	],
+] as const)("purge checks %s before any destructive progress", (_case, fixture, reason) => {
+	const core = open(":memory:", { now, networkFilesystem: false });
+	try {
+		const db = core.connection();
+		db.prepare("INSERT INTO agents(id,name,created_at,updated_at) VALUES (?1,?1,?2,?2)").run(scope.agentId, now);
+		db.prepare(
+			"INSERT INTO memories(id,agent_id,content,created_at,updated_at) VALUES ('kept',?1,'evidence',?2,?2)",
+		).run(scope.agentId, now);
+		for (const statement of fixture.split(";"))
+			if (statement.includes("?2")) db.prepare(statement).run(scope.agentId, now);
+			else if (statement.includes("?1")) db.prepare(statement).run(scope.agentId);
+			else db.prepare(statement).run();
+		expect(() =>
+			domainCall(core, "agent.purgeBegin", {
+				...header,
+				requestId: "preflight-conflict",
+				input: { jobId: "preflight-conflict", removeRoster: true },
+			}),
+		).toThrow(expect.objectContaining({ code: "CONFLICT", message: expect.stringContaining(reason) }));
+		expect(db.prepare("SELECT archived_at FROM agents WHERE id=?").get(scope.agentId)).toEqual({ archived_at: null });
+		expect(db.prepare("SELECT 1 FROM agent_purge_progress WHERE agent_id=?").get(scope.agentId)).toBeNull();
+		expect(db.prepare("SELECT content FROM memories WHERE id='kept'").get()).toEqual({ content: "evidence" });
+	} finally {
+		core.close();
+	}
+});
+
 test("legacy purge reports every swept table in its sparse receipt", () => {
 	const core = open(":memory:", { now, networkFilesystem: false });
 	try {
