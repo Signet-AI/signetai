@@ -77,7 +77,7 @@ signet update enable --interval 21600
 signet update disable
 ```
 
-The interval is in seconds, from 300 to 604800. The default is 21600 (6 hours).
+The interval is in seconds. The default is 21600 (6 hours).
 
 On Linux, an automatic update can leave Signet stopped ([#2567](https://github.com/Signet-AI/signetai/issues/2567)). Run `signet daemon start` if that happens, or leave automatic installation off.
 
@@ -116,9 +116,7 @@ On first start, the daemon also moves older model settings in `agent.yaml` to `i
 
 ## Network binding outside team mode
 
-After 1.0.1, Signet listens beyond loopback only when `auth.mode` is `team`. Earlier releases also did so in `local` and `hybrid` modes when you set `network.mode: tailscale` or a non-loopback `SIGNET_BIND`.
-
-If you relied on that, other devices can no longer connect after the update, and `GET /health` reports `binding.status: "refused"`. To restore access, do one of these:
+After 1.0.1, Signet listens beyond this machine only when `auth.mode` is `team`. If other devices reached it in another mode through `network.mode: tailscale` or `SIGNET_BIND`, they can no longer connect. To restore access, do one of these:
 
 - For your own devices, run `signet remote enable`. See [Use Signet from another device](/getting-started/setup/#use-signet-from-another-device).
 - For a shared deployment, set `auth.mode: team`. See [Authentication](/auth/).
@@ -142,13 +140,13 @@ Restore the backup you made in [Before updating](#before-updating), then install
 4. [Install the older version](/getting-started/install/#install-a-specific-version) with the method you used before.
 5. Run `signet daemon start`, then [verify it](#verify-the-running-daemon).
 
-Do not start an older version on the upgraded workspace. Do not rename the database or edit the layout version to make it start.
+Do not start an older version on the upgraded workspace.
 
 ## Troubleshooting
 
 ### `signet update install` fails with npm 12
 
-npm 12 skips the Signet binary by default ([#2564](https://github.com/Signet-AI/signetai/issues/2564)). Install the new version with the [npm 12 command](/getting-started/install/#install-a-specific-version), then run `signet daemon restart`.
+npm 12 skips the Signet binary by default ([#2564](https://github.com/Signet-AI/signetai/issues/2564)). Install the new version with the [npm 12 command](/getting-started/install/#npm-or-bun), then run `signet daemon restart`.
 
 ### The update fails for another reason
 

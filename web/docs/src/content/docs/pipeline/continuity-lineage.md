@@ -13,7 +13,7 @@ At session start, Signet can add a recovery digest from the same session or from
 
 ### Configuration
 
-Checkpoints are configured under `memory.pipelineV2.continuity`. Values outside the range are clamped.
+Checkpoints are configured under `memory.pipelineV2.continuity`.
 
 | Field | Default | Range | Description |
 |-------|---------|-------|-------------|

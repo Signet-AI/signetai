@@ -29,7 +29,7 @@ Use one installation route per machine. Each route installs the same compiled Si
 
 ### macOS Gatekeeper
 
-The macOS binaries are signed but not notarized, so macOS may block one downloaded through a browser. See [macOS Gatekeeper](/getting-started/install/#macos-gatekeeper) on the install page.
+macOS may block a binary downloaded through a browser. See [macOS Gatekeeper](/getting-started/install/#macos-gatekeeper) on the install page.
 
 ## `signet install`
 
@@ -40,10 +40,9 @@ Copies the running `signet` binary to a directory on `PATH`. Run it from the com
 | `--bin-dir <path>` | `~/.local/bin`, or `%LOCALAPPDATA%\Programs\Signet` on Windows | Where to put the binary. |
 | `--force` | off | Replace an existing `signet` binary. |
 | `--connector-assets <path>` | | Connector asset tarball (`signet-connectors-*.tar.gz`) to unpack next to the binary. |
-| `--daemon-js-assets <path>` | | Bun daemon bundle tarball to unpack next to the binary. |
 | `--json` | off | Print the result as JSON. |
 
-If the directory is not on your `PATH`, the command adds it to your Bash or Zsh profile in an interactive terminal, or prints how to add it. If a daemon is running, use `signet daemon restart` afterward.
+If the directory is not on your `PATH`, the command adds it or prints how to. If a daemon is running, use `signet daemon restart` afterward.
 
 ## `signet setup`
 
@@ -77,7 +76,7 @@ See [Set up an organization](/organization/setup/).
 | `--non-interactive` | Run without prompts, using the flags below. |
 | `--file <path>` | Apply a setup plan from a JSON file. |
 | `--json <plan>` | Apply an inline JSON setup plan. |
-| `--schema` | Print the JSON Schema for setup plans and exit. Takes no other setup options. |
+| `--schema` | Print the JSON Schema for setup plans and exit. |
 | `--dry-run` | Print the plan as JSON without applying it. For a new workspace or `--host`. |
 
 A plan is for a new workspace. To change an existing one, use the dashboard or see [Existing workspaces](/getting-started/setup/#existing-workspaces).
@@ -111,8 +110,6 @@ Harness names: `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, 
 | `--extraction-endpoint <url>` | Endpoint for `openai-compatible`. |
 | `--aggregate-recall-provider`, `--aggregate-recall-model`, `--aggregate-recall-endpoint` | A separate provider for aggregate recall. Requires `--extraction-provider`. |
 | `--enable-dreaming` | Turn Dreaming back on for an existing workspace. It is on by default. |
-
-If you choose Ollama and it is not reachable, setup keeps Ollama and reports the problem. Run `signet doctor` after Ollama is ready.
 
 ### Other options
 
@@ -176,4 +173,4 @@ Indexes a project with GraphIQ and makes it the active code project. The index i
 | `signet graphiq update` | Update the GraphIQ binary on the daemon host. Needs the daemon. |
 | `signet graphiq uninstall [--purge-indexes]` | Disable the plugin. `--purge-indexes` also deletes known `.graphiq` directories. |
 
-On a workspace in organization mode, `index`, `install`, `status`, and `uninstall` need the running daemon, and `--purge-indexes` is not available.
+`--purge-indexes` is not available in organization mode.

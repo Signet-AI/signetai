@@ -51,7 +51,7 @@ An assertion attributes a statement to a speaker without making it current truth
 
 ### Contradictions
 
-Signet records a contradiction when the wording of two active values with the same aspect, group, and claim key conflicts, such as a negation or a pair of opposites. Constraints are not checked. The record is `active` while the conflict lasts, then `resolved`.
+Signet records a contradiction when it detects that two active values with the same aspect, group, and claim key conflict. The record is `active` while the conflict lasts, then `resolved`.
 
 ## Ontology Operations
 
@@ -104,8 +104,6 @@ Traversal is how recall uses the graph. A search starts from the entities the qu
 2. memories that mention the entities;
 3. the same for entities one outgoing link away, strongest links first.
 
-It does not follow archived links or links to archived entities. Session start also adds the constraints it finds to the agent's context.
-
 For how the results are ranked, see [How recall ranks candidates](/architecture/pipeline-storage/#how-recall-ranks-candidates).
 
 ### Configuration
@@ -128,7 +126,7 @@ Settings live under `memory.pipelineV2.traversal` in `agent.yaml`:
 
 ## Aspect Weights and Maintenance
 
-[Rating recalled memories](/api/memory/recall-search/#post-apimemoryfeedback) raises or lowers the weight of the aspects behind them. Maintenance can also lower the weight of aspects that have not changed recently. This decay is off by default and needs `graph.enabled`.
+[Rating recalled memories](/api/memory/recall-search/#post-apimemoryfeedback) raises or lowers the weight of the aspects behind them. Maintenance can also lower the weight of aspects that have not changed recently.
 
 Settings live under `memory.pipelineV2.feedback`:
 

@@ -31,8 +31,8 @@ memory:
 |---|---|---|
 | `enabled` | `true` | When `false`, Dreaming and the maintenance, document, synthesis, and hints workers do not run. Retention, the embedding tracker, reflections, and skill reconciliation still run. |
 | `paused` | `false` | When `true`, all pipeline workers except retention stay stopped. Change it with `signet daemon pause` and `signet daemon resume`. |
-| `mutationsFrozen` | `false` | Kill switch for most memory writes. Requests that save, change, or delete memories return `503`, and Dreaming passes do not run. Adding and deleting documents still changes their chunk memories. |
-| `shadowMode` | `false` | With `enabled: false`, keeps session checkpoint extraction and graph feedback running. Status reports the mode as `shadow`. |
+| `mutationsFrozen` | `false` | Kill switch for most memory writes. Requests that save, change, or delete memories return `503`, and Dreaming passes do not run. |
+| `shadowMode` | `false` | With `enabled: false`, keeps session checkpoint extraction and graph feedback running. |
 
 `signet setup` writes `enabled: false` when you choose no extraction provider and leave Dreaming off.
 
@@ -89,8 +89,8 @@ The tracker keeps memory embeddings current. It does not run when `embedding.pro
 | Key | Default | Range | Meaning |
 |---|---|---|---|
 | `embeddingTracker.enabled` | `true` | | Run the tracker |
-| `embeddingTracker.pollMs` | `5000` | 1000–60000 | Delay between tracker cycles, and between index rebuild batches |
-| `embeddingTracker.batchSize` | `8` | 1–20 | Memories embedded per cycle, and per index rebuild batch |
+| `embeddingTracker.pollMs` | `5000` | 1000–60000 | Delay between tracker cycles |
+| `embeddingTracker.batchSize` | `8` | 1–20 | Memories embedded per cycle |
 
 ## Guardrails
 
@@ -141,7 +141,6 @@ The reflection worker writes daily brief insights.
 | `reflections.count` | `3` | 1–6 | Insights requested per run |
 | `reflections.timeout` | `120000` | 5000–300000 | Model call deadline in ms |
 | `reflections.maxTokens` | `4000` | 500–16000 | Output token limit |
-| `reflections.model` | `qwen3:4b` | string | Label stored with each insight. Inference routing chooses the model. |
 
 ## Dreaming
 

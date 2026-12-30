@@ -45,15 +45,13 @@ Open a person to see their role and what it allows, their teams, every agent the
 
 Offboarding stops the person from signing in. Revoked keys and sessions cannot be restored. Transferring ownership keeps the original authorship.
 
-Offboarding and bulk key revocation run as tracked jobs. If tracking stops responding, check the job again instead of resubmitting.
-
 **Agents** (administrators) lists the agents you can see and who can use them, with the organization agent first. **New agent** creates a team agent (with a new team if needed) or a personal agent. Open an agent to see who can use it and through which team, give or remove access, check one person, rename it, move it to another owner, or archive it. See [Who can use an agent](/organization/#who-can-use-an-agent).
 
 ## Access and authentication
 
-- **Access** (administrators and compliance officers) explains what one person can reach: their role, teams, the agents they can use and why, and their readable classifications. **Check one agent** tests a single agent. Results only cover what you can read yourself.
+- **Access** (administrators and compliance officers) explains what one person can reach: their role, teams, the agents they can use and why, and their readable classifications. **Check one agent** tests a single agent.
 - **API keys** lists your own keys. Administrators also see **All keys**, filtered by person, agent, or harness, with **Revoke all … shown** for bulk revocation.
-- **Security** (administrators) sets sign-in methods: single sign-on (OIDC issuer, client ID, client secret, group claim, allowed email domains), password sign-in, and **Require single sign-on**, which needs [a linked administrator](/organization/people/#require-sso). It also sets browser session length and connector key lifetime, and maps identity-provider groups to Signet teams. Store the OIDC client secret in **Secrets** first, then choose its name; the value is never entered here. Copy the **Redirect URI** into your identity provider.
+- **Security** (administrators) sets single sign-on, password sign-in, **Require single sign-on**, browser session length, and connector key lifetime. For the steps, see [Single sign-on](/organization/people/#single-sign-on).
 - **Audit log** (administrators and compliance officers) filters events by person, action, target, and time range, and exports the filtered events as NDJSON. Administrators can set retention.
 
 ## Instance health
@@ -64,27 +62,22 @@ Offboarding and bulk key revocation run as tracked jobs. If tracking stops respo
 - **Transcript capture:** **Stuck sessions** (sessions with many live turns that were not captured) and **Quarantined captures**. Stuck sessions also appear under **Needs attention** on Home.
 - **Server tasks:** which host features are allowed remotely, and the command to change that on the server.
 - **Diagnostics:** **Run check** (database and server status), **Maintenance job** (preview by default), and **Restart** when a supported service manager runs the daemon.
-- **Export:** **Download** the organization evidence you can read as NDJSON. Material outside your classification audiences is left out. For a large organization, [export by author from the CLI](/organization/administration/#export-organization-evidence).
+- **Export:** **Download** the organization evidence you can read. See [Export organization evidence](/organization/administration/#export-organization-evidence).
 
 ## Reading shared memory
 
-Home follows the agent switcher. **Recently saved** has a search box and **Author**, **Team**, and **Classification** filters.
+Home follows the agent switcher. **Recently saved** has a search box and **Author**, **Team**, and **Classification** filters. The **Author** filter searches names and emails when your account has [lookup access](/organization/administration/#look-up-people-for-compliance).
 
-- The **Author** filter searches names and emails when your account has [lookup access](/organization/administration/#look-up-people-for-compliance).
-- Author, team, and classification filters cover everything you can read. With these filters on, the search box narrows only the loaded page.
+**Dreams** shows the passes you can read.
 
-**Dreams** shows the passes you can read. **Recent passes** can be filtered by classification.
-
-Home's **System** section shows sources you can read, your own device connectors, and agents you can act as. Only administrators see secrets.
+Home's **System** section shows sources you can read, your own device connectors, and agents you can act as.
 
 ## Importing files and transcripts
 
-In **Settings → Data & files**, choose an **Import agent** and an **Import classification** before uploading documents or transcript exports. Choose **No classification** when the material is not classified.
-
-If Signet reports a classification conflict for a duplicate, pick matching labels or manage the existing source. See [Import classified material](/classifications/#import-classified-material).
+In **Settings → Data & files**, choose an **Import agent** and an **Import classification** before uploading documents or transcript exports. Choose **No classification** when the material is not classified. See [Import classified material](/classifications/#import-classified-material).
 
 ## Classifications
 
-Compliance officers manage classifications in **Settings → Classifications**: create, edit, archive, set the audience and appliers, view items (with **Previous page** and **Next page**), and purge a departed author's material. **Jobs** lists unfinished and failed classification jobs, with **Cancel job** and **Retry job**.
+Compliance officers manage classifications in **Settings → Classifications**: create, edit, archive, set the audience and appliers, view items, and purge a departed author's material. **Jobs** lists unfinished and failed classification jobs, with **Cancel job** and **Retry job**.
 
 **Classify…** appears on memories, sessions, sources, and agents. It previews the readable impact, then applies the classification as a tracked job. See [Classifications](/classifications/).

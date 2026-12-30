@@ -79,7 +79,7 @@ Aggregate options:
 | Option | Default | Meaning |
 |---|---|---|
 | `--aggregate` | off | Write one answer from the recalled memories. |
-| `--aggregate-budget <budget>` | `small` | `small`, `medium`, or `large`. A value other than `small` turns on `--aggregate`. |
+| `--aggregate-budget <budget>` | `small` | `small`, `medium`, or `large`. |
 | `--no-save-aggregate` | | Do not save the answer as a memory. Saving needs remember permission. |
 
 Session options, used by harness integrations:
@@ -89,7 +89,7 @@ Session options, used by harness integrations:
 | `--session-key <key>` | Skip memories already recalled in this session. |
 | `--include-recalled` | Include them anyway. |
 
-With `--json`, `meta.partial: true` means the keyword index is still being built and results may be incomplete. Retry later.
+With `--json`, `meta.partial: true` means the results may be incomplete.
 
 ## `signet search`
 

@@ -13,11 +13,11 @@ In **Settings → People**, choose **Invite people**. Pick a role and, optionall
 signet org users invite --email bob@example.com --role member --team grp_engineering
 ```
 
-You always get a one-use link to copy. If [email is set up](#set-up-email), a public URL is set, and the invitation has an address, Signet also emails a separate one-use link. Whichever link is used first accepts the invitation; both then stop working.
+You always get a one-use link to copy. If [email is set up](#set-up-email) and the invitation has an address, Signet also emails a one-use link. The first link used accepts the invitation and ends both.
 
 - Invitations expire after seven days.
-- Without a public URL, the copied link points at this machine's loopback address and only works on this machine. Set a [public URL](/organization/setup/#run-behind-a-reverse-proxy) first.
-- You cannot invite an address that already belongs to an account. To bring back a deactivated person, reactivate them instead.
+- Set a [public URL](/organization/setup/#run-behind-a-reverse-proxy) first. Without one, the copied link only works on the server itself.
+- To bring back a deactivated person, reactivate them instead.
 
 Manage pending invitations under **Settings → People → Pending invitations**, or:
 
@@ -32,7 +32,7 @@ When password sign-in is off or SSO is required, the person joins through SSO. I
 
 ## Set up email
 
-Signet can email invitation links and password reset links through one SMTP server you choose. Email needs a public URL, because emailed links must open on the recipient's machine. Until one is set, invitations are not emailed, **Resend** fails with `409 public_url_required`, and **Forgot password?** stays hidden.
+Signet can email invitation links and password reset links through one SMTP server you choose. Set a [public URL](/organization/setup/#run-behind-a-reverse-proxy) first, because emailed links must open on the recipient's machine.
 
 Open **Settings → Email**. Presets fill in the server:
 
@@ -60,30 +60,21 @@ signet org email test
 signet org email disable
 ```
 
-- The password or API key is stored in Signet Secrets. Settings and logs keep only a reference.
-- Changing the host, port, security, or username needs the password again. The API refuses without it (`400 smtp_password_required`).
-- Security **None** works only for an SMTP server on the same machine.
-- **Turn off email** (or `signet org email disable`) removes the stored password and marks waiting messages as not sent. The invitations stay pending; copy their links instead.
+- The password or API key is stored in Signet Secrets. Enter it again when you change the host, port, security, or username.
+- **Turn off email** (or `signet org email disable`) removes the stored password. Pending invitations stay valid; copy their links instead.
 
 ### Delivery and status
 
-Signet sends messages in the background and retries temporary failures.
-
-**Settings → People → Pending invitations** shows each email as queued, retrying, sent, failed with the server's reason, or not sent with the reason. `signet org invites list` shows the same as `email_status` and `email_error`.
-
-A retry sends a new link. If someone gets two emails, the newest one works.
+**Settings → People → Pending invitations** shows whether each email was sent, and the reason if it was not. If someone gets two emails, the newest one works.
 
 ### Password reset by email
 
 When reset by email is available, choose **Forgot password?** on the sign-in page. Signet emails a link to the account's address.
 
-- A link works once and expires after 30 minutes. Repeated requests are rate-limited.
-- The answer is the same whether or not an account uses that address.
+- A link works once and expires after 30 minutes.
 - Choosing a new password signs the person out of every browser, CLI, and desktop session. API and connector keys keep working.
 
 To turn reset off, use **Settings → Email** or `signet org email set --password-reset off`.
-
-Signet does not email people when their role changes or when they are offboarded.
 
 ## Passwords
 
@@ -125,9 +116,8 @@ signet org teams delete grp_payments
 ```
 
 - Team owners add members and use **Create team agent** on their team's page.
-- A new team has no owner until an administrator assigns one. Once a team has an owner, removing or demoting its last owner is refused until someone else is an owner.
-- Teams managed by an identity provider refuse manual changes with `409 managed_by_idp`.
-- The built-in **Everyone** team refuses changes with `409 everyone_team`.
+- A new team has no owner until an administrator assigns one. To remove or demote its last owner, make someone else an owner first.
+- Teams managed by an identity provider, and the built-in **Everyone** team, cannot be changed by hand.
 
 ## Agent access
 
@@ -146,7 +136,7 @@ signet org agents create notes --personal
 
 ### Give or remove access
 
-Each agent's page lists everyone who can use it, what their role allows there, and why. **Give access** adds a person to the agent's team. **Remove** takes them out of it. Both say which other team agents the change affects. **Check someone** explains in one sentence why a person can or cannot use the agent.
+Each agent's page lists everyone who can use it and why. **Give access** adds a person to the agent's team. **Remove** takes them out of it. Both say which other team agents the change affects. **Check someone** explains why a person can or cannot use the agent.
 
 ```bash
 signet org agents show agent-123
@@ -156,16 +146,9 @@ signet org access grant usr_bob agent-123
 signet org access revoke usr_bob agent-123
 ```
 
-Administrators and owners of the agent's team can change access. Grant and revoke work only for team agents. They return `409` with:
-
-- `everyone_has_access`: the organization agent or an agent for everyone. To take one away from a person, offboard them or move the agent to another team.
-- `personal_agent`: a personal agent.
-- `administrators_only`: an imported or legacy agent.
-- `not_through_team`: the person does not have access through the agent's team, so there is nothing to remove.
+Administrators and owners of the agent's team can change access. Grant and revoke work only for team agents. To take an agent for everyone away from one person, offboard them or move the agent to another team.
 
 **Remove** never removes a team owner. Change their team role first.
-
-Access views show only what you can read yourself.
 
 ## API keys
 
@@ -183,7 +166,7 @@ signet api-key revoke <id>
 - The secret is printed once.
 - Administrators can list other people's keys with `signet api-key list --all` or `signet org keys list`.
 
-The desktop app cannot create keys or invitations from its window; use the browser dashboard or the CLI. It can list and revoke keys.
+The desktop app cannot create keys or invitations; use the browser dashboard or the CLI.
 
 ## Connect a harness
 
@@ -194,7 +177,7 @@ signet login --url https://memory.example.com
 signet connect codex
 ```
 
-`signet connect` asks the daemon for a connector key for that harness and device and stores it in a private key file, never in the harness configuration. Full steps, rotation, and troubleshooting are in [Remote connectors](/remote-connectors/).
+`signet connect` creates a connector key for that harness and device. Full steps, rotation, and troubleshooting are in [Remote connectors](/remote-connectors/).
 
 A connector key uses one agent. Without `--agent`, it uses your default write agent, normally your personal agent. To have a harness use a team agent or an agent for everyone:
 
@@ -207,8 +190,7 @@ Run the command again to change the agent.
 
 Connector keys:
 
-- Grant `recall`, `remember`, `documents`, and `modify`, limited by their owner's permissions.
-- Expire after 30 days by default, and renew while the device's sign-in is still valid. Administrators set the lifetime with `signet org settings set --connector-key-ttl`.
+- Expire after 30 days by default, and renew while the device's sign-in is still valid.
 - Keep working after `signet logout`. Revoke the key or the device to stop capture.
 
 ## Single sign-on
@@ -219,7 +201,7 @@ Signet supports OIDC. Set the [public URL](/organization/setup/#run-behind-a-rev
 2. Store the client secret in Signet Secrets on the instance.
 3. In **Settings → Security**, fill in **Single sign-on (OIDC)**: the issuer, the client ID, and the secret's name. Optionally list the allowed email domains, and add a group claim and a group-to-team map.
 
-From the CLI, either name a stored secret or pipe the secret in. Settings you do not pass keep their value. When you change the issuer, pass the new provider's secret as well.
+From the CLI, either name a stored secret or pipe the secret in:
 
 ```bash
 signet auth sso set --issuer https://idp.example.com --client-id signet \
@@ -228,15 +210,15 @@ op read op://vault/signet-oidc/secret | \
   signet auth sso set --issuer https://idp.example.com --client-id signet --client-secret-stdin
 ```
 
-The secret name refers to the instance's secret store, not your machine's. Replacing a secret does not delete the old one; remove it from Secrets once the new configuration works.
+The secret name refers to the instance's secret store, not your machine's.
 
 How sign-in behaves:
 
 - Every sign-in needs an email address the provider has verified.
-- With allowed domains set, everyone needs an address in one of them, including linked accounts and invited people. A new person with such an address can join on first sign-in.
+- With allowed domains set, everyone needs an address in one of them. A new person with such an address can join on first sign-in.
 - With no allowed domains, only linked accounts and invited people get in.
-- Accounts are linked by issuer and subject. An existing account with the same email is not linked automatically; that sign-in is refused until the person [links it](#link-your-account).
-- Mapped provider groups sync at each sign-in. The provider is the source of truth for the memberships it manages, including team owners. Memberships you added by hand stay. **Everyone** is never synced.
+- Someone who joined with a password must [link their account](#link-your-account) before signing in with SSO.
+- Mapped provider groups sync at each sign-in. Memberships you added by hand stay.
 
 ### Link your account
 
@@ -246,20 +228,16 @@ If you joined with a password, link your SSO identity to your account yourself. 
 2. Confirm your password.
 3. Sign in at your identity provider within ten minutes, in the same browser.
 
-From a terminal, run `signet auth sso link` and choose **Continue** in the browser. It opens the same page.
+From a terminal, run `signet auth sso link`, which opens the same page.
 
 - The email address at the provider can differ from the one on your account. It must be verified and in an allowed domain.
-- An identity that already belongs to another account is refused.
-- After linking, you can no longer change your display name yourself.
 - To link a different identity, unlink the current one first: **Unlink…** on the same page, or `signet auth sso unlink`. This works only while people can sign in with a password. You leave the teams the provider manages.
 
 Accounts created through SSO are already linked.
 
 ### Require SSO
 
-**Require single sign-on** in **Settings → Security** stops password sign-in. [Link your account](#link-your-account) first: while SSO is the only way to sign in, at least one active administrator must be linked to the provider. Signet refuses to turn the requirement on, change the issuer, or demote or offboard an administrator when that would leave none.
-
-Test an SSO sign-in in a private window before you sign out.
+**Require single sign-on** in **Settings → Security** stops password sign-in. At least one active administrator must be linked to the provider, so [link your account](#link-your-account) first. Then test an SSO sign-in in a private window before you sign out.
 
 Changing sign-in policy does not end existing sessions; revoke sessions or devices if you need to.
 
@@ -289,7 +267,7 @@ A member can bring selected memories from a personal Signet into the organizatio
 4. **Preview selected copy** shows what will be sent without uploading anything.
 5. **Copy selected memories** uploads only that selection.
 
-The copies are stored as imported source evidence, with you as the author. Your personal export and workspace are not changed. To remove the copies, delete the imported source under Sources.
+The copies are stored with you as the author. Your personal workspace is not changed. To remove the copies, delete the imported source under Sources.
 
 ## Offboard someone
 
@@ -311,20 +289,10 @@ signet org users deactivate usr_bob --mode transfer --transfer-to usr_alice --co
 signet org users reactivate usr_bob
 ```
 
-- The plan counts the memories, transcripts, documents, keys, sessions, and agents you can read.
-- `purge` is refused with `plan_limit` when the person has too much material. Use `keep` or `transfer`.
-- Deactivation revokes the person's credentials before it returns. Their next request fails, including from a connector.
+- Deactivation revokes the person's credentials right away. Reactivation does not restore them.
 - If `--wait` times out, the job keeps running. Check it with `signet org jobs <id>` before you retry.
-- A purge can end `incomplete`, for example with `hidden_material_remains` when some of their material is in a classification you are not in. Ask someone in that audience to purge it from the classification's page.
-- Reactivation does not restore revoked sessions or keys.
 
-Offboarding and credential changes appear in the audit log. `--actor` filters by the administrator who acted, not by the person offboarded. With `--json`, each event's `target_id` is the person who was offboarded:
-
-```bash
-signet audit --action user.deactivated --since 2026-11-01T00:00:00Z --json
-```
-
-To set how long audit events are kept, see [`signet org settings`](/cli/organization/#signet-org-settings). To export the log, see [`signet audit`](/cli/organization/#signet-audit).
+Offboarding appears in the [audit log](/cli/organization/#signet-audit).
 
 ## Troubleshooting
 

@@ -12,33 +12,17 @@ permissions, and rate limits, see [Authentication](/auth/).
 ## Conventions
 
 - These routes answer only after the organization is claimed, unless a route
-  says otherwise. Before that, most of them fall through to the local-mode
-  route or return `404`.
-- A claimed organization always runs in `team` auth mode. See
-  [Health and status](/api/health-status/#get-health) for what happens when
-  `agent.yaml` names another mode.
+  says otherwise.
 - Bodies are JSON. Errors are `{ "error": "...", "reason": "..." }`. A missing
-  permission can add `required`. A `401` includes `WWW-Authenticate: Bearer`.
+  permission can add `required`.
 - Browser sessions use cookies. Cookie-authenticated `POST`, `PUT`, `PATCH`, and
   `DELETE` requests need the `x-signet-csrf` header. Bearer requests do not.
-- "Admin" below means the `admin` role plus the `admin` permission on the
-  credential. "Unrestricted" means the credential has no agent or project
-  restriction. "User session" means a signed-in browser, CLI, or desktop
-  session, not an API key or a session made from one.
-
-### Open routes
-
-These routes need no existing session. `POST /api/auth/session` takes an API
-key instead. Each is [rate limited](/auth/#rate-limits) per client address.
-
-`POST /api/auth/login`, `POST /api/auth/session`, `POST /api/auth/handoff/redeem`,
-`POST /api/auth/refresh`, `POST /api/auth/device/start`,
-`POST /api/auth/device/token`, `POST /api/auth/invites/lookup`,
-`POST /api/auth/invites/accept`, `POST /api/auth/password-reset/request`,
-`POST /api/auth/password-reset/complete`, `GET /api/auth/sso/start`,
-`GET /api/auth/sso/callback`, `POST /api/org/claim`, `POST /api/org/bootstrap`.
-
-`GET /api/auth/methods` and `GET /api/auth/whoami` are also open.
+- "Open" below means the route needs no existing session. "Admin" means the
+  `admin` role plus the `admin` permission on the credential. "Unrestricted"
+  means the credential has no agent or project restriction. "User session" means
+  a signed-in browser, CLI, or desktop session, not an API key or a session made
+  from one.
+- Sign-in routes are [rate limited](/auth/#rate-limits).
 
 ## Setup
 
@@ -47,71 +31,44 @@ key instead. Each is [rate limited](/auth/#rate-limits) per client address.
 Claims an unclaimed `team` instance. Body:
 `{ setupToken, organizationName, admin: { username, displayName, email?, password } }`.
 Consumes the setup token, creates the first administrator, and sets browser
-session cookies. Returns `{ user, expiresAt, csrf }`.
-
-| Status | Reason | When |
-|---|---|---|
-| `401` | | Wrong setup token. |
-| `403` | `org_policy` | The daemon is not in `team` mode. |
-| `409` | `conversion_in_progress` | A conversion revert is unfinished. |
+session cookies. Returns `{ user, expiresAt, csrf }`. A wrong token returns
+`401`. A daemon that is not in `team` mode returns `403 org_policy`.
 
 ### POST /api/org/bootstrap
 
 Prepares operator bootstrap on an unclaimed `team` instance. Takes the setup
-nonce and a public URL, checked by the same rule as
-[`PATCH /api/org/settings`](#organization-settings). Returns `409
-conversion_in_progress` while a conversion revert is unfinished.
+nonce and a [public URL](#organization-settings).
 
 ### Convert a personal workspace
 
-These routes back `signet org convert` and the dashboard's conversion screen.
-They run on the machine that hosts Signet: over the private socket, or from a
-browser at a loopback address. Use the CLI rather than calling them directly.
-See [Organizations](/organization/) for the flow.
+These routes back `signet org convert` and the dashboard's conversion screen,
+and answer only on the machine that hosts Signet. Use the CLI rather than
+calling them directly. See
+[Convert a personal workspace](/organization/setup/#convert-a-personal-workspace).
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/org/convert/browser` | Local mode, loopback browser only. Returns `{ csrf, suggestedUsername, suggestedDisplayName }` and sets the conversion cookie. Send `csrf` as `x-signet-convert-csrf`. |
+| GET | `/api/org/convert/browser` | Prepares a browser on the host for conversion. Returns `{ csrf, suggestedUsername, suggestedDisplayName }`. |
 | GET | `/api/org/convert` | Latest conversion as `{ conversion }`, or `{ conversion: null }`. |
 | GET | `/api/org/convert/:id` | One conversion. |
-| POST | `/api/org/convert/prepare` | Local mode only. `{ snapshot?, backupRoot? }`. Without `snapshot`, the daemon writes a backup under `backupRoot` or `~/.signet/backups`. A browser cannot set either field. Returns `{ jobId, phase, snapshot, inventory }`. `409 null_agent_rows` when some memories have no agent. |
-| POST | `/api/org/convert/:id/commit` | Local mode only. `{ setupToken, organizationName, admin: { username, displayName, email?, password }, harnesses, legacyKeys?, hostFeatures?, deviceName? }`. Over the socket, returns `{ controlToken, session, keys[] }` once. From a browser, it also cuts over and returns `{ jobId, phase, mode, modeApplied, user, csrf, expiresAt }`. |
+| POST | `/api/org/convert/prepare` | Writes the backup and returns `{ jobId, phase, snapshot, inventory }`. |
+| POST | `/api/org/convert/:id/commit` | `{ setupToken, organizationName, admin: { username, displayName, email?, password }, harnesses, legacyKeys?, hostFeatures?, deviceName? }`. Creates the organization and its first administrator. |
 | POST | `/api/org/convert/:id/ack` | `{ keyIds, sessionStored }`. Revokes keys not listed. |
-| POST | `/api/org/convert/:id/cutover` | Moves identity files under `agents/default/`, sets `auth.mode: team`, and switches the running daemon. Returns `{ phase, mode, modeApplied, listeners }`. Safe to repeat. |
-| POST | `/api/org/convert/:id/labeling/retry` | Restarts failed labeling. `409` outside the `cutover` and `labeling` phases. |
-| POST | `/api/org/convert/:id/revert` | Returns the workspace to `local` mode. See below. |
-
-`username` is lowercase letters, numbers, dots, or dashes, starts and ends with
-a letter or number, and is at most 64 characters.
-
-The conversion view has `jobId`, `phase`, `status`, `mode`, `modeApplied`,
-`revertAvailable`, `snapshot`, `organizationAgentId`, `labeling`,
-`changedFiles`, and `error`. Phases, in order: `prepared`, `committed`,
-`credentials_stored`, `files_relocated`, `cutover`, `labeling`, `complete`,
-`reverting`, `reverted`. `modeApplied` is `false` when the running daemon's
-mode does not match the phase. `error` is `labeling_failed` after a failed
-labeling run, `unlabeling_incomplete` when private labels were not all
-removed, or `revert_incomplete: <reason>` until a revert rerun completes.
+| POST | `/api/org/convert/:id/cutover` | Moves identity files, sets `auth.mode: team`, and switches the running daemon. |
+| POST | `/api/org/convert/:id/labeling/retry` | Restarts failed labeling. |
+| POST | `/api/org/convert/:id/revert` | Returns the workspace to `local` mode. |
 
 Revert works only while the person who converted is the only user there has ever
 been, and labeling is done. Otherwise it returns `409 conversion_has_members` or
-`409 conversion_labeling`. Other errors:
-
-| Status | Reason | Meaning |
-|---|---|---|
-| `503` | `remote_teardown_failed` | Signet could not remove its remote access. Nothing changed. |
-| `503` | `conversion_unlabeling` | Removing private labels did not finish. The mode has not switched. Running revert again retries the removal. |
-| `503` | `revert_incomplete` | Revert did not finish. The message gives the reason. Fix the cause and run revert again. |
-
-A successful revert returns `{ phase, mode, modeApplied, changedFiles }`.
+`409 conversion_labeling`. If revert stops partway, fix the cause in the message
+and run it again.
 
 ### POST /api/org/password-reset
 
-Private socket only, from the daemon's OS user. Any other caller gets `403
-host_operation_local_only`. Body `{ password }`, at least 12 characters. Works
-only while exactly one user exists (`409 password_reset_requires_single_user`).
-Revokes that user's sessions, but not API keys. Returns
-`{ userId, revokedSessions }`.
+Private socket only, from the daemon's OS user. Body `{ password }`, at least 12
+characters. Works only while exactly one user exists
+(`409 password_reset_requires_single_user`). Revokes that user's sessions, but
+not API keys. Returns `{ userId, revokedSessions }`.
 
 ## Sign-in and sessions
 
@@ -130,8 +87,8 @@ behave as described here.
 | POST | `/api/auth/logout` | User | `{ all?: boolean }`. Revokes this session, or all of your sessions. Connector keys stay. |
 | GET | `/api/auth/sessions` | User | Your sessions. |
 | DELETE | `/api/auth/sessions/:id` | User session, or admin | Revoke your session. An admin can revoke anyone's. API keys and sessions made from one need the `admin` permission. |
-| POST | `/api/auth/session` | Personal API key | Empty body. Exchanges a personal API key sent as a bearer token for a browser session with the key's limits. Shared, connector, and legacy keys are refused. `429` with `Retry-After` when too many sessions are active. |
-| POST | `/api/auth/handoff` | User session | Returns `{ code, expiresAt }`. The code works once and lasts 60 seconds. `429` with `Retry-After` when too many are pending. |
+| POST | `/api/auth/session` | Personal API key | Empty body. Exchanges a personal API key sent as a bearer token for a browser session with the key's limits. Shared, connector, and legacy keys are refused. |
+| POST | `/api/auth/handoff` | User session | Returns `{ code, expiresAt }`. The code works once and lasts 60 seconds. |
 | POST | `/api/auth/handoff/redeem` | Open | `{ code }` returns `{ confirmationRequired: true, user, organization }`. `{ code, confirm: true }` sets session cookies and returns `{ user, expiresAt, csrf }`. |
 | POST | `/api/auth/refresh` | Open | `{ refreshToken }`. Returns a new access and refresh token pair. |
 | POST | `/api/auth/token` | | Always `403 org_policy` after claim. |
@@ -149,9 +106,7 @@ behave as described here.
 
 ### Link single sign-on
 
-People link their own identity. Both routes need an unrestricted user session;
-API keys and sessions made from one get `403 permission`. Wrong passwords share
-the limit of `POST /api/auth/password`.
+People link their own identity. Both routes need an unrestricted user session.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -166,8 +121,7 @@ remove the only way in), `429 rate_limit`.
 The outcome in the callback redirect is `linked`, or why nothing was linked:
 `link_expired` (too late, or another session), `identity_in_use`,
 `already_linked`, `email_unverified`, `email_domain_not_allowed`, or another
-reason when the provider did not confirm the sign-in. The audit log records
-`user.sso_linked` and `user.sso_unlinked`.
+reason when the provider did not confirm the sign-in.
 
 ### Password reset by email
 
@@ -238,8 +192,7 @@ Creating an invitation:
 - Using either link accepts the invitation and ends both.
 
 Accepting returns `404 not_found` for a used, expired, or unknown token, and
-also when the invitation's address now belongs to an account. A taken username
-returns `409 username_taken` and the invitation stays usable.
+`409 username_taken` for a taken username.
 
 ## People
 
@@ -324,9 +277,9 @@ All need an unrestricted admin.
 | POST | `/api/org/upgrade/:id/cancel` | `{ revision }`. Cancels an unconfirmed draft. |
 | POST | `/api/org/upgrade/:id/resume` | `{ revision }`. Continues an interrupted job. Returns `202`. |
 
-A preview takes at most 256 agents and 1,000 keys. Agents you leave out become
-organization-owned stores listed as `<name> (imported)`. Keys you leave out
-stay unassigned until the deadline. A stale `revision` returns `409`.
+Agents you leave out of a plan become organization-owned stores listed as
+`<name> (imported)`. Keys you leave out stay unassigned until the deadline. A
+stale `revision` returns `409`.
 
 ## Classifications
 
@@ -347,8 +300,8 @@ Definitions are visible to their audience. Compliance officers with the
 | POST | `/api/classifications/:id/preview` | Anyone who can act as the target agent | `{ target }`. Returns `{ evidence, derived }` counts you can read. |
 | POST | `/api/classifications/:id/apply` | Target owner or `classify` | `{ target }`. Returns `202 { jobId }`. |
 | POST | `/api/classifications/:id/remove` | Usually `classify` | `{ target }`. Returns `202 { jobId }`. |
-| GET | `/api/classifications/jobs` | Job creator or admin, with no project restriction | Queued, running, and failed jobs, newest first: `{ jobs, nextCursor }`. `limit` is 1 to 100 (default 50). Admins see every job; other people see jobs they started. Agent-bound credentials see only jobs for their agent. The removal that undoes a cancelled job is not listed separately. |
-| POST | `/api/classifications/jobs/:jobId/cancel` | `classify`, with no project restriction | Agent-bound credentials can cancel only jobs for their agent. On a failed job this retries a removal, undoes a partial application, or closes a job whose target is gone. Returns `202 { jobId, status }`, or `200` with `?wait=1`. |
+| GET | `/api/classifications/jobs` | Job creator or admin, with no project restriction | Queued, running, and failed jobs, newest first: `{ jobs, nextCursor }`. `limit` is 1 to 100 (default 50). Admins see every job; other people see jobs they started. |
+| POST | `/api/classifications/jobs/:jobId/cancel` | `classify`, with no project restriction | On a failed job this retries a removal or undoes a partial application. Returns `202 { jobId, status }`, or `200` with `?wait=1`. |
 | GET | `/api/classifications/:id/items` | Member | `{ items, nextCursor }`, up to 100 assignments you can read. |
 | POST | `/api/classifications/:id/purge-author` | Compliance with `classify`, in the audience | `{ userId, dryRun? }` for a deactivated author. Previews counts by default. Running it returns `202 { jobId }`. Preview and purge cover only material the caller can read; if other material remains, the job finishes `incomplete`. |
 
@@ -358,45 +311,27 @@ For an agent target, `id` and `agentId` must match.
 - Applying needs ownership of the target and a place on the appliers list. An
   empty list admits owners.
 - Applying an archived definition returns `409`.
-- Add `?wait=1` to apply or remove to return only after the job finishes. The
-  response is still `202 { jobId }`. Without it, `202` means accepted, not done.
-- Content is hidden as soon as a classification is applied.
-- Readers of overlapping classifications must be in every audience.
-- A hidden definition returns `404 { "error": "Not found" }`, like a missing
-  one.
-- Applying or removing on an agent you cannot act as, or with a credential bound
-  to another agent, returns `404`, the same answer as a missing agent. Compliance
-  callers get the specific reason instead.
-- Listing items through a credential bound to a missing or archived agent returns
-  `404`, not an empty page.
-- If the first batch of an apply or remove job fails, the job stays `pending`;
-  it never reports `running` without committed progress.
+- Add `?wait=1` to apply or remove to return only after the job finishes.
+  Without it, `202` means accepted, not done.
+- A hidden definition or agent returns `404`, like a missing one.
 - Cancelling a completed job returns `409`; remove the classification instead.
 
 ### Supersede audiences
 
 A memory can only be superseded by one that every reader of the old memory can
-also read: same agent and project, visibility at least as wide, and no extra
-classification. `POST /api/memories/:id/supersede` and
+also read. `POST /api/memories/:id/supersede` and
 `POST /api/memory/remember` with `supersedes` refuse a narrower successor with
-`409` and `status: "supersede_narrows_audience"`.
+`409` and `status: "supersede_narrows_audience"`. Applying an ontology proposal
+with a narrower replacement returns the same reason in `result`.
 
 If a classification later narrows a successor, the old memory becomes current
-again until that classification is removed. Readers of the successor who cannot
-read the predecessor see its fields as `null`.
-
-An ontology proposal whose replacement would be narrower is rejected on apply
-with `409` and `result: {"reason":"supersede_narrows_audience"}`.
+again until that classification is removed.
 
 ## Reads and exports
 
 In an organization, the organization agent reads across all non-archived
 agents. Choosing a personal agent narrows that view. Classifications still
-apply to administrators. List totals count only readable items.
-
-Recall, search, MCP recall, and prompt context all take read access from the
-credential. A request body cannot widen it. Content you cannot read does not
-affect ranking.
+apply to administrators.
 
 Memory, document, artifact, and transcript responses include `authorUserId`.
 Transcripts also include `speakerUserId`. These name the original contributor,
@@ -413,19 +348,18 @@ Exports contributions as NDJSON (`application/x-ndjson`). Needs `recall`.
 | `agentId` | Limit to one agent. |
 
 Each line has `kind` (`memories`, `session_transcripts`, or
-`memory_artifacts`) and public fields, including `authorUserId`. Credentials
-in content are redacted. Documents and content you cannot read are left out.
-The last line is `{"kind":"complete","counts":{...}}` with the number of lines
-of each kind. An export without that line is incomplete; it can end with
-`{"kind":"error","reason":"..."}` instead. An export can run for two minutes
-(`export_timeout`). Errors: `400` without `author` or `all`, `403 not_owner`.
+`memory_artifacts`) and public fields, including `authorUserId`. Content you
+cannot read is left out. The last line is `{"kind":"complete","counts":{...}}`.
+An export without that line is incomplete; it can end with
+`{"kind":"error","reason":"..."}` instead. Errors: `400` without `author` or
+`all`, `403 not_owner`.
 
 ### POST /api/result-attribution
 
 Turns IDs into display names. Works in every mode. Needs `recall`. Body:
 `{ authors?, agents?, memories?, artifactPaths? }`, each at most 100 items.
 Other people are left out unless the credential is an unrestricted admin or
-compliance officer. Missing and unreadable IDs look the same.
+compliance officer.
 
 ## Organization settings
 
@@ -433,7 +367,7 @@ compliance officer. Missing and unreadable IDs look the same.
 |---|---|---|---|
 | GET | `/api/org/settings` | Admin | Policy and OIDC settings. Never returns client secrets. |
 | PATCH | `/api/org/settings` | Admin | Name, agent model, self-service, login policy, lifetimes, legacy key deadline, retention, public URL, and OIDC. |
-| POST | `/api/org/sso` | Unrestricted admin session | `{ issuer, clientId, clientSecretRef?, clientSecret?, allowedDomains?, scopes?, groupClaim?, groupMap? }`. Send at most one of the secret fields; changing the issuer needs one. Omitted fields keep their value, and a first setup without a secret field uses the secret `SIGNET_OIDC_CLIENT_SECRET`. `409 settings_changed` if the SSO settings changed during the request. Never returns the secret. `PATCH /api/org/settings` replaces `oidc` as a whole instead. |
+| POST | `/api/org/sso` | Unrestricted admin session | `{ issuer, clientId, clientSecretRef?, clientSecret?, allowedDomains?, scopes?, groupClaim?, groupMap? }`. Send at most one of the secret fields; changing the issuer needs one. Omitted fields keep their value. Never returns the secret. `PATCH /api/org/settings` replaces `oidc` as a whole instead. |
 
 When SSO is the only way to sign in (`requireSso: true` or `passwordLogin: false`),
 an active administrator must be linked to the configured issuer.
@@ -441,10 +375,8 @@ an active administrator must be linked to the configured issuer.
 `409 last_sso_administrator` means demoting or deactivating a person would.
 
 `publicUrl` must be an `https://` origin, or `http://` on a loopback host, with
-no credentials, path, query, or fragment (`400 invalid_public_url`). A stored
-URL that fails this rule reads back as `publicUrl: null` with
-`publicUrlInvalid: true`. Changing the public URL voids password reset links;
-clearing it also cancels waiting mail.
+no credentials, path, query, or fragment (`400 invalid_public_url`). Changing the
+public URL voids password reset links.
 
 ### Email
 
@@ -458,14 +390,12 @@ clearing it also cancels waiting mail.
 Saving email settings:
 
 - `security: "none"` is accepted only for a loopback host.
-- The password is stored in Signet Secrets and checked before the settings are
-  saved. Leave it out to keep the stored one. Changing `host`, `port`,
-  `security`, or `username` needs it again (`400 smtp_password_required`).
-- `503 secret_store_unavailable` when Secrets cannot store it.
+- The password is stored in Signet Secrets. Leave it out to keep the stored one.
+  Changing `host`, `port`, `security`, or `username` needs it again
+  (`400 smtp_password_required`).
 
 Test errors: `502 email_send_failed` with the server's answer, `409
-email_address_missing`, `409 email_not_configured`, and `429` when
-rate limited.
+email_address_missing`, and `409 email_not_configured`.
 
 ### Operator settings
 
@@ -474,8 +404,7 @@ rate limited.
 | GET | `/api/org/operator/settings` | Read the operator settings. |
 | PATCH | `/api/org/operator/settings` | Change one section. |
 
-Both need an unrestricted admin session. API keys and sessions made from keys
-get `403`.
+Both need an unrestricted admin session.
 
 GET returns `{ inference, embedding, sourcesDefaults, instructions, complete,
 trustedProxies }`. PATCH changes one section per request. The body is
@@ -516,13 +445,10 @@ Sections and their `value`:
 
 Rules:
 
-- Unknown fields return `400`.
 - `credentialRef` is the name of an existing secret in Signet Secrets, not the
   secret itself. Hosted providers need one.
-- Endpoints are HTTP(S) with no credentials, query, or fragment. Use `null` to
-  clear optional values.
+- Use `null` to clear optional values.
 - A non-loopback inference endpoint needs `allowRemote: true`.
-- A concurrent configuration change returns `409`.
 - Saving an embedding change does not re-embed existing memories.
 
 ### Remote features
@@ -534,12 +460,10 @@ Some host tasks are blocked for network callers until the operator allows them.
 | GET | `/api/org/remote-features` | Admin, or the private socket | `{ features: [{ name, allowed }], neverRemote: ["METHOD /route", ...] }`. |
 | POST | `/api/org/remote-features/:feature` | Private socket only | `{ allow: boolean }`. Unknown features return `400`. Network callers get `403 host_operation_local_only`. Takes effect without a restart. |
 
-Feature names: `sources.github`, `sources.filesystem`, `sources.discord`,
-`git.sync`, `plugins.manage`, `secrets.providers`, `inference.local`,
-`harness.repair`, `config.apply`, `skills.manage`, `graphiq.manage`,
-`daemon.update`. An allowed feature admits admin user sessions that are not
-bound to an agent or a project list; API keys and restricted sessions still
-get `403`. Routes in `neverRemote` cannot be allowed.
+For the feature names and what each covers, see
+[Allow a feature remotely](/organization/administration/#allow-a-feature-remotely).
+An allowed feature admits unrestricted admin user sessions, not API keys. Routes
+in `neverRemote` cannot be allowed.
 
 ### Remote access
 
@@ -549,7 +473,7 @@ address on the host. Other callers get `403 host_operation_local_only`.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/org/remote` | Also works in local mode. `{ enabled, publicUrl, publicUrlInvalid, backend, tailscale }`. `tailscale` is `{ available: true, host, funnel, handler, proxy, exposures }` or `{ available: false, reason, error }`. `exposures` lists other Serve, Funnel, or TCP entries that forward to Signet. |
+| GET | `/api/org/remote` | Also works in local mode. Returns `{ enabled, publicUrl, publicUrlInvalid, backend, tailscale }`. |
 | POST | `/api/org/remote/enable` | Organization mode only (`409 local_mode`). `{ publicUrl? }`. Returns `{ enabled, publicUrl, exposure, serve, trustedProxies, joinCommand }`. |
 | POST | `/api/org/remote/disable` | Also works in local mode. Removes Signet's Serve handler and clears the public URL. Returns `{ enabled: false, serve, publicUrl: null }`. Safe to repeat. |
 | POST | `/api/org/remote/probe` | Open. Used by enable to check the public URL. Do not call it yourself. |
@@ -563,9 +487,7 @@ undoes its changes.
 | `409` | `tailscale_funnel_on` | Funnel is on for the handler or for an entry reaching Signet. |
 | `409` | `tailscale_exposed_elsewhere` | Another Serve or TCP entry already forwards to Signet. |
 | `409` | `tailscale_handler_taken` | Another app owns the handler. |
-| `409` | `remote_access_busy` | Another change is running. |
 | `503` | `public_url_unverified` | The public URL did not answer over HTTPS. |
-| `503` | `remote_enable_rollback_failed` | Undoing a failed enable also failed. |
 
 ## Keys, audit, and jobs
 
@@ -577,13 +499,11 @@ undoes its changes.
 | GET | `/api/org/audit` | `audit` | Actor, action, target, and time filters, plus `cursor` and `limit`. Returns `{ events, nextCursor }`. |
 | GET | `/api/org/audit/export` | `audit` | NDJSON. A range that is too large returns `400 export_limit`; narrow it. |
 | GET | `/api/org/jobs` | Admin | Optional `kind`. |
-| GET | `/api/org/jobs/:id` | Job creator or admin, with exceptions below | Progress and final status. For classification jobs, `progress_json` holds only `{ "done": boolean }`, plus `"cancelling": true` while a cancellation is being carried out. |
+| GET | `/api/org/jobs/:id` | Job creator or admin, with exceptions below | Progress and final status. |
 
-Job read exceptions. Each returns `404`:
-
-- Offboarding and classification-author-purge jobs are visible only to the person who started them, not to other admins.
-- Upgrade jobs need an unrestricted admin.
-- Restart and agent-purge jobs need a credential with no agent or project restriction.
+Offboarding and author-purge jobs are visible only to the person who started
+them. Upgrade, restart, and agent-purge jobs need an unrestricted credential.
+Otherwise the route returns `404`.
 
 ## Operator
 

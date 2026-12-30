@@ -63,7 +63,7 @@ What `enable` does:
 
 1. On a personal workspace, it offers to run [`signet org convert`](/cli/organization/#signet-org-convert) first. Without a terminal, pass `--yes --password-stdin`.
 2. With Tailscale, it shares the daemon through `tailscale serve` on port 443.
-3. It checks the HTTPS URL before it reports success. If the check fails, it tries to undo its remote-access changes but keeps the conversion from step 1; undo that with `signet org convert --revert`.
+3. It checks the HTTPS URL before it reports success. If the check fails, the conversion from step 1 stays; undo it with `signet org convert --revert`.
 
 See [Exit codes](/cli/environment/#exit-codes) for scripts, and [Remote connectors](/remote-connectors/) for connecting the other devices.
 
@@ -106,7 +106,7 @@ Against an organization, run `signet login` before `connect`. The connector key 
 
 If the output of `connect`, `rotate`, or `disconnect` shows `revocation` as `pending`, run `signet connector doctor` to retry. Never put a key on the command line or in harness settings.
 
-`connect` lists files it left unchanged, and other problems, under `warnings`. `disconnect` puts back what `connect` changed. In a config you edited since, it removes only Signet's entries. To disconnect a harness that is connected to another workspace, pass that workspace with `--path`.
+To disconnect a harness that is connected to another workspace, pass that workspace with `--path`.
 
 See [Remote connectors](/remote-connectors/) for supported harnesses and recovery.
 
@@ -127,21 +127,7 @@ Harness integrations call these commands. You rarely run them yourself.
 | `signet hook synthesis` | Print the rendered `MEMORY.md` without writing it. To run Dreaming, use [`signet dream trigger`](/cli/knowledge/#signet-dream). |
 | `signet hook remember`, `signet hook recall` | Save or recall memories from a JSON payload on stdin, for older integrations. |
 
-Most subcommands require `-H, --harness <harness>`, for example `claude-code`, `opencode`, or `openclaw`.
-
-Other options:
-
-| Option | Commands | Meaning |
-|---|---|---|
-| `--project <project>` | `session-start`, `user-prompt-submit`, `notifications`, `wake`, `pre-compaction`, `compaction-complete` | Project path. |
-| `--agent-id <id>` | `session-start`, `notifications`, `wake`, `pre-compaction`, `compaction-complete` | Agent ID. |
-| `--context <context>` | `session-start` | Extra context. |
-| `--codex-json` | `session-start`, `user-prompt-submit` | Print Codex hook JSON. |
-| `--hook <hook>`, `--hook-json` | `notifications` | Native hook name (required); print native hook JSON. |
-| `--max-wait-seconds <n>`, `--no-wait`, `--hook-json` | `wake` | Seconds to wait (default 3300); try once; print Codex Stop hook JSON. |
-| `--message-count <count>` | `pre-compaction` | Messages in the session. |
-| `-s, --summary <summary>`, `--session-key <key>` | `compaction-complete` | Summary text (required) and session key. |
-| `--json` | most | Print JSON. On `signet hook` itself, print failures as JSON. |
+Most subcommands require `-H, --harness <harness>`, for example `claude-code`, `opencode`, or `openclaw`. Run `signet hook <name> --help` for the other options.
 
 Hooks read the harness payload from stdin. See [Exit codes](/cli/environment/#exit-codes).
 
@@ -280,7 +266,7 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 
 `add github`, `add notion`, and `add discord` need the daemon to index the source. If it is not running, the CLI only saves the settings; start the daemon and run the same command again.
 
-Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again, because some options go back to their default when you leave them out.
+Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again.
 
 `add obsidian` options: `--name <name>`, and `--exclude <glob>` (repeatable; dot-folders and Obsidian internals are already skipped).
 

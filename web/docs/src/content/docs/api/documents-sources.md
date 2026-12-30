@@ -17,8 +17,7 @@ Read routes that accept `agentId=all` require `admin` for that view.
 
 Documents are text or URL content that the pipeline chunks and embeds into
 linked memory records. Every `/api/documents` route requires the `documents`
-permission. `POST` and `DELETE` also require an authenticated author; without
-one they return `401` with `reason: "missing_credential"`.
+permission.
 
 ### POST /api/documents
 
@@ -39,9 +38,6 @@ Queue a document for ingestion.
 | `agentId` / `agent_id` | string | no | Target agent. Also read from the `agentId` query parameter or `x-signet-agent-id` header. |
 
 To import files, use [`POST /api/sources/import`](#post-apisourcesimport).
-
-In organization mode, a credential limited to several projects must name one
-in the request.
 
 **Response**
 
@@ -169,9 +165,7 @@ administrator session when the matching
 **Private workspace paths**
 
 An Obsidian root, a Discord `desktopCachePath`, or an import `paths` entry is
-refused with `400` when it is inside Signet's private workspace data (runtime,
-secrets, database, or transcript directories). An Obsidian or Discord root
-that contains one of those directories is also refused.
+refused with `400` when it is inside Signet's private workspace data.
 
 **Concurrent changes**
 
@@ -239,7 +233,7 @@ health, and current index job.
 ```
 
 Sources being deleted are omitted. In organization mode, `indexJob` is always
-`null` and `lastIndexedAt` is the latest artifact time.
+`null`.
 
 **Index job**
 
@@ -253,7 +247,7 @@ is none.
 | `lastRunAt` | When the last run ended, including scheduled runs that found nothing new. |
 | `scanned`, `total`, `indexed`, `currentPath` | Progress. |
 | `statusMessage` | For example `embeddings pending - provider down` while embeddings wait for the provider. |
-| `partial`, `pauseReason`, `resumeFrontier` | Set on a `paused` job, a vault scan that was incomplete. `pauseReason` is `provider_unavailable` when the embedding provider is unavailable, otherwise a sentence. `resumeFrontier` is the file path the next scan resumes from, or `null`. |
+| `partial`, `pauseReason` | Set on a `paused` job, a vault scan that was incomplete. `pauseReason` says why. |
 | `error` | Set on an `error` job. Items that were indexed stay. |
 
 ### GET /api/sources/:sourceId/health
@@ -300,17 +294,11 @@ The first matching row applies:
 | `empty` | The source has no artifacts, chunks, or imported conversations. |
 
 - `checkpoints` and `latestCheckpointAt` are populated only for Discord.
-- `failures` counts recorded fetch failures.
-- `purge.orphanChunks` counts chunks whose artifact is gone. The real count can
-  be higher when `purge.orphanChunksIsMinimum` is `true`.
 - `importedConversations`, for `import` sources, counts the live conversations
   the source owns.
 - `permission` applies to Obsidian and Discord sources. On macOS, a path
   blocked by privacy protection gives `{ "status": "denied", "issues": [{
   "path": "...", "guidance": "..." }] }`.
-- `importExtraction` (`{ "documentEntityId": "..." }`), for `import` sources,
-  is the recorded import outcome.
-- `semantic` is the current graph count attributed to the source.
 
 Returns `404 Source not found` when the source does not exist, is being
 deleted, or is not readable by the caller.
@@ -387,14 +375,9 @@ reads local Discord Desktop cache files and needs no token.
 
 **Response**: `202`, see [Add-source response](#add-source-response).
 
-What each mode indexes:
-
-- `rest`: guilds, channels, forums, threads, members, and messages, with the
-  optional content selected above.
-- `gateway-tail`: message, channel, thread, and member changes as they happen.
-  The index job stays open and starts again with the daemon.
-- `desktop-cache`: messages and DMs found in the local cache. After a complete
-  scan, messages no longer in the cache are removed.
+See [Sources](/sources/#discord) for what each mode indexes. In `gateway-tail`
+mode, the index job stays open. In `desktop-cache` mode, a complete scan
+removes messages that are no longer in the cache.
 
 ### POST /api/sources/github
 
@@ -443,11 +426,10 @@ Add or update a single public web page as a source.
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `url` | string | yes | Public `http` or `https` URL, at most 2048 characters, without credentials. |
+| `url` | string | yes | Public `http` or `https` URL without credentials. |
 | `name` | string | no | Defaults to the URL's hostname. |
 
-Hosts that are not public, such as `localhost` or names ending in `.local`,
-return `400`.
+Hosts that are not public, such as `localhost`, return `400`.
 
 **Response**: `202`, see [Add-source response](#add-source-response).
 
@@ -503,7 +485,7 @@ For an Obsidian source, a new `root` moves the source: the daemon removes the
 old source, as `DELETE /api/sources/:sourceId` does, and adds the new folder.
 The old `name` and `excludeGlobs` are kept unless the request sets them. The
 new folder must be an existing directory (`400` otherwise) that no other
-source indexes (`409`); a move that fails these checks changes nothing.
+source indexes (`409`).
 
 A successful move includes `previous`, the removal response for the old
 source. Check `previous.removal`, because cleanup can still be pending. If the
@@ -552,8 +534,7 @@ Export a source's artifacts as a portable snapshot.
 }
 ```
 
-Each artifact also carries session, project, harness, timestamp, and
-provenance fields. `skipped.localDiscordArtifacts` counts the local DM
+`skipped.localDiscordArtifacts` counts the local DM
 artifacts left out.
 
 Returns `404 Source not found` when the source does not exist, is being
@@ -605,11 +586,10 @@ can partly succeed. Requires `documents` and an authenticated author.
 | `files` | Repeated file parts. |
 | `paths` | Repeated local file paths, instead of or alongside `files`. Read on the daemon host only for a loopback request with `admin` permission. Remote clients must upload bytes through `files`. |
 | `duplicateMode` | `skip` (default), `replace`, or `reimport`. |
-| `classificationId` | Optional, 1 to 200 characters. |
+| `classificationId` | Optional. |
 
-**Headers**: `Idempotency-Key` (optional): 1 to 256 characters of
-`A-Z a-z 0-9 . _ : -`. The key applies per file name. Replaying it
-for the same file with different content fails that file.
+**Headers**: `Idempotency-Key` (optional). The key applies per file name.
+Replaying it for the same file with different content fails that file.
 
 **Formats**
 
@@ -655,7 +635,7 @@ follow the request: uploaded `files` in order, then `paths` in order.
 |----------|--------|
 | `imported` | `sourceId`, `format`, `duplicate`, `extraction` |
 | `duplicate` | `sourceId`, and `extraction` when the existing source has a recorded outcome |
-| `failed` | `error` (for example `File is empty`, `Unsupported file format: .xyz`, a size limit, a `paths` entry the daemon could not resolve, or an `Idempotency-Key` conflict) |
+| `failed` | `error` (for example `File is empty` or `Unsupported file format: .xyz`) |
 
 Every entry also has an `outcome`: `imported`, `already_imported`, `rejected`
 (sending the same file again cannot succeed), or `retry` (a temporary failure).
@@ -669,7 +649,7 @@ or `null`.
 |--------|------|
 | `400` | Not a multipart form, no files, a `.jsonl` file, a non-loopback `paths` request, a private workspace path, an invalid `Idempotency-Key`, or an invalid `classificationId`. |
 | `403` | Agent scope refused, no author, or `paths` without `admin`. |
-| `409` | The request's only file replayed an `Idempotency-Key` with different content. With several files, that file is `failed` in a `207`. |
+| `409` | The request's only file replayed an `Idempotency-Key` with different content. |
 | `413` | More than 25 files, or the batch exceeds 100 MiB. |
 
 ## Durable transcript imports
@@ -744,7 +724,7 @@ Create a transcript import job in state `staging`.
 | `files` | `{ name }[]` | yes | 1 to 25 entries. `name` is nonempty, at most 1024 characters. |
 | `schemaId` | string | no | Must be `signet-export` (the default). |
 | `duplicateMode` | string | no | `skip` (default), `replace`, or `reimport`. Other values return `400`. |
-| `classificationId` | string | no | 1 to 200 characters. |
+| `classificationId` | string | no | |
 
 **Response**: `201`
 
@@ -846,9 +826,7 @@ Discard an incomplete upload and start a new generation. Send the current
 generation in `upload-generation`. Send the returned generation with new
 chunks.
 
-**Response**: the file's upload state: `upload_generation`, `upload_offset`
-(`0`), `upload_size` (`null`), `upload_digest`, `storage_state`
-(`uploading`), and `content_hash`.
+**Response**: the file's upload state, including the new `upload_generation`.
 
 **Errors**: `409 only an incomplete upload can be reset` for a sealed file or
 a generation mismatch.
@@ -858,8 +836,7 @@ a generation mismatch.
 Stream a sealed file as `application/x-ndjson`.
 
 Outside organization mode, the response is the exact uploaded bytes. In
-organization mode, it is a view of the readable records (header
-`x-signet-import-view: readable-records`).
+organization mode, it is a view of the readable records.
 
 **Errors**: `409 source is not sealed`; `404 import not found` in organization
 mode.
@@ -878,16 +855,14 @@ Requeue a `paused` job.
 
 ### POST /api/sources/imports/:jobId/retry
 
-Requeue a `failed`, `completed`, `completed_with_rejections`, `paused`,
-`queued`, `running`, or `inventorying` job. Only records rejected as
+Requeue a job that is not `staging` or `cancelled`. Only records rejected as
 `session_transcript_deleted` are requeued; other rejected records stay
 rejected.
 
 ### POST /api/sources/imports/:jobId/cancel
 
-Cancel a `staging`, `queued`, `running`, `inventorying`, `paused`, or `failed`
-job and remove its incomplete uploads. Sealed files that already registered a
-source keep it until that source is deleted.
+Cancel a job that has not completed and remove its incomplete uploads. Sealed
+files that already registered a source keep it until that source is deleted.
 
 **Control response** (all five control routes): `200`
 
@@ -942,14 +917,13 @@ over the import size limits are still exported, but an import rejects them.
 
 | Parameter | Default | Notes |
 |-----------|---------|-------|
-| `harness` | all | Repeatable, up to 25 values. |
+| `harness` | all | Repeatable. |
 | `since` | none | Lower bound on the conversation time. |
 | `until` | none | Upper bound. A `YYYY-MM-DD` value includes that whole day. |
-| `limit` | unlimited | Non-negative integer. |
+| `limit` | unlimited | |
 | `offset` | `0` | 0 to 10000. |
 | `messagesOnly` | `false` | `true` keeps only `user` and `assistant` messages. |
 | `json` | `false` | `true` returns a JSON array (`application/json`); otherwise NDJSON (`application/x-ndjson`). |
 | `agentId` | | Must match the resolved agent, or the route returns `403`. |
 
-A failure after streaming
-starts ends the output with `{ "kind": "error", "error": "Transcript export failed" }`.
+A failure after streaming starts ends the output with `{ "kind": "error", "error": "Transcript export failed" }`.

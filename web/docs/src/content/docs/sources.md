@@ -21,7 +21,7 @@ signet sources add obsidian /path/to/ObsidianVault --exclude "private/**" --excl
 signet sources list
 ```
 
-Signet indexes the Markdown files below the vault root. It skips hidden files and folders, including `.obsidian/` and `.trash/`. Repeat `--exclude` for anything else that should stay out of recall. Attachments and other non-Markdown files are not indexed.
+Signet indexes the Markdown files below the vault root. It skips hidden files and folders, including `.obsidian/` and `.trash/`. Repeat `--exclude` for anything else that should stay out of recall.
 
 The vault's folders and files also become entities in the knowledge graph, and wiki links become links between them.
 
@@ -128,7 +128,7 @@ signet sources remove obsidian:...
 
 This deletes the source's settings and everything Signet indexed from it. Your original files are never touched.
 
-If the CLI or dashboard says the removal is still in progress, the daemon finishes it in the background, also after a restart. If it does not finish, `signet daemon logs --level warn` shows why.
+If the CLI or dashboard says the removal is still in progress, the daemon finishes it in the background. If it does not finish, `signet daemon logs --level warn` shows why.
 
 ## Permissions
 

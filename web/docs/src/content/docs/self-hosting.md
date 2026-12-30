@@ -12,8 +12,7 @@ The first-party Docker deployment in `deploy/docker/` runs one Signet daemon beh
 | `signet` | `ghcr.io/signet-ai/signet:${SIGNET_IMAGE_TAG:-latest}` | Listens on port 3850 inside the Compose network. The port is not published.                   |
 | `caddy`  | `caddy:2.9-alpine`                                     | Publishes `SIGNET_HTTP_PORT` (default 80) and `SIGNET_HTTPS_PORT` (default 443); proxies to `signet:3850`. |
 
-- The workspace lives in the `signet_data` volume, mounted at `/data/agents`. Docker names the volume `signet_signet_data`. It holds `agent.yaml`, the database, and `runtime/` (including `runtime/auth-secret` and `runtime/logs/`).
-- Caddy keeps its certificates and state in the `caddy_data` and `caddy_config` volumes.
+The workspace, including `agent.yaml` and the database, lives in the `signet_signet_data` volume, mounted at `/data/agents`.
 
 ## Start the stack
 
@@ -51,7 +50,6 @@ With the default `SIGNET_DOMAIN=localhost`, Caddy serves HTTPS with its own loca
 
 - `/health` answers HTTP 200 even when degraded. Read its `status` field.
 - `/health/ready` answers HTTP 503 until the daemon is ready.
-- A healthy container means the daemon answers; it does not mean it is ready.
 
 To investigate a daemon that is up but not ready, see [Diagnostics](/diagnostics/).
 
@@ -82,13 +80,7 @@ docker compose exec signet \
   bun /app/deploy/docker/scripts/create-token.mjs --sub bootstrap
 ```
 
-| Flag       | Default                              | Meaning                                                      |
-| ---------- | ------------------------------------ | ------------------------------------------------------------ |
-| `--sub`    | `docker:admin`                       | Subject recorded in the token.                               |
-| `--ttl`    | `604800`                             | Lifetime in seconds (7 days). Must be a positive integer.    |
-| `--secret` | `/data/agents/runtime/auth-secret`   | Auth secret path.                                            |
-
-The script prints the token. Use it as a bearer credential:
+The script prints a token that lasts 7 days. To change that, pass `--ttl` with a number of seconds. Use the token as a bearer credential:
 
 ```bash
 curl -fsS -H "Authorization: Bearer $SIGNET_API_KEY" https://signet.example.com/api/status
@@ -179,12 +171,12 @@ signet daemon status --json
 - **Linux**: the daemon runs as a systemd user unit. It is not restarted if it exits, and it is not started at boot.
 - **Otherwise**: the daemon runs as a detached process.
 
-For a supervised daemon that starts at boot on Linux, use the Docker stack. Do not make `signet daemon start` the supervised command: it hands the daemon off, so the supervisor cannot track the process. See [Daemon](/daemon/) and [Environment variables](/configuration/environment/).
+For a supervised daemon that starts at boot on Linux, use the Docker stack. See [Daemon](/daemon/) and [Environment variables](/configuration/environment/).
 
 ## Security checklist
 
 - The daemon binds `127.0.0.1` by default. `network.mode: tailscale` and an explicit non-loopback `SIGNET_BIND` take effect only with `auth.mode: team`. Use either only on a trusted network.
-- Keep `auth.mode: team` for shared, proxied, or public deployments. `hybrid` trusts uncredentialed loopback requests and is not a boundary for a reverse proxy.
+- Keep `auth.mode: team` for shared, proxied, or public deployments. Do not use `hybrid` behind a reverse proxy.
 - Do not publish port 3850 from the Compose stack. Caddy is the entry point.
 - Claim the daemon as an organization so each person and device has its own revocable credential. Revoke credentials when a person or client leaves.
 - Keep the workspace volume private and backed up.

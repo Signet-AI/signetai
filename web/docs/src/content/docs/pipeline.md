@@ -30,10 +30,4 @@ Other workers ingest documents, keep embeddings current, delete expired data, an
 
 To turn the pipeline off, pause it, or limit concurrent model calls, see [Pipeline configuration](/configuration/pipeline/). To choose models, see [Inference and routing](/configuration/inference-routing/).
 
-## In this section
-
-- [Dreaming and semantic writes](/pipeline/extraction-decisions/)
-- [Workers and maintenance](/pipeline/workers-maintenance/)
-- [Continuity and lineage](/pipeline/continuity-lineage/)
-
-For the code and tables behind these stages, see [Pipeline and storage](/architecture/pipeline-storage/).
+For session checkpoints and transcripts, see [Continuity and lineage](/pipeline/continuity-lineage/). For the code and tables behind the pipeline, see [Pipeline and storage](/architecture/pipeline-storage/).

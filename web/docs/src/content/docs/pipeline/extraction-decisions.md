@@ -5,8 +5,6 @@ description: "How Dreaming reviews evidence, what it files in the knowledge grap
 
 Dreaming is the background process that turns evidence into knowledge. It reads memories, source content, and completed transcripts with a model, then submits audited changes to the knowledge graph: entities, aspects, claims, and links. It does not rewrite the evidence it used.
 
-Saving a memory does not change the graph. Recall can find the memory right away, and Dreaming reads it later.
-
 For the graph model and who else can write to it, see [Knowledge architecture](/knowledge-architecture/).
 
 ## Dreaming passes
@@ -18,8 +16,6 @@ Dreaming works in passes. Content passes read new evidence. Hygiene passes clean
 The model works through a fixed set of tools. It can search evidence, read the agent's graph, check a proposed change, and submit changes. It cannot run SQL or edit memories.
 
 Credentials are redacted before the model sees evidence. In transcripts, tool calls become short markers, and tool output and model reasoning are left out.
-
-Evidence stays queued until a pass marks it as reviewed or cites it in a successful change.
 
 ### What gets filed
 
@@ -39,7 +35,7 @@ The daemon checks every change before writing it, including its agent scope and 
 
 When the evidence is ambiguous, Dreaming can save a change as a pending proposal instead. List proposals with `signet ontology proposals`, then [apply or reject them](/cli/knowledge/#proposals).
 
-A content pass also updates the [`MEMORY.md`](/pipeline/#memorymd) summary. If the pass fails, the previous summary stays current.
+A content pass also updates the [`MEMORY.md`](/pipeline/#memorymd) summary.
 
 ### Check a pass
 

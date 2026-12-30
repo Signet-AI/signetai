@@ -22,9 +22,7 @@ signet status --path /custom/path
 
 Shows the daemon state, the memory job queue, whether the workspace files and database exist, and memory, session, and ontology counts. Without a daemon it still checks the files and an existing database.
 
-- Counts that cannot be read show as unavailable, or `null` in JSON.
-- If the database cannot be inspected, status exits `1` and `db.inspectionError` says why.
-- In JSON, outside an organization, `daemon.running` is `true` when the daemon serves requests. While it is `false`, `daemon.probe.status` says why, such as `starting`, `migrating`, or `absent`.
+In JSON, outside an organization, `daemon.running` is `true` when the daemon serves requests. While it is `false`, `daemon.probe.status` says why, such as `starting`, `migrating`, or `absent`.
 
 ## `signet doctor`
 
@@ -40,15 +38,9 @@ signet doctor hermes
 | `-p, --path <path>` | Workspace to check. |
 | `--json` | Print the report and findings as JSON. |
 
-Doctor checks the workspace, daemon, and installation, and suggests fixes.
+Doctor checks the workspace, daemon, and installation, and suggests fixes. In scripts, use its [exit codes](/cli/environment/#exit-codes).
 
-| Exit code | Status |
-|---:|---|
-| `0` | Healthy. |
-| `2` | Degraded: the daemon runs but is not ready for all automatic work. |
-| `1` | Unavailable: daemon not running or unhealthy, or workspace files or database missing. |
-
-Against a signed-in organization, doctor checks your identity, clock skew, and each connector key on this device. It prints JSON and exits `2` when it finds problems.
+Against a signed-in organization, doctor checks your identity, clock skew, and each connector key on this device, and prints JSON.
 
 ## `signet dashboard`
 
@@ -104,12 +96,6 @@ Restart after `signet update install` to run the new version.
 
 Against a signed-in organization, restart runs as a tracked job. If it fails with `supervisor_required`, restart the daemon on the host.
 
-### `signet daemon pause` and `resume`
-
-`pause` stops extraction workers. `resume` starts them again.
-
-`--json` prints the result as JSON for organization targets.
-
 ### `signet daemon logs`
 
 ```bash
@@ -132,15 +118,13 @@ Inspects and controls inference routing. `signet inference` is an alias. `pin` a
 
 | Command | What it does |
 |---|---|
-| `signet route list` | Inference config and runtime state. |
-| `signet route status` | Target health and workload bindings. |
-| `signet route doctor` | Broken targets, unavailable bindings, and config warnings. |
+| `signet route list [--json]` | Inference config and runtime state. |
+| `signet route status [--json]` | Target health and workload bindings. |
+| `signet route doctor [--json]` | Broken targets, unavailable bindings, and config warnings. |
 | `signet route explain <prompt>` | Dry-run a routing decision. |
 | `signet route test <prompt>` | Send a real prompt through the router. |
 | `signet route pin <targetRef>` | Pin an agent and task class to a target in `agent.yaml`. |
 | `signet route unpin` | Remove that pin. |
-
-`list`, `status`, and `doctor` accept `--json`.
 
 `explain` and `test` options:
 
@@ -189,7 +173,7 @@ Repairs the memory job queue. Every subcommand only previews until you pass `--a
 | `--older-than <duration>` | all | none for `requeue`, `30d` for `cancel`, `90d` for `prune` | Age, such as `7d`, `12h`, `30m`, or `60000ms`. |
 | `--error-pattern <pattern>` | `requeue`, `cancel` | | Match the error text. |
 | `--max-batch <n>` | `requeue`, `prune` | `50` for `requeue`, `1000` for `prune`; `20` against an organization | Most rows to change. |
-| `--wait` | all | off | Organization targets: wait for the job. |
+| `--wait` | all | off | Organization targets: wait for the job. Without it, the command only submits the job. |
 | `--json` | all | off | Organization targets: print the job as JSON. |
 
 ```bash
@@ -197,8 +181,6 @@ signet repair queue requeue --older-than 1d
 signet repair queue requeue --older-than 1d --apply
 signet repair queue requeue --tables capture --apply
 ```
-
-Against an organization, exit `0` without `--wait` means only that the job was submitted. See [Exit codes](/cli/environment/#exit-codes).
 
 See [Workers and maintenance](/pipeline/workers-maintenance/) for when to use each.
 
@@ -212,9 +194,9 @@ Earlier versions could capture Signet's own background agent runs, such as Dream
 | `--apply` | off | Purge. Without it, the command previews. |
 | `--json` | off | Print the daemon response, including session keys in a preview. |
 
-A session matches when it is stored with this workspace's `acpx-background` directory, its older `.daemon` location, or the directory either one links to. If one is a symlink, check that you do not work in its target.
+A session matches when it is stored with this workspace's `acpx-background` directory or its older `.daemon` location. If either is a symlink, check that you do not work in its target.
 
-Each run with `--apply` purges up to 50 sessions and says how many remain. Repeat it until none do.
+Each run with `--apply` says how many sessions remain. Repeat it until none do.
 
 ```bash
 signet repair background-sessions
@@ -236,9 +218,7 @@ If an update needs a migration while such a backup is waiting, the daemon refuse
 - If it finds corruption, writes are blocked and the backup is kept. Restore from a verified backup.
 - If it cannot finish, run the command again later.
 
-The command exits `0` only when the check passes.
-
-Other database work waits while the check runs, up to 15 minutes on a large database. With the daemon stopped, do not start it or run other `signet` commands until the check finishes. If the daemon exits during the check, run the command again.
+Other database work waits while the check runs, up to 15 minutes on a large database. With the daemon stopped, do not start it or run other `signet` commands until the check finishes.
 
 Run this command on the instance host, with `--local` if the CLI there targets a remote instance.
 
@@ -254,7 +234,7 @@ signet repair migration-verify
 | `signet update install` | Install the latest version through the daemon, then sync skills and hooks. |
 | `signet update status` | Show auto-update settings, the channel, and any version waiting for a restart. |
 | `signet update channel [stable\|nightly]` | Show or set the update channel. `latest` means `stable`, `next` means `nightly`. |
-| `signet update enable [-i, --interval <seconds>]` | Install updates in the background. The interval defaults to 21600 and must be 300 to 604800. |
+| `signet update enable [-i, --interval <seconds>]` | Install updates in the background. The interval defaults to 21600 (6 hours). |
 | `signet update disable` | Stop background installs. |
 
 After an install, run `signet daemon restart` to use the new version.

@@ -3,7 +3,7 @@ title: "Knowledge Architecture"
 description: "How Signet separates evidence from current knowledge, who writes the ontology, and how the graph shapes recall."
 ---
 
-Signet keeps what was said apart from what it currently holds to be true. Memories, transcripts, and source documents are evidence. The ontology is the structured knowledge built from that evidence: a graph of entities, facts about them, and links between them.
+Signet keeps what was said apart from what it currently holds to be true. Memories, transcripts, and source documents are evidence. The ontology is the structured knowledge built from that evidence: a graph of entities, facts about them, and links between them. Each agent has [its own graph](/knowledge-graph/#agent-scope).
 
 This page explains the model. For types, operations, and settings, see the [Knowledge Graph reference](/knowledge-graph/).
 
@@ -56,7 +56,3 @@ The graph is one source of recall candidates, next to keyword and vector search.
 At session start, Signet does the same for the current project and for pinned entities, and adds their constraints to the agent's context.
 
 See [Memory and recall](/memory/) for recall as a whole and [Traversal](/knowledge-graph/#traversal) for the settings.
-
-## Agent scope
-
-Each agent has its own graph. See [Agent scope](/knowledge-graph/#agent-scope).
