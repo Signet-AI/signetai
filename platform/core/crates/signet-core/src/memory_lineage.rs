@@ -76,10 +76,7 @@ fn check_version(rows: &crate::Rows, input: &MemoryVersion) -> Result<()> {
 
 fn erase_cold_rows(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> Result<ChangedRows> {
     let scope = permit.scope()?;
-    let actor = permit.principal();
-    if actor.is_none() {
-        return Err(Error::AuthorityChanged);
-    }
+    let actor = permit.principal().ok_or(Error::AuthorityChanged)?;
     let removed = tx.query(
         "DELETE FROM memories_cold WHERE memory_id=?1 AND agent_id=?2 AND project IS ?3 AND compartment_id IS ?4
           AND provenance_resolved=1 AND (COALESCE(json_extract(original_row_json,'$.visibility'),'global') IN ('global','project') OR ?5 OR author_user_id=?6)
@@ -88,7 +85,7 @@ fn erase_cold_rows(tx: &mut Tx<'_>, permit: &Permit, input: &MemoryVersion) -> R
         Params::Positional(&[
             input.id.as_str().into(), scope.agent_id.as_str().into(),
             scope.project.as_deref().map_or(Value::Null, Value::from), scope.compartment_id.map_or(Value::Null, Value::from),
-            i64::from(actor.is_some_and(crate::isolation_authorization::Authority::uses_agent_audience)).into(), actor.and_then(crate::isolation_authorization::Authority::user_id).into(),
+            i64::from(actor.uses_agent_audience()).into(), actor.user_id().into(),
             scope.session_key.as_deref().map_or(Value::Null, Value::from),
             i64::try_from(input.version).map_err(|_| Error::Invalid("Invalid memory version".into()))?.into(),
         ]),
