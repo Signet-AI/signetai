@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=6fcd1a5981fffcf64f1f91ab56860d676cedf077 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **Betrugswarnung: Signet hat keinen Token oder Coin.** Jeder Token oder Coin, der den Namen Signet trägt, hat nichts mit diesem Projekt zu tun. Kauf ihn nicht in dem Glauben, damit Signet zu unterstützen.
 
@@ -39,6 +39,8 @@ npm install -g signetai
 bun add -g signetai
 ```
 
+Unter npm 12 musst du das native Paket und sein Installationsskript erlauben: `npm install -g --allow-remote=all --allow-scripts=signetai signetai`.
+
 Unter Windows x64 führe das in PowerShell aus und öffne anschließend ein neues Fenster, damit der aktualisierte `PATH` greift:
 
 ```powershell
@@ -65,9 +67,9 @@ Unterstützte Plattformen: Linux x64/arm64, macOS x64/arm64, Windows x64 und [Do
 
 ## Wie es funktioniert
 
-**Quellen** bringen den Kontext, den du bereits hast, in Signet. Verbundene Quellen werden an Ort und Stelle indexiert und nie verändert. Dateien und Webseiten kommen über einen einmaligen Import hinzu (siehe [Unterstützte Quellen und Formate](#unterstützte-quellen-und-formate)). Importierte Agent-Transkripte behalten, wer was wann gesagt hat und woher es stammt. Ein unterbrochener Import wird fortgesetzt, ein erneuter Import desselben Transkripts erzeugt kein Duplikat, und du kannst Transkripte als JSONL wieder exportieren.
+**Quellen** bringen den Kontext, den du bereits hast, in Signet. Verbundene Quellen werden an Ort und Stelle indexiert und nie verändert. Dateien und Webseiten kommen über einen einmaligen Import hinzu (siehe [Unterstützte Quellen und Formate](#unterstützte-quellen-und-formate)). Importierte Agent-Transkripte behalten, wer was wann gesagt hat und woher es stammt, und du kannst sie als JSONL wieder exportieren.
 
-**Dreaming** hält das Wissen von Signet aktuell. Es liest neue Belege zusammen mit dem vorhandenen Wissen, verknüpft die gefundenen Personen, Projekte, Fakten und Beziehungen, markiert Widersprüche und schlägt Änderungen an Aussagen vor. Übernommene Änderungen zitieren ihre Belege, und die Belege selbst werden nie umgeschrieben. Eine zeitkritische Aussage, etwa eine Frist oder die aktuelle Rolle einer Person, kann ein Prüfdatum tragen, damit sie erneut geprüft wird. Das Dashboard zeigt jeden Dreaming-Durchlauf mit seinen vorgeschlagenen Änderungen und Tool-Aufrufen.
+**Dreaming** hält das Wissen von Signet aktuell. Es liest neue Belege zusammen mit dem vorhandenen Wissen, verknüpft die gefundenen Personen, Projekte, Fakten und Beziehungen, markiert Widersprüche und schlägt Änderungen an Aussagen vor. Übernommene Änderungen zitieren ihre Belege, und die Belege selbst werden nie umgeschrieben. Das Dashboard zeigt jeden Dreaming-Durchlauf mit seinen vorgeschlagenen Änderungen und Tool-Aufrufen.
 
 Mehr dazu: [Quellen](https://docs.signetai.sh/sources/) · [Datenportabilität](https://docs.signetai.sh/cli/data-portability/) · [Dreaming](https://docs.signetai.sh/pipeline/) · [Wissensgraph](https://docs.signetai.sh/knowledge-graph/) · [Architektur](https://docs.signetai.sh/architecture/)
 
@@ -77,7 +79,7 @@ Mehr dazu: [Quellen](https://docs.signetai.sh/sources/) · [Datenportabilität](
 |---|---|
 |Obsidian|Indexiert die Markdown-Notizen in einem oder mehreren Vaults und scannt sie bei Dateiänderungen erneut. Nur lesend.|
 |GitHub|Issues, Pull Requests, Discussions und ausgewählte Markdown-Dokumente, jeweils mit Kommentaren.|
-|Notion|Seiten und Datenbankeinträge, die mit einer Notion-Integration geteilt sind. Eine Synchronisierung überspringt unveränderte Seiten.|
+|Notion|Seiten und Datenbankeinträge, die mit einer Notion-Integration geteilt sind.|
 |Discord|Server-Kanäle und Threads über ein Bot-Token, eine laufende Bot-Gateway-Verbindung oder deinen lokalen Discord-Desktop-Cache.|
 |Webseiten|Einmaliger Import einer öffentlichen URL, extrahiert zu lesbarem Markdown mit Seiten-Metadaten.|
 
@@ -97,7 +99,7 @@ Mehr dazu: [Quellen](https://docs.signetai.sh/sources/) · [Datenportabilität](
 
 ## Harnesses
 
-Ein Harness ist die App oder Umgebung, in der dein Agent läuft. Signet verbindet sich über die eigenen Hooks, Plugins oder Erweiterungen des jeweiligen Harness. Wo ein Harness Lifecycle-Hooks hat, stellt Signet im Hintergrund Gedächtnis bereit, erfasst Transkripte und sendet Hook-Ereignisse, während du arbeitest – so fängst du beim Wechsel des Agenten nicht von vorn an. Gemini CLI verbindet sich nur über MCP, daher erreicht der Agent das Gedächtnis nur, wenn er ein Signet-Tool aufruft. Die Session- und Prompt-Hooks von Kimi Code schlagen derzeit fehl ([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
+Ein Harness ist die App oder Umgebung, in der dein Agent läuft. Signet verbindet sich über die eigenen Hooks, Plugins oder Erweiterungen des jeweiligen Harness. Wo ein Harness Lifecycle-Hooks hat, stellt Signet im Hintergrund Gedächtnis bereit, erfasst Transkripte und sendet Hook-Ereignisse, während du arbeitest – so fängst du beim Wechsel des Agenten nicht von vorn an. Gemini CLI verbindet sich nur über MCP, daher erreicht der Agent das Gedächtnis nur, wenn er ein Signet-Tool aufruft.
 
 |Harness|Integration|
 |---|---|
@@ -113,7 +115,7 @@ Ein Harness ist die App oder Umgebung, in der dein Agent läuft. Signet verbinde
 |[ForgeCode](https://forgecode.dev/)|Hooks + MCP|
 |[Muse Code](https://dev.meta.ai/docs/muse-code)|Hooks + MCP|
 
-Agenten können sich über Signet auch [gegenseitig Nachrichten schicken](https://docs.signetai.sh/hooks/#cross-agent-notifications). Nachrichten werden dauerhaft gespeichert und kommen zu Beginn der nächsten Sitzung oder des nächsten Prompts des Empfängers an.
+Agenten können sich über Signet auch [gegenseitig Nachrichten schicken](https://docs.signetai.sh/hooks/#cross-agent-notifications).
 
 Dein Harness fehlt? [Öffne ein Issue](https://github.com/Signet-AI/signetai/issues). Zur Einrichtung findest du die [Harness-Anleitungen](https://docs.signetai.sh/harnesses/).
 
@@ -134,13 +136,13 @@ signet desktop install
 - **Herkunft:** Abrufergebnisse tragen ihre Quelle, sodass ein Agent den ursprünglichen Beleg öffnen kann.
 - **Aussagen-Traces:** Du kannst fragen, warum Signet etwas glaubt, und bekommst den Verlauf der Aussage, konkurrierende Aussagen und Quellenpassagen – über die CLI, die API oder MCP.
 - **Agent-Scope:** Gedächtnis ist pro Agent abgegrenzt; siehe [Agent-Scope](https://docs.signetai.sh/knowledge-graph/#agent-scope).
-- **Secrets:** Secrets werden verschlüsselt gespeichert, mit dem Masterschlüssel im Keyring deines Betriebssystems. Auf einem Host ohne verfügbaren Keyring nutzt Signet stattdessen einen Kompatibilitätsschlüssel, und der Provider-Status meldet das als eingeschränkt (degraded). Sobald ein Store den Keyring nutzt, führt ein gesperrter oder fehlender Keyring zu einem Fehler, nicht zu einem Ausweichen. Nimm den Keyring in deinen Backup-Plan auf; siehe [Secrets](https://docs.signetai.sh/secrets/).
+- **Secrets:** Secrets werden verschlüsselt gespeichert, mit dem Masterschlüssel im Keyring deines Betriebssystems, sofern einer verfügbar ist. Nimm den Keyring in deinen Backup-Plan auf; siehe [Secrets](https://docs.signetai.sh/secrets/).
 - **Zugangsdaten:** Text, der einem bekannten Format für Zugangsdaten entspricht, etwa ein API-Schlüssel, wird in Abruf- und Kontextergebnissen unkenntlich gemacht.
-- **Schutzstatus:** `signet status --json` und die API melden die Schutznachweise für jeden Teil deines Workspace und ob eine Wiederherstellung geprüft wurde; siehe [Workspace v2](https://docs.signetai.sh/workspace-v2/).
+- **Schutzstatus:** siehe [Workspace v2](https://docs.signetai.sh/workspace-v2/), um zu prüfen, wie dein Workspace geschützt ist und ob eine Wiederherstellung verifiziert wurde.
 
 ## Telemetrie
 
-Telemetrie ist aus, bis du sie einschaltest. Setup und Dashboard fragen einmal; die CLI-Abfrage steht standardmäßig auf Nein. Wenn du zustimmst, sendet Signet anonyme Nutzungsdaten: Installations- und Versionszahlen, Feature- und Harness-Nutzung, Token- und Kostensummen pro Provider sowie Crash-Berichte. Nutzungsereignisse enthalten keine Gedächtnisinhalte, Prompts, Antworten oder Suchanfragen. Crash-Berichte enthalten die Fehlermeldung und Stack-Zeilen, aus denen Home-Pfade entfernt sind. Jedes Ereignis wird zusätzlich in ein Log in deinem Workspace geschrieben, sodass du genau nachlesen kannst, was gesendet wurde.
+Telemetrie ist aus, bis du sie einschaltest. Setup und Dashboard fragen einmal; die CLI-Abfrage steht standardmäßig auf Nein. Wenn du zustimmst, sendet Signet anonyme Nutzungsdaten: Installations- und Versionszahlen, Feature- und Harness-Nutzung, Token- und Kostensummen pro Provider sowie Crash-Berichte. Nutzungsereignisse enthalten keine Gedächtnisinhalte, Prompts, Antworten oder Suchanfragen. Crash-Berichte können die Fehlermeldung und den Stack enthalten, einschließlich lokaler Pfade und weiterer Texte aus dem Fehler. Der Daemon protokolliert seine Telemetrie-Ereignisse zusätzlich in deinem Workspace, sodass du sie nachlesen kannst.
 
 Das npm-Paket sendet bei der Installation einmal eine anonyme Installationszählung. Setze vor der Installation `SIGNET_TELEMETRY_OPTOUT=1`, um sie zu überspringen. Mit `signet telemetry off` lehnst du später ab. Siehe [Telemetrie](https://docs.signetai.sh/analytics/).
 

@@ -1,4 +1,4 @@
-<!-- readme-sync source=README.md blob=25fa88102970a928e9a3f2e616d333967997f006 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
+<!-- readme-sync source=README.md blob=6fcd1a5981fffcf64f1f91ab56860d676cedf077 Generated from README.md by scripts/sync-readme-translations.ts. Manual fixes are kept on later syncs. -->
 > [!CAUTION]
 > **사기 경고: Signet에는 토큰이나 코인이 없습니다.** Signet이라는 이름을 사용하는 모든 토큰과 코인은 이 프로젝트와 아무런 관련이 없습니다. Signet을 지원한다고 여기고 구매하지 마세요.
 
@@ -39,6 +39,8 @@ npm install -g signetai
 bun add -g signetai
 ```
 
+npm 12에서는 네이티브 패키지와 그 설치 스크립트를 허용해야 합니다: `npm install -g --allow-remote=all --allow-scripts=signetai signetai`.
+
 Windows x64에서는 PowerShell에서 다음을 실행한 뒤, 새 창을 열어 업데이트된 `PATH`를 적용하세요:
 
 ```powershell
@@ -65,9 +67,9 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 ## 작동 방식
 
-**소스**는 이미 갖고 있는 컨텍스트를 Signet으로 가져옵니다. 연결된 소스는 제자리에서 색인되며 수정되지 않습니다. 파일과 웹페이지는 일회성 가져오기로 추가됩니다([지원 소스 및 형식](#지원-소스-및-형식) 참고). 가져온 에이전트 대화 기록에는 누가 언제 무엇을 말했고 어디에서 왔는지가 보존됩니다. 중단된 가져오기는 이어서 진행되고, 같은 대화 기록을 다시 가져와도 중복되지 않으며, 대화 기록을 JSONL로 내보낼 수도 있습니다.
+**소스**는 이미 갖고 있는 컨텍스트를 Signet으로 가져옵니다. 연결된 소스는 제자리에서 색인되며 수정되지 않습니다. 파일과 웹페이지는 일회성 가져오기로 추가됩니다([지원 소스 및 형식](#지원-소스-및-형식) 참고). 가져온 에이전트 대화 기록에는 누가 언제 무엇을 말했고 어디에서 왔는지가 보존되며, JSONL로 다시 내보낼 수도 있습니다.
 
-**Dreaming**은 Signet이 아는 내용을 최신 상태로 유지합니다. 새 증거를 기존 지식과 함께 읽고, 찾아낸 인물, 프로젝트, 사실, 관계를 연결하고, 모순을 표시하고, 주장에 대한 변경을 제안합니다. 적용된 변경은 증거를 인용하며, 증거 자체는 절대 다시 쓰지 않습니다. 마감일이나 누군가의 현재 역할처럼 시간에 따라 바뀌는 주장에는 검토 날짜를 붙여 다시 확인되게 할 수 있습니다. 대시보드에서는 각 Dreaming 패스와 제안된 변경, 도구 호출을 볼 수 있습니다.
+**Dreaming**은 Signet이 아는 내용을 최신 상태로 유지합니다. 새 증거를 기존 지식과 함께 읽고, 찾아낸 인물, 프로젝트, 사실, 관계를 연결하고, 모순을 표시하고, 주장에 대한 변경을 제안합니다. 적용된 변경은 증거를 인용하며, 증거 자체는 절대 다시 쓰지 않습니다. 대시보드에서는 각 Dreaming 패스와 제안된 변경, 도구 호출을 볼 수 있습니다.
 
 더 알아보기: [소스](https://docs.signetai.sh/sources/) · [데이터 이식성](https://docs.signetai.sh/cli/data-portability/) · [Dreaming](https://docs.signetai.sh/pipeline/) · [지식 그래프](https://docs.signetai.sh/knowledge-graph/) · [아키텍처](https://docs.signetai.sh/architecture/)
 
@@ -77,7 +79,7 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 |---|---|
 |Obsidian|하나 이상의 볼트에 있는 Markdown 노트를 색인하고, 파일이 바뀌면 다시 스캔합니다. 읽기 전용입니다.|
 |GitHub|이슈, 풀 리퀘스트, 디스커션, 선택한 Markdown 문서와 그 댓글.|
-|Notion|Notion 통합과 공유된 페이지와 데이터베이스 항목. 동기화할 때 바뀌지 않은 페이지는 건너뜁니다.|
+|Notion|Notion 통합과 공유된 페이지와 데이터베이스 항목.|
 |Discord|봇 토큰, 상시 봇 게이트웨이 연결, 또는 로컬 Discord 데스크톱 캐시를 통한 서버 채널과 스레드.|
 |웹페이지|공개 URL을 한 번 가져와 페이지 메타데이터가 포함된 읽기 쉬운 Markdown으로 추출합니다.|
 
@@ -97,7 +99,7 @@ Install and fully configure Signet AI by following this guide exactly: https://s
 
 ## Harnesses
 
-Harness는 에이전트가 실행되는 앱 또는 환경입니다. Signet은 각 harness 고유의 훅, 플러그인, 확장을 통해 연결됩니다. 라이프사이클 훅이 있는 harness에서는 작업하는 동안 백그라운드에서 메모리를 공급하고, 대화 기록을 수집하고, 훅 이벤트를 보내므로 에이전트를 바꿔도 처음부터 다시 시작할 필요가 없습니다. Gemini CLI는 MCP로만 연결되므로, 에이전트는 Signet 도구를 호출할 때만 메모리에 접근합니다. Kimi Code의 세션 훅과 프롬프트 훅은 현재 실패합니다([#2350](https://github.com/Signet-AI/signetai/issues/2350)).
+Harness는 에이전트가 실행되는 앱 또는 환경입니다. Signet은 각 harness 고유의 훅, 플러그인, 확장을 통해 연결됩니다. 라이프사이클 훅이 있는 harness에서는 작업하는 동안 백그라운드에서 메모리를 공급하고, 대화 기록을 수집하고, 훅 이벤트를 보내므로 에이전트를 바꿔도 처음부터 다시 시작할 필요가 없습니다. Gemini CLI는 MCP로만 연결되므로, 에이전트는 Signet 도구를 호출할 때만 메모리에 접근합니다.
 
 |Harness|통합 방식|
 |---|---|
@@ -113,7 +115,7 @@ Harness는 에이전트가 실행되는 앱 또는 환경입니다. Signet은 �
 |[ForgeCode](https://forgecode.dev/)|Hooks + MCP|
 |[Muse Code](https://dev.meta.ai/docs/muse-code)|Hooks + MCP|
 
-에이전트는 Signet을 통해 [서로 메시지를 주고받을](https://docs.signetai.sh/hooks/#cross-agent-notifications) 수도 있습니다. 메시지는 영구적으로 저장되며, 받는 쪽의 다음 세션이나 프롬프트가 시작될 때 전달됩니다.
+에이전트는 Signet을 통해 [서로 메시지를 주고받을](https://docs.signetai.sh/hooks/#cross-agent-notifications) 수도 있습니다.
 
 사용 중인 harness가 목록에 없나요? [이슈를 열어주세요](https://github.com/Signet-AI/signetai/issues). 설정 방법은 [harness 가이드](https://docs.signetai.sh/harnesses/)를 참고하세요.
 
@@ -134,13 +136,13 @@ signet desktop install
 - **출처(Provenance):** 회상 결과에는 소스가 함께 붙어 있어 에이전트가 원본 증거를 열어 볼 수 있습니다.
 - **주장 추적(claim traces):** Signet이 왜 어떤 내용을 믿는지 물으면 CLI, API, MCP를 통해 주장의 이력, 경합하는 주장, 원본 구절을 확인할 수 있습니다.
 - **에이전트 범위:** 메모리는 에이전트별로 범위가 나뉩니다. [에이전트 범위](https://docs.signetai.sh/knowledge-graph/#agent-scope)를 참고하세요.
-- **시크릿:** 시크릿은 암호화되어 저장되며, 마스터 키는 OS 키링에 보관됩니다. 키링을 사용할 수 없는 호스트에서는 호환 키를 대신 사용하며, 공급자 상태는 이를 degraded로 보고합니다. 키링을 사용하는 저장소에서는 키링이 잠겨 있거나 없으면 대체하지 않고 오류가 됩니다. 키링을 백업 계획에 포함하세요. 자세한 내용은 [시크릿](https://docs.signetai.sh/secrets/) 문서를 참고하세요.
+- **시크릿:** 시크릿은 암호화되어 저장되며, 키링을 사용할 수 있는 경우 마스터 키는 OS 키링에 보관됩니다. 키링을 백업 계획에 포함하세요. 자세한 내용은 [시크릿](https://docs.signetai.sh/secrets/) 문서를 참고하세요.
 - **자격 증명:** API 키처럼 알려진 자격 증명 형식과 일치하는 텍스트는 회상 및 컨텍스트 결과에서 가려집니다.
-- **보호 상태:** `signet status --json`과 API는 워크스페이스 각 부분의 보호 근거와 복원이 검증되었는지를 보고합니다. [Workspace v2](https://docs.signetai.sh/workspace-v2/)를 참고하세요.
+- **보호 상태:** [Workspace v2](https://docs.signetai.sh/workspace-v2/)를 참고하면 워크스페이스가 어떻게 보호되고 있는지, 복원이 검증되었는지 확인할 수 있습니다.
 
 ## 텔레메트리
 
-텔레메트리는 직접 켜기 전까지 꺼져 있습니다. 설정과 대시보드에서 한 번 묻고, CLI 질문의 기본값은 "아니요"입니다. 동의하면 Signet은 익명 사용 데이터를 보냅니다. 설치 및 버전 수, 기능과 harness 사용 현황, 공급자별 토큰 및 비용 합계, 크래시 리포트입니다. 사용 이벤트에는 메모리 내용, 프롬프트, 응답, 검색어가 포함되지 않습니다. 크래시 리포트에는 홈 경로를 제거한 오류 메시지와 스택 줄이 포함됩니다. 모든 이벤트는 워크스페이스의 로그에도 기록되므로 무엇이 전송됐는지 정확히 확인할 수 있습니다.
+텔레메트리는 직접 켜기 전까지 꺼져 있습니다. 설정과 대시보드에서 한 번 묻고, CLI 질문의 기본값은 "아니요"입니다. 동의하면 Signet은 익명 사용 데이터를 보냅니다. 설치 및 버전 수, 기능과 harness 사용 현황, 공급자별 토큰 및 비용 합계, 크래시 리포트입니다. 사용 이벤트에는 메모리 내용, 프롬프트, 응답, 검색어가 포함되지 않습니다. 크래시 리포트에는 오류 메시지와 스택이 포함될 수 있으며, 여기에는 로컬 경로와 오류에서 나온 다른 텍스트도 들어 있습니다. 데몬은 자신의 텔레메트리 이벤트를 워크스페이스에도 기록하므로 직접 읽어볼 수 있습니다.
 
 npm 패키지는 설치할 때 익명 설치 카운트를 한 번 보냅니다. 건너뛰려면 설치 전에 `SIGNET_TELEMETRY_OPTOUT=1`을 설정하세요. 나중에 거부하려면 `signet telemetry off`를 실행하세요. 자세한 내용은 [텔레메트리](https://docs.signetai.sh/analytics/)를 참고하세요.
 
