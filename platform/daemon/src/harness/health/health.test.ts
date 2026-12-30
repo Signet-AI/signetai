@@ -2,7 +2,9 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
-import { runHarnessInspection, stopHarnessHealth } from "./health";
+import { attempt } from "@signet/core";
+import { HARNESS_INSTALLERS } from "../install/registry";
+import { enumerateHarnessConnectors, runHarnessInspection, stopHarnessHealth } from "./health";
 
 const request = (id: string) => ({ id, configured: true, lastSeen: null });
 
@@ -54,6 +56,121 @@ console.log("SIGNET_HEALTH_RESULT " + JSON.stringify(await inspectRegisteredConn
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+function running(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+	} catch {
+		return false;
+	}
+	if (process.platform !== "linux") return true;
+	const stat = attempt(() => readFileSync(`/proc/${pid}/stat`, "utf8"));
+	return stat !== undefined && stat[stat.lastIndexOf(")") + 2] !== "Z";
+}
+
+const lines = (path: string): number[] =>
+	existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map(Number) : [];
+
+const healthyStandIn = `
+const { id } = JSON.parse(process.env.SIGNET_HEALTH_INSPECTION);
+console.log("SIGNET_HEALTH_RESULT " + JSON.stringify({ id, health: { status: "healthy" } }));
+`;
+
+test.skipIf(process.platform === "win32")(
+	"listing and single checks together start a bounded number of processes and report every harness",
+	async () => {
+		const dir = mkdtempSync("/tmp/signet-health-limit-");
+		const executable = join(dir, "signet-stand-in");
+		const pids = join(dir, "pids");
+		const counts = join(dir, "counts");
+		const original = process.execPath;
+		writeFileSync(
+			executable,
+			`#!${original}
+const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n");
+const running = fs.readFileSync(${JSON.stringify(pids)}, "utf8").split("\\n").filter(Boolean).filter((pid) => {
+	try {
+		const stat = fs.readFileSync("/proc/" + pid + "/stat", "utf8");
+		return stat[stat.lastIndexOf(")") + 2] !== "Z";
+	} catch {
+		if (process.platform === "linux") return false;
+	}
+	try {
+		return process.kill(Number(pid), 0);
+	} catch {
+		return false;
+	}
+});
+fs.appendFileSync(${JSON.stringify(counts)}, running.length + "\\n");
+setTimeout(() => {${healthyStandIn}}, 300);
+`,
+			{ mode: 0o755 },
+		);
+		Object.defineProperty(process, "execPath", { value: executable, configurable: true, writable: true });
+		try {
+			const [list, single] = await Promise.all([
+				enumerateHarnessConnectors([]),
+				runHarnessInspection(request("single")),
+			]);
+			expect(list.map((entry) => entry.id)).toEqual(Object.keys(HARNESS_INSTALLERS));
+			expect([...list, single].map((entry) => entry.health.status)).toEqual(
+				Array.from({ length: list.length + 1 }, () => "healthy"),
+			);
+			expect(lines(counts)).toHaveLength(list.length + 1);
+			expect(Math.max(...lines(counts))).toBeLessThanOrEqual(2);
+			expect(lines(pids).filter(running)).toEqual([]);
+		} finally {
+			Object.defineProperty(process, "execPath", { value: original, configurable: true, writable: true });
+			rmSync(dir, { recursive: true, force: true });
+		}
+	},
+	30_000,
+);
+
+test.skipIf(process.platform === "win32")(
+	"many hung checks answer within one total limit and leave no descendant",
+	async () => {
+		const dir = mkdtempSync("/tmp/signet-health-turn-");
+		const entrypoint = join(dir, "worker.ts");
+		const pids = join(dir, "pids");
+		writeFileSync(
+			entrypoint,
+			`
+import { appendFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+const { id } = JSON.parse(process.env.SIGNET_HEALTH_INSPECTION);
+if (id.startsWith("hung")) {
+	const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });
+	appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n" + child.pid + "\\n");
+	setInterval(() => {}, 1000);
+} else {${healthyStandIn}}
+`,
+		);
+		const started = performance.now();
+		try {
+			const results = await Promise.all(
+				["hung-a", "hung-b", "hung-c", "hung-d", "hung-e", "hung-f"].map((id) =>
+					runHarnessInspection(request(id), { entrypoint }),
+				),
+			);
+			expect(performance.now() - started).toBeLessThan(12_000);
+			expect(lines(pids)).toHaveLength(8);
+			for (const entry of results.slice(0, 4)) expect(entry.health.message).toContain("timed out");
+			for (const entry of results.slice(4)) {
+				expect(entry.health.message).toContain("Not checked");
+				expect(entry.health.status).toBe("unknown");
+				expect(entry.inspectionStatus).toBe("unavailable");
+			}
+			expect((await runHarnessInspection(request("next"), { entrypoint })).health.status).toBe("healthy");
+			expect(lines(pids).filter(running)).toEqual([]);
+		} finally {
+			for (const pid of lines(pids).filter(running)) process.kill(pid, "SIGKILL");
+			rmSync(dir, { recursive: true, force: true });
+		}
+	},
+	30_000,
+);
 
 test("a blocked connector cannot block the parent event loop or suppress another result; timeout joins its child", async () => {
 	const dir = mkdtempSync("/tmp/signet-health-proof-");

@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnHidden as spawn } from "@signet/core";
 import { HARNESS_INSTALLERS, getHarnessLoader, type HarnessConnectorStatus } from "../install/registry";
+import { createConcurrencyAdmission } from "../../runtime/concurrency/admission";
+import { OWN_PROCESS_GROUP, ownProcessTree } from "../../runtime/process/tree";
 import { hasNativeRuntimeAssets } from "../../runtime/update/native-runtime-assets";
 
 export interface HarnessHealthRequest {
@@ -18,6 +20,11 @@ interface ActiveInspection {
 	waiters: number;
 }
 
+const HEALTH_PROCESS_LIMIT = 2;
+const HEALTH_QUEUE_WAIT_MS = 7_000;
+const HEALTH_CHECK_MS = 5_000;
+const HEALTH_ANSWER_MS = 9_000;
+const inspectionSlots = createConcurrencyAdmission(HEALTH_PROCESS_LIMIT, { maxWaitMs: HEALTH_QUEUE_WAIT_MS });
 const active = new Map<string, ActiveInspection>();
 let stopping = false;
 
@@ -48,7 +55,7 @@ function failed(request: HarnessHealthRequest, message: string): HarnessConnecto
 }
 export async function runHarnessInspection(
 	request: HarnessHealthRequest,
-	options: { signal?: AbortSignal; timeoutMs?: number; entrypoint?: string } = {},
+	options: InspectionOptions = {},
 ): Promise<HarnessConnectorStatus> {
 	let running = active.get(request.id);
 	while (running?.finished) {
@@ -59,30 +66,82 @@ export async function runHarnessInspection(
 	return waitForInspection(request, running ?? startInspection(request, options), options.signal);
 }
 
-function startInspection(
+interface InspectionOptions {
+	readonly signal?: AbortSignal;
+	readonly timeoutMs?: number;
+	readonly entrypoint?: string;
+}
+
+function startInspection(request: HarnessHealthRequest, options: InspectionOptions): ActiveInspection {
+	const abandoned = new AbortController();
+	const requestedAt = performance.now();
+	const inspection: ActiveInspection = {
+		cancel: () => {
+			inspection.finished = true;
+			abandoned.abort();
+		},
+		closed: Promise.resolve()
+			.then(async () => {
+				const release = await inspectionSlots.acquire("health", abandoned.signal);
+				if (typeof release !== "function")
+					return failed(
+						request,
+						abandoned.signal.aborted
+							? "Health inspection cancelled."
+							: "Not checked: other harness health inspections were still running.",
+					);
+				try {
+					if (abandoned.signal.aborted) return failed(request, "Health inspection cancelled.");
+					const remainingMs = HEALTH_ANSWER_MS - (performance.now() - requestedAt);
+					const timeoutMs = options.timeoutMs ?? Math.min(HEALTH_CHECK_MS, remainingMs);
+					return await inspectInChild(request, { ...options, timeoutMs }, abandoned.signal, () => {
+						inspection.finished = true;
+					});
+				} finally {
+					release();
+				}
+			})
+			.finally(() => {
+				if (active.get(request.id) === inspection) active.delete(request.id);
+			}),
+		finished: false,
+		waiters: 0,
+	};
+	active.set(request.id, inspection);
+	return inspection;
+}
+
+function inspectInChild(
 	request: HarnessHealthRequest,
-	options: { timeoutMs?: number; entrypoint?: string },
-): ActiveInspection {
-	let cancel = () => {};
-	const closed = new Promise<HarnessConnectorStatus>((resolve) => {
+	options: InspectionOptions & { readonly timeoutMs: number },
+	abandoned: AbortSignal,
+	finishing: () => void,
+): Promise<HarnessConnectorStatus> {
+	return new Promise<HarnessConnectorStatus>((resolve) => {
 		const child = spawn(
 			process.execPath,
 			hasNativeRuntimeAssets() && !options.entrypoint ? [] : [options.entrypoint ?? workerPath()],
 			{
+				...OWN_PROCESS_GROUP,
 				env: { ...process.env, SIGNET_HEALTH_INSPECTION: JSON.stringify(request) },
 				stdio: ["ignore", "pipe", "ignore"],
 			},
 		);
+		const tree = ownProcessTree(child);
+		const gone = async (): Promise<void> => {
+			while (!(await tree.end(0))) {}
+		};
 		let result: HarnessConnectorStatus | undefined;
 		const finish = (status: HarnessConnectorStatus) => {
 			if (result) return;
 			result = status;
-			inspection.finished = true;
+			finishing();
 			clearTimeout(timer);
-			child.kill("SIGKILL");
+			void gone();
 		};
-		cancel = () => finish(failed(request, "Health inspection cancelled."));
-		const timer = setTimeout(() => finish(failed(request, "Health inspection timed out.")), options.timeoutMs ?? 5000);
+		const cancel = () => finish(failed(request, "Health inspection cancelled."));
+		abandoned.addEventListener("abort", cancel, { once: true });
+		const timer = setTimeout(() => finish(failed(request, "Health inspection timed out.")), options.timeoutMs);
 		let output = "";
 		child.stdout?.setEncoding("utf8");
 		child.stdout?.on("data", (chunk: string) => {
@@ -101,13 +160,12 @@ function startInspection(
 		child.once("error", (error: Error) => finish(failed(request, `Health inspection failed: ${error.message}`)));
 		child.once("close", (code) => {
 			clearTimeout(timer);
-			if (active.get(request.id) === inspection) active.delete(request.id);
-			resolve(result ?? failed(request, `Health process exited before reporting a result (${code}).`));
+			abandoned.removeEventListener("abort", cancel);
+			void gone().then(() =>
+				resolve(result ?? failed(request, `Health process exited before reporting a result (${code}).`)),
+			);
 		});
 	});
-	const inspection: ActiveInspection = { cancel, closed, finished: false, waiters: 0 };
-	active.set(request.id, inspection);
-	return inspection;
 }
 
 function waitForInspection(
