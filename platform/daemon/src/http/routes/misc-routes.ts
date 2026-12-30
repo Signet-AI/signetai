@@ -2,9 +2,9 @@ import { atomicFileWrite } from "@signet/core/private-state";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { resolveAgentMemoryPolicy } from "@signet/core";
-import type { Hono } from "hono";
+import type { Env, Hono, MiddlewareHandler } from "hono";
 import { invalidateAgentScopeCache } from "../../agents/identity/agent-id.js";
-import { purgeAndRemoveAgent } from "../../agents/identity/purge.js";
+import { purgeAndRemoveAgent, readAgentPurge, scheduleAgentPurge } from "../../agents/identity/purge.js";
 import { archiveAndRemoveAgent, retiredAgentPurgeTarget } from "../../agents/identity/removal.js";
 import { hintConfigRetry } from "../../auth/identity-middleware";
 import { IdentityError } from "../../auth/organization-store";
@@ -266,7 +266,31 @@ export function registerMiscRoutes(app: Hono): void {
 		}
 	});
 
-	app.get("/api/agents/:name", async (c) => {
+	const purgeStatus: MiddlewareHandler<Env, "/api/agents/:name"> = async (c, next) => {
+		const jobId = c.req.query("purgeJob");
+		if (jobId === undefined) return next();
+		const name = c.req.param("name");
+		const denied = await requirePermission("admin", authConfig)(c, () => Promise.resolve());
+		if (denied) return denied;
+		const p = c.get("principal");
+		if (p?.kind !== "local" || p.boundAgentId !== null || p.allowedProjects !== null)
+			return c.json({ error: "Purge status requires an unscoped local administrator" }, 403);
+		const scoped = resolveScopedAgentId(c, name);
+		if (scoped.error || scoped.agentId !== name || c.get("auth")?.claims?.scope.project)
+			return c.json({ error: "Purge status requires an unscoped local administrator" }, 403);
+		if (!/^job_[a-f0-9]{32}$/.test(jobId)) return c.json({ error: "Invalid purge job id" }, 400);
+		c.header("Cache-Control", "no-store");
+		try {
+			const status = await readAgentPurge(p, name, jobId);
+			if (!status) return c.json({ error: "Purge job not found" }, 404);
+			return c.json({ jobId, phase: status.phase, error: status.error, rows: status.rows });
+		} catch (error) {
+			logger.warn("api", "Agent purge status unavailable", { jobId, error: String(error) });
+			return c.json({ error: "Purge status unavailable" }, 503);
+		}
+	};
+
+	app.get("/api/agents/:name", purgeStatus, async (c) => {
 		const name = c.req.param("name");
 		let agent: AgentRow | undefined;
 		try {
@@ -437,6 +461,18 @@ export function registerMiscRoutes(app: Hono): void {
 		}
 		let result: Awaited<ReturnType<typeof archiveAndRemoveAgent>>;
 		try {
+			if (purge && p.kind === "local" && c.req.header("prefer") === "respond-async") {
+				const { jobId } = await scheduleAgentPurge(p, target.id);
+				void pruneAgentRosterProjection(AGENTS_DIR, [name]).catch((error: unknown) => {
+					logger.warn("api", "Agent roster reconciliation will retry at startup", {
+						agentId: target.id,
+						error: String(error),
+					});
+				});
+				c.header("Preference-Applied", "respond-async");
+				c.header("Location", `/api/agents/${encodeURIComponent(target.id)}?purgeJob=${encodeURIComponent(jobId)}`);
+				return c.json({ jobId, agentId: target.id }, 202);
+			}
 			result = purge ? await purgeAndRemoveAgent(p, target.id) : await archiveAndRemoveAgent(p, target.id);
 		} catch (error) {
 			if (error instanceof IdentityError) return c.json({ error: error.message, reason: error.reason }, error.status);
