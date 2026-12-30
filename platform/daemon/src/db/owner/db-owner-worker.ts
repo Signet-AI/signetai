@@ -33,7 +33,7 @@ import {
 } from "@signet/core-binding";
 import { DbOwnerEpochRetiredError, DbOwnerError } from "./errors";
 
-import { resolveWriteCompartmentParameterInTx } from "./helpers";
+import { deleteEmbeddingsInTx, resolveWriteCompartmentParameterInTx, vectorToBlob } from "./helpers";
 import { dirname, resolve } from "node:path";
 import {
 	attempt as attemptOrUndefined,
@@ -41,7 +41,6 @@ import {
 	TransactionRollbackError,
 	transactionActive,
 	withWritePrincipal,
-	deleteCompartmentVectors,
 	activeVectorProjectionTable,
 	resolveSqliteJournalConfig,
 	requireReadScope,
@@ -53,8 +52,7 @@ import {
 	hasPendingFtsAdmissionRepair,
 	repairFtsAdmissionStepInTx,
 } from "@signet/core";
-import type { ReadDb, WriteDb } from "./accessor";
-import { vectorToBlob } from "./helpers";
+import { type ReadDb, readVecEmbeddingDimensions, type WriteDb } from "./accessor";
 import type {
 	DbOwnerCommand,
 	DbOwnerEvent,
@@ -714,12 +712,15 @@ export function runDbOwnerWorker(): void {
 		embeddingProjection?: import("../../embeddings/vectors/projection").EmbeddingProjectionRequest,
 		vectorShardSwap?: import("./protocol").DbOwnerVectorShardSwap,
 		embeddingModelPromotion?: EmbeddingModelPromotion,
+		embeddingDeletes: readonly string[] = [],
 	): readonly unknown[] {
 		if (embeddingProjection?.repair && embeddingProjection.ftsBase === undefined)
 			throw new Error("Vector admission repair requires a standalone owner operation");
-		if (statements.length === 0) throw new Error("DB owner batch must contain at least one statement");
+		if (statements.length === 0 && embeddingDeletes.length === 0)
+			throw new Error("DB owner batch must contain at least one statement");
 		db.exec("BEGIN IMMEDIATE");
 		try {
+			deleteEmbeddingsInTx(db, embeddingDeletes);
 			const results: unknown[] = [];
 			for (const statement of statements) {
 				if (statement.result !== "run") throw new Error("DB owner batches only support run statements");
@@ -1145,8 +1146,7 @@ export function runDbOwnerWorker(): void {
 		const vecSchema = database
 			.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
 			.get(vecTable) as { sql?: string } | null;
-		const vecAvailable = vecSchema !== null;
-		const vecDimensions = vecSchema?.sql?.match(/float\\s*\\[\\s*(\\d+)\\s*\\]/i)?.[1];
+		const vecDimensions = readVecEmbeddingDimensions(vecSchema?.sql);
 		const currentHashes = new Set<string>();
 		let embedded = 0;
 		let skipped = 0;
@@ -1197,10 +1197,7 @@ export function runDbOwnerWorker(): void {
 			}
 			database.exec("BEGIN IMMEDIATE");
 			try {
-				if (existing !== null) {
-					if (vecAvailable) deleteCompartmentVectors(database, [existing.id]);
-					database.prepare("DELETE FROM embeddings WHERE id = ?").run(existing.id);
-				}
+				if (existing !== null) deleteEmbeddingsInTx(database, [existing.id]);
 				database
 					.prepare(
 						`INSERT INTO embeddings
@@ -1222,7 +1219,7 @@ export function runDbOwnerWorker(): void {
 						input.agentId,
 						compartmentForWrite(db, { agentId: input.agentId, sourceId: chunk.id }),
 					);
-				if (vecAvailable && vecDimensions === String(vector.length)) {
+				if (vecDimensions === vector.length) {
 					for (const stored of database.prepare("SELECT id FROM embeddings WHERE id=?").all(embeddingId))
 						if (typeof stored === "object" && stored !== null && "id" in stored && typeof stored.id === "string")
 							syncEmbeddingCompartment(db, "embeddings", stored.id, vecTable);
@@ -1245,11 +1242,10 @@ export function runDbOwnerWorker(): void {
 			content_hash: string;
 			source_type: string;
 		}>;
-		for (const row of stale) {
-			if (row.source_type === "obsidian_chunk" || currentHashes.has(row.content_hash)) continue;
-			if (vecAvailable) database.prepare(`DELETE FROM ${vecTable} WHERE id = ?`).run(row.id);
-			database.prepare("DELETE FROM embeddings WHERE id = ?").run(row.id);
-		}
+		const staleIds = stale
+			.filter((row) => row.source_type !== "obsidian_chunk" && !currentHashes.has(row.content_hash))
+			.map((row) => row.id);
+		if (staleIds.length > 0) withBusyRetry(() => deleteEmbeddingsInTx(database, staleIds), context);
 		return { embedded, skipped, providerUnavailable: false };
 	}
 
@@ -1936,6 +1932,7 @@ export function runDbOwnerWorker(): void {
 				job.request.embeddingProjection,
 				job.request.vectorShardSwap,
 				job.request.embeddingModelPromotion,
+				job.request.embeddingDeletes,
 			);
 		if (job.request.kind === "source_snapshot_import") return executeSourceSnapshotImport(job.request, context);
 		if (job.request.kind === "vector_repair") return executeVectorRepair(job.request, context);

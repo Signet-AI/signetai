@@ -71,6 +71,7 @@ interface SourceEmbeddingFailureState {
 }
 
 const SOURCE_EMBEDDING_POLL_MS = 10_000;
+const SOURCE_EMBEDDING_DELETE_PAGE = 500;
 const sourceEmbeddingFailures = new Map<string, SourceEmbeddingFailureState>();
 
 export function resetObsidianSourceEmbeddingBackoff(): void {
@@ -142,7 +143,6 @@ export async function indexObsidianSourceEmbeddingsViaOwner(
 			retryAfterMs: failureState.retryAt - Date.now(),
 		};
 	const vecTable = await ownerVecTable(input.signal);
-	const vecAvailable = vecTable !== null;
 	const vecDimensions = vecTable !== null ? await ownerVecDimensions(vecTable, input.signal) : null;
 	const currentHashes = new Set<string>();
 	let embedded = 0;
@@ -196,10 +196,6 @@ export async function indexObsidianSourceEmbeddingsViaOwner(
 			continue;
 		}
 		const statements = [] as Array<ReturnType<typeof ownerStatement>>;
-		if (existing && vecAvailable && existing.content_hash !== contentHash)
-			statements.push(ownerStatement(`DELETE FROM ${vecTable} WHERE id = ?`, [existing.id]));
-		if (existing && existing.content_hash !== contentHash)
-			statements.push(ownerStatement("DELETE FROM embeddings WHERE id = ?", [existing.id]));
 		statements.push(
 			ownerStatement(
 				`INSERT INTO embeddings
@@ -229,7 +225,8 @@ export async function indexObsidianSourceEmbeddingsViaOwner(
 			workloadClass: "maintenance",
 			estimatedWorkUnits: statements.length,
 			signal: input.signal,
-			...(vecAvailable && vecDimensions === vector.length
+			embeddingDeletes: existing ? [existing.id] : [],
+			...(vecTable !== null && vecDimensions === vector.length
 				? { embeddingProjection: { store: "embeddings", projection: vecTable, ids: [embeddingId] } }
 				: {}),
 		});
@@ -272,23 +269,14 @@ export async function indexObsidianSourceEmbeddingsViaOwner(
 							input.checkpoint.complete ? 1 : 0,
 						],
 					);
-		if (staleIds.length > 0 || checkpointStatement !== null) {
-			const statements = [
-				...(vecAvailable
-					? [ownerStatement(`DELETE FROM ${vecTable} WHERE id IN (${staleIds.map(() => "?").join(", ")})`, staleIds)]
-					: []),
-				...(staleIds.length > 0
-					? [ownerStatement(`DELETE FROM embeddings WHERE id IN (${staleIds.map(() => "?").join(", ")})`, staleIds)]
-					: []),
-				...(checkpointStatement === null ? [] : [checkpointStatement]),
-			];
-			await dbOwnerBatch(statements, {
-				operation: "sources.embeddings.owner.stale.delete",
+		await deleteSourceEmbeddings(staleIds, "sources.embeddings.owner.stale.delete", input.signal);
+		if (checkpointStatement !== null)
+			await dbOwnerBatch([checkpointStatement], {
+				operation: "sources.embeddings.owner.checkpoint",
 				lane: "write",
 				workloadClass: "maintenance",
 				signal: input.signal,
 			});
-		}
 	}
 	return providerUnavailable
 		? {
@@ -330,19 +318,27 @@ async function purgeObsidianSourceEmbeddingsByPrefixViaOwner(
 		),
 		{ operation: "sources.embeddings.owner.purge.read", lane: "read", signal },
 	);
-	if (rows.length === 0) return 0;
-	const ids = rows.map((row) => row.id);
-	const vec = await ownerVecTable(signal);
-	await dbOwnerBatch(
-		[
-			...(vec !== null
-				? [ownerStatement(`DELETE FROM ${vec} WHERE id IN (${ids.map(() => "?").join(", ")})`, ids)]
-				: []),
-			ownerStatement(`DELETE FROM embeddings WHERE id IN (${ids.map(() => "?").join(", ")})`, ids),
-		],
-		{ operation: "sources.embeddings.owner.purge.write", lane: "write", workloadClass: "maintenance", signal },
+	await deleteSourceEmbeddings(
+		rows.map((row) => row.id),
+		"sources.embeddings.owner.purge.write",
+		signal,
 	);
-	return ids.length;
+	return rows.length;
+}
+
+async function deleteSourceEmbeddings(ids: readonly string[], operation: string, signal?: AbortSignal): Promise<void> {
+	for (let start = 0; start < ids.length; start += SOURCE_EMBEDDING_DELETE_PAGE) {
+		signal?.throwIfAborted();
+		const embeddingDeletes = ids.slice(start, start + SOURCE_EMBEDDING_DELETE_PAGE);
+		await dbOwnerBatch([], {
+			operation,
+			lane: "write",
+			workloadClass: "maintenance",
+			estimatedWorkUnits: embeddingDeletes.length,
+			signal,
+			embeddingDeletes,
+		});
+	}
 }
 
 interface OwnerEmbeddingStateRow {
