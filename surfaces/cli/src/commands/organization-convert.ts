@@ -27,7 +27,7 @@ import {
 import { connectorRegistryKey } from "@signet/connector-base";
 import { sameWorkspace } from "../lib/host-target.js";
 import { cliTransportContext, resolveCliTarget } from "../lib/organization-target.js";
-import { createCliNodeTransport } from "../lib/socket-transport.js";
+import { createCliNodeTransport, selectLocalSocket } from "../lib/socket-transport.js";
 import { readPasswordFromStdin } from "../lib/stdin-secret.js";
 import { saveSnapshotProtection } from "../lib/workspace-protection.js";
 import { reportCommandError } from "./auth.js";
@@ -181,15 +181,6 @@ async function configuredHarnesses(workspace: string): Promise<string[]> {
 		: [];
 }
 
-async function socketTransport(workspace: string, token?: string): Promise<NodeTransport> {
-	const target = await resolveCliTarget({ local: true });
-	return createCliNodeTransport(target, cliTransportContext(target, workspace), {
-		timeoutMs: 300_000,
-		retries: 0,
-		...(token ? { headers: { "x-signet-conversion-token": token } } : {}),
-	});
-}
-
 function interactive(options: ConvertOptions): boolean {
 	return !options.nonInteractive && process.stdin.isTTY === true;
 }
@@ -314,7 +305,52 @@ async function removeCredentials(workspace: string, state: ClientState, env: Nod
 	await rm(statePath(workspace), { force: true });
 }
 
+type ConversionHost = Pick<NodeTransport, "get" | "post">;
+
+async function connectHost(workspace: string) {
+	const target = await resolveCliTarget({ local: true });
+	const context = cliTransportContext(target, workspace);
+	const socket = await selectLocalSocket(context.workspace, context.local, context.socket);
+	const open = (control?: string): NodeTransport =>
+		createCliNodeTransport(
+			target,
+			{ ...context, socket: socket ?? false },
+			{
+				timeoutMs: 300_000,
+				retries: 0,
+				...(control ? { headers: { "x-signet-conversion-token": control } } : {}),
+			},
+		);
+	const url = await workspaceDaemonUrl(open(), workspace);
+	const verify = async (): Promise<void> => {
+		try {
+			await workspaceDaemonUrl(open(), workspace);
+		} catch (error) {
+			if (error instanceof SignetError && error.code === "wrong_daemon") throw error;
+			throw new SignetError(
+				`Could not verify the daemon for ${workspace}: ${error instanceof Error ? error.message : String(error)}. Check the conversion with --status and the same options, then run the same command again.`,
+				"daemon_check_failed",
+			);
+		}
+	};
+	const host = (control?: string): ConversionHost => {
+		const client = open(control);
+		return {
+			get: async <T>(path: string) => {
+				await verify();
+				return client.get<T>(path);
+			},
+			post: async <T>(path: string, body?: unknown) => {
+				await verify();
+				return client.post<T>(path, body);
+			},
+		};
+	};
+	return { url, host };
+}
+
 async function waitForLabeling(
+	connect: (token?: string) => ConversionHost,
 	workspace: string,
 	jobId: string,
 	options: ConvertOptions,
@@ -323,8 +359,11 @@ async function waitForLabeling(
 	const print = deps.print ?? console.log;
 	let last = "";
 	for (;;) {
-		const client = await socketTransport(workspace, (await readState(workspace))?.controlToken);
-		const view = await attemptAsync(() => client.get<ConversionView>(`/api/org/convert/${encodeURIComponent(jobId)}`));
+		const client = connect((await readState(workspace))?.controlToken);
+		const view = await client.get<ConversionView>(`/api/org/convert/${encodeURIComponent(jobId)}`).catch((error) => {
+			if (error instanceof SignetError && ["daemon_check_failed", "wrong_daemon"].includes(error.code)) throw error;
+			return null;
+		});
 		if (!view) return null;
 		const settled = view.phase === "complete" || view.labeling.done || (view.labeling.failed ?? 0) > 0;
 		if (!options.json) {
@@ -359,8 +398,9 @@ export async function convertWorkspace(options: ConvertOptions, deps: ConvertDep
 	const print = deps.print ?? console.log;
 	const workspace = options.path ?? resolveWorkspacePath().path;
 	const state = await readState(workspace);
-	const host = await socketTransport(workspace, state?.controlToken);
-	const url = await workspaceDaemonUrl(host, workspace);
+	const connection = await connectHost(workspace);
+	const url = connection.url;
+	const host = connection.host(state?.controlToken);
 	const current = (await host.get<{ conversion: ConversionView | null }>("/api/org/convert")).conversion;
 	if (options.status) {
 		if (!options.json) {
@@ -401,7 +441,7 @@ export async function convertWorkspace(options: ConvertOptions, deps: ConvertDep
 			print(
 				`Retrying ${rearmed} labeling job${rearmed === 1 ? "" : "s"} that failed (${current.labeling.errors?.join(", ") || "see signet logs"}).`,
 			);
-		const settled = await waitForLabeling(workspace, current.jobId, options, deps);
+		const settled = await waitForLabeling(connection.host, workspace, current.jobId, options, deps);
 		return { ...(settled ?? status), ...(retried ? { rearmed } : {}) };
 	}
 	let jobId: string;
@@ -453,7 +493,7 @@ export async function convertWorkspace(options: ConvertOptions, deps: ConvertDep
 			if (!revoked) print("Could not revoke the unstored credentials; rerun signet org convert to recover.");
 			throw error;
 		}
-		const control = await socketTransport(workspace, result.controlToken);
+		const control = connection.host(result.controlToken);
 		await control.post(`/api/org/convert/${encodeURIComponent(jobId)}/ack`, {
 			keyIds: stored.keyIds,
 			sessionStored: stored.sessionStored,
@@ -471,13 +511,13 @@ export async function convertWorkspace(options: ConvertOptions, deps: ConvertDep
 			);
 		phase = "credentials_stored";
 	}
-	const control = await socketTransport(workspace, (await readState(workspace))?.controlToken);
+	const control = connection.host((await readState(workspace))?.controlToken);
 	if (phase === "credentials_stored" || phase === "files_relocated" || phase === "cutover") {
 		if (!options.json) print("Switching Signet to organization mode…");
 		await control.post(`/api/org/convert/${encodeURIComponent(jobId)}/cutover`, {});
 	}
 	if (!options.json) print("This Signet is now an organization. Your existing memory is private to you.");
-	const status = await waitForLabeling(workspace, jobId, options, deps);
+	const status = await waitForLabeling(connection.host, workspace, jobId, options, deps);
 	if (!options.json && status) printModeSwitch(status, print);
 	return status ?? { jobId, phase: "cutover" };
 }

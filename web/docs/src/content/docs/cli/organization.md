@@ -82,6 +82,8 @@ signet org convert --revert
 
 If the command is interrupted or labeling fails, run it again to continue.
 
+The command picks the private socket or the TCP port when it starts and keeps it. Before each request it checks that the daemon there still serves this workspace. If that check fails, the command stops and says why; it does not try the other connection. Check the state with `--status` and the same options, then run the same command again.
+
 Harness names for `--harness`: `claude-code`, `codex`, `opencode`, `pi`, `oh-my-pi`, `hermes`, `openclaw`, `kimi`, `muse-code`, `forge`, `gemini`.
 
 ## `signet org password reset`
@@ -99,7 +101,7 @@ printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
 | `--json` | Print the result as JSON. |
 
 - Run it on the host as your OS user. It needs the [private socket](#private-host-socket).
-- It works only while yours is the only account. Otherwise, use [password reset by email](/organization/people/#password-reset-by-email) if available.
+- It works only while yours is the only account. Otherwise, use [password reset by email](/organization/people/#password-reset-by-email). An administrator can set it up under **Settings → Email**.
 - It signs out all of your sessions. API and connector keys keep working.
 
 ## `signet org users`
@@ -403,6 +405,8 @@ printf '%s' "$SECRET" | signet auth sso set --issuer https://id.example.com --cl
 | `--allowed-domain <domain>` | Email domain that may sign in with SSO; its people can join without an invitation. Repeatable. Replaces the current list. |
 
 Settings you do not pass keep their value. See [Single sign-on](/organization/people/#single-sign-on) for the full setup.
+
+A piped SMTP password, client secret, or Bitwarden session token keeps its spaces. Only line endings at the end and a byte order mark at the start are removed.
 
 ## Troubleshooting
 
