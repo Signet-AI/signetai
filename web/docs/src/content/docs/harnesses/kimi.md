@@ -20,20 +20,15 @@ signet connect kimi
 
 ### Kimi home
 
-Kimi Code CLI keeps its data in `~/.kimi-code`, or in [`KIMI_CODE_HOME`](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html). The older Kimi CLI uses `~/.kimi`, or [`KIMI_SHARE_DIR`](https://moonshotai.github.io/kimi-cli/en/configuration/env-vars.html). The connector picks the home in this order:
+Kimi Code uses `~/.kimi-code`, or [`KIMI_CODE_HOME`](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html). The older Kimi CLI uses `~/.kimi`, or [`KIMI_SHARE_DIR`](https://moonshotai.github.io/kimi-cli/en/configuration/env-vars.html). Signet uses the variable when one is set (`KIMI_SHARE_DIR` wins over `KIMI_CODE_HOME`), otherwise the folder that exists.
 
-1. `KIMI_SHARE_DIR`, then `KIMI_CODE_HOME`, if set. Unset `KIMI_SHARE_DIR` to connect Kimi Code CLI.
-2. The only one of `~/.kimi-code` and `~/.kimi` that exists.
-3. When both exist, the one that has Signet connected.
-4. `~/.kimi-code` if neither exists.
-
-If both exist and both or neither have Signet, `signet connect kimi` and `signet disconnect kimi` ask which client you mean. Without a terminal, and from `signet setup` or the dashboard, they change nothing and name both paths. A `~/.kimi` that links to `~/.kimi-code` counts as the same home. Set one of the variables:
+If both folders exist, Signet uses the one that is already connected. If neither or both are, `signet connect kimi` and `signet disconnect kimi` ask which client you mean. To choose without the prompt, set the variable for that command:
 
 ```bash
 KIMI_CODE_HOME="$HOME/.kimi-code" signet connect kimi
 ```
 
-One command changes one home, and the variable counts for that command only. To connect the other client too, or to disconnect a home outside the two default folders, run the command with its variable. Signet keeps one saved connection for Kimi, shared by both homes: if both are connected and you disconnect one, connect the other one again.
+To connect both clients, run the command once for each, with its variable. They share one saved connection, so after you disconnect one, connect the other again.
 
 ### Files
 
@@ -91,6 +86,8 @@ Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill links it
 ## Troubleshooting
 
 **Connect or disconnect fails and names `config.toml`.** Signet cannot update its hooks there without changing your settings. Fix the `hooks` entries in that file and run the command again.
+
+**Connect fails with "Cannot tell which Kimi client you mean".** Both folders exist, and setup, the dashboard, and scripts cannot ask. Run `signet connect kimi` in a terminal, or set the variable for the right [Kimi home](#kimi-home).
 
 **Kimi shows no Signet hooks or tools.** They might be in the wrong Kimi home. Disconnect, then connect again with the variable for the right [Kimi home](#kimi-home).
 

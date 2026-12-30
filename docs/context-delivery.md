@@ -48,15 +48,15 @@ Owner: `platform/daemon/src/dreaming/head/owner.ts` (`inspect`), `platform/daemo
 
 Injecting a cross-agent message into a model's context does not prove the recipient acted on it, so delivery never acknowledges or deletes a message. A wake is a delivery attempt and never acknowledges either. Unacknowledged messages keep appearing at compatible hooks until the recipient acknowledges them.
 
+Owner: `platform/daemon/src/agents/cross-agent/messages.ts`, `platform/daemon/src/agents/cross-agent/wake.ts`.
+
 ## A host's message queue is not delivery
 
-Harnesses accept an injected message while a turn runs and hold it until the turn ends, which can take hours. A connector must not hand a busy session's message to that queue: it delivers at the next tool boundary and injects only between turns. The Hermes provider also takes a message back when Hermes ran another prompt first or when the tool result that carried it was cut, because an accepted injection says nothing about whether the model saw it.
+A harness can accept an injected message while a turn runs and hold it until the turn ends, which can take hours. A connector must not hand a busy session's message to such a queue: it delivers at the next tool boundary. An accepted injection does not show that the model saw the message, so the Hermes provider takes it back when the prompt or tool result that reached the model does not contain it.
 
 A session key can also outlive its session. Hermes replaces the key when it compresses a conversation, and a killed process never reports its end, so a send to either would succeed with nobody listening. The connector names the key it replaced (`continuesSessionKey`), and a client that polls for its whole life says so (`persistent`), so silence means it is gone.
 
 Owner: `integrations/hermes-agent/connector/hermes-plugin/__init__.py` (`_PeerMailbox`), `platform/daemon/src/agents/cross-agent/messages.ts` (`continueAgentSession`, `prunePresence`).
-
-Owner: `platform/daemon/src/agents/cross-agent/messages.ts`, `platform/daemon/src/agents/cross-agent/wake.ts`.
 
 ## Harness sub-agent IDs are lineage, not identity
 

@@ -158,14 +158,15 @@ Pass `fullName` as `source` to `POST /api/skills/install`.
 
 ### GET /api/skills/search
 
-Search the bundled Signet skills, skills.sh, and the 500 most downloaded ClawHub skills.
+Search the bundled Signet skills, skills.sh, and the most downloaded ClawHub skills.
 
 | Query | Required | Description |
 |---|---|---|
 | `q` | yes | Search text. |
 
-**Response:** `{ "results": [BrowseResult], "unavailable": [string] }`. `unavailable` names the registries that did not answer in full; their results may be incomplete or come from an older cached copy. `results` has the same item shape as
-`GET /api/skills/browse`. `400` if `q` is missing.
+**Response:** `{ "results": [BrowseResult], "unavailable": [string] }`, with
+the same item shape as `GET /api/skills/browse`. `unavailable` names registries
+whose results may be incomplete. `400` if `q` is missing.
 
 ### GET /api/skills/analytics
 
@@ -204,9 +205,7 @@ query (`owner/repo@skill`) names its repository.
 ### POST /api/skills/install
 
 Install a skill into the workspace's `skills/` directory. A repository with
-several skills installs all of them, or none if one fails or its name is taken.
-If the daemon stops during the install, some of them can remain; check
-`GET /api/skills` before you retry.
+several skills installs all of them, or none if one fails.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
@@ -405,9 +404,9 @@ those files instead. Files Signet did not generate are left unchanged.
 
 **Response:** `{ "success": true, "message": "Configs regenerated successfully", "output": "...", "skipped": [], "omitted": [] }`.
 `output` lists the files written or removed, one per line. `omitted` names
-identity files that could not be read or checked and were left out. `skipped` lists
-each harness that was left unchanged because it is installed for another
-workspace, with its `harness`, `path` and `reason`; `message` names them too.
+identity files that could not be read or checked and were left out. `skipped`
+lists harnesses installed for another workspace, each with `harness`, `path`,
+and `reason`.
 
 **Errors:** `404` if the workspace has no `AGENTS.md`. `409` if `agent.yaml` is
 invalid; no file changes. `500` if a file could not be updated; `error` names it.

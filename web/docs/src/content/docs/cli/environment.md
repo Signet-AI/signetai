@@ -32,7 +32,7 @@ Commands with their own exit codes:
 
 ### Daemon not running
 
-These commands print "Daemon is not running" to stderr and exit `5`, so a script can start the daemon and retry:
+These commands exit `5` when the daemon is not running, so a script can start it and retry:
 
 - `signet remember`, `signet recall`, and `signet search`
 - `signet memory list` and `signet memory show`
@@ -40,7 +40,7 @@ These commands print "Daemon is not running" to stderr and exit `5`, so a script
 - `signet knowledge`, every subcommand
 - `signet ontology`, every subcommand except `config`
 - `signet api-key create`, `list`, and `revoke`
-- `signet sources list --json`, `import`, `imports`, `snapshot`, and `remove` (`remove` says that the removal is not confirmed instead)
+- `signet sources list --json`, `import`, `imports`, `snapshot`, and `remove`
 
 Other commands that need the daemon exit `1` when it is down, including `signet session`, `signet dream`, `signet route` (except `pin` and `unpin`, which work offline), `signet repair queue`, `signet bypass`, and `signet export transcripts`.
 

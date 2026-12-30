@@ -13,13 +13,7 @@ curl -fsSL https://signetai.sh/install.sh | bash
 
 The script downloads the binary for your platform, checks its SHA-256, and installs it as `~/.local/bin/signet`. If a Signet daemon was already running, run `signet daemon restart` afterward and [check the running version](/upgrading/#verify-the-running-daemon).
 
-If the installer says `~/.local/bin` is not on your `PATH`, run the commands it prints. For the current Bash or Zsh session:
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-Add the same line to your shell profile to keep it.
+If the installer says `~/.local/bin` is not on your `PATH`, run the commands it prints.
 
 To install somewhere else, pass `--bin-dir`:
 

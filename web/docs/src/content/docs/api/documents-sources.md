@@ -289,8 +289,6 @@ Return one source, its stats, and its health diagnostics.
 }
 ```
 
-`purge.orphanChunks` counts chunks whose artifact is gone. The check reads at most 10,000 artifacts and 10,000 chunks. When a source has more, `purge.orphanChunksIsMinimum` is `true`: the real count can be higher. With more than 10,000 artifacts no chunk can be ruled an orphan, so the count is `0`.
-
 The first matching row applies:
 
 | `health.status` | When |
@@ -303,6 +301,8 @@ The first matching row applies:
 
 - `checkpoints` and `latestCheckpointAt` are populated only for Discord.
 - `failures` counts recorded fetch failures.
+- `purge.orphanChunks` counts chunks whose artifact is gone. The real count can
+  be higher when `purge.orphanChunksIsMinimum` is `true`.
 - `importedConversations`, for `import` sources, counts the live conversations
   the source owns.
 - `permission` applies to Obsidian and Discord sources. On macOS, a path
@@ -471,22 +471,12 @@ embeddings for it. Source files are not modified.
 |--------|-----------|---------|
 | `200` | `removed` | The source and its data are gone. |
 | `200` | `cleanup_pending` | The daemon is finishing cleanup in the background. |
-| `202` | `pending` | A cleanup step failed. The daemon is finishing cleanup in the background. |
+| `202` | `pending` | A cleanup step failed. The daemon retries until the removal finishes, also after a restart. |
 
-With both, the running daemon retries until the removal finishes. The wait
-between attempts doubles from 1 second up to 5 minutes, and each failure is
-logged with its reason. A restarted daemon picks the removal up again. Sending
-the same `DELETE` while the daemon waits tries at once; during an attempt it
-returns `409`, and after the removal finishes `404`.
-
-`GET /api/sources` leaves the source out from the start. The same source can be
-added again while the daemon waits to retry, and becomes a new source. During an
-attempt the API returns `409`, and `POST /api/sources/import` reports the file as
-`failed` with the `outcome` `retry`. If the same agent added the source again, the
-old removal stops and the new source takes over any rows it had not purged yet.
-If another agent added it, the old removal still purges the first agent's rows
-and leaves the new source alone. While the settings file cannot be written, the
-old entry stays, and changes to it through the API return `409`.
+`GET /api/sources` leaves the source out from the start. To retry a `pending`
+removal at once, send the same `DELETE` again; `404` means the removal has
+finished. Adding the source again before then creates a new source, or returns
+`409` while a cleanup attempt runs.
 
 **Errors**
 
@@ -495,7 +485,7 @@ old entry stays, and changes to it through the API return `409`.
 | `403` | The caller may not change this source. |
 | `404` | Source not found for the caller's agent. |
 | `409` | A deletion or another operation is in progress for the source. |
-| `500` | The removal could not be recorded and nothing changed. The message names the marker file to repair when it cannot be read. |
+| `500` | The removal could not be recorded and nothing changed. |
 
 ### PATCH /api/sources/:sourceId
 

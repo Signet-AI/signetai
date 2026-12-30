@@ -32,7 +32,11 @@ Startup, scheduled, and requested runs of a configured source all start through 
 
 The admission is in-process only. After a restart, startup admission and the deletion tombstones reconstruct what is still owed.
 
-A removal writes its deletion tombstone, takes the source out of `sources.json`, purges, then clears the tombstone. After the second step it never writes `sources.json` again, so a source added by any writer, including the CLI writing the file directly, is a new generation the old removal cannot delete; the add functions skip a marked entry, so this also holds while the second step is still outstanding. A newer entry ends the old removal and clears its tombstone only when it runs under the same agent, because every purge step is limited to the removal's agent. A failed step is retried in-process from the tombstone, the only durable state. Check the tombstone and the configured generation before taking a run hold: a hold cancels the live run, which may belong to the newer source. A tombstone file that cannot be read is an error to writers, never an empty list; listing, lease checks and adding a source treat it as empty so one bad file does not disable every source. A run hold does not cover document uploads: they hold the source lease from before the entry is added until its rows are written, because a document uploaded again reuses the removed source's id.
+Once a removal has taken the source out of `sources.json`, it must never write that file again: a source added later, by any writer, is a new generation that the old removal may not delete. A newer entry ends the old removal only when it runs under the same agent, because every purge step is limited to the removal's agent. Check the tombstone and the configured generation before taking a run hold: a hold cancels the live run, which may belong to the newer source.
+
+An unreadable tombstone file is an error to writers, never an empty list. Only listing, lease checks, and adding a source treat it as empty, so one bad file does not disable every source.
+
+A run hold does not cover document uploads. They hold the source lease until their rows are written, because a document uploaded again reuses the removed source's id.
 
 Owner: `platform/daemon/src/sources/lifecycle/source-runs.ts`, `source-removal.ts`.
 
@@ -142,11 +146,11 @@ there would contradict recall and mutation answers that treat it as current.
 
 ## Capture parsing runs in the content compute worker
 
-The content worker reads local transcript files in 256 KiB chunks. It checks the open file before and after reading, hashes the original bytes, and parses one JSONL record at a time. It keeps bounded normalized candidates until it can choose the Codex conversation, the generic JSON-object conversation, or plain text. Plain-text fallback rereads the same open handle and verifies the same hash. Memory-context fences are removed across the complete conversation, not independently on each line. No raw local file is sent back to the daemon. The worker returns the snapshot, fingerprint, normalized evidence turns for deletion replay, and skill scan results. The existing 50 MiB limit on optional skill scans is unchanged.
+The content worker reads, hashes, and parses local transcript files in chunks and returns only the results. Never send the raw file to the daemon thread: a local transcript has no whole-file size limit. Only a single line or the normalized conversation can be too large, and that refusal is permanent, because a retry reads the same file.
 
-Local capture has no whole-file size limit. A line (excluding the LF or CRLF terminator) over 64 MiB, or a normalized conversation (including the replay candidate when a deletion watermark requires it) over 256 MiB, the same as for uploads, is refused as `too_large`. A refused capture is not retried; the reason is stored on the job and shown in capture status.
+Remove memory-context fences across the complete conversation, not per line: a fence can span records.
 
-Canonical JSONL writes, artifact body preparation, and large DB owner serialization also run in the content worker; small non-file inputs can run inline. Cancelling a running request replaces the thread and fails only that request. Bun ignores worker `resourceLimits`, so the client also terminates the thread when process RSS grows by more than half of system memory (at most 8 GiB) over its value at the start of the request. This is a growth limit, not a cap on total process memory.
+Bun ignores worker `resourceLimits`, so the client terminates the thread when process RSS grows too far during a request. This is a growth limit, not a cap on total process memory.
 
 Trap: Bun copies a string that sits below the top level of a `postMessage` payload on the sending thread. A string that is a direct property of a payload whose values are all primitives crosses without a copy. Strings over 64 Ki characters therefore travel in their own flat `strings` frame and are reattached by placeholder. Do not post transcript text inside nested request or result objects.
 
@@ -194,17 +198,19 @@ Owner: `platform/daemon/src/transcripts/capture/owner.ts` (`record-turn`, `plan-
 
 ## A stored session is never merged with itself
 
-A session that ends without a transcript file is finished from its stored text. That text is not a new snapshot: the row keeps its content unchanged, and only its completion is recorded. Normalizing it and merging it back made the two copies differ in one turn, and the merge then stored both. The session doubled on every end.
+A session that ends without a transcript file is finished from its stored text. That text is not a new snapshot: only the completion is recorded. Normalizing it and merging it back can change one turn, and the merge then stores both copies, so the session doubles on every end.
 
-A real snapshot is merged turn by turn (`mergeTranscriptContent`). Every stored turn and every snapshot turn stays, in order, and a turn both hold is stored once. A snapshot whose turns are all stored already, in the same order, changes nothing, so merging it again is safe. Otherwise a turn counts as the same only when a neighboring turn matches too, because a short reply such as "done" can occur in two different places. The start of the session counts as a neighbor. Extra turns that only one of the copies has between two neighbors do not count; if both have different turns there, the neighbors do not match. When it is unclear, both stay. Two replies that differ only in line breaks are the same turn, and the one with line breaks is kept.
+In a real merge, a turn counts as the same only when a neighboring turn matches too, because a short reply such as "done" can occur in two places. When it is unclear, both stay. Never fall back to appending a whole snapshot: one differing turn is then enough to double the session.
 
-Text before the first role label has no label of its own, so it is merged separately and stays at the top. Anywhere else it would become part of the turn above it when the row is read again.
-
-Tool output is not part of the conversation. Claude Code stores it in user messages, so storing it would make it look like something the user said (`extractMessageText` skips `tool_result` blocks). A session captured before this rule keeps its form: when its canonical records do not match the new form, the worker reads the source again with tool output (`toolOutput`). Otherwise such a session could never store a new turn. A stored turn may also continue: lines without a user or assistant label, such as a system message, belong to the turn above them, so the last stored turn can be longer in the next snapshot. Receipts of deleted sessions may include it too, so the deletion filter compares each turn both with and without its tool output (`deletedTurnsWithToolOutput`). Without that, a replayed source without timestamps would bring deleted text back.
-
-Trap: never fall back to appending a whole snapshot. One differing turn is then enough to double the session, and the next merge starts from the doubled text.
+Text before the first role label is merged separately and stays at the top. Anywhere else it would become part of the turn above it when the row is read again.
 
 Owner: `platform/daemon/src/transcripts/store/turn-merge.ts`, `platform/daemon/src/transcripts/capture/worker.ts` (`fromStoredContent`).
+
+## Tool output is not conversation, but older records contain it
+
+Claude Code stores tool output in user messages, so keeping it would make it look like something the user said. Sessions and deletion receipts written before this rule still include it, and both forms must keep matching. The worker reads a source again with tool output when the canonical records do not match, or an older session could never store a new turn. The deletion filter compares each turn in both forms, or a replayed source without timestamps would bring deleted text back.
+
+Owner: `platform/daemon/src/transcripts/store/normalization.ts` (`extractMessageText`), `platform/daemon/src/transcripts/capture/worker.ts` (`toolOutput`), `platform/daemon/src/transcripts/store/session-transcripts.ts` (`deletedTurnsWithToolOutput`).
 
 ## Live sessions are indexed when they go idle, not per prompt
 

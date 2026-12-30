@@ -53,7 +53,7 @@ Start a new Pi process after connecting so it loads the extension.
 
 If a local daemon is offline or times out at session start, the extension adds the identity files from your workspace as context instead.
 
-In interactive and RPC modes, a direct message from another agent wakes an idle session. See [Direct-message wake](/hooks/#direct-message-wake).
+In interactive and RPC modes, a direct message from another agent wakes an idle session and reaches a working one after its current tool calls. See [Direct-message wake](/hooks/#direct-message-wake).
 
 ### Commands
 

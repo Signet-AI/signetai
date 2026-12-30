@@ -62,13 +62,13 @@ With no options in a terminal, setup asks whether to set up Signet for yourself,
 
 | Option | Meaning |
 |---|---|
-| `--join <url>` | Sign in to an organization instead of creating a workspace. Runs `signet login --url <url>`. Accepts only `--device-code` and `--non-interactive` next to it; connect harnesses after you sign in. |
+| `--join <url>` | Sign in to an organization instead of creating a workspace. Connect harnesses after you sign in. |
 | `--host` | Create an organization instance on this machine. |
 | `--port <port>` | Port for the organization daemon. Requires `--host`. |
-| `--public-url <url>` | Public URL for `--host`. Setup checks it. |
+| `--public-url <url>` | Public URL for `--host`. |
 | `--device-code` | Print the sign-in URL instead of opening a browser. |
 
-`--join` and `--host` cannot be combined. `--host` also accepts `--path`, `--dry-run`, and the workspace protection options. See [Set up an organization](/organization/setup/).
+See [Set up an organization](/organization/setup/).
 
 ### Plan options
 
@@ -78,11 +78,9 @@ With no options in a terminal, setup asks whether to set up Signet for yourself,
 | `--file <path>` | Apply a setup plan from a JSON file. |
 | `--json <plan>` | Apply an inline JSON setup plan. |
 | `--schema` | Print the JSON Schema for setup plans and exit. Takes no other setup options. |
-| `--dry-run` | Print the resolved plan, or the `--host` settings, as JSON without applying it. Without `--host`, new directories only. |
+| `--dry-run` | Print the plan as JSON without applying it. For a new workspace or `--host`. |
 
-A plan is for a fresh setup. Reconfigure an existing workspace in the dashboard or with `--non-interactive`.
-
-Setup refuses a flag that is empty, not valid, or not supported for the workspace it finds. It names the flag and changes nothing. See [Existing workspaces](/getting-started/setup/#existing-workspaces).
+A plan is for a new workspace. To change an existing one, use the dashboard or see [Existing workspaces](/getting-started/setup/#existing-workspaces).
 
 ### Identity, location, and harness options
 

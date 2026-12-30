@@ -28,7 +28,7 @@ After `signet login` on another device, these organization commands work: `org u
 
 ## Private host socket
 
-On Linux and macOS, commands run on the host reach the daemon through a private Unix socket. You need no login or API key there: you act as the host operator. A remote target never uses the socket, and Windows has none.
+On Linux and macOS, commands run on the host reach the daemon through a private Unix socket. Without a login or API key there, you act as the host operator. The host operator cannot change settings, email, single sign-on, or key owners, or run an upgrade; sign in to the dashboard as an administrator for those. A remote target never uses the socket, and Windows has none.
 
 `--socket <path>` selects a socket and fails if it is missing or unsafe. `--no-socket` uses TCP instead. If a command fails with `local_socket_unsafe`, check that you own the socket, that its mode is `0600`, and that its directory's mode is `0700`.
 
@@ -102,7 +102,7 @@ printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
 | `--json` | Print the result as JSON. |
 
 - Run it on the host as your OS user. It needs the [private socket](#private-host-socket).
-- It fails with `password_reset_requires_single_user` once a second account exists. Ask another administrator to reset it.
+- It fails with `password_reset_requires_single_user` once a second account exists. Use [password reset by email](/organization/people/#password-reset-by-email) then.
 - It signs out all of your sessions. API and connector keys keep working. Revoke them with `signet api-key revoke` if they may be exposed.
 
 ## `signet org users`
@@ -121,7 +121,7 @@ printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--mode <mode>` | `keep` | `keep`, `transfer`, or `purge` the person's agents. |
+| `--mode <mode>` | `keep` | What happens to the person's agents and material: `keep`, `transfer`, or `purge`. See [Offboard someone](/organization/people/#offboard-someone). |
 | `--transfer-to <user>` | | New owner when `--mode transfer`. |
 | `--confirm` | off | Run the plan. Without it, the command only shows the plan. |
 | `--wait` | off | Wait for the tracked job. |
@@ -241,7 +241,7 @@ Every API and connector key in the organization.
 
 | Command | What it does |
 |---|---|
-| `signet org keys list [--user <id>] [--kind <kind>]` | List keys, optionally for one owner or kind. |
+| `signet org keys list` | List keys. |
 | `signet org keys revoke <ids...> [--wait]` | Revoke keys as a tracked job. |
 | `signet org keys assign <id> <user>` | Give a key to a person. |
 
@@ -390,7 +390,7 @@ It signs out your other sessions on every device and keeps the one that made the
 
 ### `signet auth sso link`
 
-Prints an address and opens it in your browser. The address works once, for one minute. Choose **Continue** to sign in there as you, then **Link…**, confirm your password, and sign in at your identity provider. The command waits up to ten minutes and ends when your account is linked. It does not see why a link failed; the browser shows that. It needs a login, not an API key, and refuses `--non-interactive`.
+Prints an address and opens it in your browser. The address works once, for one minute. Choose **Continue** to sign in there as you, then **Link…**, confirm your password, and sign in at your identity provider. The command ends when your account is linked. If linking fails, the browser shows why. It needs a login, not an API key, and refuses `--non-interactive`.
 
 ### `signet auth sso unlink`
 
@@ -409,7 +409,7 @@ printf '%s' "$SECRET" | signet auth sso set --issuer https://id.example.com --cl
 | `--client-id <id>` | OIDC client ID. Required. |
 | `--client-secret-ref <name>` | Name of the secret in Signet Secrets that holds the client secret. Default: the one already set for this issuer, or `SIGNET_OIDC_CLIENT_SECRET` on first setup. Changing the issuer requires this option or `--client-secret-stdin`. |
 | `--client-secret-stdin` | Read the client secret from stdin instead. Cannot be combined with `--client-secret-ref`. |
-| `--allowed-domain <domain>` | Email domain that may sign in with SSO; its people can join without an invitation. Repeatable. Replaces the current list; without it the list stays as it is. |
+| `--allowed-domain <domain>` | Email domain that may sign in with SSO; its people can join without an invitation. Repeatable. Replaces the current list. |
 
 Settings you do not pass, such as allowed domains and the group map, keep their value. See [People and access](/organization/people/) for the full SSO setup.
 
@@ -417,7 +417,7 @@ Settings you do not pass, such as allowed domains and the group map, keep their 
 
 ### "This manages a local daemon"
 
-Some organization and account commands, such as `org settings` and `auth password`, refuse a remote organization. Run them on the instance host, or use the dashboard ([#2405](https://github.com/Signet-AI/signetai/issues/2405)).
+Some organization and account commands, such as `org settings` and `auth password`, refuse a remote organization. Use the dashboard instead ([#2405](https://github.com/Signet-AI/signetai/issues/2405)).
 
 ### New people cannot sign in with SSO
 

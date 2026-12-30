@@ -37,7 +37,7 @@ docker compose up -d
 
 A later `docker compose pull` replaces a locally built image with the published one.
 
-On a fresh volume, the container creates an `agent.yaml` with `auth.mode: team` that trusts the bundled Caddy proxy, and nothing else, for forwarded headers. It does not change an existing `agent.yaml`. A volume from an older image is upgraded in place when the daemon starts.
+On a fresh volume, the container creates an `agent.yaml` with `auth.mode: team` that trusts the bundled Caddy proxy, so browser sign-in works without extra setup. It does not change an existing `agent.yaml`. A volume from an older image is upgraded in place when the daemon starts.
 
 ## Check health
 
@@ -79,13 +79,12 @@ Mint the first admin token inside the running container:
 
 ```bash
 docker compose exec signet \
-  bun /app/deploy/docker/scripts/create-token.mjs --role admin --sub bootstrap
+  bun /app/deploy/docker/scripts/create-token.mjs --sub bootstrap
 ```
 
 | Flag       | Default                              | Meaning                                                      |
 | ---------- | ------------------------------------ | ------------------------------------------------------------ |
-| `--role`   | `admin`                              | `admin`, `operator`, `agent`, or `readonly`.                  |
-| `--sub`    | `docker:<role>`                      | Subject recorded in the token.                               |
+| `--sub`    | `docker:admin`                       | Subject recorded in the token.                               |
 | `--ttl`    | `604800`                             | Lifetime in seconds (7 days). Must be a positive integer.    |
 | `--secret` | `/data/agents/runtime/auth-secret`   | Auth secret path.                                            |
 
@@ -103,7 +102,7 @@ Then create one named API key per client and stop using the bootstrap token. See
 
 Set these values in `deploy/docker/.env`. Do not commit a populated `.env`.
 
-| Key                       | Default in `.env.example` | Meaning                                                                                                   |
+| Key                       | Default                   | Meaning                                                                                                   |
 | ------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `SIGNET_DOMAIN`           | `localhost`               | Site address Caddy serves. A real domain gets automatic public TLS.                                       |
 | `SIGNET_IMAGE_TAG`        | `latest`                  | Tag of `ghcr.io/signet-ai/signet` to run.                                                                 |
@@ -114,7 +113,7 @@ Set these values in `deploy/docker/.env`. Do not commit a populated `.env`.
 | `OPENAI_API_KEY`          | empty                     | Passed to the daemon environment.                                                                         |
 | `OPENROUTER_API_KEY`      | empty                     | Passed to the daemon environment.                                                                         |
 | `SIGNET_CODEX_HOME`       | empty                     | Host Codex config directory. Used only with the `compose.codex.yml` overlay.                              |
-| `SIGNET_TELEMETRY_OPTOUT` | not listed                | Set to `1` to turn telemetry off. See [Telemetry](/analytics/).                                           |
+| `SIGNET_TELEMETRY_OPTOUT` | empty                     | Set to `1` to turn telemetry off. See [Telemetry](/analytics/).                                           |
 
 Published image tags:
 
@@ -163,7 +162,7 @@ git pull
 docker compose up -d --build
 ```
 
-After the restart, check `/health/ready` and the `version` field in `/health`. If you added the Compose network's subnet to `auth.trustedProxies` for an earlier version of the stack, replace it with Caddy's address: it now has its own network and a fixed address, `10.213.87.6` unless you set `SIGNET_PROXY_ADDRESS`. First check that `docker compose exec signet printenv SIGNET_PROXY_ADDRESS` prints it; if it prints nothing, `compose.yml` is still the old one. Follow the release checks in [Upgrading](/upgrading/). Do not remove the volume to get past a migration error; restore the backup instead.
+After the restart, check `/health/ready` and the `version` field in `/health`. If the volume comes from an earlier version of the stack, [trust Caddy's address](#troubleshooting) in `agent.yaml`, and remove the Compose subnet if you listed it there. Follow the release checks in [Upgrading](/upgrading/). Do not remove the volume to get past a migration error; restore the backup instead.
 
 ## Run the daemon without Docker
 

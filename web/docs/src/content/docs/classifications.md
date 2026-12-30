@@ -64,13 +64,12 @@ From the dashboard, choose **Classify…** on a memory, session, source, or agen
 
 Applying or removing a classification starts a tracked job that continues after a daemon restart.
 
-- Matching material hides as soon as the job is accepted, before it finishes.
-- People who can read the material a job is relabeling get `classification_pending` (HTTP `503`, with `Retry-After`) from reads that could include it, until every label is written. This covers search, lists, records, agent messages, message board reads, writes and activity notices, and Dreaming reads. Promoting a message is refused while its job is running, and a reply or edit that was saved as a job started answers with IDs only. A message copied to the board before the classification starts stays readable to everyone who can read the board. A read of one memory outside the job's target still works.
-- People outside the audience never get this answer. While a classification is removed or a cancellation undoes it, the affected material stays hidden from them until the job finishes.
-- Automatic context injection skips memory during that time and says why in `warnings`. Prompts and transcripts are still recorded.
-- If the job fails, the restriction stays in place. Retry the classification, or have a compliance officer remove it.
-- If an apply, remove, or cancel request times out after the daemon saved the job, the job still runs: the daemon picks up unfinished jobs on its own, without a restart.
-- A job that fails partway answers `classification_failed` instead. A compliance officer runs `signet classification cancel <job-id>`: a failed removal is retried, and a failed application is undone. If the item no longer exists, the job is closed at once. `signet classification jobs` lists unfinished and failed jobs. In the dashboard, **Settings → Classifications → Jobs** shows the same list with **Cancel job** and **Retry job** buttons, and so does the tracked job shown after you apply a classification. Administrators see everyone's jobs; other people see the jobs they started.
+- Applying hides matching material from people outside the audience as soon as the job is accepted. Removing keeps it hidden until the job finishes.
+- Until then, searches and lists that could include the material can answer `classification_pending` (HTTP `503`) to people who can read it. Try again shortly. Harness sessions continue without injected memory.
+- A message copied to the message board before you classify it stays readable to everyone who can read the board.
+- If a job fails, the restriction stays in place and reads can answer `classification_failed`. A compliance officer runs `signet classification cancel <job-id>`, which retries a failed removal or undoes a failed application.
+
+`signet classification jobs` and **Settings → Classifications → Jobs** list unfinished and failed jobs. Administrators see everyone's jobs; other people see the jobs they started.
 
 ### Superseded memories
 
@@ -101,7 +100,9 @@ Audience members can list the items that carry a classification: **View items** 
 
 ## Purge a departed author's material
 
-A compliance officer in a classification's audience can permanently remove material that a deactivated person wrote under that classification. In **Settings → Classifications**, open the classification and use **Purge a departed author's material**: enter the author's user ID, choose **Preview purge**, then **Permanently purge previewed material**. Only material you can read is included. Nothing is removed before you confirm.
+A compliance officer in a classification's audience can permanently remove material that a deactivated person wrote under that classification. This can also delete what other people wrote in the same sessions ([#2701](https://github.com/Signet-AI/signetai/issues/2701)). If you need their work, do not purge.
+
+In **Settings → Classifications**, open the classification and use **Purge a departed author's material**: enter the author's user ID, choose **Preview purge**, then **Permanently purge previewed material**. Only material you can read is included. Nothing is removed before you confirm.
 
 ## Reference
 

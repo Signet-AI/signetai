@@ -101,6 +101,4 @@ These methods call the `/api/hooks/*` routes that harness connectors use. Reques
 
 With a `NodeTransport`, `sessionEnd`, `checkpointExtract`, and `preCompaction` go through the durable outbox, and large transcripts are uploaded in chunks. See [Durable hook delivery](/sdk/core-client/#durable-hook-delivery).
 
-`getSynthesisConfig` returns `{ timeout, maxTokens, idleGapMinutes }`. `requestSynthesis` returns `{ harness, model, prompt, fileCount, indexBlock }`.
-
 `requestSynthesis` renders the `MEMORY.md` projection. It does not write `MEMORY.md` or start Dreaming; to request a Dreaming pass, call [`POST /api/dream/trigger`](/api/knowledge-ontology/#post-apidreamtrigger).

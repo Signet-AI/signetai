@@ -76,7 +76,7 @@ These commands apply a change right away. Each accepts the shared options below.
 | `signet ontology aspect create <entity> <name>` | Create an aspect. |
 | `signet ontology aspect rename <entity> <selector> <new-name>` | Rename an aspect. |
 | `signet ontology aspect archive <entity> <selector>` | Archive an aspect. |
-| `signet ontology aspect merge <entity> <target> <source...>` | Move source aspects' values into the target and archive the sources. To rename the target, run `aspect rename` afterward. |
+| `signet ontology aspect merge <entity> <target> <source...> [--new-name <name>]` | Move source aspects' values into the target and archive the sources. `--new-name` renames the target. |
 | `signet ontology claim set <entity> <aspect> <group> <claim> --value <text> [--kind <k>]` | Set a claim's current value. |
 | `signet ontology claim archive --attribute-id <id>` | Archive a claim value. |
 | `signet ontology claim restore --attribute-id <id>` | Restore a claim version. |
@@ -131,7 +131,7 @@ Evidence options: `--evidence-file <path>` (JSON, one object or an array), `--so
 | `signet ontology extract --from <source>` | Find candidate changes in `transcript:<id>`, `artifact:<path>`, or `source:<path>`. |
 | `signet ontology consolidate` | Combine pending proposals into fewer, higher-confidence ones. `--proposals` picks the status to read (default `pending`). |
 
-Both only preview (`--dry-run`) unless you pass `--write-proposals`, which saves the results as pending proposals. The two cannot be combined. Extraction creates proposals only. `--use-provider` uses the configured extraction model, limited by `--provider-timeout-ms` and `--provider-max-tokens`. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
+Both only preview unless you pass `--write-proposals`, which saves the results as pending proposals. `--use-provider` uses the configured extraction model, limited by `--provider-timeout-ms` and `--provider-max-tokens`. `extract --limit` caps the candidates returned; `consolidate --limit` caps the proposals read. `--created-by` defaults to `ontology-extract` or `ontology-consolidate`.
 
 ### Assertions
 

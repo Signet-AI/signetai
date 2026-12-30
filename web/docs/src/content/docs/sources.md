@@ -33,7 +33,7 @@ signet sources add github --repo Signet-AI/signetai --token-ref GITHUB_TOKEN --r
 signet sources add github --repo 'Signet-AI/*' --resource-type docs --doc-path "docs/**/*.md" --max-items 50
 ```
 
-`--resource-type` takes `issues`, `pulls`, `discussions`, or `docs`. Without it, a new source indexes issues, pull requests, and docs, plus discussions when `--token-ref` is set; an existing source keeps its types. Discussions need a token; public issues, pull requests, and docs can be indexed without one. `--token-ref` takes the name of a Signet secret.
+`--resource-type` takes `issues`, `pulls`, `discussions`, or `docs`. By default, a new source indexes issues, pull requests, and docs, plus discussions when `--token-ref` is set. Discussions need a token; public issues, pull requests, and docs can be indexed without one. `--token-ref` takes the name of a Signet secret.
 
 - `--state` and `--label` filter issues, pull requests, and discussions.
 - `--no-include-comments` skips comments.
@@ -110,7 +110,7 @@ A note you delete, empty, or exclude leaves the index after the next full scan o
 
 ## Health
 
-The source row on the dashboard shows the source's health. [`GET /api/sources/:sourceId/health`](/api/documents-sources/#get-apisourcessourceidhealth) returns the details. The status is one of:
+The source row on the dashboard shows the source's health, or why indexing failed. [`GET /api/sources/:sourceId/health`](/api/documents-sources/#get-apisourcessourceidhealth) returns the details. The status is one of:
 
 - `healthy`: content was found and there are no problems.
 - `degraded`: something needs attention, such as fetch failures or an incomplete sync.
@@ -128,7 +128,7 @@ signet sources remove obsidian:...
 
 This deletes the source's settings and everything Signet indexed from it. Your original files are never touched.
 
-If the CLI or dashboard says the removal is still in progress, you don't need to do anything. The daemon keeps trying until it finishes, also after a restart. Run `remove` again to try at once. If it does not finish, `signet daemon logs --level warn` shows why.
+If the CLI or dashboard says the removal is still in progress, the daemon finishes it in the background, also after a restart. If it does not finish, `signet daemon logs --level warn` shows why.
 
 ## Permissions
 

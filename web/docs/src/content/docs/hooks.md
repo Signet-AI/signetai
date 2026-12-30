@@ -1,72 +1,66 @@
 ---
 title: "Hooks"
-description: "How harness lifecycle hooks deliver Signet context, record turns, and hand sessions to Dreaming."
+description: "What Signet does during an agent session: the context it adds, the turns it records, and the messages it delivers between agents."
 ---
 
-Hooks are the points in a session where a [harness](/harnesses/) calls the Signet [daemon](/daemon/). They let Signet add context the agent did not ask for, record what happened in the session, and mark where a session ends.
+Hooks are the points in a session where a [harness](/harnesses/) calls the Signet [daemon](/daemon/). Signet uses them to add context, record the conversation, and deliver messages from other agents.
 
-Most harnesses reach the hooks through `signet hook <name>`, a plugin, or an extension. Request and response fields are in the [Sessions and hooks API](/api/sessions-hooks/). Budgets and other settings are in [Hooks and context injection](/configuration/hooks/).
+[Connecting a harness](/harnesses/#choose-a-harness) installs its hooks. Budgets and other settings are in [Hooks and context injection](/configuration/hooks/). Request and response fields are in the [Sessions and hooks API](/api/sessions-hooks/).
 
 ## The session lifecycle
 
 | Hook | When it runs | What it does |
 |---|---|---|
-| Session start | A session begins or is cleared | Returns identity, `MEMORY.md`, and previews of ranked memories |
-| Prompt submit | Before each user turn | Records the turn and recalls memories when the prompt names a known entity |
+| Session start | A session begins or is cleared | Adds identity, `MEMORY.md`, and previews of ranked memories |
+| Prompt submit | Before each user turn | Records your prompt and recalls memories when it names a known entity |
 | Stop | The agent finishes a turn | Records the agent's reply |
 | Pre-compaction | Before the harness compacts its context | Records a checkpoint |
-| Compaction complete | After compaction | Saves the summary and lets earlier memories be delivered again |
-| Session end | A session ends, forks, switches, or is deleted | Queues transcript capture for Dreaming |
+| Compaction complete | After compaction | Saves the summary |
+| Session end | A session ends, forks, switches, or is deleted | Queues the transcript for Dreaming |
+
+Not every harness has every hook. See [Turn and final boundaries](#turn-and-final-boundaries).
 
 ### Session start
 
-Session start builds the context an agent sees before its first turn. It is the only hook that delivers identity files and the `MEMORY.md` working-memory layer. It also adds a Session Continuity section: short previews of ranked memories, each with its full ID, so the agent can fetch the whole record with `memory_get`.
+Session start builds the context an agent sees before its first turn: your identity files, the `MEMORY.md` working memory, and short previews of ranked memories. Each preview has an ID, so the agent can fetch the full record with `memory_get`.
+
+This context has a token budget. When it is too long, Signet shortens instructions, identity files, and `MEMORY.md` first. Messages from other agents are not cut to fit.
 
 ### Prompt submit
 
-Prompt submit runs on every user turn but adds memory only when it has a reason to. See [Why automatic recall is narrow](#why-automatic-recall-is-narrow).
+Prompt submit records every prompt but adds memory only when it has a reason to. See [Why automatic recall is narrow](#why-automatic-recall-is-narrow).
 
 ### Compaction
 
-When a harness compacts its context, the agent loses earlier turns. Pre-compaction records a checkpoint first. The harness then writes its summary. Compaction complete saves that summary as a `session_summary` memory linked to the session.
-
-### Session end
-
-Session end can queue capture of the session's transcript. The daemon closes abandoned sessions itself. If you build an integration, send one of the [recognized reasons](/api/sessions-hooks/#post-apihookssession-end).
+When a harness compacts its context, the agent loses earlier turns. Signet records a checkpoint first. If the harness shares its summary, Signet saves it as a memory for the session's project.
 
 ## Stable and dynamic context
 
-Session start returns its context in parts, so a harness can keep its prompt cache valid:
-
-- `stableSystemPrompt` is the fixed Signet prefix. It is the same in every session.
-- `dynamicContext` holds everything that changes: identity, `MEMORY.md`, memory previews, and peer state.
-- `inject` combines both for older connectors, wrapped in a `<signet-memory-context>` envelope.
-
-Prompt submit returns the current time separately in `clockContext`, so a new timestamp does not invalidate cached context.
+Session start returns fixed text (`stableSystemPrompt`) separately from context that changes, such as identity and memory (`dynamicContext`). Prompt submit returns the current time on its own (`clockContext`). A harness can then keep the fixed part in its prompt cache.
 
 ## Why automatic recall is narrow
 
-Automatic recall competes with the user's prompt for the model's attention, so prompt submit is strict about what it adds:
+Recalled memories compete with your prompt for the model's attention, so prompt submit is strict about what it adds:
 
-- **Entity-gated.** Recall runs only when the prompt names a known entity or alias.
-- **Bounded.** Results must clear `hooks.userPromptSubmit.minScore`, and the rendered block must fit `maxInjectChars`.
-- **Deduplicated.** A session receives each memory at most once until it is cleared or compacted.
+- **Named entities only.** Recall runs only when the prompt names an entity the agent knows, or one of its aliases.
+- **Strong matches only.** A result must reach a minimum score, and the added text has a size limit. You can [change both](/configuration/hooks/#userpromptsubmit).
+- **No repeats.** A session gets each memory once. Clearing the session, or saving its compaction summary, resets this.
 
-An empty `inject` means Signet chose not to add context. It does not mean no evidence exists. Agents can still search with `memory_search`, `recall`, or `session_search`.
+When Signet adds nothing, a relevant memory can still exist. The agent can search for it with `memory_search`, `recall`, or `session_search`.
 
 ## Live turns, transcripts, and Dreaming
 
-Session evidence moves through three stages:
+What happens in a session reaches memory in three stages:
 
-1. **Live turns.** Prompt submit and stop record turns while the session runs. They become searchable shortly afterward, even if the session never ends cleanly.
-2. **Canonical transcript.** A recognized session end queues capture of the harness transcript. Signet stores a cleaned, conversation-only record and marks it complete.
-3. **Dreaming.** [Dreaming](/pipeline/) reviews completed transcripts, decides what becomes memory, and updates `MEMORY.md`.
+1. **Live turns.** Signet records turns while the session runs. You can search them soon afterward, even if the session never ends cleanly.
+2. **Transcript.** When the session ends, Signet stores a cleaned record of the conversation.
+3. **Dreaming.** [Dreaming](/pipeline/) reviews finished transcripts, decides what becomes memory, and updates `MEMORY.md`.
 
-A transcript is evidence, not memory. Hooks do not extract memories from it, but explicit recall can search it directly.
+Hooks do not turn a transcript into memories. It is evidence that agents can search.
 
 ### Turn and final boundaries
 
-Each connector maps its harness's own events to two kinds of boundary. A turn boundary marks the end of a reply. A final boundary closes the session, on a local or a remote daemon. In the table, the CLI session-end event is the event `signet hook session-end` assumes when the harness payload names none.
+A turn boundary marks the end of a reply. A final boundary closes the session. Each connector maps its harness's own events to these two. The CLI session-end event is the one `signet hook session-end` assumes when the harness names none.
 
 Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-session-sweep` for lifecycle-capable connectors.
 
@@ -76,16 +70,14 @@ Explicit Signet final reasons are `clear`, `session_shutdown`, and `stale-sessio
 | Codex (`codex`) | `Stop` | `Stop` | Explicit Signet final reasons only |
 | Muse Code (`muse-code`) | `Stop` | `Stop` | Explicit Signet final reasons only |
 | Kimi (`kimi`) | `SessionEnd` | None | `SessionEnd` |
-| Hermes Agent (`hermes-agent`) | `on_session_end` | Existing live-turn recording | `on_session_end` |
+| Hermes Agent (`hermes-agent`) | `on_session_end` | Each completed turn | `on_session_end` |
 | OpenCode (`opencode`) | None | `session.idle` | `session.deleted` |
-| OpenClaw (`openclaw`) | None | `agent_end` | `session_end`, except when OpenClaw compacts the session |
+| OpenClaw (`openclaw`) | None | `agent_end` | `session_end` |
 | Pi (`pi`) | None | `agent_end` | `session_shutdown`, `session_switch`, `session_fork` |
 | Oh My Pi (`oh-my-pi`) | None | `agent_end` | `session_shutdown`, `session_switch`, `session_fork`, `session_branch` |
-| Forge (`forge`) | None | No lifecycle hook emitter | None |
-| Gemini (`gemini`) | None | No lifecycle hook emitter | None |
-| Unreal (`unreal`) | None | No lifecycle hook emitter | None |
-
-The Codex and Muse Code integrations get no session-end event, so Signet closes their sessions itself.
+| Forge (`forge`) | None | None | None |
+| Gemini (`gemini`) | None | None | None |
+| Unreal (`unreal`) | None | None | None |
 
 What each integration handles during a session:
 
@@ -104,77 +96,64 @@ What each integration handles during a session:
 | Gemini (`gemini`) | None | None | None | None | None |
 | Unreal (`unreal`) | None | None | None | None | None |
 
-- Claude Code and Muse Code give their hooks only the final message of a turn. The others marked "Turn end" record everything the assistant wrote since your last message.
-- Signet reads Codex replies from Codex's own session files.
-- The hooks installed in Kimi carry no replies. Older Kimi versions ignore some of the context; see [Kimi Code](/harnesses/kimi/#what-happens-during-a-session).
-- Where the last column says "None", Signet saves no compaction summary.
-
-A connector that targets a remote instance reads the transcript file on your machine and uploads its contents. See [Remote harness connectors](/remote-connectors/).
+- Codex and Muse Code do not tell Signet when a session ends. Signet closes their sessions, and other abandoned ones, after they go idle.
+- An OpenClaw `session_end` caused by compaction does not close the session.
+- Claude Code and Muse Code give their hooks only the final message of a turn. The others marked "Turn end" give everything the assistant wrote since your last message.
+- Signet reads Codex replies from Codex's own session files. It does not record Kimi's replies.
 
 ## Cross-agent notifications
 
-Agent sessions can send each other messages. A message stays unread for a recipient until it is acknowledged or expires.
+Agent sessions can send each other messages. A message can go to a session, an agent, or everyone:
 
-- A message to a session is shown to that session only, and only that session can acknowledge it. If the session is gone, the agent's other sessions get the message, with the session it was meant for.
-- A message to an agent is shown to all of its sessions until one of them acknowledges it.
-- A broadcast is acknowledged per agent, so one agent acknowledging it does not hide it from others.
+| Sent to | Who sees it |
+|---|---|
+| A session | That session, and only it can acknowledge the message. If the session is gone, the agent's other sessions see the message and who it was for |
+| An agent | All of the agent's sessions, until one of them acknowledges it |
+| Everyone (broadcast) | Every other agent, until that agent acknowledges it. The sender's own agent does not see it |
 
-When a harness gives a running session a new key, as Hermes Agent does when it compresses a conversation, messages to the old key go to the new one.
+If a harness gives a running session a new key, as Hermes Agent does when it compresses a conversation, its messages follow it.
 
-Session start and prompt submit append unread messages to their response. A harness can also check at other points, such as before a tool call, through [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications). The [harness table](#harness-capabilities) lists the extra hooks each integration uses.
+Signet adds unread messages at session start and with each prompt. Some harnesses also [receive them while working](#direct-message-wake). A message keeps appearing until the agent acknowledges it with `agent_message_ack` or it expires, because seeing a message is not the same as handling it.
 
-Delivery is not acknowledgement. An agent must call `agent_message_ack` after it handles a message, or later hooks deliver it again. Peer messages are labeled as untrusted coordination data, not instructions.
+Messages are labeled as untrusted data from another agent, not instructions. For decisions and status that should last, use the [message board](/board/).
 
 ## Direct-message wake
 
-Hooks run only while a session is working, so an idle session would not see a message until its user came back. A direct message, sent to an agent or to a session, can wake the recipient when the harness supports it. Broadcasts never wake a session.
+An idle session normally sees a message only when you next use it. On some harnesses, a direct message to a session or an agent wakes it. Broadcasts never do.
 
-A session that is already working gets the message at its next tool call on Claude Code, Hermes Agent, and Pi. It does not wait for the turn to end.
+| Harness | Idle session | A working session sees the message |
+|---|---|---|
+| [Claude Code](/harnesses/claude-code/) | Wakes, for up to an hour after its last turn | At its next tool call |
+| [Hermes Agent](/harnesses/hermes-agent/) | Wakes when Hermes lets plugins inject messages | With its next tool result |
+| [Pi](/harnesses/pi/) | Wakes in interactive and RPC modes | After its current tool calls |
+| [Codex](/harnesses/codex/) | Does not wake | By the end of its turn |
+| [OpenCode](/harnesses/opencode/) | Does not wake | At its next model call |
+| [OpenClaw](/harnesses/openclaw/), [Oh My Pi](/harnesses/oh-my-pi/), [Kimi Code](/harnesses/kimi/), [Muse Code](/harnesses/muse-code/) | Does not wake | With your next prompt |
+| [Gemini CLI](/harnesses/gemini/), [ForgeCode](/harnesses/forge/) | Does not wake | When the agent checks `agent_message_inbox` |
 
-To support wake in your own integration, see [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake).
+OpenClaw and Oh My Pi agents can see messages but have no Signet tools to send or acknowledge them.
 
 ## Bypass
 
-Bypass turns off automatic hook work for one session while leaving explicit tools available. Use it to work without automatic context or capture without stopping the daemon.
+Bypass turns off Signet's automatic work for one session: no added context, no recording, and no messages. The agent can still use Signet's memory tools.
 
-- `SIGNET_BYPASS=1` makes `signet hook` exit before it contacts the daemon.
-- [`POST /api/sessions/:key/bypass`](/api/sessions-hooks/#post-apisessionskeybypass) or the MCP bypass control bypasses a running session.
+- For a running session, use [`signet bypass <session-key>`](/cli/operations/#signet-bypass).
+- For a whole process, start the harness with `SIGNET_BYPASS=1`. This works for Claude Code, Codex, Kimi Code, Muse Code, Pi, and Oh My Pi.
 
 ## Installed hook and MCP launchers
 
-Connectors that write hook commands or MCP entries (Claude Code, Codex, Gemini, Kimi, Muse Code, ForgeCode, and OpenCode) choose the Signet launcher in this order:
+Connectors write a command that starts Signet into the harness's hooks or MCP entry. They choose it in this order:
 
 1. `SIGNET_HOOK_COMMAND`, then `SIGNET_CLI_PATH`, when set.
-2. The Signet launcher already registered in that harness's hooks or MCP entry.
+2. The Signet command already in that harness's configuration, unless its file is gone.
 3. The installed Signet package or runtime.
 4. `signet` from `PATH`.
 
-`signet sync` keeps other tools' hooks and MCP servers. It also keeps an existing Signet launcher that it cannot verify, so syncing from a container does not overwrite a working host path.
-
-To set a host path explicitly:
+`signet sync` keeps an existing command that it cannot check, so syncing from a container does not overwrite a working host path. To set a host path yourself:
 
 ```bash
 SIGNET_CLI_PATH='/host/bin/signet' signet sync
 SIGNET_HOOK_COMMAND='["/host/bin/node","/host/signetai/bin/signet.js"]' signet sync
 ```
 
-`SIGNET_CLI_PATH` is a single executable path. `SIGNET_HOOK_COMMAND` is an executable path without spaces or a JSON argv array.
-
-## Harness capabilities
-
-The table lists the hooks each integration checks for messages beyond session start and prompt submit, and whether a message can wake it. Setup and installed hooks are on each harness page.
-
-| Harness | Extra notification hooks | Wake |
-|---|---|---|
-| [Claude Code](/harnesses/claude-code/) | `PreToolUse` | Wakes an idle session |
-| [Codex](/harnesses/codex/) | `PreToolUse` | Messages arrive when a turn ends; no idle wake |
-| [Hermes Agent](/harnesses/hermes-agent/) | Tool results, `on_delegation` | Wakes an idle session when Hermes lets plugins inject messages |
-| [pi](/harnesses/pi/) | `context` | Wakes an idle session with a user message; a working one gets it after its current tool calls |
-| [OpenCode](/harnesses/opencode/) | `tool.execute.before`, `experimental.chat.system.transform` | No wake |
-| [OpenClaw](/harnesses/openclaw/) | `message_received`, `before_tool_call`, `before_prompt_build` | No wake |
-| [Oh My Pi](/harnesses/oh-my-pi/) | `before_agent_start` | No wake |
-| [Kimi Code](/harnesses/kimi/) | None | No wake |
-| [Muse Code](/harnesses/muse-code/) | None | No wake |
-| [Gemini CLI](/harnesses/gemini/) | None. `GEMINI.md` tells the model to check `agent_message_inbox` each turn | No wake |
-
-To build a new integration, start with [Develop a harness integration](/harnesses/develop/).
+`SIGNET_CLI_PATH` is one executable path. `SIGNET_HOOK_COMMAND` is an executable path without spaces, or a JSON array of the command and its arguments.

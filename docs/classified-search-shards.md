@@ -71,58 +71,39 @@ re-exposing unmoved evidence. It no longer holds the agent’s queue.
 
 ## Label pages are not atomic, so reads wait
 
-Relabeling runs in deadline-bound pages, so between publication and the last page
-the rows of one job carry mixed labels. `isolation_relabel.rs` refuses reads in
-that window, but only for readers entitled to the job's label. Everyone else must
-get the same answer as before, so removals and cancellations keep their rows in
-the in-flight label set (`read_scope.rs`) until they finish. Refusing an outsider
-instead would reveal the job.
+Relabeling runs in deadline-bound pages, so until the last page the rows of one
+job carry mixed labels. `isolation_relabel.rs` refuses reads in that window, but
+only for readers entitled to the job's label. Refusing an outsider would reveal
+the job, so removals and cancellations instead keep their rows in the in-flight
+label set (`read_scope.rs`) until they finish. Write paths must stay outside the
+barrier, or evidence capture stops while a job runs.
 
-The barrier and the unfinished-job index see `running` and `failed` only. A
-transition that retries or rearms a job with committed pages (`started_at` set)
-must leave it `running`; `pending` would open the barrier until the next worker
-turn.
+- The barrier sees `running` and `failed` jobs only. A transition that retries or
+  rearms a job with committed pages (`started_at` set) must leave it `running`;
+  `pending` would open the barrier until the next worker turn.
+- Core search and content reads check the barrier themselves. Daemon reads that
+  run their own SQL do not: they must resolve their scope through
+  `resolveRouteReadScope` or `resolvePrincipalReadScope`, or call
+  `gateRelabelRead`, `gateMessageRead`, or `watchRelabel`. A response assembled
+  from several reads must compare the marker after its last read, because a whole
+  job can run between two of them.
+- The daemon skips the marker read while the job event sequence carried by every
+  DB owner result has not moved. That is sound only because triggers on
+  `org_jobs` record every change that can start a barrier, and because job rows
+  are written through the owner.
+- Admission triggers match rows against removals only while a removal or
+  cancellation is unsettled. A transition that makes one unsettled must call
+  `sync_removal_writers_in_tx` in the same transaction, or outsiders see
+  relabeled rows early.
+- An unfinished job holds reads until something drives it, and a route can lose
+  the reply to a mutation that committed. `startClassificationResumption` sweeps
+  for such jobs. It belongs to the daemon, not to the pipeline, which restarts on
+  a pause or an embedding promotion. A sweep must release a `pending` job instead
+  of polling it, or the pending timeout fails a job that is only queued.
 
-An unfinished job holds reads until something drives it, and a route can lose
-the reply to a mutation that committed. `startClassificationResumption`
-(`memory/classifications/classifications.ts`) sweeps for undriven jobs at boot,
-on an interval and after an unknown outcome. Every driver goes through
-`executeClassificationJob`, which admits one per job. A sweep releases a job
-that answers `pending` instead of polling it, so a queued job is not failed by
-the pending timeout.
-
-The owner belongs to the daemon, not to the pipeline: a pause or an embedding
-promotion restarts the pipeline and must not stop it. Its `stop` waits for every
-driver, because the DB owner closes next; the daemon shutdown deadline bounds
-that wait. Driver turns share four slots, held only while an owner call runs, so
-a driver waiting on a queued job cannot block the job it waits for.
-
-Core search and content reads call the check themselves.
-
-The daemon gate and watches cost no owner call while nothing changes. Every DB
-owner result carries the latest job event sequence and whether any job is
-unfinished (`isolation.relabel_state`). A gate takes its marker from that when
-no job is unfinished, and the recheck is skipped while the sequence has not
-moved. Otherwise each is one marker read. The skip is only sound because the
-insert and update triggers on `org_jobs` record every change that can start a
-barrier, and because job rows are written through the owner. Daemon reads that run
-their own SQL do not inherit it: they must resolve their scope through
-`resolveRouteReadScope` or `resolvePrincipalReadScope`, or call
-`gateRelabelRead`, `gateMessageRead`, or `watchRelabel`. A response assembled
-from several reads must compare the marker after its last read, because a whole
-job can run between two of them. The marker is the latest `org_job_events`
-sequence, written by triggers on `org_jobs`; comparing it examines only later
-events, with the same target filter as the pending check, so its cost does not
-grow with job history. Write paths must stay outside the barrier, or
-evidence capture stops while a job runs.
-
-Matching rows against removals costs every admitted row, so persisted and
-temporary admission triggers carry that arm only while a removal or cancellation
-is unsettled. A transition that makes one unsettled must call
-`sync_removal_writers_in_tx` in the same transaction
-(`isolation_classifications/jobs.rs`), or outsiders see relabeled rows early. A
-stale removal arm only costs time. Temporary writers are not told of the change:
-they rebuild because reinstalling the persisted triggers moves `schema_version`.
+Owners: `isolation_relabel.rs`, `isolation_classifications/jobs.rs`,
+`platform/daemon/src/recall/scope/read-scope.ts`, and
+`platform/daemon/src/memory/classifications/classifications.ts`.
 
 ## Keyword admission is journaled by schema triggers
 

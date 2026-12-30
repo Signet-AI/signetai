@@ -96,7 +96,6 @@ export default defineConfig({
 						},
 						{ label: "Hooks", slug: "hooks" },
 						{ label: "Message board", slug: "board" },
-						{ label: "North Star ontology (vision)", slug: "north-star-ontology" },
 					],
 				},
 				{

@@ -122,7 +122,7 @@ The job line shows one of:
 | A percentage, then a path or `scanning` | The job is running. |
 | `indexed N` | The last job finished. |
 | `paused · …` | The last vault scan was incomplete. The text says why. Signet scans again on its own. |
-| `error` | The last job failed, or finished with items it could not fetch. |
+| `error` | The last job failed, or finished with items it could not fetch. The row says why under **Indexing failed**. |
 | `no job` | There is no recent job to show. This is normal after a restart, for imported files, and in an organization. |
 
 A row with a problem is labeled **Degraded**, **Unhealthy**, **Empty**, or
@@ -135,8 +135,7 @@ own. Use **Re-index** to refresh a GitHub, Discord, or web source added from the
 dashboard.
 
 - **Choose vault folder** moves an Obsidian source to another folder. Signet
-  removes the old folder's index and indexes the new one, keeping the name and
-  excluded paths.
+  removes the old folder's index and indexes the new one.
 - **Snapshot** downloads the source's indexed artifacts as JSON. It is not a
   workspace backup.
 - **Remove** asks you to confirm with **Remove source**, then deletes what Signet

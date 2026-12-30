@@ -133,7 +133,7 @@ Other options:
 
 | Option | Commands | Meaning |
 |---|---|---|
-| `--project <project>` | `session-start`, `user-prompt-submit`, `notifications`, `wake`, `compaction-complete` | Project path. |
+| `--project <project>` | `session-start`, `user-prompt-submit`, `notifications`, `wake`, `pre-compaction`, `compaction-complete` | Project path. |
 | `--agent-id <id>` | `session-start`, `notifications`, `wake`, `pre-compaction`, `compaction-complete` | Agent ID. |
 | `--context <context>` | `session-start` | Extra context. |
 | `--codex-json` | `session-start`, `user-prompt-submit` | Print Codex hook JSON. |
@@ -212,10 +212,12 @@ Manages the agent [skills](/skills/) in the workspace's `skills/` directory.
 | Command | What it does |
 |---|---|
 | `signet skill list` | List installed skills. |
-| `signet skill install <source>` | Install a skill from `owner/repo` or an id from `signet skill search` into the workspace in use. Needs the running daemon, and prints each skill's path. A failed install exits with a nonzero status. If the CLI stops waiting for the daemon, it also exits nonzero and says the result is unknown: check `signet skill list`. While you are signed in to a remote organization, `signet skill` commands refuse: run them on the instance host, or pass `--local` to use this machine's daemon. |
+| `signet skill install <source>` | Install skills from `owner/repo`, or one skill by its id from `signet skill search`. Needs the daemon. |
 | `signet skill uninstall <name>` | Remove a skill. `remove` is an alias. |
-| `signet skill search <query>` | Search the running daemon's skills catalog (bundled Signet skills, skills.sh, and the 500 most downloaded ClawHub skills). Pass a result's id to `signet skill install`. A skills.sh result that is not from an `owner/repo` source is listed as not installable. |
+| `signet skill search <query>` | Search installed skills and the catalog: bundled Signet skills, skills.sh, and ClawHub. The catalog needs the daemon. |
 | `signet skill show <name>` | Print an installed skill's `SKILL.md`. |
+
+While you are signed in to a remote organization, run these on the instance host, or pass `--local` to use this machine's daemon.
 
 ## `signet git`
 
@@ -278,7 +280,7 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 
 `add github`, `add notion`, and `add discord` need the daemon to index the source. If it is not running, the CLI only saves the settings; start the daemon and run the same command again.
 
-Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again, because options with a default go back to it when you leave them out. The exceptions are `--resource-type` and `--doc-path`, which keep their current values until you pass new ones.
+Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again, because some options go back to their default when you leave them out.
 
 `add obsidian` options: `--name <name>`, and `--exclude <glob>` (repeatable; dot-folders and Obsidian internals are already skipped).
 

@@ -582,7 +582,7 @@ peers. See [Direct-message wake](/hooks/#direct-message-wake). Use
 | `via` | `local` \| `acp` | no | Delivery path. Default `local` |
 | `acp_base_url` | string | with `via=acp` | ACP server base URL |
 | `acp_target_agent_name` | string | with `via=acp` | ACP target agent name |
-| `acp_timeout_ms` | number | no | ACP request timeout in milliseconds |
+| `acp_timeout_ms` | number | no | ACP request timeout in milliseconds. Default 20000, max 120000 |
 
 **Returns:** the stored message, including delivery status.
 
@@ -590,10 +590,6 @@ For ACP, the message's `deliveryState` is `pending`, `in_flight`,
 `indeterminate`, `delivered`, or `failed`. `indeterminate` means the remote
 outcome is unknown. Signet does not resend on its own; use
 [`agent_message_retry`](#agent_message_retry).
-
-If a send fails without returning a message ID, check
-[`agent_message_inbox`](#agent_message_inbox) with `include_sent` before sending
-again, to avoid a duplicate.
 
 **Daemon endpoint:** `POST /api/cross-agent/messages` ([Cross-agent message delivery](/api/sessions-hooks/#cross-agent-message-delivery))
 
@@ -825,7 +821,7 @@ accepted, not when it finishes; poll `signet_org_job` for the result.
 | Tool | Parameters | Purpose | Who can call |
 |------|------------|---------|--------------|
 | `signet_org_settings` | `action: "get"`, or `action: "set"` with any of `name`, `passwordLogin`, `requireSso` (booleans), `sessionTtlSeconds`, `connectorKeyTtlSeconds`, `auditRetentionDays` | Read or change the name, sign-in policy, session lifetimes, and audit retention | Admin, for both read and change |
-| `signet_org_sso_set` | `issuer` (URL) and `clientId`, both required; `clientSecretRef` (Secrets reference; omit to keep the current one for the same issuer); `allowedDomains` (list; omit to keep the current one) | Set up SSO | Unrestricted admin session |
+| `signet_org_sso_set` | `issuer` (URL) and `clientId`, both required; `clientSecretRef` (Secrets reference; omit to keep the current one for the same issuer); `allowedDomains` (email domains allowed to use SSO; omit to keep the current list) | Set up SSO | Unrestricted admin session |
 | `signet_org_email_status` | none | Whether email is set up, and how many messages are queued or failed | Admin |
 | `signet_org_invite_link` | `inviteId` (required) | A newly generated copyable link for a pending invitation | Admin |
 | `signet_org_invite_resend` | `inviteId` (required) | Queue a new invitation email and return a separately generated copyable link. Needs configured email and a public URL | Admin |

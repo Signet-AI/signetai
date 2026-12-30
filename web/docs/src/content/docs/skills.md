@@ -24,9 +24,9 @@ signet skill show browser-use
 signet skill uninstall browser-use
 ```
 
-`signet skill install` needs the running daemon. Skills go into the `skills/` folder of the workspace the daemon uses, and the command prints each skill's path. If a skill in the repository has the name of an installed skill, nothing is installed. Remove that skill first, or install one skill with `owner/repository@skill`. To update a skill, remove it with `signet skill uninstall <name>`, then install it again.
+`signet skill install` needs the running daemon and installs into its workspace. To install one skill from a repository, use `owner/repository@skill`. To update a skill, uninstall it, then install it again.
 
-Earlier versions installed GitHub skills into the global `~/.agents/skills/` folder. Those skills stay there; Signet does not move or delete them. If your workspace is elsewhere, install them again or copy them into its `skills/` folder. Rename a folder first if its name starts with a dot or contains `..`; Signet ignores such names.
+Earlier versions installed GitHub skills into `~/.agents/skills/`. If your workspace is elsewhere, install them again or copy them into its `skills/` folder.
 
 Some connectors link your workspace skills into the harness. After you add a skill, run `signet sync` to update the links.
 
@@ -64,7 +64,7 @@ Skills can contain untrusted instructions. Install only sources you trust, read 
 
 ## How Signet indexes skills
 
-The daemon indexes each installed skill that has YAML frontmatter as a node in the [knowledge graph](/knowledge-graph/).
+The daemon indexes each installed skill that has YAML frontmatter as a node in the [knowledge graph](/knowledge-graph/). When you edit the frontmatter, the daemon updates the node without a restart.
 
 Indexing is on by default. These settings are under `memory.pipelineV2` in `agent.yaml`:
 

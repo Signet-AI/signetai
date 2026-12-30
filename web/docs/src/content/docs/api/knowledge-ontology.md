@@ -1071,11 +1071,9 @@ Apply a batch of cited ontology operations for an external Dreaming agent.
 | `actor` | string | Default: `x-signet-actor` header, then `dreaming-agent` |
 
 Each operation has `operation`, `payload`, `reason` (or `rationale`),
-`evidence`, `provenance`, `confidence` (0–1), and `risk`. See
-**Provenance by operation** below for which operations take `provenance`.
-Each operation must match one of the
-operation schemas listed under `apply_ontology_ops` in
-[`GET /api/dream/tools`](#get-apidreamtools).
+`evidence`, `provenance` (see **Provenance by operation** below), `confidence`
+(0–1), and `risk`. It must match one of the operation schemas listed under
+`apply_ontology_ops` in [`GET /api/dream/tools`](#get-apidreamtools).
 
 ```json
 {
