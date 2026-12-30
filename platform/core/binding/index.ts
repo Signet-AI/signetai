@@ -492,9 +492,7 @@ export class Connection {
 		return decode(invoke(() => this.native.migrateConnection(options.now, options.targetVersion, progress)));
 	}
 	core<T>(op: string, payload: unknown): T {
-		const result = decode<T>(invoke(() => this.native.core(pack({ op, payload: wireRequestPayload(op, payload) }))));
-		if (op === "domain.parent") restoreHeadQuotes(result);
-		return result;
+		return decode<T>(invoke(() => this.native.core(pack({ op, payload: wireRequestPayload(op, payload) }))));
 	}
 	get inTransaction(): boolean {
 		return invoke(() => this.native.inTransaction);

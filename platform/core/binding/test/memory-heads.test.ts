@@ -192,15 +192,17 @@ test("Dreaming head finalization rejects invalid evidence atomically and records
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
 		const db = handle.connection();
-		db.prepare(`INSERT INTO memories(id,agent_id,memory_kind,type,visibility,content,created_at,updated_at)
-			VALUES ('memo','default','episodic','fact','private','Meeting is Tuesday.',?,?)`).run(now, now);
+		const transcript = JSON.stringify({ role: "user", content: "Meeting is Tuesday \ud83d." });
+		const quote = "User: Meeting is Tuesday \ud83d.";
+		db.prepare(`INSERT INTO session_transcripts(session_key,content,agent_id,created_at,updated_at,completed_at)
+			VALUES ('cut',?,'default',?,?,?)`).run(transcript, now, now, now);
 		db.exec(`INSERT INTO dreaming_passes(id,agent_id,mode,status,scope_key,runbook_json)
 			VALUES('pass','default','incremental-content','running','default','{"existing":true}')`);
 		const finalize = (quote: string) =>
 			domainParentCall(db, "head.finalizeDreaming", header("finalize"), {
 				head: {
 					passId: "pass",
-					entries: [{ entryId: "meeting", text: "Tuesday", support: [{ source_ref: "memory:memo", quote }] }],
+					entries: [{ entryId: "meeting", text: "Tuesday", support: [{ source_ref: "transcript:cut", quote }] }],
 				},
 				threads: [],
 			});
@@ -215,12 +217,17 @@ test("Dreaming head finalization rejects invalid evidence atomically and records
 				.immediate(),
 		).toThrow("INVALID_PROVENANCE");
 		expect(state()).toEqual(before);
-		expect(db.transaction(() => finalize("Tuesday")).immediate()).toMatchObject({
+		const result = db.transaction(() => finalize(quote)).immediate();
+		expect(result).not.toHaveProperty("committedEntries");
+		expect(result).toMatchObject({
 			revision: 1,
 			status: "current",
 			content: "- Tuesday",
 		});
 		expect(state()).toMatchObject({ status: "running", runbook_json: expect.stringContaining('"code":"COMMITTED"') });
+		expect(db.prepare("SELECT provenance_json FROM memory_head_revision_entries").get()).toEqual({
+			provenance_json: JSON.stringify([{ source_ref: "transcript:cut", quote }]),
+		});
 		expect(
 			db.prepare("SELECT json_extract(runbook_json,'$.existing') AS kept FROM dreaming_passes WHERE id='pass'").get(),
 		).toEqual({ kept: 1 });
