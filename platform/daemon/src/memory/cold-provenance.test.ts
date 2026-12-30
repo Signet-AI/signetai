@@ -2,7 +2,7 @@ import { executeClassification } from "./classifications/test-support/native-cla
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { currentClassificationFixture } from "./classifications/test-support/classification-fixture.test";
-import { archiveToCold } from "../workers/retention";
+import { seedColdCopy } from "../../test-support/cold-fixture";
 import { purgeColdEvidenceInTx, purgeMemoryInTx } from "../sources/lifecycle/purge-tx";
 
 const actor = {
@@ -18,7 +18,7 @@ const actor = {
 test("cold copies inherit labels and follow classification and reclassification", () => {
 	const db = currentClassificationFixture();
 	try {
-		archiveToCold(db, ["m"], "fixture");
+		seedColdCopy(db, "m", "fixture");
 		const label = z.object({ id: z.string() }).parse(
 			executeClassification(db, {
 				op: "create",
@@ -60,7 +60,7 @@ test("evidence deletion purges cold-only source copies", () => {
 	const db = currentClassificationFixture();
 	try {
 		db.exec("UPDATE memories SET source_id='cold-source',source_type='transcript' WHERE id='m'");
-		archiveToCold(db, ["m"], "fixture");
+		seedColdCopy(db, "m", "fixture");
 		db.exec("DELETE FROM memories WHERE id='m'");
 		expect(purgeColdEvidenceInTx(db, "cold-source", "default")).toBe(1);
 		expect(db.prepare("SELECT COUNT(*) AS n FROM memories_cold").get()).toEqual({ n: 0 });
@@ -72,7 +72,7 @@ test("evidence deletion purges cold-only source copies", () => {
 test("hard memory deletion also removes a cold-only copy", () => {
 	const db = currentClassificationFixture();
 	try {
-		archiveToCold(db, ["m"], "fixture");
+		seedColdCopy(db, "m", "fixture");
 		db.exec("DELETE FROM memories WHERE id='m'");
 		purgeMemoryInTx(db, "m");
 		expect(db.prepare("SELECT COUNT(*) AS n FROM memories_cold").get()).toEqual({ n: 0 });

@@ -24,7 +24,7 @@ import { bypassSession, isSessionBypassed } from "../../sessions/tracker";
 import { writeCanonicalTranscriptFromSnapshot } from "../capture/capture";
 import { canonicalTranscriptPath } from "./jsonl";
 import { writeSummaryArtifact, indexCanonicalTranscriptJsonl } from "../../sources/lifecycle/memory-lineage";
-import { archiveToCold } from "../../workers/retention";
+import { seedColdCopy } from "../../../test-support/cold-fixture";
 import { localPrincipal } from "../../auth/principal";
 import { normalizeSessionKey } from "../../sessions/end-state";
 import { createHookUpload, getHookUpload, hookUploadScope, hookUploadStaging } from "../capture/hook-uploads";
@@ -448,7 +448,7 @@ test("one normalized hard delete removes both stored forms and preserves other s
 				now: at,
 			}),
 		).toBe(true);
-		await getDbAccessor().withWriteTxAsync((db) => archiveToCold(db, [summaryId], "test", key));
+		await getDbAccessor().withWriteTxAsync((db) => seedColdCopy(db, summaryId, "test", key));
 		if (agentId === "review" && key !== "y") targetIds.push(upload.id);
 		if (key === "y") keptId = upload.id;
 	}

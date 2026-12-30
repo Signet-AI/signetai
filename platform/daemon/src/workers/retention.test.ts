@@ -419,7 +419,7 @@ describe("retention worker", () => {
 			"entity-expired",
 		);
 
-		db.exec(`CREATE TEMP TRIGGER fail_retention_vector_delete BEFORE DELETE ON vec_embeddings
+		db.exec(`CREATE TRIGGER fail_retention_vector_delete BEFORE DELETE ON vec_embeddings
 			WHEN OLD.id = 'emb-expired' BEGIN SELECT RAISE(ABORT, 'simulated vec delete failure'); END`);
 		const failingHandle = startRetentionWorker(accessor, testRetentionConfig());
 		await expect(failingHandle.sweep()).rejects.toThrow("failed to reconcile vec_embeddings");

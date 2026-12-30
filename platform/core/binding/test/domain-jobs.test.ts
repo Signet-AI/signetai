@@ -19,6 +19,56 @@ const principal = { kind: "local" } as const;
 const target = { kind: "agent", scope } as const;
 const head = { now, deadlineMs: 1_000 };
 
+test("native retention archives an expired tombstone and removes its vectors atomically", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const old = "2020-01-01T00:00:00.000Z";
+		db.prepare(`INSERT INTO memories (id,agent_id,content,type,project,is_deleted,deleted_at,created_at,updated_at)
+			VALUES ('expired',?1,'old evidence','fact','project-a',1,?2,?2,?2),
+			       ('live',?1,'current evidence','fact','project-a',0,NULL,?2,?2),
+			       ('sibling',?1,'same agent, other project','fact','project-b',1,?2,?2,?2)`).run(scope.agentId, old);
+		for (const table of ["embeddings", "embeddings_staging"]) {
+			db.prepare(`INSERT INTO ${table}(id,source_type,source_id,agent_id,content_hash,chunk_text,vector,dimensions,created_at)
+				VALUES ('expired-vector','memory','expired',?1,'expired-hash','old evidence',zeroblob(12),3,?2)`).run(
+				scope.agentId,
+				old,
+			);
+		}
+		const header = {
+			...head,
+			requestId: "retain-tombstone",
+			actor: { kind: "scheduler" },
+			target,
+			input: { cutoff: now, phase: "tombstones", page: { limit: 1, cursor: null } },
+		} as const;
+		expect(domainCall(handle, "memory.retentionPage", header)).toMatchObject({
+			progress: { changed: 1, complete: true },
+			tombstonesPurged: 1,
+			embeddingsPurged: 1,
+		});
+		expect(db.prepare("SELECT id FROM memories ORDER BY id").all()).toEqual([{ id: "live" }, { id: "sibling" }]);
+		expect(
+			db
+				.prepare(
+					"SELECT memory_id,agent_id,project,content,json_extract(original_row_json,'$.deleted_at') deleted_at FROM memories_cold",
+				)
+				.get(),
+		).toEqual({
+			memory_id: "expired",
+			agent_id: scope.agentId,
+			project: scope.project,
+			content: "old evidence",
+			deleted_at: old,
+		});
+		for (const table of ["embeddings", "embeddings_staging"]) {
+			expect(db.prepare(`SELECT id FROM ${table}`).all()).toEqual([]);
+		}
+	} finally {
+		handle.close();
+	}
+});
+
 test("native retention pages prune only expired terminal jobs in the requested agent scope", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
@@ -80,13 +130,15 @@ test("native retention pages prune only expired terminal jobs in the requested a
 		const remaining = [{ id: "foreign" }, { id: "fresh" }];
 		const jobIds = () => db.prepare("SELECT id FROM memory_jobs ORDER BY id").all();
 		expect(jobIds()).toEqual([...remaining, ...orphans]);
-		expect(domainCall(handle, "memory.retentionPage", {
-			...head,
-			requestId: "retain-workspace-orphans",
-			actor: { kind: "scheduler" },
-			target: { kind: "workspace" },
-			input: { cutoff: now, phase: "completed_jobs", page: { limit: 4, cursor: null } },
-		})).toEqual({ progress: { changed: 4, cursor: null, complete: true }, completedJobsPurged: 4 });
+		expect(
+			domainCall(handle, "memory.retentionPage", {
+				...head,
+				requestId: "retain-workspace-orphans",
+				actor: { kind: "scheduler" },
+				target: { kind: "workspace" },
+				input: { cutoff: now, phase: "completed_jobs", page: { limit: 4, cursor: null } },
+			}),
+		).toEqual({ progress: { changed: 4, cursor: null, complete: true }, completedJobsPurged: 4 });
 		expect(jobIds()).toEqual([{ id: "fresh" }]);
 		expect(db.prepare("SELECT id FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
 			{ id: "foreign" },

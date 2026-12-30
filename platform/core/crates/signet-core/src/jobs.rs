@@ -10,6 +10,7 @@ use crate::read_scope::{ScopeColumns, ScopeKind, scope_kind_sql};
 use crate::{Error, Params, Result, Rows, Value};
 
 mod board;
+mod retention;
 
 parent_kernels! {
     "job.applyDocumentChunk", apply_document_chunk_in_tx, ApplyDocumentChunkPayload, MemoryRevision, "job.applyDocumentChunk", apply_document_chunk_parent;
@@ -1106,6 +1107,8 @@ pub fn authorize_job_retention(
             | RetentionPhase::DeadJobs
             | RetentionPhase::CompletedCaptures
             | RetentionPhase::DeadCaptures
+            | RetentionPhase::Tombstones
+            | RetentionPhase::History
     ) || input.cold.is_some()
         || !(1..=10_000).contains(&input.page.limit)
         || input
@@ -1126,7 +1129,12 @@ pub fn retain_job_page(
     permit: &Permit,
     input: &RetainMemoryPagePayload,
 ) -> Result<RetentionPageResult> {
-    use RetentionPhase::{CompletedCaptures, CompletedJobs, DeadCaptures, DeadJobs};
+    use RetentionPhase::{
+        CompletedCaptures, CompletedJobs, DeadCaptures, DeadJobs, History, Tombstones,
+    };
+    if matches!(input.phase, Tombstones | History) {
+        return retention::retain_memory_page(tx, permit, input);
+    }
     let (from, agent, project, compartment, session) = if matches!(
         input.phase,
         CompletedJobs | DeadJobs
