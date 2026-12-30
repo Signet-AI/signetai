@@ -83,6 +83,14 @@ The daemon listens on `SIGNET_PORT`, or on 3850 when it is not set. Start fails 
 
 Start also fails when the workspace is missing or incomplete. Run `signet setup` first.
 
+### `signet daemon stop`
+
+Stops the daemon of the selected workspace. The command exits with status 0 when the daemon stopped or was not running.
+
+It exits with status 1 and changes nothing when `SIGNET_DAEMON_URL`, `daemon.url`, or `--url` selects a daemon that serves another workspace, runs on another machine, or does not say which workspace it serves. The same applies when no daemon answers there while the daemon of your workspace runs. When neither is found, the command says so, leaves macOS login items alone, and exits with status 0. Stop a daemon that is not yours where it is managed. To stop the daemon of your own workspace instead, add `--local`.
+
+It also exits with status 1 when the daemon could not be stopped, and prints the reason.
+
 ### `signet daemon restart`
 
 | Option | Meaning |
