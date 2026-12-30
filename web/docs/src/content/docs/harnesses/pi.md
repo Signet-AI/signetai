@@ -9,7 +9,7 @@ The Signet connector for Pi installs one extension file into Pi's extensions dir
 - Transcript capture when a session ends, switches, or forks.
 - `/recall`, `/remember`, and `/signet-status` commands.
 - Tools the model can call: memory recall and save, source and session search, and agent messaging.
-- Direct-message wake in interactive and RPC sessions.
+- [Direct-message wake](/hooks/#direct-message-wake) in interactive and RPC sessions.
 
 The connector registers no MCP server for Pi and writes no identity files into it.
 
@@ -31,7 +31,7 @@ The connector writes two files:
 | File | Purpose |
 |---|---|
 | `<agent dir>/extensions/signet-pi.js` | The extension. Signet rewrites it on `signet connect` and `signet sync`. Do not edit it. |
-| `~/.config/signet/pi.json` | Records the Pi agent directory Signet installed into. Uses `$XDG_CONFIG_HOME` when set. |
+| `~/.config/signet/pi.json` | Records the Pi agent directory Signet installed into. |
 
 The agent directory is `PI_CODING_AGENT_DIR` when set, then the directory recorded in `pi.json`, then `~/.pi/agent`. Other Pi extensions are left alone.
 
@@ -52,8 +52,6 @@ Start a new Pi process after connecting so it loads the extension.
 | `session_shutdown` | Ends the current session with its transcript. | `session-end` |
 
 If a local daemon is offline or times out at session start, the extension adds the identity files from your workspace as context instead.
-
-In interactive and RPC modes, a direct message from another agent wakes an idle session and reaches a working one after its current tool calls. See [Direct-message wake](/hooks/#direct-message-wake).
 
 ### Commands
 
@@ -114,9 +112,7 @@ To turn Signet off for every Pi session, create `<agent dir>/extensions/signet.j
 signet disconnect pi
 ```
 
-Disconnect removes the extension and `~/.config/signet/pi.json`.
-
-It leaves `<agent dir>/extensions/signet.json`, your other Pi extensions, and everything stored in Signet.
+Disconnect removes the extension and `~/.config/signet/pi.json`. It leaves `<agent dir>/extensions/signet.json`, your other Pi extensions, and everything stored in Signet.
 
 ## Troubleshooting
 

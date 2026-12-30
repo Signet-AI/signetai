@@ -103,7 +103,7 @@ Credential precedence, first match wins:
 
 `SIGNET_API_KEY` and `SIGNET_API_KEY_FILE` are used only when neither `flagUrl` nor `SIGNET_DAEMON_URL` is set, or when `SIGNET_DAEMON_URL` has the same origin as the resolved URL.
 
-A key file is checked during resolution and read again for each request, so you can rotate it in place. `resolveTarget` throws if it is missing or has insecure permissions. A non-loopback `http:` URL prints a warning, because the credential travels in clear text. See [Environment variables](/configuration/environment/).
+A key file is checked during resolution and read again for each request, so you can rotate it in place. `resolveTarget` throws if it is missing or has insecure permissions. See [Environment variables](/configuration/environment/).
 
 ## Login storage and refresh
 
@@ -113,7 +113,7 @@ Credential files live under the configuration directory: `~/.config/signet` on m
 
 - `new ConnectorRegistry({ env? })` manages `connectors.json`. `read()` returns a map of harness name to `{ url, keyFile?, agentId?, deviceId?, keyId? }`. `set(harness, entry)` and `remove(harness)` update the file.
 - `writeKeyFile(origin, harness, credential, { env? })` writes a key file and returns its path. `connectorKeyFilePath` returns the same path without writing.
-- `readKeyFile(path)` returns the key. It throws when the file is missing, empty, spans more than one line, or has insecure permissions.
+- `readKeyFile(path)` returns the key. It throws when the file is missing or invalid, or has insecure permissions.
 
 ### LoginStore
 
@@ -148,7 +148,7 @@ const status = await transport.outbox.status();
 
 `createNodeClient(target, options)` builds the transport and client in one call. `NodeTransportOptions` accepts `env`, `fetch`, `timeoutMs`, `retries`, `retryDelayMs`, `headers`, `deliveryPaths` (extra POST paths to deliver durably), `hookLifecycle`, and `onTranscriptFailure`.
 
-- `onTranscriptFailure(message, details)` is called when a hook call that carries a transcript fails, including during a later flush, or when its transcript file is gone or empty. `details` has `route`, `agentId`, `sessionKey`, `byteSize`, and `error`. Without it, the transport logs a warning.
+- `onTranscriptFailure(message, details)` is called when a hook call that carries a transcript fails, or when its transcript file is gone or empty. `details` has `route`, `agentId`, `sessionKey`, `byteSize`, and `error`. Without it, the transport logs a warning.
 - `hookLifecycle` maps native hook event names to a `turn` or `final` boundary for session-end calls. A `final` call closes the session. A `turn` call keeps it open: it uploads the transcript to a remote daemon, or sends `lastAssistantMessage` to `/api/hooks/stop`. `nativeHookBoundary(mapping, event)` returns the boundary for an event.
 
 ### Delivery
@@ -170,7 +170,7 @@ On a remote target, the transport reads `transcriptPath` and uploads the transcr
 | Any other 4xx | Dropped and counted. |
 | 20 attempts, or 7 days since creation | Moved to quarantine. |
 
-The outbox holds at most 200 entries and 64 MiB. When it is full, the oldest pending entries are evicted and counted.
+When the outbox is full, the oldest pending entries are evicted and counted.
 
 ### Flush, status, and purge
 
@@ -199,8 +199,8 @@ const found = await client.recall("package manager", { limit: 5, type: "fact" })
 
 if (!saved.chunked) {
   await client.modifyMemory(saved.id, {
-    content: "The project uses Bun for scripts",
-    reason: "Clarified scope",
+    tags: "tooling,project,bun",
+    reason: "Added a tag",
   });
 }
 ```

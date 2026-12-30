@@ -26,8 +26,7 @@ depends on the route group.
 5. the daemon's configured agent (`SIGNET_AGENT_ID`, or `default`)
 
 A credential scoped to one agent that names another gets `403`. In an
-organization, selectors that name different agents return `400` with
-`reason: "agent_conflict"` instead of applying this order.
+organization, selectors that name different agents return `400`.
 
 **Ontology, pin, and reflection write routes**: to select an
 agent, use the `agent_id` query parameter (`agentId` on reflection routes).
@@ -52,9 +51,8 @@ The navigation routes read the graph as a hierarchy:
 Entity -> Aspect -> Group -> ClaimKey -> Attributes
 ```
 
-Entities and aspects are addressed by name. Names are matched after
-normalization. Attributes without a `group_key` are listed under the group
-`general`.
+Entities and aspects are addressed by name. Attributes without a `group_key`
+are listed under the group `general`.
 
 All navigation routes return `404` with `{ "error": ... }` when the named
 entity (or aspect) is not found, and `400` when a required parameter is
@@ -78,10 +76,6 @@ Response: `{ "items": [...], "limit": n, "offset": n }`. Each item has
 ### GET /api/knowledge/navigation/entity
 
 Resolve one entity by name. `name` is required.
-
-```text
-/api/knowledge/navigation/entity?name=Nicholai
-```
 
 Response: `entity`, `aspectCount`, `attributeCount`, `constraintCount`,
 `dependencyCount`, `structuralDensity`, `incomingDependencyCount`, and
@@ -128,10 +122,6 @@ List groups under one aspect. `entity` and `aspect` are required.
 Response: `{ "entity", "aspect", "items": [...] }`. Each item has `groupKey`,
 `attributeCount`, `constraintCount`, `claimCount`, and `latestUpdatedAt`.
 
-```text
-/api/knowledge/navigation/groups?entity=Nicholai&aspect=food
-```
-
 ### GET /api/knowledge/navigation/claims
 
 List claim slots under one group. `entity`, `aspect`, and `group` are
@@ -147,10 +137,6 @@ item has `claimKey`, `groupKey`, `attributeCount`, `constraintCount`,
 `activeCount`, `supersededCount`, `latestUpdatedAt`, and `preview`. When
 `hasMore` is `true`, request the next page with `offset` increased by the
 number of returned items.
-
-```text
-/api/knowledge/navigation/claims?entity=Nicholai&aspect=food&group=restaurants&limit=50&offset=0
-```
 
 ### GET /api/knowledge/navigation/attributes
 
@@ -187,8 +173,7 @@ Return the bounded graph used by the dashboard Ontology constellation.
 
 Outside organization mode, `agent_id=all` requires `admin` permission and
 returns every agent's entities; the entity `limit` then applies across all
-agents, and `metadata.dreaming` describes the daemon's configured agent. Every
-entity carries its `agentId`.
+agents. Every entity carries its `agentId`.
 
 Response fields:
 
@@ -204,9 +189,6 @@ Response fields:
 
 Entities, aspects, and attributes carry `createdAt` and `updatedAt` as ISO 8601
 UTC timestamps, or `null`.
-
-`metadata.dreaming.episodicTokensPending` is a number only when
-`episodicBacklogProbe.kind` is `exact`; otherwise it is `null`.
 
 Responses carry an `ETag`. A request whose `If-None-Match` matches receives
 `304 Not Modified` with no body.
@@ -383,9 +365,8 @@ An unknown entity returns `200` with an empty `impact`.
 
 ## Entity aliases
 
-Entity aliases are reviewed alternate names. Prompt-submit entity detection
-matches active aliases as exact normalized phrases and resolves them to the
-canonical entity. Aliases do not create entities. Reads require `recall`;
+Entity aliases are reviewed alternate names. When a prompt contains an active
+alias, Signet resolves it to the canonical entity. Reads require `recall`;
 writes require `modify`.
 
 ### GET /api/ontology/entities/:id/aliases
@@ -395,10 +376,6 @@ List aliases for an entity ID. `status` is `active` (default), `archived`, or
 
 Response: `{ "items": [...] }`, ordered by status and alias.
 
-```text
-/api/ontology/entities/entity_signet/aliases?agent_id=ant&status=all
-```
-
 ### POST /api/ontology/entities/:id/aliases
 
 Create an active alias through the audited `create_entity_alias` operation.
@@ -406,17 +383,9 @@ Create an active alias through the audited `create_entity_alias` operation.
 | Body field | Type | Default | Notes |
 |------------|------|---------|-------|
 | `alias` | string | required | |
-| `confidence` | number | `1.0` | Clamped to 0–1 |
+| `confidence` | number | `1.0` | 0–1 |
 | `source` | string | `null` | |
 | `created_by` | string | `operator` | Actor for unauthenticated local requests |
-
-```json
-{
-  "alias": "SignetAI",
-  "confidence": 0.95,
-  "source": "operator"
-}
-```
 
 Returns `201` with `{ "item": {...} }`. Returns `400` when `alias` is missing,
 `404` when the entity is not found, and `409` when the alias already exists.
@@ -460,19 +429,11 @@ Return one proposal: operation, payload, rationale, confidence, risk, status,
 source provenance, and evidence. Returns `404` when it is not found for the
 agent.
 
-```text
-/api/ontology/proposals/prop_123?agent_id=ant
-```
-
 ### GET /api/ontology/proposals/conflicts
 
 List pending `add_claim_value` proposals that compete for the same claim
 slot. `limit` defaults to `500` (1–1000). Each conflict group names the
 entity, aspect, group, claim key, competing values, and proposal IDs.
-
-```text
-/api/ontology/proposals/conflicts?agent_id=ant&limit=100
-```
 
 ### GET /api/ontology/proposals/:id/evidence
 
@@ -545,8 +506,7 @@ Response: `operation` (`merge_entities`), `target`, `sources`, `payload`,
 (`low`, `review_required`, or `blocked`), `dryRun`, and `proposal` when one
 was written. A pinned source or a source whose type differs from the target's
 adds a warning and blocks the plan unless `force` is true. The route writes a
-proposal only when `write_proposal` is true and the plan is not blocked;
-otherwise `dryRun` is `true`.
+proposal only when `write_proposal` is true and the plan is not blocked.
 
 ### POST /api/ontology/extract
 
@@ -555,7 +515,7 @@ episodic source. Dry run by default.
 
 | Body field | Type | Default | Notes |
 |------------|------|---------|-------|
-| `from` | string | required | `memory:<id>`, `transcript:<id>` (or `session:`), `summary:<id>`, `artifact:<source_path>` (or `source:`); a bare value is tried as each kind |
+| `from` | string | required | `memory:<id>`, `transcript:<id>` (or `session:`), `summary:<id>`, or `artifact:<source_path>` (or `source:`) |
 | `write_proposals` | boolean | `false` | Save the proposals as pending |
 | `limit` | number | `100` | 1–500 |
 | `use_provider` | boolean | `false` | Use the `memory_extraction` inference workload |
@@ -668,9 +628,6 @@ memories that depend on it.
 | `max_depth` | `3` | 0–3 |
 | `session_key` | | Or `x-signet-session-key`; must name an existing session for the agent |
 
-A `session_key` that differs from the `x-signet-session-key` header returns
-`400`; one the caller may not use returns `403`.
-
 Each premise must resolve to a canonical episodic source (`memory`,
 `artifact`, `transcript`, or `summary`). When a premise
 includes a `quote`, the quote must occur in the source content.
@@ -685,8 +642,7 @@ Response: `current`, `versions`, `competing`, `assertions`, `premises`,
 `reverse`, `authorization`, `integrity`, `traversal`, and `latencyMs`.
 `versions`, `premises`, and `reverse` include their items and whether they
 were truncated. `integrity.status` is `verified`, `unverified`, or
-`invalidated`; deleted, superseded, stale, or incomplete sources are reported
-as invalidated or unverified, not verified.
+`invalidated`.
 
 ### GET /api/ontology/links/:id/evidence
 
@@ -711,10 +667,6 @@ An `active` observation means both claims are still active in the same slot; it
 does not choose between them. When a source is removed, the observation
 becomes `resolved`.
 
-```text
-/api/ontology/contradictions?agent_id=ant&entity=Signet&status=all
-```
-
 ### GET /api/ontology/contradictions/:id
 
 Read one contradiction observation. Returns `404` when it is not found for
@@ -728,7 +680,6 @@ making it current ontology truth.
 
 | Query | Default | Notes |
 |-------|---------|-------|
-| `observer_id` | | Must equal the resolved agent; any other value returns `403` |
 | `entity`, `entity_id` | | Subject filter |
 | `predicate` | | `claims`, `believes`, `observed`, `decided`, `prefers`, `denies`, or `questions`; other values return `400` |
 | `status` | `active` | `active`, `archived`, `superseded`, or `all`; other values return `400` |
@@ -737,17 +688,12 @@ making it current ontology truth.
 | `offset` | `0` | 0–10000 |
 
 ```text
-/api/ontology/assertions?entity=Signet&observer_id=ant&predicate=believes&speaker=Nicholai
+/api/ontology/assertions?entity=Signet&predicate=believes&speaker=Nicholai
 ```
 
 ### GET /api/ontology/assertions/:id
 
-Return one assertion. `observer_id`, if given, must equal the resolved agent
-(`403` otherwise). Returns `404` when it is not found for the agent.
-
-```text
-/api/ontology/assertions/assertion_123?agent_id=ant&observer_id=ant
-```
+Return one assertion. Returns `404` when it is not found for the agent.
 
 ### POST /api/ontology/assertions
 
@@ -758,7 +704,6 @@ Create an assertion. Returns `201` with the assertion.
 | `entity` or `entity_id` | string | Required subject |
 | `predicate` | string | Required; one of the predicates above |
 | `content` | string | Required |
-| `observer_id` | string | Must equal the resolved agent |
 | `speaker`, `asserted_at`, `confidence` | | |
 | `evidence` | array | Required unless source fields are given |
 | `source_kind`, `source_id`, `source_path`, `source_root` | string | Source provenance |
@@ -830,7 +775,7 @@ source material or no new non-duplicate question, the response is
 ### POST /api/reflections/:id/answer
 
 Answer a reflection. The answer is saved as a memory. Body: `answer`
-(required, non-empty, at most 10,000 characters after trimming).
+(required, at most 10,000 characters).
 
 Response: `{ "success": true, "memoryId": "..." }`.
 
@@ -860,14 +805,9 @@ for how the agent is chosen.
 Return the Dreaming worker state, configuration, recent passes, quarantined
 and reviewed evidence, and pending attention for one agent.
 
-| Query | Notes |
-|-------|-------|
-| `agentId` / `agent_id` | See [Agent selection](#agent-selection) |
-| `measure` | `1` runs the bounded backlog probe now (local principal only) |
-
 | Field | Description |
 |-------|-------------|
-| `worker` | `running`, `active`, `activeAgentId` (the requested agent while one of its passes runs, else `null`), `activePasses` (`passId` and `mode` of each running pass that includes the agent; in organization mode also its author, team, and classifications when recorded) |
+| `worker` | `running`, `active`, `activeAgentId` (the requested agent while one of its passes runs, else `null`), `activePasses` (`passId` and `mode` of each running pass that includes the agent) |
 | `scheduler` | Scheduler state, or `null` |
 | `state` | `consecutiveFailures`, `lastFailureAt`, `lastPassAt`, `evidenceCursor`, `lastPassId`, `lastPassMode` |
 | `episodicTokensPending` | Token backlog, or `null` (see below) |
@@ -885,8 +825,7 @@ token counters (`tokensConsumed`, `tokensInput`, `tokensOutput`,
 `tokensCacheRead`, `tokensCacheWrite`, `tokensPeakContext`, `tokensCost`),
 mutation counters (`mutationsApplied`, `mutationsSkipped`,
 `mutationsFailed`), `summary`, `error`, `policyHash`, and `policySource`
-(`default` or `custom`). `tokensConsumed` is `null` when the inference target
-reported no total.
+(`default` or `custom`).
 
 `config.policies` holds the policy text each pass type uses, and
 `config.defaultPolicies` the built-in text. `config.policyProblems` maps each
@@ -935,8 +874,7 @@ reviewed for one agent. Read-only. The response can instead be
 ```
 
 `dreamedFraction` is `chars.reviewed / chars.eligible`, or `null` when no
-evidence is eligible. `consumedByCursorBasis` splits consumed characters into
-`review` and `delivery` (consumed without a matching review).
+evidence is eligible.
 
 When `scanComplete` is `false`, treat the result as partial. For a stable
 result, read the report after Dreaming has drained its backlog and ingestion
@@ -950,25 +888,9 @@ eligible evidence is left unreviewed.
 
 ### GET /api/dream/passes/active
 
-List the running passes for the agent, oldest first. Each item has the same
-fields as a pass in `GET /api/dream/status`; the example below is shortened.
-
-```json
-{
-  "agentId": "noam",
-  "items": [
-    {
-      "id": "pass-uuid",
-      "mode": "incremental",
-      "status": "running",
-      "startedAt": "2026-04-01 12:00:00",
-      "completedAt": null,
-      "summary": null,
-      "error": null
-    }
-  ]
-}
-```
+List the running passes for the agent, oldest first. Response:
+`{ "agentId", "items": [...] }`. Each item has the same fields as a pass in
+`GET /api/dream/status`.
 
 ### GET /api/dream/passes/:passId/events
 
@@ -984,10 +906,10 @@ Accept: text/event-stream
 | Event | Description |
 |-------|-------------|
 | `snapshot` | First event: pass metadata, replay window, and persisted token, cost, and mutation counters (`null` until the pass writes them) |
-| `gap` | The requested cursor is outside the in-memory replay window; carries `requestedCursor`, `availableFrom`, `availableTo`, and `reason`. Continue from the snapshot. |
+| `gap` | Events at the requested cursor are not available. Continue from the snapshot. |
 | live events | Assistant text, agent lifecycle, tool start/progress/end, `tool_trace`, session metadata, and provider reasoning deltas, each with a monotonic `id` |
 | `pass_completed`, `pass_failed` | Terminal event; the stream closes |
-| `overflow` | The viewer fell behind its bounded queue, or the pass stopped being readable; carries `reason`, `after`, and `reconnect: true`. Reconnect from `after`. |
+| `overflow` | The viewer fell behind, or the pass stopped being readable. Reconnect from `after`. |
 | `error` | The live stream is unavailable |
 
 Live events are not stored; use the
@@ -1023,11 +945,9 @@ for the agent. `policy` is `null` when none was recorded.
 
 Return deterministic semantic quality measures for the agent's graph.
 `citationCoverage` counts active claim values that keep an exact quote in
-proposal evidence and a resolvable episodic source. `graphGarbageRate` applies
-the entity-quality classifier and detects possessive duplicates.
-`structureQuality` reports the unknown entity-type rate, the `profile`
-aspect rate, and the generic-aspect rate (`profile`, `details`, `general`,
-`information`).
+proposal evidence and a resolvable episodic source. `graphGarbageRate` covers
+low-quality and duplicate entities. `structureQuality` covers unknown entity
+types and generic aspects.
 
 The response can instead be `{ "agentId", "unavailable": true }`.
 
@@ -1126,8 +1046,7 @@ from a canonical episodic source. `merge_aspects` and `rename_aspect` need only
 a `reason`. Other archives and entity merges need `provenance` set to a hygiene
 attention item: `attention:<uuid>`, or `attention:$<index>` for a flag earlier
 in the same batch. In organization mode, those operations also need the
-`passId` of a running pass. An entity holds at most
-`memory.pipelineV2.traversal.maxWriteAspectsPerEntity` aspects (default 20).
+`passId` of a running pass.
 
 **Claim time.** `add_claim_value`, `set_claim_value`, and
 `supersede_claim_value` accept `occurredAt` and `occurredUntil` for an event,
@@ -1212,13 +1131,6 @@ Each trigger starts one pass for the resolved agent. A pass finishes when it
 no longer appears in `worker.activePasses` from `GET /api/dream/status`. Poll
 that route, or follow
 [`GET /api/dream/passes/:passId/events`](#get-apidreampassespassidevents).
-
-```json
-{
-  "mode": "incremental",
-  "agentId": "noam"
-}
-```
 
 **Response** — `202 Accepted`
 

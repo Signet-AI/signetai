@@ -52,15 +52,11 @@ absent or `null` for the other policies.
 
 List agents, ordered by name.
 
-**Response:** `{ "agents": [AgentRecord] }`. `503` if the database is
-unavailable.
+**Response:** `{ "agents": [AgentRecord] }`.
 
 ### GET /api/agents/:name
 
-Return one agent by name, plus `effective_scope`.
-
-**Errors:** `404` if not found. `500` if the stored policy is invalid. `503`
-if the database is unavailable.
+Return one agent by name, plus `effective_scope`. `404` if not found.
 
 ### POST /api/agents
 
@@ -77,8 +73,7 @@ agent; another `name` returns `403`.
 **Response:** `201` with the created agent record.
 
 **Errors:** `400` for invalid JSON, a missing `name`, or an invalid policy.
-`409` if the agent exists. `503` with `retryable: true` and `Retry-After` under
-write pressure.
+`409` if the agent exists.
 
 ### PATCH /api/agents/:name
 
@@ -90,8 +85,7 @@ cannot be changed (`400`).
 | `memory` or `read_policy` | string | New read policy. Defaults to the current value. |
 | `group` or `policy_group` | string or null | New group. Defaults to the current value. |
 
-Changing from `group` to another policy requires sending `group: null`, because
-the current group is kept otherwise.
+Changing from `group` to another policy requires sending `group: null`.
 
 **Response:** the updated agent record plus `effective_scope`.
 
@@ -149,8 +143,6 @@ and the ClawHub catalog.
 `popularityScore` descending. Each result has `name`, `fullName`, `catalogKey`,
 `installs` (display string), `installsRaw`, `popularityScore`, `description`,
 `installed`, `provider` (`signet`, `skills.sh`, or `clawhub`), and `category`.
-Optional fields: `stars`, `downloads`, `versions`, `author`, `maintainer`,
-`verified`, `permissions`, `official`, `builtin`.
 
 Pass `fullName` as `source` to `POST /api/skills/install`.
 
@@ -187,7 +179,7 @@ Usage analytics for recorded skill invocations. Requires `analytics`.
 }
 ```
 
-**Errors:** `400` if `since` has another format. `500` if the query fails.
+**Errors:** `400` if `since` has another format.
 
 ### GET /api/skills/:name
 
@@ -198,7 +190,7 @@ query (`owner/repo@skill`) names its repository.
 **Response:** `name`, frontmatter fields, and `content`. Installed skills add
 `path`; bundled skills add `official: true`.
 
-**Errors:** `400` if the name contains `..`, `/`, or `\`. `404` if not found.
+**Errors:** `400` for an invalid name. `404` if not found.
 
 ### POST /api/skills/install
 
@@ -222,8 +214,7 @@ Remove an installed skill's directory.
 
 **Response:** `{ "success": true, "name": "...", "message": "Removed <name>" }`.
 
-**Errors:** `400` for an invalid name. `404` if not installed. `500` if
-removal fails.
+**Errors:** `400` for an invalid name. `404` if not installed.
 
 ## Marketplace reviews
 
@@ -369,9 +360,8 @@ One harness action runs at a time.
 
 Remove Signet's integration for a harness. It does not remove the harness or
 any memories. Same permission, response shape, and errors as connect. `kept`
-lists the files left in place because they changed after Signet wrote them, and
-saved copies of originals that were not put back. Returns `500` and changes
-nothing when the harness is connected to another workspace.
+lists the files left in place. Returns `500` when the harness is connected to
+another workspace.
 
 ### Repair and reinitialize
 
@@ -400,13 +390,11 @@ connected harness that has one. When the identity mode is not `managed`, remove
 those files instead. Files Signet did not generate are left unchanged.
 
 **Response:** `{ "success": true, "message": "Configs regenerated successfully", "output": "...", "skipped": [], "omitted": [] }`.
-`output` lists the files written or removed, one per line. `omitted` names
-identity files that could not be read or checked and were left out. `skipped`
-lists harnesses installed for another workspace, each with `harness`, `path`,
-and `reason`.
+`output` lists the files written or removed. `omitted` names identity files that
+were left out. `skipped` lists harnesses installed for another workspace.
 
 **Errors:** `404` if there is no `AGENTS.md` to build from. `409` if `agent.yaml` is
-invalid; no file changes. `500` if a file could not be updated; `error` names it.
+invalid. `500` if a file could not be updated; `error` names it.
 
 ## GraphIQ
 
@@ -432,15 +420,14 @@ never runs remotely.
 ```
 
 `installed` means the GraphIQ binary was found. `pluginState` is
-`not-registered` when the plugin is missing. `files`, `symbols`, and `edges`
-may be absent.
+`not-registered` when the plugin is missing.
 
 ### POST /api/graphiq/install
 
 Install GraphIQ if it is not present, and enable the plugin.
 
-**Response:** `{ "success": true, "message", "source" }`; `source` is absent
-when GraphIQ was already installed.
+**Response:** `{ "success": true, "message", "source" }`, without `source` if
+GraphIQ was already installed.
 
 **Errors:** `500` with `{ "success": false, "error" }` if the install fails.
 
@@ -467,10 +454,9 @@ first if needed.
 | `path` | string | yes | An existing, readable directory on the daemon's machine. |
 
 **Response:** `{ "success": true, "project": "/abs/path", "stats": { "files", "symbols", "edges" } }`.
-`stats` may be empty.
 
-**Errors:** `400` if `path` is missing, does not exist, is not a directory, or
-is not readable. `500` if installation or indexing fails.
+**Errors:** `400` if `path` is not an existing, readable directory. `500` if
+installation or indexing fails.
 
 ## Plugins
 
@@ -498,8 +484,7 @@ A plugin record has `id`, `name`, `version`, `publisher`, `source`
 ### GET /api/plugins/:id/diagnostics
 
 **Response:** `{ "plugin": { "record", "manifest", "activeSurfaces", "plannedSurfaces", "promptContributions", "promptContributionDiagnostics", "validationErrors" } }`.
-Each prompt contribution diagnostic has `contribution`, `included`, optional
-`reason`, and `missingCapabilities`. `404` if not registered.
+`404` if not registered.
 
 ### GET /api/plugins/prompt-contributions
 
@@ -565,9 +550,7 @@ All secrets routes require `admin`. All are host routes except
 `GET /api/secrets`, `POST /api/secrets/:name`, and
 `DELETE /api/secrets/:name`. The exec routes never run remotely.
 
-Each route also needs the matching `signet.secrets` capability (for example
-`secrets:list`, `secrets:write`, `secrets:delete`, `secrets:exec`,
-`secrets:providers:list`, `secrets:providers:configure`). If the plugin is
+Each route also needs the matching `signet.secrets` capability. If the plugin is
 missing, disabled, or lacks the capability, the route returns `404`, `403`, or
 `503` with `{ "error", "pluginId", "status", "missingCapabilities" }`.
 
@@ -649,9 +632,8 @@ Return a queued job.
 | `result` | On `completed`: `{ stdout, stderr, code, timedOut }`. |
 | `error` | On `failed`: why the job could not run, for example a missing secret. |
 
-`stdout` and `stderr` are each cut at 1 MiB, with a marker at the end.
-A timed-out command is stopped and finishes with `code: 124` and
-`timedOut: true`.
+`stdout` and `stderr` are each cut at 1 MiB. A timed-out command finishes with
+`code: 124` and `timedOut: true`.
 
 Results are kept for up to one hour after a job finishes and are lost when the
 daemon restarts. `404` if the job is unknown or expired.

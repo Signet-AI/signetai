@@ -24,7 +24,7 @@ Not every harness has every hook. See [Turn and final boundaries](#turn-and-fina
 
 Session start builds the context an agent sees before its first turn: your identity files, the `MEMORY.md` working memory, and short previews of ranked memories. Each preview has an ID, so the agent can fetch the full record with `memory_get`.
 
-This context has a token budget. When it is too long, Signet shortens instructions, identity files, and `MEMORY.md` first. Messages from other agents are not cut to fit.
+This context has a [token budget](/configuration/hooks/#sessionstart).
 
 ### Prompt submit
 
@@ -36,7 +36,7 @@ When a harness compacts its context, the agent loses earlier turns. Signet recor
 
 ## Stable and dynamic context
 
-Session start returns fixed text (`stableSystemPrompt`) separately from context that changes, such as identity and memory (`dynamicContext`). Prompt submit returns the current time on its own (`clockContext`). A harness can then keep the fixed part in its prompt cache.
+Session start returns fixed text (`stableSystemPrompt`) separately from context that changes (`dynamicContext`), and prompt submit returns the current time on its own (`clockContext`). A harness can then keep the fixed part in its prompt cache.
 
 ## Why automatic recall is narrow
 
@@ -96,9 +96,7 @@ What each integration handles during a session:
 | Gemini (`gemini`) | None | None | None | None | None |
 | Unreal (`unreal`) | None | None | None | None | None |
 
-- Codex and Muse Code do not tell Signet when a session ends. Signet closes their sessions, and other abandoned ones, after they go idle.
-- An OpenClaw `session_end` caused by compaction does not close the session.
-- Claude Code and Muse Code give their hooks only the final message of a turn. The others marked "Turn end" give everything the assistant wrote since your last message.
+- Codex and Muse Code do not tell Signet when a session ends. Signet closes their sessions after they go idle.
 - Signet reads Codex replies from Codex's own session files. It does not record Kimi's replies.
 
 ## Cross-agent notifications
@@ -111,9 +109,7 @@ Agent sessions can send each other messages. A message can go to a session, an a
 | An agent | All of the agent's sessions, until one of them acknowledges it |
 | Everyone (broadcast) | Every other agent, until that agent acknowledges it. The sender's own agent does not see it |
 
-If a harness gives a running session a new key, as Hermes Agent does when it compresses a conversation, its messages follow it.
-
-Signet adds unread messages at session start and with each prompt. Some harnesses also [receive them while working](#direct-message-wake). A message keeps appearing until the agent acknowledges it with `agent_message_ack` or it expires, because seeing a message is not the same as handling it.
+Signet adds unread messages at session start and with each prompt. Some harnesses also [receive them while working](#direct-message-wake). A message keeps appearing until the agent acknowledges it with `agent_message_ack` or it expires.
 
 Messages are labeled as untrusted data from another agent, not instructions. For decisions and status that should last, use the [message board](/board/).
 
@@ -146,11 +142,11 @@ Bypass turns off Signet's automatic work for one session: no added context, no r
 Connectors write a command that starts Signet into the harness's hooks or MCP entry. They choose it in this order:
 
 1. `SIGNET_HOOK_COMMAND`, then `SIGNET_CLI_PATH`, when set.
-2. The Signet command already in that harness's configuration, unless Signet can confirm that its file is gone.
+2. The Signet command already in that harness's configuration, unless its file is gone.
 3. The installed Signet package or runtime.
 4. `signet` from `PATH`.
 
-`signet sync` keeps an existing command that it cannot check, so syncing from a container does not overwrite a working host path. To set a host path yourself:
+To set a path yourself, for example a host path when Signet runs in a container:
 
 ```bash
 SIGNET_CLI_PATH='/host/bin/signet' signet sync

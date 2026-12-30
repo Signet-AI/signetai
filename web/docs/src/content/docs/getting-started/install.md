@@ -51,8 +51,6 @@ To use a browser download:
    xattr -d com.apple.quarantine signet-darwin-arm64
    ```
 
-   Instead of `xattr`, you can run the file once after `chmod`, then choose **Open Anyway** in **System Settings > Privacy & Security**.
-
 4. Install it, using the version you downloaded:
 
    ```bash
@@ -71,10 +69,7 @@ iwr -useb https://signetai.sh/install.ps1 | iex
 
 The script checks each download, installs `signet.exe` to `%LOCALAPPDATA%\Programs\Signet`, and adds that directory to your user `PATH`. Open a new PowerShell window afterward. If it could not update `PATH`, add the directory it prints yourself.
 
-Two environment variables change this. Set them before you run the script:
-
-- `SIGNET_BIN_DIR` installs to another directory.
-- `SIGNET_PERSIST_PATH=0` leaves `PATH` alone.
+To install to another directory, set the `SIGNET_BIN_DIR` environment variable before you run the script.
 
 ## npm or Bun
 
@@ -140,23 +135,7 @@ iwr -useb https://signetai.sh/install.ps1 | iex
 Remove-Item Env:SIGNET_VERSION
 ```
 
-npm 11 or earlier:
-
-```bash
-npm install -g signetai@1.0.1
-```
-
-npm 12:
-
-```bash
-npm install -g --allow-remote=all --allow-scripts=signetai signetai@1.0.1
-```
-
-Bun:
-
-```bash
-bun add -g signetai@1.0.1
-```
+With npm or Bun, use the [install command](#npm-or-bun) for your version, but end it with `signetai@1.0.1`.
 
 To replace a newer version with an older one, read [Roll back](/upgrading/#roll-back) first.
 
@@ -178,17 +157,7 @@ iwr -useb https://signetai.sh/install.ps1 | iex
 Remove-Item Env:SIGNET_CHANNEL
 ```
 
-npm 11 or earlier:
-
-```bash
-npm install -g signetai@next
-```
-
-npm 12:
-
-```bash
-npm install -g --allow-remote=all --allow-scripts=signetai signetai@next
-```
+With npm, use the [install command](#npm-or-bun) for your version, but end it with `signetai@next`.
 
 This selects only the build installed now. Later updates use the channel saved in your workspace, which is stable by default; see [Update channels](/upgrading/#update-channels).
 

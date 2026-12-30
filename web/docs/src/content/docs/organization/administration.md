@@ -9,9 +9,9 @@ Most commands here run from any signed-in machine. Tasks marked "server only" ru
 
 ## Server tasks
 
-Being an organization administrator does not give you access to the host machine. Host features are server-only by default. A request from the network gets `403` with reason `host_operation_local_only` unless the server operator has allowed that feature.
+Being an organization administrator does not give you access to the host machine. Host features are server-only unless the server operator allows them.
 
-On the server, pass `--local` to reach its own daemon through a [private local socket](/cli/organization/#private-host-socket). Without a credential, the CLI then acts as the server operator with administrator permissions. The operator still cannot read classified material outside their [audience](/classifications/). Commands that act on an agent still need `--agent <id>`.
+On the server, pass `--local` to reach its own daemon through a [private local socket](/cli/organization/#private-host-socket). Without a credential, the CLI then acts as the server operator with administrator permissions. The operator still cannot read classified material outside their [audience](/classifications/).
 
 ### Allow a feature remotely
 
@@ -23,9 +23,9 @@ signet --local org remote-features allow git.sync
 signet --local org remote-features deny git.sync
 ```
 
-Changes take effect immediately and survive a restart. Administrators can see the list from anywhere in **Settings → Instance health**.
+Changes take effect immediately. Administrators can see the list from anywhere in **Settings → Instance health**.
 
-An allowed feature works remotely only for an administrator signed in through a device or SSO session, not with an API key. Each remote use is recorded in the audit log.
+An allowed feature works remotely only for an administrator signed in through a device or SSO session, not with an API key.
 
 | Feature | What it covers |
 | --- | --- |
@@ -42,18 +42,9 @@ An allowed feature works remotely only for an administrator signed in through a 
 | `config.apply` | The operator settings sections. Not raw configuration files or authentication changes. |
 | `daemon.update` | Update checks, update settings, and managed updates. |
 
-If `/health` reports `remoteFeatures: invalid(<reason>)`, every remote feature is off. Run `allow` or `deny` on the server to rewrite the list.
-
 ### Always server-only
 
-No feature can enable these over the network:
-
-- Running commands with secrets.
-- Troubleshooting commands (`POST /api/troubleshoot/exec`).
-- Local workspace maintenance and its snapshots.
-- Imports that name a path on the server. [Upload the file](#import-evidence) instead.
-- Hook requests that name a transcript path. Send the transcript content instead.
-- Indexing an arbitrary project path with GraphIQ, and the native file and directory pickers.
+Some tasks can never be allowed over the network, including running commands with secrets, troubleshooting commands, and imports that name a path on the server. To import remotely, [upload the file](#import-evidence).
 
 ## Check instance health
 
@@ -63,17 +54,9 @@ Run this when commands fail, credentials look wrong, or a connector stops workin
 signet doctor --org
 ```
 
-It checks:
+It checks your sign-in, the instance database, the clocks, and the harnesses connected on your machine. Each finding includes a suggested fix, such as `signet connect <harness>` or `signet login`.
 
-- Your identity and when your credential expires.
-- Whether the instance database is available.
-- Clock skew between your machine and the instance.
-- Local harness configurations that hold an inline key instead of a protected key file.
-- Connectors that point at this instance and whether their keys still authenticate.
-
-Each finding includes a suggested fix, such as `signet connect <harness>` or `signet login`. The command exits `2` when it finds problems.
-
-The check needs the `diagnostics` permission, which the `admin` role has (see [roles](/auth/#roles-and-scopes)). In the dashboard, **Settings → Instance health → Diagnostics → Run check** checks only the database and server status.
+You need the `diagnostics` permission. In the dashboard, **Settings → Instance health → Diagnostics → Run check** checks only the database and server status.
 
 ## Read operator logs
 
@@ -84,11 +67,7 @@ signet logs --category system
 signet logs --follow             # stream new events
 ```
 
-You need an unrestricted administrator session, not an API key.
-
-Organization logs show only each event's time, level, and category. You see events for agents you can use and for system categories.
-
-`--follow` stops after 60 seconds or after `--lines` events (default 50, at most 500). Run the command again to keep watching.
+You need an unrestricted administrator session, not an API key. Organization logs show only each event's time, level, and category. `--follow` stops after a while; run it again to keep watching.
 
 ## Pause and resume extraction workers
 
@@ -117,12 +96,10 @@ signet embed backfill --dry-run --wait
 
 - Queue commands preview by default. Add `--apply` to make changes.
 - `--tables capture` retries quarantined transcript captures for the selected agent.
-- Queue changes and backfills need the `admin` role. `signet embed audit` needs `diagnostics`.
 - Pass `--agent <id>` to choose the agent. Otherwise backfill uses your default write agent.
-- `signet embed backfill --model-mismatch` and `--all` are server only. Add `--local`.
-- A backfill that needs more than one batch finishes as `incomplete`. Run it again.
+- A backfill can finish as `incomplete` when there is more to do. Run it again.
 
-Without `--wait`, a reply means the instance accepted the job, not that it finished. If a wait times out, the job keeps running. Check it with `signet org jobs <job-id>`. If the instance answers `503 busy` or `429 capacity`, wait and try again.
+Queue changes and backfills need the `admin` role. Without `--wait`, a reply means the instance accepted the job, not that it finished. Check it with `signet org jobs <job-id>`.
 
 In the dashboard, **Settings → Instance health → Diagnostics → Maintenance job** starts the same jobs.
 
@@ -148,11 +125,11 @@ By default you export the memories, transcripts, and artifacts you authored that
 
 The output is NDJSON evidence, not a workspace bundle. It has no embeddings, identity files, or configuration.
 
-- The default size limit is 64 MiB. `--max-bytes` raises it to at most 1 GiB.
-- An export can run for two minutes. For a large organization, export one author at a time with `--author`.
-- `--output` writes a file only when the export is complete, and never replaces an existing file. If you redirect the output instead, check the exit status.
+- For a large organization, export one author at a time with `--author`.
+- If the export is too large, raise the size limit with `--max-bytes`.
+- `--output` writes a file only when the export is complete, and never replaces an existing file.
 
-Administrators can also download the export from **Settings → Instance health → Export → Download**. The browser saves a file only when the export is complete.
+Administrators can also download the export from **Settings → Instance health → Export → Download**.
 
 ## Import evidence
 
@@ -162,11 +139,11 @@ signet import notes.md --agent <agent-id> --unclassified
 signet import export.ndjson --agent <agent-id> --unclassified --as-evidence
 ```
 
-Organization imports need `--agent` and a classification choice. In a terminal, Signet asks for the classification. With `--json`, `--non-interactive`, or a pipe, pass `--classification` or `--unclassified`. The label is applied before anyone can read the material.
+Organization imports need `--agent` and a classification choice. In a terminal, Signet asks for the classification.
 
 Import one file of at most 16 MiB at a time. Directories and portable bundles cannot be imported into an organization.
 
-JSON, JSONL, and NDJSON files need `--as-evidence`. Signet stores the file as source evidence only and does not restore the authors, entities, relationships, or configuration inside it. [Dreaming](/pipeline/) builds new memories from that evidence.
+JSON, JSONL, and NDJSON files need `--as-evidence`. Signet stores the file as source evidence and does not restore the records inside it. [Dreaming](/pipeline/) builds new memories from that evidence.
 
 To import from the dashboard, see [Importing files and transcripts](/organization-dashboard/#importing-files-and-transcripts).
 
@@ -186,13 +163,7 @@ Purging permanently deletes an agent's evidence, derived memory, and connector c
    signet agent purge <agent> --confirm --wait
    ```
 
-You need the `admin` role without an agent or project restriction. The purge refuses when:
-
-| Reason | Cause |
-| --- | --- |
-| `purge_requires_archive` | The agent is not archived. |
-| `protected_agent` | The agent is the organization agent. |
-| `purge_limit` | The agent has more than 1,000 rows of data. |
+You need the `admin` role without an agent or project restriction. The organization agent cannot be purged.
 
 If the job reports `failed` or `incomplete`, inspect it with `signet org jobs <job-id>`, fix the cause, and run the purge again.
 
@@ -205,8 +176,6 @@ Administrators and compliance officers can search active people by name or email
 - **Dashboard:** On Home, **Recently saved** has **Author**, **Team**, and **Classification** filters. See [Reading shared memory](/organization-dashboard/#reading-shared-memory).
 - **API:** `GET /api/memories` accepts `author` (user ID), `team` (owning team ID), and `classification` (classification ID).
 - **MCP:** `memory_list` accepts the same three filters.
-
-Results and totals count only memories you can read.
 
 ## Unattended scripts
 

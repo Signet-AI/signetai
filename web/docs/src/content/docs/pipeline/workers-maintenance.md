@@ -18,7 +18,7 @@ The retention worker deletes expired data. It runs even when the pipeline is dis
 | Completed jobs | 14 days |
 | Dead jobs | 30 days |
 
-When a soft-deleted memory expires, its embeddings and entity mentions are deleted, and the memory moves to a cold archive in the database. Retention does not empty the archive. Entities and claims in the knowledge graph are kept.
+When a soft-deleted memory expires, it moves to a cold archive in the database, which retention does not empty. Entities and claims in the knowledge graph are kept.
 
 Session checkpoints and telemetry have their own settings: [`continuity.retentionDays`](/pipeline/continuity-lineage/#configuration) and [`telemetry.retentionDays`](/analytics/).
 
@@ -27,7 +27,7 @@ Session checkpoints and telemetry have their own settings: [`continuity.retentio
 The maintenance worker checks storage health on a timer and, by default, repairs what it finds. It can:
 
 - re-embed memories with missing or outdated embeddings;
-- requeue dead jobs and release stale leases;
+- requeue dead jobs;
 - rebuild the full-text index;
 - run a retention sweep;
 - merge memories with the same content.

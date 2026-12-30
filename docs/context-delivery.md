@@ -18,7 +18,7 @@ Owner: `platform/daemon/src/http/hooks/hooks.ts`.
 
 ## Composed bytes are the replay contract
 
-When a harness supports an API-only copy of the user message, the adapter persists the clean message and sends a separate provider-bound copy built by `composeApiUserContent` (a `<signet-memory source="api-context">` block). The adapter keeps the context it received for that turn and reuses it; it never recomputes context from a later clock or recall result.
+When a harness supports an API-only copy of the user message, the adapter persists the clean message and sends a separate provider-bound copy built by `composeApiUserContent`. The adapter keeps the context it received for that turn and reuses it; it never recomputes context from a later clock or recall result.
 
 Why: recomputed context changes the prompt prefix, which breaks provider caching and makes replays disagree with what the model actually saw.
 
@@ -26,7 +26,7 @@ Owner: `platform/core/src/memory-context.ts`, `integrations/opencode/plugin/src/
 
 ## Explicit requests bypass the low-signal gate
 
-Automatic prompt recall skips greetings and acknowledgements (`isLowSignalPrompt`) and records a `skipped_low_signal` outcome. The gate is conservative so that short identifiers, project names, and terse corrections still get recall. It never applies to explicit recall or remember tools.
+Automatic prompt recall skips greetings and acknowledgements (`isLowSignalPrompt`). The gate is conservative so that short identifiers, project names, and terse corrections still get recall. It never applies to explicit recall or remember tools.
 
 Owner: `platform/daemon/src/recall/text/prompt-text.ts`, `platform/daemon/src/http/hooks/hooks.ts`.
 
@@ -52,9 +52,9 @@ Owner: `platform/daemon/src/agents/cross-agent/messages.ts`, `platform/daemon/sr
 
 ## A host's message queue is not delivery
 
-A harness can accept an injected message while a turn runs and hold it until the turn ends, which can take hours. The Hermes connector therefore gives a busy session its messages with tool results, not through the Hermes injection queue. An accepted injection does not show that the model saw the message, so the Hermes provider takes it back when the prompt or tool result that reached the model does not contain it.
+A harness can hold an injected message until the running turn ends, which can take hours. The Hermes connector therefore gives a busy session its messages with tool results, not through the Hermes injection queue. An accepted injection does not show that the model saw the message, so the Hermes provider takes it back when the prompt or tool result that reached the model does not contain it.
 
-A session key can also outlive its session. Hermes replaces the key when it compresses a conversation, and a killed process never reports its end, so a send to either would succeed with nobody listening. The connector names the key it replaced (`continuesSessionKey`), and a client that polls for its whole life says so (`persistent`), so silence means it is gone.
+A session key can also outlive its session. Hermes replaces the key when it compresses a conversation, and a killed process never reports its end, so a send to either would succeed with nobody listening. The connector must therefore name the key it replaced (`continuesSessionKey`), and a client that polls for its whole life must say so (`persistent`).
 
 Owner: `integrations/hermes-agent/connector/hermes-plugin/__init__.py` (`_PeerMailbox`), `platform/daemon/src/agents/cross-agent/messages.ts` (`continueAgentSession`, `prunePresence`).
 

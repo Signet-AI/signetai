@@ -36,7 +36,6 @@ Host setup:
 Errors you may see:
 
 - `workspace_exists`: the workspace is a personal one. Use [`signet org convert`](#convert-a-personal-workspace) instead.
-- `invalid_host_options`: you passed personal setup options such as `--harness`, `--name`, or `--embedding-provider`. The message names them. Configure providers after claiming.
 - `public_url_unverified`: the public URL answered, but not as this daemon. Check your proxy.
 
 Before you run setup again, stop that workspace's daemon through its service manager.
@@ -50,7 +49,7 @@ Open the setup URL from your own computer. Enter the setup token, the organizati
 - Restarting an unclaimed daemon replaces the token.
 - Keep the administrator password until [SSO](/organization/people/#single-sign-on) works and you have [linked your account](/organization/people/#link-your-account).
 
-Usernames use lowercase letters, numbers, dots, or dashes, start and end with a letter or number, and have at most 64 characters. Passwords need at least 12 characters.
+Usernames use lowercase letters, numbers, dots, or dashes. Passwords need at least 12 characters.
 
 Claiming turns the existing `default` agent into the organization agent and creates the administrator's personal agent. Existing memory stays where it is.
 
@@ -70,36 +69,30 @@ Run it on the machine where Signet runs:
 signet org convert
 ```
 
-Or open **Settings → Organization** in the dashboard. The dashboard runs conversion only when you open it at a loopback address (`127.0.0.1`, `localhost`, or `[::1]`) on that machine. From anywhere else it answers `403 host_operation_local_only`.
+Or open the dashboard on that machine and go to **Settings → Organization**.
 
-Both ask for an organization name, a username, a display name, and a password. The username rules are the same as for [claiming](#claim-the-organization).
-
-Conversion needs a workspace in `local` mode. It refuses with `null_agent_rows` while any memory, transcript, or artifact has no agent; attribute those rows first.
+Both ask for an organization name, a username, a display name, and a password. The username and password rules are the same as for [claiming](#claim-the-organization). The workspace must be in `local` mode.
 
 ### What conversion changes
 
-1. The daemon writes a snapshot of the workspace to `~/.signet/backups`, or to `--backup-root`. It is a disaster backstop, not the way to undo conversion.
+1. The daemon writes a snapshot of the workspace to `~/.signet/backups`. To undo conversion, use [revert](#return-to-personal-mode), not the snapshot.
 2. Every agent you have, including `default`, becomes your personal agent and keeps its ID. A new, empty organization agent is created for shared memory.
 3. Everything you already had is labeled **Private (your name)**. Nobody else can read it or see those agents, including other administrators.
-4. The CLI signs this machine in and keeps your harnesses connected, so they keep capturing as you. It connects the harnesses listed in `agent.yaml`, or the ones you name with `--harness name` or `--harness name=agent`. The dashboard signs you in but connects no harnesses; run `signet connect` afterward.
-5. Your identity files (`SOUL.md`, `USER.md`, `IDENTITY.md`, `AGENTS.md`, and the others except `MEMORY.md`) move to `agents/default/`, so only your own sessions see them. The root `AGENTS.md` becomes an empty organization instructions file.
+4. The CLI signs this machine in and keeps your harnesses connected. If you converted in the dashboard, run `signet connect` afterward for each harness.
+5. Your identity files, such as `SOUL.md` and `AGENTS.md`, move to `agents/default/`, so only your own sessions see them. The root `AGENTS.md` becomes an empty organization instructions file.
 6. `auth.mode` becomes `team`.
 
 Existing API keys are assigned to you. Pass `--legacy-keys revoke` to revoke them instead. Old signed tokens stop working.
 
 ### Private labeling
 
-After the switch, a background job labels each of your agents as private. Harnesses keep working while it runs, and it resumes after a restart. Until it finishes, invitations are refused with `conversion_labeling`.
-
-`signet org convert` waits for labeling and prints each agent's state. `--no-wait` returns once the mode has switched. To check progress later:
+After the switch, a background job labels each of your agents as private. Harnesses keep working while it runs. You can invite people once it finishes. To check progress:
 
 ```bash
 signet org convert --status
 ```
 
-If labeling fails, the status shows `labeling_failed` with the reasons. Run `signet org convert` again, or choose **Retry labeling** in the dashboard.
-
-If conversion stops partway, run `signet org convert` again. It continues from the step it reached.
+If conversion or labeling stops partway, run `signet org convert` again. It continues from the step it reached.
 
 ### Return to personal mode
 
@@ -113,7 +106,7 @@ Or choose **Return to personal mode** under **Settings → General**. The option
 
 Revert:
 
-- Removes remote access, including the public URL and `auth.trustedProxies`. If that fails, revert refuses with `503 remote_teardown_failed`.
+- Turns off remote access.
 - Removes the private labels.
 - Revokes the credentials conversion created and expires unused invitations.
 - Moves identity files back. A file you edited after conversion is kept beside the original as `<name>.after-conversion`.
@@ -121,11 +114,7 @@ Revert:
 
 Everything captured after the conversion stays. Email settings also stay; turn email off before you revert if you want them removed.
 
-Revert refuses with:
-
-- `conversion_has_members`: someone else has joined. Export your material or transfer the administrator role instead.
-- `conversion_labeling`: private labeling has not finished yet. Wait, then try again.
-- `503 conversion_unlabeling` or `503 revert_incomplete`: revert stopped partway. Remote access may already be removed. Check `signet org convert --status`, fix the reported cause, then run `signet org convert --revert` again.
+If revert stops partway, check `signet org convert --status`, fix the reported cause, then run `signet org convert --revert` again.
 
 A claimed or converted organization cannot drop back to `local` or `hybrid` by editing `agent.yaml`. See [Modes](/auth/#modes).
 
@@ -141,9 +130,7 @@ This applies to a `team` or `hybrid` workspace that already had API keys and age
 4. Set the deadline for legacy keys.
 5. Confirm the exact revision you reviewed.
 
-Agents and keys do not change until you confirm. Until then you can edit every mapping or cancel.
-
-Confirmation starts a tracked job that keeps running if you close the wizard. If it stops on a conflict, fix the conflict and choose **Retry continuation**.
+Agents and keys do not change until you confirm. If the upgrade stops on a conflict, fix the conflict and choose **Retry continuation**.
 
 Agents mapped to organization memory keep their memory and classifications, and agent lists show them as **(imported)**. Only an administrator who names one can write to it.
 
@@ -165,9 +152,9 @@ On your own computer:
 signet setup --join https://memory.example.com
 ```
 
-This uses the same device sign-in as `signet login`. It approves this computer in your browser. It does not create a local workspace, configure providers, or start a local daemon. Add `--device-code` on a machine without a browser to print the approval URL instead.
+Approve this computer in your browser. On a machine without a browser, add `--device-code` to print the approval URL instead.
 
-After sign-in, the CLI explains what others can read, shows your read and write defaults, and asks about each detected harness. It keeps a harness's existing connection unless you approve switching it. Nothing is imported, and a personal workspace on this computer is not changed. Without a terminal, setup connects no harnesses; run `signet connect` afterward.
+After sign-in, the CLI explains what others can read and asks about each harness it finds. Nothing is imported, and a personal workspace on this computer is not changed.
 
 To connect harnesses later, see [Connect a harness](/organization/people/#connect-a-harness).
 
@@ -175,36 +162,20 @@ To connect harnesses later, see [Connect a harness](/organization/people/#connec
 
 Open your invitation link. Enter your name, a username, and a password, or use your organization's SSO button.
 
-Before the dashboard opens, members see **How sharing works**: where your sessions are written, what you read, who can read your memories, and how classifications restrict access. Turn on the acknowledgement and continue.
+Read **How sharing works**, turn on the acknowledgement, and continue.
 
-Joining does not connect a harness or copy personal memories. Until your first connector key is used, Home shows **Connect a harness**. To bring selected memories from a personal Signet, see [Copy personal memories](/organization/people/#copy-personal-memories).
+Joining does not connect a harness or copy personal memories. To connect one, see [Connect a harness](/organization/people/#connect-a-harness). To bring selected memories from a personal Signet, see [Copy personal memories](/organization/people/#copy-personal-memories).
 
 ## A Signet for one person
 
-An organization can have just one person.
-
-To use it from your other devices, turn on remote access on the instance host:
-
-```bash
-signet remote enable
-```
-
-Or use **Settings → Devices & sessions → Remote access** in a dashboard opened at a loopback address on the host. Signet adds a `tailscale serve` HTTPS handler in front of the loopback daemon, checks that the address answers, and prints the `signet setup --join` command for your other devices. To use your own HTTPS proxy instead, pass `--public-url`.
-
-- Remote access refuses while Tailscale Funnel is on, and never replaces another app's `tailscale serve` handler (`tailscale_handler_taken`).
-- On a workspace still in `local` mode, the CLI offers to run `signet org convert` first. Pass `--yes` to convert without asking.
-- `signet remote status` shows the current state. `signet remote disable` removes Signet's handler and clears the public URL.
-
-See [Use Signet from another device](/getting-started/setup/#use-signet-from-another-device) and [Tailscale serve and network binding](/auth/#tailscale-serve-and-network-binding).
+An organization can have just one person. To reach it from your other devices, see [Use Signet from another device](/getting-started/setup/#use-signet-from-another-device).
 
 ## Run behind a reverse proxy
 
 - Keep the instance in `team` mode. Do not put a `hybrid` daemon behind a proxy you do not control.
 - Serve it over HTTPS.
-- Set the public URL to the proxy's origin. Use `signet setup --host --public-url` when you create the instance. On an existing instance, use `signet remote enable --public-url` or **Remote access**. Use an `https://` origin with no path, query, user name, or password.
-- For `signet remote enable` and **Remote access**, the proxy must connect to Signet from a loopback address. Otherwise they fail with `503 public_url_unverified`.
-- List the proxy's addresses in `auth.trustedProxies` so rate limits and browser origins use the real client. See [Reverse proxies and browser origins](/auth/#reverse-proxies-and-browser-origins).
-- Never point a proxy at the private local socket.
+- Set the public URL to the proxy's origin. Use `signet setup --host --public-url` when you create the instance. On an existing instance, use `signet remote enable --public-url`, which needs the proxy to reach Signet at a loopback address. Use an `https://` address without a path.
+- List the proxy's addresses in `auth.trustedProxies`. See [Reverse proxies and browser origins](/auth/#reverse-proxies-and-browser-origins).
 
 Set the public URL before you configure SSO or send invitations; their links use it.
 

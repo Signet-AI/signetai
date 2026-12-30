@@ -28,7 +28,7 @@ The apply step is deliberately narrower than a database API:
 - Archives and entity merges must cite matching hygiene attention.
 - Merging or renaming aspects needs only a reason.
 
-The applier checks agent scope, provenance, and operation schemas before it writes anything. Graph write caps apply to each operation.
+The applier checks agent scope, provenance, and operation schemas before it writes anything.
 
 The remember path never writes the graph. Entity and aspect suggestions in a `structured` payload stay on the memory row as evidence metadata.
 
@@ -54,20 +54,20 @@ Document ingest and hint generation use the queue. Each document chunk becomes a
 
 Hook recall, HTTP recall, the search aliases, and MCP memory search share one recall function. Prompt-submit recall uses it too, but only when the prompt names an entity the agent knows.
 
-With traversal on (the default), recall finds entities named in the query, walks their aspects, attributes, and dependencies, and merges what it finds with keyword and vector hits. If no entity matches, recall still returns the other hits. See [traversal settings](/knowledge-graph/#configuration).
+With [traversal](/knowledge-graph/#traversal) on (the default), recall merges what it finds in the graph with keyword and vector hits. If no entity matches, recall still returns the other hits.
 
 ### How recall ranks candidates
 
-1. **Fuse.** Keyword and vector hits that pass `min_score` are combined by rank, not raw score, so BM25 and cosine values never compete on one scale. A hit first in both lists scores 1, and a hit first in only one scores 0.5. Hint, structured, and temporal evidence can raise a score.
+1. **Fuse.** Keyword and vector hits that pass `min_score` are combined by rank, not raw score, so BM25 and cosine values never compete on one scale. Hint, structured, and temporal evidence can raise a score.
 2. **Merge.** Graph candidates join the list.
 3. **Authorize.** Every candidate ID is checked against the caller's visibility before any stage reads content.
 4. **Refine.** Recall prefers rows that cover more of the query, reranks the top `reranker.topN` candidates (see [Speed up recall](/recall-acceleration/)), and lowers low-overlap hits, hub-heavy hits, and memories backed only by superseded facts.
 
-Vector search applies visibility and lifecycle filters before its candidate limit. Without the `sqlite-vec` extension, it scans only the newest embeddings. When that leaves rows out, the response sets `meta.vectorCompleteness: "recent-window"` and `meta.searchedWindow`.
+Vector search applies visibility and lifecycle filters before its candidate limit. Without the `sqlite-vec` extension, it scans only the newest embeddings. When that leaves rows out, the response sets `meta.vectorCompleteness: "recent-window"`.
 
 ## Database Schema
 
-The core opens the database in WAL mode on local filesystems and in rollback-journal mode on network filesystems. Migrations are numbered Rust files in `platform/core/crates/signet-core/src/migrations/`. They run in order and are recorded in `schema_migrations`. On an existing database each one commits atomically; after an interruption, restart repeats only the version that did not commit. The latest migration is `v204_relabel_admission.rs`, which replaces the keyword-index triggers, indexes unfinished organization jobs, and adds a table that records organization job changes. It keeps stored data.
+The core opens the database in WAL mode on local filesystems and in rollback-journal mode on network filesystems. Migrations are numbered Rust files in `platform/core/crates/signet-core/src/migrations/`. They run in order and are recorded in `schema_migrations`. The latest migration is `v204_relabel_admission.rs`, which replaces the keyword-index triggers, indexes unfinished organization jobs, and adds a table that records organization job changes. It keeps stored data.
 
 A schema change needs a new numbered migration. A database normally skips versions it has recorded, so editing an existing migration does not deliver schema changes to existing workspaces. A pull request that touches a migration must fill in the template's migration notes. New SQL outside migrations belongs in the owner modules listed in `scripts/sql-owners.json`.
 

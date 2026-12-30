@@ -107,7 +107,7 @@ signet setup --non-interactive \
 
 This creates the workspace, connects Claude Code, starts the daemon, and prepares the built-in embedding model.
 
-To see the resulting configuration without changing anything, add `--dry-run`. If a flag is not valid, setup names it, exits `1`, and changes nothing. Every flag and accepted value is in [`signet setup`](/cli/getting-started/#signet-setup).
+To see the resulting configuration without changing anything, add `--dry-run`. Every flag and accepted value is in [`signet setup`](/cli/getting-started/#signet-setup).
 
 ### Defaults
 
@@ -123,17 +123,15 @@ Headless defaults differ from dashboard onboarding, so set these explicitly in s
 | Dreaming | On, once inference works | `"dreamingEnabled": false` in a [setup plan](#setup-plans) |
 | Git | Creates a repository and commits the setup | `--skip-git` |
 
-If OpenClaw uses the workspace and the workspace has no Git `origin`, add `--create-local-backup` to save a snapshot outside the workspace, or `--allow-unprotected-workspace` to continue without one.
-
 ### Inference provider
 
 `--extraction-provider` sets the model connection for background work, including Dreaming. Use `none` to set it up later.
 
-- `acpx`, `claude-code`, `codex`, and `opencode` use a coding agent you are signed in to. They need `bunx` or `npx` on `PATH`; without one, setup finishes with no model connection.
+- `acpx`, `claude-code`, `codex`, and `opencode` use a coding agent you are signed in to. They need `bunx` or `npx` on `PATH`.
 - `openrouter` expects its key as `OPENROUTER_API_KEY`.
 - `openai-compatible` uses the server at `--extraction-endpoint`.
 
-To choose the model, pass `--extraction-model` together with `--extraction-provider`.
+To choose the model, add `--extraction-model`.
 
 ### Setup plans
 
@@ -149,7 +147,7 @@ signet setup --non-interactive --dry-run \
 signet setup --path ~/signet-workspace --file plan.json
 ```
 
-Put every setting in the plan, because setup refuses most other flags next to `--file`. `signet setup --schema` prints the JSON Schema.
+Put every setting in the plan. `signet setup --schema` prints the JSON Schema.
 
 ### Existing workspaces
 
@@ -160,8 +158,6 @@ signet setup --non-interactive --harness codex
 ```
 
 Besides `--harness`, it applies `--identity-mode`, `--enable-dreaming`, `--disable-signet-secrets`, `--with-graphiq`, and `--disable-graphiq`. Your other settings stay as they are. Change the agent name, providers, and other settings in the dashboard or in [`agent.yaml`](/configuration/).
-
-If the directory has identity files but is not a complete Signet workspace yet, the same command sets it up in place. It keeps your identity files and adds missing workspace files. Without `--harness`, it connects every harness it finds on this machine.
 
 ### Organization setup
 
@@ -205,9 +201,6 @@ signet connect claude-code
 
 Approve the sign-in in the browser with your Signet password. `signet connect` gives each harness its own connector key.
 
-Good to know:
-
-- `signet remote enable` refuses to run while Tailscale Funnel is on for Signet. Turn Funnel off first.
 - Without Tailscale, put your own HTTPS reverse proxy in front of `http://127.0.0.1:3850` and run `signet remote enable --public-url https://signet.example.com`. The proxy must set `X-Forwarded-Proto` and `X-Forwarded-Host`.
 - If you lose a device, revoke it in **Settings → Devices & sessions**, or with `signet auth devices revoke <id>`.
 - `signet remote disable` clears Signet's remote-access settings. To sign a device out, revoke it.

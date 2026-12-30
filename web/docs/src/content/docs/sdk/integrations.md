@@ -97,8 +97,8 @@ These methods call the `/api/hooks/*` routes that harness connectors use. Reques
 
 `compactionComplete` can resolve without saving, for example for a bypassed session. A saved summary has a non-null `memoryId`; a refused one has `success: false` and an `outcome` with the reason.
 
-`checkpointExtract` and `preCompaction` accept `transcriptUpload: { uploadId }` in place of inline transcript text. The `transcriptCaptureJobId` they return identifies a queued transcript capture, not a finished one.
+`checkpointExtract` and `preCompaction` accept `transcriptUpload: { uploadId }` in place of inline transcript text.
 
-With a `NodeTransport`, `sessionEnd`, `checkpointExtract`, and `preCompaction` go through the durable outbox, and large transcripts are uploaded in chunks. See [Durable hook delivery](/sdk/core-client/#durable-hook-delivery).
+With a `NodeTransport`, `sessionEnd`, `checkpointExtract`, and `preCompaction` go through the durable outbox. See [Durable hook delivery](/sdk/core-client/#durable-hook-delivery).
 
 `requestSynthesis` renders the `MEMORY.md` projection. It does not write `MEMORY.md` or start Dreaming; to request a Dreaming pass, call [`POST /api/dream/trigger`](/api/knowledge-ontology/#post-apidreamtrigger).

@@ -8,10 +8,9 @@ In an [organization](/organization/), agents organize work and classifications c
 ## How access works
 
 - A reader must be in the audience of **every** classification on a row. Material labeled both HR and Legal is visible only to people in both audiences.
-- Administrators and compliance officers are not in an audience automatically. No role bypasses an audience, and there is no break-glass access.
-- An empty audience means nobody can read the material in organization mode.
+- Administrators and compliance officers are not in an audience automatically.
+- An empty audience means nobody can read the material.
 - Team membership and audience changes take effect on the next read.
-- People outside an audience cannot see its definition in lists. Requesting it directly returns `404`.
 - Compliance officers can see and manage every definition.
 
 ## Create a classification
@@ -56,26 +55,24 @@ signet classify source:<id> --agent <agent-id> --as Legal
 signet classify agent:<agent-id> --agent <agent-id> --as HR
 ```
 
-`--as` takes a classification name or ID. The command prints the readable impact, then submits the job right away; it does not ask for confirmation. `--json` returns the preview, the job ID, and, with `--wait`, the finished job.
+`--as` takes a classification name or ID. The command prints the readable impact, then submits the job right away; it does not ask for confirmation.
 
 From the dashboard, choose **Classify…** on a memory, session, source, or agent. Pick a classification, choose **Preview impact**, then **Apply**. Preview counts include only rows you can read.
 
 ### What happens next
 
-Applying or removing a classification starts a tracked job that continues after a daemon restart.
+Applying or removing a classification starts a tracked job.
 
 - Applying hides matching material from people outside the audience as soon as the job is accepted. Removing keeps it hidden until the job finishes.
-- Until then, searches and lists that could include the material can answer `classification_pending` (HTTP `503`) to people who can read it. Try again shortly. Harness sessions continue without injected memory.
+- Until then, searches and lists can answer `classification_pending`. Try again shortly.
 - Do not copy material you need to keep private to the message board.
-- If a job fails, the restriction stays in place and reads can answer `classification_failed`. A compliance officer runs `signet classification cancel <job-id>`, which retries a failed removal or undoes a failed application.
+- If a job fails, the restriction stays in place. A compliance officer runs `signet classification cancel <job-id>`, which retries a failed removal or undoes a failed application.
 
-`signet classification jobs` lists unfinished and failed jobs: the ones you started, or everyone's if you are an administrator. Compliance officers can also use **Settings → Classifications → Jobs**.
+To see unfinished and failed jobs, run `signet classification jobs`. Compliance officers can also use **Settings → Classifications → Jobs**.
 
 ### Superseded memories
 
-A memory can be superseded only by one that all of its readers can read. Superseding public material with HR material is refused with `supersede_narrows_audience`.
-
-If you classify a memory that already supersedes another, and some readers of the older memory could no longer read its replacement, Signet detaches the link, and the older memory becomes current again for everyone.
+A memory can be superseded only by one that all of its readers can read. If you classify a memory that already supersedes another, and some readers of the older memory could no longer read its replacement, the older memory becomes current again for everyone.
 
 ## Import classified material
 
@@ -89,10 +86,8 @@ Rules for organization imports:
 
 - To choose a classification, you must be in its audience and allowed to apply it.
 - Imported material also inherits every classification already on the destination agent.
-- Credentials limited to a project cannot start these imports.
-- People outside the audience do not see the import job, file names, source listing, or exported records.
 
-Retrying an import with the same labels is safe. Importing your own file again with different labels returns `409` with `reason: import_classification_conflict`. To remove an imported source and everything derived from it, delete the source.
+Importing the same file again with different labels is refused. To remove an imported source and everything derived from it, delete the source.
 
 ## Find classified material
 

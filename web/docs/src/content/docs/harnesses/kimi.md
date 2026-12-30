@@ -22,7 +22,7 @@ signet connect kimi
 
 Kimi Code uses `~/.kimi-code`, or [`KIMI_CODE_HOME`](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html). The older Kimi CLI uses `~/.kimi`, or [`KIMI_SHARE_DIR`](https://moonshotai.github.io/kimi-cli/en/configuration/env-vars.html). Signet uses the variable when one is set (`KIMI_SHARE_DIR` wins over `KIMI_CODE_HOME`), otherwise the folder that exists. If neither folder exists, it uses `~/.kimi-code`.
 
-If both folders exist, Signet uses the one that is already connected. If that does not settle it, `signet connect kimi` and `signet disconnect kimi` ask which client you mean. To choose without the prompt, set the variable for that command:
+If both folders exist, `signet connect kimi` and `signet disconnect kimi` might ask which client you mean. To choose without the prompt, set the variable for that command:
 
 ```bash
 KIMI_CODE_HOME="$HOME/.kimi-code" signet connect kimi
@@ -66,8 +66,6 @@ Use Kimi Code 2.9 or later to get both session-start context and recall. Kimi Co
 ## Configuration
 
 `SIGNET_BYPASS=1` or `SIGNET_NO_HOOKS=1` in Kimi's environment turns off every Signet hook. See [Bypass](/hooks/#bypass). Hook timeout variables are on [Environment variables](/configuration/environment/#hook-timeouts); run `signet connect kimi` again after you change one.
-
-Signet can also use Kimi for its own background model calls. See [ACPX targets](/configuration/inference-routing/#acpx-targets).
 
 ## Check that it works
 

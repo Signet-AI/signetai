@@ -44,9 +44,8 @@ latency data is kept in daemon memory and resets when the daemon restarts.
 }
 ```
 
-`endpoints` is keyed by method and route. A response with status `400` or
-higher counts as an error. `actors` is keyed by the `x-signet-actor` request
-header; requests without it are not counted there.
+`endpoints` is keyed by method and route. `actors` is keyed by the
+`x-signet-actor` request header.
 
 ### GET /api/analytics/errors
 
@@ -69,15 +68,14 @@ header; requests without it are not counted there.
 }
 ```
 
-`errors` is oldest first and may include `requestId`, `memoryId`, and `actor`.
-`summary` counts errors by `code`, ignoring the query filters.
+`errors` is oldest first. `summary` counts errors by `code`, ignoring the query
+filters.
 
 ### GET /api/analytics/latency
 
 Returns `{ p50, p95, p99, count, mean }` in milliseconds for each group:
 `remember`, `recall`, `mutate`, `jobs`, `predictor_score`, and
-`predictor_train`. A group with no samples reports
-zeros.
+`predictor_train`.
 
 ### GET /api/analytics/logs
 
@@ -96,10 +94,9 @@ organization, but requires `analytics`.
 }
 ```
 
-`mutation` holds mutation diagnostics. `recentErrors` is up to 50 recent errors
-with stage `mutation`, shaped as in
-[`GET /api/analytics/errors`](#get-apianalyticserrors). `errorSummary` is the
-same as `summary` there. Returns `503` when the database is unavailable.
+`mutation` holds mutation diagnostics. `recentErrors` and `errorSummary` have
+the shapes of `errors` and `summary` in
+[`GET /api/analytics/errors`](#get-apianalyticserrors).
 
 ### GET /api/analytics/continuity
 
@@ -140,14 +137,12 @@ Session continuity scores, newest first. Available in an organization.
 }
 ```
 
-`summary` covers the returned scores. `average` and `trend` are rounded to two
-decimals; `trend` is the newest score minus the oldest. `latest` is `null` when
-there are no scores.
+`summary` covers the returned scores. `trend` is the newest score minus the
+oldest. `latest` is `null` when there are no scores.
 
 ### GET /api/analytics/continuity/latest
 
-The newest continuity score for each project, newest first, up to 500
-projects. Scores without a project are left out. Takes the same `agent_id`
+The newest continuity score for each project, newest first. Takes the same `agent_id`
 parameter as [`GET /api/analytics/continuity`](#get-apianalyticscontinuity).
 Available in an organization.
 
@@ -497,12 +492,6 @@ except `offset`. Each record has the item shape shown there.
 If the export fails after the response has started, the last record is
 `{ "kind": "error", "error": "<code>" }` and the export is incomplete.
 
-| `error` | When |
-|---|---|
-| `export_deadline` | The export ran for two minutes. |
-| `export_row_too_large` | A single record is larger than 4 MiB. The export stops at that record. |
-| `export_failed` | A database read or encoding failed. |
-
 Errors before the stream starts use the statuses listed for
 `GET /api/telemetry/memory-search`.
 
@@ -553,14 +542,8 @@ Entries may also have `duration`, `error` (`{ name, message, stack? }`), and
 
 Live log entries as Server-Sent Events (`Content-Type: text/event-stream`). The
 first event is `{"type":"connected"}`; each later event is one log entry in the
-shape above, as it is written:
-
-```
-data: {"timestamp":"2026-02-21T10:00:00.000Z","level":"info","category":"memory","message":"Memory saved"}
-```
-
-The stream stays open until the client disconnects. A client that reads too
-slowly misses entries.
+shape above, as it is written. The stream stays open until the client
+disconnects.
 
 ### Logs in an organization
 
@@ -570,21 +553,17 @@ key or a session made from one) with the `admin` role, the `admin` and
 without a credential gets `401` with `reason: "missing_credential"`; other
 callers get `403`.
 
-Query parameters are checked strictly: `limit` 1-500 (default 100), `level`,
-`category` (a lowercase letter followed by up to 63 lowercase letters and
-hyphens), and `since` (ISO timestamp with offset). Any other parameter or
-invalid value returns `400 invalid_log_query`.
+Both routes accept `limit` 1-500 (default 100), `level`, `category`, and
+`since` (ISO timestamp with offset). Any other parameter or invalid value
+returns `400 invalid_log_query`.
 
 Entries have `timestamp`, `level`, `category`, `message`, and
 `redacted: true`. `GET /api/logs` returns
 `{ logs, count, redacted: true }` from recent entries only.
 
-`GET /api/logs/stream` first sends
-`{ "type": "connected", "redacted": true, "maxDurationMs": 60000, "maxEvents": <limit> }`.
-It closes after 60 seconds or when the session expires, after `limit` entries,
-or after an event `{ "type": "error", "reason": "scope_changed" | "log_capacity" }`.
-Reconnect to keep reading. Each user can have 2 log streams open; past that,
-or when the daemon is at its limit, the request gets `429 log_capacity`. See
+`GET /api/logs/stream` closes after 60 seconds or `limit` entries, or when the
+session expires. Reconnect to keep reading. Too many open streams return
+`429 log_capacity`. See
 [Organization administration](/organization/administration/).
 
 ## MCP server
@@ -596,15 +575,13 @@ session id is issued. For the tools it exposes, see
 [MCP server](/mcp/).
 
 Tool calls use the request's credentials, so each tool is subject to its
-route's permissions. The `agentId`
-query parameter or the `x-signet-agent-id` header selects a default agent
-that many tools use. To choose the agent explicitly, pass the tool's
-`agent_id` argument where it has one.
+route's permissions. To choose the agent, see
+[Agent identity](/mcp/#agent-identity).
 
 | Method | Behavior |
 |---|---|
 | `POST` | JSON-RPC message or batch. The `Accept` header must list both `application/json` and `text/event-stream` (`406` otherwise), and `Content-Type` must be `application/json` (`415` otherwise). Responses are JSON, except that a body with only notifications or responses gets `202` with an empty body. |
-| Other | `405` with `Allow: POST`. There is no event stream to open with `GET` and no session to end with `DELETE`. |
+| Other | `405` with `Allow: POST`. |
 
 **Limits and errors**
 
@@ -614,14 +591,3 @@ that many tools use. To choose the agent explicitly, pass the tool's
 | `403` | A code-search tool (`code_*` or `signet_code_*`) was called from outside the daemon's local socket in an organization, or without the required permission: `recall`, or `admin` for clear and index tools. |
 | `413` | The JSON body is larger than 512 KiB (JSON-RPC error `-32000`). |
 | `503` | Too many MCP requests are running. See [Busy responses](/api/#busy-responses). |
-
-The `503` response is a JSON-RPC error with `reason: "admission"`:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "reason": "admission",
-  "error": { "code": -32000, "message": "Too many concurrent MCP requests (max 8); retry shortly" },
-  "id": null
-}
-```
