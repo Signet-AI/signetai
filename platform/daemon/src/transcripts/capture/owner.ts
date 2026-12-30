@@ -594,7 +594,7 @@ export const LIVE_CAPTURE_REQUIRES_STAGE = 1;
 function captureHeader(job: CaptureGeneration, now: string): DomainWriteHeader {
 	const { lease, scope, source, lifecycleToken } = job;
 	return {
-		requestId: randomUUID(),
+		requestId: `capture:commit-turn:${lease.leaseToken}`,
 		now,
 		deadlineMs: 5_000,
 		actor: { kind: "continuation", continuation: { kind: "capture", lease, source, lifecycleToken } },
@@ -1002,6 +1002,7 @@ function commitLiveTurnInTx(
 	const { job, at, index, projection, exact, rebuild } = input;
 	const skipped = input.present || input.superseded === true;
 	const header = captureHeader(job, at);
+	if (domainParentCall(db, "capture.replayLiveTurn", header, {}) !== null) return 0;
 	const opened = domainParentCall(db, "capture.openLiveTurn", header, {
 		target: index,
 		transcript: projection.transcript,

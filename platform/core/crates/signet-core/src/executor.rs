@@ -483,16 +483,66 @@ pub fn run_permitted_write<A, R: Serialize + DeserializeOwned>(
             WriteResult::Unrecorded(reply) => return Ok(reply),
         };
         if let Some(id) = request_id {
-            let encoded = rmp_serde::to_vec_named(receipt.as_ref().unwrap_or(&reply))
-                .map_err(|e| Error::Invalid(e.to_string()))?;
             let epoch = i64::try_from(epoch).map_err(|e| Error::Invalid(e.to_string()))?;
-            conn.execute(
-                "INSERT INTO core_request_results(request_id, op, fingerprint, result, epoch, committed_at) VALUES(?, ?, ?, ?, ?, ?)",
-                Params::Positional(&[Value::from(id), Value::from(op), Value::from(fingerprint), Value::Blob(encoded), Value::Integer(epoch), Value::from(now.as_str())]),
+            store_reply(
+                conn,
+                id,
+                op,
+                fingerprint,
+                epoch,
+                &now,
+                receipt.as_ref().unwrap_or(&reply),
             )?;
         }
         Ok(reply)
     })
+}
+
+impl Tx<'_> {
+    pub(crate) fn kept_reply<R: DeserializeOwned>(
+        &mut self,
+        id: &str,
+        op: &str,
+        fingerprint: &str,
+        now: &str,
+    ) -> Result<Option<R>> {
+        let (_, cutoff) = receipt_window(now)?;
+        recorded(self, id, op, fingerprint, &cutoff)
+    }
+
+    pub(crate) fn keep_reply<R: Serialize>(
+        &mut self,
+        id: &str,
+        op: &str,
+        fingerprint: &str,
+        now: &str,
+        reply: &R,
+    ) -> Result<()> {
+        let (now, _) = receipt_window(now)?;
+        let epoch = self
+            .query("SELECT epoch FROM core_owner WHERE id=1", Params::None)?
+            .first("epoch")
+            .and_then(Value::as_i64)
+            .ok_or(Error::AuthorityChanged)?;
+        store_reply(self.conn, id, op, fingerprint, epoch, &now, reply)
+    }
+}
+
+fn store_reply<R: Serialize>(
+    conn: &mut dyn Connection,
+    id: &str,
+    op: &str,
+    fingerprint: &str,
+    epoch: i64,
+    now: &str,
+    reply: &R,
+) -> Result<()> {
+    let encoded = rmp_serde::to_vec_named(reply).map_err(|e| Error::Invalid(e.to_string()))?;
+    conn.execute(
+        "INSERT INTO core_request_results(request_id, op, fingerprint, result, epoch, committed_at) VALUES(?, ?, ?, ?, ?, ?)",
+        Params::Positional(&[id.into(), op.into(), fingerprint.into(), Value::Blob(encoded), epoch.into(), now.into()]),
+    )?;
+    Ok(())
 }
 
 fn receipt_window(now: &str) -> Result<(String, String)> {

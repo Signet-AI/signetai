@@ -156,6 +156,8 @@ Owner: `platform/daemon/src/inference/router/background-run.ts` (the paths), `pl
 
 Every live turn is recorded as a capture row before its JSONL append. Once the append has returned, a failed commit never abandons the row: it becomes `pending` and the worker finishes it. Only a failure before the append abandons it, so the harness retry stays the only replay.
 
+The commit deletes the capture row, so after a lost reply the missing row does not say whether the turn was stored. The commit therefore keeps a receipt under its lease, in the same transaction, for one hour. A repeat under the same lease and session generation returns the first outcome and writes nothing.
+
 The worker leases a live turn only when no earlier row of the same session can still make progress, so a session's turns commit in creation order. Rows that cannot progress do not hold later turns; the next commit writes a durable gap record (`synthetic: "capture_gap"`) at the stuck turn's position. A gap is a position, not evidence: every reader that turns JSONL into text must skip synthetic records.
 
 Harnesses do not retry prompt hooks, so a turn over the live-turn limits is stored as `deferred` and promoted as capacity frees. Promotion is per agent, so one blocked agent or session cannot hide other agents' deferred turns. A deferred row counts as unfinished: it never becomes a gap and later turns never pass it. The only hard limit is an inline payload budget per agent. Past it there is nowhere bounded to keep the text, so the turn is recorded without it and becomes a gap that keeps the loss visible.

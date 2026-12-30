@@ -4,7 +4,7 @@ import { type WorkspaceLayoutVersion, currentArtifactRelativePath, resolveWorksp
 import type { DbAccessor } from "../../db/owner/accessor";
 import { getDbOwnerForAccessor } from "../../db/owner/runtime";
 import { readConversionStatus } from "./turn-conversion";
-import { countDeletionFailures } from "./deletion-failures";
+import { reportDeletionFailures } from "./deletion-failures";
 import {
 	type TranscriptCaptureHealth,
 	type TranscriptCaptureStatusSummary,
@@ -21,7 +21,7 @@ export interface TranscriptHealthReport {
 		readonly oldestUpdatedAt: string | null;
 		readonly newestUpdatedAt: string | null;
 	};
-	readonly deletions: { readonly cannotResume: number };
+	readonly deletions: ReturnType<typeof reportDeletionFailures>;
 	readonly conversion: Awaited<ReturnType<typeof readConversionStatus>>;
 	readonly artifacts: {
 		readonly manifests: number;
@@ -185,7 +185,7 @@ export async function getTranscriptHealthReport(
 		capture,
 		sessionStore,
 		conversion,
-		deletions: { cannotResume: countDeletionFailures(agentId ?? null) },
+		deletions: reportDeletionFailures(agentId ?? null),
 		artifacts,
 		audit: agentId
 			? {

@@ -1,6 +1,6 @@
 use crate::domain_authority::{
     MixedParent, Permit, authorize_capture_repair_parent_in_tx, authorize_dispatch_in_tx,
-    authorize_parent_in_tx, authorize_write_in_tx,
+    authorize_parent_in_tx, authorize_write_in_tx, settle_live_turn_in_tx, settled_live_turn_in_tx,
 };
 use crate::domain_contract::*;
 use crate::domain_types::*;
@@ -80,6 +80,8 @@ pub enum DomainParentOperation {
     CancelBoardProjection(BoardProjectionDeletion),
     #[serde(rename = "capture.purgeSession")]
     PurgeCaptureSession(TranscriptDeletion),
+    #[serde(rename = "capture.replayLiveTurn")]
+    ReplayLiveTurn(ReplayLiveTurn),
     #[serde(rename = "capture.openLiveTurn")]
     OpenLiveTurn(LiveTurnTarget),
     #[serde(rename = "capture.commitLiveTurn")]
@@ -157,6 +159,7 @@ pub fn enabled_kernels() -> impl Iterator<Item = &'static str> {
     .flatten()
     .filter_map(|(name, wired)| wired.then_some(*name))
     .chain([
+        "capture.replayLiveTurn",
         "memory.setEmbeddingModel",
         "memory.forget",
         "memory.supersede",
@@ -538,17 +541,22 @@ pub fn invoke(tx: &mut Tx<'_>, command: DomainParentCommand) -> Result<serde_jso
                 tx, &permit, &input,
             ))
         }
+        ReplayLiveTurn(crate::domain_types::ReplayLiveTurn {}) => {
+            result(settled_live_turn_in_tx(tx, &header))
+        }
         OpenLiveTurn(input) => {
             let permit = capture_permit(tx, &header)?;
-            result(crate::capture_jobs::open_live_turn_in_tx(
-                tx, &permit, &input,
-            ))
+            let storage = crate::capture_jobs::open_live_turn_in_tx(tx, &permit, &input)?;
+            if storage.dropped {
+                settle_live_turn_in_tx(tx, &header, &permit, LiveTurnOutcome { dropped: true })?;
+            }
+            result(Ok(storage))
         }
         CommitLiveTurn(input) => {
             let permit = capture_permit(tx, &header)?;
-            result(crate::capture_jobs::commit_live_turn_in_tx(
-                tx, &permit, &input,
-            ))
+            let committed = crate::capture_jobs::commit_live_turn_in_tx(tx, &permit, &input)?;
+            settle_live_turn_in_tx(tx, &header, &permit, LiveTurnOutcome { dropped: false })?;
+            result(Ok(committed))
         }
         HoldLiveTurns(input) => {
             let permit = capture_permit(tx, &header)?;

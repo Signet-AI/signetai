@@ -576,6 +576,62 @@ struct RemovedSettlement {
     reply: u32,
 }
 
+const LIVE_TURN_OPERATION: &str = "capture.commitLiveTurn";
+
+fn live_turn_fingerprint(header: &DomainWriteHeader) -> Result<String> {
+    let identity = serde_json::to_vec(&(&header.actor, &header.target))
+        .map_err(|_| invalid("Invalid live turn identity"))?;
+    Ok(format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(identity)
+    ))
+}
+
+pub(crate) fn settle_live_turn_in_tx(
+    tx: &mut Tx<'_>,
+    header: &DomainWriteHeader,
+    permit: &Permit,
+    outcome: crate::domain_types::LiveTurnOutcome,
+) -> Result<()> {
+    let continuation = permit.continuation().ok_or(Error::AuthorityChanged)?;
+    mark_settlement_in_tx(tx, continuation, &header.request_id)?;
+    let settlement = RemovedSettlement {
+        session_generation: capture_session_generation(tx, permit.scope()?)?,
+        reply: u32::from(outcome.dropped),
+    };
+    tx.keep_reply(
+        &header.request_id,
+        LIVE_TURN_OPERATION,
+        &live_turn_fingerprint(header)?,
+        &header.now,
+        &settlement,
+    )
+}
+
+pub(crate) fn settled_live_turn_in_tx(
+    tx: &mut Tx<'_>,
+    header: &DomainWriteHeader,
+) -> Result<Option<crate::domain_types::LiveTurnOutcome>> {
+    let permit = authorize_write_in_tx(tx, DomainOperation::FinishCaptureJob, header)?;
+    if !permit.replay_only() {
+        return Ok(None);
+    }
+    let settlement: RemovedSettlement = tx
+        .kept_reply(
+            &header.request_id,
+            LIVE_TURN_OPERATION,
+            &live_turn_fingerprint(header)?,
+            &header.now,
+        )?
+        .ok_or(Error::AuthorityChanged)?;
+    if settlement.session_generation != capture_session_generation(tx, permit.scope()?)? {
+        return Err(Error::AuthorityChanged);
+    }
+    Ok(Some(crate::domain_types::LiveTurnOutcome {
+        dropped: settlement.reply != 0,
+    }))
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 struct LeaseReceipt {
     scope: DomainScope,

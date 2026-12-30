@@ -479,10 +479,18 @@ function isStoredPrincipal(value: unknown): value is IsolationPrincipal {
 	return typeof value === "object" && value !== null && "kind" in value && typeof value.kind === "string";
 }
 
+function recordsRequester(counts: string): boolean {
+	const parsed: unknown = JSON.parse(counts);
+	const request = typeof parsed === "object" && parsed !== null && "request" in parsed ? parsed.request : null;
+	return typeof request === "object" && request !== null && "principal" in request;
+}
+
 function storedDeletionPrincipal(request: object): IsolationPrincipal {
 	if ("principal" in request && isStoredPrincipal(request.principal)) return request.principal;
 	if ("principal" in request || "readScope" in request)
-		throw new Error("Transcript deletion requires an authenticated principal");
+		throw new Error(
+			"An older Signet version started this deletion without recording who asked for it. Delete the session's transcript again to finish it.",
+		);
 	return { kind: "local" };
 }
 
@@ -495,7 +503,9 @@ async function resumeSessionTranscriptDeletion(row: ResumableDeletion, stored: s
 		typeof request.changedBy !== "string"
 	)
 		throw new Error("Invalid durable transcript deletion request");
+	const principal = storedDeletionPrincipal(request);
 	const input = {
+		principal,
 		agentId: row.agent_id,
 		sessionKey: row.session_key,
 		generation: row.generation,
@@ -503,7 +513,6 @@ async function resumeSessionTranscriptDeletion(row: ResumableDeletion, stored: s
 		project: "project" in request && typeof request.project === "string" ? request.project : undefined,
 		changedBy: request.changedBy,
 		readScope: "readScope" in request ? requireReadScope(request.readScope) : undefined,
-		principal: storedDeletionPrincipal(request),
 	};
 	const deadline = Date.now() + 750;
 	for (let step = 0; step < 16 && Date.now() < deadline; step++) {
@@ -758,10 +767,11 @@ export function deleteSessionTranscriptInTx(
 				"INSERT OR IGNORE INTO session_transcript_deleted_prefixes (agent_id,session_key,generation,origin,record_count,record_hash) VALUES (?,?,?,?,?,?)",
 			).run(...scope, key === keys[0] ? "row" : key, 0, transcriptPrefix([]));
 	}
-	if (input.hard && previous?.hard === 0)
+	const hardened = input.hard && previous?.hard === 0;
+	if (hardened || (request && previous && previous.phase !== "complete" && !recordsRequester(previous.counts)))
 		db.prepare(
-			"UPDATE session_transcript_deletions SET hard = 1, counts = json_set(counts,'$.request',json(?)), phase = CASE WHEN phase IN ('prefix','evidence') THEN phase ELSE 'memories' END WHERE agent_id = ? AND session_key = ?",
-		).run(JSON.stringify(request), input.agentId, input.sessionKey);
+			"UPDATE session_transcript_deletions SET hard = MAX(hard,?1), counts = json_set(counts,'$.request',json(?2)), phase = CASE WHEN ?1 = 0 OR phase IN ('prefix','evidence') THEN phase ELSE 'memories' END WHERE agent_id = ?3 AND session_key = ?4",
+		).run(Number(hardened), JSON.stringify(request), input.agentId, input.sessionKey);
 	const row = transcriptDeletion(db, input.agentId, input.sessionKey);
 	if (!row) throw new Error("Deletion admission disappeared");
 	if (row.phase === "complete") return deletionResult(row);

@@ -41,7 +41,8 @@ import {
 } from "../capture/owner";
 import { commitTurnStage, prepareTurnWrite, type SnapshotMode } from "../capture/turn-stage";
 import { openTurnWrites } from "./open-turn-writes";
-import type { DbOwnerClient } from "../../db/owner/client";
+import { forgetDeletionFailure } from "./deletion-failures";
+import { type DbOwnerClient, DbOwnerDeadlineError, DbOwnerDiedError } from "../../db/owner/client";
 import { computeContent } from "../content/client";
 import type { CanonicalSnapshot } from "../content/compute";
 import { bypassSession, unbypassSession } from "../../sessions/tracker";
@@ -533,39 +534,45 @@ async function commitLiveTurns(
 		const turns = capture.input.turns;
 		const exact = capture.input.exact === true;
 		const filled = outcome === "filled" ? (rebuild ?? null) : null;
-		const requiresStage =
-			(dropped === null && filled !== null && (await transcriptStorage(owner, target)) === "rows") ||
-			(await dbOwnerCaptureTransition(
-				owner,
-				{
-					action: "commit-turn",
-					job: commit,
-					at,
-					index: { ...target, answered },
-					projection: { ...target, author, transcript: projection.transcript, capturedAt: at },
-					turns,
-					exact,
-					present,
-					superseded,
-					rebuild: filled,
-				},
-				{ operation: "transcript-capture.commit-turn", signal, workloadClass },
-			)) === LIVE_CAPTURE_REQUIRES_STAGE;
-		if (requiresStage) {
-			const stored = await commitTurnStage(
-				owner,
-				{
-					job: commit,
-					openedAt: at,
-					staged: { kind: "live", turns, exact, rebuild: filled },
-					settlement: { kind: "live", author, answered },
-				},
-				signal,
-			);
-			if (stored === "changed")
-				throw new TranscriptCapturePendingError("The transcript kept changing while a live turn was stored");
-			if (stored === "deleted") throw new Error("Transcript deletion generation changed");
-		}
+		const store = async (replay: boolean): Promise<void> => {
+			const requiresStage =
+				(!replay && dropped === null && filled !== null && (await transcriptStorage(owner, target)) === "rows") ||
+				(await dbOwnerCaptureTransition(
+					owner,
+					{
+						action: "commit-turn",
+						job: commit,
+						at,
+						index: { ...target, answered },
+						projection: { ...target, author, transcript: projection.transcript, capturedAt: at },
+						turns,
+						exact,
+						present,
+						superseded,
+						rebuild: filled,
+					},
+					{ operation: "transcript-capture.commit-turn", signal, workloadClass },
+				)) === LIVE_CAPTURE_REQUIRES_STAGE;
+			if (requiresStage) {
+				const stored = await commitTurnStage(
+					owner,
+					{
+						job: commit,
+						openedAt: at,
+						staged: { kind: "live", turns, exact, rebuild: filled },
+						settlement: { kind: "live", author, answered },
+					},
+					signal,
+				);
+				if (stored === "changed")
+					throw new TranscriptCapturePendingError("The transcript kept changing while a live turn was stored");
+				if (stored === "deleted") throw new Error("Transcript deletion generation changed");
+			}
+		};
+		await store(false).catch((error: unknown) => {
+			if (!(error instanceof DbOwnerDiedError || error instanceof DbOwnerDeadlineError)) throw error;
+			return store(true);
+		});
 	} catch (error) {
 		if (projection.commit || (error instanceof Error && "code" in error && error.code === "AUTHORITY_CHANGED"))
 			throw error;
@@ -784,6 +791,7 @@ export async function deleteSessionTranscript(
 		);
 		if (result.status === "complete" || result.status === "pending")
 			rememberTranscriptLifecycleSequence(result.lifecycleIntentSeq);
+		if (result.status === "complete") forgetDeletionFailure(input.agentId, input.sessionKey);
 		if ((result.status === "complete" || result.status === "pending") && result.bypassed) {
 			bypassSession(input.sessionKey, { allowUnknown: true, untilEnd: true }, input.agentId);
 		}

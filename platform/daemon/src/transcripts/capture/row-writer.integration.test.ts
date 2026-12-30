@@ -93,7 +93,8 @@ for (const [name, { kind, text, commit, targets }] of Object.entries(work))
 						await release(job);
 						expect(await commit(job, before)).toBe("stored");
 					}
-					await expect(commit(job, before)).rejects.toThrow("lease was lost");
+					if (kind === "live") expect(await commit(job, before)).toBe("stored");
+					else await expect(commit(job, before)).rejects.toThrow("lease was lost");
 					expect(await rows.text(session)).toBe(complete);
 					expect(await rows.jobStatus(job)).toBe(kind === "live" ? undefined : "completed");
 					await rows.clean();

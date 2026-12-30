@@ -20,7 +20,7 @@ import { buildCompletedTranscriptCommit } from "../import/commit";
 import { TURN_INDEX_TABLES, variedTurns, wordInTable } from "./__tests__/varied-text";
 import { getTranscriptHealthReport } from "./health";
 import { canonicalSessionText, type TranscriptTurn } from "./jsonl";
-import { countDeletionFailures } from "./deletion-failures";
+import { reportDeletionFailures } from "./deletion-failures";
 import { deleteSessionTranscript } from "./lifecycle";
 import { purgeSessionTranscript } from "./purge";
 import { resumeSessionTranscriptDeletions } from "./session-transcripts";
@@ -472,12 +472,68 @@ test("an index that cannot be cleaned keeps the purge pending with its reason un
 		),
 	).toBe(false);
 	await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
-	expect(countDeletionFailures("agent-a")).toBe(1);
+	expect(reportDeletionFailures("agent-a").cannotResume).toBe(1);
 	await rows.run("DROP TRIGGER broken_index");
 	await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
-	expect(countDeletionFailures("agent-a")).toBe(0);
+	expect(reportDeletionFailures("agent-a").cannotResume).toBe(0);
 	expect(await deleteSessionTranscript(input)).toMatchObject({ status: "complete" });
 	expect(await left()).toEqual(NOTHING);
+}, 90_000);
+
+test("a scoped deletion started without a recorded requester waits with its reason until someone deletes it again", async () => {
+	const target = session("s");
+	const peer = session("s", "agent-b");
+	const read = "$.request.readScope";
+	for (const one of [target, peer]) {
+		await seed(one, "User: one\nAssistant: two");
+		expect(await convert()).toBe("converted");
+	}
+	const input = { ...target, hard: false, changedBy: "user:audra", principal: { kind: "local" } as const };
+	expect(
+		await rows.owner.submit(
+			{ kind: "session_transcript_delete", input: { ...input, basePath: rows.root } },
+			{ operation: "test.delete", lane: "write", deadlineMs: 10_000 },
+		).result,
+	).toMatchObject({ status: "pending" });
+	await rows.run(
+		"UPDATE session_transcript_deletions SET counts=json_set(json_remove(counts,'$.request.principal'),?,json(?))",
+		read,
+		JSON.stringify({ agentId: "agent-a", visibility: "all", compartments: "all" }),
+	);
+	openAccessor();
+	const pending = () =>
+		rows.all(
+			"SELECT phase,json_extract(counts,'$.request.principal.kind') AS requester FROM session_transcript_deletions",
+		);
+	const before = await pending();
+	expect(before).toEqual([{ phase: expect.not.stringMatching("complete"), requester: null }]);
+	for (let pass = 0; pass < 2; pass++) await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
+	expect(await pending()).toEqual(before);
+	expect((await getTranscriptHealthReport(getDbAccessor(), rows.root, "agent-a")).deletions).toEqual({
+		cannotResume: 1,
+		failures: [{ ...target, reason: expect.stringContaining("Delete the session's transcript again to finish it.") }],
+	});
+	expect(reportDeletionFailures("agent-b")).toEqual({ cannotResume: 0, failures: [] });
+	expect(await rows.text(target)).toBeUndefined();
+
+	const refused = {
+		kind: "legacy",
+		credential: { kind: "token", id: "reader" },
+		role: "readonly",
+		permissions: ["recall"],
+		boundAgentId: "agent-a",
+		allowedProjects: null,
+	} as const;
+	await expect(deleteSessionTranscript({ ...input, principal: refused })).rejects.toThrow("permission");
+	expect(await pending()).toEqual(before);
+
+	let result = await deleteSessionTranscript(input);
+	expect(await pending()).toEqual([{ phase: expect.any(String), requester: "local" }]);
+	for (let step = 0; result.status === "pending" && step < 50; step++) result = await deleteSessionTranscript(input);
+	expect(result).toMatchObject({ status: "complete" });
+	expect(reportDeletionFailures("agent-a")).toEqual({ cannotResume: 0, failures: [] });
+	expect(await rows.all("SELECT agent_id FROM session_transcripts")).toEqual([{ agent_id: "agent-b" }]);
+	expect(await rows.text(peer)).toBe("User: one\nAssistant: two");
 }, 90_000);
 
 const lease = { jobId: "import", generation: 0, leaseToken: "lease", sourceId: "source", agentId: "agent-a" };

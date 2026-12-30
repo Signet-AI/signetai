@@ -449,6 +449,7 @@ test("native live commit schedules the index before removing its intent", () => 
 					stores: true,
 				});
 				expect(opened).toEqual({ dropped: false, author, project: "/repo", capturedAt: now });
+				expect(domainParentCall(db, "capture.replayLiveTurn", commitHeader, {})).toBeNull();
 				expect(() =>
 					domainParentCall(db, "capture.openLiveTurn", commitHeader, {
 						target: index,
@@ -461,9 +462,22 @@ test("native live commit schedules the index before removing its intent", () => 
 			})
 			.immediate();
 		expect(result).toBe(0);
+		const replay = (header: DomainWriteHeader = commitHeader) =>
+			db.transaction(() => domainParentCall(db, "capture.replayLiveTurn", header, {})).immediate();
+		const refused = expect.objectContaining({ code: "AUTHORITY_CHANGED" });
+		expect(replay()).toEqual({ dropped: false });
+		expect(replay()).toEqual({ dropped: false });
+		expect(() => replay({ ...commitHeader, requestId: "another" })).toThrow(refused);
+		expect(() =>
+			replay({ ...commitHeader, target: { kind: "agent", scope: { ...header.target.scope, agentId: "sibling" } } }),
+		).toThrow(expect.objectContaining({ code: "REQUEST_ID_CONFLICT" }));
 		expect(db.prepare("SELECT source_identity FROM transcript_capture_jobs").all()).toEqual([
 			{ source_identity: "live-index:session" },
 		]);
+		db.prepare(
+			"INSERT INTO session_transcript_deletions(agent_id,session_key,generation,watermark) VALUES ('capture-agent','session',2,?)",
+		).run(now);
+		expect(() => replay()).toThrow(refused);
 	} finally {
 		handle.close();
 	}

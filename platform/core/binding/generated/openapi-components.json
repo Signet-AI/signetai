@@ -8522,6 +8522,23 @@
           "additionalProperties": false,
           "properties": {
             "input": {
+              "$ref": "#/components/schemas/ReplayLiveTurn"
+            },
+            "op": {
+              "const": "capture.replayLiveTurn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
               "$ref": "#/components/schemas/LiveTurnTarget"
             },
             "op": {
@@ -13814,6 +13831,19 @@
       ],
       "title": "LiveCaptureRole",
       "type": "string"
+    },
+    "LiveTurnOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "dropped": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "dropped"
+      ],
+      "title": "LiveTurnOutcome",
+      "type": "object"
     },
     "LiveTurnStorage": {
       "additionalProperties": false,
@@ -19549,6 +19579,11 @@
         "contentHash"
       ],
       "title": "RepairedEmbedding",
+      "type": "object"
+    },
+    "ReplayLiveTurn": {
+      "additionalProperties": false,
+      "title": "ReplayLiveTurn",
       "type": "object"
     },
     "Request": {
