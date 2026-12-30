@@ -37,6 +37,10 @@ test("native retention pages prune only expired terminal jobs in the requested a
 		memory.run("c", "owned", "dead", old, old, null, old);
 		memory.run("fresh", "owned", "completed", now, now, now, null);
 		memory.run("foreign", "foreign-doc", "completed", old, old, old, null);
+		memory.run("orphan-document", "missing", "completed", old, old, old, null);
+		db.prepare(`INSERT INTO memory_jobs (id,memory_id,job_type,status,created_at,updated_at,completed_at,payload)
+			VALUES ('orphan-memory','missing','prospective_index','completed',?1,?1,?1,?2),
+			       ('orphan-null',NULL,'extract','completed',?1,?1,?1,?2)`).run(old, '{"content":"old evidence"}');
 		const capture = db.prepare(`INSERT INTO transcript_capture_jobs
 			(id,agent_id,harness,session_key,session_id,transcript,captured_at,created_at,updated_at,status,completed_at)
 			VALUES (?,?,'codex','s','s','',?,?,?,?,?)`);
@@ -72,7 +76,18 @@ test("native retention pages prune only expired terminal jobs in the requested a
 		expect(dead.completedTranscriptCaptureJobsPurged).toBeUndefined();
 		expect(dead.deadTranscriptCaptureJobsPurged).toBe(1);
 		expect(run("retention-6", "dead_captures", dead.progress.cursor).deadTranscriptCaptureJobsPurged).toBe(1);
-		expect(db.prepare("SELECT id FROM memory_jobs ORDER BY id").all()).toEqual([{ id: "foreign" }, { id: "fresh" }]);
+		const orphans = [{ id: "orphan-document" }, { id: "orphan-memory" }, { id: "orphan-null" }];
+		const remaining = [{ id: "foreign" }, { id: "fresh" }];
+		const jobIds = () => db.prepare("SELECT id FROM memory_jobs ORDER BY id").all();
+		expect(jobIds()).toEqual([...remaining, ...orphans]);
+		expect(domainCall(handle, "memory.retentionPage", {
+			...head,
+			requestId: "retain-workspace-orphans",
+			actor: { kind: "scheduler" },
+			target: { kind: "workspace" },
+			input: { cutoff: now, phase: "completed_jobs", page: { limit: 4, cursor: null } },
+		})).toEqual({ progress: { changed: 4, cursor: null, complete: true }, completedJobsPurged: 4 });
+		expect(jobIds()).toEqual([{ id: "fresh" }]);
 		expect(db.prepare("SELECT id FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
 			{ id: "foreign" },
 			{ id: "pending" },

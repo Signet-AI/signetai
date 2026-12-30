@@ -1155,7 +1155,7 @@ pub fn retain_job_page(
     let scope = permit.scope_or_workspace()?;
     let rows = tx.query(
         &format!("SELECT j.id FROM {from} WHERE {predicate} AND j.id>COALESCE(?2,'')
-           AND trim({agent})<>'' AND (?3 IS NULL OR ({agent}=?3 AND {project} IS ?4 AND {compartment} IS ?5 AND {session} IS ?6))
+           AND (?3 IS NULL OR ({agent}=?3 AND {project} IS ?4 AND {compartment} IS ?5 AND {session} IS ?6))
            AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id={agent})
            AND NOT EXISTS(SELECT 1 FROM session_transcript_deletions s WHERE s.agent_id={agent}
                AND s.session_key IN ({session}, CASE WHEN substr({session},1,8)='session:' THEN substr({session},9) END)
