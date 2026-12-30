@@ -285,6 +285,34 @@ test("an upgrade leaves stored sessions, their index and its journal as they are
 	}
 });
 
+test("v205 run again changes neither the schema nor sessions stored as text or rows", () => {
+	const db = createMigrationDb();
+	try {
+		db.migrate({ now });
+		db.exec(
+			"INSERT INTO session_transcripts(session_key,agent_id,content,created_at,turn_storage) VALUES('text','alice','zephyrine text','now',0),('rows','alice','','now',1)",
+		);
+		db.exec(
+			"INSERT INTO session_transcript_turns(agent_id,session_key,position,revision,content) VALUES('alice','rows',x'80',1,'zephyrine turn')",
+		);
+		const state = () =>
+			[
+				"SELECT type,name,sql FROM sqlite_schema ORDER BY type,name",
+				"SELECT rowid,* FROM session_transcripts ORDER BY rowid",
+				"SELECT * FROM session_transcript_turns ORDER BY id",
+				"SELECT id,hex(block) block FROM session_transcripts_fts_data",
+				"SELECT * FROM fts_shard_dirty ORDER BY base,rowid",
+				"SELECT * FROM fts_shard_repairs ORDER BY base",
+			].map((sql) => db.prepare(sql).all());
+		const before = state();
+		db.exec("DELETE FROM schema_migrations WHERE version=205");
+		expect(db.migrate({ now }).applied).toEqual([205]);
+		expect(state()).toEqual(before);
+	} finally {
+		db.close();
+	}
+});
+
 test("generic FTS admission journals the head, not its private turn rows", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
