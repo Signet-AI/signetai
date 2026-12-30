@@ -485,7 +485,10 @@ pub fn run_permitted_write<A, R: Serialize + DeserializeOwned>(
         if let Some(id) = request_id {
             let epoch = i64::try_from(epoch).map_err(|e| Error::Invalid(e.to_string()))?;
             store_reply(
-                conn,
+                &mut Tx {
+                    conn,
+                    validity: None,
+                },
                 id,
                 op,
                 fingerprint,
@@ -524,12 +527,12 @@ impl Tx<'_> {
             .first("epoch")
             .and_then(Value::as_i64)
             .ok_or(Error::AuthorityChanged)?;
-        store_reply(self.conn, id, op, fingerprint, epoch, &now, reply)
+        store_reply(self, id, op, fingerprint, epoch, &now, reply)
     }
 }
 
 fn store_reply<R: Serialize>(
-    conn: &mut dyn Connection,
+    tx: &mut Tx<'_>,
     id: &str,
     op: &str,
     fingerprint: &str,
@@ -538,7 +541,7 @@ fn store_reply<R: Serialize>(
     reply: &R,
 ) -> Result<()> {
     let encoded = rmp_serde::to_vec_named(reply).map_err(|e| Error::Invalid(e.to_string()))?;
-    conn.execute(
+    tx.execute(
         "INSERT INTO core_request_results(request_id, op, fingerprint, result, epoch, committed_at) VALUES(?, ?, ?, ?, ?, ?)",
         Params::Positional(&[id.into(), op.into(), fingerprint.into(), Value::Blob(encoded), epoch.into(), now.into()]),
     )?;
