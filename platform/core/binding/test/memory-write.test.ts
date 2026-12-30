@@ -656,6 +656,136 @@ test("proposal authorship comes from the exact pending projection, not its apply
 	}
 });
 
+function legacyWriter(authorUserId?: string, boundAgentId: string | null = "writer"): DomainWriteHeader["actor"] {
+	return {
+		kind: "principal",
+		principal: {
+			kind: "legacy",
+			credential: { kind: "token", id: boundAgentId === null ? "admin-token" : "writer-token" },
+			role: boundAgentId === null ? "admin" : "agent",
+			permissions: ["remember", "modify", "forget", "recover"],
+			authorUserId,
+			boundAgentId,
+			allowedProjects: null,
+		},
+	};
+}
+
+for (const kind of ["key", "hash", "source", "chunks"] as const) {
+	test(`private ${kind} replay uses the legacy agent, not token author attribution`, () => {
+		const handle = open(":memory:", { networkFilesystem: false, now });
+		try {
+			const input = {
+				input: {
+					content:
+						kind === "chunks"
+							? "A first independent paragraph with enough words.\n\nA second independent paragraph with more words."
+							: "Shared private fact",
+					visibility: "private" as const,
+					idempotencyKey: kind === "key" || kind === "chunks" ? "private-replay" : undefined,
+					sourceId: kind === "source" ? "private-import" : undefined,
+				},
+				maxContentChars: kind === "chunks" ? 50 : 800,
+				chunkTargetChars: kind === "chunks" ? 50 : 600,
+			};
+			const remember = (requestId: string, actor: DomainWriteHeader["actor"]) =>
+				domainCall(handle, "memory.remember", {
+					...header(requestId),
+					actor,
+					input: {
+						...input,
+						input: {
+							...input.input,
+							content:
+								requestId !== "original" && (kind === "key" || kind === "source")
+									? `Different replay text ${requestId}`
+									: input.input.content,
+						},
+					},
+				});
+			const saved = remember("original", legacyWriter("writer-user"));
+			expect(saved.memories).toHaveLength(kind === "chunks" ? 2 : 1);
+			for (const [requestId, actor] of [
+				["no-author", legacyWriter()],
+				["different-author", legacyWriter("other-user")],
+				["unbound-admin", legacyWriter(undefined, null)],
+			] as const) {
+				const replay = remember(requestId, actor);
+				expect(replay.deduplicated).toBe(true);
+				expect(replay.memories.map(({ id }) => id)).toEqual(saved.memories.map(({ id }) => id));
+			}
+			expect(handle.connection().prepare("SELECT DISTINCT author_user_id FROM memories").all()).toEqual([
+				{ author_user_id: "writer-user" },
+			]);
+		} finally {
+			handle.close();
+		}
+	});
+}
+
+test("legacy token attribution does not own an agent's private memory or tombstone", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		seed(db);
+		db.exec("UPDATE memories SET visibility='private',author_user_id='writer-user'");
+		const target = { kind: "memory", agentId: null, project: null } as const;
+		const edit = (requestId: string, actor: DomainWriteHeader["actor"], id: string) =>
+			domainCall(handle, "memory.modify", {
+				...header(requestId),
+				actor,
+				target,
+				input: { ...mutation, memory: { id, version: 2 }, patch: { tags: "corrected" } },
+			});
+		expect(() => edit("wrong-agent", legacyWriter(), "other-agent")).toThrow();
+		expect(edit("edit", legacyWriter("different-user"), "in-scope")).toMatchObject({
+			status: "updated",
+			newVersion: 3,
+		});
+		const forget = (requestId: string, id: string) =>
+			domainCall(handle, "memory.forget", {
+				...header(requestId),
+				actor: legacyWriter(undefined, null),
+				target,
+				input: { ...mutation, memory: { id } },
+			});
+		expect(forget("forget", "in-scope")).toMatchObject({ status: "deleted" });
+		expect(forget("tombstone", "in-scope")).toMatchObject({ status: "already_deleted" });
+		expect(db.prepare("SELECT is_deleted,author_user_id FROM memories WHERE id='in-scope'").get()).toEqual({
+			is_deleted: 1,
+			author_user_id: "writer-user",
+		});
+	} finally {
+		handle.close();
+	}
+});
+
+test("legacy remember can supersede another token's private memory in its agent", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const remember = (requestId: string, actor: DomainWriteHeader["actor"], id?: string) =>
+			domainCall(handle, "memory.remember", {
+				...header(requestId),
+				actor,
+				input: {
+					input: { content: `Private fact ${requestId}`, visibility: "private" },
+					maxContentChars: 800,
+					chunkTargetChars: 600,
+					supersede: id ? { memory: { id }, reason: null } : null,
+				},
+			});
+		const original = remember("original", legacyWriter("writer-user")).memories[0];
+		if (!original) throw new Error("Missing original memory");
+		const replacement = remember("replacement", legacyWriter(), original.id);
+		expect(replacement.superseded).toBe("superseded");
+		expect(handle.connection().prepare("SELECT superseded_by FROM memories WHERE id=?").get(original.id)).toEqual({
+			superseded_by: replacement.memories[0]?.id,
+		});
+	} finally {
+		handle.close();
+	}
+});
+
 test("native remember does not reuse a sibling project's memory", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
@@ -804,6 +934,26 @@ test("native insert preserves the producer ID, author, and scoped evidence in it
 			expect(() => insert(bad)).toThrow(/evidence missing from target scope/);
 			db.exec("ROLLBACK");
 		}
+		db.exec("UPDATE memories SET visibility='private',author_user_id='previous-writer' WHERE id='in-scope'");
+		db.exec("BEGIN IMMEDIATE");
+		const derived = domainParentCall(
+			db,
+			"memory.insert",
+			{ ...header("legacy-citation"), actor: legacyWriter() },
+			{
+				id: "legacy-derived",
+				contentHash: "legacy-derived-hash",
+				normalizedContent: "derived from private evidence",
+				author: { userId: null, credential: "token:writer-token" },
+				evidence: [{ kind: "memory", id: "in-scope" }],
+				input: { content: "derived from private evidence", createdAt: now },
+			},
+		);
+		expect(derived.id).toBe("legacy-derived");
+		db.exec("COMMIT");
+		expect(db.prepare("SELECT evidence_id FROM evidence_citations WHERE derived_id='legacy-derived'").get()).toEqual({
+			evidence_id: "in-scope",
+		});
 	} finally {
 		if (db.inTransaction) db.exec("ROLLBACK");
 		handle.close();
@@ -1002,21 +1152,11 @@ test("applies only a current embedding witness to the exact live memory version 
 			}),
 		).toEqual({ written: 0, selected: 1, crossAgentHashConflicts: 0 });
 		expect(db.prepare("SELECT id FROM embeddings").all()).toEqual([]);
-		db.exec("UPDATE memories SET visibility='private' WHERE id='in-scope'");
+		db.exec("UPDATE memories SET visibility='private',author_user_id='previous-writer' WHERE id='in-scope'");
 		const writePrivate = () =>
 			domainCall(handle, "memory.applyEmbedding", {
 				...header("current"),
-				actor: {
-					kind: "principal",
-					principal: {
-						kind: "legacy",
-						credential: { kind: "token", id: "writer-token" },
-						role: "agent",
-						permissions: ["remember"],
-						boundAgentId: "writer",
-						allowedProjects: null,
-					},
-				},
+				actor: legacyWriter(),
 				input: { items: [base] },
 			});
 		const saved = writePrivate();

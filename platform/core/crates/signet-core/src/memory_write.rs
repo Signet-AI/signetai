@@ -342,7 +342,7 @@ pub(crate) fn repair_embeddings(
                 compartment: permit.scope()?.compartment_id,
                 user: None,
                 audience: None,
-                local: true,
+                agent_audience: true,
                 document: None,
                 defer_projection: Some(&mut result.projection_deferred),
             },
@@ -592,7 +592,7 @@ struct EmbeddingWriter<'a> {
     compartment: Option<i64>,
     user: Option<&'a str>,
     audience: Option<Option<&'a str>>,
-    local: bool,
+    agent_audience: bool,
     document: Option<&'a str>,
     defer_projection: Option<&'a mut u32>,
 }
@@ -609,9 +609,9 @@ fn apply_embedding(
         input,
         EmbeddingWriter {
             compartment: permit.scope()?.compartment_id,
-            user: authority.write_author_user_id(),
+            user: authority.user_id(),
             audience: authority.audience_user(),
-            local: authority.local(),
+            agent_audience: authority.uses_agent_audience(),
             document: None,
             defer_projection: None,
         },
@@ -721,7 +721,7 @@ fn apply_embedding_with_writer(
                 item.content_hash.as_str().into(), scope.agent_id.as_str().into(),
                 scope.project.as_deref().map_or(Value::Null, Value::from),
                 nullable_compartment(writer.compartment),
-                Value::Integer(i64::from(writer.local)),
+                Value::Integer(i64::from(writer.agent_audience)),
                 Value::Blob(blob.clone()), Value::Integer(item.vector.len() as i64), permit.now().into(),
                 text(writer.user),text(writer.document),
             ]),
@@ -1005,10 +1005,9 @@ fn evidence_compartment(
             text(scope.project.as_deref()),
         ];
         if matches!(item.kind, DomainEvidenceKind::Memory) {
-            let authority = permit.principal().ok_or(Error::AuthorityChanged)?;
             params.extend([
-                Value::Integer(i64::from(authority.local())),
-                text(authority.write_author_user_id()),
+                Value::Integer(i64::from(actor.uses_agent_audience())),
+                text(actor.user_id()),
             ]);
         }
         let found = tx.query(&format!("SELECT compartment_id,{source} AS source_id,{session} AS session_key FROM {table} WHERE {key}=?1 AND agent_id=?2{project}{live}"), Params::Positional(&params))?;
@@ -1355,7 +1354,7 @@ pub fn write_document_memory_in_tx(
                     compartment,
                     user,
                     audience: None,
-                    local: false,
+                    agent_audience: false,
                     document: Some(document_id),
                     defer_projection: None,
                 },
@@ -1557,8 +1556,8 @@ fn stored_revisions(
         nullable_compartment(partition.compartment),
         partition.visibility.into(),
         text(partition.memory_scope),
-        text(authority.write_author_user_id()),
-        Value::Integer(i64::from(authority.local())),
+        text(authority.user_id()),
+        Value::Integer(i64::from(authority.uses_agent_audience())),
         partition.source_type.into(),
     ];
     params.extend_from_slice(values);
@@ -2126,8 +2125,8 @@ fn mutation_rows(
     columns: &str,
 ) -> Result<crate::Rows> {
     let audience = actor.and_then(|actor| actor.audience_user());
-    let author = actor.and_then(|actor| actor.write_author_user_id());
-    let local = actor.is_none_or(|actor| actor.local());
+    let author = actor.and_then(|actor| actor.user_id());
+    let agent_audience = actor.is_none_or(|actor| actor.uses_agent_audience());
     let organization_member =
         actor.is_some_and(|actor| actor.organization_mode() && actor.user_id().is_some());
     let labels = if audience.is_some() {
@@ -2150,7 +2149,7 @@ fn mutation_rows(
           WHERE a.classification_id=label.classification_id AND ((a.principal_kind='user' AND a.principal_id=?6)
           OR (a.principal_kind='group' AND a.principal_id IN (SELECT group_id FROM group_members WHERE user_id=?6)))))"), Params::Positional(&[
         id.into(),text(filter.agent_id),text(filter.project.flatten()),nullable_compartment(filter.compartment_id.flatten()),
-        i64::from(local).into(),text(audience.flatten()),i64::from(filter.compartment_id.is_some()).into(),
+        i64::from(agent_audience).into(),text(audience.flatten()),i64::from(filter.compartment_id.is_some()).into(),
         i64::from(filter.project.is_some()).into(),text(author),i64::from(organization_member).into(),
     ]))
 }
