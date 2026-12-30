@@ -1,3 +1,4 @@
+import { isAgentWriteFencedInTx } from "../../agents/identity/removal";
 import { knowledgeReadDb, knowledgeReadQuery, type KnowledgeReadDb } from "./hygiene";
 import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import type {
@@ -1876,7 +1877,7 @@ export async function getEntityHealth(
 
 export async function propagateMemoryStatus(accessor: DbAccessor, agentId: string): Promise<number> {
 	return await runWriteTxAsync(accessor, (db) => {
-		if (!agentId || db.prepare("SELECT 1 FROM agent_write_fence WHERE agent_id=?").get(agentId)) return 0;
+		if (isAgentWriteFencedInTx(db, agentId)) return 0;
 		const stale = db
 			.prepare(
 				`SELECT id

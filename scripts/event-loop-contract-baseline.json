@@ -4,7 +4,7 @@
   "sites": [
     {
       "path": "agents/cross-agent/messages.ts",
-      "line": 834,
+      "line": 838,
       "api": "withWriteTx",
       "source": "getDbAccessor().withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -12,7 +12,7 @@
     },
     {
       "path": "agents/cross-agent/messages.ts",
-      "line": 889,
+      "line": 898,
       "api": "withWriteTx",
       "source": "getDbAccessor().withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -20,7 +20,7 @@
     },
     {
       "path": "agents/cross-agent/messages.ts",
-      "line": 932,
+      "line": 942,
       "api": "withWriteTx",
       "source": "getDbAccessor().withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -28,7 +28,7 @@
     },
     {
       "path": "agents/cross-agent/messages.ts",
-      "line": 998,
+      "line": 996,
       "api": "withReadDb",
       "source": "return getDbAccessor().withReadDb((db: ReadDb) => {",
       "category": "hot-path",
@@ -36,7 +36,7 @@
     },
     {
       "path": "agents/cross-agent/messages.ts",
-      "line": 1037,
+      "line": 1035,
       "api": "withWriteTx",
       "source": "return getDbAccessor().withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -44,7 +44,7 @@
     },
     {
       "path": "agents/cross-agent/messages.ts",
-      "line": 1111,
+      "line": 1109,
       "api": "withWriteTx",
       "source": "getDbAccessor().withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -174,21 +174,21 @@
     },
     {
       "path": "daemon.ts",
-      "line": 3261,
+      "line": 3262,
       "api": "existsSync",
       "source": "if (existsSync(healthStampPath)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3262,
+      "line": 3263,
       "api": "readFileSync",
       "source": "const prev = JSON.parse(readFileSync(healthStampPath, \"utf-8\"));",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3265,
+      "line": 3266,
       "api": "writeFileSync",
       "source": "writeFileSync(",
       "category": "hot-path"
@@ -1400,7 +1400,7 @@
     },
     {
       "path": "http/routes/hooks-routes.ts",
-      "line": 1739,
+      "line": 1747,
       "api": "existsSync",
       "source": "if (!existsSync(getCurrentMemoryDbPath())) {",
       "category": "hot-path"
@@ -1485,7 +1485,7 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 3177,
+      "line": 3178,
       "api": "withReadDbAsync",
       "source": "const index = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -1493,7 +1493,7 @@
     },
     {
       "path": "http/routes/memory-routes.ts",
-      "line": 3194,
+      "line": 3195,
       "api": "withReadDbAsync",
       "source": "const report = await getDbAccessor().withReadDbAsync(",
       "category": "hot-path",
@@ -1892,7 +1892,7 @@
     },
     {
       "path": "ontology/claims/assertions.ts",
-      "line": 411,
+      "line": 419,
       "api": "withWriteTx",
       "source": "return accessor.withWriteTx((db: WriteDb) => insertAssertion(db, input), \"db:ontology.assertion.create.write\");",
       "category": "hot-path",
@@ -1900,7 +1900,7 @@
     },
     {
       "path": "ontology/claims/assertions.ts",
-      "line": 525,
+      "line": 533,
       "api": "withWriteTx",
       "source": "return accessor.withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -1908,7 +1908,7 @@
     },
     {
       "path": "ontology/claims/assertions.ts",
-      "line": 575,
+      "line": 584,
       "api": "withWriteTx",
       "source": "return accessor.withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -1916,7 +1916,7 @@
     },
     {
       "path": "ontology/claims/assertions.ts",
-      "line": 610,
+      "line": 620,
       "api": "withWriteTx",
       "source": "return accessor.withWriteTx((db: WriteDb) => {",
       "category": "hot-path",
@@ -1940,21 +1940,23 @@
     },
     {
       "path": "ontology/proposals/aspect-feedback.ts",
-      "line": 66,
+      "line": 67,
       "api": "withWriteTx",
       "source": "const result = accessor.withWriteTx((db: WriteDb) => {",
-      "category": "hot-path"
+      "category": "hot-path",
+      "siteToken": "db:ontology.aspect-feedback.apply"
     },
     {
       "path": "ontology/proposals/aspect-feedback.ts",
-      "line": 152,
+      "line": 155,
       "api": "withWriteTx",
       "source": "const decayed = accessor.withWriteTx((db: WriteDb) => {",
-      "category": "hot-path"
+      "category": "hot-path",
+      "siteToken": "db:ontology.aspect-feedback.decay"
     },
     {
       "path": "ontology/proposals/proposals.ts",
-      "line": 4288,
+      "line": 4296,
       "api": "withReadDbAsync",
       "source": "return await accessor.withReadDbAsync(async (db) => duplicateMergeCandidates(db, agentId, 1, canonicalName, true), {",
       "category": "hot-path",
@@ -1962,7 +1964,7 @@
     },
     {
       "path": "ontology/proposals/proposals.ts",
-      "line": 4299,
+      "line": 4307,
       "api": "withReadDbAsync",
       "source": "const items = await accessor.withReadDbAsync(async (db) => duplicateMergeCandidates(db, agentId, limit), {",
       "category": "hot-path",
@@ -1970,7 +1972,7 @@
     },
     {
       "path": "ontology/proposals/proposals.ts",
-      "line": 4350,
+      "line": 4358,
       "api": "withReadDbAsync",
       "source": "const plan = await accessor.withReadDbAsync(",
       "category": "hot-path",
@@ -2055,7 +2057,7 @@
     },
     {
       "path": "recall/context/session-recall-dedupe.ts",
-      "line": 501,
+      "line": 502,
       "api": "withWriteTx",
       "source": "return getDbAccessor().withWriteTx(",
       "category": "hot-path",
@@ -2063,7 +2065,7 @@
     },
     {
       "path": "recall/context/session-recall-dedupe.ts",
-      "line": 528,
+      "line": 529,
       "api": "withWriteTxAsync",
       "source": "return await getDbAccessor().withWriteTxAsync(",
       "category": "hot-path",
@@ -2071,7 +2073,7 @@
     },
     {
       "path": "recall/context/session-recall-dedupe.ts",
-      "line": 592,
+      "line": 593,
       "api": "withWriteTxAsync",
       "source": "return await getDbAccessor().withWriteTxAsync(",
       "category": "hot-path",
@@ -2079,7 +2081,7 @@
     },
     {
       "path": "recall/context/session-recall-dedupe.ts",
-      "line": 632,
+      "line": 634,
       "api": "withWriteTx",
       "source": "return getDbAccessor().withWriteTx((db: import(\"../../db/owner/accessor\").WriteDb) => {",
       "category": "hot-path",

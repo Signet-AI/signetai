@@ -1,3 +1,4 @@
+import { isAgentWriteFencedInTx } from "../../agents/identity/removal";
 import { recordSemanticCitations, semanticWritePartition } from "@signet/core-binding";
 import { dreamingReadScope, scopeSource } from "../../recall/scope/read-scope";
 import { resolveNamedEntity } from "../graph/knowledge-graph";
@@ -11,7 +12,7 @@ import { validateDerivedMemorySourceInTx } from "../../memory/derived-memory-pro
 import { resolveEntityRecordByName } from "../graph/knowledge-graph";
 
 function assertWritableAssertionAgent(db: WriteDb, agentId: string): void {
-	if (!agentId || db.prepare("SELECT 1 FROM agent_write_fence WHERE agent_id=?").get(agentId)) {
+	if (isAgentWriteFencedInTx(db, agentId)) {
 		throw new OntologyAssertionError("agent_write_fenced", 409);
 	}
 }

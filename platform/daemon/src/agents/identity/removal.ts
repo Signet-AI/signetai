@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentRemovalResult as NativeRemovalResult, DomainWriteHeader } from "@signet/core-binding";
 import { isolationPrincipal, type Principal } from "../../auth/principal";
+import type { ReadDb } from "../../db/owner/accessor";
 import { dbOwnerQuery, getDbOwner } from "../../db/owner/runtime";
 
 export async function retiredAgentPurgeTarget(agentId: string): Promise<boolean> {
@@ -17,10 +18,16 @@ export async function retiredAgentPurgeTarget(agentId: string): Promise<boolean>
 	return Boolean(row);
 }
 
+const agentWriteFence = "SELECT agent_id FROM agent_write_fence WHERE agent_id=? LIMIT 1";
+
+export function isAgentWriteFencedInTx(db: Pick<ReadDb, "prepare">, agentId: string): boolean {
+	return !agentId || Boolean(db.prepare(agentWriteFence).get(agentId));
+}
+
 export async function isAgentWriteFenced(agentId: string): Promise<boolean> {
 	if (!agentId) return true;
 	const row = await dbOwnerQuery<{ readonly agent_id: string } | null>(
-		{ sql: "SELECT agent_id FROM agent_write_fence WHERE agent_id=? LIMIT 1", params: [agentId], result: "get" },
+		{ sql: agentWriteFence, params: [agentId], result: "get" },
 		{ operation: "agent.writeFence", lane: "read", deadlineMs: 5_000 },
 	);
 	return Boolean(row);

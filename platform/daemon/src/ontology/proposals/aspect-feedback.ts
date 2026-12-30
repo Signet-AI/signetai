@@ -1,3 +1,4 @@
+import { isAgentWriteFencedInTx } from "../../agents/identity/removal";
 import type { DbAccessor, WriteDb } from "../../db/owner/accessor";
 
 export interface AspectFeedbackResult {
@@ -52,10 +53,6 @@ export function getFeedbackTelemetry(): FeedbackTelemetrySnapshot {
 	return { ...feedbackTelemetry };
 }
 
-function canUpdateAspectWeights(db: WriteDb, agentId: string): boolean {
-	return Boolean(agentId) && !db.prepare("SELECT 1 FROM agent_write_fence WHERE agent_id=?").get(agentId);
-}
-
 export function applyFtsOverlapFeedback(
 	accessor: DbAccessor,
 	sessionKey: string,
@@ -68,7 +65,7 @@ export function applyFtsOverlapFeedback(
 ): AspectFeedbackResult {
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	const result = accessor.withWriteTx((db: WriteDb) => {
-		if (!canUpdateAspectWeights(db, agentId)) return null;
+		if (isAgentWriteFencedInTx(db, agentId)) return null;
 		const confirmedRows = db
 			.prepare(
 				`SELECT memory_id, fts_hit_count
@@ -135,7 +132,7 @@ export function applyFtsOverlapFeedback(
 			aspectsUpdated,
 			totalFtsConfirmations,
 		};
-	}, "ontology/proposals/aspect-feedback.ts:66");
+	}, "db:ontology.aspect-feedback.apply");
 
 	if (result === null) return { aspectsUpdated: 0, totalFtsConfirmations: 0 };
 	recordFeedbackTelemetry({
@@ -156,7 +153,7 @@ export function decayAspectWeights(
 ): number {
 	// @ts-expect-error LEGACY_SYNC_DB_ACCESS: withWriteTx migration site
 	const decayed = accessor.withWriteTx((db: WriteDb) => {
-		if (!canUpdateAspectWeights(db, agentId)) return 0;
+		if (isAgentWriteFencedInTx(db, agentId)) return 0;
 		const staleRows = db
 			.prepare(
 				`SELECT id, weight
@@ -183,6 +180,6 @@ export function decayAspectWeights(
 			count++;
 		}
 		return count;
-	}, "ontology/proposals/aspect-feedback.ts:152");
+	}, "db:ontology.aspect-feedback.decay");
 	return decayed;
 }

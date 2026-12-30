@@ -2,6 +2,7 @@ import { readScopeSql, type ReadScope } from "../../recall/scope/read-scope";
 import { authoredAuditStatements, type WriteAuthor } from "../../auth/audit-owner";
 import type { CrossAgentMessageRow } from "./messages";
 import type { DbOwnerStatement } from "../../db/owner/protocol";
+import type { WriteDb } from "../../db/owner/accessor";
 import { dbOwnerTransaction } from "../../db/owner/runtime";
 export class AgentMessageCapacityError extends Error {
 	constructor() {
@@ -91,3 +92,25 @@ export function agentMessageReadPredicate(scope: ReadScope, alias = "m"): { sql:
 	);
 	return { ...clause, sql: clause.sql + (scope.projects === null ? "" : " AND 0") };
 }
+
+const ACP_FENCED = `EXISTS (SELECT 1 FROM agent_write_fence f
+ WHERE f.agent_id IN (m.from_agent_id,m.to_agent_id,m.to_session_agent_id))`;
+
+export function assertWritableDelivery(db: WriteDb, messageId: string): void {
+	if (db.prepare(`SELECT 1 FROM cross_agent_messages m WHERE m.id=? AND ${ACP_FENCED}`).get(messageId)) {
+		throw new Error("agent_write_fenced");
+	}
+}
+
+export const reconcileAcpDeliveriesSql = `UPDATE cross_agent_messages AS m
+		 SET delivery_state = 'indeterminate', delivery_status = 'queued',
+		     delivery_error = CASE
+		       WHEN delivery_state = 'in_flight' THEN 'ACP relay interrupted; remote outcome is unknown'
+		       ELSE 'ACP relay was queued but never started'
+		     END,
+		     delivery_lease_token = NULL, delivery_lease_expires_at = NULL,
+		     delivery_updated_at = ?
+		 WHERE delivery_path = 'acp'
+		   AND NOT ${ACP_FENCED}
+		   AND ((delivery_state = 'in_flight' AND delivery_lease_expires_at <= ?)
+		     OR (delivery_state = 'pending' AND delivery_updated_at <= ?))`;
