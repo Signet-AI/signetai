@@ -1646,26 +1646,12 @@ fn commit_live(
         }
         let previous_project = stored.first("project").and_then(Value::as_str);
         if !stored.is_empty() && previous_project != scope.project.as_deref() {
-            let assistant_stop = raw
-                .as_ref()
-                .and_then(|v| v.get("turns"))
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|turns| {
-                    turns.len() == 1
-                        && turns[0].get("role").and_then(serde_json::Value::as_str)
-                            == Some("assistant")
-                });
             let local = persisted_author
                 .as_ref()
                 .is_some_and(|a| a.user_id.is_none() && a.credential == "local");
-            if !assistant_stop
-                || !local
+            if !local
                 || speaker.is_some()
                 || scope.compartment_id.is_some()
-                || stored
-                    .first("completed_at")
-                    .and_then(Value::as_str)
-                    .is_some()
                 || crate::isolation_authorization::organization_agent_in_tx(tx)?.is_some()
                 || !crate::isolation_admission::classifications_for_write_in_tx(
                     tx,

@@ -463,19 +463,27 @@ test("native live commit records projection and index before removing its intent
 	}
 });
 
-test.each(["local", "token:bound"])("stop project changes follow the persisted authority (%s)", (credential) => {
+test.each([
+	["local", "assistant", null],
+	["local", "user", null],
+	["local", "user", now],
+	["token:bound", "assistant", null],
+	["token:bound", "user", null],
+] as const)("project changes follow the persisted authority (%s %s, completed %s)", (credential, role, completed) => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {
 		const db = handle.connection();
 		db.prepare(
-			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,project,created_at,updated_at) VALUES ('capture-agent','session','User: first','codex','/old',?,?)",
-		).run(now, now);
+			"INSERT INTO session_transcripts(agent_id,session_key,content,harness,project,created_at,updated_at,completed_at) VALUES ('capture-agent','session','User: first','codex','/old',?,?,?)",
+		).run(now, now, completed);
+		const transcript = `${role === "user" ? "User" : "Assistant"}: next`;
 		const raw = JSON.stringify({
 			author: { userId: null, credential },
-			turns: [{ role: "assistant", content: "next" }],
+			turns: [{ role, content: "next" }],
 		});
 		db.prepare(`INSERT INTO transcript_capture_jobs(id,agent_id,harness,project,session_id,session_key,transcript,raw_transcript,source_identity,status,captured_at,created_at,updated_at,lease_token,lease_generation,lease_expires_at,lifecycle_token)
-			VALUES ('stop','capture-agent','codex','/repo','session','session','Assistant: next',?,'live-turns:stop','processing',?,?,?,'token',1,'2026-12-27T00:05:00.000Z','life')`).run(
+			VALUES ('stop','capture-agent','codex','/repo','session','session',?,?,'live-turns:stop','processing',?,?,?,'token',1,'2026-12-27T00:05:00.000Z','life')`).run(
+			transcript,
 			raw,
 			now,
 			now,
@@ -497,8 +505,8 @@ test.each(["local", "token:bound"])("stop project changes follow the persisted a
 				},
 				input: {
 					outcome: {
-						index: { ...target, answered: true },
-						projection: { ...target, transcript: "Assistant: next", author: { userId: null, credential: "local" } },
+						index: { ...target, answered: role === "assistant" },
+						projection: { ...target, transcript, author: { userId: null, credential: "local" } },
 						present: false,
 						rebuild: null,
 					},
@@ -506,11 +514,11 @@ test.each(["local", "token:bound"])("stop project changes follow the persisted a
 			});
 		if (credential === "local") expect(commit()).toBe(0);
 		else expect(commit).toThrow();
-		const row = db.prepare("SELECT project, content FROM session_transcripts").get();
+		const row = db.prepare("SELECT project, content, completed_at FROM session_transcripts").get();
 		expect(row).toEqual(
 			credential === "local"
-				? { project: "/repo", content: "User: first\nAssistant: next" }
-				: { project: "/old", content: "User: first" },
+				? { project: "/repo", content: `User: first\n${transcript}`, completed_at: null }
+				: { project: "/old", content: "User: first", completed_at: completed },
 		);
 	} finally {
 		handle.close();
