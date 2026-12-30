@@ -1,25 +1,15 @@
 ---
 title: "Workers and maintenance"
-description: "What the daemon's background workers do: document ingest, retention, maintenance, embeddings, and queue repair."
+description: "What the daemon's background workers do: retention, maintenance, embeddings, documents, and queue repair."
 ---
 
-The daemon runs a small set of background workers. They ingest documents, purge expired data, check and repair storage health, and keep embeddings current. [Dreaming](/pipeline/extraction-decisions/) derives new knowledge.
+The daemon runs background workers next to [Dreaming](/pipeline/extraction-decisions/). They delete expired data, check and repair storage, and keep indexes current.
 
-## Worker model
-
-Most workers run when `memory.pipelineV2` is enabled and not paused. Retention runs even when the pipeline is disabled or paused. The embedding tracker needs an embedding provider and an unpaused pipeline.
-
-`GET /api/pipeline/status` reports which workers are running. [Pipeline configuration](/configuration/pipeline/) lists their settings.
-
-## Document ingest
-
-The document worker fetches or reads each queued document, splits it into overlapping chunks, and saves the text chunks as memories linked to the document. If processing fails, the document's status is `failed` with the error text.
-
-See [Documents](/documents/) for submitting documents, statuses, and chunk settings.
+[Pipeline configuration](/configuration/pipeline/) lists their settings and which workers stop when the pipeline is disabled or paused.
 
 ## Retention
 
-The retention worker purges expired data. These windows cannot be configured:
+The retention worker deletes expired data. It runs even when the pipeline is disabled or paused. These windows cannot be configured:
 
 | Data | Kept for |
 |---|---|
@@ -28,15 +18,17 @@ The retention worker purges expired data. These windows cannot be configured:
 | Completed jobs | 14 days |
 | Dead jobs | 30 days |
 
-When a soft-deleted memory expires, its embeddings and entity mentions are deleted, and the memory moves to a cold archive. Entities and claims in the knowledge graph are kept.
+When a soft-deleted memory expires, it moves to a cold archive in the database, which retention does not empty. Entities and claims in the knowledge graph are kept.
+
+Session checkpoints and telemetry have their own settings: [`continuity.retentionDays`](/pipeline/continuity-lineage/#configuration) and [`telemetry.retentionDays`](/analytics/).
 
 ## Maintenance
 
-The maintenance worker checks the job queue, full-text index, embeddings, storage, duplicates, and graph on a timer and, by default, runs recommended repairs. It can:
+The maintenance worker checks storage health on a timer and, by default, repairs what it finds. It can:
 
 - re-embed memories with missing or outdated embeddings;
-- requeue dead jobs and release stale leases;
-- check and rebuild the full-text index;
+- requeue dead jobs;
+- rebuild the full-text index;
 - run a retention sweep;
 - merge memories with the same content.
 
@@ -46,13 +38,19 @@ Set `autonomous.maintenanceMode: observe` to log recommendations without running
 
 ## Embedding tracker
 
-The embedding tracker finds memories that have no embedding, whose content changed, or that were embedded with a different model, and embeds them.
+The embedding tracker finds memories that have no embedding, whose content changed, or that were embedded with a different model, and embeds them. It needs an embedding provider.
 
 After you change the embedding model and restart, the daemon builds a new index in the background. Recall uses the old index until the new one is ready. Settings are under [Embedding tracker](/configuration/pipeline/#embedding-tracker).
 
+## Other workers
+
+- **Documents** splits each submitted document into chunks that recall can find. See [Documents](/documents/).
+- **Reflections** writes the [daily brief](/dashboard/#home). See [Reflections](/configuration/pipeline/#reflections).
+- **Skills** indexes installed skills. See [Skills](/skills/#how-signet-indexes-skills).
+
 ## Queue health and repair
 
-`signet status` shows the memory job queue. [`GET /api/diagnostics/queue`](/api/health-status/#get-apidiagnosticsqueue) (admin) returns its counts and the oldest dead job.
+`signet status` shows the memory job queue.
 
 | Command | Use it to |
 |-----|----------|

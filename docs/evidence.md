@@ -2,15 +2,11 @@
 
 ## Stored evidence is never rewritten
 
-Credential redaction (`redactCredentials` in
-`platform/core/src/credential-detection.ts`) runs on output paths such as
-recall and search, not on stored data. The stored content, source path, timestamps,
-ownership, and provenance of memories, transcripts, and source artifacts stay
-intact. Derived text written for delivery, such as session checkpoints and the
-generated `MEMORY.md` body, is redacted when it is written, because it is not
-evidence and can be rebuilt.
+Credential redaction (`redactCredentials`) runs on output paths such as recall and search, not on stored data. Derived text written for delivery, such as session checkpoints and the generated `MEMORY.md` body, is redacted when it is written, because it is not evidence and can be rebuilt.
 
 Why: redacting at rest would destroy the only copy of user-owned evidence and make the redaction itself unauditable.
+
+Owner: `platform/core/src/credential-detection.ts`.
 
 ## Proposals reference evidence; they do not own it
 
@@ -28,33 +24,37 @@ Owner: `platform/daemon/src/sources/providers/native-memory/provider.ts`.
 
 ## One admission runs every configured source
 
-Startup, scheduled, and requested runs of a configured source all start through `SourceRuns`. It joins a request with the same settings to the live run, replaces a run whose settings changed, and gives removal and snapshot import a hold that cancels the live run and blocks new ones. Code that writes source artifacts outside an admitted run can write rows after a removal has reported success.
+Startup, scheduled, and requested runs of a configured source all start through `SourceRuns`, which gives removal and snapshot import a hold that cancels the live run and blocks new ones. Code that writes source artifacts outside an admitted run can write rows after a removal has reported success.
 
 The admission is in-process only. After a restart, startup admission and the deletion tombstones reconstruct what is still owed.
 
-A removal writes its deletion tombstone, takes the source out of `sources.json`, purges, then clears the tombstone. After the second step it never writes `sources.json` again, so a source added by any writer, including the CLI writing the file directly, is a new generation the old removal cannot delete; the add functions skip a marked entry, so this also holds while the second step is still outstanding. A newer entry ends the old removal and clears its tombstone only when it runs under the same agent, because every purge step is limited to the removal's agent. A failed step is retried in-process from the tombstone, the only durable state. Check the tombstone and the configured generation before taking a run hold: a hold cancels the live run, which may belong to the newer source. A tombstone file that cannot be read is an error to writers, never an empty list; listing, lease checks and adding a source treat it as empty so one bad file does not disable every source. A run hold does not cover document uploads: they hold the source lease from before the entry is added until its rows are written, because a document uploaded again reuses the removed source's id.
+Once a removal has taken the source out of `sources.json`, it must never write that file again: a source added later, by any writer, is a new generation that the old removal may not delete. A newer entry ends the old removal only when it runs under the same agent, because every purge step is limited to the removal's agent. Check the tombstone and the configured generation before taking a run hold: a hold cancels the live run, which may belong to the newer source.
 
-Owner: `platform/daemon/src/sources/lifecycle/source-runs.ts`, `source-removal.ts`.
+An unreadable tombstone file is an error to tombstone writers, never an empty list.
+
+A run hold does not cover document uploads. They hold the source lease until their rows are written, because a document uploaded again reuses the removed source's id.
+
+Owner: `platform/daemon/src/sources/lifecycle/source-runs.ts`, `platform/daemon/src/sources/lifecycle/source-removal.ts`.
 
 ## Only a complete scan proves an item is gone
 
-A source item is removed only when a scan that started at the root read everything and did not see it. For vaults that is not enough: an unmounted drive can leave an empty folder or only `.obsidian`, so a scan that finds no notes removes no missing note, and each note is checked on disk before its removal. A blank file is proof on its own. An exclusion is a setting, not scan evidence, so it applies after an incomplete scan too. Notion looks up each page a complete search did not return, and removes it only if it is gone or falls outside the newest `maxPages` pages. Keeping a note that is gone is a smaller error than dropping one that exists. Removed items keep a tombstone with no text or metadata; health warns only when text or chunks remain.
+A source item is removed only when a scan that started at the root read everything and did not see it. For vaults that is not enough: an unmounted drive can leave an empty folder or only `.obsidian`, so a scan that finds no notes removes no missing note, and each note is checked on disk before its removal. An exclusion is a setting, not scan evidence, so it applies after an incomplete scan too. Keeping a note that is gone is a smaller error than dropping one that exists.
 
-Artifacts are unique by agent and path, so two vaults can never both hold a note. A note belongs to the innermost enabled vault around it, and every other vault treats that root as excluded. The inner vault skips a note while another enabled vault still holds its row and never takes the row over; that vault's next scan lets go. Do not add shared ownership or a handover: chunks and graph entries are keyed by source, and each attempt left some behind.
+Artifacts are unique by agent and path, so two vaults can never both hold a note. A note belongs to the innermost enabled vault around it. The inner vault skips a note while another enabled vault still holds its row and never takes the row over; that vault's next scan lets go. Do not add shared ownership or a handover: chunks and graph entries are keyed by source, and each attempt left some behind.
 
 Owner: `platform/daemon/src/sources/lifecycle/item-purge.ts`, `platform/daemon/src/sources/providers/native-memory/absent-files.ts`.
 
 ## Claim premises must resolve to real evidence
 
-A claim premise is accepted only when it names a canonical episodic source kind (`memory`, `artifact`, `transcript`, or `summary`) and the row exists for the same agent. A supplied quote must occur in the immutable source content. A missing source or mismatched quote is a conflict; a source owned by another agent or outside the authorized project or session is forbidden. Session-scoped calls fail closed when the source's session cannot be proven.
+A claim premise is accepted only when it names an existing episodic source row for the same agent, and a supplied quote must occur in the immutable source content. Session-scoped calls fail closed when the source's session cannot be proven.
 
 Owner: `platform/daemon/src/ontology/claims/trace.ts`.
 
 ## Contradictions are advisory
 
-Contradiction state records that two observations conflict. It is not a third truth value: both claims keep their status and lineage, and nothing picks a winner by source kind or confidence. Claim governance stays with the existing set, supersede, archive, and restore rules.
+Contradiction state records that two observations conflict. It is not a third truth value: both claims keep their status and lineage, and nothing picks a winner by source kind or confidence.
 
-The only persisted detector is the deterministic lexical guard (`detectProspectiveContradictionRisk`: negation mismatch and supported antonym pairs). It requires lexical overlap, excludes constraints, calls no inference provider, and creates no edges or entities.
+The only persisted detector is a deterministic lexical guard (`detectProspectiveContradictionRisk`). It calls no inference provider and creates no edges or entities.
 
 Why: graph noise and inference cost stay bounded, and nothing automatic resolves a conflict the evidence does not resolve.
 
@@ -62,21 +62,19 @@ Owner: `platform/daemon/src/ontology/contradictions/state.ts`, `platform/daemon/
 
 ## Attention is not evidence
 
-Dreaming attention records, including `surprisal` hints about unusual embedding regions, say where to look. They are never claims, evidence records, or confidence scores. Only hygiene operations (flag, archive, merge) cite `attention:<id>`, as the provenance of the structural change it prompted. Content-bearing operations cite canonical evidence with exact quotes; a pass never creates an entity or claim from geometry alone and never bypasses the evidence cursor and resolver.
+Dreaming attention records, including `surprisal` hints about unusual embedding regions, say where to look. They are never claims, evidence records, or confidence scores. Only hygiene operations (flag, archive, merge) cite `attention:<id>`, as the provenance of the structural change it prompted. A pass never creates an entity or claim from geometry alone and never bypasses the evidence cursor and resolver.
 
 Owner: `platform/daemon/src/dreaming/passes/policies.ts`, `platform/daemon/src/dreaming/operations/operations.ts`.
 
 ## `MEMORY.md` is a projection
 
-`MEMORY.md` is derived and rebuildable from the database; it is not canonical history. If a process dies between replacing the file and committing the transaction, the database wins, and delivery never trusts the file as committed state. Projection replaces an existing file only when it recognizes it as its own output: the content matches a stored projection, or the file carries Signet's generated marker and is not an edited copy of a stored revision. Any other file is treated as user-authored: projection refuses to overwrite it and reports the conflict.
+`MEMORY.md` is derived and rebuildable from the database; it is not canonical history. If a process dies between replacing the file and committing the transaction, the database wins, and delivery never trusts the file as committed state. Projection replaces an existing file only when it recognizes it as its own output. Any other file is treated as user-authored: projection refuses to overwrite it and reports the conflict.
 
 Owner: `platform/daemon/src/dreaming/head/owner.ts`.
 
 ## Deletion leaves tombstones
 
-Privacy-driven removal writes a tombstone and removes the linked rows. Reindexing filters tombstoned sessions so deleted content is not resurrected.
-
-Trap: if the `memory_artifact_tombstones` table is missing, native source reindex logs a warning and proceeds without the filter. Anything that can drop or skip that table can resurrect deleted content.
+Privacy-driven removal writes a tombstone and removes the linked rows. Migrations and rebuilds must preserve the `memory_artifact_tombstones` table, because reindexing uses it to keep deleted sessions from being resurrected.
 
 Owner: `platform/daemon/src/sources/lifecycle/memory-lineage.ts`.
 
@@ -100,115 +98,73 @@ Freed pages are not overwritten in either case (`secure_delete` is off).
 
 ## Dependency history belongs to triggers
 
-SQLite triggers on `entity_dependencies` (insert, update, delete) write `entity_dependency_history`. Application code must not write those rows. Application code removes them in two places: history compaction, which prunes trigger-written delete-and-recreate pairs that changed nothing, and agent purge, which deletes every row of the purged agent (`platform/daemon/src/agents/identity/removal.ts`).
+SQLite triggers on `entity_dependencies` write `entity_dependency_history`. Application code must not write those rows, and removes them only in history compaction and agent purge.
 
 Why: only triggers see foreign-key cascades and direct SQL, so they are the only writer that can guarantee complete history.
 
-Owner: `platform/core/crates/signet-core/src/migrations/v050_related_to_audit.rs`, `platform/daemon/src/ontology/history/compaction.ts`.
+Owner: `platform/core/crates/signet-core/src/migrations/v050_related_to_audit.rs`, `platform/daemon/src/ontology/history/compaction.ts`, `platform/daemon/src/agents/identity/removal.ts`.
 
 ## Supersede links never narrow their audience
 
-Owner: `platform/core/crates/signet-core/src/isolation_classifications.rs`; covering relation:
-`readAudienceCoversSql` in `platform/core/src/read-scope.ts`.
+A memory may point at a successor only when every reader of the memory can read the successor. Reads can redact a hidden `superseded_by`, but a mutation cannot: refusing to supersede a row that looks current reveals the hidden successor, and accepting it forks the chain for readers who see both heads. So the narrowing link must not exist.
 
-A memory may point at a successor only when every reader of the memory can read
-the successor. Reads can redact a hidden `superseded_by`, but a mutation cannot:
-refusing to supersede a row that looks current reveals the hidden successor, and
-accepting it forks the chain for readers who see both heads. So the narrowing
-link must not exist. Supersede refuses it, classification publication detaches
-it in the same transaction, and a resumable repair job clears pre-existing
-links. Detach and restore are recorded as `supersede_detached` and
-`supersede_restored` history on the successor, which is the only record of the
-link while it is detached, so retention keeps those rows. Never add a second
-covering check; derive it from the read predicate so the two cannot drift.
+Detach and restore are recorded as `supersede_detached` and `supersede_restored` history on the successor. That is the only record of the link while it is detached, so retention must keep those rows. Never add a second covering check; derive it from the read predicate so the two cannot drift.
 
 Traps in restore:
 
-- Restore only considers the newest detach record for a predecessor. A
-  predecessor holds one `superseded_by`, so after a detach it can be superseded
-  again; reviving an older successor would leave two heads in the chain.
-- Record ids are random, not per-predecessor sequences, because a sequence tells
-  one successor's readers how many other successors were detached.
-- "Newest" and the resumable restore cursor are `rowid` order (indexed by
-  migration 192). `VACUUM` (the one-time auto-vacuum conversion in
-  `platform/daemon/src/db/maintenance/vacuum.ts`) renumbers rowids only in a
-  table with neither an `INTEGER PRIMARY KEY` nor any index, which would make a
-  resumed cursor skip rows. A schema test in
-  `platform/daemon/src/memory/classifications/inheritance.test.ts` fails if such
-  a table appears.
-- In-flight classification labels also detach links. Every transition that stops
-  a job's labels from applying without publishing them (cancel, reversal
-  admission, failed admission) re-evaluates the detach records written since the
-  job was created, on that job's own target memories only, so other agents'
-  records cannot change what a cancel writes or how long it takes. The
-  transition restores one bounded batch and hands the rest to a resumable
-  `supersede-restore` job so the DB owner never holds one long transaction. A
-  failed restore job fails the cancel. Org job reads expose only a done flag for
-  these kinds, because their counts and cursors span hidden rows.
-- Detach metadata copies the predecessor's reason and time onto the successor,
-  so the read-pointer redactor nulls every field derived from a pointer
-  (`derivedFields` in `platform/daemon/src/recall/scope/pointers.ts`) whenever
-  that pointer is unreadable.
+- Restore only considers the newest detach record for a predecessor. A predecessor holds one `superseded_by`, so after a detach it can be superseded again; reviving an older successor would leave two heads in the chain.
+- Record ids are random, not per-predecessor sequences, because a sequence tells one successor's readers how many other successors were detached.
+- The resumable restore cursor uses `rowid` order. `VACUUM` renumbers rowids in a table with neither an `INTEGER PRIMARY KEY` nor any index, which would make a resumed cursor skip rows. Do not add such a table.
+- In-flight classification labels also detach links. Every transition that stops a job's labels from applying must re-evaluate the detach records written since the job was created, on that job's own target memories only, so other agents' records cannot change what a cancel writes or how long it takes. Org job reads expose only a done flag for restore jobs, because their counts and cursors span hidden rows.
+- Detach metadata copies the predecessor's reason and time onto the successor, so the read-pointer redactor must null every field derived from an unreadable pointer.
 
-Currentness reads (`readScopeSql` with `current`) treat a superseded row as
-current only when the successor's labels are outside the labels the scope
-holds. For a principal's label-closed compartment list that is the same as "the
-successor is unreadable"; for a Dreaming partition scope (one exact compartment)
-it keeps the predecessor superseded. Lineage reports live `superseded_by` state
-and does not render detached links, because showing a detached predecessor
-there would contradict recall and mutation answers that treat it as current.
+Lineage reports live `superseded_by` state and does not render detached links, because showing a detached predecessor there would contradict recall and mutation answers that treat it as current.
+
+Owner: `platform/core/crates/signet-core/src/isolation_classifications.rs`, `platform/core/src/read-scope.ts` (`readAudienceCoversSql`, the covering relation), `platform/daemon/src/recall/scope/pointers.ts` (redactor).
 
 ## Capture parsing runs in the content compute worker
 
-The content worker reads local transcript files in 256 KiB chunks. It checks the open file before and after reading, hashes the original bytes, and parses one JSONL record at a time. It keeps bounded normalized candidates until it can choose the Codex conversation, the generic JSON-object conversation, or plain text. Plain-text fallback rereads the same open handle and verifies the same hash. Memory-context fences are removed across the complete conversation, not independently on each line. No raw local file is sent back to the daemon. The worker returns the snapshot, fingerprint, normalized evidence turns for deletion replay, and skill scan results. The existing 50 MiB limit on optional skill scans is unchanged.
+The content worker reads, hashes, and parses local transcript files in chunks and returns only the results. Never send the raw file to the daemon thread: a local transcript has no whole-file size limit. Only a single line or the normalized conversation can be too large, and that refusal is permanent, because a retry reads the same file.
 
-Local capture has no whole-file size limit. A line (excluding the LF or CRLF terminator) over 64 MiB, or a normalized conversation (including the replay candidate when a deletion watermark requires it) over 256 MiB, the same as for uploads, is refused as `too_large`. A refused capture is not retried; the reason is stored on the job and shown in capture status.
+Remove memory-context fences across the complete conversation, not per line: a fence can span records.
 
-Canonical JSONL writes, artifact body preparation, and large DB owner serialization also run in the content worker; small non-file inputs can run inline. Cancelling a running request replaces the thread and fails only that request. Bun ignores worker `resourceLimits`, so the client also terminates the thread when process RSS grows by more than half of system memory (at most 8 GiB) over its value at the start of the request. This is a growth limit, not a cap on total process memory.
+Bun ignores worker `resourceLimits`, so the client terminates the thread when process RSS grows too far during a request.
 
-Trap: Bun copies a string that sits below the top level of a `postMessage` payload on the sending thread. A string that is a direct property of a payload whose values are all primitives crosses without a copy. Strings over 64 Ki characters therefore travel in their own flat `strings` frame and are reattached by placeholder. Do not post transcript text inside nested request or result objects.
+Trap: Bun copies a string that sits below the top level of a `postMessage` payload on the sending thread. A string that is a direct property of a payload whose values are all primitives crosses without a copy. Large strings therefore travel in their own flat `strings` frame. Do not post transcript text inside nested request or result objects.
 
 Owner: `platform/daemon/src/transcripts/content/source.ts` (capture parsing), `platform/daemon/src/transcripts/capture/client-file.ts` (file validation and limits), `platform/daemon/src/transcripts/content/client.ts` (worker lifecycle).
 
 ## Clean interruptions are free; crashes are bounded
 
-A capture attempt stopped by Signet's own stop signal, including one waiting for a held source lock, releases its lease back to `pending` and refunds the attempt. Lock contention is also refunded.
+A capture attempt stopped by Signet's own stop signal, or by lock contention, goes back to `pending` and its attempt is refunded.
 
-A row still `processing` at boot was interrupted by a kill or crash. Recovery charges that attempt and records the consecutive crash count in `error` as `crashed_daemon (n/2)`; the second consecutive crash, or a crash on the last allowed attempt, sets `quarantined`. Never retry a quarantined row automatically: without the bound, a capture that kills the daemon crash-loops it for every harness. A quarantined row stays outside every lease, upload settlement, and retention path until an operator requeues it or the session is deleted. The boot path cannot tell the OOM killer from an operator `kill -9`, so both count.
+A row still `processing` at boot was interrupted by a kill or crash. Recovery charges that attempt, and repeated crashes quarantine the row. Never retry a quarantined row automatically: without the bound, a capture that kills the daemon crash-loops it for every harness. The boot path cannot tell the OOM killer from an operator `kill -9`, so both count.
 
-A capture row's `transcript` and `raw_transcript` are the only durable copy of a live turn until it commits, and of an inline snapshot until it completes. Boot cleanup therefore clears payloads of `completed` rows only, and retention purges only `completed`, `dead`, and `dropped` rows.
+A capture row's `transcript` and `raw_transcript` are the only durable copy of a live turn until it commits, and of an inline snapshot until it completes. Boot cleanup must therefore clear payloads of `completed` rows only.
 
 Owner: `platform/daemon/src/transcripts/capture/owner.ts` (recovery, quarantine, cleanup), `platform/daemon/src/transcripts/capture/worker.ts` (lease and release), `platform/daemon/src/workers/retention.ts`.
 
 ## Background agent runs are not evidence
 
-Harnesses write a session file for the agent runs the daemon starts itself, in the same directories transcript recovery reads. The only proof that a session is one of those runs is the exact directory the daemon creates for them: `acpx-background` in the current runtime directory, or in the older `.daemon` directory of the same workspace. Recovery refuses a file only when a `cwd` in the part it reads (100 lines, 256 KB) is one of those paths, and the operator purge selects only stored sessions whose `project` is one. A session without a recorded directory is kept by both, even when it was a background run: recovery on older versions stored Claude Code runs that way, and a first prompt larger than the read hides the `cwd`.
+Harnesses write a session file for agent runs the daemon starts itself, in the same directories transcript recovery reads. The only proof that a session is one of those runs is the exact directory the daemon creates for them: `acpx-background` in the current runtime directory, or in the older `.daemon` directory of the same workspace. Recovery and the operator purge must match only on those directories and their resolved paths. Both keep a session with no recorded directory, even a background run.
 
-The purge selects stored sessions and its own unfinished deletions, because a deletion drops the transcript row before it has cleaned the files. The transcript owner checks the project and generation again when it admits each deletion, so a session that changed after the selection is kept.
-
-Do not match on the last part of a path, on a harness's folder name for it, on prompt text, or on `entrypoint` and `originator`: a person's own sessions can share all of them, and the purge is permanent. Keep every session that is in doubt. A target with its own `cwd`, or with `hooks: inherit` or `hooks: enabled`, is the operator's choice and its runs are kept unless that directory is one of those paths.
+Do not match on the last part of a path, on a harness's folder name for it, on prompt text, or on `entrypoint` and `originator`: a person's own sessions can share all of them, and the purge is permanent. Keep every session that is in doubt.
 
 Owner: `platform/daemon/src/inference/router/background-run.ts` (the paths), `platform/daemon/src/transcripts/recovery/transcript-recovery-worker.ts` (refusal), `platform/daemon/src/transcripts/recovery/background-run-repair.ts` (operator purge).
 
 ## Live turns commit in capture order; a stuck turn leaves a gap
 
-Every live turn is recorded as a `live-turns:` capture row (`record-turn`) before its JSONL append. A prompt row is queued and committed by the worker; a Stop records its row as `processing`, appends, and commits in the same request. A crash between the append and the commit transaction leaves the row `processing`, so boot recovery retries it. Once the append has returned, a failed commit never abandons the row: it becomes `pending` (`defer-turn`), the worker finishes it, and the hook answers `202` with `captured: "pending"`. Only a failure before the append abandons it (`abandon-turn`), so the harness retry stays the only replay.
+Every live turn is recorded as a capture row before its JSONL append. Once the append has returned, a failed commit never abandons the row: it becomes `pending` and the worker finishes it. Only a failure before the append abandons it, so the harness retry stays the only replay.
 
-The worker leases a live turn only when no earlier row of the same session can still make progress, so a session's turns commit in creation order. Rows that cannot progress (`quarantined`, `dead`, exhausted `failed`) do not hold later turns; the next commit writes a durable gap record (`synthetic: "capture_gap"`) at the stuck turn's position. A gap is a position, not evidence: it never reaches `session_transcripts`, so search, recall, Dreaming, and exports never see it, and every reader that turns JSONL into text (`canonicalSessionText`, snapshot merge) skips synthetic records. An operator requeue fills the gap in place (`appendCanonicalLiveTurns`) unless a later snapshot already holds the turn.
+The worker leases a live turn only when no earlier row of the same session can still make progress, so a session's turns commit in creation order. Rows that cannot progress do not hold later turns; the next commit writes a durable gap record (`synthetic: "capture_gap"`) at the stuck turn's position. A gap is a position, not evidence: every reader that turns JSONL into text must skip synthetic records.
 
-Limits and budgets:
+Harnesses do not retry prompt hooks, so a turn over the live-turn limits is stored as `deferred` and promoted as capacity frees. Promotion is per agent, so one blocked agent or session cannot hide other agents' deferred turns. A deferred row counts as unfinished: it never becomes a gap and later turns never pass it. The only hard limit is an inline payload budget per agent. Past it there is nowhere bounded to keep the text, so the turn is recorded without it and becomes a gap that keeps the loss visible.
 
-- The 32-per-session and 128-per-agent live-turn limits bound how many rows progress at once, not how many are recorded. Harnesses do not retry prompt hooks, so a turn over a limit is stored as a `deferred` row in session order and promoted as capacity frees (`promoteDeferredLiveTurnsInTx`). Promotion is per agent, so one blocked agent or session cannot hide other agents' deferred turns. A deferred row counts as unfinished: it never becomes a gap and later turns never pass it.
-- The only hard limit is a 64 MiB inline payload budget per agent, counting only rows that can still progress. A turn past it is recorded without its text, marked `dropped: "backlog_full"`, and becomes a gap; the hook answers `captured: "dropped"`. Losing the text is deliberate: past the budget there is nowhere bounded to keep it, and the gap and the count keep the loss visible.
-- A turn whose row author differs from its session's speaker is dropped the same way (`speaker_conflict`) instead of being retried into a dead row.
+Authorship: the live-turn commit takes its author from the capture row, never from the worker's copy of the payload. Conversion and revert rewrite the author of queued local-mode turns in the transaction that switches authority (see `docs/organization.md`); otherwise queued turns fail the speaker check forever.
 
-Authorship: the live-turn commit takes its author from the capture row, never from the worker's copy of the payload. Conversion rewrites the author of queued local-mode turns to the claimant in its claim transaction, and revert rewrites them back in the transaction that switches authority (see `docs/organization.md`); otherwise queued turns fail the speaker check forever. Capture health counts scoped to a principal (`captureScopeSql`) use that authorship record, so they cannot change with another principal's captures.
+Replay dedupe: a prompt row replays only when the session's trailing JSONL records carry its own capture time, so two identical prompts in a row are two turns. A Stop keeps content dedupe because the harness may resend the same reply.
 
-The session barrier counts only rows that can still progress, in exactly the sessions the caller names. A Stop waits for its own session and ignores its own row. A clear boundary waits for its new session and the one session it completes.
-
-Replay dedupe: a prompt row replays only when the session's trailing JSONL records carry its own capture time, which the owner keeps distinct within a session, so two identical prompts in a row are two turns. A Stop keeps content dedupe because the harness may resend the same reply. Both scan only a bounded tail of the harness JSONL (at least 256 KiB); a replay after more traffic than that appends the turn again.
-
-Owner: `platform/daemon/src/transcripts/capture/owner.ts` (`record-turn`, `plan-turn`, `commit-turn`, `defer-turn`, `abandon-turn`), `platform/daemon/src/transcripts/store/lifecycle.ts` (`commitLiveTurns`), `platform/daemon/src/transcripts/store/jsonl.ts` (gaps, fills, tail scan), `platform/daemon/src/transcripts/capture/worker.ts` (lease order).
+Owner: `platform/daemon/src/transcripts/capture/owner.ts`, `platform/daemon/src/transcripts/store/lifecycle.ts` (`commitLiveTurns`), `platform/daemon/src/transcripts/store/jsonl.ts` (gaps, fills, tail scan), `platform/daemon/src/transcripts/capture/worker.ts` (lease order).
 
 ## A session is stored one row per turn
 
@@ -243,21 +199,21 @@ Owner: `platform/daemon/src/transcripts/store/transcript-copy.ts` (the form and 
 
 ## A stored session is never merged with itself
 
-A session that ends without a transcript file is finished from its stored text. That text is not a new snapshot: the row keeps its content unchanged, and only its completion is recorded. Normalizing it and merging it back made the two copies differ in one turn, and the merge then stored both. The session doubled on every end.
+A session that ends without a transcript file is finished from its stored text. That text is not a new snapshot: only the completion is recorded. Normalizing it and merging it back can change one turn, and the merge then stores both copies, so the session doubles on every end.
 
-A real snapshot is merged turn by turn (`mergeTranscriptContent`). Every stored turn and every snapshot turn stays, in order, and a turn both hold is stored once. A snapshot whose turns are all stored already, in the same order, changes nothing, so merging it again is safe. Otherwise a turn counts as the same only when a neighboring turn matches too, because a short reply such as "done" can occur in two different places. The start of the session counts as a neighbor. Extra turns that only one of the copies has between two neighbors do not count; if both have different turns there, the neighbors do not match. When it is unclear, both stay. Two replies that differ only in line breaks are the same turn, and the one with line breaks is kept.
-
-Text before the first role label has no label of its own, so it is merged separately and stays at the top. Anywhere else it would become part of the turn above it when the row is read again.
-
-Tool output is not part of the conversation. Claude Code stores it in user messages, so storing it would make it look like something the user said (`extractMessageText` skips `tool_result` blocks). A session captured before this rule keeps its form: when its canonical records do not match the new form, the worker reads the source again with tool output (`toolOutput`). Otherwise such a session could never store a new turn. A stored turn may also continue: lines without a user or assistant label, such as a system message, belong to the turn above them, so the last stored turn can be longer in the next snapshot. Receipts of deleted sessions may include it too, so the deletion filter compares each turn both with and without its tool output (`deletedTurnsWithToolOutput`). Without that, a replayed source without timestamps would bring deleted text back.
-
-Trap: never fall back to appending a whole snapshot. One differing turn is then enough to double the session, and the next merge starts from the doubled text.
+When divergent snapshots are interleaved, a turn counts as the same only when a neighboring turn matches too, because a short reply such as "done" can occur in two places. When it is unclear, both stay. Never fall back to appending a whole snapshot: one differing turn is then enough to double the session.
 
 Owner: `platform/daemon/src/transcripts/store/turn-merge.ts`, `platform/daemon/src/transcripts/capture/worker.ts` (`fromStoredContent`).
 
+## Tool output is not conversation, but older records contain it
+
+Claude Code stores tool output in user messages, so keeping it would make it look like something the user said. Sessions and deletion receipts written before this rule still include it, and both forms must keep matching. The worker reads a source again with tool output when the canonical records do not match, or an older session could never store a new turn. The deletion filter compares each turn in both forms, or a replayed source without timestamps would bring deleted text back.
+
+Owner: `platform/daemon/src/transcripts/store/normalization.ts` (`extractMessageText`), `platform/daemon/src/transcripts/capture/worker.ts` (`toolOutput`), `platform/daemon/src/transcripts/store/session-transcripts.ts` (`deletedTurnsWithToolOutput`).
+
 ## Live sessions are indexed when they go idle, not per prompt
 
-A live turn's `commit-turn` transaction upserts the session's live-index row (`live-index:<sessionKey>`), the durable record that the stored transcript has turns its artifact row does not cover. The worker leases it once the session has been quiet (`LIVE_INDEX_IDLE_MS`, or `LIVE_INDEX_UNANSWERED_MS` while the last turn is unanswered), or once the row is `LIVE_INDEX_MAX_WAIT_MS` old even if the session is still active, and refreshes the session's artifact row once for all covered turns. Search does not wait for it: the turns are indexed when they are stored. The session barrier never waits for an index.
+Committing a live turn also upserts the session's live-index row, the durable record that the stored transcript has turns its artifact row does not cover. The worker refreshes the artifact row once for all covered turns when the session is quiet, or after a maximum wait. Search does not wait for it: turns are indexed when they are stored. The session barrier never waits for an index.
 
 Trap: a turn can commit while the row is being indexed. The upsert therefore moves a `processing` row back to `pending`, so the running pass's completion no longer matches and a second pass indexes the newer turn.
 
@@ -267,9 +223,9 @@ Owner: `platform/daemon/src/transcripts/capture/owner.ts`, `platform/daemon/src/
 
 ## Live turns are admitted once
 
-A Stop's live turns are admitted inside the canonical transcript lock (`performCanonicalCapture`) and recorded with `admit: false`; a prompt turn is admitted in the owner transaction that records it (`admit: true`). Snapshot, backfill, and promotion captures keep their pre-queue admission.
+A Stop's live turns are admitted inside the canonical transcript lock, and a prompt turn in the owner transaction that records it.
 
-A single admission is enough only because live admission is monotone: once a live turn with a given `capturedAt` is refused, no later lifecycle transition admits it. Every transition that clears `blocked` or `ended` sets `opened_at` to the current time, which is after any `capturedAt` stamped earlier. A new transition that reopens a session without moving `opened_at`, or a `capturedAt` taken after admission, breaks that property. `platform/daemon/src/transcripts/store/session-transcript-review.test.ts` enumerates start, end, and delete sequences to hold it.
+A single admission is enough only because live admission is monotone: once a live turn with a given `capturedAt` is refused, no later lifecycle transition admits it. Every transition that clears `blocked` or `ended` sets `opened_at` to the current time, which is after any `capturedAt` stamped earlier. A new transition that reopens a session without moving `opened_at`, or a `capturedAt` taken after admission, breaks that property.
 
 Owner: `platform/daemon/src/transcripts/store/lifecycle.ts`, `platform/daemon/src/transcripts/store/session-transcripts.ts` (`admitSessionTranscriptInDb`).
 

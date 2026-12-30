@@ -52,8 +52,8 @@ See the [MCP server reference](/mcp/) for the tools.
 | `PreToolUse` | [`POST /api/hooks/notifications`](/api/sessions-hooks/#post-apihooksnotifications) | Adds unread messages from other agents. |
 | `PreCompact` | [`POST /api/hooks/pre-compaction`](/api/sessions-hooks/#post-apihookspre-compaction) | Records a checkpoint. |
 | `Stop` | [`POST /api/hooks/stop`](/api/sessions-hooks/#post-apihooksstop) | Records the turn's final reply. |
-| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session and normally queues capture of its transcript file. |
-| `SessionStart`, `Stop` | [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake) | Waits in the background and wakes an idle session when another agent sends it a direct message. See [Direct-message wake](/hooks/#direct-message-wake). |
+| `SessionEnd` | [`POST /api/hooks/session-end`](/api/sessions-hooks/#post-apihookssession-end) | Closes the session and normally queues its transcript for capture. |
+| `SessionStart`, `Stop` | [`POST /api/cross-agent/wake`](/api/sessions-hooks/#post-apicross-agentwake) | Wakes an idle session when another agent sends it a direct message. See [Direct-message wake](/hooks/#direct-message-wake). |
 
 ## Configuration
 
@@ -82,6 +82,6 @@ Disconnect removes the Signet hooks, `mcpServers.signet`, and the skill symlinks
 
 ## Troubleshooting
 
-**Connect fails with "could not parse" or "Refusing to modify".** Signet could not use the settings file named in the message, and connect changed nothing. Fix the file and run the command again.
+**Connect fails with "could not parse" or "Refusing to modify".** Signet could not use the settings file named in the message. Fix the file and run the command again.
 
 **A session opens with only your identity files.** The local daemon was offline or slow. Check `signet status`. If it is slow, raise `SIGNET_SESSION_START_TIMEOUT` as described under [Configuration](#configuration).

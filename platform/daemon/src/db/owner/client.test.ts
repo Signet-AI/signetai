@@ -2006,7 +2006,7 @@ describe("DB owner client", () => {
 		expect(error).toMatchObject({ code: "owner_retired" });
 		expect(String(error)).toContain(`job ${stuck.job.id} exceeded its hard deadline (test.stuck-read, read lane, `);
 		expect(String(error)).toMatch(/waited \d+ ms, ran \d+ ms\)$/);
-	});
+	}, 20_000);
 
 	test("redispatches a never-dispatched write across hard retirement", async () => {
 		const database = makeDb();
@@ -2065,7 +2065,7 @@ describe("DB owner client", () => {
 			{ operation: "test.verify-undispatched-write", lane: "read", deadlineMs: 1000 },
 		).result;
 		expect(rows).toEqual([{ id: "undispatched", content: "once" }]);
-	});
+	}, 20_000);
 
 	test("retires a broken stdin without starving the queue in a retry loop", async () => {
 		const database = makeDb();

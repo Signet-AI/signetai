@@ -28,17 +28,16 @@ After `signet login` on another device, these organization commands work: `org u
 
 ## Private host socket
 
-On Linux and macOS, commands run on the host reach the daemon through a private Unix socket. You need no login or API key there: you act as the host operator. A remote target never uses the socket, and Windows has none.
+On Linux and macOS, commands run on the host can reach the daemon through a private Unix socket. Without a login or API key there, you act as the host operator. The host operator cannot change settings, email, single sign-on, or key owners, or run an upgrade; sign in to the dashboard as an administrator for those.
 
-`--socket <path>` selects a socket and fails if it is missing or unsafe. `--no-socket` uses TCP instead. If a command fails with `local_socket_unsafe`, check that you own the socket, that its mode is `0600`, and that its directory's mode is `0700`.
+If a command fails with `local_socket_unsafe`, check that you own the socket, that its mode is `0600`, and that its directory's mode is `0700`.
 
 ```bash
 signet --local daemon status --json
 signet --local org remote-features list
-signet --local --no-socket daemon status --json
 ```
 
-`org password reset` and changing remote features need the socket. Over TCP they fail with `host_operation_local_only`.
+`org password reset` and changing remote features need the socket.
 
 ## Output and exit codes
 
@@ -81,11 +80,9 @@ signet org convert --revert
 | `--no-wait` | | Return when the mode switches, without waiting for private labeling. |
 | `--json` | | Print the conversion status as JSON. |
 
-The command saves a snapshot and prints its path, stores your login and one connector key per harness, and switches the daemon to organization mode without a restart. It then waits while your existing memory is labeled private. If it is interrupted or labeling fails, run it again to continue.
+If the command is interrupted or labeling fails, run it again to continue.
 
-Harness names for `--harness`: `claude-code` (or `claude`), `codex`, `opencode`, `pi`, `oh-my-pi`, `hermes` (or `hermes-agent`), `openclaw`, `kimi`, `muse-code`, `forge`, `gemini`.
-
-Bind each harness to one agent.
+Harness names for `--harness`: `claude-code`, `codex`, `opencode`, `pi`, `oh-my-pi`, `hermes`, `openclaw`, `kimi`, `muse-code`, `forge`, `gemini`.
 
 ## `signet org password reset`
 
@@ -102,8 +99,8 @@ printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
 | `--json` | Print the result as JSON. |
 
 - Run it on the host as your OS user. It needs the [private socket](#private-host-socket).
-- It fails with `password_reset_requires_single_user` once a second account exists. Ask another administrator to reset it.
-- It signs out all of your sessions. API and connector keys keep working. Revoke them with `signet api-key revoke` if they may be exposed.
+- It works only while yours is the only account. Otherwise, use [password reset by email](/organization/people/#password-reset-by-email) if available.
+- It signs out all of your sessions. API and connector keys keep working.
 
 ## `signet org users`
 
@@ -121,7 +118,7 @@ printf '%s' "$PW" | signet org password reset --password-stdin --non-interactive
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--mode <mode>` | `keep` | `keep`, `transfer`, or `purge` the person's agents. |
+| `--mode <mode>` | `keep` | What happens to the person's agents and material: `keep`, `transfer`, or `purge`. See [Offboard someone](/organization/people/#offboard-someone). |
 | `--transfer-to <user>` | | New owner when `--mode transfer`. |
 | `--confirm` | off | Run the plan. Without it, the command only shows the plan. |
 | `--wait` | off | Wait for the tracked job. |
@@ -181,7 +178,7 @@ signet org agents create "Research assistant" --new-team Research
 |---|---|
 | `signet org invites list` | List pending invitations. |
 | `signet org invites revoke <id>` | Revoke an invitation. |
-| `signet org invites resend <id>` | Email a new link and print one to copy. Earlier links stop working. Needs email set up (`email_not_configured`) and a public URL (`public_url_required`). |
+| `signet org invites resend <id>` | Email a new link and print one to copy. Earlier links stop working. Needs [email set up](/organization/people/#set-up-email). |
 | `signet org invites link <id>` | Print a new link to copy without sending email. The previous copied link stops working. |
 
 ## `signet org email`
@@ -210,8 +207,6 @@ Sends invitations and password reset links through SMTP.
 | `--password-reset <on\|off>` | Let people reset a forgotten password by email. |
 | `--non-interactive` | Never prompt. A password must then come from `--password-stdin`. |
 
-The command asks for the password when none is stored or when you change the connection settings. Otherwise it keeps the stored password.
-
 ```bash
 signet org email set --preset resend --from signet@example.com
 signet org email test
@@ -233,15 +228,13 @@ signet org settings set --session-ttl 86400 --password-login on
 | `--password-login <on\|off>` | Allow username and password sign-in. |
 | `--require-sso <on\|off>` | Require single sign-on. Turning it on needs [a linked administrator](/organization/people/#require-sso). |
 
-Pass at least one option. Numbers must be whole numbers.
-
 ## `signet org keys`
 
-Every API and connector key in the organization.
+List and manage API and connector keys.
 
 | Command | What it does |
 |---|---|
-| `signet org keys list [--user <id>] [--kind <kind>]` | List keys, optionally for one owner or kind. |
+| `signet org keys list` | List keys. |
 | `signet org keys revoke <ids...> [--wait]` | Revoke keys as a tracked job. |
 | `signet org keys assign <id> <user>` | Give a key to a person. |
 
@@ -267,7 +260,7 @@ Reviews and runs the upgrade of a legacy team workspace into an organization. Se
 | `signet org upgrade cancel <job> --revision <r>` | Cancel it. |
 | `signet org upgrade resume <job> --revision <r>` | Resume it. |
 
-`--revision` is the revision you reviewed. It prevents running a plan that changed after you looked at it.
+`--revision` is the revision you reviewed.
 
 ## `signet org remote-features`
 
@@ -281,9 +274,7 @@ signet --local org remote-features deny git.sync
 
 `list` works for administrators, remotely or on the host. `allow` and `deny` work only on the host, over the [private socket](#private-host-socket).
 
-Features: `sources.github`, `sources.filesystem`, `sources.discord`, `git.sync`, `plugins.manage`, `secrets.providers`, `inference.local`, `harness.repair`, `config.apply`, `skills.manage`, `graphiq.manage`, `daemon.update`.
-
-See [Administration](/organization/administration/) for what each feature allows.
+For the feature names and what each allows, see [Allow a feature remotely](/organization/administration/#allow-a-feature-remotely).
 
 ## `signet audit`
 
@@ -309,7 +300,7 @@ Classifications limit content to an audience. See [Classifications](/classificat
 | `signet classification list` | List classifications. |
 | `signet classification create <name> [--audience <principals...>]` | Create one. |
 | `signet classification audience <id> --audience <principals...>` | Replace its audience. |
-| `signet classification jobs [--limit <count>] [--cursor <cursor>]` | List queued, running, and failed jobs you started, or everyone's if you are an administrator. |
+| `signet classification jobs [--limit <count>] [--cursor <cursor>]` | List the queued, running, and failed jobs you can see. |
 | `signet classification cancel <job>` | Cancel a running job. On a failed job, retry a removal or undo a partial application. |
 
 An audience entry is `user:<id>` or `group:<id>`.
@@ -384,13 +375,13 @@ All of them accept `--url` and `--json`.
 
 ### `signet auth password`
 
-Prompts for your current password and a new one of 12 or more characters. In scripts, pass `--password-stdin` with the current password on the first line and the new one on the second. Without a terminal, `--password-stdin` is required.
+Prompts for your current password and a new one of 12 or more characters. In scripts, pass `--password-stdin` with the current password on the first line and the new one on the second.
 
-It signs out your other sessions on every device and keeps the one that made the change. API keys keep working; manage them with `signet api-key list` and `signet api-key revoke`.
+It signs out your other sessions on every device. API keys keep working.
 
 ### `signet auth sso link`
 
-Prints an address and opens it in your browser. The address works once, for one minute. Choose **Continue** to sign in there as you, then **Link…**, confirm your password, and sign in at your identity provider. The command waits up to ten minutes and ends when your account is linked. It does not see why a link failed; the browser shows that. It needs a login, not an API key, and refuses `--non-interactive`.
+Opens a page in your browser. Choose **Continue** to sign in there as you, then **Link…**, confirm your password, and sign in at your identity provider. It needs a login, not an API key.
 
 ### `signet auth sso unlink`
 
@@ -407,18 +398,16 @@ printf '%s' "$SECRET" | signet auth sso set --issuer https://id.example.com --cl
 |---|---|
 | `--issuer <url>` | OIDC issuer. Required. |
 | `--client-id <id>` | OIDC client ID. Required. |
-| `--client-secret-ref <name>` | Name of the secret in Signet Secrets that holds the client secret. Default: the one already set for this issuer, or `SIGNET_OIDC_CLIENT_SECRET` on first setup. Changing the issuer requires this option or `--client-secret-stdin`. |
-| `--client-secret-stdin` | Read the client secret from stdin instead. Cannot be combined with `--client-secret-ref`. |
-| `--allowed-domain <domain>` | Email domain that may sign in with SSO; its people can join without an invitation. Repeatable. Replaces the current list; without it the list stays as it is. |
+| `--client-secret-ref <name>` | Name of the secret in Signet Secrets that holds the client secret. Changing the issuer requires this option or `--client-secret-stdin`. |
+| `--client-secret-stdin` | Read the client secret from stdin instead. |
+| `--allowed-domain <domain>` | Email domain that may sign in with SSO; its people can join without an invitation. Repeatable. Replaces the current list. |
 
-Settings you do not pass, such as allowed domains and the group map, keep their value. See [People and access](/organization/people/) for the full SSO setup.
+Settings you do not pass keep their value. See [Single sign-on](/organization/people/#single-sign-on) for the full setup.
 
 ## Troubleshooting
 
 ### "This manages a local daemon"
 
-Some organization and account commands, such as `org settings` and `auth password`, refuse a remote organization. Run them on the instance host, or use the dashboard ([#2405](https://github.com/Signet-AI/signetai/issues/2405)).
+Some organization and account commands, such as `org settings` and `auth password`, refuse a remote organization. Use the dashboard instead ([#2405](https://github.com/Signet-AI/signetai/issues/2405)).
 
-### New people cannot sign in with SSO
-
-Without allowed email domains, SSO admits only linked accounts and invited people: invite the person, or have them [link their account](/organization/people/#link-your-account). With allowed domains, everyone needs an address in one of them: add the domain with `--allowed-domain`, together with the ones to keep.
+For SSO sign-in problems, see [New people cannot sign in with SSO](/organization/people/#new-people-cannot-sign-in-with-sso).

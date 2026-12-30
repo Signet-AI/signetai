@@ -47,7 +47,7 @@ signet remote disable
 |---|---|
 | `signet remote enable` | Share this Signet with `tailscale serve`, or through your own HTTPS proxy with `--public-url`. Prints the `signet setup --join` command for your other devices. |
 | `signet remote status` | Show whether remote access is on. |
-| `signet remote disable` | Turn remote access off and undo what `enable` set up. |
+| `signet remote disable` | Clear Signet's remote-access settings. |
 
 `enable` options:
 
@@ -63,7 +63,7 @@ What `enable` does:
 
 1. On a personal workspace, it offers to run [`signet org convert`](/cli/organization/#signet-org-convert) first. Without a terminal, pass `--yes --password-stdin`.
 2. With Tailscale, it shares the daemon through `tailscale serve` on port 443.
-3. It checks the HTTPS URL before it reports success. If the check fails, it tries to undo its remote-access changes but keeps the conversion from step 1; undo that with `signet org convert --revert`.
+3. It checks the HTTPS URL before it reports success. If the check fails, the conversion from step 1 stays; undo it with `signet org convert --revert`.
 
 See [Exit codes](/cli/environment/#exit-codes) for scripts, and [Remote connectors](/remote-connectors/) for connecting the other devices.
 
@@ -106,7 +106,7 @@ Against an organization, run `signet login` before `connect`. The connector key 
 
 If the output of `connect`, `rotate`, or `disconnect` shows `revocation` as `pending`, run `signet connector doctor` to retry. Never put a key on the command line or in harness settings.
 
-`connect` lists files it left unchanged, and other problems, under `warnings`. `disconnect` puts back what `connect` changed. In a config you edited since, it removes only Signet's entries. To disconnect a harness that is connected to another workspace, pass that workspace with `--path`.
+To disconnect a harness that is connected to another workspace, pass that workspace with `--path`.
 
 See [Remote connectors](/remote-connectors/) for supported harnesses and recovery.
 
@@ -127,21 +127,7 @@ Harness integrations call these commands. You rarely run them yourself.
 | `signet hook synthesis` | Print the rendered `MEMORY.md` without writing it. To run Dreaming, use [`signet dream trigger`](/cli/knowledge/#signet-dream). |
 | `signet hook remember`, `signet hook recall` | Save or recall memories from a JSON payload on stdin, for older integrations. |
 
-Most subcommands require `-H, --harness <harness>`, for example `claude-code`, `opencode`, or `openclaw`.
-
-Other options:
-
-| Option | Commands | Meaning |
-|---|---|---|
-| `--project <project>` | `session-start`, `user-prompt-submit`, `notifications`, `wake`, `compaction-complete` | Project path. |
-| `--agent-id <id>` | `session-start`, `notifications`, `wake`, `pre-compaction`, `compaction-complete` | Agent ID. |
-| `--context <context>` | `session-start` | Extra context. |
-| `--codex-json` | `session-start`, `user-prompt-submit` | Print Codex hook JSON. |
-| `--hook <hook>`, `--hook-json` | `notifications` | Native hook name (required); print native hook JSON. |
-| `--max-wait-seconds <n>`, `--no-wait`, `--hook-json` | `wake` | Seconds to wait (default 3300); try once; print Codex Stop hook JSON. |
-| `--message-count <count>` | `pre-compaction` | Messages in the session. |
-| `-s, --summary <summary>`, `--session-key <key>` | `compaction-complete` | Summary text (required) and session key. |
-| `--json` | most | Print JSON. On `signet hook` itself, print failures as JSON. |
+Most subcommands require `-H, --harness <harness>`, for example `claude-code`, `opencode`, or `openclaw`. Run `signet hook <name> --help` for the other options.
 
 Hooks read the harness payload from stdin. See [Exit codes](/cli/environment/#exit-codes).
 
@@ -212,10 +198,12 @@ Manages the agent [skills](/skills/) in the workspace's `skills/` directory.
 | Command | What it does |
 |---|---|
 | `signet skill list` | List installed skills. |
-| `signet skill install <source>` | Install a skill from `owner/repo` or an id from `signet skill search` into the workspace in use. Needs the running daemon, and prints each skill's path. A failed install exits with a nonzero status. If the CLI stops waiting for the daemon, it also exits nonzero and says the result is unknown: check `signet skill list`. While you are signed in to a remote organization, `signet skill` commands refuse: run them on the instance host, or pass `--local` to use this machine's daemon. |
+| `signet skill install <source>` | Install skills from `owner/repo`, or one skill by its id from `signet skill search`. Needs the daemon. |
 | `signet skill uninstall <name>` | Remove a skill. `remove` is an alias. |
-| `signet skill search <query>` | Search the running daemon's skills catalog (bundled Signet skills, skills.sh, and the 500 most downloaded ClawHub skills). Pass a result's id to `signet skill install`. A skills.sh result that is not from an `owner/repo` source is listed as not installable. |
+| `signet skill search <query>` | Search installed skills and the catalog: bundled Signet skills, skills.sh, and ClawHub. The catalog needs the daemon. |
 | `signet skill show <name>` | Print an installed skill's `SKILL.md`. |
+
+While you are signed in to a remote organization, run these on the instance host, or pass `--local` to use this machine's daemon.
 
 ## `signet git`
 
@@ -278,7 +266,7 @@ Adds read-only knowledge sources that recall can search. See [Sources](/sources/
 
 `add github`, `add notion`, and `add discord` need the daemon to index the source. If it is not running, the CLI only saves the settings; start the daemon and run the same command again.
 
-Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again, because options with a default go back to it when you leave them out. The exceptions are `--resource-type` and `--doc-path`, which keep their current values until you pass new ones.
+Running `add` again for the same source updates it. For GitHub and Discord, pass your filters again.
 
 `add obsidian` options: `--name <name>`, and `--exclude <glob>` (repeatable; dot-folders and Obsidian internals are already skipped).
 

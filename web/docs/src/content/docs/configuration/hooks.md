@@ -46,12 +46,12 @@ hooks:
 | `candidatePoolLimit` | `100` | at least `recallLimit` | How many scored candidates are kept for ranking |
 | `includeIdentity` | `true` | | Read identity files and `AGENTS.md` into the startup context |
 | `includeRecentContext` | `true` | | Include `MEMORY.md` working memory |
-| `maxInjectTokens` | `12000` | at least 1 | Token budget for the returned startup context, including its wrapper and any agent messages or board notices |
+| `maxInjectTokens` | `12000` | at least 1 | Token budget for startup context, including agent messages and board notices |
 | `sessionContinuityMaxEntries` | `15` | integer, at least 0 | Records rendered in the Session Continuity section |
 | `sessionContinuityMaxTokens` | `3000` | at least 1 | Budget for the whole Session Continuity section |
 | `sessionContinuityEntryMaxTokens` | `250` | at least 1 | Budget for each continuity record preview |
 
-Session continuity, active constraints, inherited sub-agent context, and recovery checkpoints get room first. Instructions, identity files, `MEMORY.md`, peer sessions, and status are truncated to fit the space left. The truncated part ends with `[context truncated]`. Agent messages and board notices are never cut: the truncated part shrinks to make room, and if that is not enough the response exceeds the budget. The fixed `stableSystemPrompt` field is never truncated. See [Stable and dynamic context](/hooks/#stable-and-dynamic-context).
+When the context is too long, Signet shortens instructions, identity files, and `MEMORY.md` first. Agent messages and board notices can still push the response over the budget. See [Stable and dynamic context](/hooks/#stable-and-dynamic-context).
 
 Identity files and their default budgets are described in [Workspace and identity](/configuration/workspace-identity/#identity-files).
 
@@ -82,20 +82,9 @@ Recall runs only when the prompt contains the name or an alias of an entity the 
 
 A context profile is a named set of overrides for one kind of harness, for example a lean profile for coding agents and a larger one for chat agents.
 
-```yaml
-hooks:
-  contextProfiles:
-    <profile>:
-      sessionStart: { ... }      # any sessionStart key
-      userPromptSubmit: { ... }  # any userPromptSubmit key
-      identity:
-        include: true
-        files: [ ... ]
-  harnessProfiles:
-    <harness>: <profile>
-  defaultContextProfile: <profile>
-```
+The example at the top of this page defines a `coding` profile.
 
+- `contextProfiles` holds the profiles by name. Each can set any `sessionStart` or `userPromptSubmit` key, and [`identity`](#identity).
 - `harnessProfiles` maps a harness name to a profile. Use the name the connector sends, such as `claude-code`, `codex`, `opencode`, `openclaw`, `pi`, or `hermes-agent`.
 - `defaultContextProfile` is used for harnesses that have no mapping.
 - A profile's `sessionStart` and `userPromptSubmit` keys override the base keys one at a time. Keys the profile does not set keep their base value.
@@ -114,14 +103,12 @@ Each `files` entry is either a path string or an object:
 | Field | Meaning |
 |---|---|
 | `path` | Required. A `.md` path relative to the workspace |
-| `maxTokens` | Token budget for this file |
-| `maxChars` | Character budget, used when `maxTokens` is not set |
-| `budget` | Character budget, used when neither `maxTokens` nor `maxChars` is set |
-| `header` | Section heading. Defaults to the standard heading for known files, then `role`, then the file name |
-| `role` | Fallback heading for files without a standard heading |
+| `maxTokens` | Token budget for this file; must be positive |
+| `maxChars` | Character budget, used when `maxTokens` is not set; must be positive |
+| `header` | Section heading |
 | `enabled` | `false` skips the entry |
 
-Paths must stay inside the workspace and cannot contain `..`, dot-prefixed segments, or private workspace areas. Budgets must be positive. An entry without a budget is read in full. Invalid entries and missing files are skipped.
+Paths must stay inside the workspace and cannot contain `..`, dot-prefixed segments, or private workspace directories. An entry without a budget is read in full. Invalid entries and missing files are skipped.
 
 ## signet context compile
 
@@ -136,7 +123,7 @@ The command needs a running daemon. It uses the `memoryExtraction` workload from
 | Flag | Default | Meaning |
 |---|---|---|
 | `--profile <name>` | `coding` | Profile name, used for the default output path |
-| `--output <path>` | `context-profiles/<profile>/AGENTS.md` | Output path relative to the workspace. Must not be a symlink |
+| `--output <path>` | `context-profiles/<profile>/AGENTS.md` | Output path relative to the workspace |
 | `--max-chars <n>` | `2200` | Maximum characters, 1–20000 |
 | `--sources <paths>` | `AGENTS.md,USER.md,IDENTITY.md,SOUL.md` | Comma-separated source files, relative to the workspace. Missing files are skipped |
 | `--agent <agent>` | | Agent ID sent with the inference request |
@@ -145,5 +132,3 @@ The command needs a running daemon. It uses the `memoryExtraction` workload from
 | `--timeout <ms>` | `120000` | Inference timeout, 1–600000 ms |
 | `--dry-run` | | Print the result without writing it |
 | `--json` | | Print result metadata as JSON |
-
-Source and output paths follow the same rules as identity file paths.

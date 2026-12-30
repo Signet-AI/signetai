@@ -29,7 +29,7 @@ Use one installation route per machine. Each route installs the same compiled Si
 
 ### macOS Gatekeeper
 
-The macOS binaries are signed but not notarized, so macOS may block one downloaded through a browser. See [macOS Gatekeeper](/getting-started/install/#macos-gatekeeper) on the install page.
+macOS may block a binary downloaded through a browser. See [macOS Gatekeeper](/getting-started/install/#macos-gatekeeper) on the install page.
 
 ## `signet install`
 
@@ -40,10 +40,9 @@ Copies the running `signet` binary to a directory on `PATH`. Run it from the com
 | `--bin-dir <path>` | `~/.local/bin`, or `%LOCALAPPDATA%\Programs\Signet` on Windows | Where to put the binary. |
 | `--force` | off | Replace an existing `signet` binary. |
 | `--connector-assets <path>` | | Connector asset tarball (`signet-connectors-*.tar.gz`) to unpack next to the binary. |
-| `--daemon-js-assets <path>` | | Bun daemon bundle tarball to unpack next to the binary. |
 | `--json` | off | Print the result as JSON. |
 
-If the directory is not on your `PATH`, the command adds it to your Bash or Zsh profile in an interactive terminal, or prints how to add it. If a daemon is running, use `signet daemon restart` afterward.
+If the directory is not on your `PATH`, the command adds it or prints how to. If a daemon is running, use `signet daemon restart` afterward.
 
 ## `signet setup`
 
@@ -62,13 +61,13 @@ With no options in a terminal, setup asks whether to set up Signet for yourself,
 
 | Option | Meaning |
 |---|---|
-| `--join <url>` | Sign in to an organization instead of creating a workspace. Runs `signet login --url <url>`. Accepts only `--device-code` and `--non-interactive` next to it; connect harnesses after you sign in. |
+| `--join <url>` | Sign in to an organization instead of creating a workspace. Connect harnesses after you sign in. |
 | `--host` | Create an organization instance on this machine. |
 | `--port <port>` | Port for the organization daemon. Requires `--host`. |
-| `--public-url <url>` | Public URL for `--host`. Setup checks it. |
+| `--public-url <url>` | Public URL for `--host`. |
 | `--device-code` | Print the sign-in URL instead of opening a browser. |
 
-`--join` and `--host` cannot be combined. `--host` also accepts `--path`, `--dry-run`, and the workspace protection options. See [Set up an organization](/organization/setup/).
+See [Set up an organization](/organization/setup/).
 
 ### Plan options
 
@@ -77,12 +76,10 @@ With no options in a terminal, setup asks whether to set up Signet for yourself,
 | `--non-interactive` | Run without prompts, using the flags below. |
 | `--file <path>` | Apply a setup plan from a JSON file. |
 | `--json <plan>` | Apply an inline JSON setup plan. |
-| `--schema` | Print the JSON Schema for setup plans and exit. Takes no other setup options. |
-| `--dry-run` | Print the resolved plan, or the `--host` settings, as JSON without applying it. Without `--host`, new directories only. |
+| `--schema` | Print the JSON Schema for setup plans and exit. |
+| `--dry-run` | Print the plan as JSON without applying it. For a new workspace or `--host`. |
 
-A plan is for a fresh setup. Reconfigure an existing workspace in the dashboard or with `--non-interactive`.
-
-Setup refuses a flag that is empty, not valid, or not supported for the workspace it finds. It names the flag and changes nothing. See [Existing workspaces](/getting-started/setup/#existing-workspaces).
+A plan is for a new workspace. To change an existing one, use the dashboard or see [Existing workspaces](/getting-started/setup/#existing-workspaces).
 
 ### Identity, location, and harness options
 
@@ -113,8 +110,6 @@ Harness names: `claude-code`, `codex`, `kimi`, `opencode`, `forge`, `openclaw`, 
 | `--extraction-endpoint <url>` | Endpoint for `openai-compatible`. |
 | `--aggregate-recall-provider`, `--aggregate-recall-model`, `--aggregate-recall-endpoint` | A separate provider for aggregate recall. Requires `--extraction-provider`. |
 | `--enable-dreaming` | Turn Dreaming back on for an existing workspace. It is on by default. |
-
-If you choose Ollama and it is not reachable, setup keeps Ollama and reports the problem. Run `signet doctor` after Ollama is ready.
 
 ### Other options
 
@@ -178,4 +173,4 @@ Indexes a project with GraphIQ and makes it the active code project. The index i
 | `signet graphiq update` | Update the GraphIQ binary on the daemon host. Needs the daemon. |
 | `signet graphiq uninstall [--purge-indexes]` | Disable the plugin. `--purge-indexes` also deletes known `.graphiq` directories. |
 
-On a workspace in organization mode, `index`, `install`, `status`, and `uninstall` need the running daemon, and `--purge-indexes` is not available.
+`--purge-indexes` is not available in organization mode.
