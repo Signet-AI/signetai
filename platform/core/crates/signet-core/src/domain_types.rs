@@ -1280,7 +1280,7 @@ pub(crate) fn deserialize_present<'de, D: serde::Deserializer<'de>, T: serde::De
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
-pub enum HeadQuote {
+pub(crate) enum HeadQuote {
     Text(String),
     Escaped { escaped: String },
 }
@@ -1292,7 +1292,7 @@ pub struct HeadSupport {
     #[serde(rename = "source_ref", alias = "sourceRef")]
     pub source_ref: String,
     #[cfg_attr(feature = "typegen", ts(type = "string"), schemars(with = "String"))]
-    pub quote: HeadQuote,
+    pub(crate) quote: HeadQuote,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
