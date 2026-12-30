@@ -60,6 +60,7 @@ import { recordSkillsFromTranscript, recordSkillsFromContent } from "./skill-tra
 import * as skillScans from "./skill-transcript-scan";
 import * as contentClient from "../content/client";
 import { runContentCompute, type ContentComputeRequest, type ContentComputeResult } from "../content/compute";
+import type { CaptureGeneration } from "./owner";
 import { reportSkillInvocation } from "./skill-invocations";
 import { deleteSessionTranscript, updateTranscriptLifecycle } from "../store/lifecycle";
 import { copyTextSql, transcriptTextSql } from "../store/transcript-reader";
@@ -101,6 +102,15 @@ function capturedJob(id: string): { status: string; attempts: number; error: str
 	if (typeof status !== "string" || typeof attempts !== "number" || (typeof error !== "string" && error !== null))
 		throw new Error("expected a capture job row");
 	return { status, attempts, error };
+}
+
+function uploadGeneration(sessionKey: string, project: string | null): CaptureGeneration {
+	return {
+		lease: { jobId: "upload", leaseToken: "token", generation: 1, targetId: "upload:test" },
+		scope: { agentId: "agent-a", sessionKey, project, compartmentId: null },
+		source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
+		lifecycleToken: "life",
+	};
 }
 
 describe("transcript capture worker", () => {
@@ -4061,7 +4071,13 @@ describe("transcript capture worker", () => {
 		const line = (role: string, content: unknown): string => JSON.stringify({ message: { role, content } });
 		const output = (content: string) => ({ type: "tool_result", tool_use_id: "toolu_1", content });
 		await upsertSessionTranscriptAsync(session, stored, "claude-code", null, "agent-a", "2020-01-01T00:00:00.000Z");
-		await deleteSessionTranscript({ agentId: "agent-a", sessionKey: session, hard: false, changedBy: "test" });
+		await deleteSessionTranscript({
+			agentId: "agent-a",
+			sessionKey: session,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" },
+		});
 		await updateTranscriptLifecycle({ agentId: "agent-a", sessionKey: session, action: "start" });
 		writeFileSync(
 			source,
@@ -4192,7 +4208,7 @@ describe("transcript capture worker", () => {
 				await upload("User: start, corrected\nAssistant: new reply", declaredAt);
 				expect(file()).toEqual(["start, corrected", "new reply", "sent during the upload"]);
 			}
-			await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01'");
+			await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01', next_attempt_at = NULL");
 			await runTranscriptCaptureOnce(getDbAccessor(), dir);
 			expect(await text()).toEqual({
 				turn_storage: 0,
@@ -4234,7 +4250,7 @@ describe("transcript capture worker", () => {
 			await live(said);
 			const text = said === "queued" ? "User: start\nUser: queued\nAssistant: done" : "User: start\nAssistant: done";
 			await exec(
-				`INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,transcript,source_identity,captured_at,created_at,updated_at,status,attempts,max_attempts) VALUES ('upload','agent-a','${key}','${key}','codex','','upload:test','${capturedAt}','${capturedAt}','${capturedAt}','failed',5,5)`,
+				`INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,transcript,source_identity,captured_at,created_at,updated_at,status,attempts,max_attempts,lifecycle_token,lease_token,lease_generation,lease_expires_at) VALUES ('upload','agent-a','${key}','${key}','codex','','upload:test','${capturedAt}','${capturedAt}','${capturedAt}','processing',5,5,'life','token',1,'9999-01-01T00:00:00.000Z')`,
 			);
 			for (let attempt = 0; attempt < 2; attempt++) {
 				const written = await writeCanonicalTranscriptFromSnapshot({
@@ -4247,7 +4263,7 @@ describe("transcript capture worker", () => {
 					capturedAt,
 					transcriptPath: "signet-upload:test",
 					replaceSourceSnapshot: true,
-					captureJobId: "upload",
+					captureJob: uploadGeneration(key, null),
 					projection: {
 						writeSession: false,
 						endedAt: null,
@@ -4261,7 +4277,9 @@ describe("transcript capture worker", () => {
 					await upsertSessionTranscriptAsync(key, written?.covered ?? "", "codex", null, "agent-a", capturedAt),
 				).toBe(true);
 			}
-			await exec(`UPDATE transcript_capture_jobs SET status = '${status}' WHERE id = 'upload'`);
+			await exec(
+				`UPDATE transcript_capture_jobs SET status = '${status}', lease_token = NULL, lease_expires_at = NULL WHERE id = 'upload'`,
+			);
 			await runTranscriptCaptureOnce(getDbAccessor(), dir);
 			const count = (content: string) => content.split(said).length - 1;
 			const [stored] = await getDbAccessor().withReadDbAsync((db) =>
@@ -4299,7 +4317,7 @@ describe("transcript capture worker", () => {
 		await live("queued");
 		await getDbAccessor().withWriteTxAsync((db) =>
 			db.exec(
-				`INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,transcript,source_identity,captured_at,created_at,updated_at,status) VALUES ('upload','agent-a','${key}','${key}','codex','','upload:test','${capturedAt}','${capturedAt}','${capturedAt}','completed')`,
+				`INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,transcript,source_identity,captured_at,created_at,updated_at,status,project,lifecycle_token,lease_token,lease_generation,lease_expires_at) VALUES ('upload','agent-a','${key}','${key}','codex','','upload:test','${capturedAt}','${capturedAt}','${capturedAt}','processing','${project}','life','token',1,'9999-01-01T00:00:00.000Z')`,
 			),
 		);
 		await writeCanonicalTranscriptFromSnapshot({
@@ -4313,7 +4331,7 @@ describe("transcript capture worker", () => {
 			capturedAt,
 			transcriptPath: "signet-upload:test",
 			replaceSourceSnapshot: true,
-			captureJobId: "upload",
+			captureJob: uploadGeneration(key, project),
 		});
 		await runTranscriptCaptureOnce(getDbAccessor(), dir);
 		expect(
@@ -4403,14 +4421,14 @@ describe("transcript capture worker", () => {
 			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 			expect(await stored()).toEqual([]);
 			await exec("DROP TRIGGER refuse_turns");
-			await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01'");
+			await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01', next_attempt_at = NULL");
 			expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		} finally {
 			scan.mockRestore();
 		}
 		expect(seen).toEqual([[], [{ content: "User: Keep this evidence." }]]);
 		expect(capturedJob(id ?? "")).toMatchObject({ status: "failed", attempts: 2 });
-		await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01'");
+		await exec("UPDATE transcript_capture_jobs SET updated_at = '2020-01-01', next_attempt_at = NULL");
 		expect(await runTranscriptCaptureOnce(getDbAccessor(), dir)).toBe(true);
 		expect(capturedJob(id ?? "")).toMatchObject({ status: "completed", attempts: 3 });
 		expect(await stored()).toEqual([{ content: "User: Keep this evidence." }]);

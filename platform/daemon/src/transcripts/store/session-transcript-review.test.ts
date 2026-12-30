@@ -880,7 +880,13 @@ test("a source read with its tool output is matched to receipts written without 
 		"review",
 		"2020-01-01T00:00:00.000Z",
 	);
-	await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: false, changedBy: "test" });
+	await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: key,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	const output = { type: "tool_result", tool_use_id: "toolu_1", content: "output" };
 	const rawTranscript = [
 		[output, { type: "text", text: "first" }],
@@ -1026,7 +1032,13 @@ test("deletion maintenance never replays a completed receipt against a new gener
 	const { resumeSessionTranscriptDeletions } = await import("./session-transcripts");
 	const key = "finished-receipt";
 	await upsertSessionTranscriptAsync(key, "User: removed", "claude", null, "review", "2020-01-01T00:00:00Z");
-	const deletion = await deleteSessionTranscript({ agentId: "review", sessionKey: key, hard: true, changedBy: "test" });
+	const deletion = await deleteSessionTranscript({
+		agentId: "review",
+		sessionKey: key,
+		hard: true,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	});
 	expect(deletion.status).toBe("complete");
 	await updateTranscriptLifecycle({ agentId: "review", sessionKey: key, action: "start" });
 	await upsertSessionTranscriptAsync(
@@ -1071,9 +1083,21 @@ test("paged turn rows and legacy text leave the same replay fence", async () => 
 		).run(text);
 	});
 	for (const sessionKey of [commit.canonicalKey, "legacy-oracle"]) {
-		let result = await deleteSessionTranscript({ agentId: "review", sessionKey, hard: true, changedBy: "test" });
+		let result = await deleteSessionTranscript({
+			agentId: "review",
+			sessionKey,
+			hard: true,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		});
 		for (let i = 0; i < 8 && result.status === "pending"; i++)
-			result = await deleteSessionTranscript({ agentId: "review", sessionKey, hard: true, changedBy: "test" });
+			result = await deleteSessionTranscript({
+				agentId: "review",
+				sessionKey,
+				hard: true,
+				changedBy: "test",
+				principal: { kind: "local" } as const,
+			});
 		expect(result.status).toBe("complete");
 	}
 	await getDbAccessor().withReadDbAsync((db) => {

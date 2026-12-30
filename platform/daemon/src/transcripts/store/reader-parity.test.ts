@@ -624,7 +624,14 @@ test("purge writes the same prefix receipts", async () => {
 			await getDbOwner(),
 			{
 				kind: "session_transcript_delete",
-				input: { agentId, sessionKey, hard: false, changedBy: "test", basePath: root },
+				input: {
+					agentId,
+					sessionKey,
+					hard: false,
+					changedBy: "test",
+					principal: { kind: "local" } as const,
+					basePath: root,
+				},
 			},
 			{ operation: "test.purge-reader-parity", lane: "write" },
 		);

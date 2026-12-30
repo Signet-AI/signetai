@@ -2,7 +2,13 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DomainWriteHeader, domainCall, domainParentCall, open } from "@signet/core-binding";
+import {
+	type DomainWriteHeader,
+	type StagedTranscript,
+	domainCall,
+	domainParentCall,
+	open,
+} from "@signet/core-binding";
 
 const now = "2026-12-27T00:00:00.000Z";
 const header = (requestId: string, agentId = "writer", project: string | null = "alpha"): DomainWriteHeader => ({
@@ -919,29 +925,57 @@ test("remember attaches only the witnessed reopened transcript generation", () =
 		db.exec(`INSERT INTO session_transcript_deletions
 			(agent_id,session_key,project,generation,receipt_generation,watermark,opened_at,blocked,ended,phase,counts,hard)
 			VALUES ('writer','example','alpha',2,1,'2026-12-25T00:00:00.000Z','2026-12-26T00:00:00.000Z',0,0,'complete','{}',0)`);
-		function remember(id: string, generation?: number, capturedAt?: string, project = "alpha") {
+		function remember(
+			id: string,
+			generation?: number,
+			capturedAt?: string,
+			project = "alpha",
+			staged?: StagedTranscript,
+		) {
 			return domainCall(handle, "memory.remember", {
 				...header(id, "writer", project),
 				input: {
 					input: { content: `memory ${id}`, sourceId: "example", scope: id },
 					maxContentChars: 800,
 					chunkTargetChars: 600,
-					transcript: { content: `transcript ${id}`, harness: "claude-code", generation, capturedAt },
+					transcript: { content: `transcript ${id}`, harness: "claude-code", generation, capturedAt, staged },
 				},
 			});
 		}
-		const transcripts = db.prepare("SELECT session_key,content FROM session_transcripts");
+		const transcripts = db.prepare(
+			"SELECT session_key,turn_storage,turn_revision,turn_count,project FROM session_transcripts WHERE turn_revision>0",
+		);
+		const stored = [{ session_key: "example", turn_storage: 1, turn_revision: 1, turn_count: 1, project: "alpha" }];
+		const staged = {
+			token: "stage",
+			revision: 0,
+			generation: 2,
+			batchCount: 1,
+			turnCount: 1,
+			bytes: 4,
+			change: "change",
+		};
 		remember("old-generation", 1, now);
 		remember("missing-generation", undefined, now);
 		remember("missing-clock", 2);
 		remember("before-reopen", 2, "2026-12-25T12:00:00.000Z");
 		remember("other-project", 2, now, "beta");
 		expect(transcripts.all()).toEqual([]);
-		remember("current", 2, now);
-		expect(transcripts.all()).toEqual([{ session_key: "example", content: "transcript current" }]);
+		expect(() => remember("unstaged", 2, now)).toThrow(expect.objectContaining({ code: "TRANSCRIPT_STAGE_REQUIRED" }));
+		db.exec(`INSERT INTO session_transcripts(agent_id,session_key,content,created_at,turn_storage,turn_staging)
+			VALUES('writer','example','','2026-12-27',2,'stage:1');
+			INSERT INTO session_transcript_turns(agent_id,session_key,position,revision,role,turn_hash,content)
+			VALUES('writer','example',x'80',1,'user',zeroblob(32),char(10)||'User: text')`);
+		for (const change of [{ token: "other" }, { revision: 1 }, { generation: 1 }, { batchCount: 2 }])
+			expect(() => remember("stale-stage", 2, now, "alpha", { ...staged, ...change })).toThrow(
+				expect.objectContaining({ code: "TRANSCRIPT_STAGE_REQUIRED" }),
+			);
+		expect(db.prepare("SELECT id FROM memories WHERE scope IN ('unstaged','stale-stage')").all()).toEqual([]);
+		remember("current", 2, now, "alpha", staged);
+		expect(transcripts.all()).toEqual(stored);
 		db.exec("UPDATE session_transcript_deletions SET generation=3,blocked=1,phase='prefix'");
 		remember("blocked", 3, now);
-		expect(transcripts.all()).toEqual([{ session_key: "example", content: "transcript current" }]);
+		expect(transcripts.all()).toEqual(stored);
 	} finally {
 		handle.close();
 	}

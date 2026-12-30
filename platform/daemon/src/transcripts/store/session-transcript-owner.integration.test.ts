@@ -170,7 +170,14 @@ for (const target of ["session", "source"] as const)
 		mkdirSync(join(root, "memory"));
 		const dbPath = join(root, "memory", "memories.db");
 		let owner = createDbOwnerClient({ dbPath });
-		const input = { basePath: root, agentId: "agent-a", sessionKey: "shared", hard: true, changedBy: "test" };
+		const input = {
+			basePath: root,
+			agentId: "agent-a",
+			sessionKey: "shared",
+			hard: true,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		};
 		const options = { operation: "test.purge-turn-rows", lane: "write", deadlineMs: 5000 } as const;
 		const purge = async () => {
 			if (target === "session") {

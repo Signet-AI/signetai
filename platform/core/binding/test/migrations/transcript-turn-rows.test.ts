@@ -151,7 +151,7 @@ test("refuses a future schema before metadata creation, repair or journal config
 	const fixture = { now, networkFilesystem: true, deferMigrations: true };
 	const future = {
 		code: "DB_SCHEMA_TOO_NEW",
-		message: "Database schema version 206 is newer than this build supports (205). Update Signet.",
+		message: "Database schema version 207 is newer than this build supports (206). Update Signet.",
 	};
 	const refuses = (call: () => unknown) => {
 		expect(() => {
@@ -166,16 +166,16 @@ test("refuses a future schema before metadata creation, repair or journal config
 	try {
 		const setup = openConnection(path, fixture);
 		try {
-			setup.migrate({ now, targetVersion: 205 });
+			setup.migrate({ now, targetVersion: 206 });
 		} finally {
 			setup.close();
 		}
 		copyFileSync(path, backup);
 		const writer = openConnection(path, fixture);
 		try {
-			writer.exec("DROP TABLE schema_migrations_audit; INSERT INTO schema_migrations VALUES (206,'now','future')");
+			writer.exec("DROP TABLE schema_migrations_audit; INSERT INTO schema_migrations VALUES (207,'now','future')");
 			const before = readFileSync(path);
-			for (const call of [() => writer.hasPendingMigrations(), () => writer.migrate({ now, targetVersion: 204 })]) {
+			for (const call of [() => writer.hasPendingMigrations(), () => writer.migrate({ now, targetVersion: 205 })]) {
 				refuses(call);
 				expect(readFileSync(path).equals(before)).toBe(true);
 			}
@@ -211,7 +211,7 @@ test.each(["fresh", "upgrade", "partial"])("turn row schema: %s", (mode) => {
 	const db = createMigrationDb();
 	try {
 		if (mode !== "fresh") {
-			db.migrate({ targetVersion: LATEST_SCHEMA_VERSION - 1, now });
+			db.migrate({ targetVersion: 204, now });
 			db.exec(
 				"INSERT INTO session_transcripts(session_key,agent_id,content,created_at) VALUES ('same','alice','legacy','2026-12-28'),('same','bob','other','2026-12-28')",
 			);
@@ -221,7 +221,8 @@ test.each(["fresh", "upgrade", "partial"])("turn row schema: %s", (mode) => {
 		db.migrate({ now });
 		const schema = () => db.prepare("SELECT name,sql FROM sqlite_schema ORDER BY name").all();
 		const before = schema();
-		migrationAt(LATEST_SCHEMA_VERSION)(db);
+		migrationAt(205)(db);
+		migrationAt(206)(db);
 		expect(schema()).toEqual(before);
 		expect(db.migrate({ now }).applied).toEqual([]);
 		expect(db.prepare("SELECT * FROM session_transcript_turns").all()).toEqual([]);
@@ -271,7 +272,7 @@ test("an upgrade leaves stored sessions, their index and its journal as they are
 			repairs: all("SELECT * FROM fts_shard_repairs WHERE base<>'session_transcript_turns_fts' ORDER BY base"),
 		});
 		const before = stored();
-		expect(db.migrate({ now }).applied).toEqual([205]);
+		expect(db.migrate({ now }).applied).toEqual([205, 206]);
 		expect(stored()).toEqual(before);
 		expect(
 			all("SELECT phase,active_generation FROM fts_shard_repairs WHERE base='session_transcript_turns_fts'"),
@@ -379,7 +380,7 @@ test("v205 keeps artifact text searchable and drops documents of transcripts wit
 				.all()
 				.map(({ session_id }) => session_id);
 		expect(found()).toEqual(["empty", "full", "page"]);
-		for (const expected of [[205], []]) {
+		for (const expected of [[205, 206], []]) {
 			expect(db.migrate({ now }).applied).toEqual(expected);
 			expect(found()).toEqual(["full", "page"]);
 		}

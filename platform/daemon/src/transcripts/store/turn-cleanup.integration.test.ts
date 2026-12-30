@@ -50,7 +50,21 @@ test("maintenance cleans abandoned revisions in bounded owner jobs and protects 
 		expect(await dbOwnerCleanTurnRows(owner, null)).toEqual({ done: true, next: null });
 		expect(await state()).toEqual({ turn_staging: "capture.lease.token:2", staged: 1031, live: 1 });
 		await owner.submit(
-			{ kind: "transcript_capture_transition", input: { action: "recover", at: "2020-01-02" } },
+			{
+				kind: "domain",
+				ownerKind: "transcript_capture_transition",
+				command: {
+					op: "capture.recover",
+					payload: {
+						requestId: "recover",
+						now: new Date().toISOString(),
+						deadlineMs: 5000,
+						actor: { kind: "scheduler" },
+						target: { kind: "workspace" },
+						input: { page: { limit: 64, cursor: null } },
+					},
+				},
+			},
 			options,
 		).result;
 		expect(await dbOwnerCleanTurnRows(owner, null)).toEqual({ done: false, next: null });

@@ -587,7 +587,6 @@ async function acquireTranscriptFileLock(
 	const lockPath = `${path}.lock`;
 	const deadline = performance.now() + timeoutMs;
 	while (true) {
-		signal?.throwIfAborted();
 		const remaining = deadline - performance.now();
 		if (remaining <= 0) throw new TranscriptLockTimeoutError();
 		const local = localTranscriptLocks.get(lockPath);

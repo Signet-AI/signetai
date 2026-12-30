@@ -29,7 +29,7 @@ export type Cut = "before" | "during" | "after";
 export type Session = { readonly agentId: string; readonly sessionKey: string };
 export type Job = ReturnType<typeof captureJob>;
 
-function captureJob(session: Session, kind: "live" | "snapshot", capturedAt: string) {
+function captureJob(session: Session, kind: "live" | "snapshot", capturedAt: string, compartmentId: number | null) {
 	const jobId = `tcj_${randomUUID()}`;
 	const grant: PreparedLiveCaptureGrant = {
 		lease: {
@@ -38,7 +38,7 @@ function captureJob(session: Session, kind: "live" | "snapshot", capturedAt: str
 			generation: 1,
 			targetId: `${kind === "live" ? "live-turns" : "file"}:${jobId}`,
 		},
-		scope: { ...session, project: null, compartmentId: null },
+		scope: { ...session, project: null, compartmentId },
 		source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
 		capturedAt,
 		lifecycleToken: randomUUID(),
@@ -131,15 +131,20 @@ export async function rowOwner() {
 			{ ...write, lane: "read" },
 		).result;
 
-	async function addJob(session: Session, kind: Job["kind"], capturedAt = tick()): Promise<Job> {
-		const job = captureJob(session, kind, capturedAt);
+	async function addJob(
+		session: Session,
+		kind: Job["kind"],
+		capturedAt = tick(),
+		compartmentId: number | null = null,
+	): Promise<Job> {
+		const job = captureJob(session, kind, capturedAt, compartmentId);
 		await insertJob(job);
 		return job;
 	}
 
 	async function insertJob(job: Job): Promise<void> {
 		await run(
-			"INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,transcript,source_identity,captured_at,created_at,updated_at,status,lifecycle_token,lease_token,lease_generation,lease_expires_at) VALUES (?,?,?,?,'test','',?,?,?,?,'processing',?,?,?,?)",
+			"INSERT INTO transcript_capture_jobs(id,agent_id,session_key,session_id,harness,transcript,source_identity,captured_at,created_at,updated_at,status,lifecycle_token,lease_token,lease_generation,lease_expires_at,compartment_id) VALUES (?,?,?,?,'test','',?,?,?,?,'processing',?,?,?,?,?)",
 			job.grant.lease.jobId,
 			job.agentId,
 			job.sessionKey,
@@ -152,6 +157,7 @@ export async function rowOwner() {
 			job.grant.lease.leaseToken,
 			job.grant.lease.generation,
 			new Date(Date.now() + 600_000).toISOString(),
+			job.grant.scope.compartmentId,
 		);
 	}
 
@@ -163,6 +169,11 @@ export async function rowOwner() {
 		const { exact = true, rebuild = null, userId = null } = options;
 		const author = { userId, credential: "local" };
 		const at = tick();
+		await run(
+			"UPDATE transcript_capture_jobs SET transcript=? WHERE id=?",
+			canonicalSessionText(turns),
+			job.grant.lease.jobId,
+		);
 		const target = { agentId: job.agentId, sessionKey: job.sessionKey, harness: "test", project: null };
 		const result = await dbOwnerCaptureTransition(
 			owner,
@@ -256,7 +267,7 @@ export async function rowOwner() {
 	}
 
 	async function purge(session: Session): Promise<void> {
-		const input = { basePath: root, ...session, hard: false, changedBy: "test" };
+		const input = { basePath: root, ...session, hard: false, changedBy: "test", principal: { kind: "local" } as const };
 		for (let pass = 0; pass < 200; pass++) {
 			const result = await dbOwnerTranscriptOperation<TranscriptDeleteResult>(
 				owner,

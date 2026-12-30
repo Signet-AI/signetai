@@ -13,8 +13,7 @@ export function captureFixtures({ handle, now }: Context): Fixtures {
 			)
 			.run(id, id, id, id, now, now, now);
 	const settlement = (operation: DomainWriteOperation) => {
-		const live = operation.op === "capture.commitLiveTurn";
-		const token = live ? `live-turns:${operation.op}` : `ordering-${operation.op}`;
+		const token = `ordering-${operation.op}`;
 		seed(token);
 		const grant = domainCall(handle, "capture.lease", {
 			now,
@@ -53,7 +52,6 @@ export function captureFixtures({ handle, now }: Context): Fixtures {
 			workspaceRoots: ["/scratch"],
 		},
 		source: null,
-		stored: null,
 		sourceIdentity: `snapshot:${sessionKey}`,
 		sourceSha256: "evidence-hash",
 		id: `capture-${sessionKey}`,
@@ -171,25 +169,6 @@ export function captureFixtures({ handle, now }: Context): Fixtures {
 				scheduler,
 				destination("ordering-lease"),
 			);
-		},
-		"capture.commitLiveTurn": () => {
-			const scope = {
-				agentId: "fixture",
-				project: null,
-				sessionKey: "live-turns:capture.commitLiveTurn",
-				harness: "codex",
-			};
-			return settlement({
-				op: "capture.commitLiveTurn",
-				input: {
-					outcome: {
-						index: { ...scope, answered: false },
-						projection: { ...scope, author: { userId: null, credential: "local" }, transcript: "evidence" },
-						present: false,
-						rebuild: null,
-					},
-				},
-			});
 		},
 		"capture.release": () => settlement({ op: "capture.release", input: {} }),
 		"capture.defer": () => settlement({ op: "capture.defer", input: {} }),

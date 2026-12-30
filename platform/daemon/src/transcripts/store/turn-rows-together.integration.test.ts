@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { purgeAndRemoveAgent } from "../../agents/identity/purge";
 import { LOCAL_AUTHOR } from "../../auth/audit-owner";
+import { localPrincipal } from "../../auth/principal";
 import { DEFAULT_PIPELINE_V2 } from "../../config/memory-config";
 import {
 	closeRegisteredDbOwnerMaintenance,
@@ -8,12 +10,7 @@ import {
 } from "../../db/maintenance/maintenance";
 import { closeDbAccessor, getDbAccessor, initDbAccessorLite } from "../../db/owner/accessor";
 import type { DbOwnerRequest } from "../../db/owner/protocol";
-import {
-	dbOwnerAgentRemove,
-	dbOwnerCleanTurnRows,
-	dbOwnerConvertTranscript,
-	dbOwnerForgetDeletedWords,
-} from "../../db/owner/runtime";
+import { dbOwnerCleanTurnRows, dbOwnerConvertTranscript, dbOwnerForgetDeletedWords } from "../../db/owner/runtime";
 import { logger } from "../../runtime/logging/logger";
 import { createProviderTracker } from "../../telemetry/diagnostics/diagnostics";
 import { startMaintenanceWorker } from "../../workers/maintenance";
@@ -150,7 +147,13 @@ test.each(["clear", "stage", "page", "publish"])(
 	async (op) => {
 		const target = session("s");
 		await seed(target, long);
-		const input = { basePath: rows.root, ...target, hard: false, changedBy: "test" };
+		const input = {
+			basePath: rows.root,
+			...target,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		};
 		let started = false;
 		rows.intercept(async (request) => {
 			if (started || !isConversion(request, op)) return;
@@ -440,10 +443,7 @@ test("an agent purge removes its index entries and keeps those of another agent 
 	expect(before.index).toBe(600);
 	expect((await left()).index).toBe(600);
 	openAccessor();
-	const removal = { agentId: "agent-a", mode: "purge", changedBy: "test", changedAt: "2020" } as const;
-	expect(
-		await dbOwnerAgentRemove(removal, { operation: "test.agent-purge", lane: "write", deadlineMs: 30_000 }),
-	).toMatchObject({ status: "removed" });
+	expect(await purgeAndRemoveAgent(localPrincipal(), "agent-a")).toMatchObject({ status: "removed" });
 	expect(await left()).toEqual(NOTHING);
 	expect(await kept()).toEqual(before);
 }, 60_000);
@@ -458,14 +458,19 @@ test("an index that cannot be cleaned keeps the purge pending with its reason un
 		"CREATE TRIGGER broken_index BEFORE DELETE ON fts_shard_members BEGIN SELECT RAISE(ABORT,'index is broken'); END",
 	);
 	openAccessor();
-	const input = { ...target, hard: false, changedBy: "test" };
+	const input = { ...target, hard: false, changedBy: "test", principal: { kind: "local" } as const };
 	expect(await deleteSessionTranscript(input)).toMatchObject({
 		status: "pending",
 		pendingReason: expect.stringContaining("index is broken"),
 	});
 	expect((await left()).members).toBe(2);
 	expect(await rows.text(target)).toBeUndefined();
-	expect(await purgeSessionTranscript({ ...target, changedBy: "test" }, Date.now() + 60_000)).toBe(false);
+	expect(
+		await purgeSessionTranscript(
+			{ ...target, changedBy: "test", principal: { kind: "local" } as const },
+			Date.now() + 60_000,
+		),
+	).toBe(false);
 	await resumeSessionTranscriptDeletions(getDbAccessor(), ["", ""]);
 	expect(countDeletionFailures("agent-a")).toBe(1);
 	await rows.run("DROP TRIGGER broken_index");
@@ -590,7 +595,12 @@ test("a purge finishes a converted session that needs more steps than it may be 
 	);
 	expect(await convert()).toBe("converted");
 	openAccessor();
-	expect(await purgeSessionTranscript({ ...target, changedBy: "test" }, Date.now() + 30_000)).toBe(true);
+	expect(
+		await purgeSessionTranscript(
+			{ ...target, changedBy: "test", principal: { kind: "local" } as const },
+			Date.now() + 30_000,
+		),
+	).toBe(true);
 	expect(await rows.all("SELECT 1 FROM session_transcripts UNION ALL SELECT 1 FROM session_transcript_turns")).toEqual(
 		[],
 	);
@@ -658,7 +668,13 @@ test("after a restart with an open conversion, import stage, first capture stage
 		"stopped before publishing",
 	);
 	rows.intercept(undefined);
-	const input = { basePath: rows.root, ...deleting, hard: false, changedBy: "test" };
+	const input = {
+		basePath: rows.root,
+		...deleting,
+		hard: false,
+		changedBy: "test",
+		principal: { kind: "local" } as const,
+	};
 	const admitted = await rows.owner.submit(
 		{ kind: "session_transcript_delete", input },
 		{ operation: "test.delete", lane: "write", deadlineMs: 10_000 },

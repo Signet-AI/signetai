@@ -1337,7 +1337,7 @@ describe("Rust integrity operation owner", () => {
 		});
 	});
 
-	it.each([400, 425])(
+	it.each([425, 500])(
 		"resumes the same index frontier when only the %i-unit parent work budget runs out",
 		(maxWorkUnits) => {
 			const handle = fixture();

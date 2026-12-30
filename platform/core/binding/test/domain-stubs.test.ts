@@ -90,7 +90,6 @@ const prepared = {
 		endedAt: null,
 	},
 	source: null,
-	stored: null,
 	sourceIdentity: "source",
 	sourceSha256: null,
 	id: "capture",
@@ -323,30 +322,6 @@ const cases = [
 	{ op: "capture.requeueQuarantined", payload: { ...mutation, input: { page, dryRun: false, maxBatch: 1 } } },
 	{ op: "capture.retryDead", payload: { ...mutation, input: { jobId: "value", expectedReason: "value" } } },
 	{
-		op: "capture.commitLiveTurn",
-		payload: {
-			...mutation,
-			actor: captureActor,
-			target: { kind: "agent", scope: { ...scope, sessionKey: "session" } },
-			input: {
-				outcome: {
-					index: { agentId: "other", sessionKey: "session", harness: "codex", project: null, answered: true },
-					projection: {
-						agentId: "other",
-						sessionKey: "session",
-						harness: "codex",
-						project: null,
-						transcript: "text",
-						rawTranscript: "raw",
-					},
-					present: true,
-					superseded: false,
-					rebuild: null,
-				},
-			},
-		},
-	},
-	{
 		op: "capture.finish",
 		payload: {
 			...mutation,
@@ -487,7 +462,6 @@ test.each([
 					uploadBytes: 4,
 				},
 				source: { path: "/project/log", sizeBytes: 4, mtimeMs: 2 },
-				stored: { content: "body" },
 				sourceIdentity: "source",
 				sourceSha256: "hash",
 				id: "job",
@@ -1007,43 +981,44 @@ test("the same request can replay its own committed document settlement after co
 	}
 });
 
-test.each(
-	cases.filter(({ op }) => op === "capture.drop" || op === "capture.finish" || op === "capture.commitLiveTurn"),
-)("$op replays a removed job only before the session generation changes", ({ op, payload }) => {
-	if (!("requestId" in payload)) throw new Error(`Expected a capture settlement for ${op}`);
-	const handle = fixture();
-	try {
-		const db = handle.connection();
-		const reply = op === "capture.commitLiveTurn" ? 0 : 1;
-		const identity = {
-			requestId: payload.requestId,
-			actor: payload.actor,
-			target: payload.target,
-			operation: { op, input: payload.input },
-		};
-		db.prepare(
-			"INSERT INTO core_request_results(request_id,op,fingerprint,result,epoch,committed_at) VALUES (?,?,?,?,?,?)",
-		).run(
-			payload.requestId,
-			op,
-			receiptFingerprint(op, identity),
-			pack({ sessionGeneration: 0, reply }),
-			handle.epoch,
-			now,
-		);
-		db.exec("DELETE FROM transcript_capture_jobs WHERE id='capture'");
-		expect(domainCall(handle, op, { ...payload, now: expiresAt })).toBe(reply);
-		expect(() => domainCall(handle, op, { ...payload, requestId: "not-settled" })).toThrow(
-			expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
-		);
-		db.prepare(
-			"INSERT INTO session_transcript_deletions(agent_id,session_key,generation,watermark) VALUES (?,?,?,?)",
-		).run("other", "session", 1, now);
-		expect(() => domainCall(handle, op, payload)).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
-	} finally {
-		handle.close();
-	}
-});
+test.each(cases.filter(({ op }) => op === "capture.drop" || op === "capture.finish"))(
+	"$op replays a removed job only before the session generation changes",
+	({ op, payload }) => {
+		if (!("requestId" in payload)) throw new Error(`Expected a capture settlement for ${op}`);
+		const handle = fixture();
+		try {
+			const db = handle.connection();
+			const reply = 1;
+			const identity = {
+				requestId: payload.requestId,
+				actor: payload.actor,
+				target: payload.target,
+				operation: { op, input: payload.input },
+			};
+			db.prepare(
+				"INSERT INTO core_request_results(request_id,op,fingerprint,result,epoch,committed_at) VALUES (?,?,?,?,?,?)",
+			).run(
+				payload.requestId,
+				op,
+				receiptFingerprint(op, identity),
+				pack({ sessionGeneration: 0, reply }),
+				handle.epoch,
+				now,
+			);
+			db.exec("DELETE FROM transcript_capture_jobs WHERE id='capture'");
+			expect(domainCall(handle, op, { ...payload, now: expiresAt })).toBe(reply);
+			expect(() => domainCall(handle, op, { ...payload, requestId: "not-settled" })).toThrow(
+				expect.objectContaining({ code: "AUTHORITY_CHANGED" }),
+			);
+			db.prepare(
+				"INSERT INTO session_transcript_deletions(agent_id,session_key,generation,watermark) VALUES (?,?,?,?)",
+			).run("other", "session", 1, now);
+			expect(() => domainCall(handle, op, payload)).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		} finally {
+			handle.close();
+		}
+	},
+);
 
 test("lease type, generation, live destination and deadline are checked before the durable receipt", () => {
 	const handle = fixture();

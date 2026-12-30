@@ -179,7 +179,14 @@ export async function conversionWorkspace() {
 		return result;
 	};
 	async function purge(sessionKey: string, agentId = "alice") {
-		const input = { basePath: root, agentId, sessionKey, hard: false, changedBy: "test" };
+		const input = {
+			basePath: root,
+			agentId,
+			sessionKey,
+			hard: false,
+			changedBy: "test",
+			principal: { kind: "local" } as const,
+		};
 		for (;;) {
 			const { status } = await dbOwnerTranscriptOperation<TranscriptDeleteResult>(
 				owner,

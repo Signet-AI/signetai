@@ -286,7 +286,10 @@ test("a conversation over the size limit is refused and nothing is stored or cut
 
 test("two agents, a classified session and a relabel while staging keep text in its own scope", async () => {
 	const other = { ...session, agentId: "agent-b" };
+	const compartment = 42;
 	await rows.run("INSERT INTO classifications(id,name) VALUES('cls_hr','HR')");
+	await rows.run("INSERT INTO compartments(id,key) VALUES(?,'cls_hr')", compartment);
+	await rows.run("INSERT INTO compartment_members VALUES(?,'cls_hr')", compartment);
 	const label = (agentId: string) =>
 		rows.run(
 			"INSERT INTO classification_assignments(target_kind,target_id,agent_id,classification_id) VALUES('session','key',?,'cls_hr')",
@@ -299,7 +302,10 @@ test("two agents, a classified session and a relabel while staging keep text in 
 	await label("agent-b");
 	await Promise.all([
 		rows.live(await rows.addJob(session, "live"), [{ role: "user", content: "public" }, ...large]),
-		rows.live(await rows.addJob(other, "live"), [{ role: "user", content: "secret" }, ...large]),
+		rows.live(await rows.addJob(other, "live", undefined, compartment), [
+			{ role: "user", content: "secret" },
+			...large,
+		]),
 	]);
 	const rest = canonicalSessionText(large);
 	expect(await rows.text(session)).toBe(`User: public\n${rest}`);
@@ -308,18 +314,21 @@ test("two agents, a classified session and a relabel while staging keep text in 
 		{ agent_id: "agent-a", labels: null },
 		{ agent_id: "agent-b", labels: "cls_hr" },
 	]);
-	const [compartment] = await rows.all<{ id: number }>(
-		"SELECT compartment_id AS id FROM session_transcripts WHERE agent_id='agent-b'",
-	);
-	if (!compartment) throw new Error("Missing classified session");
 	let publishes = 0;
 	rows.intercept(async (request) => {
 		if (!isPublish(request) || ++publishes > 1) return;
 		await label("agent-a");
-		await rows.run("UPDATE session_transcripts SET compartment_id=? WHERE agent_id='agent-a'", compartment.id);
+		await rows.run("UPDATE session_transcripts SET compartment_id=? WHERE agent_id='agent-a'", compartment);
+		await rows.run(
+			"UPDATE transcript_capture_jobs SET compartment_id=?,status='pending',lease_token=NULL,lease_expires_at=NULL WHERE agent_id='agent-a'",
+			compartment,
+		);
 	});
-	const job = await rows.addJob(session, "snapshot");
-	expect(await rows.snapshot(job, `User: public\n${rest}\nUser: now classified`)).toBe("stored");
+	const text = `User: public\n${rest}\nUser: now classified`;
+	await expect(rows.snapshot(await rows.addJob(session, "snapshot"), text)).rejects.toThrow("lease was lost");
+	expect(publishes).toBe(1);
+	expect(await rows.text(session)).toBe(`User: public\n${rest}`);
+	expect(await rows.snapshot(await rows.addJob(session, "snapshot", undefined, compartment), text)).toBe("stored");
 	expect(publishes).toBe(2);
 	expect(await rows.text(session)).toBe(`User: public\n${rest}\nUser: now classified`);
 	expect(await rows.text(other)).toBe(`User: secret\n${rest}`);

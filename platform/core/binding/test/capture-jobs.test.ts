@@ -413,7 +413,7 @@ test("native index scheduling coalesces with an answered deadline", () => {
 	}
 });
 
-test("native live commit records projection and index before removing its intent", () => {
+test("native live commit schedules the index before removing its intent", () => {
 	const handle = open(":memory:", { now, networkFilesystem: false });
 	try {
 		const db = handle.connection();
@@ -425,7 +425,7 @@ test("native live commit records projection and index before removing its intent
 			now,
 		);
 		const target = { agentId: "capture-agent", sessionKey: "session", project: "/repo", harness: "codex" };
-		const result = domainCall(handle, "capture.commitLiveTurn", {
+		const commitHeader = {
 			...header,
 			requestId: "commit",
 			actor: {
@@ -437,27 +437,33 @@ test("native live commit records projection and index before removing its intent
 					source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
 				},
 			},
-			input: {
-				outcome: {
-					index: { ...target, answered: false },
-					projection: { ...target, transcript: "User: question", author: { userId: null, credential: "local" } },
-					present: false,
-					rebuild: null,
-				},
-			},
-		});
+		} satisfies DomainWriteHeader;
+		const index = { ...target, answered: false };
+		const author = { userId: null, credential: "local" };
+		const result = db
+			.transaction(() => {
+				const opened = domainParentCall(db, "capture.openLiveTurn", commitHeader, {
+					target: index,
+					transcript: "User: question",
+					author,
+					stores: true,
+				});
+				expect(opened).toEqual({ dropped: false, author, project: "/repo", capturedAt: now });
+				expect(() =>
+					domainParentCall(db, "capture.openLiveTurn", commitHeader, {
+						target: index,
+						transcript: "User: another",
+						author,
+						stores: true,
+					}),
+				).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+				return domainParentCall(db, "capture.commitLiveTurn", commitHeader, index);
+			})
+			.immediate();
 		expect(result).toBe(0);
 		expect(db.prepare("SELECT source_identity FROM transcript_capture_jobs").all()).toEqual([
 			{ source_identity: "live-index:session" },
 		]);
-		expect(db.prepare("SELECT content FROM session_transcripts").all()).toEqual([{ content: "User: question" }]);
-		expect(
-			db
-				.prepare(`SELECT k.agent_id FROM fts_shard_members f
-			JOIN fts_shard_keys k ON k.id=f.partition_id AND k.retired_generation IS NULL
-			JOIN session_transcripts t ON t.rowid=f.rowid WHERE f.base='session_transcripts_fts' AND t.session_key='session'`)
-				.get(),
-		).toEqual({ agent_id: "capture-agent" });
 	} finally {
 		handle.close();
 	}
@@ -490,36 +496,36 @@ test.each([
 			now,
 		);
 		const target = { agentId: "capture-agent", sessionKey: "session", project: "/repo", harness: "codex" };
+		const stopHeader = {
+			...header,
+			requestId: "stop-project",
+			actor: {
+				kind: "continuation",
+				continuation: {
+					kind: "capture",
+					lease: { jobId: "stop", leaseToken: "token", generation: 1, targetId: "live-turns:stop" },
+					lifecycleToken: "life",
+					source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
+				},
+			},
+		} satisfies DomainWriteHeader;
 		const commit = () =>
-			domainCall(handle, "capture.commitLiveTurn", {
-				...header,
-				requestId: "stop-project",
-				actor: {
-					kind: "continuation",
-					continuation: {
-						kind: "capture",
-						lease: { jobId: "stop", leaseToken: "token", generation: 1, targetId: "live-turns:stop" },
-						lifecycleToken: "life",
-						source: { sourceSha256: null, sourceSizeBytes: null, sourceMtimeMs: null },
-					},
-				},
-				input: {
-					outcome: {
-						index: { ...target, answered: role === "assistant" },
-						projection: { ...target, transcript, author: { userId: null, credential: "local" } },
-						present: false,
-						rebuild: null,
-					},
-				},
-			});
-		if (credential === "local") expect(commit()).toBe(0);
-		else expect(commit).toThrow();
-		const row = db.prepare("SELECT project, content, completed_at FROM session_transcripts").get();
-		expect(row).toEqual(
-			credential === "local"
-				? { project: "/repo", content: `User: first\n${transcript}`, completed_at: null }
-				: { project: "/old", content: "User: first", completed_at: completed },
-		);
+			db
+				.transaction(() =>
+					domainParentCall(db, "capture.openLiveTurn", stopHeader, {
+						target: { ...target, answered: role === "assistant" },
+						transcript,
+						author: { userId: null, credential: "local" },
+						stores: true,
+					}),
+				)
+				.immediate();
+		if (credential === "local") expect(commit()).toMatchObject({ dropped: false, project: "/repo" });
+		else expect(commit).toThrow(expect.objectContaining({ code: "AUTHORITY_CHANGED" }));
+		expect(db.prepare("SELECT project,completed_at FROM session_transcripts").get()).toEqual({
+			project: "/old",
+			completed_at: completed,
+		});
 	} finally {
 		handle.close();
 	}
@@ -624,7 +630,6 @@ test("native enqueue coalesces identical source generations without rearming a d
 				endedAt: now,
 			},
 			source: null,
-			stored: null,
 			sourceIdentity: "session:session",
 			sourceSha256: "original",
 			id: "plain",
@@ -686,7 +691,6 @@ test("native hook admission rolls back enqueue when publishing the sealed upload
 							},
 						},
 						source: { path: "signet-upload:sealed", sizeBytes: 4, mtimeMs: 1 },
-						stored: null,
 						sourceIdentity: "upload-test",
 						sourceSha256: sha256,
 						id: "hook-job",
