@@ -174,28 +174,28 @@
     },
     {
       "path": "daemon.ts",
-      "line": 2555,
+      "line": 2548,
       "api": "writeFileSync",
       "source": "writeFileSync(PID_FILE, process.pid.toString());",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3228,
+      "line": 3222,
       "api": "existsSync",
       "source": "if (existsSync(healthStampPath)) {",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3229,
+      "line": 3223,
       "api": "readFileSync",
       "source": "const prev = JSON.parse(readFileSync(healthStampPath, \"utf-8\"));",
       "category": "hot-path"
     },
     {
       "path": "daemon.ts",
-      "line": 3232,
+      "line": 3226,
       "api": "writeFileSync",
       "source": "writeFileSync(",
       "category": "hot-path"
@@ -2615,84 +2615,84 @@
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 319,
+      "line": 323,
       "api": "readFileSync",
       "source": "return attempt(() => parseUpdateConfig(path === null ? \"\" : readFileSync(path, \"utf-8\"))) ?? parseUpdateConfig(\"\");",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 544,
+      "line": 554,
       "api": "existsSync",
       "source": "existsSync: (path) => existsSync(path),",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 545,
+      "line": 555,
       "api": "readFileSync",
       "source": "readFileSync: (path, encoding) => readFileSync(path, { encoding }),",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 550,
+      "line": 560,
       "api": "existsSync",
       "source": "const launcherExists = deps.existsSync(launcherPath);",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 551,
+      "line": 561,
       "api": "existsSync",
       "source": "const appImageExists = deps.existsSync(appImagePath);",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 574,
+      "line": 584,
       "api": "readFileSync",
       "source": "const launcher = deps.readFileSync(launcherPath, \"utf-8\");",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 605,
+      "line": 615,
       "api": "existsSync",
       "source": "existsSync: deps.existsSync ?? ((path: string) => existsSync(path)),",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 606,
+      "line": 616,
       "api": "readFileSync",
       "source": "readFileSync: deps.readFileSync ?? ((path: string, encoding: BufferEncoding) => readFileSync(path, { encoding })),",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 629,
+      "line": 639,
       "api": "existsSync",
       "source": "if (!fsDeps.existsSync(deps.signetCliPath)) {",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 651,
+      "line": 661,
       "api": "existsSync",
       "source": "if (!fsDeps.existsSync(signetBin)) {",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 1061,
+      "line": 1080,
       "api": "readFileSync",
       "source": "const next = editUpdateConfig(readFileSync(path, \"utf-8\"), patch);",
       "category": "hot-path"
     },
     {
       "path": "runtime/update/system.ts",
-      "line": 1062,
+      "line": 1081,
       "api": "writeFileSync",
       "source": "writeFileSync(path, next.text);",
       "category": "hot-path"
@@ -3868,28 +3868,28 @@
     },
     {
       "path": "workspace/layout-startup.ts",
-      "line": 33,
+      "line": 35,
       "api": "existsSync",
       "source": "const existing = candidates.filter((directory) => existsSync(directory));",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-startup.ts",
-      "line": 65,
+      "line": 67,
       "api": "existsSync",
       "source": "const upgradeRecord = existsSync(root) ? readWorkspaceLayoutUpgradeRecord(root) : null;",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-startup.ts",
-      "line": 72,
+      "line": 74,
       "api": "existsSync",
       "source": "existsSync(root) &&",
       "category": "hot-path"
     },
     {
       "path": "workspace/layout-startup.ts",
-      "line": 76,
+      "line": 78,
       "api": "mkdirSync",
       "source": "mkdirSync(root, { recursive: true });",
       "category": "hot-path"

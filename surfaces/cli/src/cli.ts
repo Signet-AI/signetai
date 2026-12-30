@@ -112,7 +112,7 @@ import {
 	isRecord,
 	releaseNativeSyncLock,
 } from "./lib/native-sync.js";
-import { resolveDaemonLaunchSpec } from "./lib/daemon-launch-spec.js";
+import { checkDaemonLaunch, resolveDaemonLaunchSpec } from "./lib/daemon-launch-spec.js";
 import {
 	AGENTS_DIR,
 	DEFAULT_PORT,
@@ -578,6 +578,7 @@ const daemonDeps = {
 	sleep,
 	startDaemon,
 	resolveDaemonLaunchSpec: (request) => resolveDaemonLaunchSpec(process.env, request),
+	checkDaemonLaunch,
 	setupUnconfiguredWorkspace: async (agentsDir: string) => {
 		const workspace = preflightWorkspace();
 		if (workspace.path !== agentsDir) return false;

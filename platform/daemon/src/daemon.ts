@@ -57,11 +57,11 @@ import { readRetainedMigrationVerifyStatus } from "./db/integrity/migration-star
 import { initializeOperatorRestart, reconcileSupervisedRestart } from "./runtime/operator/restart";
 import {
 	awaitReplacedDaemon,
-	type DaemonLifecycleAccepted,
-	type DaemonLifecycleAction,
 	isPidAlive,
-	planDaemonLifecycle,
+	launchReplacementDaemon,
+	planDaemonRestart,
 	registerDaemonLifecycle,
+	requestDaemonLifecycle,
 } from "./runtime/shutdown/lifecycle";
 import {
 	closeDbOwnerDuringShutdown,
@@ -358,7 +358,7 @@ import {
 	startTranscriptRecoveryWorker,
 	type TranscriptRecoveryWorkerHandle,
 } from "./transcripts/recovery/transcript-recovery-worker";
-import { initUpdateSystem, startUpdateTimer, stopUpdateTimer } from "./runtime/update/system";
+import { initUpdateSystem, pendingRestartExecutable, startUpdateTimer, stopUpdateTimer } from "./runtime/update/system";
 import { createAgentsWatcherIgnoreMatcher } from "./sources/providers/filesystem/watcher-ignore";
 import { MigrationControlBoundary } from "./db/maintenance/workspace-writer-barrier";
 
@@ -2271,14 +2271,7 @@ async function main() {
 	if (workspaceLayoutStartup.status === "blocked" || workspaceLayoutStartup.status === "skipped")
 		logger.warn("daemon", "Workspace layout upgrade did not run", workspaceLayoutStartup);
 	let lock: ReturnType<typeof acquireSingleInstanceLock>;
-	if (
-		!(await awaitReplacedDaemon(process.env, isPidAlive, (ms) => new Promise((resolve) => setTimeout(resolve, ms))))
-	) {
-		logger.error("daemon", "The daemon being replaced did not exit within 30s. Exiting.");
-		logger.shutdown(false);
-		process.exitCode = 1;
-		return;
-	}
+	await awaitReplacedDaemon(process.env, isPidAlive, (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
 	try {
 		lock = acquireSingleInstanceLock(join(DAEMON_DIR, "daemon.lock"));
 	} catch (error) {
@@ -2751,36 +2744,37 @@ async function main() {
 					error: error instanceof Error ? error.message : String(error),
 				});
 			});
-	const runLifecycle = (
-		action: DaemonLifecycleAction,
-		reason: string,
-		preferredExecutablePath?: string,
-	): DaemonLifecycleAccepted => {
-		const plan = planDaemonLifecycle(action, {
-			env: process.env,
-			script: process.argv[1],
-			pid: process.pid,
-			overrides: { SIGNET_PORT: String(PORT), SIGNET_HOST: startupNetwork.host, SIGNET_PATH: AGENTS_DIR },
-		});
-		if (plan.mode === "replacement") {
-			logger.info("daemon", "Spawning replacement daemon that waits for this process to exit", { reason });
-			spawn(preferredExecutablePath ?? process.execPath, [...plan.args], {
-				detached: true,
-				stdio: "ignore",
-				env: plan.env,
-			}).unref();
-		} else {
-			logger.info("daemon", "Daemon lifecycle request accepted", { reason, mode: plan.mode });
-		}
-		setTimeout(() => requestShutdown(`${reason}:${plan.mode}`, 0, undefined, reason !== "update"), 500);
-		return { accepted: true, action, mode: plan.mode };
-	};
-	registerDaemonLifecycle(runLifecycle, { agentsDir: AGENTS_DIR });
+	registerDaemonLifecycle({
+		agentsDir: AGENTS_DIR,
+		planRestart: (supervised) =>
+			planDaemonRestart({
+				env: process.env,
+				execPath: process.execPath,
+				installedExecutable: pendingRestartExecutable(),
+				script: process.argv[1],
+				pid: process.pid,
+				overrides: { SIGNET_PORT: String(PORT), SIGNET_HOST: startupNetwork.host, SIGNET_PATH: AGENTS_DIR },
+				supervised,
+			}),
+		run: async (plan, reason) => {
+			if (plan.mode === "replacement") {
+				if (shuttingDown) throw new Error("The daemon is stopping and cannot restart");
+				logger.info("daemon", "Starting a replacement daemon that waits for this process to exit", {
+					reason,
+					command: plan.command,
+				});
+				await launchReplacementDaemon(plan);
+			} else {
+				logger.info("daemon", "Daemon lifecycle request accepted", { reason, mode: plan.mode });
+			}
+			setTimeout(() => requestShutdown(`${reason}:${plan.mode}`, 0, undefined, reason !== "update"), 500);
+		},
+	});
 	initUpdateSystem(
 		CURRENT_VERSION,
 		AGENTS_DIR,
-		(preferredExecutablePath) => {
-			runLifecycle("restart", "update", preferredExecutablePath);
+		async () => {
+			await requestDaemonLifecycle("restart", "update");
 		},
 		{
 			logger,

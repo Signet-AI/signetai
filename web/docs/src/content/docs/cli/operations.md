@@ -104,6 +104,8 @@ On macOS the command also removes the login item of this workspace, including on
 
 Restart after `signet update install` to run the new version.
 
+Before the running daemon is stopped, the new one checks that it can start with the current `agent.yaml`. If it cannot, the command prints the reason, leaves the running daemon as it is, and exits with status 1. A change of runtime with `start` does the same check. Versions of Signet from before this check are started without it.
+
 Against a signed-in organization, restart runs as a tracked job. If it fails with `supervisor_required`, restart the daemon on the host.
 
 ### `signet daemon logs`

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { WORKSPACE_LAYOUT_V2, preflightWorkspace, resolveWorkspacePath, resolveWorkspaceLayout } from "@signet/core";
 import { acquireSingleInstanceLock, releaseSingleInstanceLock } from "../runtime/service/single-instance-lock";
+import { isDaemonStartCheck } from "../runtime/shutdown/start-check";
 import {
 	type WorkspaceLayoutUpgradeResult,
 	readWorkspaceLayoutUpgradeRecord,
@@ -14,6 +15,7 @@ export type WorkspaceLayoutStartup =
 	| { readonly status: "not-daemon" };
 
 function isDaemonProcess(env: NodeJS.ProcessEnv, argv: readonly string[]): boolean {
+	if (isDaemonStartCheck(env)) return false;
 	if (env.SIGNET_DAEMON_ENTRYPOINT === "1") return true;
 	const script = argv[1];
 	if (!script) return false;

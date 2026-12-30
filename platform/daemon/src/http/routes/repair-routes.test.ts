@@ -868,24 +868,37 @@ describe("POST /api/troubleshoot/exec output framing", () => {
 describe("POST /api/troubleshoot/exec daemon lifecycle (#1797)", () => {
 	it("hands restart to the daemon lifecycle owner instead of signalling itself on a timer", async () => {
 		const requests: string[] = [];
-		registerDaemonLifecycle(
-			(action, reason) => {
-				requests.push(`${action}:${reason}`);
-				return { accepted: true, action, mode: "replacement" };
+		let answer = "agent.yaml: invalid YAML syntax";
+		registerDaemonLifecycle({
+			agentsDir: "/unused",
+			planRestart: () => ({
+				mode: "replacement",
+				command: [process.execPath, "-e", `console.log('signet-start-check:${JSON.stringify(answer || null)}')`],
+				env: { ...process.env },
+			}),
+			run: ({ mode }, reason) => {
+				requests.push(`${mode}:${reason}`);
 			},
-			{ agentsDir: "/unused" },
-		);
+		});
 		const kill = spyOn(process, "kill").mockImplementation(() => true);
 		try {
-			const response = await makeApp({ resolveExecutable: () => null }).request("/api/troubleshoot/exec", {
-				method: "POST",
-				headers: requestHeaders(),
-				body: JSON.stringify({ key: "daemon-restart" }),
-			});
+			const restart = () =>
+				makeApp({ resolveExecutable: () => null }).request("/api/troubleshoot/exec", {
+					method: "POST",
+					headers: requestHeaders(),
+					body: JSON.stringify({ key: "daemon-restart" }),
+				});
+			const refused = await (await restart()).text();
+			expect(refused).toContain('"type":"error"');
+			expect(refused).toContain(answer);
+			expect(refused).not.toContain('"type":"accepted"');
+			expect(requests).toEqual([]);
+			answer = "";
+			const response = await restart();
 			const body = await response.text();
 			await new Promise((resolve) => setTimeout(resolve, 2500));
 			expect(response.status).toBe(200);
-			expect(requests).toEqual(["restart:troubleshoot:restart"]);
+			expect(requests).toEqual(["replacement:troubleshoot:restart"]);
 			expect(body).toContain('"type":"accepted"');
 			expect(body).not.toContain('"type":"exit"');
 			expect(kill.mock.calls.filter(([pid]) => pid === process.pid)).toEqual([]);
@@ -906,13 +919,17 @@ describe("POST /api/troubleshoot/exec daemon lifecycle (#1797)", () => {
 			writeFileSync(plist, "<plist></plist>");
 			const launchctl = installFakeLaunchctl(home, { current: exit });
 			const stops: string[] = [];
-			registerDaemonLifecycle(
-				(action) => {
-					stops.push(action);
-					return { accepted: true, action, mode: "stop" };
+			registerDaemonLifecycle({
+				agentsDir,
+				env: { SIGNET_DAEMON_SERVICE: "launchd" },
+				home,
+				planRestart: () => {
+					throw new Error("not a restart");
 				},
-				{ agentsDir, env: { SIGNET_DAEMON_SERVICE: "launchd" }, home },
-			);
+				run: ({ mode }) => {
+					stops.push(mode);
+				},
+			});
 			try {
 				const response = await makeApp().request("/api/troubleshoot/exec", {
 					method: "POST",

@@ -1,11 +1,15 @@
 import { DAEMON_RUNTIME_ENV, type DaemonRuntime, resolveDaemonRuntime } from "@signet/core";
 import { resolveSignetDaemonUrl } from "@signet/core/daemon-url";
 import {
+	appendNodePath,
 	DEFAULT_PORT,
 	describeBunJsDaemonUnavailable,
+	resolveDaemonJsNodePath,
+	resolveDaemonJsWasmPath,
 	resolveDaemonLaunchCommand,
 	resolveDaemonPathForRuntime,
 } from "./runtime.js";
+import { checkDaemonStart } from "../../../../platform/daemon/src/runtime/shutdown/start-check.js";
 
 const FORWARDED_DAEMON_SETTINGS = [
 	"HOME",
@@ -71,6 +75,21 @@ export function resolveDaemonLaunchSpec(env: NodeJS.ProcessEnv, request: DaemonL
 		command: resolveDaemonLaunchCommand(daemonPath, env, runtime),
 		port: Number(new URL(origin).port || "80"),
 	};
+}
+
+export async function checkDaemonLaunch(
+	agentsDir: string,
+	{ runtime, daemonPath, command }: DaemonLaunchSpec,
+): Promise<string | null> {
+	const nodePath = runtime === "bun-js" ? resolveDaemonJsNodePath(daemonPath) : null;
+	const wasmPath = runtime === "bun-js" ? resolveDaemonJsWasmPath(daemonPath) : null;
+	const refusal = await checkDaemonStart(command, {
+		...process.env,
+		SIGNET_PATH: agentsDir,
+		...(nodePath ? { NODE_PATH: appendNodePath(nodePath, process.env.NODE_PATH) } : {}),
+		...(wasmPath ? { SIGNET_TIKTOKEN_WASM_PATH: wasmPath } : {}),
+	});
+	return refusal ?? null;
 }
 
 export function forwardedDaemonEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {

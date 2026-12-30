@@ -6,52 +6,149 @@ import { LAUNCHD_DAEMON_LABEL, launchdDaemonLegacyPlistPath, launchdDaemonPlistP
 import { installFakeLaunchctl } from "../../../../../tests/support/fake-launchctl";
 import {
 	awaitReplacedDaemon,
-	planDaemonLifecycle,
+	type DaemonRestartPlan,
+	planDaemonRestart,
 	registerDaemonLifecycle,
+	releaseDaemonRestart,
 	REPLACED_DAEMON_PID_ENV,
 	requestDaemonLifecycle,
+	isPidAlive,
 } from "./lifecycle";
 
-const input = { script: "/app/daemon.js", pid: 42, overrides: { SIGNET_PORT: "4000" } };
+const nextDaemon = (answer: unknown): DaemonRestartPlan["command"] => [
+	process.execPath,
+	"-e",
+	answer === undefined
+		? "process.exit(1)"
+		: `console.log("signet-start-check:" + ${JSON.stringify(JSON.stringify(answer))})`,
+];
 
-describe("daemon lifecycle plan (#1797)", () => {
+const input = {
+	env: {},
+	execPath: "/app/bun",
+	installedExecutable: null,
+	script: "/app/daemon.js",
+	pid: 42,
+	overrides: { SIGNET_PORT: "4000" },
+	supervised: false,
+};
+
+describe("daemon restart plan (#1797)", () => {
 	it("hands restart to launchd when it owns the process", () => {
-		expect(planDaemonLifecycle("restart", { ...input, env: { SIGNET_DAEMON_SERVICE: "launchd" } })).toEqual({
-			mode: "service-manager",
+		const plan = planDaemonRestart({
+			...input,
+			env: { SIGNET_DAEMON_SERVICE: "launchd" },
+			installedExecutable: "/new",
 		});
+		expect(plan).toMatchObject({ mode: "service-manager", command: ["/app/bun", "/app/daemon.js"] });
 	});
 
 	it("spawns a replacement that waits for this pid before taking the lock", async () => {
-		const plan = planDaemonLifecycle("restart", { ...input, env: { SIGNET_PORT: "1" } });
-		if (plan.mode !== "replacement") throw new Error("expected a replacement plan");
+		const plan = planDaemonRestart({ ...input, env: { SIGNET_PORT: "1", SIGNET_VERSION: "1.0.0" } });
+		expect(plan.mode).toBe("replacement");
 		expect(plan.env[REPLACED_DAEMON_PID_ENV]).toBe("42");
 		expect(plan.env.SIGNET_PORT).toBe("4000");
+		expect(plan.env).not.toHaveProperty("SIGNET_VERSION");
 		let alive = 3;
 		const slept: number[] = [];
 		const env: NodeJS.ProcessEnv = { ...plan.env };
-		expect(
-			await awaitReplacedDaemon(
-				env,
-				() => alive-- > 0,
-				async (ms) => {
-					slept.push(ms);
-				},
-			),
-		).toBe(true);
+		await awaitReplacedDaemon(
+			env,
+			() => alive-- > 0,
+			async (ms) => {
+				slept.push(ms);
+			},
+		);
 		expect(slept).toHaveLength(3);
 		expect(env).not.toHaveProperty(REPLACED_DAEMON_PID_ENV);
-		expect(
-			await awaitReplacedDaemon(
-				{ ...plan.env },
-				() => true,
-				async () => {},
-				300,
-			),
-		).toBe(false);
 	});
 
-	it("never spawns for stop", () => {
-		expect(planDaemonLifecycle("stop", { ...input, env: {} })).toEqual({ mode: "stop" });
+	it("goes on to the instance lock when the replaced pid still belongs to a live process", async () => {
+		const waits: number[] = [];
+		const env = { [REPLACED_DAEMON_PID_ENV]: String(process.pid) };
+		const refusal = await awaitReplacedDaemon(env, isPidAlive, async (ms) => void waits.push(ms), 300);
+		expect(waits).toEqual([100, 100, 100]);
+		expect(refusal).toBeUndefined();
+	});
+
+	it("keeps Bun for a JavaScript daemon after an update", () => {
+		const env = { SIGNET_DAEMON_RUNTIME: "bun-js" };
+		const plan = planDaemonRestart({ ...input, env, installedExecutable: "/new/signet" });
+		expect(plan.command).toEqual(["/app/bun", "/app/daemon.js"]);
+	});
+});
+
+describe("daemon restart admission (#2639)", () => {
+	let ran: string[];
+	let command: DaemonRestartPlan["command"];
+	let launchError: Error | null;
+
+	beforeEach(() => {
+		ran = [];
+		command = nextDaemon(null);
+		launchError = null;
+		registerDaemonLifecycle({
+			agentsDir: "/unused",
+			env: {},
+			planRestart: () => ({ mode: "replacement", command, env: { ...process.env } }),
+			run: async (plan, reason) => {
+				if (launchError) throw launchError;
+				ran.push(`${plan.mode}:${reason}`);
+			},
+		});
+	});
+
+	it("refuses with the reason when the next daemon cannot start, and admits a later request", async () => {
+		command = nextDaemon("agent.yaml: invalid YAML syntax");
+		await expect(requestDaemonLifecycle("restart", "test")).rejects.toThrow("agent.yaml: invalid YAML syntax");
+		expect(ran).toEqual([]);
+		command = nextDaemon(null);
+		await requestDaemonLifecycle("restart", "test");
+		expect(ran).toEqual(["replacement:test"]);
+	});
+
+	it("refuses when the next executable cannot be run", async () => {
+		command = ["/nonexistent/signet"];
+		await expect(requestDaemonLifecycle("restart", "test")).rejects.toThrow("/nonexistent/signet");
+		expect(ran).toEqual([]);
+	});
+
+	it("restarts into an executable that does not know the check", async () => {
+		command = nextDaemon(undefined);
+		await requestDaemonLifecycle("restart", "test");
+		expect(ran).toEqual(["replacement:test"]);
+	});
+
+	it("joins overlapping restarts and refuses a stop once the restart is accepted", async () => {
+		const first = requestDaemonLifecycle("restart", "one");
+		const second = requestDaemonLifecycle("restart", "two");
+		expect(await second).toEqual(await first);
+		expect(ran).toEqual(["replacement:one"]);
+		await expect(requestDaemonLifecycle("stop", "test")).rejects.toThrow("is restarting");
+		releaseDaemonRestart();
+		await requestDaemonLifecycle("stop", "test");
+		expect(ran).toEqual(["replacement:one", "stop:test"]);
+	});
+
+	it("lets a stop win while the next daemon is checked", async () => {
+		const restart = requestDaemonLifecycle("restart", "test");
+		await requestDaemonLifecycle("stop", "test");
+		await expect(restart).rejects.toThrow("is stopping");
+		expect(ran).toEqual(["stop:test"]);
+	});
+
+	it("can stop or restart after a replacement failed to launch", async () => {
+		launchError = new Error("launch failed");
+		await expect(requestDaemonLifecycle("restart", "test")).rejects.toThrow("launch failed");
+		launchError = null;
+		await requestDaemonLifecycle("restart", "again");
+		expect(ran).toEqual(["replacement:again"]);
+		releaseDaemonRestart();
+		launchError = new Error("launch failed");
+		await expect(requestDaemonLifecycle("restart", "test")).rejects.toThrow("launch failed");
+		launchError = null;
+		await requestDaemonLifecycle("stop", "test");
+		expect(ran).toEqual(["replacement:again", "stop:test"]);
 	});
 });
 
@@ -75,13 +172,15 @@ describe("daemon stop under launchd (#2637)", () => {
 	});
 
 	const register = (service: string | undefined, job?: string): void =>
-		registerDaemonLifecycle(
-			(action) => {
-				actions.push(action);
-				return { accepted: true, action, mode: "stop" };
+		registerDaemonLifecycle({
+			agentsDir,
+			env: { SIGNET_DAEMON_SERVICE: service, XPC_SERVICE_NAME: job },
+			home,
+			planRestart: () => ({ mode: "service-manager", command: nextDaemon(null), env: { ...process.env } }),
+			run: ({ mode }) => {
+				actions.push(mode === "stop" ? "stop" : "restart");
 			},
-			{ agentsDir, env: { SIGNET_DAEMON_SERVICE: service, XPC_SERVICE_NAME: job }, home },
-		);
+		});
 
 	it("releases the job when launchd terminates the daemon before launchctl returns", async () => {
 		const launchctl = installFakeLaunchctl(home, { current: 0, terminatesCaller: "current" });
