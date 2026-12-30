@@ -8,6 +8,21 @@ description: "Git sync, updates, diagnostics, repair, and pipeline operation end
 Health probes, `GET /api/status`, and queue diagnostics are documented in the
 [Health and status API](/api/health-status/).
 
+## Local agent purge
+
+An unscoped local administrator can send
+`DELETE /api/agents/:name?purge=true` with `Prefer: respond-async`. The
+daemon returns `202` with `{ jobId, agentId }` and a `Location` header
+after it commits the purge job and blocks new writes for that agent.
+Without that preference, the request waits for completion.
+
+Poll the `Location` (`GET /api/agents/:agentId?purgeJob=:jobId`) for
+`{ jobId, phase, error, rows? }`. `complete` includes the deletion receipt;
+`failed` means the purge did not finish. Other phases are in progress.
+Disconnecting does not cancel the purge. The local `signet agent purge`
+command reports acceptance immediately and waits for the terminal receipt.
+For organization workspaces, use the [organization agent purge](/api/organization/#agents).
+
 ## Git
 
 Optional git commit and sync of the workspace directory. All routes require
