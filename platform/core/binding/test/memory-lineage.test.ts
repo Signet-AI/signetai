@@ -895,6 +895,55 @@ test("a project-listed key deletes a projectless session with everything derived
 	}
 });
 
+test.each([
+	["alone", []],
+	["pinned", [{ id: "summary", is_deleted: 0 }]],
+	["mixed", [{ id: "summary", is_deleted: 0 }]],
+] as const)("a soft transcript deletion of a compaction memory: %s", (kind, left) => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		expect(
+			domainCall(handle, "memory.commitCompaction", {
+				...header("writer", "alpha", "sess"),
+				requestId: "compaction",
+				input: {
+					input: {
+						summaryId: "summary",
+						summary: "Compacted evidence.",
+						harness: "codex",
+						author: { userId: null, credential: "local" },
+					},
+				},
+			}),
+		).toBe(true);
+		if (kind === "pinned") db.exec("UPDATE memories SET pinned=1");
+		if (kind === "mixed")
+			db.exec(`INSERT INTO derived_memory_sources(derived_memory_id,source_kind,source_id,agent_id,created_at)
+				VALUES ('summary','transcript','elsewhere','writer','now')`);
+		db.exec(`INSERT INTO session_transcript_deletions(agent_id,session_key,project,watermark,hard,phase) VALUES ('writer','sess','alpha','2026-12-27T00:00:00.000Z',0,'memories');
+			INSERT INTO session_transcript_deleted_sources(agent_id,session_key,generation,kind,id) VALUES ('writer','sess',1,'transcript','sess');
+			INSERT INTO session_transcript_deleted_sources(agent_id,session_key,generation,kind,id) SELECT 'writer','sess',1,'summary',id FROM session_summaries;`);
+		const detach = (cleanup: boolean) =>
+			db
+				.transaction(() =>
+					domainParentCall(
+						db,
+						"lineage.detachTranscript",
+						{ ...header("writer", "alpha", "sess"), actor: legacy("agent", ["forget"]) },
+						{ sessionKey: "sess", generation: 1, changedBy: "fixture", cleanup, page: { limit: 64, cursor: null } },
+					),
+				)
+				.immediate();
+		expect(detach(false)).toEqual({ changed: 1, complete: true, cursor: null });
+		expect(detach(true)).toEqual({ changed: 1, complete: true, cursor: null });
+		expect(db.prepare("SELECT id,is_deleted FROM memories").all()).toEqual([...left]);
+		if (kind === "alone") expect(db.prepare("SELECT memory_id FROM memory_history").all()).toEqual([]);
+	} finally {
+		handle.close();
+	}
+});
+
 test("a member deleting a session erases a colleague's private derivative", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
