@@ -9,6 +9,7 @@ use crate::{Error, Params, Result, Value};
 
 const KINDS: &str = "j.kind IN ('classify','unclassify','classify-cancelling','recompute','supersede-audience-repair','supersede-restore')";
 const LABELING: &str = "j.kind IN ('classify','unclassify','classify-cancelling')";
+const UNSETTLED: &str = "j.status IN ('running','failed')";
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RelabelQuery<'a> {
@@ -183,9 +184,7 @@ fn blocked(tx: &mut Tx<'_>, status: &str, filters: &[&Filter]) -> Result<bool> {
 fn unsettled(tx: &mut Tx<'_>) -> Result<bool> {
     Ok(!tx
         .query(
-            &format!(
-                "SELECT 1 FROM org_jobs j WHERE (j.status='running' OR j.status='failed') AND {KINDS} LIMIT 1"
-            ),
+            &format!("SELECT 1 FROM org_jobs j WHERE {UNSETTLED} AND {KINDS} LIMIT 1"),
             Params::Positional(&[]),
         )?
         .is_empty())
@@ -295,7 +294,20 @@ fn events_after(
 }
 
 pub fn relabel_state(tx: &mut Tx<'_>) -> Result<(String, bool)> {
-    Ok((latest_event(tx)?, unsettled(tx)?))
+    let state = tx.query(
+        &format!(
+            "SELECT CAST(COALESCE((SELECT MAX(seq) FROM org_job_events),0) AS TEXT) AS marker,
+                   EXISTS(SELECT 1 FROM org_jobs j WHERE {UNSETTLED} AND {KINDS}) AS unsettled"
+        ),
+        Params::None,
+    )?;
+    match (
+        state.first("marker").and_then(Value::as_str),
+        state.first("unsettled").and_then(Value::as_i64),
+    ) {
+        (Some(marker), Some(unsettled @ (0 | 1))) => Ok((marker.into(), unsettled == 1)),
+        _ => Err(Error::AuthorityChanged),
+    }
 }
 
 fn latest_event(tx: &mut Tx<'_>) -> Result<String> {
