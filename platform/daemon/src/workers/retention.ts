@@ -1,9 +1,7 @@
 import type { RetentionPageResult, RetentionPhase } from "@signet/core-binding";
-import { withWritePrincipal } from "@signet/core";
 import type { DbOwnerMaintenance } from "../db/maintenance/maintenance";
 import { refreshQueryPlannerStatisticsThroughOwner } from "../db/maintenance/query-planner-statistics";
 import type { DbAccessor } from "../db/owner/accessor";
-import { pruneSessionRecallEventsInTx } from "../db/owner/helpers";
 import { getDbOwnerForAccessor } from "../db/owner/runtime";
 import { classificationCall, continuation, mutation } from "../memory/classifications/classifications";
 import { startDependencyHistoryCompaction } from "../ontology/history/compaction";
@@ -116,13 +114,7 @@ function normalizeRetentionConfig(cfg: RetentionConfig): RetentionConfig {
 	};
 }
 
-export function runRetentionSweepOnce(
-	...args: Parameters<typeof executeRetentionSweep>
-): ReturnType<typeof executeRetentionSweep> {
-	return withWritePrincipal(undefined, () => executeRetentionSweep(...args));
-}
-
-async function executeRetentionSweep(
+export async function runRetentionSweepOnce(
 	accessor: DbAccessor,
 	cfg: RetentionConfig = DEFAULT_RETENTION,
 	ownerMaintenance?: DbOwnerMaintenance,
@@ -174,9 +166,18 @@ async function executeRetentionSweep(
 	};
 	const tombstones = await retain("tombstones", cutoff(normalizedCfg.tombstoneRetentionMs));
 	const telemetryCutoff = cutoff(normalizedCfg.telemetryRetentionMs ?? 90 * 24 * 60 * 60 * 1000);
-	const sessionRecallEventsPurged = await accessor.withWriteTxAsync((db) =>
-		pruneSessionRecallEventsInTx(db, telemetryCutoff, limit),
-	);
+	const telemetry = await owner.submit<readonly { readonly rowid: number }[]>(
+		{
+			kind: "query",
+			statement: {
+				sql: "DELETE FROM session_recall_events WHERE rowid IN (SELECT rowid FROM session_recall_events WHERE created_at < ? ORDER BY rowid LIMIT ?) RETURNING rowid",
+				params: [telemetryCutoff, limit],
+				result: "all",
+				readonly: false,
+			},
+		},
+		{ operation: "retention.recall-telemetry", lane: "maintenance", deadlineMs: 5000, estimatedWorkUnits: limit },
+	).result;
 	const history = await retain("history", cutoff(normalizedCfg.historyRetentionMs));
 	const completedJobCutoff = cutoff(normalizedCfg.completedJobRetentionMs);
 	const deadJobCutoff = cutoff(normalizedCfg.deadJobRetentionMs);
@@ -194,7 +195,7 @@ async function executeRetentionSweep(
 		}
 	}
 	return {
-		sessionRecallEventsPurged,
+		sessionRecallEventsPurged: telemetry.length,
 		graphLinksPurged: tombstones.graphLinksPurged ?? 0,
 		embeddingsPurged: tombstones.embeddingsPurged ?? 0,
 		tombstonesPurged: tombstones.progress.changed,
