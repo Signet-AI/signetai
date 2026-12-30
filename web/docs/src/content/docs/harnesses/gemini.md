@@ -24,7 +24,7 @@ Selecting Gemini CLI during `signet setup` installs the same files. Flags for `s
 | Path | Change |
 |---|---|
 | `~/.gemini/settings.json` | Adds `mcpServers.signet`. Creates the file if it is missing |
-| Gemini's context file, `~/.gemini/GEMINI.md` by default | Generated from your workspace identity. Your own file there stays unchanged. See [Identity file sync](/harnesses/#identity-file-sync) |
+| Gemini's context file, `~/.gemini/GEMINI.md` by default | Generated in managed identity mode. Your own file there stays unchanged. See [Identity file sync](/harnesses/#identity-file-sync) |
 | `~/.gemini/skills` | Links your workspace skills. Your own skills are kept |
 
 The MCP entry looks like this. `signet` may be an absolute path or a Node or Bun command; see [Installed hook and MCP launchers](/hooks/#installed-hook-and-mcp-launchers).

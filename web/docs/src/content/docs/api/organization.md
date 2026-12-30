@@ -51,7 +51,7 @@ calling them directly. See
 | GET | `/api/org/convert/browser` | Prepares a browser on the host for conversion. Returns `{ csrf, suggestedUsername, suggestedDisplayName }`. |
 | GET | `/api/org/convert` | Latest conversion as `{ conversion }`, or `{ conversion: null }`. |
 | GET | `/api/org/convert/:id` | One conversion. |
-| POST | `/api/org/convert/prepare` | Prepares the backup and returns `{ jobId, phase, snapshot, inventory }`. |
+| POST | `/api/org/convert/prepare` | Prepares or resumes the conversion and returns `{ jobId, phase, snapshot }`. |
 | POST | `/api/org/convert/:id/commit` | `{ setupToken, organizationName, admin: { username, displayName, email?, password }, harnesses, legacyKeys?, hostFeatures?, deviceName? }`. Creates the organization and its first administrator. |
 | POST | `/api/org/convert/:id/ack` | `{ keyIds, sessionStored }`. Revokes keys not listed. |
 | POST | `/api/org/convert/:id/cutover` | Moves identity files, sets `auth.mode: team`, and switches the running daemon. |
