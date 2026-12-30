@@ -1,13 +1,13 @@
 import { spawnHidden as spawn, spawnSyncHidden as spawnSync, type ChildProcess } from "@signet/core";
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
 	type DaemonHealthState,
 	LOOPBACK_HOST,
 	type LiveDaemonHealthState,
+	daemonOutputLogs,
 	describeDaemonPhase,
 	probeDaemonHealth,
-	resolveWorkspaceLayout,
 	waitForDaemonReadiness,
 } from "@signet/core";
 import { type WorkspaceMismatch, healthWorkspaceMismatch } from "./daemon-workspace.js";
@@ -182,8 +182,8 @@ export class DaemonManager {
 		}
 
 		if (first.kind !== "down") {
-			this.#owned = false;
-			this.#mode = "attached";
+			this.#owned = this.#child !== null;
+			this.#mode = this.#owned ? "bundled" : "attached";
 			this.#startupError = null;
 			return this.#awaitReady(onPhase);
 		}
@@ -293,11 +293,11 @@ export class DaemonManager {
 			throw new Error(`Bundled daemon entry not found: ${entry}. Install the .dmg or run stage:runtime first.`);
 		}
 
-		const logDir = join(resolveWorkspaceLayout(this.#workspacePath).runtime, "logs");
-		mkdirSync(logDir, { recursive: true });
+		const logs = daemonOutputLogs(this.#workspacePath);
+		mkdirSync(dirname(logs.desktopOut), { recursive: true });
 		this.#closeFds();
-		this.#stdoutFd = openSync(join(logDir, "daemon.out.log"), "a");
-		this.#stderrFd = openSync(join(logDir, "daemon.err.log"), "a");
+		this.#stdoutFd = openSync(logs.desktopOut, "a");
+		this.#stderrFd = openSync(logs.desktopErr, "a");
 
 		this.#child = spawn(this.#runtimePaths.bunPath(), [entry], {
 			cwd: this.#runtimePaths.daemonRoot(),

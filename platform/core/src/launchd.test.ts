@@ -173,7 +173,7 @@ describe("daemon output logs", () => {
 	it("keeps only the launchd startup log outside the workspace on macOS", () => {
 		const root = workspace();
 		const logs = daemonOutputLogs(root, "darwin", "/Users/u");
-		expect(logs.startup).toBe(`/Users/u/Library/Logs/Signet/${launchdDaemonLabel(root)}.startup.log`);
+		expect(logs.startup).toBe(join("/Users/u", "Library", "Logs", "Signet", `${launchdDaemonLabel(root)}.startup.log`));
 		expect(logs.desktopErr).toBe(join(root, ".daemon", "logs", "daemon.err.log"));
 	});
 
