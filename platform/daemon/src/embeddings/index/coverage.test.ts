@@ -57,8 +57,15 @@ describe("embedding coverage queries", () => {
 		expect(countUnembeddedMemories(db, "agent-b")).toBe(1);
 		expect(listUnembeddedMemories(db, 10, "agent-b").map((row) => row.id)).toEqual(["mem-b"]);
 		const readDb = db as unknown as ReadDb;
-		expect(countAllUnembeddedMemories(readDb)).toBe(1);
-		expect(listAllUnembeddedMemories(readDb, 10).map((row) => row.id)).toEqual(["mem-b"]);
+		db.prepare(`INSERT INTO memories(id,content,agent_id,created_at,updated_at)
+			VALUES ('orphan','unresolved',NULL,?1,?1), ('blank','unresolved',' ',?1,?1), ('purge','purging','purging',?1,?1)`).run(
+			now,
+		);
+		db.prepare(
+			"INSERT INTO agent_purge_progress(agent_id,job_id,generation,phase,updated_at) VALUES ('purging','purge-fixture',1,'fenced',?)",
+		).run(now);
+		expect(countAllUnembeddedMemories(readDb)).toBe(3);
+		expect(listAllUnembeddedMemories(readDb, 10).map((row) => row.id)).toEqual(["blank", "mem-b", "orphan"]);
 	});
 
 	it("requires a parent vector even when another parent has the same hash", () => {

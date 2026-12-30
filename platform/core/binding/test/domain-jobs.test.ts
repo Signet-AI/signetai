@@ -19,6 +19,56 @@ const principal = { kind: "local" } as const;
 const target = { kind: "agent", scope } as const;
 const head = { now, deadlineMs: 1_000 };
 
+test("native retention archives an expired tombstone and removes its vectors atomically", () => {
+	const handle = open(":memory:", { networkFilesystem: false, now });
+	try {
+		const db = handle.connection();
+		const old = "2020-01-01T00:00:00.000Z";
+		db.prepare(`INSERT INTO memories (id,agent_id,content,type,project,is_deleted,deleted_at,created_at,updated_at)
+			VALUES ('expired',?1,'old evidence','fact','project-a',1,?2,?2,?2),
+			       ('live',?1,'current evidence','fact','project-a',0,NULL,?2,?2),
+			       ('sibling',?1,'same agent, other project','fact','project-b',1,?2,?2,?2)`).run(scope.agentId, old);
+		for (const table of ["embeddings", "embeddings_staging"]) {
+			db.prepare(`INSERT INTO ${table}(id,source_type,source_id,agent_id,content_hash,chunk_text,vector,dimensions,created_at)
+				VALUES ('expired-vector','memory','expired',?1,'expired-hash','old evidence',zeroblob(12),3,?2)`).run(
+				scope.agentId,
+				old,
+			);
+		}
+		const header = {
+			...head,
+			requestId: "retain-tombstone",
+			actor: { kind: "scheduler" },
+			target,
+			input: { cutoff: now, phase: "tombstones", page: { limit: 1, cursor: null } },
+		} as const;
+		expect(domainCall(handle, "memory.retentionPage", header)).toMatchObject({
+			progress: { changed: 1, complete: true },
+			tombstonesPurged: 1,
+			embeddingsPurged: 1,
+		});
+		expect(db.prepare("SELECT id FROM memories ORDER BY id").all()).toEqual([{ id: "live" }, { id: "sibling" }]);
+		expect(
+			db
+				.prepare(
+					"SELECT memory_id,agent_id,project,content,json_extract(original_row_json,'$.deleted_at') deleted_at FROM memories_cold",
+				)
+				.get(),
+		).toEqual({
+			memory_id: "expired",
+			agent_id: scope.agentId,
+			project: scope.project,
+			content: "old evidence",
+			deleted_at: old,
+		});
+		for (const table of ["embeddings", "embeddings_staging"]) {
+			expect(db.prepare(`SELECT id FROM ${table}`).all()).toEqual([]);
+		}
+	} finally {
+		handle.close();
+	}
+});
+
 test("native retention pages prune only expired terminal jobs in the requested agent scope", () => {
 	const handle = open(":memory:", { networkFilesystem: false, now });
 	try {
@@ -37,6 +87,10 @@ test("native retention pages prune only expired terminal jobs in the requested a
 		memory.run("c", "owned", "dead", old, old, null, old);
 		memory.run("fresh", "owned", "completed", now, now, now, null);
 		memory.run("foreign", "foreign-doc", "completed", old, old, old, null);
+		memory.run("orphan-document", "missing", "completed", old, old, old, null);
+		db.prepare(`INSERT INTO memory_jobs (id,memory_id,job_type,status,created_at,updated_at,completed_at,payload)
+			VALUES ('orphan-memory','missing','prospective_index','completed',?1,?1,?1,?2),
+			       ('orphan-null',NULL,'extract','completed',?1,?1,?1,?2)`).run(old, '{"content":"old evidence"}');
 		const capture = db.prepare(`INSERT INTO transcript_capture_jobs
 			(id,agent_id,harness,session_key,session_id,transcript,captured_at,created_at,updated_at,status,completed_at)
 			VALUES (?,?,'codex','s','s','',?,?,?,?,?)`);
@@ -72,7 +126,20 @@ test("native retention pages prune only expired terminal jobs in the requested a
 		expect(dead.completedTranscriptCaptureJobsPurged).toBeUndefined();
 		expect(dead.deadTranscriptCaptureJobsPurged).toBe(1);
 		expect(run("retention-6", "dead_captures", dead.progress.cursor).deadTranscriptCaptureJobsPurged).toBe(1);
-		expect(db.prepare("SELECT id FROM memory_jobs ORDER BY id").all()).toEqual([{ id: "foreign" }, { id: "fresh" }]);
+		const orphans = [{ id: "orphan-document" }, { id: "orphan-memory" }, { id: "orphan-null" }];
+		const remaining = [{ id: "foreign" }, { id: "fresh" }];
+		const jobIds = () => db.prepare("SELECT id FROM memory_jobs ORDER BY id").all();
+		expect(jobIds()).toEqual([...remaining, ...orphans]);
+		expect(
+			domainCall(handle, "memory.retentionPage", {
+				...head,
+				requestId: "retain-workspace-orphans",
+				actor: { kind: "scheduler" },
+				target: { kind: "workspace" },
+				input: { cutoff: now, phase: "completed_jobs", page: { limit: 4, cursor: null } },
+			}),
+		).toEqual({ progress: { changed: 4, cursor: null, complete: true }, completedJobsPurged: 4 });
+		expect(jobIds()).toEqual([{ id: "fresh" }]);
 		expect(db.prepare("SELECT id FROM transcript_capture_jobs ORDER BY id").all()).toEqual([
 			{ id: "foreign" },
 			{ id: "pending" },
@@ -121,10 +188,18 @@ test("native document deletion tombstones only its last scoped reference and rev
 			input: { lease: { token: "old-token", expiresAt } },
 		});
 		if (!grant) throw new Error("Expected document lease");
+		const scopedPrincipal: IsolationPrincipal = {
+			kind: "legacy",
+			credential: { kind: "token", id: "document-project-key" },
+			role: "admin",
+			permissions: ["documents"],
+			boundAgentId: scope.agentId,
+			allowedProjects: ["project-a"],
+		};
 		const deletion = {
 			...head,
 			requestId: "delete-one",
-			actor: { kind: "principal", principal } as const,
+			actor: { kind: "principal", principal: scopedPrincipal } as const,
 			target,
 			input: { documentId: "delete-me", changedBy: "document-api", reason: "fixture" },
 		};

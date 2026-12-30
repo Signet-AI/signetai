@@ -4,17 +4,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initTestDbAccessor } from "../../test-support/joined-accessor";
-import {
-	closeDbAccessor,
-	type DbAccessor,
-	type ReadDb,
-	type SqliteStatement,
-	type WriteDb,
-} from "../db/owner/accessor";
+import { closeDbAccessor, type DbAccessor, type ReadDb, type WriteDb } from "../db/owner/accessor";
 import { vectorToBlob } from "../db/owner/helpers";
 import { type RetentionConfig, type RetentionSweepResult, retentionPurged, startRetentionWorker } from "./retention";
 
-function makeAccessor(db: Database, writeDb: WriteDb = db as unknown as WriteDb): DbAccessor {
+function makeAccessor(db: Database): DbAccessor {
+	const writeDb = db as unknown as WriteDb;
 	return {
 		withWriteTx<T>(fn: (db: WriteDb) => T): T {
 			db.exec("BEGIN IMMEDIATE");
@@ -419,7 +414,7 @@ describe("retention worker", () => {
 			"entity-expired",
 		);
 
-		db.exec(`CREATE TEMP TRIGGER fail_retention_vector_delete BEFORE DELETE ON vec_embeddings
+		db.exec(`CREATE TRIGGER fail_retention_vector_delete BEFORE DELETE ON vec_embeddings
 			WHEN OLD.id = 'emb-expired' BEGIN SELECT RAISE(ABORT, 'simulated vec delete failure'); END`);
 		const failingHandle = startRetentionWorker(accessor, testRetentionConfig());
 		await expect(failingHandle.sweep()).rejects.toThrow("failed to reconcile vec_embeddings");
@@ -474,16 +469,9 @@ describe("retention worker", () => {
 		expect(cold).toMatchObject({ memory_id: "mem-expired", agent_id: "agent-a", archived_reason: "retention_decay" });
 	});
 
-	it("returns zero counts and rejects unsupported delete syntax", async () => {
-		const spy = {
-			prepare(sql: string) {
-				if (/DELETE\s+FROM\s+\w+\s+WHERE(?:(?!\bIN\s*\()[\s\S])*\bLIMIT\b/i.test(sql)) {
-					throw new Error("DELETE ... LIMIT is unavailable");
-				}
-				return db.prepare(sql) as unknown as SqliteStatement;
-			},
-		} as unknown as WriteDb;
-		const handle = startRetentionWorker(makeAccessor(db, spy), testRetentionConfig());
+	it("returns zero counts on the owner's SQLite without DELETE LIMIT", async () => {
+		expect(() => db.prepare("DELETE FROM memories WHERE 0 LIMIT 1")).toThrow();
+		const handle = startRetentionWorker(accessor, testRetentionConfig());
 		const result = await handle.sweep();
 		handle.stop();
 

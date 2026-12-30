@@ -111,18 +111,24 @@ function embeddingRepairBackoffFilter(
 	};
 }
 
-export function countUnembeddedMemories(db: ReadDb, agentId: string): number {
+function countUnembedded(db: ReadDb, agentId?: string): number {
+	const scoped = agentId !== undefined;
 	return count(
 		db,
 		`SELECT COUNT(*) AS n FROM memories m
 		 WHERE m.is_deleted = 0
-		   AND COALESCE(NULLIF(m.agent_id, ''), 'default') = ?
+		   AND ${NOT_ERASING}
+		   ${scoped ? "AND COALESCE(NULLIF(trim(m.agent_id), ''), 'default') = ?" : ""}
 		   AND NOT EXISTS (
 		     SELECT 1 FROM embeddings e
 		     WHERE e.source_type = 'memory' AND e.source_id = m.id
 		   )`,
-		agentId,
+		...(scoped ? [agentId] : []),
 	);
+}
+
+export function countUnembeddedMemories(db: ReadDb, agentId: string): number {
+	return countUnembedded(db, agentId);
 }
 
 export function listUnembeddedMemories(
@@ -139,7 +145,7 @@ export function listUnembeddedMemories(
 				0 AS knownCrossAgentHashConflict
 			 FROM memories m
 			 WHERE m.is_deleted = 0
-			   AND COALESCE(NULLIF(m.agent_id, ''), 'default') = ?
+			   AND COALESCE(NULLIF(trim(m.agent_id), ''), 'default') = ? AND ${NOT_ERASING}
 			   ${backoff.clause}
 			   AND NOT EXISTS (
 			     SELECT 1 FROM embeddings e
@@ -151,16 +157,10 @@ export function listUnembeddedMemories(
 		.all(agentId, ...backoff.params, limit) as UnembeddedRow[];
 }
 
+const NOT_ERASING = "NOT EXISTS (SELECT 1 FROM agent_erasure_fence p WHERE p.agent_id=m.agent_id)";
+
 export function countAllUnembeddedMemories(db: ReadDb): number {
-	return count(
-		db,
-		`SELECT COUNT(*) AS n FROM memories m
-		 WHERE m.is_deleted = 0
-		   AND NOT EXISTS (
-		     SELECT 1 FROM embeddings e
-		     WHERE e.source_type = 'memory' AND e.source_id = m.id
-		   )`,
-	);
+	return countUnembedded(db);
 }
 
 export function listAllUnembeddedMemories(
@@ -176,6 +176,7 @@ export function listAllUnembeddedMemories(
 				0 AS knownCrossAgentHashConflict
 			 FROM memories m
 			 WHERE m.is_deleted = 0
+			   AND ${NOT_ERASING}
 			   ${backoff.clause}
 			   AND NOT EXISTS (
 			     SELECT 1 FROM embeddings e
@@ -192,8 +193,10 @@ export function listStaleEmbeddingRows(
 	model: string,
 	limit: number,
 	now: string,
-	agentId: string,
+	agentId?: string,
 ): ReadonlyArray<StaleEmbeddingRow> {
+	const scope = agentId === undefined ? "m.agent_id IS NOT NULL AND trim(m.agent_id) <> ''" : "m.agent_id = ?";
+	const params = agentId === undefined ? [model, now, model, limit] : [model, agentId, now, model, limit];
 	return prepareTypedStatement<StaleEmbeddingRow>(
 		db,
 		`SELECT m.id, m.content, m.content_hash AS contentHash, m.embedding_model AS currentModel,
@@ -201,7 +204,8 @@ export function listStaleEmbeddingRows(
 		 FROM memories m
 		 LEFT JOIN embedding_repair_backoff b
 		   ON b.memory_id = m.id AND b.content_hash = m.content_hash AND b.model = ?
-		 WHERE m.agent_id = ? AND m.is_deleted = 0
+		 WHERE ${scope} AND m.is_deleted = 0
+		   AND NOT EXISTS (SELECT 1 FROM agent_write_fence f WHERE f.agent_id=m.agent_id)
 		   AND m.content_hash IS NOT NULL AND trim(m.content_hash) <> ''
 		   AND (b.retry_at IS NULL OR b.retry_at <= ?)
 		   AND (m.embedding_model IS NOT NULL AND m.embedding_model <> ? OR NOT EXISTS (
@@ -213,5 +217,5 @@ export function listStaleEmbeddingRows(
 		   ))
 		 ORDER BY m.updated_at DESC, m.id
 		 LIMIT ?`,
-	).all(model, agentId, now, model, limit);
+	).all(...params);
 }

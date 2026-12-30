@@ -142,7 +142,7 @@ export function startEmbeddingTracker(
 	repairCfg: PipelineRepairConfig,
 	fetchEmbeddingFn: (text: string, cfg: EmbeddingConfig) => Promise<number[] | null>,
 	checkProviderFn: (cfg: EmbeddingConfig) => Promise<{ available: boolean }>,
-	agentId: string,
+	agentId?: string,
 ): EmbeddingTrackerHandle {
 	let running = true;
 	let timer: ReturnType<typeof setTimeout> | null = null;

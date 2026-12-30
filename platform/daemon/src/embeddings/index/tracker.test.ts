@@ -170,16 +170,24 @@ describe("startEmbeddingTracker admission", () => {
 		await accessor.withWriteTxAsync((db) => {
 			const insert = db.prepare(
 				`INSERT INTO memories (id, content, content_hash, type, agent_id, created_at, updated_at, embedding_model)
-				 VALUES (?, ?, ?, 'fact', 'default', ?, ?, ?)`,
+				 VALUES (?, ?, ?, 'fact', ?, ?, ?, ?)`,
 			);
-			insert.run("fresh-a", "A fresh derived memory.", "hash-fresh-a", now, now, null);
-			insert.run("fresh-b", "Another fresh derived memory.", "hash-fresh-b", now, now, null);
+			insert.run("fresh-a", "A fresh derived memory.", "hash-fresh-a", "default", now, now, null);
+			insert.run("fresh-b", "Another fresh derived memory.", "hash-fresh-b", "other-agent", now, now, null);
 			db.prepare(
 				"INSERT INTO classifications(id,name,created_at,updated_at) VALUES ('cls_tracker','Tracker','now','now')",
 			).run();
 			const compartment = compartmentFor(db, ["cls_tracker"]);
 			db.prepare("UPDATE memories SET compartment_id = ? WHERE id = 'fresh-a'").run(compartment);
-			insert.run("stale-model", "A memory embedded by an older model.", "hash-stale", now, now, "older-model");
+			insert.run(
+				"stale-model",
+				"A memory embedded by an older model.",
+				"hash-stale",
+				"default",
+				now,
+				now,
+				"older-model",
+			);
 		});
 		const spent = await acquireEmbeddingRepairLease(accessor, 0, 1);
 		if (!spent.allowed || spent.lease === undefined) throw new Error("expected a repair lease");
@@ -210,10 +218,9 @@ describe("startEmbeddingTracker admission", () => {
 				return Array.from({ length: activeCfg.dimensions }, () => 0.01);
 			},
 			async () => ({ available: true }),
-			"default",
 		);
 		try {
-			const deadline = Date.now() + 5_000;
+			const deadline = Date.now() + 3_000;
 			while (embedded.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
 			await new Promise((resolve) => setTimeout(resolve, 200));
 			expect([...embedded].sort()).toEqual(["A fresh derived memory.", "Another fresh derived memory."]);
@@ -225,6 +232,10 @@ describe("startEmbeddingTracker admission", () => {
 				expect(db.prepare("SELECT agent_id,compartment_id FROM embeddings WHERE source_id = 'fresh-a'").get()).toEqual({
 					agent_id: "default",
 					compartment_id: compartment,
+				});
+				expect(db.prepare("SELECT agent_id,compartment_id FROM embeddings WHERE source_id = 'fresh-b'").get()).toEqual({
+					agent_id: "other-agent",
+					compartment_id: null,
 				});
 				expect(db.prepare("SELECT count(*) n FROM vec_embeddings").get()).toEqual({ n: 1 });
 				expect(db.prepare(`SELECT count(*) n FROM vec_embeddings__c${compartment}`).get()).toEqual({ n: 1 });

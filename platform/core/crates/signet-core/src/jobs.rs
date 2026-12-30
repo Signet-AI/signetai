@@ -10,6 +10,7 @@ use crate::read_scope::{ScopeColumns, ScopeKind, scope_kind_sql};
 use crate::{Error, Params, Result, Rows, Value};
 
 mod board;
+mod retention;
 
 parent_kernels! {
     "job.applyDocumentChunk", apply_document_chunk_in_tx, ApplyDocumentChunkPayload, MemoryRevision, "job.applyDocumentChunk", apply_document_chunk_parent;
@@ -581,6 +582,11 @@ fn delete_document(
     let id = payload.document_id.as_str();
     let now = permit.now();
     let reason = format!("Document deleted: {}", payload.reason);
+    let project_bound = permit
+        .principal()
+        .ok_or(Error::AuthorityChanged)?
+        .allowed_projects()
+        .is_some();
     tx.execute(
         "UPDATE documents SET status='deleted',error=?,updated_at=? WHERE id=?",
         Params::Positional(&[payload.reason.as_str().into(), now.into(), id.into()]),
@@ -595,8 +601,8 @@ fn delete_document(
         "WITH candidates AS MATERIALIZED (
            SELECT linked.id FROM document_memories dm JOIN documents d ON d.id=dm.document_id
            JOIN memories linked ON linked.id=dm.memory_id
-           WHERE d.id=?1 AND linked.agent_id=d.agent_id AND linked.project IS d.project
-             AND linked.compartment_id IS d.compartment_id AND linked.author_user_id IS d.author_user_id
+           WHERE d.id=?1 AND linked.agent_id=d.agent_id AND (NOT ?4 OR linked.project IS d.project)
+             AND linked.compartment_id IS d.compartment_id
              AND linked.is_deleted=0 AND linked.visibility<>'archived'
          ) UPDATE memories SET is_deleted=1,deleted_at=?2,updated_at=?2,updated_by=?3,version=version+1
          WHERE id IN (
@@ -604,7 +610,7 @@ fn delete_document(
            EXCEPT SELECT other.memory_id FROM document_memories other JOIN documents live ON live.id=other.document_id
            WHERE live.id<>?1 AND live.status<>'deleted' AND other.memory_id IN (SELECT id FROM candidates)
          ) RETURNING id",
-        Params::Positional(&[id.into(), now.into(), payload.changed_by.as_str().into()]),
+        Params::Positional(&[id.into(), now.into(), payload.changed_by.as_str().into(), i64::from(project_bound).into()]),
     )?;
     let ids = (0..rows.len())
         .map(|index| {
@@ -1106,6 +1112,8 @@ pub fn authorize_job_retention(
             | RetentionPhase::DeadJobs
             | RetentionPhase::CompletedCaptures
             | RetentionPhase::DeadCaptures
+            | RetentionPhase::Tombstones
+            | RetentionPhase::History
     ) || input.cold.is_some()
         || !(1..=10_000).contains(&input.page.limit)
         || input
@@ -1126,7 +1134,12 @@ pub fn retain_job_page(
     permit: &Permit,
     input: &RetainMemoryPagePayload,
 ) -> Result<RetentionPageResult> {
-    use RetentionPhase::{CompletedCaptures, CompletedJobs, DeadCaptures, DeadJobs};
+    use RetentionPhase::{
+        CompletedCaptures, CompletedJobs, DeadCaptures, DeadJobs, History, Tombstones,
+    };
+    if matches!(input.phase, Tombstones | History) {
+        return retention::retain_memory_page(tx, permit, input);
+    }
     let (from, agent, project, compartment, session) = if matches!(
         input.phase,
         CompletedJobs | DeadJobs
@@ -1155,7 +1168,7 @@ pub fn retain_job_page(
     let scope = permit.scope_or_workspace()?;
     let rows = tx.query(
         &format!("SELECT j.id FROM {from} WHERE {predicate} AND j.id>COALESCE(?2,'')
-           AND trim({agent})<>'' AND (?3 IS NULL OR ({agent}=?3 AND {project} IS ?4 AND {compartment} IS ?5 AND {session} IS ?6))
+           AND (?3 IS NULL OR ({agent}=?3 AND {project} IS ?4 AND {compartment} IS ?5 AND {session} IS ?6))
            AND NOT EXISTS(SELECT 1 FROM agent_write_fence f WHERE f.agent_id={agent})
            AND NOT EXISTS(SELECT 1 FROM session_transcript_deletions s WHERE s.agent_id={agent}
                AND s.session_key IN ({session}, CASE WHEN substr({session},1,8)='session:' THEN substr({session},9) END)
